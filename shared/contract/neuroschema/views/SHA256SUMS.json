@@ -3,14 +3,14 @@
   "description": "The neuroschema view files vendored beside dataset.bundle.json, byte for byte: each copy's path under views/, its path in the neuroschema repository at source_commit, its size and its SHA-256.",
   "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
   "note": "Do not hand-edit; regenerate from the neuroschema repo.",
-  "neuroschema_version": "0.7.0",
-  "source_commit": "d9cabad882ed95c5b731b7566dd97192110f2852",
+  "neuroschema_version": "0.8.0",
+  "source_commit": "fdbe38a4b8cc0a112589e79d41e6f8ef6242a197",
   "files": [
     {
       "path": "examples/dataquality-record-nemar-ica.json",
       "source": "examples/views/dataquality-record-nemar-ica.json",
-      "size": 22378,
-      "sha256": "8b9109c89b36688b4e61cc5be193708470ca8afe9703f322b8a8bf53608d702e"
+      "size": 22449,
+      "sha256": "6810b1641682a9ffbe3f6d982ffec2660a1a16d191b7f5d34c540b3f39e13ab2"
     },
     {
       "path": "examples/product/sub-01/eeg/sub-01_task-rest_desc-nemarica_chanlocs.tsv",
@@ -177,8 +177,8 @@
     {
       "path": "registry.json",
       "source": "views/registry.json",
-      "size": 7872,
-      "sha256": "039bc17fc2d88d3c5f99f5037c916821082535e7ef554aa0355f88c991066974"
+      "size": 8029,
+      "sha256": "ef4c9307e51c69f30c810156e4d208b9cac8152ad38afbb801bdc2c6af26052a"
     },
     {
       "path": "vectors/ic-activity.v1.json",
@@ -195,8 +195,8 @@
     {
       "path": "vectors/kinds-verdicts.v1.json",
       "source": "views/vectors/kinds-verdicts.v1.json",
-      "size": 771435,
-      "sha256": "456bed1287ef76bea291b71ce19698085949463b574e76c90ba09723d15b33d5"
+      "size": 772099,
+      "sha256": "fefc7fc03487a43a2a986da6e1faa2e0f5e1fc150908baf85074b6ec8fc78bb7"
     },
     {
       "path": "vectors/preset-checks.v1.json",
@@ -207,8 +207,8 @@
     {
       "path": "vectors/record-checks.v1.json",
       "source": "views/vectors/record-checks.v1.json",
-      "size": 196899,
-      "sha256": "4d9e641606037d351a93621c8eeef588f3862cf4981187fc366c504c15c28905"
+      "size": 197574,
+      "sha256": "843d8622a253604866859981219ce256b3585f0abef351c08a89d206f8717fb7"
     },
     {
       "path": "vectors/sensor-field.v1.json",
@@ -227,6 +227,12 @@
       "source": "views/vectors/sensor-layout.v1.json",
       "size": 273484,
       "sha256": "f31189ff4017e859b95c069d84d0e65a2e47132a4aea806874c41bdbdbe52bd0"
+    },
+    {
+      "path": "vectors/summary-checks.v1.json",
+      "source": "views/vectors/summary-checks.v1.json",
+      "size": 58752,
+      "sha256": "e576ce5c3ea86692722239f605c1505bc499110ac0ce7ce8aa13bdc3702e3dbb"
     },
     {
       "path": "vectors/view-digest.v1.json",

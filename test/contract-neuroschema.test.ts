@@ -1,6 +1,6 @@
 /**
  * neuroschema conformance — the vendored bundle compiles and enforces the
- * v0.7.0 dataset schema (epic #896, #898). Pure: validates fixtures, no backend.
+ * v0.8.0 dataset schema (epic #896, #898). Pure: validates fixtures, no backend.
  * The live-response conformance check is in test/contract-live.test.ts.
  */
 
@@ -19,6 +19,7 @@ import { digestManifest } from "../backend/src/services/data-router";
 import type { VersionManifest } from "../backend/src/services/manifest";
 import { COMPUTE_RECIPES } from "../shared/compute-recipes";
 import { NEUROSCHEMA_VERSION, bidsIndexSchema } from "../shared/contract/index.js";
+import { QUALITY_DIRECTIONS } from "../shared/contract/quality-inventory";
 import {
   NEUROSCHEMA_LINE_RE,
   NEUROSCHEMA_TRANSITION_LINES,
@@ -364,8 +365,8 @@ describe("data_papers field (v0.4.1, ADR 0077)", () => {
 // The live checks (test/contract-live.test.ts, test/data-route.test.ts) accept a
 // deployed backend on the same MAJOR.MINOR (any PATCH), and, while a MINOR
 // release is being deployed, the previous MINOR named in
-// NEUROSCHEMA_TRANSITION_LINES (0.6, the deployed line, for the 0.7.0 release:
-// ADR 0146, epic #2524).
+// NEUROSCHEMA_TRANSITION_LINES (0.6, the deployed line, for the 0.8.0 release:
+// ADR 0146, epic #2524; 0.7.0 was never deployed, the epic merges once).
 describe("the live schema_version pin (NEUROSCHEMA_LINE_RE)", () => {
   const [major, minor, patch] = NEUROSCHEMA_VERSION.split(".").map(Number);
 
@@ -375,7 +376,7 @@ describe("the live schema_version pin (NEUROSCHEMA_LINE_RE)", () => {
     }
   });
 
-  test("accepts the transition line 0.6.x while 0.7.0 deploys, and not the retired 0.4.x or 0.5.x", () => {
+  test("accepts the transition line 0.6.x while 0.8.0 deploys, and not 0.4.x, 0.5.x or the undeployed 0.7.x", () => {
     expect(NEUROSCHEMA_TRANSITION_LINES).toEqual(["0.6"]);
     for (const v of ["0.6.0", "0.6.1", "0.6.9"]) expect(NEUROSCHEMA_LINE_RE.test(v)).toBe(true);
     for (const v of ["0.4.1", "0.5.0", "0.5.9", "0.60.1", "0.6", "0.6.1-rc1"])
@@ -383,10 +384,11 @@ describe("the live schema_version pin (NEUROSCHEMA_LINE_RE)", () => {
   });
 
   test("rejects another MINOR or MAJOR, and anything that is not a plain x.y.z", () => {
-    // The previous MINOR (0.6) is the transition line while 0.7.0 deploys; the two before it are not.
+    // 0.6 is the transition line while 0.8.0 deploys (0.7 was never deployed); the MINOR just
+    // below the current line and the ones below 0.6 are not.
     for (const v of [
       `${major}.${minor + 1}.0`,
-      `${major}.${minor - 2}.9`,
+      `${major}.${minor - 1}.9`,
       `${major}.${minor - 3}.9`,
       `${major + 1}.${minor}.${patch}`,
       `${major}.${minor}`,
@@ -455,11 +457,11 @@ describe("neuroschema bundle: record root and processing extensions", () => {
 
   test("a document stamped by an earlier release still validates: the bundle never checks the stamp", () => {
     // Stored documents (records.json, quality documents) keep the version they were written with; the
-    // bundle's schema_version is a plain string (#2411), so 0.7.0 still reads 0.6.x documents.
+    // bundle's schema_version is a plain string (#2411), so 0.8.0 still reads 0.6.x and 0.7.x documents.
     const record = compileNeuroschemaRecordValidator();
     const doc = fixture("record-ds002718-processing.json");
     const dataset = fixture("dataset-ds002718-processing.json");
-    for (const stamp of ["0.6.2", "0.6.1", "0.6.0", "0.4.1", "0.3.0"]) {
+    for (const stamp of ["0.7.0", "0.6.2", "0.6.1", "0.6.0", "0.4.1", "0.3.0"]) {
       if (!record({ ...doc, schema_version: stamp })) throw new Error(formatAjvErrors(record));
       if (!validate({ ...dataset, schema_version: stamp }))
         throw new Error(formatAjvErrors(validate));
@@ -490,14 +492,15 @@ describe("neuroschema bundle: record root and processing extensions", () => {
 // views. The bundle reaches the view schemas through dataQuality, and the view
 // vocabulary's data files (registry, parity vectors, montages, the example
 // product) are vendored beside it in views/, each held to views/SHA256SUMS.json.
-describe("views (since 0.6.0) and the vendored view files, stamped 0.7.0", () => {
+describe("views (since 0.6.0) and the vendored view files, stamped 0.8.0", () => {
   const VENDOR_DIR = join(import.meta.dir, "../shared/contract/neuroschema");
   const VIEWS_DIR = join(VENDOR_DIR, "views");
-  // neuroschema 0.7.0: the quality states and namespaces (tag v0.7.0, nemarOrg/neuroschema#41,
-  // ADR 0146), vendored at d9cabad on neuroschema main, which is v0.7.0 plus nemarOrg/neuroschema#52:
-  // the sensor vectors regenerated at the recipes' eegprep commit, 4df5bbe8 (the change released on
-  // the 0.6 line as 0.6.2, nemarOrg/neuroschema#51, #2547). Every other view file is byte for byte 0.6.1's.
-  const RELEASE_COMMIT = "d9cabad882ed95c5b731b7566dd97192110f2852";
+  // neuroschema 0.8.0: the signal axis members (tag v0.8.0, the merge commit of nemarOrg/neuroschema#49,
+  // nemarOrg/neuroschema#42, ADR 0146 decision 10). It includes nemarOrg/neuroschema#52, the sensor vectors
+  // regenerated at the recipes' eegprep commit, 4df5bbe8 (released on the 0.6 line as 0.6.2,
+  // nemarOrg/neuroschema#51, #2547). 0.8.0 changes the registry, the kinds and record-check vectors and the
+  // example product's record, and adds vectors/summary-checks.v1.json.
+  const RELEASE_COMMIT = "fdbe38a4b8cc0a112589e79d41e6f8ef6242a197";
   const bundle = JSON.parse(readFileSync(join(VENDOR_DIR, "dataset.bundle.json"), "utf8")) as {
     _provenance: { neuroschema_version: string; source_commit: string };
     schemas: { $id: string }[];
@@ -512,12 +515,12 @@ describe("views (since 0.6.0) and the vendored view files, stamped 0.7.0", () =>
     JSON.parse(readFileSync(join(import.meta.dir, "fixtures/neuroschema", name), "utf8"));
   const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-  test("the bundle and the view files are stamped 0.7.0 at the vendored commit", () => {
-    expect(NEUROSCHEMA_VERSION).toBe("0.7.0");
-    expect(bundle._provenance.neuroschema_version).toBe("0.7.0");
+  test("the bundle and the view files are stamped 0.8.0 at the vendored commit", () => {
+    expect(NEUROSCHEMA_VERSION).toBe("0.8.0");
+    expect(bundle._provenance.neuroschema_version).toBe("0.8.0");
     expect(bundle._provenance.source_commit).toBe(RELEASE_COMMIT);
     expect(sums.format).toBe("nemar.vendored-files.v1");
-    expect(sums.neuroschema_version).toBe("0.7.0");
+    expect(sums.neuroschema_version).toBe("0.8.0");
     expect(sums.source_commit).toBe(RELEASE_COMMIT);
   });
 
@@ -619,8 +622,8 @@ describe("views (since 0.6.0) and the vendored view files, stamped 0.7.0", () =>
 describe("neuroschema 0.7.0: quality states and the vendored quality vectors", () => {
   const VENDOR_DIR = join(import.meta.dir, "../shared/contract/neuroschema");
   const QUALITY_DIR = join(VENDOR_DIR, "quality");
-  // The quality vectors are v0.7.0's; the commit is the one the whole vendored tree is stamped with.
-  const RELEASE_COMMIT = "d9cabad882ed95c5b731b7566dd97192110f2852";
+  // The quality vectors are v0.8.0's; the commit is the one the whole vendored tree is stamped with.
+  const RELEASE_COMMIT = "fdbe38a4b8cc0a112589e79d41e6f8ef6242a197";
   const bundle = JSON.parse(readFileSync(join(VENDOR_DIR, "dataset.bundle.json"), "utf8")) as {
     schemas: { $id: string }[];
   };
@@ -632,10 +635,10 @@ describe("neuroschema 0.7.0: quality states and the vendored quality vectors", (
   };
   const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-  test("quality/SHA256SUMS.json is stamped 0.7.0 at the release commit", () => {
+  test("quality/SHA256SUMS.json is stamped 0.8.0 at the release commit", () => {
     expect(sums.format).toBe("nemar.vendored-files.v1");
     expect(sums.neuroschema_version).toBe(NEUROSCHEMA_VERSION);
-    expect(sums.neuroschema_version).toBe("0.7.0");
+    expect(sums.neuroschema_version).toBe("0.8.0");
     expect(sums.source_commit).toBe(RELEASE_COMMIT);
   });
 
@@ -645,7 +648,7 @@ describe("neuroschema 0.7.0: quality states and the vendored quality vectors", (
       .filter((p) => p !== "SHA256SUMS.json" && statSync(join(QUALITY_DIR, p)).isFile())
       .sort();
     expect(onDisk).toEqual(sums.files.map((f) => f.path));
-    // Guards the guard: the three vector files neuroschema 0.7.0 ships are all there.
+    // Guards the guard: the three vector files neuroschema 0.7.0 shipped, and 0.8.0 keeps, are all there.
     expect(onDisk).toEqual([
       "vectors/conformance-checks.v1.json",
       "vectors/item-checks.v1.json",
@@ -694,7 +697,85 @@ describe("neuroschema 0.7.0: quality states and the vendored quality vectors", (
       }
       expect(check(c.instance), c.name).toBe(c.valid);
     }
-    expect(validators.size).toBe(6);
+    // 0.8.0 adds qualityMetric (direction) and dataQuality (coverage, class totals, counted rows) cases.
+    expect(validators.size).toBe(8);
+  });
+});
+
+// neuroschema 0.8.0 (ADR 0146 decision 10, nemarOrg/neuroschema#42, epic #2524 phase 2a): the signal axis
+// members, all optional so stored summaries stay valid; the two deprecated nemar booleans removed; no
+// per-checkpoint counts in the summary (lead ruling C1: metadata.json serves them under
+// extensions.processing). Their verdicts are the vendored corpus's (above); these pin the shape.
+describe("neuroschema 0.8.0: the signal axis members", () => {
+  const VENDOR_DIR = join(import.meta.dir, "../shared/contract/neuroschema");
+  const bundle = JSON.parse(readFileSync(join(VENDOR_DIR, "dataset.bundle.json"), "utf8")) as {
+    schemas: { $id: string; properties?: Record<string, Loose>; $defs?: Record<string, Loose> }[];
+  };
+  type Loose = Record<string, unknown> & {
+    properties?: Record<string, Loose>;
+    required?: string[];
+    enum?: string[];
+  };
+  const schema = (id: string) => {
+    const found = bundle.schemas.find((x) => x.$id === id);
+    if (!found) throw new Error(`${id} not in the bundle`);
+    return found;
+  };
+  const quality = () =>
+    schema("nsc:/extensions/dataQuality.schema.json").$defs as Record<string, Loose>;
+
+  test("qualityMetric carries an optional direction with the inventory's three words", () => {
+    const metric = schema("nsc:/definitions/qualityMetric.schema.json") as unknown as Loose;
+    expect(metric.properties?.direction?.enum).toEqual([...QUALITY_DIRECTIONS]);
+    expect(metric.required).not.toContain("direction");
+  });
+
+  test("the summary members are optional, and there is no checkpoints member", () => {
+    const d = quality();
+    const summary = d.datasetRecipeSummary;
+    for (const member of ["categorical", "not_processed_counts", "not_processed_counts_omitted"]) {
+      expect(Object.keys(summary.properties ?? {}), member).toContain(member);
+      expect(summary.required, member).not.toContain(member);
+    }
+    expect(Object.keys(summary.properties ?? {})).not.toContain("checkpoints");
+    expect(summary.properties?.not_processed_counts?.maxItems).toBe(64);
+    expect(Object.keys(d.distribution.properties ?? {})).toContain("of");
+    expect(d.distribution.required).not.toContain("of");
+    expect(Object.keys(d.notProcessed.properties ?? {})).toContain("step");
+    expect(d.notProcessed.required).not.toContain("step");
+    expect(d.categoricalSummary.additionalProperties).toBe(false);
+    expect(d.notProcessedCount.additionalProperties).toBe(false);
+  });
+
+  test("a summary stored before 0.8.0 (the fixture's) is still valid", () => {
+    const check = compileNeuroschemaValidator("nsc:/extensions/dataQuality.schema.json");
+    const doc = JSON.parse(
+      readFileSync(
+        join(import.meta.dir, "fixtures/quality/ica-views/product/desc-nemarica_dataquality.json"),
+        "utf8",
+      ),
+    );
+    if (!check(doc)) throw new Error(formatAjvErrors(check));
+    // Guards the guard: the fixture carries none of the 0.8.0 members.
+    expect(JSON.stringify(doc)).not.toMatch(
+      /"(of|categorical|not_processed_counts|step|direction)"/,
+    );
+  });
+
+  test("nemar.processed and nemar.hed_annotation are gone, and a document carrying them stays valid", () => {
+    const nemar = schema("nsc:/extensions/nemar.schema.json") as unknown as Loose;
+    expect(Object.keys(nemar.properties ?? {})).not.toContain("processed");
+    expect(Object.keys(nemar.properties ?? {})).not.toContain("hed_annotation");
+    const check = compileNeuroschemaValidator("nsc:/extensions/nemar.schema.json");
+    expect(check({ processed: true, hed_annotation: "anything" })).toBe(true);
+  });
+
+  test("the summary checks' vectors are vendored with the view files (their replay is 2a.3-B's)", () => {
+    const vectors = JSON.parse(
+      readFileSync(join(VENDOR_DIR, "views/vectors/summary-checks.v1.json"), "utf8"),
+    ) as { format: string; cases: unknown[] };
+    expect(vectors.format).toBe("nemar.summary-checks.v1");
+    expect(vectors.cases.length).toBeGreaterThan(0);
   });
 });
 

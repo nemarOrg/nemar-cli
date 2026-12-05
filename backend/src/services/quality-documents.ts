@@ -8,10 +8,15 @@
  *   `recordQualityEntry`           one recording's entry, from the bytes of its record
  *
  * THE WORKER CANNOT RUN AJV (it compiles schemas with `new Function`), so the schemas here are zod mirrors of
- * the vendored neuroschema 0.6.0 `dataQuality`, held to Ajv over a corpus by
+ * the vendored neuroschema 0.8.0 `dataQuality`, held to Ajv over a corpus by
  * `test/quality-documents-contract.unit.test.ts`, which also holds every pattern below to the bundle's own
  * text. A string length is counted in code points, as JSON Schema counts it. Every integer is capped at
  * 2^53 - 1, as every neuroschema integer is.
+ *
+ * The 0.8.0 members (a metric's `direction`, a distribution's `of`, a summary's `categorical`,
+ * `not_processed_counts` and `not_processed_counts_omitted`, a listed recording's `step`) are optional, as
+ * neuroschema makes them, so a summary stored before 0.8.0 still passes and serves; they are accepted here,
+ * and their writer rules (nemar-process `dataquality.problems`) are not yet run again.
  *
  * WHAT IS TRUSTED. Nothing a job wrote is taken on its word: the dataset summary must be one entry, keyed by
  * the stamp's recipe; its identity must be the stamp's; its `record_sha256` must be the digest of the dataset
@@ -38,6 +43,7 @@ import {
   metricPlugin,
   recordChecks,
 } from "../../../shared/contract/data-quality.js";
+import { QUALITY_DIRECTIONS } from "../../../shared/contract/quality-inventory.js";
 import { QUALITY_RELATIVE_LOCATION_SOURCE } from "../../../shared/contract/quality-route.js";
 import { readIJson, sha256HexOfBytes } from "../../../shared/contract/view-digest.js";
 import { PIPELINE_TERMS, type PipelineTermId } from "./compute-pipeline-eligibility.js";
@@ -47,7 +53,7 @@ import { PIPELINE_TERMS, type PipelineTermId } from "./compute-pipeline-eligibil
 const unicode = (source: string): RegExp => new RegExp(source, "u");
 
 /**
- * The neuroschema 0.6.0 patterns this file checks, compiled as Ajv compiles them (the `u` flag). Each
+ * The neuroschema 0.8.0 patterns this file checks, compiled as Ajv compiles them (the `u` flag). Each
  * `source` equals the vendored bundle's pattern's (the contract test compares them), so a re-vendor that
  * changes one fails until it is copied here.
  */
@@ -61,6 +67,11 @@ export const QUALITY_PATTERNS = Object.freeze({
   viewKey: unicode(String.raw`^[a-z][a-z0-9_]{0,63}$(?!\n)`),
   kindName: unicode(String.raw`^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+$(?!\n)`),
   pluginName: unicode(String.raw`^[A-Za-z][A-Za-z0-9_-]{0,63}$(?!\n)`),
+  stepId: unicode(String.raw`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$(?!\n)`),
+  /** `categoricalSummary` `classifier` and each of its `categories`: printable ASCII, no space at either end. */
+  printableAscii: unicode(String.raw`^[!-~](?:[ -~]*[!-~])?$(?!\n)`),
+  /** `categoricalSummary`: a classifier spelled like ICLabel must be ICLabel. */
+  iclabelLookalike: unicode(String.raw`^[IiLl1|][Cc][IiLl1|][Aa][Bb][Ee][IiLl1|]$(?!\n)`),
 });
 
 /** Code points, as JSON Schema's `minLength` and `maxLength` count them. */
@@ -85,6 +96,7 @@ const recipeId = text(P.recipeId);
 const version = text(P.version);
 const sha256 = text(P.sha256);
 const failureCode = text(P.failureCode);
+const stepId = text(P.stepId);
 const metricName = text(P.metricName, 0, 128);
 const relativeLocation = text(P.relativeLocation, 1, 1024);
 const unit = text(null, 1, 32);
@@ -105,10 +117,11 @@ export const CheckpointCountsSchema = z
 
 // --- The dataset summary -------------------------------------------------------------------------------
 
-/** `dataQuality#/$defs/distribution`. */
+/** `dataQuality#/$defs/distribution`; `of` (0.8.0) is the coverage denominator. */
 export const DistributionSchema = z
   .object({
     n: int53,
+    of: int53.optional(),
     unit,
     description: description.optional(),
     min: nullableNumber,
@@ -126,14 +139,72 @@ export const DistributionSchema = z
   })
   .strict();
 
-/** `dataQuality#/$defs/notProcessed`. */
+/** `dataQuality#/$defs/notProcessed`; `step` (0.8.0) is optional. */
 export const NotProcessedSchema = z
   .object({
     path: relativeLocation,
     status: z.enum(["failed", "skipped"]),
     code: failureCode,
+    step: stepId.nullable().optional(),
   })
   .strict();
+
+/** The most `not_processed_counts` rows a summary carries (neuroschema 0.8.0). */
+export const NOT_PROCESSED_COUNTS_MAX = 64;
+
+/** `dataQuality#/$defs/notProcessedCount` (0.8.0). */
+export const NotProcessedCountSchema = z
+  .object({
+    status: z.enum(["failed", "skipped"]),
+    code: failureCode,
+    step: stepId.nullable(),
+    count: z.number().int().min(1).max(JSON_SAFE_INTEGER),
+  })
+  .strict();
+
+/** ICLabel's seven classes, in ICLabel's order and spelling (neuroschema 0.8.0 `categoricalSummary`). */
+export const ICLABEL_CATEGORIES = Object.freeze([
+  "Brain",
+  "Muscle",
+  "Eye",
+  "Heart",
+  "Line Noise",
+  "Channel Noise",
+  "Other",
+] as const);
+
+/**
+ * `dataQuality#/$defs/categoricalSummary` (0.8.0): the class totals of one categorical metric over a run.
+ * Its three conditionals: an `ICLabel` classifier has ICLabel's categories; a classifier spelled like
+ * ICLabel (case, or I, l, 1 and | for one another) is `ICLabel`; `mean_summed_variance_pct` is omitted when
+ * `n` is 0 and present (an array or null) otherwise. That the arrays have one entry per category is a
+ * writer rule, not the schema's.
+ */
+export const CategoricalSummarySchema = z
+  .object({
+    classifier: text(P.printableAscii, 1, 64).nullable(),
+    categories: z
+      .array(text(P.printableAscii, 0, 128))
+      .min(1)
+      .max(64),
+    counts: z.array(int53).min(1).max(64),
+    mean_summed_variance_pct: z.array(finite).min(1).max(64).nullable().optional(),
+    n: int53,
+    unit,
+    description,
+  })
+  .strict()
+  .refine(
+    (c) =>
+      c.classifier !== "ICLabel" ||
+      (c.categories.length === ICLABEL_CATEGORIES.length &&
+        c.categories.every((name, i) => name === ICLABEL_CATEGORIES[i])),
+  )
+  .refine(
+    (c) =>
+      c.classifier === null || !P.iclabelLookalike.test(c.classifier) || c.classifier === "ICLabel",
+  )
+  .refine((c) => (c.n === 0) === (c.mean_summed_variance_pct === undefined));
 
 /** `dataQuality#/$defs/datasetRecipeSummary`. */
 export const DatasetRecipeSummarySchema = z
@@ -148,9 +219,16 @@ export const DatasetRecipeSummarySchema = z
     observed_range: z.record(metricName, RangeSchema),
     not_processed: z.array(NotProcessedSchema).max(NOT_PROCESSED_MAX),
     not_processed_truncated: int53,
+    categorical: z.record(metricName, CategoricalSummarySchema).optional(),
+    not_processed_counts: z.array(NotProcessedCountSchema).max(NOT_PROCESSED_COUNTS_MAX).optional(),
+    not_processed_counts_omitted: z.literal(true).optional(),
   })
   .strict()
-  .refine(paired);
+  .refine(paired)
+  // Rows left out for overflow and rows written exclude each other.
+  .refine(
+    (e) => e.not_processed_counts_omitted === undefined || e.not_processed_counts === undefined,
+  );
 
 export type DatasetRecipeSummary = z.infer<typeof DatasetRecipeSummarySchema>;
 
@@ -427,13 +505,14 @@ export function qualityEntriesOf(
 const PluginRefSchema = z.object({ name: text(P.pluginName), version }).strict();
 const RecipeRefSchema = z.object({ name: recipeId, version }).strict();
 
-/** `qualityMetric`: exactly one producer, a plugin or a recipe. */
+/** `qualityMetric`: exactly one producer, a plugin or a recipe; `direction` (0.8.0) is optional. */
 export const QualityMetricSchema = z
   .object({
     value: nullableNumber,
     unit,
     description,
     bounds: RangeSchema.optional(),
+    direction: z.enum(QUALITY_DIRECTIONS).optional(),
     plugin: PluginRefSchema.optional(),
     recipe: RecipeRefSchema.optional(),
   })

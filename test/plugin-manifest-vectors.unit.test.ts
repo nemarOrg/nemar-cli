@@ -1,7 +1,8 @@
 /**
  * `shared/contract/plugin-manifest-vectors.json`: plugin manifests and the verdicts nemar-cli gives them, for
  * nemar-process to replay against its byte copy of `plugin-manifest.schema.json` and its port of
- * `pluginManifestProblem` (ADR 0134 decision 6, ADR 0137 decision 4, epic #2324 phases 5 N1 and N1b).
+ * `pluginManifestProblem` (ADR 0134 decision 6, ADR 0137 decision 4, epic #2324 phases 5 N1 and N1b;
+ * version 2 of the manifest, ADR 0146 decision 10, epic #2524 phase 2a.3).
  *
  * The file is what this test computes from the cases below: the schema verdict (Ajv on the shared JSON
  * Schema and zod must agree) and, for a manifest the schema accepts, the rule word of
@@ -20,6 +21,14 @@ import {
   pluginManifestProblem,
 } from "../shared/contract/plugin-manifest";
 import manifestSchema from "../shared/contract/plugin-manifest.schema.json";
+
+/** The four members version 2 requires of every metric, for the cases that are about something else. */
+const V2 = {
+  axis: "signal",
+  level: "recording",
+  direction: "none",
+  interpretation: "descriptive",
+} as const;
 
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 ajv.addSchema(manifestSchema);
@@ -41,6 +50,21 @@ const quality = (): PluginManifest => ({
         description: "Share of components ICLabel calls brain.",
         bounds: { min: 0, max: 100 },
         headline: true,
+        axis: "signal",
+        level: "recording",
+        direction: "higher_better",
+        interpretation: "descriptive",
+      },
+    },
+    categorical: {
+      "nemar-quality:dominantClass": {
+        from_view: "icclasses",
+        unit: "components",
+        description: "Independent components counted by their most probable ICLabel class.",
+        axis: "signal",
+        level: "component",
+        direction: "none",
+        interpretation: "descriptive",
       },
     },
     views: {
@@ -97,6 +121,7 @@ const CASES: Array<[string, unknown]> = [
     "metrics_only_valid",
     edit(quality, (m) => {
       m.outputs.views = {};
+      Reflect.deleteProperty(m.outputs, "categorical");
     }),
   ],
   [
@@ -105,6 +130,7 @@ const CASES: Array<[string, unknown]> = [
       m.outputs.metrics["nemar-quality:percentBrainComponents"] = {
         unit: "%",
         description: "x",
+        ...V2,
         bounds: { min: 100, max: 0 },
       };
     }),
@@ -115,6 +141,7 @@ const CASES: Array<[string, unknown]> = [
       m.outputs.metrics["nemar-quality:percentBrainComponents"] = {
         unit: "%",
         description: "x",
+        ...V2,
         bounds: { min: 0, max: null },
       };
     }),
@@ -125,6 +152,7 @@ const CASES: Array<[string, unknown]> = [
       m.outputs.metrics["nemar-quality:percentBrainComponents"] = {
         unit: "%",
         description: "x",
+        ...V2,
         bounds: { min: 50, max: 50 },
       };
     }),
@@ -138,33 +166,33 @@ const CASES: Array<[string, unknown]> = [
   [
     "metric_not_prefixed",
     edit(quality, (m) => {
-      m.outputs.metrics = { percentBrainComponents: { unit: "%", description: "x" } };
+      m.outputs.metrics = { percentBrainComponents: { unit: "%", description: "x", ...V2 } };
     }),
   ],
   [
     "metric_prefixed_by_another_plugin",
     edit(quality, (m) => {
-      m.outputs.metrics = { "nemar-spectrum:alphaPeak": { unit: "Hz", description: "x" } };
+      m.outputs.metrics = { "nemar-spectrum:alphaPeak": { unit: "Hz", description: "x", ...V2 } };
     }),
   ],
   [
     "metric_prefix_extends_the_name",
     edit(quality, (m) => {
-      m.outputs.metrics = { "nemar-qualityx:share": { unit: "%", description: "x" } };
+      m.outputs.metrics = { "nemar-qualityx:share": { unit: "%", description: "x", ...V2 } };
     }),
   ],
   [
     "bounds_reversed_before_metric_not_prefixed",
     edit(quality, (m) => {
       m.outputs.metrics = {
-        share: { unit: "%", description: "x", bounds: { min: 1, max: 0 } },
+        share: { unit: "%", description: "x", ...V2, bounds: { min: 1, max: 0 } },
       };
     }),
   ],
   [
     "metric_suffix_starts_with_a_digit",
     edit(quality, (m) => {
-      m.outputs.metrics = { "nemar-quality:9x": { unit: "%", description: "x" } };
+      m.outputs.metrics = { "nemar-quality:9x": { unit: "%", description: "x", ...V2 } };
     }),
   ],
   [
@@ -173,6 +201,7 @@ const CASES: Array<[string, unknown]> = [
       (m.outputs.metrics as Loose)["nemar-quality:line.noise"] = {
         unit: "dB",
         description: "x",
+        ...V2,
       };
     }),
   ],
@@ -300,6 +329,165 @@ const CASES: Array<[string, unknown]> = [
     }),
   ],
   [
+    "manifest_format_v1",
+    edit(quality, (m) => {
+      (m as Loose).format = "nemar.plugin-manifest.v1";
+    }),
+  ],
+  [
+    "metric_without_axis",
+    edit(quality, (m) => {
+      Reflect.deleteProperty(m.outputs.metrics["nemar-quality:percentBrainComponents"], "axis");
+    }),
+  ],
+  [
+    "metric_without_level",
+    edit(quality, (m) => {
+      Reflect.deleteProperty(m.outputs.metrics["nemar-quality:percentBrainComponents"], "level");
+    }),
+  ],
+  [
+    "metric_without_direction",
+    edit(quality, (m) => {
+      Reflect.deleteProperty(
+        m.outputs.metrics["nemar-quality:percentBrainComponents"],
+        "direction",
+      );
+    }),
+  ],
+  [
+    "metric_without_interpretation",
+    edit(quality, (m) => {
+      Reflect.deleteProperty(
+        m.outputs.metrics["nemar-quality:percentBrainComponents"],
+        "interpretation",
+      );
+    }),
+  ],
+  [
+    "metric_axis_metadata",
+    edit(quality, (m) => {
+      (m.outputs.metrics["nemar-quality:percentBrainComponents"] as unknown as Loose).axis =
+        "metadata";
+    }),
+  ],
+  [
+    "metric_level_dataset",
+    edit(quality, (m) => {
+      (m.outputs.metrics["nemar-quality:percentBrainComponents"] as unknown as Loose).level =
+        "dataset";
+    }),
+  ],
+  [
+    "metric_direction_up",
+    edit(quality, (m) => {
+      (m.outputs.metrics["nemar-quality:percentBrainComponents"] as unknown as Loose).direction =
+        "up";
+    }),
+  ],
+  [
+    "metric_direction_lower_better",
+    edit(quality, (m) => {
+      m.outputs.metrics["nemar-quality:percentBrainComponents"].direction = "lower_better";
+    }),
+  ],
+  [
+    "metric_interpretation_unknown",
+    edit(quality, (m) => {
+      (
+        m.outputs.metrics["nemar-quality:percentBrainComponents"] as unknown as Loose
+      ).interpretation = "threshold";
+    }),
+  ],
+  [
+    "interpretation_unearned_normed",
+    edit(quality, (m) => {
+      m.outputs.metrics["nemar-quality:percentBrainComponents"].interpretation = "normed";
+    }),
+  ],
+  [
+    "interpretation_unearned_criterion",
+    edit(quality, (m) => {
+      m.outputs.metrics["nemar-quality:percentBrainComponents"].interpretation = "criterion";
+    }),
+  ],
+  [
+    "interpretation_unearned_categorical",
+    edit(quality, (m) => {
+      const total = m.outputs.categorical?.["nemar-quality:dominantClass"];
+      if (total) total.interpretation = "normed";
+    }),
+  ],
+  [
+    "metric_not_prefixed_before_interpretation_unearned",
+    edit(quality, (m) => {
+      m.outputs.metrics = {
+        share: { unit: "%", description: "x", ...V2, interpretation: "normed" },
+      };
+    }),
+  ],
+  [
+    "categorical_empty",
+    edit(quality, (m) => {
+      m.outputs.categorical = {};
+    }),
+  ],
+  [
+    "categorical_unknown_key",
+    edit(quality, (m) => {
+      (m.outputs.categorical?.["nemar-quality:dominantClass"] as unknown as Loose).extra = 1;
+    }),
+  ],
+  [
+    "categorical_direction_higher_better",
+    edit(quality, (m) => {
+      (m.outputs.categorical?.["nemar-quality:dominantClass"] as unknown as Loose).direction =
+        "higher_better";
+    }),
+  ],
+  [
+    "categorical_without_from_view",
+    edit(quality, (m) => {
+      const total = m.outputs.categorical?.["nemar-quality:dominantClass"];
+      if (total) Reflect.deleteProperty(total, "from_view");
+    }),
+  ],
+  [
+    "categorical_not_prefixed",
+    edit(quality, (m) => {
+      const total = m.outputs.categorical?.["nemar-quality:dominantClass"];
+      if (total) m.outputs.categorical = { dominantClass: total };
+    }),
+  ],
+  [
+    "categorical_view_undeclared",
+    edit(quality, (m) => {
+      const total = m.outputs.categorical?.["nemar-quality:dominantClass"];
+      if (total) total.from_view = "spectrum";
+    }),
+  ],
+  [
+    "categorical_view_not_categorical",
+    edit(quality, (m) => {
+      const view = m.outputs.views.icclasses;
+      if (view) view.kind = "nemar.histogram";
+    }),
+  ],
+  [
+    "categorical_view_other_kind_version",
+    edit(quality, (m) => {
+      const view = m.outputs.views.icclasses;
+      if (view) view.kind_version = 2;
+    }),
+  ],
+  [
+    "categorical_name_taken",
+    edit(quality, (m) => {
+      const total = m.outputs.categorical?.["nemar-quality:dominantClass"];
+      if (total) m.outputs.categorical = { "nemar-quality:percentBrainComponents": total };
+    }),
+  ],
+  [
     "entry_not_a_module_path",
     edit(quality, (m) => {
       m.entry = "nemar_process/plugins";
@@ -353,6 +541,27 @@ describe("plugin manifest vectors", () => {
       expect(v.find((c) => c.name === refused)?.schema_valid, refused).toBe(false);
     }
     for (const refused of [
+      "manifest_format_v1",
+      "metric_without_axis",
+      "metric_without_level",
+      "metric_without_direction",
+      "metric_without_interpretation",
+      "metric_axis_metadata",
+      "metric_level_dataset",
+      "metric_direction_up",
+      "metric_interpretation_unknown",
+      "categorical_empty",
+      "categorical_unknown_key",
+      "categorical_direction_higher_better",
+      "categorical_without_from_view",
+    ]) {
+      expect(v.find((c) => c.name === refused)?.schema_valid, refused).toBe(false);
+    }
+    expect(v.find((c) => c.name === "metric_direction_lower_better")).toMatchObject({
+      schema_valid: true,
+      problem: null,
+    });
+    for (const refused of [
       "view_role_unit_over_cap",
       "view_role_unit_empty",
       "view_recipe_role_with_unit",
@@ -394,6 +603,26 @@ describe("plugin manifest vectors", () => {
     expect(v("metric_prefix_extends_the_name")?.problem).toBe("metric_not_prefixed");
     expect(v("plugin_without_output")?.problem).toBe("plugin_without_output");
     expect(v("bounds_equal")).toMatchObject({ schema_valid: true, problem: null });
+    expect(v("metric_not_prefixed_before_interpretation_unearned")?.problem).toBe(
+      "metric_not_prefixed",
+    );
+    for (const name of [
+      "interpretation_unearned_normed",
+      "interpretation_unearned_criterion",
+      "interpretation_unearned_categorical",
+    ]) {
+      expect(v(name), name).toMatchObject({
+        schema_valid: true,
+        problem: "interpretation_unearned",
+      });
+    }
+    expect(v("categorical_not_prefixed")?.problem).toBe("metric_not_prefixed");
+    expect(v("categorical_view_undeclared")?.problem).toBe("categorical_view_undeclared");
+    expect(v("categorical_name_taken")?.problem).toBe("categorical_name_taken");
+    expect(v("categorical_view_not_categorical")?.problem).toBe("categorical_view_not_categorical");
+    expect(v("categorical_view_other_kind_version")?.problem).toBe(
+      "categorical_view_not_categorical",
+    );
   });
 
   test("a manifest is judged by #/$defs/PluginManifest: the document root accepts what it refuses", () => {

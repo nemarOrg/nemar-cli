@@ -1,7 +1,7 @@
 {
   "format": "nemar.quality-verdicts.v1",
   "spec": "docs/quality-axes.md",
-  "description": "Quality states, item results, provenance blocks and quality namespaces with jsonschema's verdicts, for an implementation that checks them with another engine. schema is a path under schema/. Each verdict is on the binary64 reading of the instance, as JSON.parse reads it. Only valid binds an implementation; errors list each failing keyword and instance path jsonschema reports.",
+  "description": "Quality states, item results, provenance blocks, quality namespaces and the signal axis members of dataQuality and qualityMetric with jsonschema's verdicts, for an implementation that checks them with another engine. schema is a path under schema/. Each verdict is on the binary64 reading of the instance, as JSON.parse reads it. Only valid binds an implementation; errors list each failing keyword and instance path jsonschema reports.",
   "cases": [
     {
       "name": "state_measured",
@@ -6585,6 +6585,5681 @@
         [
           "type",
           "provenance/validator"
+        ]
+      ]
+    },
+    {
+      "name": "metric_direction_higher_better",
+      "covers": "direction higher_better.",
+      "schema": "definitions/qualityMetric.schema.json",
+      "instance": {
+        "value": 93.2,
+        "unit": "%",
+        "description": "Share of samples kept after bad-window rejection.",
+        "bounds": {
+          "min": 0,
+          "max": 100
+        },
+        "recipe": {
+          "name": "nemar-floor",
+          "version": "1.0.0"
+        },
+        "direction": "higher_better"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "metric_direction_lower_better",
+      "covers": "direction lower_better.",
+      "schema": "definitions/qualityMetric.schema.json",
+      "instance": {
+        "value": 93.2,
+        "unit": "%",
+        "description": "Share of samples kept after bad-window rejection.",
+        "bounds": {
+          "min": 0,
+          "max": 100
+        },
+        "recipe": {
+          "name": "nemar-floor",
+          "version": "1.0.0"
+        },
+        "direction": "lower_better"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "metric_direction_none",
+      "covers": "direction none.",
+      "schema": "definitions/qualityMetric.schema.json",
+      "instance": {
+        "value": 93.2,
+        "unit": "%",
+        "description": "Share of samples kept after bad-window rejection.",
+        "bounds": {
+          "min": 0,
+          "max": 100
+        },
+        "recipe": {
+          "name": "nemar-floor",
+          "version": "1.0.0"
+        },
+        "direction": "none"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "metric_no_direction",
+      "covers": "No direction: optional.",
+      "schema": "definitions/qualityMetric.schema.json",
+      "instance": {
+        "value": 93.2,
+        "unit": "%",
+        "description": "Share of samples kept after bad-window rejection.",
+        "bounds": {
+          "min": 0,
+          "max": 100
+        },
+        "recipe": {
+          "name": "nemar-floor",
+          "version": "1.0.0"
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "metric_direction_up",
+      "covers": "direction up.",
+      "schema": "definitions/qualityMetric.schema.json",
+      "instance": {
+        "value": 93.2,
+        "unit": "%",
+        "description": "Share of samples kept after bad-window rejection.",
+        "bounds": {
+          "min": 0,
+          "max": 100
+        },
+        "recipe": {
+          "name": "nemar-floor",
+          "version": "1.0.0"
+        },
+        "direction": "up"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "enum",
+          "direction"
+        ]
+      ]
+    },
+    {
+      "name": "signal_summary_members",
+      "covers": "The dataset example: coverage, class totals, steps and step counts.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "signal_summary_before_0_8_0",
+      "covers": "A summary stored before 0.8.0, with none of the members.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed"
+              }
+            ],
+            "not_processed_truncated": 0
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate"
+              }
+            ],
+            "not_processed_truncated": 0
+          }
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "signal_of_negative",
+      "covers": "Coverage of -1.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": -1,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "minimum",
+          "recipes/nemar-floor/distributions/percentGoodChannels/of"
+        ]
+      ]
+    },
+    {
+      "name": "signal_category_trailing_space",
+      "covers": "A category ending in a space, under a classifier that leaves them open.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "mine",
+                "categories": [
+                  "Brain ",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "pattern",
+          "recipes/nemar-ica/categorical/nemar-quality:dominantClass/categories/0"
+        ]
+      ]
+    },
+    {
+      "name": "signal_iclabel_categories",
+      "covers": "ICLabel with a category it does not have.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Unknown"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "const",
+          "recipes/nemar-ica/categorical/nemar-quality:dominantClass/categories"
+        ]
+      ]
+    },
+    {
+      "name": "signal_classifier_null",
+      "covers": "Class totals no classifier produced, without variance.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": null,
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": null,
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "signal_not_processed_counts_64",
+      "covers": "64 not-processed rows.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "signal_not_processed_counts_65",
+      "covers": "65 not-processed rows.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "maxItems",
+          "recipes/nemar-floor/not_processed_counts"
+        ]
+      ]
+    },
+    {
+      "name": "signal_step_null",
+      "covers": "A not-processed entry and row with no step.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": null
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": null,
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "signal_nothing_summed",
+      "covers": "Class totals with no recording summed and no variance member.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "n": 0,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "signal_variance_when_nothing_summed",
+      "covers": "A variance member, even null, with no recording summed.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ]
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "mean_summed_variance_pct": null,
+                "n": 0,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "not",
+          "recipes/nemar-ica/categorical/nemar-quality:dominantClass"
+        ]
+      ]
+    },
+    {
+      "name": "signal_rows_omitted_for_overflow",
+      "covers": "Rows left out for overflow, marked.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts_omitted": true
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "signal_rows_and_omitted_marker",
+      "covers": "The overflow marker beside the rows.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ],
+            "not_processed_counts_omitted": true
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "not",
+          "recipes/nemar-floor"
+        ]
+      ]
+    },
+    {
+      "name": "signal_checkpoints_member",
+      "covers": "A checkpoints member: per-checkpoint counts live in processing.",
+      "schema": "extensions/dataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "recipes": {
+          "nemar-floor": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "433eb6f8f5470636db100d3318caf6b1b4496ee60d2f177da428b7a31df6e047",
+            "counts": {
+              "passed": 17,
+              "failed": 1,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "percentGoodChannels": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of channels kept after bad-channel rejection.",
+                "min": 85.1,
+                "median": 97.3,
+                "max": 100.0,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    16
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "percentGoodSamples": {
+                "n": 17,
+                "of": 18,
+                "unit": "%",
+                "description": "Share of samples kept after bad-window rejection.",
+                "min": 81.5,
+                "median": 94.9,
+                "max": 99.1,
+                "histogram": {
+                  "edges": [
+                    0,
+                    10,
+                    20,
+                    30,
+                    40,
+                    50,
+                    60,
+                    70,
+                    80,
+                    90,
+                    100
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    14
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseBeforeDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency before line-noise removal.",
+                "min": 7.5,
+                "median": 14.2,
+                "max": 26.4,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    3,
+                    6,
+                    5,
+                    3,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "lineNoiseAfterDb": {
+                "n": 17,
+                "of": 18,
+                "unit": "dB",
+                "description": "Line-noise magnitude at the power-line frequency after line-noise removal.",
+                "min": -2.6,
+                "median": 2.1,
+                "max": 6.3,
+                "histogram": {
+                  "edges": [
+                    -10,
+                    -5,
+                    0,
+                    5,
+                    10,
+                    15,
+                    20,
+                    30,
+                    40
+                  ],
+                  "counts": [
+                    0,
+                    3,
+                    12,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "percentGoodChannels": {
+                "min": 85.1,
+                "max": 100.0
+              },
+              "percentGoodSamples": {
+                "min": 81.5,
+                "max": 99.1
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              }
+            ],
+            "checkpoints": {
+              "import": {
+                "passed": 17,
+                "failed": 1,
+                "skipped": 0,
+                "total": 18
+              }
+            }
+          },
+          "nemar-ica": {
+            "recipe_version": "1.0.0-b1",
+            "dataset_version": "1.0.4",
+            "input_kind": "zarr",
+            "profile": "serving",
+            "record_sha256": "62b17f0b3e9826e9de4000300da6aeeec93d3e66ae37b281cd9e30ebce063396",
+            "counts": {
+              "passed": 16,
+              "failed": 2,
+              "skipped": 0,
+              "total": 18
+            },
+            "distributions": {
+              "icaRank": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Rank of the data the decomposition ran on.",
+                "min": 55,
+                "median": 62.0,
+                "max": 64,
+                "histogram": {
+                  "edges": [
+                    0,
+                    8,
+                    16,
+                    24,
+                    32,
+                    40,
+                    48,
+                    56,
+                    64
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    15
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              },
+              "icaIterations": {
+                "n": 16,
+                "of": 18,
+                "unit": "count",
+                "description": "Iterations the decomposition took to converge.",
+                "min": 388,
+                "median": 473.0,
+                "max": 1000,
+                "histogram": {
+                  "edges": [
+                    0,
+                    50,
+                    100,
+                    250,
+                    500,
+                    1000,
+                    2000
+                  ],
+                  "counts": [
+                    0,
+                    0,
+                    0,
+                    9,
+                    5,
+                    2
+                  ],
+                  "underflow": 0,
+                  "overflow": 0
+                }
+              }
+            },
+            "observed_range": {
+              "icaRank": {
+                "min": 55,
+                "max": 64
+              }
+            },
+            "categorical": {
+              "nemar-quality:dominantClass": {
+                "classifier": "ICLabel",
+                "categories": [
+                  "Brain",
+                  "Muscle",
+                  "Eye",
+                  "Heart",
+                  "Line Noise",
+                  "Channel Noise",
+                  "Other"
+                ],
+                "counts": [
+                  402,
+                  118,
+                  57,
+                  9,
+                  21,
+                  38,
+                  379
+                ],
+                "mean_summed_variance_pct": [
+                  58.4,
+                  15.1,
+                  10.6,
+                  0.6,
+                  2.2,
+                  3.4,
+                  9.7
+                ],
+                "n": 16,
+                "unit": "components",
+                "description": "Independent components counted by their most probable ICLabel class, summed over the recordings."
+              }
+            },
+            "not_processed": [
+              {
+                "path": "sub-002/eeg/sub-002_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load"
+              },
+              {
+                "path": "sub-013/eeg/sub-013_task-FaceRecognition_eeg.set",
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica"
+              }
+            ],
+            "not_processed_truncated": 0,
+            "not_processed_counts": [
+              {
+                "status": "failed",
+                "code": "load_failed",
+                "step": "load",
+                "count": 1
+              },
+              {
+                "status": "failed",
+                "code": "ica_degenerate",
+                "step": "ica",
+                "count": 1
+              }
+            ]
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "additionalProperties",
+          "recipes/nemar-floor"
         ]
       ]
     }

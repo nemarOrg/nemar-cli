@@ -1,7 +1,7 @@
 {
   "format": "nemar.quality-inventory.v1",
   "item_set_version": "1.0.0",
-  "neuroschema_version": "0.7.0",
+  "neuroschema_version": "0.8.0",
   "producers": {
     "nemar-floor": {
       "kind": "recipe",

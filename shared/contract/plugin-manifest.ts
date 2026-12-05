@@ -1,18 +1,29 @@
 /**
- * The quality plugin manifest, `nemar.plugin-manifest.v1` (ADR 0134 decisions 6 and 9 as refined by ADR 0137
- * decision 4, epic #2324): what a plugin declares before it runs. A plugin is a Python module; its manifest
- * names it, its version, the module to load, the checkpoint it belongs to, what it reads, its fixed
- * parameters, and the metrics and views it writes. Declared once here; nemar-process loads plugins and copies
- * `plugin-manifest.schema.json` byte for byte. Version 1 is edited in place (ADR 0137 decision 4): it was
- * never published or pinned outside the epic.
+ * The quality plugin manifest, `nemar.plugin-manifest.v2` (ADR 0134 decisions 6 and 9, ADR 0137 decision 4,
+ * ADR 0146 decision 10; epics #2324 and #2524): what a plugin declares before it runs. A plugin is a Python
+ * module; its manifest names it, its version, the module to load, the checkpoint it belongs to, what it
+ * reads, its fixed parameters, and the metrics, class totals and views it writes. Declared once here;
+ * nemar-process loads plugins and copies `plugin-manifest.schema.json` byte for byte.
  *
- * A declared metric without `headline`, with a run's `value` (a number or null) and the plugin's
- * `{name, version}`, is a valid neuroschema `qualityMetric`: its `bounds` are the valid range the plugin
- * declares for the value, not a quality threshold. `headline` lives in the manifest only: it says the
- * metric is also written to the record's `summaryMetrics`, and is never part of a `qualityMetric`. A
- * plugin's metric is named `<plugin>:<name>` with its own name as the prefix (`metric_not_prefixed`); the
- * name grammar is neuroschema's `metricName`, and a plugin's name is neuroschema's `plugin.name`, the
- * grammar of a metric name's prefix.
+ * Why version 2: version 1 was edited in place while it was unpublished (ADR 0137 decision 4), but it
+ * shipped in nemar-cli 0.10.44 and nemar-process pins it byte for byte, and the manifest is closed, so a v1
+ * reader refuses any new member. Version 2 makes each metric declare its `axis`, `level`, `direction` and
+ * `interpretation`, all four required (ADR 0146 decision 10: a plugin metric enters an axis by declaring
+ * them, and enters as `descriptive`). Version 1 is not kept: both plugins are NEMAR's and move together.
+ *
+ * A declared metric without `headline`, `axis`, `level` and `interpretation`, with a run's `value` (a number
+ * or null) and the plugin's `{name, version}`, is a valid neuroschema 0.8.0 `qualityMetric` (`direction` is
+ * a `qualityMetric` member from 0.8.0): its `bounds` are the valid range the plugin declares for the value,
+ * not a quality threshold. `headline` says the metric is also written to the record's `summaryMetrics`;
+ * `axis`, `level` and `interpretation` live in the manifest only. A plugin's metric is named
+ * `<plugin>:<name>` with its own name as the prefix (`metric_not_prefixed`); the name grammar is
+ * neuroschema's `metricName`, and a plugin's name is neuroschema's `plugin.name`, the grammar of a metric
+ * name's prefix.
+ *
+ * `outputs.categorical` (optional) declares the class totals a run sums from one of the plugin's own views
+ * (neuroschema 0.8.0 `datasetRecipeSummary.categorical`, keyed by metric name): `from_view` names the view
+ * whose per-recording content is summed, so the name has one producer. Its direction is always `none`, and
+ * the view must be of a kind whose content holds classes (`PLUGIN_CATEGORICAL_KINDS`).
  *
  * A view is data a browser draws, never an image (ADR 0137): a kind and its version from the neuroschema
  * view registry, a caption, and its roles. A role is either produced by the plugin (a format, a byte cap
@@ -35,7 +46,29 @@
 import { z } from "zod";
 
 /** The format word every manifest carries. */
-export const PLUGIN_MANIFEST_FORMAT = "nemar.plugin-manifest.v1";
+export const PLUGIN_MANIFEST_FORMAT = "nemar.plugin-manifest.v2";
+
+/**
+ * The axes a plugin metric may belong to (ADR 0146 decision 10): metadata items are checked by NEMAR's
+ * metadata checker, never by a plugin.
+ */
+export const PLUGIN_METRIC_AXES = ["signal", "annotation"] as const;
+
+/** The level a plugin metric describes: the inventory's levels without `dataset`. */
+export const PLUGIN_METRIC_LEVELS = ["recording", "channel", "component", "event"] as const;
+
+/**
+ * Whether a larger value is better: neuroschema 0.8.0 `qualityMetric.direction`, word for word the
+ * inventory's `QUALITY_DIRECTIONS` (a test holds the three lists equal).
+ */
+export const PLUGIN_METRIC_DIRECTIONS = ["higher_better", "lower_better", "none"] as const;
+
+/**
+ * How a metric's value may be read (ADR 0146 decision 10): `descriptive` (a measurement), `normed` (against
+ * a reference snapshot) or `criterion` (against a threshold an ADR or the attainment RFC sets). The schema
+ * admits all three; `interpretation_unearned` refuses all but `descriptive` until an ADR lifts it.
+ */
+export const PLUGIN_METRIC_INTERPRETATIONS = ["descriptive", "normed", "criterion"] as const;
 
 /** The checkpoints a plugin may belong to: plugins run at `quality` (ADR 0137 decision 1). */
 export const PLUGIN_CHECKPOINTS = ["quality"] as const;
@@ -47,6 +80,19 @@ export const PLUGIN_VIEW_MAX_BYTES = 4_194_304;
 export const PLUGIN_MANIFEST_MAX_BYTES = 65_536;
 
 export const PLUGIN_MAX_METRICS = 64;
+/** The most class totals a plugin declares (`outputs.categorical`). */
+export const PLUGIN_MAX_CATEGORICAL = 16;
+
+/**
+ * The view kinds a class total can be summed from: those whose content holds classes and their counts
+ * (`content.nemar.ic-classes.v1`, the content `categoricalSummary` sums). The view registry has no
+ * "categorical" flag, so the list is declared here and held to the registry by
+ * test/plugin-manifest-contract.unit.test.ts (each kind is registered with that content, and no other
+ * registered kind has it). A kind and its version: another version's content is not known to hold classes.
+ */
+export const PLUGIN_CATEGORICAL_KINDS = Object.freeze([
+  Object.freeze({ kind: "nemar.ic-classes", kind_version: 1 }),
+] as const);
 export const PLUGIN_MAX_VIEWS = 16;
 export const PLUGIN_MAX_VIEW_ROLES = 8;
 /** At most two dimensions, rows then columns: a role is a table or a JSON document. */
@@ -118,13 +164,37 @@ const parameterValue = z.union([
 
 const rangeSchema = z.object({ min: z.number().nullable(), max: z.number().nullable() }).strict();
 
-/** One metric a plugin writes: neuroschema `qualityMetric` without the run's value and the plugin. */
+/**
+ * One metric a plugin writes: neuroschema `qualityMetric` without the run's value and the plugin, plus the
+ * four members of version 2 (all required).
+ */
 export const PluginMetricSchema = z
   .object({
     unit: codePoints(1, 32),
     description: codePoints(1, 500),
     bounds: rangeSchema.optional(),
     headline: z.boolean().optional(),
+    axis: z.enum(PLUGIN_METRIC_AXES),
+    level: z.enum(PLUGIN_METRIC_LEVELS),
+    direction: z.enum(PLUGIN_METRIC_DIRECTIONS),
+    interpretation: z.enum(PLUGIN_METRIC_INTERPRETATIONS),
+  })
+  .strict();
+
+/**
+ * One class total a plugin declares: the per-recording content of its view `from_view` summed over a run's
+ * recordings into neuroschema 0.8.0 `categoricalSummary` (`unit` and `description` are that summary's).
+ * A class total has no better or worse, so its direction is `none`.
+ */
+export const PluginCategoricalSchema = z
+  .object({
+    from_view: z.string().regex(PLUGIN_KEY_RE),
+    unit: codePoints(1, 32),
+    description: codePoints(1, 500),
+    axis: z.enum(PLUGIN_METRIC_AXES),
+    level: z.enum(PLUGIN_METRIC_LEVELS),
+    direction: z.literal("none"),
+    interpretation: z.enum(PLUGIN_METRIC_INTERPRETATIONS),
   })
   .strict();
 
@@ -206,6 +276,16 @@ export const PluginManifestSchema = z
             PluginMetricSchema,
           )
           .refine(keyCount(0, PLUGIN_MAX_METRICS), "too many metrics"),
+        categorical: z
+          .record(
+            z.string().max(PLUGIN_METRIC_NAME_MAX).regex(PLUGIN_METRIC_RE),
+            PluginCategoricalSchema,
+          )
+          .refine(
+            keyCount(1, PLUGIN_MAX_CATEGORICAL),
+            `1 to ${PLUGIN_MAX_CATEGORICAL} class totals`,
+          )
+          .optional(),
         views: z
           .record(z.string().regex(PLUGIN_KEY_RE), PluginViewSchema)
           .refine(keyCount(0, PLUGIN_MAX_VIEWS), "too many views"),
@@ -215,6 +295,7 @@ export const PluginManifestSchema = z
   .strict();
 
 export type PluginMetric = z.infer<typeof PluginMetricSchema>;
+export type PluginCategorical = z.infer<typeof PluginCategoricalSchema>;
 export type PluginViewRole = z.infer<typeof PluginViewRoleSchema>;
 export type PluginView = z.infer<typeof PluginViewSchema>;
 export type PluginManifest = z.infer<typeof PluginManifestSchema>;
@@ -224,30 +305,53 @@ export const PLUGIN_MANIFEST_PROBLEMS = [
   "bounds_reversed",
   "plugin_without_output",
   "metric_not_prefixed",
+  "interpretation_unearned",
+  "categorical_view_undeclared",
+  "categorical_view_not_categorical",
+  "categorical_name_taken",
 ] as const;
 
 /**
  * The rules no schema states, in this order: a metric's bounds have `min <= max` when both are set
  * (`bounds_reversed`); a plugin declares at least one metric or view (`plugin_without_output`); every
- * metric is named `<plugin>:<name>` with the manifest's own name as the prefix (`metric_not_prefixed`).
- * Null when they hold.
+ * metric and class total is named `<plugin>:<name>` with the manifest's own name as the prefix
+ * (`metric_not_prefixed`); every metric and class total is `descriptive` until an ADR lifts the rule
+ * (`interpretation_unearned`, ADR 0146 decision 10); a class total's `from_view` is one of the plugin's
+ * own views (`categorical_view_undeclared`), of a kind in {@link PLUGIN_CATEGORICAL_KINDS}
+ * (`categorical_view_not_categorical`); no class total shares a name with a metric
+ * (`categorical_name_taken`). Null when they hold.
  */
 export function pluginManifestProblem(
   manifest: PluginManifest,
 ): (typeof PLUGIN_MANIFEST_PROBLEMS)[number] | null {
-  for (const metric of Object.values(manifest.outputs.metrics)) {
+  const { metrics, views } = manifest.outputs;
+  const categorical = manifest.outputs.categorical ?? {};
+  for (const metric of Object.values(metrics)) {
     const b = metric.bounds;
     if (b && b.min !== null && b.max !== null && b.min > b.max) return "bounds_reversed";
   }
-  if (
-    Object.keys(manifest.outputs.metrics).length === 0 &&
-    Object.keys(manifest.outputs.views).length === 0
-  ) {
+  if (Object.keys(metrics).length === 0 && Object.keys(views).length === 0) {
     return "plugin_without_output";
   }
   const prefix = `${manifest.name}:`;
-  for (const name of Object.keys(manifest.outputs.metrics)) {
+  for (const name of [...Object.keys(metrics), ...Object.keys(categorical)]) {
     if (!name.startsWith(prefix)) return "metric_not_prefixed";
+  }
+  for (const declared of [...Object.values(metrics), ...Object.values(categorical)]) {
+    if (declared.interpretation !== "descriptive") return "interpretation_unearned";
+  }
+  for (const total of Object.values(categorical)) {
+    if (!Object.hasOwn(views, total.from_view)) return "categorical_view_undeclared";
+  }
+  for (const total of Object.values(categorical)) {
+    const view = views[total.from_view];
+    const categoricalKind = PLUGIN_CATEGORICAL_KINDS.some(
+      (k) => k.kind === view?.kind && k.kind_version === view?.kind_version,
+    );
+    if (!categoricalKind) return "categorical_view_not_categorical";
+  }
+  for (const name of Object.keys(categorical)) {
+    if (Object.hasOwn(metrics, name)) return "categorical_name_taken";
   }
   return null;
 }

@@ -6,7 +6,7 @@
  * this whole directory lifts verbatim into a standalone @nemar/contract package
  * (follow-up: publish to npm + emit OpenAPI/JSON-Schema at api.nemar.org).
  *
- * The dataset shape conforms to neuroschema v0.7.0 (NEUROSCHEMA_VERSION),
+ * The dataset shape conforms to neuroschema v0.8.0 (NEUROSCHEMA_VERSION),
  * enforced against the vendored JSON Schema in the contract tests.
  */
 
@@ -59,7 +59,7 @@ export * from "./compute-runner.js";
 // The live progress object `nemar.progress.v1` a pipeline job reports while it runs (ADR 0134, epic
 // #2324 phase 2). Its JSON Schema is copied byte for byte by nemarOrg/nemar-process.
 export * from "./compute-progress.js";
-// The quality plugin manifest `nemar.plugin-manifest.v1` (ADR 0134, epic #2324 phase 2). Its JSON Schema
+// The quality plugin manifest `nemar.plugin-manifest.v2` (ADR 0134, ADR 0146; epics #2324 and #2524). Its JSON Schema
 // is copied byte for byte by nemarOrg/nemar-process.
 export * from "./plugin-manifest.js";
 // The standalone launcher's documents (ADR 0134 decision 8, epic #2324 phase 6): the local launch

@@ -17,6 +17,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-ica",
               "version": "1.0.0-b1"
@@ -30,6 +31,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "nemar-quality",
               "version": "0.1.0"
@@ -661,6 +663,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-ica",
               "version": "1.0.0-b1"
@@ -674,6 +677,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "evil-plugin",
               "version": "0.1.0"
@@ -1310,6 +1314,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-floor",
               "version": "1.0.0-b1"
@@ -1323,6 +1328,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "nemar-quality",
               "version": "0.1.0"
@@ -1959,6 +1965,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-ica",
               "version": "1.0.0-b1"
@@ -1972,6 +1979,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "nemar-quality",
               "version": "0.1.0"
@@ -2608,6 +2616,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-ica",
               "version": "1.0.0-b1"
@@ -2621,6 +2630,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "nemar-quality",
               "version": "0.1.0"
@@ -3252,6 +3262,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-ica",
               "version": "1.0.0-b1"
@@ -3265,6 +3276,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "nemar-quality",
               "version": "0.1.0"
@@ -3901,6 +3913,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-ica",
               "version": "1.0.0-b1"
@@ -3914,6 +3927,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "nemar-quality",
               "version": "0.1.0"
@@ -4557,6 +4571,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-ica",
               "version": "1.0.0-b1"
@@ -4570,6 +4585,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "nemar-quality",
               "version": "0.1.0"
@@ -5218,6 +5234,7 @@
             "value": 18,
             "unit": "count",
             "description": "Rank of the decomposition: one less than the good channels, for the average reference.",
+            "direction": "none",
             "recipe": {
               "name": "nemar-ica",
               "version": "1.0.0-b1"
@@ -5231,6 +5248,7 @@
               "min": 0,
               "max": 100
             },
+            "direction": "higher_better",
             "plugin": {
               "name": "evil-plugin",
               "version": "0.1.0"

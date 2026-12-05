@@ -5,7 +5,7 @@
     {
       "name": "quality_valid",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -26,7 +26,22 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -51,7 +66,7 @@
     {
       "name": "views_only_valid",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -97,7 +112,7 @@
     {
       "name": "metrics_only_valid",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -118,7 +133,11 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
             }
           },
           "views": {}
@@ -130,7 +149,7 @@
     {
       "name": "bounds_reversed",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -147,10 +166,25 @@
             "nemar-quality:percentBrainComponents": {
               "unit": "%",
               "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive",
               "bounds": {
                 "min": 100,
                 "max": 0
               }
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -175,7 +209,7 @@
     {
       "name": "bounds_open_ended",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -192,10 +226,25 @@
             "nemar-quality:percentBrainComponents": {
               "unit": "%",
               "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive",
               "bounds": {
                 "min": 0,
                 "max": null
               }
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -220,7 +269,7 @@
     {
       "name": "bounds_equal",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -237,10 +286,25 @@
             "nemar-quality:percentBrainComponents": {
               "unit": "%",
               "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive",
               "bounds": {
                 "min": 50,
                 "max": 50
               }
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -265,7 +329,7 @@
     {
       "name": "plugin_without_output",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -288,7 +352,7 @@
     {
       "name": "metric_not_prefixed",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -304,7 +368,22 @@
           "metrics": {
             "percentBrainComponents": {
               "unit": "%",
-              "description": "x"
+              "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -329,7 +408,7 @@
     {
       "name": "metric_prefixed_by_another_plugin",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -345,7 +424,22 @@
           "metrics": {
             "nemar-spectrum:alphaPeak": {
               "unit": "Hz",
-              "description": "x"
+              "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -370,7 +464,7 @@
     {
       "name": "metric_prefix_extends_the_name",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -386,7 +480,22 @@
           "metrics": {
             "nemar-qualityx:share": {
               "unit": "%",
-              "description": "x"
+              "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -411,7 +520,7 @@
     {
       "name": "bounds_reversed_before_metric_not_prefixed",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -428,10 +537,25 @@
             "share": {
               "unit": "%",
               "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive",
               "bounds": {
                 "min": 1,
                 "max": 0
               }
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -456,7 +580,7 @@
     {
       "name": "metric_suffix_starts_with_a_digit",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -472,7 +596,22 @@
           "metrics": {
             "nemar-quality:9x": {
               "unit": "%",
-              "description": "x"
+              "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -497,7 +636,7 @@
     {
       "name": "metric_name_with_a_dot",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -518,11 +657,30 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
             },
             "nemar-quality:line.noise": {
               "unit": "dB",
-              "description": "x"
+              "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -547,7 +705,7 @@
     {
       "name": "plugin_name_with_a_dot",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar.quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -568,7 +726,22 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -593,7 +766,7 @@
     {
       "name": "plugin_name_starts_with_a_digit",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "9quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -614,7 +787,22 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -639,7 +827,7 @@
     {
       "name": "unknown_top_key",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -660,7 +848,22 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -686,7 +889,7 @@
     {
       "name": "checkpoint_figures",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -707,7 +910,22 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -732,7 +950,7 @@
     {
       "name": "checkpoint_iclabel",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -753,7 +971,22 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -778,7 +1011,7 @@
     {
       "name": "outputs_figures",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_quality",
@@ -799,7 +1032,22 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {
@@ -825,7 +1073,7 @@
     {
       "name": "view_role_over_cap",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -871,7 +1119,7 @@
     {
       "name": "view_role_at_cap",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -917,7 +1165,7 @@
     {
       "name": "view_without_roles",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -951,7 +1199,7 @@
     {
       "name": "view_kind_not_namespaced",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -997,7 +1245,7 @@
     {
       "name": "view_kind_unregistered",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1043,7 +1291,7 @@
     {
       "name": "view_recipe_role_from_plugin",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1089,7 +1337,7 @@
     {
       "name": "view_role_three_dims",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1136,7 +1384,7 @@
     {
       "name": "view_role_unit_without_columns",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1183,7 +1431,7 @@
     {
       "name": "view_role_unit_at_cap",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1230,7 +1478,7 @@
     {
       "name": "view_role_unit_over_cap",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1277,7 +1525,7 @@
     {
       "name": "view_role_unit_empty",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1324,7 +1572,7 @@
     {
       "name": "view_role_unit_beside_column_units",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1382,7 +1630,7 @@
     {
       "name": "view_recipe_role_with_unit",
       "manifest": {
-        "format": "nemar.plugin-manifest.v1",
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-spectrum",
         "version": "1.0.0-b1",
         "entry": "nemar_process.plugins.nemar_spectrum",
@@ -1427,9 +1675,1393 @@
       "problem": null
     },
     {
-      "name": "entry_not_a_module_path",
+      "name": "manifest_format_v1",
       "manifest": {
         "format": "nemar.plugin-manifest.v1",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "metric_without_axis",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "metric_without_level",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "metric_without_direction",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "metric_without_interpretation",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "metric_axis_metadata",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "metadata",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "metric_level_dataset",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "dataset",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "metric_direction_up",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "up",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "metric_direction_lower_better",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "lower_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": null
+    },
+    {
+      "name": "metric_interpretation_unknown",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "threshold"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "interpretation_unearned_normed",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "normed"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "interpretation_unearned"
+    },
+    {
+      "name": "interpretation_unearned_criterion",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "criterion"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "interpretation_unearned"
+    },
+    {
+      "name": "interpretation_unearned_categorical",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "normed"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "interpretation_unearned"
+    },
+    {
+      "name": "metric_not_prefixed_before_interpretation_unearned",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "share": {
+              "unit": "%",
+              "description": "x",
+              "axis": "signal",
+              "level": "recording",
+              "direction": "none",
+              "interpretation": "normed"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "metric_not_prefixed"
+    },
+    {
+      "name": "categorical_empty",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {},
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "categorical_unknown_key",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive",
+              "extra": 1
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "categorical_direction_higher_better",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "categorical_without_from_view",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": false,
+      "problem": null
+    },
+    {
+      "name": "categorical_not_prefixed",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "metric_not_prefixed"
+    },
+    {
+      "name": "categorical_view_undeclared",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "spectrum",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "categorical_view_undeclared"
+    },
+    {
+      "name": "categorical_view_not_categorical",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.histogram",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "categorical_view_not_categorical"
+    },
+    {
+      "name": "categorical_view_other_kind_version",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 2,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "categorical_view_not_categorical"
+    },
+    {
+      "name": "categorical_name_taken",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
+        "name": "nemar-quality",
+        "version": "1.0.0-b1",
+        "entry": "nemar_process.plugins.nemar_quality",
+        "checkpoint": "quality",
+        "reads": {
+          "dataset": false,
+          "recipes": [
+            "nemar-ica"
+          ]
+        },
+        "parameters": {},
+        "outputs": {
+          "metrics": {
+            "nemar-quality:percentBrainComponents": {
+              "unit": "%",
+              "description": "Share of components ICLabel calls brain.",
+              "bounds": {
+                "min": 0,
+                "max": 100
+              },
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:percentBrainComponents": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
+            }
+          },
+          "views": {
+            "icclasses": {
+              "kind": "nemar.ic-classes",
+              "kind_version": 1,
+              "caption": "Components by ICLabel class.",
+              "roles": {
+                "histogram": {
+                  "format": "json",
+                  "max_bytes": 65536,
+                  "dims": []
+                }
+              }
+            }
+          }
+        }
+      },
+      "schema_valid": true,
+      "problem": "categorical_name_taken"
+    },
+    {
+      "name": "entry_not_a_module_path",
+      "manifest": {
+        "format": "nemar.plugin-manifest.v2",
         "name": "nemar-quality",
         "version": "1.0.0-b1",
         "entry": "nemar_process/plugins",
@@ -1450,7 +3082,22 @@
                 "min": 0,
                 "max": 100
               },
-              "headline": true
+              "headline": true,
+              "axis": "signal",
+              "level": "recording",
+              "direction": "higher_better",
+              "interpretation": "descriptive"
+            }
+          },
+          "categorical": {
+            "nemar-quality:dominantClass": {
+              "from_view": "icclasses",
+              "unit": "components",
+              "description": "Independent components counted by their most probable ICLabel class.",
+              "axis": "signal",
+              "level": "component",
+              "direction": "none",
+              "interpretation": "descriptive"
             }
           },
           "views": {

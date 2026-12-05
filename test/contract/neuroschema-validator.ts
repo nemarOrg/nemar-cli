@@ -78,7 +78,7 @@ export function formatAjvErrors(validate: ValidateFunction): string {
  * definition. A PATCH is always accepted. A MINOR (a breaking change or a new extension namespace)
  * is accepted only for the previous line named in `NEUROSCHEMA_TRANSITION_LINES`, which exists only
  * until the backend that serves the new MINOR is deployed: the deployed backend serves the 0.6 line
- * (0.6.1), and epic #2524 moves it to 0.7.0 (ADR 0146), so "0.6" stays there until that deploy and
+ * (0.6.1), and epic #2524 moves it to 0.8.0 (ADR 0146; 0.7.0 was never deployed, the epic merges once), so "0.6" stays there until that deploy and
  * the follow-up (nemarOrg/nemar-cli#2535) empties it. The exact version is pinned by the pure tests
  * (`test/contract-schemas.test.ts` and the bundle stamp check in
  * `test/contract-neuroschema.test.ts`).

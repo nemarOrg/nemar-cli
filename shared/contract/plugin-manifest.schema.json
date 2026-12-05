@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://api.nemar.org/schemas/plugin-manifest-v1.json",
-  "title": "NEMAR quality plugin manifest, nemar.plugin-manifest.v1",
-  "description": "What a NEMAR quality plugin declares before it runs (ADR 0134 decision 6, refined by ADR 0137 decision 4): its name, version, the Python module to load, the checkpoint it belongs to (quality), what it reads, its fixed parameters, and the metrics and views it writes. Copied byte for byte from nemarOrg/nemar-cli (shared/contract/plugin-manifest.schema.json) by nemarOrg/nemar-process. Closed. A declared metric without headline, with a run's value (a number or null) and the plugin's name and version, is a valid neuroschema qualityMetric; its bounds are the valid range the plugin declares. headline lives in the manifest only: the metric is also written to the record's summaryMetrics. A view is declared data a browser draws, never an image: a neuroschema view kind and kind_version, a caption, and 1 to 8 roles, each produced by the plugin (a format, at most 4194304 bytes, at most two dimension names in row-then-column order, an optional value unit, optional columns, at most 64: a NEMAR cap, not neuroschema's, a column's own unit overriding the role's) or provided by the host recipe ({\"from\": \"recipe\"}); whether the kind, format and recipe role exist is the loader's check. Rules a schema cannot state are the reader's, in this order: a metric's bounds have min <= max when both are set (bounds_reversed); a plugin declares at least one metric or view (plugin_without_output); every metric is named <plugin>:<name> with the plugin's own name as the prefix (metric_not_prefixed). A manifest is at most 65536 bytes.",
+  "$id": "https://api.nemar.org/schemas/plugin-manifest-v2.json",
+  "title": "NEMAR quality plugin manifest, nemar.plugin-manifest.v2",
+  "description": "What a NEMAR quality plugin declares before it runs (ADR 0134 decision 6, refined by ADR 0137 decision 4 and ADR 0146 decision 10): its name, version, the Python module to load, the checkpoint it belongs to (quality), what it reads, its fixed parameters, and the metrics, class totals and views it writes. Version 2: each metric declares its axis (signal or annotation), level (recording, channel, component or event), direction (higher_better, lower_better or none) and interpretation (descriptive, normed or criterion), all four required; version 1 is not kept. Copied byte for byte from nemarOrg/nemar-cli (shared/contract/plugin-manifest.schema.json) by nemarOrg/nemar-process. Closed. A declared metric without headline, axis, level and interpretation, with a run's value (a number or null) and the plugin's name and version, is a valid neuroschema 0.8.0 qualityMetric; its bounds are the valid range the plugin declares. headline lives in the manifest only: the metric is also written to the record's summaryMetrics. outputs.categorical, optional, declares class totals: the per-recording content of the plugin's view from_view summed over a run into a neuroschema 0.8.0 categoricalSummary keyed by the class total's name, with direction none. A view is declared data a browser draws, never an image: a neuroschema view kind and kind_version, a caption, and 1 to 8 roles, each produced by the plugin (a format, at most 4194304 bytes, at most two dimension names in row-then-column order, an optional value unit, optional columns, at most 64: a NEMAR cap, not neuroschema's, a column's own unit overriding the role's) or provided by the host recipe ({\"from\": \"recipe\"}); whether the kind, format and recipe role exist is the loader's check. Rules a schema cannot state are the reader's, in this order: a metric's bounds have min <= max when both are set (bounds_reversed); a plugin declares at least one metric or view (plugin_without_output); every metric and class total is named <plugin>:<name> with the plugin's own name as the prefix (metric_not_prefixed); every metric and class total is descriptive until an ADR lifts the rule (interpretation_unearned); a class total's from_view is one of the plugin's own views (categorical_view_undeclared), of a kind whose content holds classes, nemar.ic-classes version 1 today (categorical_view_not_categorical); no class total shares a name with a metric (categorical_name_taken). A manifest is at most 65536 bytes.",
   "$defs": {
     "Range": {
       "type": "object",
@@ -14,15 +14,46 @@
       }
     },
     "Metric": {
-      "description": "One metric a plugin writes: neuroschema qualityMetric without the run's value and the plugin.",
+      "description": "One metric a plugin writes: neuroschema qualityMetric without the run's value and the plugin, plus axis, level, direction and interpretation (all required in version 2).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["unit", "description"],
+      "required": ["unit", "description", "axis", "level", "direction", "interpretation"],
       "properties": {
         "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
         "description": { "type": "string", "minLength": 1, "maxLength": 500 },
         "bounds": { "$ref": "#/$defs/Range" },
-        "headline": { "type": "boolean" }
+        "headline": { "type": "boolean" },
+        "axis": { "$ref": "#/$defs/Axis" },
+        "level": { "$ref": "#/$defs/Level" },
+        "direction": { "enum": ["higher_better", "lower_better", "none"] },
+        "interpretation": { "$ref": "#/$defs/Interpretation" }
+      }
+    },
+    "Axis": {
+      "description": "The quality axis a plugin metric belongs to (metadata items are not plugins).",
+      "enum": ["signal", "annotation"]
+    },
+    "Level": {
+      "description": "What one value of the metric describes.",
+      "enum": ["recording", "channel", "component", "event"]
+    },
+    "Interpretation": {
+      "description": "How a value may be read: a measurement (descriptive), against a reference snapshot (normed), or against a threshold an ADR sets (criterion). Only descriptive passes the reader's interpretation_unearned rule today.",
+      "enum": ["descriptive", "normed", "criterion"]
+    },
+    "Categorical": {
+      "description": "One class total a plugin declares: the per-recording content of its view from_view summed over a run into a neuroschema 0.8.0 categoricalSummary (unit and description are that summary's). A class total has no better or worse: direction is none.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_view", "unit", "description", "axis", "level", "direction", "interpretation"],
+      "properties": {
+        "from_view": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "axis": { "$ref": "#/$defs/Axis" },
+        "level": { "$ref": "#/$defs/Level" },
+        "direction": { "const": "none" },
+        "interpretation": { "$ref": "#/$defs/Interpretation" }
       }
     },
     "ViewColumn": {
@@ -110,7 +141,7 @@
       "additionalProperties": false,
       "required": ["format", "name", "version", "entry", "checkpoint", "reads", "parameters", "outputs"],
       "properties": {
-        "format": { "const": "nemar.plugin-manifest.v1" },
+        "format": { "const": "nemar.plugin-manifest.v2" },
         "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}(?![\\s\\S])" },
         "version": { "type": "string", "pattern": "^[0-9A-Za-z._+-]{1,64}(?![\\s\\S])" },
         "entry": {
@@ -157,6 +188,17 @@
                 "pattern": "^[A-Za-z][A-Za-z0-9_-]*(?::[A-Za-z][A-Za-z0-9_-]*)?(?![\\s\\S])"
               },
               "additionalProperties": { "$ref": "#/$defs/Metric" }
+            },
+            "categorical": {
+              "type": "object",
+              "minProperties": 1,
+              "maxProperties": 16,
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]*(?::[A-Za-z][A-Za-z0-9_-]*)?(?![\\s\\S])"
+              },
+              "additionalProperties": { "$ref": "#/$defs/Categorical" }
             },
             "views": {
               "type": "object",

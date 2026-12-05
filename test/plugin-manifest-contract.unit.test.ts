@@ -1,27 +1,35 @@
 /**
- * The quality plugin manifest, `nemar.plugin-manifest.v1` (ADR 0134 decision 6, ADR 0137 decision 4).
+ * The quality plugin manifest, `nemar.plugin-manifest.v2` (ADR 0134 decision 6, ADR 0137 decision 4,
+ * ADR 0146 decision 10).
  *
  * Pins, then agreement: a corpus is judged by Ajv on the shared JSON Schema and by zod, and both must
  * give the verdict the corpus names. Neuroschema: a declared metric plus a run's value and the plugin's
- * name and version is a valid neuroschema `qualityMetric`, and the name, version, metric-name and view
- * grammars agree with neuroschema 0.6.0's `processingTypes` and `view` definitions.
+ * name and version is a valid neuroschema 0.8.0 `qualityMetric` (direction included), a class total's
+ * caps are `categoricalSummary`'s, and the name, version, metric-name and view grammars agree with the
+ * vendored `processingTypes` and `view` definitions. The axes, levels and directions are the inventory's.
  */
 
 import { describe, expect, test } from "bun:test";
 import { Ajv2020 } from "ajv/dist/2020";
 import * as contractIndex from "../shared/contract/index";
 import {
+  PLUGIN_CATEGORICAL_KINDS,
   PLUGIN_CHECKPOINTS,
   PLUGIN_ENTRY_RE,
   PLUGIN_KEY_RE,
   PLUGIN_MANIFEST_FORMAT,
   PLUGIN_MANIFEST_MAX_BYTES,
   PLUGIN_MANIFEST_PROBLEMS,
+  PLUGIN_MAX_CATEGORICAL,
   PLUGIN_MAX_METRICS,
   PLUGIN_MAX_VIEWS,
   PLUGIN_MAX_VIEW_COLUMNS,
   PLUGIN_MAX_VIEW_DIMS,
   PLUGIN_MAX_VIEW_ROLES,
+  PLUGIN_METRIC_AXES,
+  PLUGIN_METRIC_DIRECTIONS,
+  PLUGIN_METRIC_INTERPRETATIONS,
+  PLUGIN_METRIC_LEVELS,
   PLUGIN_METRIC_NAME_MAX,
   PLUGIN_METRIC_RE,
   PLUGIN_NAME_RE,
@@ -31,12 +39,26 @@ import {
   PLUGIN_VIEW_FORMAT_RE,
   PLUGIN_VIEW_KIND_RE,
   PLUGIN_VIEW_MAX_BYTES,
+  PluginCategoricalSchema,
   type PluginManifest,
   PluginManifestSchema,
   pluginManifestProblem,
 } from "../shared/contract/plugin-manifest";
 import manifestSchema from "../shared/contract/plugin-manifest.schema.json";
+import {
+  QUALITY_AXES,
+  QUALITY_DIRECTIONS,
+  QUALITY_LEVELS,
+} from "../shared/contract/quality-inventory";
 import { compileNeuroschemaValidator, formatAjvErrors } from "./contract/neuroschema-validator.js";
+
+/** The four members version 2 requires of every metric, for the cases that are about something else. */
+const V2 = {
+  axis: "signal",
+  level: "recording",
+  direction: "none",
+  interpretation: "descriptive",
+} as const;
 
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 ajv.addSchema(manifestSchema);
@@ -58,6 +80,10 @@ const valid = (): PluginManifest => ({
         description: "Frequency of the alpha peak.",
         bounds: { min: 0, max: 125 },
         headline: true,
+        axis: "signal",
+        level: "recording",
+        direction: "none",
+        interpretation: "descriptive",
       },
     },
     views: {
@@ -79,6 +105,9 @@ const valid = (): PluginManifest => ({
   },
 });
 
+/** Whether zod accepts a class total on its own. */
+const PluginCategoricalSchemaOf = (t: unknown) => PluginCategoricalSchema.safeParse(t).success;
+
 const both = (doc: unknown) => ({
   ajv: ajvManifest(doc) as boolean,
   zod: PluginManifestSchema.safeParse(doc).success,
@@ -96,9 +125,45 @@ type Loose = Record<string, unknown>;
 const spectrum = (m: PluginManifest) => m.outputs.views.spectrum as unknown as Loose;
 const valuesRole = (m: PluginManifest) => (spectrum(m).roles as Loose).values as Loose;
 
+/** A class total summed from {@link withTotals}' ICLabel classes view. */
+const total = () => ({
+  from_view: "classes",
+  unit: "components",
+  description: "Components counted by class.",
+  axis: "signal" as const,
+  level: "component" as const,
+  direction: "none" as const,
+  interpretation: "descriptive" as const,
+});
+/** The valid manifest with an ICLabel classes view and one class total summed from it. */
+const withTotals = (): PluginManifest => {
+  const m = valid();
+  m.outputs.views.classes = {
+    kind: "nemar.ic-classes",
+    kind_version: 1,
+    caption: "Components by ICLabel class.",
+    roles: { histogram: { format: "json", max_bytes: 65_536, dims: [] } },
+  };
+  m.outputs.categorical = { "nemar-spectrum:classes": total() };
+  return m;
+};
+/** {@link withTotals} with its class total changed by `mut`. */
+const totalEdit = (mut: (t: Loose) => void): unknown => {
+  const m = withTotals();
+  mut(m.outputs.categorical?.["nemar-spectrum:classes"] as unknown as Loose);
+  return m;
+};
+
 describe("the words and numbers", () => {
   test("are the contract's", () => {
-    expect(PLUGIN_MANIFEST_FORMAT).toBe("nemar.plugin-manifest.v1");
+    expect(PLUGIN_MANIFEST_FORMAT).toBe("nemar.plugin-manifest.v2");
+    expect(manifestSchema.$id).toBe("https://api.nemar.org/schemas/plugin-manifest-v2.json");
+    expect(manifestSchema.title).toBe("NEMAR quality plugin manifest, nemar.plugin-manifest.v2");
+    expect([...PLUGIN_METRIC_AXES]).toEqual(["signal", "annotation"]);
+    expect([...PLUGIN_METRIC_LEVELS]).toEqual(["recording", "channel", "component", "event"]);
+    expect([...PLUGIN_METRIC_DIRECTIONS]).toEqual(["higher_better", "lower_better", "none"]);
+    expect([...PLUGIN_METRIC_INTERPRETATIONS]).toEqual(["descriptive", "normed", "criterion"]);
+    expect(PLUGIN_MAX_CATEGORICAL).toBe(16);
     expect([...PLUGIN_CHECKPOINTS]).toEqual(["quality"]);
     expect(PLUGIN_VIEW_MAX_BYTES).toBe(4_194_304);
     expect(PLUGIN_MANIFEST_MAX_BYTES).toBe(65_536);
@@ -112,7 +177,32 @@ describe("the words and numbers", () => {
       "bounds_reversed",
       "plugin_without_output",
       "metric_not_prefixed",
+      "interpretation_unearned",
+      "categorical_view_undeclared",
+      "categorical_view_not_categorical",
+      "categorical_name_taken",
     ]);
+  });
+
+  test("the schema's enums are the module's words", () => {
+    const d = manifestSchema.$defs;
+    expect(d.Axis.enum).toEqual([...PLUGIN_METRIC_AXES]);
+    expect(d.Level.enum).toEqual([...PLUGIN_METRIC_LEVELS]);
+    expect(d.Interpretation.enum).toEqual([...PLUGIN_METRIC_INTERPRETATIONS]);
+    expect(d.Metric.properties.direction.enum).toEqual([...PLUGIN_METRIC_DIRECTIONS]);
+    expect(d.Metric.required).toEqual(
+      expect.arrayContaining(["axis", "level", "direction", "interpretation"]),
+    );
+    expect(d.Categorical.properties.direction).toEqual({ const: "none" });
+    const categorical = d.PluginManifest.properties.outputs.properties.categorical;
+    expect(categorical.maxProperties).toBe(PLUGIN_MAX_CATEGORICAL);
+    expect(d.PluginManifest.properties.outputs.required).not.toContain("categorical");
+  });
+
+  test("the axes, levels and directions are the inventory's (metadata and dataset excepted)", () => {
+    expect([...PLUGIN_METRIC_DIRECTIONS]).toEqual([...QUALITY_DIRECTIONS]);
+    expect([...PLUGIN_METRIC_AXES]).toEqual(QUALITY_AXES.filter((a) => a !== "metadata"));
+    expect([...PLUGIN_METRIC_LEVELS]).toEqual(QUALITY_LEVELS.filter((l) => l !== "dataset"));
   });
 
   test("no figure word is left in the module or the schema", () => {
@@ -133,6 +223,8 @@ describe("the words and numbers", () => {
       ["recipes", m.reads.properties.recipes.items.pattern, PLUGIN_RECIPE_RE],
       ["parameters", m.parameters.propertyNames.pattern, PLUGIN_KEY_RE],
       ["metrics", m.outputs.properties.metrics.propertyNames.pattern, PLUGIN_METRIC_RE],
+      ["categorical", m.outputs.properties.categorical.propertyNames.pattern, PLUGIN_METRIC_RE],
+      ["from_view", d.Categorical.properties.from_view.pattern, PLUGIN_KEY_RE],
       ["views", m.outputs.properties.views.propertyNames.pattern, PLUGIN_KEY_RE],
       ["kind", view.kind.pattern, PLUGIN_VIEW_KIND_RE],
       ["roles", view.roles.propertyNames.pattern, PLUGIN_KEY_RE],
@@ -170,7 +262,7 @@ describe("agreement corpus", () => {
     Object.fromEntries(
       Array.from({ length: n }, (_, i) => [
         `nemar-spectrum:m${i}`,
-        { unit: "%", description: "x" },
+        { unit: "%", description: "x", ...V2 },
       ]),
     );
   const views = (n: number) =>
@@ -613,28 +705,30 @@ describe("agreement corpus", () => {
     [
       "a metric name with a dot",
       edit((m) => {
-        m.outputs.metrics = { "nemar-spectrum:line.noise": { unit: "dB", description: "x" } };
+        m.outputs.metrics = {
+          "nemar-spectrum:line.noise": { unit: "dB", description: "x", ...V2 },
+        };
       }),
       false,
     ],
     [
       "a metric name whose part after the colon starts with a digit",
       edit((m) => {
-        m.outputs.metrics = { "nemar-quality:9x": { unit: "dB", description: "x" } };
+        m.outputs.metrics = { "nemar-quality:9x": { unit: "dB", description: "x", ...V2 } };
       }),
       false,
     ],
     [
       "a metric name with two colons",
       edit((m) => {
-        m.outputs.metrics = { "a:b:c": { unit: "dB", description: "x" } };
+        m.outputs.metrics = { "a:b:c": { unit: "dB", description: "x", ...V2 } };
       }),
       false,
     ],
     [
       "a bare metric name (the schema's grammar; the prefix is a rule)",
       edit((m) => {
-        m.outputs.metrics = { alphaPeak: { unit: "Hz", description: "x" } };
+        m.outputs.metrics = { alphaPeak: { unit: "Hz", description: "x", ...V2 } };
       }),
       true,
     ],
@@ -642,7 +736,7 @@ describe("agreement corpus", () => {
       "a metric name of 128 characters",
       edit((m) => {
         m.outputs.metrics = {
-          [`nemar-spectrum:${"a".repeat(113)}`]: { unit: "Hz", description: "x" },
+          [`nemar-spectrum:${"a".repeat(113)}`]: { unit: "Hz", description: "x", ...V2 },
         };
       }),
       true,
@@ -651,7 +745,7 @@ describe("agreement corpus", () => {
       "a metric name of 129 characters",
       edit((m) => {
         m.outputs.metrics = {
-          [`nemar-spectrum:${"a".repeat(114)}`]: { unit: "Hz", description: "x" },
+          [`nemar-spectrum:${"a".repeat(114)}`]: { unit: "Hz", description: "x", ...V2 },
         };
       }),
       false,
@@ -750,7 +844,131 @@ describe("agreement corpus", () => {
     [
       "a wrong format word",
       edit((m) => {
-        (m as Loose).format = "nemar.plugin-manifest.v2";
+        (m as Loose).format = "nemar.plugin-manifest.v3";
+      }),
+      false,
+    ],
+    [
+      "the version 1 format word",
+      edit((m) => {
+        (m as Loose).format = "nemar.plugin-manifest.v1";
+      }),
+      false,
+    ],
+    [
+      "a version 1 metric (no axis, level, direction or interpretation)",
+      edit((m) => {
+        m.outputs.metrics["nemar-spectrum:alphaPeak"] = {
+          unit: "Hz",
+          description: "x",
+        } as unknown as PluginManifest["outputs"]["metrics"][string];
+      }),
+      false,
+    ],
+    ...(["axis", "level", "direction", "interpretation"] as const).map(
+      (member): [string, unknown, boolean] => [
+        `a metric without ${member}`,
+        edit((m) => {
+          Reflect.deleteProperty(m.outputs.metrics["nemar-spectrum:alphaPeak"], member);
+        }),
+        false,
+      ],
+    ),
+    ...(
+      [
+        ["axis", "metadata", false],
+        ["axis", "annotation", true],
+        ["level", "dataset", false],
+        ["level", "component", true],
+        ["level", "event", true],
+        ["direction", "up", false],
+        ["direction", "lower_better", true],
+        ["direction", "higher_better", true],
+        ["interpretation", "threshold", false],
+        ["interpretation", "normed", true],
+        ["interpretation", "criterion", true],
+      ] as const
+    ).map(([member, word, ok]): [string, unknown, boolean] => [
+      `a metric's ${member} ${word}`,
+      edit((m) => {
+        (m.outputs.metrics["nemar-spectrum:alphaPeak"] as unknown as Loose)[member] = word;
+      }),
+      ok,
+    ]),
+    ["class totals", withTotals(), true],
+    [
+      "class totals, empty",
+      edit((m) => {
+        m.outputs.categorical = {};
+      }),
+      false,
+    ],
+    [
+      "class totals, 17",
+      edit((m) => {
+        m.outputs.categorical = Object.fromEntries(
+          Array.from({ length: 17 }, (_, i) => [`nemar-spectrum:c${i}`, total()]),
+        );
+      }),
+      false,
+    ],
+    [
+      "class totals, 16",
+      edit((m) => {
+        m.outputs.categorical = Object.fromEntries(
+          Array.from({ length: 16 }, (_, i) => [`nemar-spectrum:c${i}`, total()]),
+        );
+      }),
+      true,
+    ],
+    [
+      "a class total with an unknown key",
+      totalEdit((t) => {
+        t.extra = 1;
+      }),
+      false,
+    ],
+    [
+      "a class total with a direction other than none",
+      totalEdit((t) => {
+        t.direction = "higher_better";
+      }),
+      false,
+    ],
+    ...(
+      ["from_view", "unit", "description", "axis", "level", "direction", "interpretation"] as const
+    ).map((member): [string, unknown, boolean] => [
+      `a class total without ${member}`,
+      totalEdit((t) => {
+        Reflect.deleteProperty(t, member);
+      }),
+      false,
+    ]),
+    [
+      "a class total whose from_view is not a view key",
+      totalEdit((t) => {
+        t.from_view = "Spectrum";
+      }),
+      false,
+    ],
+    [
+      "a class total with a dotted name",
+      edit((m) => {
+        (m.outputs as Loose).categorical = { "nemar-spectrum:a.b": total() };
+      }),
+      false,
+    ],
+    [
+      "a class total's unit at 32 code points (astral)",
+      totalEdit((t) => {
+        t.unit = "\u{1D400}".repeat(32);
+      }),
+      true,
+    ],
+    [
+      "a class total's unit over 32 code points",
+      totalEdit((t) => {
+        t.unit = "u".repeat(33);
       }),
       false,
     ],
@@ -792,7 +1010,7 @@ describe("pluginManifestProblem", () => {
   test("every metric is <plugin>:<name> with the manifest's own name as the prefix", () => {
     const named = (key: string) => {
       const m = valid();
-      m.outputs.metrics[key] = { unit: "Hz", description: "x" };
+      m.outputs.metrics[key] = { unit: "Hz", description: "x", ...V2 };
       return pluginManifestProblem(m);
     };
     expect(named("alphaPeak")).toBe("metric_not_prefixed");
@@ -806,7 +1024,7 @@ describe("pluginManifestProblem", () => {
     // reversed bounds on an unprefixed metric: bounds_reversed first
     const both = valid();
     both.outputs.metrics = {
-      alpha: { unit: "Hz", description: "x", bounds: { min: 2, max: 1 } },
+      alpha: { unit: "Hz", description: "x", ...V2, bounds: { min: 2, max: 1 } },
     };
     expect(pluginManifestProblem(both)).toBe("bounds_reversed");
     // no output at all is plugin_without_output, never a later word
@@ -816,16 +1034,179 @@ describe("pluginManifestProblem", () => {
   });
 });
 
-describe("agreement with neuroschema 0.6.0", () => {
+describe("pluginManifestProblem: version 2's rules", () => {
+  test("a metric other than descriptive is unearned, for every direction", () => {
+    for (const interpretation of ["normed", "criterion"] as const) {
+      const m = valid();
+      m.outputs.metrics["nemar-spectrum:alphaPeak"].interpretation = interpretation;
+      expect(pluginManifestProblem(m), interpretation).toBe("interpretation_unearned");
+    }
+    for (const direction of PLUGIN_METRIC_DIRECTIONS) {
+      const m = valid();
+      m.outputs.metrics["nemar-spectrum:alphaPeak"].direction = direction;
+      expect(pluginManifestProblem(m), direction).toBeNull();
+    }
+  });
+
+  test("a class total other than descriptive is unearned too", () => {
+    const m = withTotals();
+    const t = m.outputs.categorical?.["nemar-spectrum:classes"];
+    if (t) t.interpretation = "criterion";
+    expect(pluginManifestProblem(m)).toBe("interpretation_unearned");
+  });
+
+  test("a class total is prefixed, names one of the plugin's views and no metric's name", () => {
+    expect(pluginManifestProblem(withTotals())).toBeNull();
+    const unprefixed = withTotals();
+    unprefixed.outputs.categorical = { classes: total() };
+    expect(pluginManifestProblem(unprefixed)).toBe("metric_not_prefixed");
+    const elsewhere = withTotals();
+    elsewhere.outputs.categorical = { "nemar-quality:classes": total() };
+    expect(pluginManifestProblem(elsewhere)).toBe("metric_not_prefixed");
+    const undeclared = withTotals();
+    const t = undeclared.outputs.categorical?.["nemar-spectrum:classes"];
+    if (t) t.from_view = "icclasses";
+    expect(pluginManifestProblem(undeclared)).toBe("categorical_view_undeclared");
+    // `constructor` is a key of every object's prototype, never a declared view
+    const inherited = withTotals();
+    const u = inherited.outputs.categorical?.["nemar-spectrum:classes"];
+    if (u) u.from_view = "constructor";
+    expect(pluginManifestProblem(inherited)).toBe("categorical_view_undeclared");
+    const taken = withTotals();
+    taken.outputs.categorical = { "nemar-spectrum:alphaPeak": total() };
+    expect(pluginManifestProblem(taken)).toBe("categorical_name_taken");
+  });
+
+  test("a class total is summed from a view of a categorical kind, nemar.ic-classes alone today", () => {
+    const fromSpectrum = withTotals();
+    const t = fromSpectrum.outputs.categorical?.["nemar-spectrum:classes"];
+    if (t) t.from_view = "spectrum";
+    expect(pluginManifestProblem(fromSpectrum)).toBe("categorical_view_not_categorical");
+    // the base kind of nemar.ic-classes is not categorical: its content has no classes
+    const fromBase = withTotals();
+    const classes = fromBase.outputs.views.classes;
+    if (classes) classes.kind = "nemar.histogram";
+    expect(pluginManifestProblem(fromBase)).toBe("categorical_view_not_categorical");
+    // another version of the kind is not the version whose content is known
+    const otherVersion = withTotals();
+    const v = otherVersion.outputs.views.classes;
+    if (v) v.kind_version = 2;
+    expect(pluginManifestProblem(otherVersion)).toBe("categorical_view_not_categorical");
+  });
+
+  test("each categorical kind is in the registry, and its one role's content is the classes content", async () => {
+    const registry = (await import("../shared/contract/neuroschema/views/registry.json")).default;
+    expect(PLUGIN_CATEGORICAL_KINDS.length).toBeGreaterThan(0);
+    for (const { kind, kind_version } of PLUGIN_CATEGORICAL_KINDS) {
+      const entry = registry.kinds.find((k) => k.kind === kind && k.kind_version === kind_version);
+      expect(entry, kind).toBeDefined();
+      const roles = Object.values((entry?.roles ?? {}) as Record<string, { content?: string }>);
+      expect(roles.length, kind).toBe(1);
+      expect(roles[0]?.content, kind).toBe(
+        `schema/views/content.${kind}.v${kind_version}.schema.json`,
+      );
+    }
+    // Guards the guard: no other registered kind has a classes content (the list would be incomplete).
+    const withClasses = registry.kinds
+      .filter((k) =>
+        Object.values(k.roles as Record<string, { content?: string }>).some((r) =>
+          /content\.nemar\.ic-classes\./.test(r.content ?? ""),
+        ),
+      )
+      .map((k) => ({ kind: k.kind, kind_version: k.kind_version }));
+    expect(withClasses).toEqual([...PLUGIN_CATEGORICAL_KINDS]);
+  });
+
+  test("the new words come after the old, in their declared order", () => {
+    // unprefixed and unearned: metric_not_prefixed first
+    const both = valid();
+    both.outputs.metrics = {
+      alpha: { unit: "Hz", description: "x", ...V2, interpretation: "normed" },
+    };
+    expect(pluginManifestProblem(both)).toBe("metric_not_prefixed");
+    // unearned and from an undeclared view: interpretation_unearned first
+    const unearned = withTotals();
+    const t = unearned.outputs.categorical?.["nemar-spectrum:classes"];
+    if (t) {
+      t.interpretation = "normed";
+      t.from_view = "icclasses";
+    }
+    expect(pluginManifestProblem(unearned)).toBe("interpretation_unearned");
+    // from an undeclared view and taking a metric's name: categorical_view_undeclared first
+    const twice = withTotals();
+    twice.outputs.categorical = {
+      "nemar-spectrum:alphaPeak": { ...total(), from_view: "icclasses" },
+    };
+    expect(pluginManifestProblem(twice)).toBe("categorical_view_undeclared");
+    // from a view that is not categorical and taking a metric's name: the view word first
+    const notCategorical = withTotals();
+    notCategorical.outputs.categorical = {
+      "nemar-spectrum:alphaPeak": { ...total(), from_view: "spectrum" },
+    };
+    expect(pluginManifestProblem(notCategorical)).toBe("categorical_view_not_categorical");
+  });
+});
+
+describe("agreement with neuroschema 0.8.0", () => {
   test("a declared metric, a value and the plugin make a valid neuroschema qualityMetric", () => {
     const nsc = compileNeuroschemaValidator("nsc:/definitions/qualityMetric.schema.json");
     const m = valid();
-    for (const [, metric] of Object.entries(m.outputs.metrics)) {
-      for (const value of [93.5, null]) {
-        const doc = { ...metric, value, plugin: { name: m.name, version: m.version } };
-        const { headline: _headline, ...withoutHeadline } = doc;
-        if (!nsc(withoutHeadline)) throw new Error(formatAjvErrors(nsc));
+    for (const direction of PLUGIN_METRIC_DIRECTIONS) {
+      for (const [, metric] of Object.entries(m.outputs.metrics)) {
+        for (const value of [93.5, null]) {
+          const doc = { ...metric, direction, value, plugin: { name: m.name, version: m.version } };
+          const {
+            headline: _headline,
+            axis: _axis,
+            level: _level,
+            interpretation: _interpretation,
+            ...asWritten
+          } = doc;
+          if (!nsc(asWritten)) throw new Error(formatAjvErrors(nsc));
+          // Guards the guard: the members that live in the manifest only are refused by neuroschema.
+          for (const member of ["axis", "level", "interpretation"] as const) {
+            expect(nsc({ ...asWritten, [member]: doc[member] }), member).toBe(false);
+          }
+        }
       }
+    }
+  });
+
+  test("the direction words are neuroschema's qualityMetric.direction", () => {
+    const nsc = compileNeuroschemaValidator(
+      "nsc:/definitions/qualityMetric.schema.json#/properties/direction",
+    );
+    for (const word of PLUGIN_METRIC_DIRECTIONS) expect(nsc(word), word).toBe(true);
+    for (const word of ["up", "higher", "None", ""]) expect(nsc(word), word).toBe(false);
+  });
+
+  test("a class total's unit and description caps are categoricalSummary's", () => {
+    const nsc = compileNeuroschemaValidator(
+      "nsc:/extensions/dataQuality.schema.json#/$defs/categoricalSummary",
+    );
+    const t = total();
+    const summary = (unit: string, description: string) => ({
+      classifier: null,
+      categories: ["a"],
+      counts: [1],
+      mean_summed_variance_pct: null,
+      n: 1,
+      unit,
+      description,
+    });
+    expect(nsc(summary(t.unit, t.description))).toBe(true);
+    for (const [unit, description] of [
+      ["u".repeat(32), "d"],
+      ["u".repeat(33), "d"],
+      ["", "d"],
+      ["u", "d".repeat(500)],
+      ["u", "d".repeat(501)],
+      ["u", ""],
+    ]) {
+      const ours = PluginCategoricalSchemaOf({ ...t, unit, description });
+      expect(ours, `${unit.length} ${description.length}`).toBe(
+        nsc(summary(unit, description)) as boolean,
+      );
     }
   });
 

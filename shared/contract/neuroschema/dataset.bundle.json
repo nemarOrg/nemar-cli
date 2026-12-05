@@ -3,8 +3,8 @@
     "source": "https://github.com/nemarOrg/neuroschema",
     "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
     "note": "Do not hand-edit; regenerate from the neuroschema repo.",
-    "neuroschema_version": "0.7.0",
-    "source_commit": "d9cabad882ed95c5b731b7566dd97192110f2852"
+    "neuroschema_version": "0.8.0",
+    "source_commit": "fdbe38a4b8cc0a112589e79d41e6f8ef6242a197"
   },
   "root": "nsc:/core/dataset.schema.json",
   "roots": {
@@ -1776,7 +1776,7 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "nsc:/extensions/nemar.schema.json",
       "title": "NEMAR Extension",
-      "description": "NEMAR-specific properties that extend the core schema. Includes fields from the NEMAR API and nemar.json that are not part of the universal core.",
+      "description": "NEMAR-specific properties that extend the core schema. Includes fields from the NEMAR API and nemar.json that are not part of the universal core. processed and hed_annotation, deprecated in 0.7.0, are removed in 0.8.0; the root stays open, so a document that still carries them stays valid, unchecked.",
       "type": "object",
       "properties": {
         "on_brainlife": {
@@ -1835,22 +1835,6 @@
             "null"
           ],
           "description": "Whether a local copy of the dataset is maintained by NEMAR."
-        },
-        "processed": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "deprecated": true,
-          "description": "Deprecated in 0.7.0 and removed in 0.8.0: nothing writes or reads it; quality is reported by the metadataQuality, annotationQuality and dataQuality namespaces. Was: whether NEMAR has processed this dataset."
-        },
-        "hed_annotation": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "deprecated": true,
-          "description": "Deprecated in 0.7.0 and removed in 0.8.0: nothing writes or reads it; quality is reported by the metadataQuality, annotationQuality and dataQuality namespaces. Was: whether the dataset has HED annotations (from NEMAR processing)."
         },
         "citation_count": {
           "type": [
@@ -2235,6 +2219,16 @@
                 "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/range"
               }
             },
+            "categorical": {
+              "type": "object",
+              "description": "Class totals of each categorical metric over the recordings that passed, keyed by metric name (for example nemar-quality:dominantClass, the ICLabel classes). Optional, so a summary stored before 0.8.0 stays valid.",
+              "propertyNames": {
+                "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/metricName"
+              },
+              "additionalProperties": {
+                "$ref": "nsc:/extensions/dataQuality.schema.json#/$defs/categoricalSummary"
+              }
+            },
             "not_processed": {
               "type": "array",
               "maxItems": 200,
@@ -2248,11 +2242,39 @@
               "minimum": 0,
               "maximum": 9007199254740991,
               "description": "Number of not-processed recordings left out of not_processed by its cap."
+            },
+            "not_processed_counts": {
+              "type": "array",
+              "maxItems": 64,
+              "description": "Every recording that failed or was skipped, counted by status, code and step, with no cap by path: the aggregate not_processed lists by path only up to its cap. Optional, so a summary stored before 0.8.0 stays valid. The writer's rules (docs/processing-extensions.md, Summary checks): no two rows share status, code and step, and the rows of each status sum to counts.<status>. A run with more than 64 distinct rows does not write the member and writes not_processed_counts_omitted instead, so a reader tells it from a summary written before 0.8.0.",
+              "items": {
+                "$ref": "nsc:/extensions/dataQuality.schema.json#/$defs/notProcessedCount"
+              }
+            },
+            "not_processed_counts_omitted": {
+              "const": true,
+              "description": "Present, and true, when the run had more than 64 distinct status, code and step rows and so left not_processed_counts out; never beside not_processed_counts. Absent with not_processed_counts also absent means a summary written before 0.8.0."
             }
           },
           "allOf": [
             {
               "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/inputProfilePairing"
+            },
+            {
+              "if": {
+                "type": "object",
+                "required": [
+                  "not_processed_counts_omitted"
+                ]
+              },
+              "then": {
+                "not": {
+                  "required": [
+                    "not_processed_counts"
+                  ]
+                }
+              },
+              "description": "Rows left out for overflow and rows written exclude each other."
             }
           ],
           "additionalProperties": false
@@ -2274,6 +2296,12 @@
               "minimum": 0,
               "maximum": 9007199254740991,
               "description": "Number of values summarized."
+            },
+            "of": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "Recordings the metric applies to in this run (the coverage denominator), counted before any failed: n of of recordings have a value. Optional, so a summary stored before 0.8.0 stays valid; a reader then takes the run's counts.total. The writer's rules (docs/processing-extensions.md, Summary checks): n plus the histogram's missing is at most of, and of is at most counts.total."
             },
             "unit": {
               "type": "string",
@@ -2360,6 +2388,165 @@
           },
           "additionalProperties": false
         },
+        "categoricalSummary": {
+          "type": "object",
+          "description": "The totals of one categorical metric over the recordings of one run: for each category, the count summed over the recordings summed (n). For ICLabel class totals, counts[i] is the number of independent components whose most probable class is category i, summed over the recordings' nemar.ic-classes views (content.nemar.ic-classes.v1). mean_summed_variance_pct is present exactly when n is at least 1. The writer's rules (docs/processing-extensions.md, Summary checks): counts and mean_summed_variance_pct have one entry per category, and n is at most counts.passed.",
+          "required": [
+            "classifier",
+            "categories",
+            "counts",
+            "n",
+            "unit",
+            "description"
+          ],
+          "properties": {
+            "classifier": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[!-~](?:[ -~]*[!-~])?$(?!\n)",
+              "description": "The classifier that gave the categories, by name, in printable ASCII as in content.nemar.ic-classes.v1 (ICLabel fixes the categories); null for a metric no classifier produces."
+            },
+            "categories": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[!-~](?:[ -~]*[!-~])?$(?!\n)",
+                "description": "A category name in printable ASCII, with no space at either end, so two names that look alike are two different texts."
+              },
+              "description": "The categories, in the classifier's order (for ICLabel: Brain, Muscle, Eye, Heart, Line Noise, Channel Noise, Other)."
+            },
+            "counts": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "description": "For each category, in category order, the count summed over the n recordings."
+            },
+            "mean_summed_variance_pct": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "number"
+              },
+              "description": "For each category, in category order, the mean over the n recordings of each recording's summed_variance_pct for that category (a sum of per-recording sums would mean nothing); null when the metric has no variance. Required when n is at least 1 and omitted when n is 0, so null means only that the metric has no variance, never that no recording was summed."
+            },
+            "n": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "Recordings summed: those that passed and carried the metric; a recording whose producer was skipped is not summed."
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "description": "Unit of the counts (for example components), as the producer states it."
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "description": "One-sentence description of what the metric counts, as its producer states it."
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "type": "object",
+                "properties": {
+                  "classifier": {
+                    "const": "ICLabel"
+                  }
+                },
+                "required": [
+                  "classifier"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "properties": {
+                  "categories": {
+                    "const": [
+                      "Brain",
+                      "Muscle",
+                      "Eye",
+                      "Heart",
+                      "Line Noise",
+                      "Channel Noise",
+                      "Other"
+                    ],
+                    "description": "ICLabel's seven classes, in ICLabel's order and spelling."
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "type": "object",
+                "properties": {
+                  "classifier": {
+                    "type": "string",
+                    "pattern": "^[IiLl1|][Cc][IiLl1|][Aa][Bb][Ee][IiLl1|]$(?!\n)"
+                  }
+                },
+                "required": [
+                  "classifier"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "properties": {
+                  "classifier": {
+                    "const": "ICLabel",
+                    "description": "ICLabel is spelled as ICLabel spells it, so its categories cannot be left open by a change of case or by I, l, 1 or | in place of one another."
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "type": "object",
+                "properties": {
+                  "n": {
+                    "const": 0
+                  }
+                },
+                "required": [
+                  "n"
+                ]
+              },
+              "then": {
+                "not": {
+                  "required": [
+                    "mean_summed_variance_pct"
+                  ]
+                }
+              },
+              "else": {
+                "required": [
+                  "mean_summed_variance_pct"
+                ]
+              },
+              "description": "With no recording summed (n is 0) there is no mean, so mean_summed_variance_pct is omitted; otherwise it is required, and null says the metric has no variance."
+            }
+          ],
+          "additionalProperties": false
+        },
         "notProcessed": {
           "type": "object",
           "description": "A recording the run did not process to the end.",
@@ -2384,6 +2571,59 @@
             "code": {
               "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/failureCode",
               "description": "The recording's first failure or skip code."
+            },
+            "step": {
+              "anyOf": [
+                {
+                  "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/stepId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The recipe step that failed or skipped the recording; null when no step is named. Optional, so an entry stored before 0.8.0 stays valid."
+            }
+          },
+          "additionalProperties": false
+        },
+        "notProcessedCount": {
+          "type": "object",
+          "description": "The recordings of one status, code and step, counted.",
+          "required": [
+            "status",
+            "code",
+            "step",
+            "count"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "failed",
+                "skipped"
+              ],
+              "description": "Whether the recordings failed or were skipped."
+            },
+            "code": {
+              "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/failureCode",
+              "description": "The recordings' first failure or skip code."
+            },
+            "step": {
+              "anyOf": [
+                {
+                  "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/stepId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The recipe step that failed or skipped them; null when no step is named."
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "How many recordings."
             }
           },
           "additionalProperties": false
@@ -2424,6 +2664,15 @@
         "bounds": {
           "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/range",
           "description": "The valid range the producer declares for this value (for example 0 to 100 for a percentage), not a quality threshold and not the range observed across recordings (that is the dataset summary's observed_range)."
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "higher_better",
+            "lower_better",
+            "none"
+          ],
+          "description": "Whether a larger value is better, a smaller one, or neither (descriptive). Not a threshold. Optional, so a metric stored before 0.8.0 stays valid; a reader falls back to the direction its own inventory declares for the metric."
         },
         "plugin": {
           "$ref": "nsc:/definitions/processingTypes.schema.json#/$defs/plugin",

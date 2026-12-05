@@ -277,6 +277,11 @@
       "name": "nemar.record-checks.v1",
       "spec": "docs/processing-extensions.md",
       "vectors": "views/vectors/record-checks.v1.json"
+    },
+    {
+      "name": "nemar.summary-checks.v1",
+      "spec": "docs/processing-extensions.md",
+      "vectors": "views/vectors/summary-checks.v1.json"
     }
   ],
   "formats": {

@@ -3,8 +3,8 @@
   "description": "The neuroschema quality vectors vendored beside dataset.bundle.json, byte for byte: each copy's path under quality/, its path in the neuroschema repository at source_commit, its size and its SHA-256.",
   "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
   "note": "Do not hand-edit; regenerate from the neuroschema repo.",
-  "neuroschema_version": "0.7.0",
-  "source_commit": "d9cabad882ed95c5b731b7566dd97192110f2852",
+  "neuroschema_version": "0.8.0",
+  "source_commit": "fdbe38a4b8cc0a112589e79d41e6f8ef6242a197",
   "files": [
     {
       "path": "vectors/conformance-checks.v1.json",
@@ -21,8 +21,8 @@
     {
       "path": "vectors/quality-verdicts.v1.json",
       "source": "quality/vectors/quality-verdicts.v1.json",
-      "size": 169286,
-      "sha256": "c21e52151a75fd9739b1d25f26ef4db5237137d8e75a8d6d5debc5f05af0a0a4"
+      "size": 328715,
+      "sha256": "0d69b025c508cb7f7daac1e49c26bfe93694ab09c400620d053496d2dff16e1f"
     }
   ]
 }

@@ -4,7 +4,7 @@
   "generated_by": "shared/contract/quality/build-sums.mjs",
   "note": "Do not hand-edit; rerun the script.",
   "item_set_version": "1.0.0",
-  "neuroschema_version": "0.7.0",
+  "neuroschema_version": "0.8.0",
   "files": [
     {
       "path": "copy.json",
@@ -14,7 +14,7 @@
     {
       "path": "inventory.json",
       "size": 37075,
-      "sha256": "9aff3106205fad5d32a425d9f4f5e98d35327483563ba20abad4cc13469fe578"
+      "sha256": "fe91fed911ffa4916bf1874d53e3971f33f165fd2e8f77e43ebf1a2cc36e98ac"
     },
     {
       "path": "inventory.schema.json",

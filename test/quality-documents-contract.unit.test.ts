@@ -1,7 +1,8 @@
 /**
  * The backend's `dataQuality` checks (ADR 0137 decision 8 and its amendment, epic #2324 phase B1, #2341):
  * the zod mirrors in `backend/src/services/quality-documents.ts` against Ajv on the vendored neuroschema
- * 0.6.0 bundle, the writer's rules run again, `nemar.record-checks.v1` against its vectors, and the two
+ * 0.8.0 bundle (its optional members `direction`, `of`, `categorical`, `not_processed_counts`,
+ * `not_processed_counts_omitted` and `step` each valid and refused), the writer's rules run again, `nemar.record-checks.v1` against its vectors, and the two
  * projections over nemar-ica's real product, copied from nemar-process P7 (`test/fixtures/quality/
  * ica-views`, held to its SHA256SUMS.json).
  *
@@ -179,6 +180,9 @@ describe("the mirror's patterns are the bundle's", () => {
   ) as { schemas: Loose[] };
   const types = bundle.schemas.find((s) => s.$id === "nsc:/definitions/processingTypes.schema.json")
     ?.$defs as Loose;
+  const categorical = (
+    bundle.schemas.find((s) => s.$id === "nsc:/extensions/dataQuality.schema.json")?.$defs as Loose
+  ).categoricalSummary;
   const expected: Record<keyof typeof QUALITY_PATTERNS, string> = {
     recipeId: types.recipeId.pattern,
     version: types.version.pattern,
@@ -189,7 +193,16 @@ describe("the mirror's patterns are the bundle's", () => {
     viewKey: types.viewKey.pattern,
     kindName: types.kindName.pattern,
     pluginName: types.plugin.properties.name.pattern,
+    stepId: types.stepId.pattern,
+    printableAscii: categorical.properties.classifier.pattern,
+    iclabelLookalike: categorical.allOf[1].if.properties.classifier.pattern,
   };
+
+  test("a category name has the classifier's pattern (MUTATION: give them two patterns)", () => {
+    expect(categorical.properties.categories.items.pattern).toBe(
+      categorical.properties.classifier.pattern,
+    );
+  });
   for (const [name, pattern] of Object.entries(expected)) {
     test(`${name} (MUTATION: change one character of it)`, () => {
       const mine = QUALITY_PATTERNS[name as keyof typeof QUALITY_PATTERNS];
@@ -237,6 +250,25 @@ function edited(edit: (doc: Loose, entry: Loose) => void): Loose {
   edit(doc, doc.recipes["nemar-ica"]);
   return doc;
 }
+
+/** ICLabel class totals over the fixture's one recording, as 2a.2's writer sums them. */
+const classTotals = (): Loose => ({
+  "nemar-quality:dominantClass": {
+    classifier: "ICLabel",
+    categories: ["Brain", "Muscle", "Eye", "Heart", "Line Noise", "Channel Noise", "Other"],
+    counts: [12, 3, 2, 0, 1, 1, 6],
+    mean_summed_variance_pct: [61.5, 9.25, 12, 0, 1.5, 2.25, 13.5],
+    n: 1,
+    unit: "components",
+    description: "Independent components counted by their most probable ICLabel class.",
+  },
+});
+/** The fixture with {@link classTotals}, the one class total changed by `mut`. */
+const classEdit = (mut: (t: Loose) => void): Loose =>
+  edited((_, e) => {
+    e.categorical = classTotals();
+    mut(e.categorical["nemar-quality:dominantClass"]);
+  });
 
 const DOCUMENT_CORPUS: [string, Loose][] = [
   ["the fixture", edited(() => {})],
@@ -428,6 +460,334 @@ const DOCUMENT_CORPUS: [string, Loose][] = [
       e.not_processed = [{ path: "a.edf", status: "failed", code: "X" }];
     }),
   ],
+  // --- neuroschema 0.8.0 members, all optional ---
+  [
+    "a coverage denominator",
+    edited((_, e) => {
+      e.distributions.icaRank.of = 1;
+    }),
+  ],
+  [
+    "a coverage denominator of 0",
+    edited((_, e) => {
+      e.distributions.icaRank.of = 0;
+    }),
+  ],
+  [
+    "a negative coverage denominator",
+    edited((_, e) => {
+      e.distributions.icaRank.of = -1;
+    }),
+  ],
+  [
+    "a coverage denominator of 2^53",
+    edited((_, e) => {
+      e.distributions.icaRank.of = 2 ** 53;
+    }),
+  ],
+  [
+    "a fractional coverage denominator",
+    edited((_, e) => {
+      e.distributions.icaRank.of = 1.5;
+    }),
+  ],
+  [
+    "a listed recording with its step",
+    edited((_, e) => {
+      e.not_processed = [
+        { path: "a.edf", status: "failed", code: "step_failed", step: "iclabel_locations" },
+      ];
+    }),
+  ],
+  [
+    "a listed recording with a null step",
+    edited((_, e) => {
+      e.not_processed = [{ path: "a.edf", status: "failed", code: "x", step: null }];
+    }),
+  ],
+  [
+    "a listed recording with a step of 65 characters",
+    edited((_, e) => {
+      e.not_processed = [
+        { path: "a.edf", status: "failed", code: "x", step: `s${"x".repeat(64)}` },
+      ];
+    }),
+  ],
+  [
+    "a listed recording with a step that starts with a dot",
+    edited((_, e) => {
+      e.not_processed = [{ path: "a.edf", status: "failed", code: "x", step: ".x" }];
+    }),
+  ],
+  [
+    "counted rows",
+    edited((_, e) => {
+      e.not_processed_counts = [
+        { status: "failed", code: "step_failed", step: "iclabel_locations", count: 61 },
+        { status: "skipped", code: "no_eeg", step: null, count: 2 },
+      ];
+    }),
+  ],
+  ["no counted rows", edited((_, e) => Object.assign(e, { not_processed_counts: [] }))],
+  [
+    "64 counted rows",
+    edited((_, e) => {
+      e.not_processed_counts = Array.from({ length: 64 }, (_, i) => ({
+        status: "failed",
+        code: `c${i}`,
+        step: null,
+        count: 1,
+      }));
+    }),
+  ],
+  [
+    "65 counted rows",
+    edited((_, e) => {
+      e.not_processed_counts = Array.from({ length: 65 }, (_, i) => ({
+        status: "failed",
+        code: `c${i}`,
+        step: null,
+        count: 1,
+      }));
+    }),
+  ],
+  [
+    "a counted row of 0",
+    edited((_, e) => {
+      e.not_processed_counts = [{ status: "failed", code: "x", step: null, count: 0 }];
+    }),
+  ],
+  [
+    "a counted row without its step",
+    edited((_, e) => {
+      e.not_processed_counts = [{ status: "failed", code: "x", count: 1 }];
+    }),
+  ],
+  [
+    "a counted row with a member more",
+    edited((_, e) => {
+      e.not_processed_counts = [{ status: "failed", code: "x", step: null, count: 1, path: "a" }];
+    }),
+  ],
+  [
+    "a counted row that succeeded",
+    edited((_, e) => {
+      e.not_processed_counts = [{ status: "succeeded", code: "x", step: null, count: 1 }];
+    }),
+  ],
+  [
+    "counted rows omitted",
+    edited((_, e) => {
+      e.not_processed_counts_omitted = true;
+    }),
+  ],
+  [
+    "counted rows omitted, false",
+    edited((_, e) => {
+      e.not_processed_counts_omitted = false;
+    }),
+  ],
+  [
+    "counted rows omitted beside counted rows",
+    edited((_, e) => {
+      e.not_processed_counts_omitted = true;
+      e.not_processed_counts = [{ status: "failed", code: "x", step: null, count: 1 }];
+    }),
+  ],
+  ["ICLabel class totals", edited((_, e) => Object.assign(e, { categorical: classTotals() }))],
+  [
+    "class totals of no recording, without a mean",
+    edited((_, e) => {
+      const totals = classTotals();
+      const t = totals["nemar-quality:dominantClass"];
+      t.n = 0;
+      t.counts = [0, 0, 0, 0, 0, 0, 0];
+      Reflect.deleteProperty(t, "mean_summed_variance_pct");
+      e.categorical = totals;
+    }),
+  ],
+  [
+    "class totals of no recording, with a mean",
+    classEdit((t) => {
+      t.n = 0;
+    }),
+  ],
+  [
+    "class totals of no recording, with a null mean",
+    classEdit((t) => {
+      t.n = 0;
+      t.mean_summed_variance_pct = null;
+    }),
+  ],
+  [
+    "class totals of a recording, without a mean",
+    classEdit((t) => Reflect.deleteProperty(t, "mean_summed_variance_pct")),
+  ],
+  [
+    "class totals of a recording, with a null mean",
+    classEdit((t) => {
+      t.mean_summed_variance_pct = null;
+    }),
+  ],
+  [
+    "class totals with ICLabel's classes out of order",
+    classEdit((t) => {
+      t.categories = ["Muscle", "Brain", "Eye", "Heart", "Line Noise", "Channel Noise", "Other"];
+    }),
+  ],
+  [
+    "class totals with ICLabel's classes in lower case",
+    classEdit((t) => {
+      t.categories = t.categories.map((c: string) => c.toLowerCase());
+    }),
+  ],
+  [
+    "class totals of a classifier spelled iclabel",
+    classEdit((t) => {
+      t.classifier = "iclabel";
+    }),
+  ],
+  [
+    "class totals of a classifier spelled 1CLabel",
+    classEdit((t) => {
+      t.classifier = "1CLabel";
+    }),
+  ],
+  [
+    "class totals of another classifier with its own categories",
+    classEdit((t) => {
+      t.classifier = "MARA";
+      t.categories = ["artifact", "brain"];
+      t.counts = [1, 2];
+      t.mean_summed_variance_pct = [10, 90];
+    }),
+  ],
+  [
+    "class totals of no classifier",
+    classEdit((t) => {
+      t.classifier = null;
+      t.categories = ["a"];
+      t.counts = [1];
+      t.mean_summed_variance_pct = null;
+    }),
+  ],
+  [
+    "class totals with a category ending in a space",
+    classEdit((t) => {
+      t.classifier = null;
+      t.categories = ["a "];
+    }),
+  ],
+  [
+    "class totals with a non-ASCII category",
+    classEdit((t) => {
+      t.classifier = null;
+      t.categories = ["\u00e9"];
+    }),
+  ],
+  [
+    "class totals with 65 categories",
+    classEdit((t) => {
+      t.classifier = null;
+      t.categories = Array.from({ length: 65 }, (_, i) => `c${i}`);
+    }),
+  ],
+  [
+    "class totals with no counts",
+    classEdit((t) => {
+      t.counts = [];
+    }),
+  ],
+  [
+    "class totals with 65 counts",
+    classEdit((t) => {
+      t.counts = Array.from({ length: 65 }, () => 1);
+    }),
+  ],
+  [
+    "class totals with an empty mean",
+    classEdit((t) => {
+      t.mean_summed_variance_pct = [];
+    }),
+  ],
+  [
+    "class totals with 65 means",
+    classEdit((t) => {
+      t.mean_summed_variance_pct = Array.from({ length: 65 }, () => 1);
+    }),
+  ],
+  [
+    "class totals with a classifier of 64 characters",
+    classEdit((t) => {
+      t.classifier = "c".repeat(64);
+      t.categories = ["a"];
+    }),
+  ],
+  [
+    "class totals with a classifier of 65 characters",
+    classEdit((t) => {
+      t.classifier = "c".repeat(65);
+      t.categories = ["a"];
+    }),
+  ],
+  [
+    "class totals with a category of 128 characters",
+    classEdit((t) => {
+      t.classifier = null;
+      t.categories = ["a".repeat(128)];
+    }),
+  ],
+  [
+    "class totals with a category of 129 characters",
+    classEdit((t) => {
+      t.classifier = null;
+      t.categories = ["a".repeat(129)];
+    }),
+  ],
+  [
+    "class totals with no categories",
+    classEdit((t) => {
+      t.classifier = null;
+      t.categories = [];
+    }),
+  ],
+  [
+    "class totals with an empty classifier",
+    classEdit((t) => {
+      t.classifier = "";
+    }),
+  ],
+  [
+    "class totals with a negative count",
+    classEdit((t) => {
+      t.counts[0] = -1;
+    }),
+  ],
+  [
+    "class totals with counts of another length (a writer rule, not the schema's)",
+    classEdit((t) => {
+      t.counts = [1];
+    }),
+  ],
+  [
+    "class totals with a member more",
+    classEdit((t) => {
+      t.summed_variance_pct = t.mean_summed_variance_pct;
+    }),
+  ],
+  ["class totals without a unit", classEdit((t) => Reflect.deleteProperty(t, "unit"))],
+  [
+    "class totals with a description of 501",
+    classEdit((t) => {
+      t.description = "d".repeat(501);
+    }),
+  ],
+  [
+    "class totals under a metric name with two colons",
+    edited((_, e) => {
+      e.categorical = { "a:b:c": classTotals()["nemar-quality:dominantClass"] };
+    }),
+  ],
   [
     "201 listed recordings",
     edited((_, e) => {
@@ -450,6 +810,23 @@ describe("the dataset document mirror agrees with Ajv", () => {
       );
     });
   }
+
+  test("each class-total bound has its case, refused on both sides", () => {
+    // Guards the guard: a mirror that loosens one of these caps fails the agreement above.
+    for (const name of [
+      "class totals with no counts",
+      "class totals with 65 counts",
+      "class totals with an empty mean",
+      "class totals with 65 means",
+      "class totals with a classifier of 65 characters",
+      "class totals with a category of 129 characters",
+    ]) {
+      const doc = DOCUMENT_CORPUS.find(([n]) => n === name)?.[1];
+      expect(doc, name).toBeDefined();
+      expect(validateDocument(doc), name).toBe(false);
+      expect(DatasetQualityDocumentSchema.safeParse(doc).success, name).toBe(false);
+    }
+  });
 
   test("the corpus has documents on both sides", () => {
     const verdicts = DOCUMENT_CORPUS.map(([, d]) => validateDocument(d));
@@ -1121,6 +1498,15 @@ describe("the record entry mirror agrees with Ajv (identity, metrics, views skip
         e.metrics.icaRank.unit = "u".repeat(33);
       },
     ],
+    ...(["higher_better", "lower_better", "none", "up", "Higher_better", null] as const).map(
+      (direction): [string, (e: Loose) => void] => [
+        `a direction ${JSON.stringify(direction)}`,
+        (e) => {
+          e.metrics.icaRank.direction = direction;
+          e.metrics["nemar-quality:percentBrainComponents"].direction = direction;
+        },
+      ],
+    ),
     [
       "a description of 501",
       (e) => {
