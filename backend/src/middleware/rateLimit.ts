@@ -280,7 +280,9 @@ function boundedWait<T>(work: Promise<T>, what: string): Promise<T> {
   const stalled = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new CacheStallError(what)), RATE_LIMIT_WRITE_STALL_MS);
   });
-  return Promise.race([work, stalled]).finally(() => clearTimeout(timer));
+  return Promise.race([work, stalled]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
 }
 
 /**

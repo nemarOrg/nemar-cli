@@ -101,12 +101,17 @@ import { logged } from "./helpers/logs";
 import { makeSandbox, sourceLaunchFile } from "./helpers/scheduler-launch-file";
 
 let fx: LifecycleFixture;
-/** An owner of the Miniflare D1, which is never reset. */
+/** Ordinary test resets preserve Miniflare D1. Replacement reruns `setup` to seed the owner. */
 let miniflareOwner = 0;
 
 beforeAll(async () => {
-  fx = await startLifecycleFixture({ withD1: true });
-  miniflareOwner = await seedUser(fx.harness.d1 as D1Database, { role: "owner" });
+  fx = await startLifecycleFixture({
+    withD1: true,
+    setup: async ({ d1 }) => {
+      if (!d1) throw new Error("expected the Miniflare D1 binding");
+      miniflareOwner = await seedUser(d1, { role: "owner" });
+    },
+  });
 }, 120_000);
 
 beforeEach(async () => {
@@ -1267,7 +1272,7 @@ describe("on Miniflare's D1, the engine `wrangler --local` runs", () => {
   async function onD1() {
     const env = fx.env({ DB: fx.harness.d1 } as Partial<Bindings>);
     const d1 = fx.harness.d1 as D1Database;
-    // The platform budget of a database that is never reset: generous, and added to, never read as exact.
+    // Fund the platform generously for this case. Ordinary resets preserve the existing D1 balance.
     const { fundPlatform } = await import("./helpers/compute-seed");
     await fundPlatform(d1, "people", 1_000_000_000);
     await setPolicy(d1, miniflareOwner, {});

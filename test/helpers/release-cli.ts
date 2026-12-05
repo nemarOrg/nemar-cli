@@ -1,11 +1,9 @@
 /**
- * This checkout's CLI as a release build runs it: the same source, with `package.json` naming a
- * release version (`X.Y.Z`).
+ * This checkout's CLI with an explicit release or development version in a temporary package.
  *
- * An automatic re-pull run refuses any CLI that is not the release its dispatch names (ADR 0111,
- * the Phase 7d amendment), and a checkout's own version is a development one (`0.10.24-dev11`), so
- * the suites that drive an automatic run through the real entry point need a build whose version is
- * a release. The version is read through `src/lib/version.ts`'s relative import of `package.json`,
+ * An automatic re-pull run requires the release named by its dispatch. The checkout can declare
+ * either build type, so the suites package the real CLI entry point with the version they need.
+ * The version is read through `src/lib/version.ts`'s relative import of `package.json`,
  * so `src/` is copied beside a `package.json` that differs from this checkout's in that one field;
  * every other directory the CLI reads (`shared/`, `scripts/`, `node_modules/`, the root JSON files)
  * is a symlink to this checkout's own, so the code under test is this checkout's, byte for byte. A
@@ -31,7 +29,7 @@ const LINKED = ["shared", "scripts", "node_modules", "validator-version.json", "
 export interface ReleaseCli {
   /** The entry point to `bun run`. */
   entry: string;
-  /** The release version the copy reports. */
+  /** The version the copy reports. */
   version: string;
   /** Remove the copy: its symlinks first, so nothing they point at is touched. */
   cleanup(): void;
@@ -45,10 +43,19 @@ export function releaseOf(version: string): string {
 }
 
 export function releaseCli(): ReleaseCli {
+  return versionedCli("release");
+}
+
+export function developmentCli(): ReleaseCli {
+  return versionedCli("development");
+}
+
+function versionedCli(build: "release" | "development"): ReleaseCli {
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
     version: string;
   };
-  const version = releaseOf(pkg.version);
+  const release = releaseOf(pkg.version);
+  const version = build === "development" ? `${release}-dev1` : release;
   const root = mkdtempSync(join(tmpdir(), "nemar-release-cli-"));
   cpSync(join(REPO_ROOT, "src"), join(root, "src"), { recursive: true });
   writeFileSync(join(root, "package.json"), `${JSON.stringify({ ...pkg, version }, null, 2)}\n`);

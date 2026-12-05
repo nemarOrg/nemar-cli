@@ -14,37 +14,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "bun";
 import { getDatasetData } from "../src/lib/git-annex/transfer";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 const TMP_DIR = join(import.meta.dir, ".test-partial-annex");
 let annexAvailable = true;
-
-function chmodTreeWritable(dir: string): void {
-  // git-annex marks object files read-only; rm needs write+execute on dirs.
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
-}
 
 async function runCmd(cmd: string[], cwd?: string): Promise<number> {
   const proc = spawn({ cmd, cwd, stdout: "pipe", stderr: "pipe" });

@@ -133,6 +133,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "availabilityReport",
     "availabilityReportSweep",
     "availabilityReportSweepReset",
+    "availabilitySummarySweep",
     "backfillUsernames",
     "bulkDeleteDatasets",
     "changeUserRole",
@@ -190,6 +191,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "publishZarrCatalog",
     "putMailAvailability",
     "putMailQueue",
+    "recordDispatchLease",
     "recordingStatsSweep",
     "recordingStatsSweepReset",
     "reindexBulk",
@@ -343,6 +345,7 @@ const INTERNAL_WIRING = ["request", "setTransientRetrySleepForTests"];
  * protection every other symbol has.
  */
 const POST_SPLIT_ADDITIONS = [
+  "recordDispatchLease", // epic #2713, ADR 0158: POST /admin/imports/dispatch-lease
   "restorePublication", // epic #2182 card B5: POST /admin/publish/:id/restore (ADR 0139)
   "recordLicensePermission", // epic #2182 card B6: POST /admin/publish/:id/license-permission (ADR 0139)
   "recordDepositAttestation", // epic #1610 phase 3, ADR 0087: PUT /datasets/:id/attestation
@@ -519,6 +522,7 @@ const POST_SPLIT_ADDITIONS = [
   "API_URL_OVERRIDE_ENV", // #2144: the API URL override variable, named once for the Zarr engine's allowlist
   "getMeshStatus", // epic #2731: GET /admin/mesh, `nemar admin mesh status`
   "postMeshSyncStep", // epic #2731: POST /admin/mesh/sync, `nemar admin mesh sync`
+  "availabilitySummarySweep", // epic #2713 seam review: ?summary-passes=N, `nemar admin fleet sweep availability --all --summaries`
 ];
 
 /**

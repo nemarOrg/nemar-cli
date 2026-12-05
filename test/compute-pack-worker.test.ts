@@ -13,6 +13,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   type World,
   call,
@@ -37,7 +38,7 @@ beforeAll(async () => {
 }, 120_000);
 beforeEach(async () => {
   await resetWorld(w);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 afterAll(async () => {
   await w?.fx.dispose();
 }, 30_000);

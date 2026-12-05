@@ -46,6 +46,7 @@ import {
 } from "../../../shared/identifier-screen-report.js";
 import { auditLogParams, auditLogStatement } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
+import type { ContentGate } from "./approval-dispatch.js";
 import {
   type PublicationReviewSection,
   type PublicationScreenSection,
@@ -71,6 +72,8 @@ import {
   screenView,
   workerErrorReport,
 } from "./identifier-screen-stored.js";
+import { mirrorMayAutoPublish, mirrorScreenAcknowledgeable } from "./import-auto-ack.js";
+import { type ReviewGateResult, recordApprovalOverride } from "./publication-review-gate.js";
 import { reviewInFlightSql } from "./publication-review-rows.js";
 import { publicationReviewEmailSection, reviewEnabled } from "./publication-review-view.js";
 import { readResubmissionNoteOf } from "./resubmission-note.js";
@@ -116,8 +119,9 @@ export const IDENTIFIER_SCREEN_CALLBACK_PATH = "/webhooks/identifier-screen-resu
 /**
  * Every column the screen owns, reset to NULL. Spliced into the UPDATE that
  * unblocks a re-request, and into every dispatch, so a stale result, nonce,
- * email claim or acknowledgment can never carry over to new content. A module
- * constant, never input.
+ * email claim or acknowledgment can never carry over to new content. The held
+ * cause the server stamped from the old screen goes with them (ADR 0157; its
+ * `held_since` stays, the request's whole wait). A module constant, never input.
  */
 export const RESET_SCREEN_COLUMNS_SQL = `identifier_screen_status = NULL,
        identifier_screen_nonce = NULL,
@@ -130,7 +134,10 @@ export const RESET_SCREEN_COLUMNS_SQL = `identifier_screen_status = NULL,
        identifier_screen_ack_reason = NULL,
        identifier_screen_ack_at = NULL,
        identifier_screen_batch_id = NULL,
-       identifier_screen_batch_settled_at = NULL`;
+       identifier_screen_batch_settled_at = NULL,
+       held_cause = NULL,
+       held_detail = NULL,
+       held_at = NULL`;
 
 /**
  * The admin re-run's claim guard: only an active request that can still be
@@ -161,11 +168,23 @@ function nextStep(gate: ScreenGate, datasetId: string): string | undefined {
   }
 }
 
-/** The email section for a row's screen. */
+/**
+ * The next step for an OpenNeuro mirror whose screen the server may acknowledge itself (ADR 0157).
+ * Worker-fixed words.
+ */
+export const MIRROR_AUTO_ACK_LINE =
+  "This mirror may be published automatically: the server acknowledges what the screen could not read or found in image and document files, because the identical files are public on the upstream OpenNeuro snapshot under its license (ADR 0157). It may still be held (a photo, face or questionnaire file in its file list, an upstream license that cannot be read, or a release gate); see nemar admin import held.";
+
+/**
+ * The email section for a row's screen. `mirrorMayAutoPublish` (`import-auto-ack.ts`: an `on` id,
+ * production, no importer's hold) is the caller's to ask, because it reads the database; left out,
+ * the mail never says a mirror may be published automatically.
+ */
 export function screenEmailSection(
   datasetId: string,
   rawStatus: unknown,
   rawReport: unknown,
+  opts: { mirrorMayAutoPublish?: boolean } = {},
 ): PublicationScreenSection {
   const view = screenView(datasetId, rawStatus, rawReport);
   if (view.state === "exempt") {
@@ -175,7 +194,11 @@ export function screenEmailSection(
     headline: view.headline,
     tone: view.tone,
     lines: view.lines,
-    next: nextStep(screenGate(view.state), datasetId),
+    next:
+      opts.mirrorMayAutoPublish === true &&
+      mirrorScreenAcknowledgeable(datasetId, rawStatus, rawReport)
+        ? MIRROR_AUTO_ACK_LINE
+        : nextStep(screenGate(view.state), datasetId),
   };
 }
 
@@ -320,6 +343,7 @@ export async function notifyAdminsOfScreen(
       claim.dataset_id,
       claim.identifier_screen_status,
       claim.identifier_screen_report,
+      { mirrorMayAutoPublish: await mirrorMayAutoPublish(env, claim.dataset_id) },
     );
     const outcome = await mailPublicationRequest(env, {
       requestId,
@@ -1209,6 +1233,73 @@ export async function checkApprovalScreenGate(
     }
   }
   return { ok: true };
+}
+
+/**
+ * The content half of an approval's gates as `claimAndDispatchApproval` runs it after its claim
+ * (`approval-dispatch.ts`): the screened commit must still be `main` (fail closed), then the
+ * acknowledgment given with the click is recorded (only for a screen that asks for one, and only
+ * against the verdict the gate read), then the override the review gate asked to record. Each
+ * record is made only once the checks before it passed, so it attaches to content that is still
+ * the content being published. The dispatch route and the server's release of a held import use
+ * it, with the account the run is attributed to as `approverId`.
+ */
+export function approvalContentGate(
+  env: Bindings,
+  args: {
+    datasetId: string;
+    request: GateRow & { id: number };
+    approverId: number;
+    acknowledgment?: string;
+    review: ReviewGateResult;
+  },
+): ContentGate {
+  const { datasetId, request, approverId, acknowledgment, review } = args;
+  return async (pat) => {
+    const headGate = await verifyScreenHead(env, datasetId, request, pat);
+    if (!headGate.ok) return { status: 409, body: { ...headGate.refusal } };
+    if (
+      acknowledgment !== undefined &&
+      screenGate(readStoredState(request.identifier_screen_status)) === "acknowledge"
+    ) {
+      const recorded = await recordScreenAcknowledgment(env.DB, {
+        requestId: request.id,
+        datasetId,
+        adminUserId: approverId,
+        reason: acknowledgment,
+        state: request.identifier_screen_status as string,
+      });
+      if (!recorded) {
+        return {
+          status: 409,
+          body: {
+            error: "identifier_screen_not_clear",
+            gate: "wait",
+            headline: "Identifier screen: changed",
+            message:
+              "The identifier screen's result changed while this approval was being checked. Read it again before approving.",
+          },
+        };
+      }
+    }
+    // The override the review gate asked to record, last: it can remain on its row, bound to that
+    // review, those reasons and its approver, when the dispatch then fails or goes unconfirmed.
+    // The screen's acknowledgment above was recorded when its own check passed and does not depend
+    // on this one. A row that moved since the gate read it refuses.
+    if (review.ok && review.state === "enforced" && review.record !== null) {
+      const recorded = await recordApprovalOverride(env, {
+        requestId: request.id,
+        datasetId,
+        approverId,
+        via: "approve-dispatch",
+        outcome: review.outcome,
+        headSha: review.headSha,
+        record: review.record,
+      });
+      if (!recorded.ok) return { status: 409, body: { ...recorded.body } };
+    }
+    return null;
+  };
 }
 
 function emptyGateRow(): GateRow {

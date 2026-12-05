@@ -24,6 +24,7 @@ import {
   AVAILABILITY_REPORT_SWEEP_MAX,
   AvailabilityReportError,
   runAvailabilityReportSweep,
+  runAvailabilitySummaryPasses,
   writeAvailabilityReport,
 } from "../../services/availability-report";
 import { stampDatasetIntegrity, writeVersionHed } from "../../services/dataset-metadata-columns";
@@ -1050,6 +1051,12 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    * this handler and its test share one source of truth instead of a
    * hand-copied duplicate that can drift.
    *
+   * After its candidates, every call also runs the summary backfill
+   * (`backfillAvailabilitySummaries`, epic #2713): up to 50 authenticated raw
+   * reads of committed reports, for stamped datasets with no
+   * `dataset_availability` row. Raw reads spend no REST quota; the result is
+   * under `summaries`.
+   *
    * Unlike data-integrity-sweep this WRITES to GitHub (writeAvailabilityReport
    * -> createOrUpdateFile), so it is a separate, GitHub-writing sweep on
    * purpose: data-integrity-sweep's "no GitHub side-effects" property (safe to
@@ -1083,6 +1090,14 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    * once GitHub's limit window has passed. Run repeatedly until `remaining`
    * reaches 0. Idempotent: only rows never stamped (availability_report_at IS
    * NULL) are candidates.
+   *
+   * `?summary-passes=N` runs ONLY the summary backfill, N passes of 50 in this
+   * one invocation (clamped to AVAILABILITY_SUMMARY_PASSES_MAX, 8, which the
+   * invocation's D1 allowance bounds), and answers `{ summaries }` with the
+   * count still without a summary: the availability sweep over every mirror
+   * after a deploy, which the daily cron's one pass a day would take weeks to
+   * finish. It writes only D1 (no GitHub write), and reads committed reports
+   * through the raw host.
    */
   admin.post("/datasets/availability-report-sweep", async (c) => {
     const db = c.env.DB;
@@ -1098,6 +1113,15 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
         )
         .run();
       return c.json({ reset: res.meta?.changes ?? 0 });
+    }
+
+    const passesRaw = c.req.query("summary-passes");
+    if (passesRaw !== undefined) {
+      const passes = Number.parseInt(passesRaw, 10);
+      if (!Number.isFinite(passes) || passes < 1) {
+        return c.json({ error: "summary-passes must be a positive integer" }, 400);
+      }
+      return c.json({ summaries: await runAvailabilitySummaryPasses(c.env, { passes }) });
     }
 
     const limitRaw = Number.parseInt(c.req.query("limit") || "10", 10);

@@ -15,6 +15,7 @@ import {
 } from "../../shared/contract/compute-responses";
 import { hashApiKey } from "../src/services/token";
 import { endedJob } from "./helpers/compute-ended";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   makeJob,
@@ -32,7 +33,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

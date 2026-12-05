@@ -24,6 +24,7 @@ import {
   submitComputeJob,
 } from "../src/services/compute-lifecycle";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   makeJob,
@@ -41,7 +42,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

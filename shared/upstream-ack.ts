@@ -14,7 +14,7 @@
  * Pure: no network, no database. The route reads the facts and passes them in.
  */
 
-import type { FindingKind } from "./identifier-scan";
+import { BIDS_PHOTO_FILE, type FindingKind } from "./identifier-scan";
 import type { ScreenReport } from "./identifier-screen-report";
 import { EXCLUDED_NAME_CLASSES, excludedImageCount } from "./image-name-class";
 import {
@@ -41,8 +41,10 @@ const POLICY_URL = `${UPSTREAM_ACK_DOCS_URL}#${UPSTREAM_ACK_ANCHOR}`;
  * because of the Worker's per-invocation subrequest budget: each request that passes the database
  * checks costs about eight GitHub calls (the main ref, the screened tree, the description, up to four
  * README names, the enrichment) plus the registry records its lineage names (up to ten, cached per
- * DOI). The budget was taken to be a tenth of the real 10,000 subrequests (SUBREQUESTS_PER_INVOCATION
- * in backend/src/lib/invocation-budget.ts), so twenty is conservative.
+ * DOI), and an applied mirror about five more for its release (ADR 0156 and 0157: `main`, a
+ * comparison, a token, the dispatch). The budget was taken to be a tenth of the real 10,000
+ * subrequests (SUBREQUESTS_PER_INVOCATION in backend/src/lib/invocation-budget.ts), so twenty
+ * (about 500) is conservative.
  */
 export const ACK_BATCH_MAX = 20;
 
@@ -81,20 +83,26 @@ export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>
   "nirx-header-date",
   "brainvision-segment-date",
   "acq-time-dated",
+  // Owner decision of 2026-12-03 (ADR 0157): the FIF reader's measurement date, the NIfTI DICOM
+  // extension's dates and the MEF3 start date, as the other readers' dates.
+  "fif-meas-date",
+  "nifti-dicom-date",
+  "mef3-start-date",
 ]);
 
 /**
  * The incomplete reasons a batch acknowledgment covers when the dataset credits its upstream: a
- * recording one of {@link ACK_DATE_READERS} read only in part (a size or time limit, a version,
- * filter or data type it does not parse, a companion, link or content missing) or could not read.
- * Never an encrypted or corrupt recording, never the EDF/BDF header reasons (an unread patient or
- * recording field stays with a person), and never a sidecar, table, text or code file, the
- * history, a submodule, the manifest or the deadline.
+ * recording one of {@link ACK_DATE_READERS} read only in part (a size limit, a version, filter or
+ * data type it does not parse, a companion, link or content missing). Never an encrypted or
+ * corrupt recording, never the EDF/BDF header reasons (an unread patient or recording field stays
+ * with a person), never a time shortfall (`time`: the registry stops a file or a dataset on the
+ * clock, outside any reader) and never a recording of a format the scanner reads that was not read
+ * at all (`recordings-unread`): either can hide a person field of any reader (ADR 0157, lead
+ * ruling 2026-12-03). An unread FORMAT is another matter, acknowledged on its own. Never a
+ * sidecar, table, text or code file, the history, a submodule, the manifest or the deadline.
  */
 export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
-  "recordings-unread",
   "limit",
-  "time",
   "companion-missing",
   "unsupported-version",
   "unsupported-filter",
@@ -106,14 +114,21 @@ export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
 /**
  * The format readers whose partial or failed reads a credited acknowledgment covers: the readers
  * of the recording formats that carry the dates of {@link ACK_CREDITED_KINDS} (EDF/BDF, SNIRF,
- * NIRx, BrainVision). A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
- * with a person, as the report's per-reader tally (`read_by_format`) shows it.
+ * NIRx, BrainVision, and FIF, NIfTI and MEF3 since the owner's decision of 2026-12-03, ADR 0157).
+ * A reader joins only if no credited incomplete reason can hide a person field it did not read:
+ * each reports those as `person-field-unread` (MEF3 an encrypted section as `encrypted`), neither
+ * of which is ever credited (ADR 0157 names each reader's cases). A shortfall of any other reader
+ * (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays with a person, as the report's per-reader tally
+ * (`read_by_format`) shows it.
  */
 export const ACK_DATE_READERS: ReadonlySet<string> = new Set([
   "edf",
   "snirf",
   "nirx",
   "brainvision",
+  "fif",
+  "nifti",
+  "mef3",
 ]);
 
 /**
@@ -159,6 +174,7 @@ export const NOT_ELIGIBLE_REASONS = [
   "screen_state",
   "finding_kind",
   "screen_incomplete",
+  "person_field_unread",
   "screen_stale",
   "head_unverified",
   "tree_unreadable",
@@ -225,12 +241,12 @@ const INDIVIDUAL =
  */
 export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
   "public-upstream-acknowledgment": ack(
-    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files and, since 2026-11-28, when the dataset credits that upstream in its dataset_description.json SourceDatasets or its deposit attestation, and the upstream is open access, the acquisition dates its recordings carry (EDF/BDF start dates, SNIRF measurement dates, NIRx header dates, BrainVision segment dates, dated scans tables) and partial reads of EDF/BDF, SNIRF, NIRx or BrainVision recordings, including an unchecked screen whose only gaps are such reads; conversion and curation edits never disqualify. A free-text or local-path finding, a direct identifier, an unread sidecar, table or code file, an encrypted or corrupt recording, a partial read of any other format, any other unchecked screen, a stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, how the dataset credits it, the acknowledged kinds and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
+    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files and, since 2026-11-28, when the dataset credits that upstream in its dataset_description.json SourceDatasets or its deposit attestation, and the upstream is open access, the acquisition dates its recordings carry (EDF/BDF start dates, SNIRF measurement dates, NIRx header dates, BrainVision segment dates, FIF measurement dates, NIfTI DICOM dates, MEF3 start dates, dated scans tables) and partial reads of EDF/BDF, SNIRF, NIRx, BrainVision, FIF, NIfTI or MEF3 recordings cut by a size limit or holding a part the reader does not parse, including an unchecked screen whose only gaps are such reads; conversion and curation edits never disqualify. A free-text or local-path finding, a direct identifier, an unread sidecar, table or code file, an encrypted or corrupt recording, a recording read stopped on time or not read at all, a field of a recording that can name a person left unread, a partial read of any other format, any other unchecked screen, a stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, how the dataset credits it, the acknowledged kinds and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
     `${READ_SCREEN} ${READ_HEAD} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Nothing to do for an acknowledged request: approve it as usual. A request this does not cover is reviewed individually.",
   ),
   "never-acknowledged": ack(
-    "Never acknowledged in a batch: a direct identifier; a free-text, local-path or other finding outside the closed table of recording dates (and any recording date when the dataset does not credit its upstream in SourceDatasets or its attestation); a stale screen, an unchecked screen with any gap other than a date reader's partial read, an unread sidecar, table or code file, an encrypted or corrupt recording, or a failed side read; a request holding a photo, face or questionnaire file or a BIDS photograph; an upstream whose license was not read from its own record, or (for recording dates) that is not open access.",
+    "Never acknowledged in a batch: a direct identifier; a free-text, local-path or other finding outside the closed table of recording dates (and any recording date when the dataset does not credit its upstream in SourceDatasets or its attestation); a stale screen, an unchecked screen with any gap other than a date reader's partial read under a size limit or a part it does not parse (a read stopped on time, a recording not read at all or a person field left unread is never one), an unread sidecar, table or code file, an encrypted or corrupt recording, or a failed side read; a request holding a photo, face or questionnaire file or a BIDS photograph; an upstream whose license was not read from its own record, or (for recording dates) that is not open access.",
     `${READ_SCREEN} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Review those requests individually: nemar admin dataset publish show <dataset-id>.",
   ),
@@ -315,7 +331,7 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     "Run the screen: nemar admin dataset publish screen <dataset-id>.",
   ),
   "not_eligible:screen_state": ack(
-    "The screen's state is not one a batch acknowledgment covers: a direct identifier, a failed or unreported run, a running one, or a screen that needs no acknowledgment (clean, dates only, no recordings). An unchecked scan is covered only when every gap is a partial read of a date-bearing recording and the dataset credits its upstream; otherwise it answers screen_incomplete.",
+    "The screen's state is not one a batch acknowledgment covers: a direct identifier, a failed or unreported run, a running one, or a screen that needs no acknowledgment (clean, dates only, no recordings). An unchecked scan is covered only when every gap is a partial read of a date-bearing recording, cut by a size limit or holding a part its reader does not parse, and the dataset credits its upstream; a read stopped on time, a recording not read at all or a person field left unread answers screen_incomplete.",
     READ_SCREEN,
     INDIVIDUAL,
   ),
@@ -325,9 +341,14 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     INDIVIDUAL,
   ),
   "not_eligible:screen_incomplete": ack(
-    "The screen did not read everything it reads, and what it left unread is not only recordings: a sidecar, table, text or code file (sampled, oversize or failed), a failed side read, the history or the manifest, which a batch acknowledgment never covers.",
+    "The screen did not read everything it reads, and what it left unread is not only the partial reads of date-bearing recordings a batch acknowledgment covers: a recording read stopped on time or not read at all, a field of a recording that can name a person, a sidecar, table, text or code file (sampled, oversize or failed), a failed side read, the history or the manifest, which a batch acknowledgment never covers.",
     READ_SCREEN,
     "Run the screen again; if it stays incomplete, review the request individually.",
+  ),
+  "not_eligible:person_field_unread": ack(
+    "A recording field that can name a person (a name, an id, a comment or a description) was not read, or was read only in part. No acknowledgment covers it, and running the screen again will not clear it.",
+    READ_SCREEN,
+    "Check that field by hand in the recording's header, then review the request individually: nemar admin dataset publish show <dataset-id>.",
   ),
   "not_eligible:screen_stale": ack(
     "The screen read a commit that is no longer the repository's main branch.",
@@ -476,6 +497,12 @@ export interface ScreenFacts {
   /** The stored report, read through `readStoredReport` (null when none or unreadable). */
   report: ScreenReport | null;
   exclusions: D2Exclusions;
+  /**
+   * Incomplete reasons a second screen may clear, let through here so that every other check
+   * decides first; they come back in `credited.reasons`, and the caller (the server's
+   * acknowledgment of a mirror, ADR 0157) re-screens instead of acknowledging. Never credited.
+   */
+  rereadable?: ReadonlySet<string>;
 }
 
 export type Eligibility<T extends object = object> =
@@ -522,7 +549,14 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: Credi
   const reasons: string[] = [];
   if (scan.incomplete !== false) {
     const listed = scan.incomplete_reasons ?? [];
-    if (listed.length === 0 || !listed.every((r) => ACK_CREDITED_INCOMPLETE.has(r))) {
+    // A person field a date reader left unread (ADR 0157) is named on its own: no acknowledgment
+    // covers it and a re-run reads the same bytes, so "run the screen again" would mislead, and a
+    // mirror's one re-screen is not spent on it.
+    if (listed.includes("person-field-unread")) {
+      return { eligible: false, reason: "person_field_unread" };
+    }
+    const passes = (r: string) => ACK_CREDITED_INCOMPLETE.has(r) || f.rereadable?.has(r) === true;
+    if (listed.length === 0 || !listed.every(passes)) {
       return { eligible: false, reason: "screen_incomplete" };
     }
     // Which readers fell short, from the report's own tally: only the date readers may.
@@ -534,7 +568,10 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: Credi
       return { eligible: false, reason: "screen_incomplete" };
     }
     const short = tallies.filter(([, t]) => (t?.partial ?? 0) > 0 || (t?.failed ?? 0) > 0);
-    if (short.length === 0 || short.some(([id]) => !ACK_DATE_READERS.has(id))) {
+    // A gap a second screen may clear lets any reader be short: the tally does not say which
+    // reader met which reason, and the re-screen's own result is judged in full.
+    const rereading = listed.some((r) => f.rereadable?.has(r) === true);
+    if (short.length === 0 || (!rereading && short.some(([id]) => !ACK_DATE_READERS.has(id)))) {
       return { eligible: false, reason: "screen_incomplete" };
     }
     reasons.push(...listed);
@@ -577,9 +614,11 @@ export function treeEligibility(paths: readonly string[] | null): Eligibility {
 /**
  * A BIDS photograph (`*_photo.<image>`: electrode or head photographs), which the screen accepts by
  * design and does not flag. It can show a face, so a request holding one is reviewed individually
- * (lead ruling, 2026-11-25); this changes this eligibility rule only, never the screen's own.
+ * (lead ruling, 2026-11-25); this changes this eligibility rule only, never the screen's own. The
+ * pattern lives in `identifier-scan.ts`, where the screen counts these files over the tree and the
+ * history (`bids_photo_files`, ADR 0157).
  */
-export const BIDS_PHOTO_FILE = /_photo\.(jpe?g|png|gif|bmp|tiff?|webp|heic)$/i;
+export { BIDS_PHOTO_FILE };
 
 /**
  * The lineage check: a compatible outcome with at least one source read from its own record. The
@@ -706,6 +745,11 @@ export interface AckResult {
   reason?: string;
   lineage_outcome?: string;
   source?: { id: string; license: string | null; resolver: string | null };
+  /**
+   * An apply's acknowledged request only: what the server's release did with it at once (ADR 0156
+   * and 0157), as its outcome word (`released`, `not-mirror`, `data-moved`, ...).
+   */
+  release?: string;
 }
 
 /** An entry of an apply: what the dry run showed for one request. */

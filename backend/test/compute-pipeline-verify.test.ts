@@ -18,6 +18,7 @@ import {
   recipeCommand,
 } from "../../shared/compute-recipes";
 import { submitComputeJob } from "../src/services/compute-lifecycle";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE_DIGEST,
@@ -35,7 +36,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

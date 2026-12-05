@@ -75,7 +75,11 @@ import type {
   StartReviewResponse,
   WaiveNamingResponse,
 } from "../../../shared/contract/pr-review-admin.js";
-import type { NeurobagelWeekly, RfcWeekFacts } from "../../../shared/contract/weekly-attention.js";
+import type {
+  NeurobagelWeekly,
+  RfcWeekFacts,
+  TicketWeekFacts,
+} from "../../../shared/contract/weekly-attention.js";
 import type { LineageResult } from "../../../shared/license-lineage.js";
 import type { RepullWeekFacts } from "../../../shared/repull-observability.js";
 import type {
@@ -956,6 +960,22 @@ export async function dispatchCooldown(datasetIds: string[]): Promise<{ updated:
   );
 }
 
+/**
+ * Lease OpenNeuro ids the CLI is about to dispatch (ADR 0158): the server writes the same 3-hour
+ * lease its own tick writes, so neither the tick nor a retry lane sends one of them meanwhile.
+ */
+export async function recordDispatchLease(sourceIds: string[]): Promise<{ leased: number }> {
+  return request(
+    "/admin/imports/dispatch-lease",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_ids: sourceIds }),
+    },
+    true,
+  );
+}
+
 // ============================================================================
 // Reindex (epic #417 phase 3)
 // ============================================================================
@@ -1029,6 +1049,8 @@ export interface ReindexBulkResponse {
 export async function reindexDataset(
   datasetId: string,
   options?: ReindexOptions,
+  /** Abandon the request after this long, as a network failure (`ApiError` status 0). */
+  limits?: { timeoutMs?: number },
 ): Promise<ReindexResponse> {
   return request<ReindexResponse>(
     `/admin/datasets/${datasetId}/reindex`,
@@ -1038,6 +1060,9 @@ export async function reindexDataset(
       body: JSON.stringify(options ?? {}),
     },
     true,
+    undefined,
+    "json",
+    limits?.timeoutMs,
   );
 }
 
@@ -1329,6 +1354,35 @@ export async function availabilityReportSweep(options?: {
   if (options?.missingOnly) params.set("missing-only", "1");
   return request<AvailabilityReportSweepBatchResponse>(
     `/admin/datasets/availability-report-sweep?${params.toString()}`,
+    { method: "POST", headers: { "Content-Type": "application/json" } },
+    true,
+  );
+}
+
+/** The summary passes of `?summary-passes=N` (epic #2713): one call's totals. */
+export interface AvailabilitySummarySweepResponse {
+  summaries: {
+    passes: number;
+    examined: number;
+    written: number;
+    failed: number;
+    /** Stamped datasets still without a summary, failures included; null when not counted. */
+    remaining: number | null;
+  };
+}
+
+/** The most summary passes one call asks for; the server clamps to what one invocation allows. */
+const AVAILABILITY_SUMMARY_PASSES_PER_CALL = 8;
+
+/**
+ * Run the summary backfill several passes in one call (`?summary-passes=N`): reads each stamped
+ * dataset's committed report and stores its summary, 50 a pass, bounded by the server.
+ */
+export async function availabilitySummarySweep(
+  passes = AVAILABILITY_SUMMARY_PASSES_PER_CALL,
+): Promise<AvailabilitySummarySweepResponse> {
+  return request<AvailabilitySummarySweepResponse>(
+    `/admin/datasets/availability-report-sweep?summary-passes=${passes}`,
     { method: "POST", headers: { "Content-Type": "application/json" } },
     true,
   );
@@ -1741,7 +1795,13 @@ export type SummarySchemaState =
   | { kind: "stale"; schema_version: string }
   | { kind: "missing" }
   | { kind: "corrupt"; reason: string; preview: string }
-  | { kind: "error"; status: number; message: string };
+  | {
+      kind: "error";
+      /** How the probe failed (#632); absent from a backend that predates the kinds. */
+      error_kind?: "permission" | "transport" | "upstream_5xx" | "timeout" | "invalid";
+      status: number;
+      message: string;
+    };
 
 export interface SummaryVersionCoverage {
   dataset_id: string;
@@ -1762,6 +1822,15 @@ export interface SummaryCoverageReport {
     /** Absent from a backend that predates the corrupt state (#631). */
     corrupt?: number;
     error: number;
+    /**
+     * The failed probes by kind (#632); when present the five sum to `error`. Absent from a
+     * backend that predates the kinds.
+     */
+    error_permission?: number;
+    error_transport?: number;
+    error_upstream?: number;
+    error_timeout?: number;
+    error_invalid?: number;
   };
   versions: SummaryVersionCoverage[];
 }
@@ -2294,7 +2363,10 @@ export interface ImportCoverageResponse {
     commentError?: string;
     labelError?: string;
   } | null;
-  errors: { stage: "discovery" | "d1" | "report" | "anomaly"; error: string }[];
+  errors: {
+    stage: "discovery" | "d1" | "report" | "anomaly" | "publish-metrics";
+    error: string;
+  }[];
   ok: boolean;
   audit_failed?: string;
 }
@@ -2373,6 +2445,9 @@ export interface WeeklySummaryResponse {
     /** The RFC clock (the RFCs open or awaiting a decision; whether `rfc-clock` still runs); null
      *  when it could not be read, and absent from an older backend, which is also unknown. */
     rfcs?: RfcWeekFacts | null;
+    /** The support tickets' week as counts of the tickets every administrator may see; null when
+     *  it could not be read, and absent from an older backend, which is also unknown. */
+    tickets?: TicketWeekFacts | null;
     errors: { stage: string; error: string }[];
   } | null;
   issue: { number: number | null; action: "created" | "would-create" | "already-filed" } | null;

@@ -51,6 +51,7 @@ import {
   stampForJob,
 } from "../src/services/compute-pipeline-progress";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   finishAtTapis,
@@ -76,7 +77,7 @@ beforeEach(async () => {
   env = fx.env();
   await seedPipelinesAccount(env);
   await fundPipelines(env);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

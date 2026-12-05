@@ -11,6 +11,7 @@
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isProductionHostname } from "../src/lib/production-hosts";
 import { blockedTargetMessage, decideLiveTarget } from "./live-target";
 
 // Force every test process to use an isolated config dir before any module
@@ -123,9 +124,7 @@ export const IS_PRODUCTION_TARGET = (() => {
   // imports this file failed to LOAD rather than skipping, turning a
   // misconfiguration into a broken run.
   try {
-    return (
-      new URL(TEST_CONFIG.apiUrl).hostname.toLowerCase().replace(/\.$/, "") === "api.nemar.org"
-    );
+    return isProductionHostname(new URL(TEST_CONFIG.apiUrl).hostname);
   } catch {
     // Unreadable: not the production API, and the bucket expectation below should
     // be the non-production one. The live tier is blocked in this case anyway.

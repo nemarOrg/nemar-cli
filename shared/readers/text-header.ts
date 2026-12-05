@@ -349,7 +349,8 @@ export function freeTextFindings(
 
 /**
  * Text a reader could not place (no section it knows): every line through the free-text rules,
- * one finding per kind for the file. The caller reports the read `partial` (`unsupported-version`).
+ * one finding per kind for the file. No name rule reads these lines, so the caller reports the
+ * read `partial` (`person-field-unread`, ADR 0157).
  */
 export function unplacedTextFindings(text: string, contactKind: FindingKind): Finding[] {
   const out: Finding[] = [];

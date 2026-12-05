@@ -51,6 +51,18 @@ const job = (state: string): ComputeUserJob =>
 const ours = (before: Array<(...args: never[]) => void>) =>
   process.listeners("SIGINT").filter((l) => !before.includes(l));
 
+/**
+ * Ctrl-C, delivered to the wait's own listener only. Emitting SIGINT on the process would also run every SIGINT
+ * listener another test file left in this shared Bun process, and one that exits ends the whole run with
+ * 130 (#2823). Throws unless exactly one listener is ours, so a test cannot pass by calling nothing.
+ */
+function interrupt(before: Array<(...args: never[]) => void>): void {
+  const added = ours(before);
+  if (added.length !== 1)
+    throw new Error(`expected one SIGINT listener of ours, found ${added.length}`);
+  (added[0] as (signal: NodeJS.Signals) => void)("SIGINT");
+}
+
 type Step = string | { stale: string } | Error;
 
 /** A reader that plays `steps` in order; the last step repeats. */
@@ -228,7 +240,7 @@ describe("detaching leaves the job running", () => {
     const waiting = waitForJob(h.options);
     await entered;
     expect(ours(before)).toHaveLength(1);
-    process.emit("SIGINT");
+    interrupt(before);
     const outcome = await waiting;
     expect(outcome).toMatchObject({ kind: "detached", job: { state: "running" } });
     expect(ours(before)).toHaveLength(0);
@@ -263,8 +275,11 @@ describe("detaching leaves the job running", () => {
     for (const steps of [["finished"], [new ApiError(404, "no")], ["running"]] as Step[][]) {
       const h = harness(steps, { listenForSigint: true });
       if (steps[0] === "running") {
+        let slept = 0;
         h.options.sleep = async () => {
-          process.emit("SIGINT");
+          // a guard, so an interrupt that reaches nothing fails here instead of spinning forever
+          if (++slept > 1) throw new Error("the interrupt did not end the wait");
+          interrupt(before);
         };
       }
       await waitForJob(h.options);
@@ -336,6 +351,7 @@ describe("a 429 is a failed read that asks to be waited out", () => {
 
 describe("a second Ctrl-C while detaching leaves at once", () => {
   test("the first aborts; the second exits with code 3", async () => {
+    const before = process.listeners("SIGINT");
     const codes: number[] = [];
     let sleeping: () => void = () => {};
     const entered = new Promise<void>((r) => {
@@ -355,9 +371,9 @@ describe("a second Ctrl-C while detaching leaves at once", () => {
     });
     const waiting = waitForJob(h.options);
     await entered;
-    process.emit("SIGINT");
+    interrupt(before);
     expect(codes).toEqual([]);
-    process.emit("SIGINT");
+    interrupt(before);
     expect(codes).toEqual([3]);
     expect((await waiting).kind).toBe("detached");
   });
@@ -402,7 +418,7 @@ describe("a hung connection cannot hold the wait", () => {
     const waiting = waitForJob(h.options);
     while (requests === 0) await Bun.sleep(10);
     const started = Date.now();
-    process.emit("SIGINT");
+    interrupt(before);
     expect(await waiting).toMatchObject({ kind: "detached", job: null });
     expect(Date.now() - started).toBeLessThan(2000);
     expect(ours(before)).toHaveLength(0);

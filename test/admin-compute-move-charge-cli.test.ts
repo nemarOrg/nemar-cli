@@ -27,6 +27,7 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "../backend/test/helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -70,7 +71,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   seen = [];
   configDir = mkdtempSync(join(tmpdir(), "nemar-move-charge-cli-"));
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true });

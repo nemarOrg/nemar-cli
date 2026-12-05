@@ -7,6 +7,7 @@ script printed once and that is committed beside each fixture.
     uv run --with 'h5py==3.16.0' python scripts/dev/hdf5-oracle.py --generate <dir> # write fixtures
     uv run --with 'h5py==3.16.0' python scripts/dev/hdf5-oracle.py --snirf-variants <dir>  # card A4
     uv run --with 'h5py==3.16.0' python scripts/dev/hdf5-oracle.py --a4-review <dir>  # A4 review 1
+    uv run --with 'h5py==3.16.0' python scripts/dev/hdf5-oracle.py --person-field-variants <dir>
 
 The entry list follows the walker's rules exactly (see the module docstring of
 shared/hdf5-meta.ts): one entry per group, dataset and attribute, a value only for a string of at
@@ -379,12 +380,67 @@ def a4_review(outdir: str) -> None:
         f.create_dataset("PatientID", data=np.arange(100, dtype="<i8"))
 
 
+def person_field_variants(outdir: str) -> None:
+    """Four small SNIRF files (epic #2713, ADR 0157), each a minimal SNIRF 1.1 layout with one
+    change in `/nirs/metaDataTags` that leaves a tag unread or read in part. Every value is made up."""
+
+    def minimal(path: str):
+        f = h5py.File(path, "w")
+        f["formatVersion"] = np.bytes_("1.1")
+        nirs = f.create_group("nirs")
+        tags = nirs.create_group("metaDataTags")
+        tags["SubjectID"] = np.bytes_("07")
+        tags["MeasurementDate"] = np.bytes_("2019-10-02")
+        tags["MeasurementTime"] = np.bytes_("14:03:00")
+        tags["LengthUnit"] = np.bytes_("mm")
+        tags["TimeUnit"] = np.bytes_("s")
+        tags["FrequencyUnit"] = np.bytes_("Hz")
+        data = nirs.create_group("data1")
+        data["dataTimeSeries"] = np.zeros((200, 2), dtype="<f8")
+        data["time"] = np.arange(200, dtype="<f8") / 10
+        for i, wavelength in enumerate((1, 2), start=1):
+            ml = data.create_group(f"measurementList{i}")
+            ml["sourceIndex"] = np.int32(1)
+            ml["detectorIndex"] = np.int32(1)
+            ml["wavelengthIndex"] = np.int32(wavelength)
+            ml["dataType"] = np.int32(1)
+            ml["dataTypeIndex"] = np.int32(0)
+        probe = nirs.create_group("probe")
+        probe["wavelengths"] = np.array([760.0, 850.0], dtype="<f8")
+        probe["sourcePos2D"] = np.zeros((1, 2), dtype="<f8")
+        probe["detectorPos2D"] = np.ones((1, 2), dtype="<f8")
+        return f, tags
+
+    # An identifier-key tag too large for the walker to return: its value is not read.
+    f, tags = minimal(f"{outdir}/snirf-tag-mrn-unread.snirf")
+    tags["MRN"] = np.arange(100, dtype="<i8")
+    f.close()
+    # A user tag longer than the text rules read (4,096 characters): read only in part.
+    f, tags = minimal(f"{outdir}/snirf-tag-long-comment.snirf")
+    tags["Comment"] = np.bytes_(("recorded by " + MADE_UP_NAME + "; ") * 200)
+    f.close()
+    # SubjectID with a filter the walker does not decode (Fletcher-32): never read.
+    f, tags = minimal(f"{outdir}/snirf-tag-filtered.snirf")
+    del tags["SubjectID"]
+    tags.create_dataset(
+        "SubjectID", data=np.array([MADE_UP_NAME.encode()]), chunks=(1,), fletcher32=True
+    )
+    f.close()
+    # A tag that is an external link: never followed, so whatever it names is unread.
+    f, tags = minimal(f"{outdir}/snirf-tag-external.snirf")
+    tags["Operator"] = h5py.ExternalLink("elsewhere.h5", "/Operator")
+    f.close()
+
+
 def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[1] == "--generate":
         generate(argv[2])
         return 0
     if len(argv) == 3 and argv[1] == "--a4-review":
         a4_review(argv[2])
+        return 0
+    if len(argv) == 3 and argv[1] == "--person-field-variants":
+        person_field_variants(argv[2])
         return 0
     if len(argv) == 3 and argv[1] == "--snirf-variants":
         snirf_variants(argv[2])

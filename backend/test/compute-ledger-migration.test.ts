@@ -17,7 +17,7 @@
  * account, pools, jobs and keys, and reads only what it made.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { COMPUTE_WORD_RE, LEDGER_ENTRY_KINDS } from "../../shared/compute-state";
@@ -26,14 +26,8 @@ import {
   COMPUTE_PLATFORM_KEYS,
   COMPUTE_POOL_HOLDER_KINDS,
 } from "../../shared/contract/compute-admin";
-import {
-  type MiniflareD1,
-  jobId,
-  miniflareD1,
-  platformPoolId,
-  totalsDisagreements,
-} from "./helpers/compute-ledger";
-import { freshDb, realD1 } from "./helpers/d1";
+import { type Engine, enginesForFile } from "./helpers/compute-engines";
+import { jobId, platformPoolId, totalsDisagreements } from "./helpers/compute-ledger";
 import { MIGRATIONS_DIR } from "./helpers/miniflare-d1";
 
 const FILE = "0114_compute_ledger.sql";
@@ -41,67 +35,11 @@ const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
 
 type Row = Record<string, unknown>;
 
-interface Engine {
-  name: string;
-  d1: D1Database;
-  run(sql: string, ...binds: unknown[]): Promise<string | null>;
-  all<T>(sql: string, ...binds: unknown[]): Promise<T[]>;
-}
-
 let seq = 1000;
 const next = () => ++seq;
 const key = () => `k-${next()}-${Math.random().toString(36).slice(2, 8)}`;
 
-const ENGINES: Engine[] = [];
-let mf: MiniflareD1;
-
-beforeAll(async () => {
-  const db = freshDb();
-  const sqlite = realD1(db);
-  ENGINES.push({
-    name: "bun:sqlite",
-    d1: sqlite,
-    async run(sql, ...binds) {
-      try {
-        db.prepare(sql).run(...(binds as never[]));
-        return null;
-      } catch (err) {
-        return String(err);
-      }
-    },
-    async all<T>(sql: string, ...binds: unknown[]) {
-      return db.prepare(sql).all(...(binds as never[])) as T[];
-    },
-  });
-  mf = await miniflareD1();
-  ENGINES.push({
-    name: "Miniflare D1",
-    d1: mf.d1,
-    async run(sql, ...binds) {
-      try {
-        await mf.d1
-          .prepare(sql)
-          .bind(...binds)
-          .run();
-        return null;
-      } catch (err) {
-        return String(err);
-      }
-    },
-    async all<T>(sql: string, ...binds: unknown[]) {
-      return (
-        await mf.d1
-          .prepare(sql)
-          .bind(...binds)
-          .all<T>()
-      ).results;
-    },
-  });
-}, 60_000);
-
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+const ENGINES = enginesForFile();
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
   test(name, async () => {
