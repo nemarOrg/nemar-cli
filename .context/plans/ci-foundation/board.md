@@ -18,10 +18,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2813-epic-g1b-test-isolation |
 | Manager id | program-lead |
-| State | running |
+| State | paused |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T15:35-08:00 |
-| Next tick | 2026-12-04T16:05-08:00 |
+| Last tick | 2026-12-04T16:14-08:00 |
+| Next tick | - |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 

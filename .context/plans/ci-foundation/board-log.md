@@ -204,3 +204,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T15:11-08:00 | #2871 r2 delta review clean (one nit fixed locally at 62562517, held to push with the dev merge after #2872). Review converged; no third round. |
 | 2026-12-04T15:35-08:00 | #2872 merged (19c6c92f, Tests success at 2d2170c2). Gate refreshed to 672f73bd and pushed; CI running. |
 | 2026-12-04T15:48-08:00 | G1b merged into dev: #2871 fee905e6. Nine issues closed with receipts. |
+| 2026-12-04T16:14-08:00 | Lead paused for the night (owner usage); handoff in program-2026-12/handoff-2026-12-05.md. |
