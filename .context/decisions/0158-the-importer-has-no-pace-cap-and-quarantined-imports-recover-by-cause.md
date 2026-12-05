@@ -96,8 +96,8 @@ The prepare side of #2161 (a marker written before the remote is recorded) is th
 ## Amendment 2026-12-05 (nemar-cli #2641): the copy phase names a refused copy itself, and one rule says what a refusal is
 
 Decisions 5 and 6 stay as written.
-They were decided when the command-line interface (CLI) reported a refused copy only through its per-object texts, which the quarantine-recovery pass then read.
-From CLI 0.10.72 on, the copy phase also prints the upstream marker itself (nemar-cli #2641), so a refused copy is quarantined as `upstream_inaccessible` on its first failure instead of reaching recovery's roll-back decision.
+They were decided when the CLI reported a refused copy only through its per-object texts, which the quarantine-recovery pass then read.
+From nemar-cli #2641 on, the copy phase also prints the upstream marker itself, so a refused copy is quarantined as `upstream_inaccessible` on its first failure instead of reaching recovery's roll-back decision.
 This amendment makes that marker line and decision 6's text rule one lane with one definition of a refusal, declared in `shared/upstream-refusal.ts` and imported by the CLI and the Worker.
 
 **Why.**
@@ -116,13 +116,14 @@ And a marker of an earlier attempt outlived a later attempt's real finalize find
 2. **The marker line, all or nothing.**
    The copy phase prints `[openneuro-upstream-inaccessible] [copy i/n] k of m files failed (OpenNeuro refuses these objects: ...)` only when every failed object of the shard is a refusal, and at least one object failed.
    The line carries the refusal phrase "OpenNeuro refuses these objects", the same words the quarantine-recovery pass appends, so the fast first retry of decision 5 leaves the job to the daily engine.
-   A shard with any other failure prints the plain line `[copy i/n] k of m files failed`, with the count of refused objects as information only; that count never contains the refusal phrase or the marker.
+   A shard with any other failure prints the plain line `[copy i/n] k of m files failed`, with the count of refused objects as information only and the words "the others failed for another reason" in the same summary, ahead of the per-object lines; that summary never contains the refusal phrase or the marker.
 3. **The two texts.**
-   Decision 6's text, a HeadObject 403 followed by `fallback failed (curl exit 22)`, is the legacy text: CLI 0.10.71 and earlier wrote it for any HTTP error of the anonymous read, and rows that carry it stay recoverable as decision 6 says.
-   From CLI 0.10.72 the object text names the status: `fallback failed (curl: (22) The requested URL returned error: 403)`, or the same with 404.
+   Decision 6's text, a HeadObject 403 followed by `fallback failed (curl exit 22)`, is the legacy text: CLIs before nemar-cli #2641 wrote it for any HTTP error of the anonymous read, and rows that carry it stay recoverable as decision 6 says.
+   From nemar-cli #2641 on the object text names the status: `fallback failed (curl: (22) The requested URL returned error: 403)`, or the same with 404.
    The text rule (`isUpstreamObjectRefusal`) accepts the legacy text and these two, and no other status.
    The quarantine-recovery pass selects a refused copy by the signed half of the text, which all three share, and the text rule then decides it.
    The rule still requires every failed object in the line to be a refusal and at least one whole one; a last object cut by the reporter's 600-character limit counts when it is a prefix of an accepted text.
+   A line that carries the mixed-shard words of item 2, "the others failed for another reason", is never a refusal: the CLI prints only the first five failed objects and the reporter cuts the rest, so the object texts left visible can all be refusals while the shard is not.
 4. **The cascade rule applies within one attempt.**
    The import-state callback holds back finalize's "N of M objects missing or wrong size at the destination" line when a specific error is already stored, because within one run that line is a symptom of the copy failure before it.
    It does so only when the stored error belongs to the current attempt: the job's `completed_at` (or `updated_at` when it has none) is not older than its `attempt_started_at`, the comparison decision 5's retry lanes use to see that another dispatch went for a job, kept as one SQL fragment (`attemptStartedAfterFailureSql`).
@@ -134,7 +135,7 @@ And a marker of an earlier attempt outlived a later attempt's real finalize find
 A refused copy from a new CLI is in the upstream lane from its first failure: quarantined, retried by the daily engine within the window, then parked with the maintainer report.
 The quarantine-recovery pass still handles rows from older CLIs, and any refused copy whose line arrived without the marker.
 The marker line is a little wider than the text rule: an anonymous 403 marks an object even when the signed read failed another way or there was no S3 source, where the text rule requires the signed 403.
-Both agree on what is never a refusal.
+Both agree on what is never a refusal, for one object and for a shard: an object that got a 5xx, a timeout or a connection error is not one, and a shard with any failure of another kind gets no marker from the CLI and, through its mixed-shard words, no refusal note from the text rule.
 One gap is known and accepted: a generic failure post of the later attempt that lands before its finalize line moves `completed_at` past the attempt stamp, and the earlier error then reads as current; the workflow posts its roll-up after finalize, so this needs a generic failure report to arrive between the retry's dispatch and its finalize line.
 
 **Receipts.**
