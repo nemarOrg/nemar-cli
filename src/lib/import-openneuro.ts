@@ -2097,11 +2097,13 @@ async function prepareImportSteps(
 
 /**
  * Format the `✖` failure line `copyShard` prints when objects fail to copy.
- * When any item was refused with HTTP 403 on the unauthenticated OpenNeuro URL,
- * prefix {@link OPENNEURO_UPSTREAM_MARKER} so `onboard-openneuro.yml`'s copy
- * reporter forwards it, the Worker classifies `upstream_inaccessible` instead
- * of `unknown`, and recovery quarantines (retryable) instead of rolling back
- * into permanent `rolled_back` limbo.
+ *
+ * All or nothing (ADR 0158, amendment of 2026-12-05): only when EVERY failed object was refused by
+ * OpenNeuro (`upstreamDenied`) does the line start with {@link OPENNEURO_UPSTREAM_MARKER}. The
+ * workflow's copy reporter forwards it, and the Worker classifies `upstream_inaccessible` and
+ * quarantines (retryable) instead of rolling back. One failure of any other kind (a destination
+ * `AccessDenied`, a 5xx, a size mismatch) is ours or transient, so the shard gets the plain line,
+ * with the count of refused objects as information only.
  */
 export function formatCopyFailureMessage(
   tag: string,
@@ -2109,10 +2111,12 @@ export function formatCopyFailureMessage(
   total: number,
 ): string {
   const denied = failed.filter((f) => f.upstreamDenied).length;
-  if (denied > 0) {
-    return `${OPENNEURO_UPSTREAM_MARKER} [${tag}] ${failed.length} of ${total} files failed (${denied} returned HTTP 403 from OpenNeuro; objects not anonymously readable)`;
+  const plain = `[${tag}] ${failed.length} of ${total} files failed`;
+  if (denied === 0) return plain;
+  if (denied === failed.length) {
+    return `${OPENNEURO_UPSTREAM_MARKER} ${plain} (${denied} returned HTTP 403 from OpenNeuro; objects not anonymously readable)`;
   }
-  return `[${tag}] ${failed.length} of ${total} files failed`;
+  return `${plain} (${denied} of them refused by OpenNeuro with HTTP 403; the others failed for another reason)`;
 }
 
 /**

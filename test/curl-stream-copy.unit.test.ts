@@ -192,4 +192,41 @@ describe("curlStreamCopy", () => {
     const nonDenied = formatCopyFailureMessage("copy 0/8", [{ upstreamDenied: undefined }], 1);
     expect(nonDenied).toBe("[copy 0/8] 1 of 1 files failed");
   });
+
+  test("one upstream 403 among destination AccessDenied failures gives no upstream marker", async () => {
+    // Our own IAM fault must not be classified, mailed and parked as OpenNeuro's: the marker is
+    // all or nothing over the failed objects of a shard.
+    const destDenied = (name: string) => ({
+      key: `SHA256E-s1000--${name}.snirf`,
+      source: { bucket: "openneuro.org", key: `ds1/${name}.snirf` },
+      httpUrl: `${baseUrl}/full`,
+      destUri: `s3://nemar/deny-dest/objects/SHA256E-s1000--${name}.snirf`,
+    });
+    const result = await batchServerSideCopy(
+      [
+        {
+          key: "SHA256E-s1000--denied.snirf",
+          source: { bucket: "openneuro.org", key: "deny-src/sub-01_nirs.snirf" },
+          httpUrl: `${baseUrl}/forbidden`,
+          destUri: "s3://nemar/on1/objects/SHA256E-s1000--denied.snirf",
+        },
+        destDenied("a"),
+        destDenied("b"),
+      ],
+      REGION,
+      3,
+    );
+    expect(result.copied).toBe(0);
+    expect(result.failed.map((f) => f.upstreamDenied === true)).toEqual([true, false, false]);
+    expect(result.failed[1].error).toContain("AccessDenied");
+
+    const line = formatCopyFailureMessage("copy 0/8", result.failed, 3);
+    expect(line).not.toContain(OPENNEURO_UPSTREAM_MARKER);
+    expect(line).toStartWith("[copy 0/8] 3 of 3 files failed (1 of them refused by OpenNeuro");
+
+    // The same shard with only its refused object failing does get the marker.
+    expect(formatCopyFailureMessage("copy 0/8", result.failed.slice(0, 1), 3)).toStartWith(
+      `${OPENNEURO_UPSTREAM_MARKER} [copy 0/8] 1 of 3 files failed`,
+    );
+  });
 });
