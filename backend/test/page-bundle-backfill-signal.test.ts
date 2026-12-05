@@ -139,6 +139,7 @@ describe("#627: page-bundle.json backfill-needed signal", () => {
         "landing",
         "metadata",
         "pipeline_degraded",
+        "quality_degraded",
         "served_at",
         "summary",
         "version",
