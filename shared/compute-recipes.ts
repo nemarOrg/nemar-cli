@@ -378,25 +378,24 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
  * `amica15`), independently of the floor's. `test/compute-recipes-process-drift.unit.test.ts` compares them
  * with a nemar-process checkout.
  *
- * MOVING A VERSION OR THE ENGINE. A stamp claims the registry's tuple when its job is dispatched. The job's
- * record names the tuple of the image the job ran on, and that is the image `COMPUTE_RUNTIME_IMAGE` names when
- * the job STARTS (a runner's claim, a Tapis submission), not when it was stamped. So a job must never start
- * while the deployed registry and the pinned image disagree. Staging and production each have their own Worker
- * and their own `COMPUTE_RUNTIME_IMAGE` secret, so the procedure runs once in each environment (merging to
- * `dev` deploys staging's Worker; the release deploys production's):
+ * MOVING A VERSION OR THE ENGINE. A stamp claims the registry's tuple when its job is dispatched, and the same
+ * dispatch records the image `COMPUTE_RUNTIME_IMAGE` names then in the job's specification: the job runs on
+ * that image whenever it starts, and its record names that image's tuple. Both are fixed at dispatch, so a job
+ * must never be DISPATCHED while the deployed registry and the pinned image disagree. Staging and production
+ * each have their own Worker and their own `COMPUTE_RUNTIME_IMAGE` secret, so the procedure runs once in each
+ * environment (merging to `dev` deploys staging's Worker; the release deploys production's):
  *  1. Before anything moves: the new image is released and `nemar-recipe version` on its digest prints these
- *     values, and no job of either recipe is dispatched and still waiting to start (a queued runner job is
- *     claimed on whatever image is pinned at the claim).
+ *     values.
  *  2. Deploy the Worker that carries the new values.
  *  3. Right after, repin that environment's `COMPUTE_RUNTIME_IMAGE` to the new image's digest.
- * Between 2 and 3, in that environment: no administrator `queue` run, no registered-runner dispatch or claim,
- * and, in production, not the daily pipeline dispatch (03:00 UTC; compute crons are production-only). A job
- * that starts in that window claims the new tuple and reports the old one, which holds the NEW tuple: every
+ * Between 2 and 3, in that environment: no administrator `queue` run, no registered-runner dispatch, and, in
+ * production, not the daily pipeline dispatch (03:00 UTC; compute crons are production-only). A job
+ * dispatched in that window claims the new tuple and runs on the old image, which holds the NEW tuple: every
  * later dispatch of the recipe on that input is skipped until the hold's stamp rows are deleted by hand.
- * Repinning before the deploy is not a safe order either: a job that starts in between claims the old tuple
+ * Repinning before the deploy is not a safe order either: a job dispatched in between claims the old tuple
  * on the new image, so its run is a mismatch too, and the old tuple is held until the deploy declares the new
- * one. A job already running across the move is unaffected: its record names the tuple its stamp claimed, and
- * `retired` keeps that version's checkpoint map.
+ * one. A job dispatched before the move is unaffected, whether it is queued or running: it runs on the image
+ * and with the tuple it was dispatched with, and `retired` keeps that version's checkpoint map.
  */
 export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
   Object.freeze({
