@@ -13,6 +13,21 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+**Deploy note.**
+No migration, no new binding, secret or cron trigger, and no image or recipe version move: `COMPUTE_RUNTIME_IMAGE` stays as it is.
+One operator step, required before the next `nemar-ica` dispatch in each environment: register the GPU runners again with a memory of at least 16384 MB.
+A claim is bounded by the registration, so a GPU registration of 13312 MB is never offered a 16384 MB job, which then waits unclaimed; a job dispatched before the deploy keeps its 13312 MB.
+
+### Changed
+
+- **`nemar-ica` asks for 16384 MB, not 13312 (ADR 0147, amendment of 2026-12-05; nemarOrg/nemar-process#170).**
+  The recipe now takes how many recordings it fits at once from the job's memory limit, at `ceil(1.25 * (1521 + 88 * channel_samples / 2^20))` MiB a fit plus 256 MiB for the job.
+  The canary dataset's largest recording (8,654,250 channel-samples) is 2810 MiB a fit, so five at once need 14306 MiB: 13312 gave a width of 4, about 980 minutes against the recipe's 840, and 16384 keeps the width at 5 with 2078 MiB to spare.
+  `memoryMb` is a job-specification value, so no recipe version, image, fixture or derivative key changes; cores (6), minutes (840) and `nemar-floor` are unchanged.
+  The memory is recipe-wide, so it is also what a Tapis job of `nemar-ica` would ask for, at the same charge; Tapis stays off.
+
 ## 0.10.71 - 2026-12-05
 
 **Deploy note.**
