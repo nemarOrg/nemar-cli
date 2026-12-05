@@ -8,7 +8,8 @@
  * file that does not match is refused rather than guessed at.
  *
  * **No participant value is ever written here.** Keys are annex keys (a size and a content
- * hash), header patches are the SCRUBBED 256 bytes (placeholders only), and counts are counts.
+ * hash), header patches are the SCRUBBED bytes (placeholders, a BIDS subject label taken from the
+ * file's own path, and a year's 1 January), and counts are counts.
  * The one exception is {@link GitPlanFile}: its `dropPaths` are file names, and a name can be
  * the identifier, so a working directory is private and deleted when the dataset is done.
  */
@@ -100,10 +101,30 @@ export interface PlanFile {
  */
 export const ANNEX_UUID_OBJECT = "annex-uuid";
 
-/** True for a path the scrub reads: an EDF or BDF file, in any letter case. */
+/** True for an EDF or BDF path or key, in any letter case. */
 export function isEdfOrBdf(filePath: string): boolean {
   const lower = filePath.toLowerCase();
   return lower.endsWith(".edf") || lower.endsWith(".bdf");
+}
+
+/**
+ * The recording format of a path or an annex key, by its extension in any letter case: `edf` (EDF
+ * or BDF), `fif`, or `fif.gz` (read, and refused when it needs a scrub: a compressed stream cannot
+ * be patched in place); null for anything the scrub does not read.
+ */
+export type RecordingFormat = "edf" | "fif" | "fif.gz";
+
+export function recordingFormat(filePath: string): RecordingFormat | null {
+  const lower = filePath.toLowerCase();
+  if (isEdfOrBdf(lower)) return "edf";
+  if (lower.endsWith(".fif")) return "fif";
+  if (lower.endsWith(".fif.gz")) return "fif.gz";
+  return null;
+}
+
+/** True for a path or key the scrub reads: an EDF, BDF, FIF or `.fif.gz` file (ADR 0159). */
+export function isScrubRecording(filePath: string): boolean {
+  return recordingFormat(filePath) !== null;
 }
 
 /**
@@ -113,8 +134,8 @@ export function isEdfOrBdf(filePath: string): boolean {
  * values the git rewrite blanks. Every raw copy is deleted at step 15b, but only once each of its
  * versions is proven to duplicate content NEMAR keeps elsewhere (`raw-verify`, ADR 0085).
  *
- * `kind` is "recording" exactly when the name ends `.edf` or `.bdf` in any letter case
- * ({@link isEdfOrBdf}). `versions` are every version with its size and `markers` every delete
+ * `kind` is "recording" exactly when the name is one the scrub reads, an EDF, BDF, FIF or
+ * `.fif.gz` file in any letter case ({@link isScrubRecording}). `versions` are every version with its size and `markers` every delete
  * marker, as the plan's listing found them.
  */
 export interface RawCopy {
@@ -126,7 +147,7 @@ export interface RawCopy {
 
 /** The kind a raw name has; the plan writes it and every reader checks it. */
 export function rawKindOf(name: string): RawCopy["kind"] {
-  return isEdfOrBdf(name) ? "recording" : "other";
+  return isScrubRecording(name) ? "recording" : "other";
 }
 
 /**
@@ -226,8 +247,67 @@ export interface PlanKey {
   status: "read" | "unreadable";
 }
 
-/** `patches.json`: oldKey -> the scrubbed 256-byte header as lowercase hex (512 characters). */
-export type PatchesFile = Record<string, string>;
+/**
+ * `patches.json`, version 1 (EDF and BDF only, before ADR 0159): oldKey -> the scrubbed 256-byte
+ * header as lowercase hex (512 characters). Still read, so a plan made before FIF still loads.
+ */
+export type PatchesFileV1 = Record<string, string>;
+
+/**
+ * `patches.json`, version 2 (ADR 0159): per old key, the format and the byte ranges the new content
+ * replaces, each with its offset, its length, the new bytes as lowercase hex and their sha256.
+ * An EDF or BDF patch is one range, offset 0 and 256 bytes (the header); a FIF patch is one range
+ * per replaced tag's data, sorted and disjoint, and names the BIDS subject label the rules read the
+ * file with (`label`, null when its path has none), which is also what its names were replaced by.
+ * No original byte is recorded: the old key is the sha256 of the whole original, which the hash
+ * stage checks, and a hash of a short value such as a name would give the value away.
+ */
+export interface PatchesFileV2 {
+  version: 2;
+  patches: Record<string, PatchEntry>;
+}
+
+export type PatchEntry =
+  | { format: "edf"; ranges: PatchRangeEntry[] }
+  | { format: "fif"; label: string | null; ranges: PatchRangeEntry[] };
+
+export interface PatchRangeEntry {
+  offset: number;
+  length: number;
+  hex: string;
+  sha256After: string;
+}
+
+/** Either version of `patches.json` as written. */
+export type PatchesFile = PatchesFileV1 | PatchesFileV2;
+
+/** A patch as every stage applies it: the ranges with their bytes, and the digest it is bound by. */
+export interface Patch {
+  format: "edf" | "fif";
+  /** The BIDS subject label a FIF patch was planned with; undefined for EDF. */
+  label?: string | null;
+  ranges: Array<{ offset: number; bytes: Uint8Array }>;
+  /** What a hashes.json entry names this patch by ({@link HashesFile} `patchSha256`). */
+  digest: string;
+}
+
+/** The longest range a patch may carry: the 256-byte EDF header, or a FIF tag's string data. */
+export const MAX_PATCH_RANGE_BYTES = 64 * 1024;
+
+/** A version 2 entry's digest: the sha256 of `<offset>:<hex>` per range, joined by newlines. */
+export function rangesDigest(ranges: ReadonlyArray<{ offset: number; hex: string }>): string {
+  const text = ranges.map((r) => `${r.offset}:${r.hex}`).join("\n");
+  return createHash("sha256").update(text, "ascii").digest("hex");
+}
+
+/**
+ * A path the FIF rules read a file with that has exactly `label` as its BIDS subject label, and the
+ * file's own extension (`.fif.gz` is refused by name as well as by its gzip magic).
+ */
+export function labelPath(label: string | null, gzip = false): string {
+  const name = gzip ? "recording.fif.gz" : "recording.fif";
+  return label === null ? name : `sub-${label}/${name}`;
+}
 
 /** `hashes.json`: written on the hashing host. oldKey -> the key the scrubbed content gets. */
 export interface HashesFile {
@@ -240,10 +320,11 @@ export interface HashesFile {
       size: number;
       sourceSha256Verified: boolean;
       /**
-       * sha256 of that key's entry in patches.json, taken over the 512 hex characters as written
-       * (their ASCII bytes, not the 256 bytes they decode to). The new key is the hash of the
-       * original with THIS patch applied, so an entry is good only for the patch it names:
-       * assemble refuses a mismatch, and the hash stage recomputes one on resume.
+       * The digest of that key's patch: for a version 1 patches.json, the sha256 of the 512 hex
+       * characters as written (their ASCII bytes, not the 256 bytes they decode to); for version 2,
+       * {@link rangesDigest} of its ranges. The new key is the hash of the original with THIS patch
+       * applied, so an entry is good only for the patch it names: assemble refuses a mismatch, and
+       * the hash stage recomputes one on resume.
        */
       patchSha256: string;
     }
@@ -772,16 +853,91 @@ export function parseRawVerified(text: string): RawVerifiedFile {
   return x as unknown as RawVerifiedFile;
 }
 
-export function parsePatches(text: string): PatchesFile {
+/**
+ * Read patches.json, either version, into the patches every stage applies, or refuse. A version 2
+ * file must be exactly the contract: a range inside the key's size, sorted and disjoint, its hex
+ * the length it says and hashing to `sha256After`, the format the key's extension names, and an
+ * EDF patch exactly the 256-byte header.
+ */
+export function parsePatches(text: string): Record<string, Patch> {
   const x = JSON.parse(text) as unknown;
   if (!isObject(x)) throw new ContractError("patches.json is not an object");
-  for (const [key, hex] of Object.entries(x)) {
-    if (!ANNEX_KEY.test(key)) throw new ContractError("patches.json holds a bad key");
-    if (typeof hex !== "string" || !/^[0-9a-f]{512}$/.test(hex)) {
-      throw new ContractError("patches.json holds a header that is not 256 bytes of hex");
+  const out: Record<string, Patch> = {};
+  if (!("version" in x)) {
+    for (const [key, hex] of Object.entries(x)) {
+      if (!ANNEX_KEY.test(key)) throw new ContractError("patches.json holds a bad key");
+      if (typeof hex !== "string" || !/^[0-9a-f]{512}$/.test(hex)) {
+        throw new ContractError("patches.json holds a header that is not 256 bytes of hex");
+      }
+      out[key] = {
+        format: "edf",
+        ranges: [{ offset: 0, bytes: Uint8Array.from(Buffer.from(hex, "hex")) }],
+        digest: patchDigest(hex),
+      };
     }
+    return out;
   }
-  return x as PatchesFile;
+  const bad = (): never => {
+    throw new ContractError("patches.json does not match the contract");
+  };
+  if (x.version !== 2 || Object.keys(x).length !== 2 || !isObject(x.patches)) return bad();
+  for (const [key, e] of Object.entries(x.patches)) {
+    if (!ANNEX_KEY.test(key)) throw new ContractError("patches.json holds a bad key");
+    if (!isObject(e) || !Array.isArray(e.ranges) || e.ranges.length === 0) return bad();
+    const size = parseKey(key).size;
+    const format = recordingFormat(key);
+    if (e.format !== format || (format !== "edf" && format !== "fif")) return bad();
+    const fields = format === "fif" ? ["format", "label", "ranges"] : ["format", "ranges"];
+    if (Object.keys(e).length !== fields.length || !fields.every((f) => f in e)) bad();
+    if (
+      format === "fif" &&
+      !(e.label === null || (isName(e.label) && /^[\p{L}\p{N}]+$/u.test(e.label)))
+    ) {
+      bad();
+    }
+    const ranges: Patch["ranges"] = [];
+    let end = 0;
+    for (const r of e.ranges as unknown[]) {
+      if (!isObject(r) || Object.keys(r).length !== 4) return bad();
+      const { offset, length, hex, sha256After } = r;
+      if (!isCount(offset) || !isCount(length) || length === 0 || length > MAX_PATCH_RANGE_BYTES) {
+        return bad();
+      }
+      if (offset < end || offset + length > size) bad();
+      if (!isString(hex) || hex.length !== 2 * length || !/^[0-9a-f]*$/.test(hex)) return bad();
+      const bytes = Uint8Array.from(Buffer.from(hex, "hex"));
+      if (
+        !isString(sha256After) ||
+        createHash("sha256").update(bytes).digest("hex") !== sha256After
+      ) {
+        bad();
+      }
+      ranges.push({ offset, bytes });
+      end = offset + length;
+    }
+    if (format === "edf" && !(ranges.length === 1 && ranges[0]?.offset === 0 && end === 256)) bad();
+    const digest = rangesDigest(
+      ranges.map((r) => ({ offset: r.offset, hex: Buffer.from(r.bytes).toString("hex") })),
+    );
+    out[key] =
+      format === "fif"
+        ? { format, label: e.label as string | null, ranges, digest }
+        : { format, ranges, digest };
+  }
+  return out;
+}
+
+/** The version 2 entry of a patch, as the plan writes it. */
+export function patchEntry(patch: Omit<Patch, "digest">): PatchEntry {
+  const ranges = patch.ranges.map((r) => ({
+    offset: r.offset,
+    length: r.bytes.length,
+    hex: Buffer.from(r.bytes).toString("hex"),
+    sha256After: createHash("sha256").update(r.bytes).digest("hex"),
+  }));
+  return patch.format === "fif"
+    ? { format: "fif", label: patch.label ?? null, ranges }
+    : { format: "edf", ranges };
 }
 
 export function parseHashes(text: string): HashesFile {

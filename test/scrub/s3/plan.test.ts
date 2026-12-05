@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { parsePatches, parsePlan } from "../../../scripts/scrub/contract";
 import { buildKey } from "../../../scripts/scrub/contract";
-import type { PlanFile } from "../../../scripts/scrub/contract";
+import type { PatchesFileV2, PlanFile } from "../../../scripts/scrub/contract";
 import { type S3Standin, startS3Standin } from "../helpers/s3-standin";
 import { makeJobPool, makeLimiter, settleAll } from "./concurrency";
 import { expectStopped } from "./refusal";
@@ -90,8 +90,8 @@ describe("plan", () => {
       seedObject(standin, b);
       seedObject(standin, d);
       seedManifest(standin, "v1.0.0", [a, d], {
-        // A file the scrub does not read.
-        "sub-01/eeg/sub-01_photo.fif": { key: `SHA256E-s10--${"a".repeat(64)}.fif`, size: 10 },
+        // A file the scrub does not read (a FIF file is read since ADR 0159; a photo never).
+        "sub-01/eeg/sub-01_photo.jpg": { key: `SHA256E-s10--${"a".repeat(64)}.jpg`, size: 10 },
       });
       seedManifest(standin, "v1.0.1", [a, b]);
       // The summary file is not a manifest: its key must never reach the plan.
@@ -149,11 +149,18 @@ describe("plan", () => {
         "rawCopies",
       );
 
-      // Patches: the scrubbed header as hex, only for the keys that need one.
+      // Patches (version 2): the scrubbed header as one range at offset 0, only for the keys that
+      // need one.
+      expect(readJson<{ version: number }>(dir, "patches.json").version).toBe(2);
       const patches = parsePatches(JSON.stringify(readJson(dir, "patches.json")));
       expect(Object.keys(patches).sort()).toEqual([a.oldKey, b.oldKey].sort());
-      expect(patches[a.oldKey]).toBe(toHex((a.expected as Uint8Array).subarray(0, 256)));
-      expect(patches[b.oldKey]).toBe(toHex((b.expected as Uint8Array).subarray(0, 256)));
+      for (const f of [a, b]) {
+        const p = patches[f.oldKey];
+        expect(p?.format).toBe("edf");
+        expect(p?.ranges.map((r) => [r.offset, toHex(r.bytes)])).toEqual([
+          [0, toHex((f.expected as Uint8Array).subarray(0, 256))],
+        ]);
+      }
 
       // No participant value anywhere it could have been printed or written.
       expect(leaksAName(`${r.all}\n${dirText(dir)}`)).toBeNull();
@@ -263,7 +270,7 @@ describe("plan", () => {
       );
       for (const f of [named, dropped, upper, mixed]) seedObject(standin, f);
       // Objects that are not recordings are not planned.
-      standin.putObject(BUCKET, objectPath(`SHA256E-s5--${"a".repeat(64)}.fif`), new Uint8Array(5));
+      standin.putObject(BUCKET, objectPath(`SHA256E-s5--${"a".repeat(64)}.png`), new Uint8Array(5));
       standin.putObject(
         BUCKET,
         objectPath(`SHA256E-s5--${"b".repeat(64)}.edf.gz`),
@@ -280,7 +287,7 @@ describe("plan", () => {
         [named, dropped, upper, mixed].map((f) => f.oldKey).sort(),
       );
       expect(plan.keys.every((k) => k.status === "read" && k.needsScrub)).toBe(true);
-      expect(Object.keys(readJson(dir, "patches.json")).sort()).toEqual(
+      expect(Object.keys(readJson<PatchesFileV2>(dir, "patches.json").patches).sort()).toEqual(
         [named, dropped, upper, mixed].map((f) => f.oldKey).sort(),
       );
       expect(plan.totals.keys).toBe(4);

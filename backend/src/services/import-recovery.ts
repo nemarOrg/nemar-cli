@@ -10,6 +10,11 @@
  */
 
 import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
+import {
+  UPSTREAM_OBJECT_REFUSAL,
+  UPSTREAM_OBJECT_REFUSAL_TEXTS,
+  isUpstreamObjectRefusal,
+} from "../../../shared/upstream-refusal.js";
 import { auditLogStatement } from "../db/audit-log.js";
 import { SYSTEM_USER_ID } from "../lib/constants.js";
 import type { Bindings } from "../types/bindings.js";
@@ -158,6 +163,20 @@ export const FINALIZE_NO_FAILURE_LINE = "finalize failed with no CLI failure lin
 export const ATTEMPT_START_SET_SQL =
   "attempt_started_at = datetime('now'), data_verified_at = NULL, data_verified_commit = NULL, data_verified_keys = NULL";
 
+/**
+ * SQL boolean: the job's attempt started after its recorded failure, so what the row holds
+ * (`last_error`, `completed_at`) is an EARLIER attempt's. `completed_at` is the failure's own time
+ * and `updated_at` stands in for a row that has none; a row with no stamp predates stamping and
+ * counts as not started after. The retry lanes read it to leave a job alone while another dispatch
+ * is out for it (`retryLaneWhere` in import-retry.ts, ADR 0158), and the import-state callback
+ * negates it to tell a stored error of the current attempt from a stale one. `prefix` qualifies
+ * the columns (`import_jobs.` inside an upsert); a module constant, never input.
+ */
+export function attemptStartedAfterFailureSql(prefix = ""): string {
+  return `(${prefix}attempt_started_at IS NOT NULL
+              AND ${prefix}attempt_started_at > COALESCE(${prefix}completed_at, ${prefix}updated_at))`;
+}
+
 /** What recovery appends to a job it leaves `complete` for the server's release. */
 export const AWAITING_PUBLICATION_NOTE = "awaiting publication";
 
@@ -277,38 +296,9 @@ export function notFoundUpstreamNote(at: Date): string {
   return `${NOT_FOUND_UPSTREAM_NOTE} ${at.toISOString().slice(0, 10)})`;
 }
 
-/**
- * One failed object of a copy shard whose source OpenNeuro refuses (ADR 0158): the signed
- * server-side read of the current key answers 403 at HeadObject, and the anonymous read of the
- * versioned whereis URL fails too (`curl -sf` exits 22 on an HTTP error). The text is what
- * `batchServerSideCopy` (src/lib/s3-server-copy.ts) throws for such an object.
- */
-export const UPSTREAM_OBJECT_REFUSAL =
-  "server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden); fallback failed (curl exit 22)";
-
-/**
- * True when a copy shard's failure line names only objects OpenNeuro refuses (ADR 0158): the
- * message is a copy shard's (`[copy i/n] k of m files failed ...`), every failed object in it
- * carries {@link UPSTREAM_OBJECT_REFUSAL}, and at least one does. The reporter cuts the message at
- * 600 characters, so a last object whose text is a prefix of the refusal counts as one; any other
- * failure (another status, another fallback error, no S3 source) makes it false.
- */
-export function isUpstreamObjectRefusal(lastError: string | null | undefined): boolean {
-  const msg = lastError ?? "";
-  if (!/^\[copy \d+\/\d+\] \d+ of \d+ files failed /.test(msg)) return false;
-  const opener = "server-side failed (";
-  let refused = 0;
-  for (let at = msg.indexOf(opener); at !== -1; at = msg.indexOf(opener, at + opener.length)) {
-    const rest = msg.slice(at);
-    if (rest.startsWith(UPSTREAM_OBJECT_REFUSAL)) {
-      refused++;
-      continue;
-    }
-    // A cut tail is a prefix of the refusal and reaches the end of the message.
-    if (!UPSTREAM_OBJECT_REFUSAL.startsWith(rest)) return false;
-  }
-  return refused > 0;
-}
+// The refused-object texts and the rule that reads them (ADR 0158) live in
+// `shared/upstream-refusal.ts`, beside the CLI code that writes the texts.
+export { UPSTREAM_OBJECT_REFUSAL, UPSTREAM_OBJECT_REFUSAL_TEXTS, isUpstreamObjectRefusal };
 
 /**
  * What the quarantine-recovery pass does with a quarantined job (ADR 0158), by its cause:

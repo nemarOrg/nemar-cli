@@ -11,16 +11,21 @@ import { JSON_PATH, RECORDING_PATH, SCANS_TABLE_PATH } from "../src/lib/import-s
 const matching = (re: RegExp, paths: string[]) => paths.filter((p) => re.test(p));
 
 describe("the scrub's path rules", () => {
-  test("a recording is EDF or BDF by extension, in any case", () => {
+  test("a recording is EDF, BDF or FIF (ADR 0159) by extension, in any case", () => {
     expect(
       matching(RECORDING_PATH, [
         "sub-01/eeg/sub-01_task-rest_eeg.edf",
         "sub-01/eeg/sub-01_task-rest_eeg.EDF",
         "sub-01/eeg/sub-01_task-rest_eeg.bdf",
         "sub-01/eeg/sub-01_task-rest_eeg.Bdf",
+        "sub-01/meg/sub-01_task-rest_meg.fif",
+        "sub-01/meg/sub-01_task-rest_meg.FIF",
+        "derivatives/ica/sub-01_proc-ICA.fif.gz",
         "sub-01/eeg/sub-01_task-rest_eeg.edf.json",
         "sub-01/eeg/sub-01_task-rest_eeg.edfx",
         "sub-01/eeg/sub-01_task-rest_eeg.set",
+        "sub-01/meg/sub-01_task-rest_meg.fif.json",
+        "sub-01/meg/sub-01_task-rest_meg.fiff",
         "sub-01/eeg/edf",
       ]),
     ).toEqual([
@@ -28,6 +33,9 @@ describe("the scrub's path rules", () => {
       "sub-01/eeg/sub-01_task-rest_eeg.EDF",
       "sub-01/eeg/sub-01_task-rest_eeg.bdf",
       "sub-01/eeg/sub-01_task-rest_eeg.Bdf",
+      "sub-01/meg/sub-01_task-rest_meg.fif",
+      "sub-01/meg/sub-01_task-rest_meg.FIF",
+      "derivatives/ica/sub-01_proc-ICA.fif.gz",
     ]);
   });
 

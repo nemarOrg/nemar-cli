@@ -17,6 +17,11 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { bufferSource } from "../shared/identifier-readers";
+import { applyPatchRanges, planFifPatch } from "../shared/scrub/fif-patch";
 import { buildDoiBadge } from "../shared/standard-edits/readme";
 import { mergeDescription } from "../src/lib/repull/description";
 import { type Side, bareDoi, explainEdit } from "../src/lib/repull/edits";
@@ -122,13 +127,54 @@ describe("a scrubbed key needs the same declared size", () => {
   const OTHER = `SHA256E-s4256--${"b".repeat(64)}.edf`;
   const UNSIZED = "URL--https&c%%example.org%x.edf";
 
-  test("a dead upstream key and a same-size NEMAR key is the scrub", () => {
-    expect(explainEdit("sub-01/eeg/x.edf", annex(SIZED), annex(OTHER), dead)).toBe("scrubbed-key");
+  test("a dead upstream key and a same-size NEMAR key is the scrub", async () => {
+    expect(await explainEdit("sub-01/eeg/x.edf", annex(SIZED), annex(OTHER), dead)).toBe(
+      "scrubbed-key",
+    );
   });
 
-  test("an unknown size on either side is not the same size", () => {
-    expect(explainEdit("sub-01/eeg/x.edf", annex(UNSIZED), annex(OTHER), dead)).toBeNull();
-    expect(explainEdit("sub-01/eeg/x.edf", annex(SIZED), annex(UNSIZED), dead)).toBeNull();
+  test("an unknown size on either side is not the same size", async () => {
+    expect(await explainEdit("sub-01/eeg/x.edf", annex(UNSIZED), annex(OTHER), dead)).toBeNull();
+    expect(await explainEdit("sub-01/eeg/x.edf", annex(SIZED), annex(UNSIZED), dead)).toBeNull();
+  });
+});
+
+describe("a scrubbed git-held FIF recording is explained (ADR 0159)", () => {
+  const FIF = join(import.meta.dir, "fixtures", "fif", "sub-A0523_task-edited_split-01_meg.fif");
+  const PATH = "sub-A0523/meg/sub-A0523_task-edited_split-01_meg.fif";
+  const alive = { isDeadAtNemar: () => false };
+  const git = (bytes: Buffer): Side => ({
+    kind: "git",
+    mode: "100644",
+    oid: "1".repeat(40),
+    size: bytes.length,
+    bytes,
+  });
+  const annexOf = (bytes: Uint8Array): Side => ({
+    kind: "annex",
+    key: `SHA256E-s${bytes.length}--${createHash("sha256").update(bytes).digest("hex")}.fif`,
+    mode: "120000",
+    oid: "2".repeat(40),
+  });
+
+  test("upstream's git-held FIF and NEMAR's key of its scrubbed bytes is the scrub", async () => {
+    const upstream = readFileSync(FIF);
+    const plan = await planFifPatch(bufferSource(upstream), PATH);
+    const scrubbed = applyPatchRanges(upstream, plan.ranges);
+    expect(await explainEdit(PATH, git(upstream), annexOf(scrubbed), alive)).toBe(
+      "scrubbed-git-held",
+    );
+    // The original's own key is annexing, not the scrub; any other bytes are nothing.
+    expect(await explainEdit(PATH, git(upstream), annexOf(upstream), alive)).toBe(
+      "annexed-from-git",
+    );
+    const other = Buffer.from(scrubbed);
+    other[other.length - 1] ^= 0xff;
+    expect(await explainEdit(PATH, git(upstream), annexOf(other), alive)).toBeNull();
+    // The same bytes at another subject's path were scrubbed with another label: not explained.
+    expect(
+      await explainEdit("sub-B07/meg/sub-B07_meg.fif", git(upstream), annexOf(scrubbed), alive),
+    ).toBeNull();
   });
 });
 

@@ -27,6 +27,7 @@
  */
 
 import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
+import { UPSTREAM_REFUSAL_PHRASE } from "../../../shared/upstream-refusal.js";
 import { auditLogStatement } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
 import {
@@ -52,6 +53,7 @@ import {
   ATTEMPT_START_SET_SQL,
   NOT_FOUND_UPSTREAM_NOTE_SQL,
   OPENNEURO_UPSTREAM_MARKER,
+  attemptStartedAfterFailureSql,
   classifyQuarantineCause,
   notFoundUpstreamNote,
   quarantineNote,
@@ -264,9 +266,10 @@ export const MANUAL_IMPORT_DISPATCH_ACTION = "manual_import_dispatch";
  *  lease the reservation took. Written by the tick and by the retry engine alike. */
 export const AUTO_IMPORT_DISPATCH_REFUSED_ACTION = "auto_import_dispatch_refused";
 
-/** The words that mark a copy OpenNeuro refused (see {@link UPSTREAM_OBJECT_REFUSAL_NOTE}); no `%`
- *  or `_`, so LIKE reads them literally. */
-export const UPSTREAM_REFUSAL_PHRASE = "OpenNeuro refuses these objects";
+/** The words that mark a copy OpenNeuro refused: in {@link UPSTREAM_OBJECT_REFUSAL_NOTE}, and in
+ *  the marker line the CLI's copy phase prints. Defined once in `shared/upstream-refusal.ts`, which
+ *  the CLI imports too. */
+export { UPSTREAM_REFUSAL_PHRASE };
 
 /** How long an auto-import dispatch leases its dataset (ADR 0158): the longest a run is expected
  *  to wait in GitHub's queue before its first callback. */
@@ -324,8 +327,7 @@ function retryLaneWhere(now: string): string {
      AND (status != 'quarantined'
           OR last_error LIKE '%${OPENNEURO_UPSTREAM_MARKER}%'
           OR last_error LIKE '%${OPENNEURO_MIRROR_LAG_MARKER}%')
-     AND NOT (attempt_started_at IS NOT NULL
-              AND attempt_started_at > COALESCE(completed_at, updated_at)
+     AND NOT (${attemptStartedAfterFailureSql()}
               AND attempt_started_at > datetime(${now}, '-${ATTEMPT_IN_PROGRESS_MS / 3_600_000} hours'))
      AND source_id NOT IN (${leasedSourceIdsSql(now)})`;
 }
@@ -364,8 +366,10 @@ export const FAST_FIRST_RETRY_DELAY_MS = 30 * 60 * 1000;
  * (`?3`, as SQLite text; `completed_at` is the failure's own time, which the quarantine-recovery
  * pass leaves alone). `incomplete` is left to the daily engine, which reads the bucket before it
  * re-sends anything: those jobs reached `complete` once. A copy OpenNeuro refused is left to the
- * daily engine too: only OpenNeuro can change that, so it is not retried fast. Later retries keep
- * the daily engine. Parameters: `?1` now, `?2` the limit, `?3` the delay's cut-off.
+ * daily engine too: only OpenNeuro can change that, so it is not retried fast. Such a job carries
+ * the refusal phrase either from the quarantine-recovery pass or straight from the CLI's own
+ * marker line. Later retries keep the daily engine. Parameters: `?1` now, `?2` the limit, `?3` the
+ * delay's cut-off.
  */
 export const FAST_FIRST_RETRY_QUERY = `
   SELECT dataset_id, source_id, recovery_attempts, first_incomplete_at, last_error
@@ -913,6 +917,9 @@ export const QUARANTINE_RECOVERY_BATCH = 25;
  * the same way is listed for a person rather than retried in a loop. The read keeps only the texts
  * a cause can act on (a marker job stays in its lane, a specific error is a person's), so rows the
  * pass leaves alone never fill its bound; {@link classifyQuarantineCause} decides each row it gets.
+ * A refused copy is read by the signed half of its object text (HeadObject 403), which the legacy
+ * text (`curl exit 22`, CLIs before nemar-cli #2641) and the texts that name the anonymous status
+ * share; `isUpstreamObjectRefusal` then tells a refusal from a 5xx.
  */
 export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `
   SELECT dataset_id, source_id, stage, last_error

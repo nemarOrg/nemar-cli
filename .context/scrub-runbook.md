@@ -28,7 +28,7 @@ Step numbers 0 to 17 are fixed, because code comments cite them; a step added la
 - Step 15c: rebuild the archive, before the flip.
 - Step 16: screen from inside (with the census of prefixes nothing else lists), make public (box), verify from outside.
 - Step 17: afterwards.
-- If a stage is killed; Abort points and rollback; Order of datasets; Residuals; Appendix: what a push fires.
+- If a stage is killed; Abort points and rollback; Order of datasets; FIF recordings (ADR 0159, with its canary C12 and the three FIF corrections); Residuals; Appendix: what a push fires.
 
 ## Setup
 
@@ -479,7 +479,7 @@ The line reads `plan: tags=T keys=K needScrub=N bytesToHash=B unreadable=U rawCo
 A raw copy is an object under `D/objects/` stored by its path instead of an annex key ("What a copy of a recording can be"); `annex-uuid` is not one and is never counted.
 The plan records every raw name with every version (id and size) and every delete marker in `plan.json` (`rawCopies`), and prints counts only, never a name, and with any it adds `plan: raw copies under objects/ by kind: recording=N other=M; ...`.
 Raw copies never make the plan incomplete and change nothing about the keys; a plan with any needs step 5b, and the blob list of step 0.
-Exit 4 means the plan is incomplete, and no later stage runs on it: a key was unreadable, a manifest named an EDF or BDF held inline in git (`git-inline-recording`), `version/` held a file that is neither a manifest nor a known sibling (`version-dir-unknown-file`), an object under `objects/` is named in the annex key space (`SHA256E-`) but is not an annex key, or has a name no S3 call can carry, a control character such as a carriage return (`objects-bad-key`, whatever its extension; no `DeleteObjects` body can name such a key, so it is a person's to deal with; none on nm000112 or nm000114), or a recording hidden by a delete marker needs a scrub (`masked-needs-scrub`; a recording with markers and no version at all is `markers-only`).
+Exit 4 means the plan is incomplete, and no later stage runs on it: a key was unreadable, a manifest named a recording (EDF, BDF or FIF) held inline in git (`git-inline-recording`), `version/` held a file that is neither a manifest nor a known sibling (`version-dir-unknown-file`), an object under `objects/` is named in the annex key space (`SHA256E-`) but is not an annex key, or has a name no S3 call can carry, a control character such as a carriage return (`objects-bad-key`, whatever its extension; no `DeleteObjects` body can name such a key, so it is a person's to deal with; none on nm000112 or nm000114), or a recording hidden by a delete marker needs a scrub (`masked-needs-scrub`; a recording with markers and no version at all is `markers-only`).
 A masked recording (`masked-needs-scrub`, `markers-only`) is a person's decision: the tools never remove a delete marker, so remove it and plan again, or deal with its versions.
 The line `plan: unreadable by reason: ...` names each reason with its count.
 The keys are the union of every manifest and of a listing of every version and delete marker under `D/objects/`, so a recording that no manifest names, or whose current entry is a delete marker, is still found.
@@ -634,7 +634,7 @@ git-annex recreates it, naming the new index, after a later command in the clone
 Verify reads it like every ref: it names a root tree, so it keeps the provenance exception, and it fails `old-key-present` only if that tree still holds an old key.
 The verify of commit ad419189 turned the exception off for any ref to a tree, so with that version the recreated ref fails `old-key-present` on the provenance file with `provenanceBlobsKept=0`; delete it first (`git -C $W/clone update-ref -d refs/annex/last-index`), which is safe because the next git-annex command writes it again.
 
-Verify must exit 0: no old key in any blob, commit message or annotated-tag message of any ref (except the upstream checksums of the provenance file, below), every EDF and BDF key in any commit is a new key or one the plan found clean, no dropped path, JSON blanked and structural edits applied, commit counts and tag names unchanged.
+Verify must exit 0: no old key in any blob, commit message or annotated-tag message of any ref (except the upstream checksums of the provenance file, below), every recording key (EDF, BDF or FIF) in any commit is a new key or one the plan found clean, no dropped path, JSON blanked and structural edits applied, commit counts and tag names unchanged.
 It prints `verify: ok mode=local <counts>`, the counts in alphabetical order: `blobsScanned`, `commits`, `edfKeys`, `jsonChecked`, `jsonUnparseable`, `objectsScanned`, `provenanceBlobsKept`, `provenanceHashesKept`, `refs`.
 Exit 4 prints `verify: FAIL reason=... count=...` for each reason, then `verify: failed mode=local <counts>`.
 The reasons in this mode: `refs-missing`, `tag-names-changed`, `tag-kind-changed`, `commit-count-changed`, `old-key-present`, `old-key-in-message`, `provenance-unannotated`, `provenance-too-large`, `dropped-path-present`, `blank-key-not-empty`, `json-ops-not-applied`, `json-unparseable`, `append-missing`, `append-duplicated`, `tip-paths-mismatch`, `annex-branch-changed`, `edf-key-unaccounted`, `edf-path-not-a-pointer`.
@@ -998,7 +998,7 @@ rm -rf $W/fresh
 
 **`--fresh-clone` takes no `--before`** (a usage error, exit 2).
 A fresh clone needs no `git annex init`: the pushed `git-annex` branch is read from `refs/remotes/origin/git-annex`.
-It checks, over every ref: no old key anywhere, but the upstream checksums of the provenance file under the same rule as step 7 (`provenance-unannotated`, and the same two counts on the line and in the proof); every EDF and BDF key is new or planned clean; no dropped path; JSON blanked and structural edits applied; appended text once at the end; the tag names equal the plan's `tags`, plus any named with `--allow-tag` (`tag-names-not-plan`, `allowed-tag-missing`); every commit that touches `.nemar/corrections.jsonl` touches nothing else (`ledger-commit-not-alone`), except a scrub's own commit, which appends only scrub lines beside the files it scrubbed and edits no earlier line: the importer's `import-scrubbed` (ADR 0089), or an upstream re-pull's `repull-scrubbed`, whose commit must also carry the `Upstream-Snapshot:` and `Repull-Plan:` trailers (ADR 0111; verify cannot tell either commit from one made by hand, it only bounds what such a commit may do to the ledger and what it must say of itself), or, without the trailers, is named in full by a `repull-merge-accepted` line in the ledger at a branch tip whose first-parent history holds it (ADR 0111's amendment of 2026-10-29); the ledger at every head tip is valid for this dataset (`ledger-invalid`); every `repull-merge-accepted` line names such a commit and nothing else (`ledger-acceptance-unmatched`); and in the pushed `git-annex` branch, no old key is held anywhere (`annex-old-key-held`), every old key is dead (`annex-old-key-not-dead`) and every new key is recorded present (`annex-new-key-unregistered`; `annex-branch-missing` if the branch was not pushed).
+It checks, over every ref: no old key anywhere, but the upstream checksums of the provenance file under the same rule as step 7 (`provenance-unannotated`, and the same two counts on the line and in the proof); every recording key (EDF, BDF or FIF) is new or planned clean; no dropped path; JSON blanked and structural edits applied; appended text once at the end; the tag names equal the plan's `tags`, plus any named with `--allow-tag` (`tag-names-not-plan`, `allowed-tag-missing`); every commit that touches `.nemar/corrections.jsonl` touches nothing else (`ledger-commit-not-alone`), except a scrub's own commit, which appends only scrub lines beside the files it scrubbed and edits no earlier line: the importer's `import-scrubbed` (ADR 0089), or an upstream re-pull's `repull-scrubbed`, whose commit must also carry the `Upstream-Snapshot:` and `Repull-Plan:` trailers (ADR 0111; verify cannot tell either commit from one made by hand, it only bounds what such a commit may do to the ledger and what it must say of itself), or, without the trailers, is named in full by a `repull-merge-accepted` line in the ledger at a branch tip whose first-parent history holds it (ADR 0111's amendment of 2026-10-29); the ledger at every head tip is valid for this dataset (`ledger-invalid`); every `repull-merge-accepted` line names such a commit and nothing else (`ledger-acceptance-unmatched`); and in the pushed `git-annex` branch, no old key is held anywhere (`annex-old-key-held`), every old key is dead (`annex-old-key-not-dead`) and every new key is recorded present (`annex-new-key-unregistered`; `annex-branch-missing` if the branch was not pushed).
 It does not compare commit counts, tip paths or annex refs, so the ledger commit of step 13 is tolerated.
 Exit 0 prints `verify: ok mode=fresh-clone <counts>` (step 7's counts and `ledgerCommits`; `allowedTags=N` too, only when `--allow-tag` was given; `ledgerAcceptances=N`, only when a `repull-merge-accepted` line vouched for a re-pull merge made without its trailers, and counting those merges only) and writes `$W/git-verified.json` in mode `fresh-clone` (overwriting step 7's), which steps 15a and 15b require, with this same `keymap.json` and `plan.json`.
 Its `provenanceHashesKept` and `provenanceBlobsKept` must equal step 7's: the pushed history is the one verified there.
@@ -1133,7 +1133,7 @@ If the path differs, ask the maintainer to read the row.
 > - both S3 proofs exist, parse, and name the exact bytes of `assembled.json` (`verified.json-missing`, `new-hash-verified.json-missing`, `verified-stale`, `new-hash-verified-stale`, `proof-wrong-dataset`, `proof-count-mismatch`), and `assembled.json` names this dataset and bucket (`assembled-wrong-dataset`, `assembled-wrong-bucket`);
 > - the git proof exists, parses, is mode `fresh-clone`, and names this `keymap.json` and `plan.json`, and, when `git-plan.json` is in `$W`, that git plan (`git-proof-missing`, `git-proof-invalid`, `git-proof-stale`), and the keymap is this assembly's (`keymap-mismatch`);
 > - every current manifest names no old key and no recording the scrub did not account for (`manifest-names-old-key`, `manifest-names-unplanned-key`, `manifest-unreadable`, `no-manifests`);
-> - every EDF and BDF under `D/objects/`, a version or a marker included, is a planned or an assembled key, or a raw recording the plan recorded (`unplanned-recording`, which also counts a raw recording the plan never listed), and no name in the annex key space is a bad key (`objects-bad-key`);
+> - every recording (EDF, BDF, FIF or `.fif.gz`) under `D/objects/`, a version or a marker included, is a planned or an assembled key, or a raw recording the plan recorded (`unplanned-recording`, which also counts a raw recording the plan never listed), and no name in the annex key space is a bad key (`objects-bad-key`);
 > - `D/archives/` holds no version or marker at all (`archives-not-dropped`);
 > - while Zarr objects are current, `zarr-verified.json` exists, names stores, and belongs to this plan (`zarr-not-scrubbed`);
 > - for a plan with raw copies, `raw-verified.json` (step 5b) exists, parses, names this `plan.json` and this dataset, counts the plan's raw names, versions and markers, and matched only keys of the plan (`raw-copies-unverified`, with the reason; a proof that is there and cannot be read is `raw-verified.json-unreadable`, exit 1); it is a working file, so it is checked with the proofs, before the bucket is read;
@@ -1416,6 +1416,117 @@ Sizes (Sep 15 snapshot): nm000186 0.5 GB, nm000176 0.8 GB, nm000114 0.9 GB, nm00
 Read-only plans made on 2026-10-04: nm000186 has 3 tags and 176 keys (541 MB to hash); nm000348 has 5 tags and 525 keys (156.4 GB to hash); every key in both needs a scrub.
 Those plan files predate `patchesSha256` and are refused by every later stage, so plan again.
 The Zarr copy of nm000348 holds none of the removed members, and its zarr stage run is a clean proof with nothing to remove.
+
+## FIF recordings (ADR 0159)
+
+Since ADR 0159 the stages read and patch FIF recordings (`.fif`) as well as EDF and BDF, and every step above applies to them unchanged.
+What differs:
+
+- **Plan (step 1).**
+  A FIF key is read by the FIF reader through the screen's page cache and limits (at most 8 MiB and 2,000 ranged reads per object), with the BIDS subject label of every manifest path that names it; a FIF key no manifest names is read with no label, the strict reading.
+  The FIF reasons are finding kinds: `fif-subject-name`, `fif-subject-id`, `fif-birthday`.
+  A FIF key is `unreadable`, and the plan exits 4, for `fif-gzip` (a `.fif.gz` that holds an identifier: it cannot be patched in place, so a person decides), `fif-birthday-not-julian`, `fif-tag-overlap`, `fif-person-field-unread` (a bound stopped the walk before the measurement info closed, or a person tag was cut or given twice) or `fif-corrupt` (the reader did not reach the end of the measurement info), and `fif-labels-disagree` (two manifest paths with different subject labels give different patches).
+  A clean `.fif.gz` is read and planned clean.
+  What to do on each stop, by word:
+  - `fif-gzip`: a person decides for that file (withdraw it, or replace it with a scrubbed recompressed file as a new key outside these tools); nothing patches a compressed stream in place.
+  - `fif-time` (one read over the screen's 60 seconds): plan again; on a slow link, with a larger `--fif-read-ms`.
+  - `fif-person-field-unread` (a bound, 8 MiB fetched, 2,000 reads or 20,000 tags, stopped the walk before the measurement info closed, or a name, `his_id` or comment tag was cut short or given twice in one subject block), `fif-limit`, or `fif-corrupt` / `fif-unsupported-datatype`: read the file with MNE-Python on a private host (`scripts/dev/fif-oracle.py`, names only) to see whether it is damaged or only large; the bounds are the screen's, so the file is unscreened too; stop and ask.
+  - `fif-labels-disagree`: one recording named at two subjects' paths; find the paths in the manifests (`jq`, names only, in `$W`) and stop and ask, because one new key cannot carry two labels.
+  - `fif-birthday-not-julian`, `fif-tag-overlap`, `fif-range-covers-tag-header`: a malformed or hostile file; stop and ask, never patch by hand.
+  - `patch-span-too-large` or `patch-range-too-large`: the identifier tags lie farther apart than one 128 MiB upload window, or a range is over 64 KiB; stop and ask.
+  - `git-inline-recording`, for an EDF, BDF or FIF file held in git: its scrub is the history rewrite's, not these stages'; stop and ask.
+- **`patches.json` is version 2**: per old key, its format, for FIF the subject label, and the byte ranges the new content replaces (offset, length, the new bytes in hex, their sha256); an EDF patch is one range, offset 0, 256 bytes.
+  A version 1 file (the 256-byte header per key) is still read, so a plan made before still loads; every stage after the plan reads either.
+  No original byte is in it; the replacement bytes of a FIF name are the file's own subject label (or NUL bytes), and of a birthday 1 January of its year.
+- **Hash (step 3)** applies the ranges wherever they are in the stream; the host needs the `hash_stage.py` of this checkout.
+- **Assemble (step 4)** uploads the window that holds the patch and copies the rest server side: part 1 from byte 0 (at least 8 MiB, the whole object under 13 MiB) when the patch starts in the first 64 MiB, which is every FIF file whose measurement info comes first; a measurement info written after the data is uploaded in a window of its own after copied parts.
+  A FIF object of at most 5 MiB is one put, and its patch is proven with the FIF reader before it is written.
+- **Verify (step 5)** re-reads each FIF range from the new object (`range-not-patch`), proves the patch with the FIF reader on the old and new objects (`fif:ranges-not-the-tags`, `fif:after-identifier`, `fif:after-incomplete`, `fif:tag-layout-changed`, `fif:range-bytes-differ`), and compares sampled windows and a window around every range, each new byte the old byte with the patch applied (`range-mismatch`).
+- **Raw copies**: a raw object named like a FIF file is a recording, matched by an annex key (step 5b).
+- **Git verify (steps 7 and 14)** counts FIF keys with the EDF and BDF keys (`edf-key-unaccounted` names all of them).
+- **Zarr (step 10)**: a store converted from FIF holds no subject member (the read of 2026-12-03 found none on the three datasets below, and their roots carry `subject_info_excluded`), so the stage proves the stores clean with nothing to remove.
+
+### C12. The FIF canary on `nm099999` (real bucket, before the first FIF `--execute`)
+
+C1 proves the S3 calls; this proves the FIF path of plan, hash, assemble and verify on the real bucket, with one FIF object of made-up values (R1's split fixture) as a single put and a padded copy as a multipart.
+It needs a dataset prefix with a manifest, so it runs on `nm099999` only, and only while no other test uses it: it reads every manifest under `nm099999/version/` and puts one of its own, `v9.9.9`.
+Every object it writes is deleted at the end; record the outcome on the epic.
+
+```bash
+aws login
+D=nm099999; W=$HOME/scrub-work/$D-fif; T=scripts/scrub; mkdir -p -m 700 "$W"
+F=test/fixtures/fif/sub-A0523_task-edited_split-01_meg.fif                 # made-up values (test/fixtures/fif/README.md)
+python3 -c "import sys; d=open(sys.argv[1],'rb').read(); open(sys.argv[2],'wb').write(d + bytes(14*1024*1024 - len(d)))" $F $W/big.fif
+key() { printf 'SHA256E-s%s--%s.fif' "$(stat -f%z "$1")" "$(shasum -a 256 "$1" | cut -d' ' -f1)"; }
+K1=$(key $F); K2=$(key $W/big.fif)
+U=$(date -u -v+1d +%Y-%m-%dT%H:%M:%SZ)                                     # a one-day lock: the canary deletes with the bypass
+aws s3api put-object --bucket nemar --key $D/objects/$K1 --body $F --object-lock-mode GOVERNANCE --object-lock-retain-until-date $U --checksum-algorithm SHA256
+aws s3api put-object --bucket nemar --key $D/objects/$K2 --body $W/big.fif --object-lock-mode GOVERNANCE --object-lock-retain-until-date $U --checksum-algorithm SHA256
+jq -n --arg k1 $K1 --arg k2 $K2 --argjson s1 $(stat -f%z $F) --argjson s2 $(stat -f%z $W/big.fif) \
+  '{dataset_id:"nm099999",version:"9.9.9",files:{"sub-A0523/meg/sub-A0523_task-canary_split-01_meg.fif":{key:$k1,size:$s1,checksum:"canary"},"sub-A0523/meg/sub-A0523_task-canary_split-02_meg.fif":{key:$k2,size:$s2,checksum:"canary"}}}' > $W/v9.9.9.json
+aws s3api put-object --bucket nemar --key $D/version/v9.9.9.json --body $W/v9.9.9.json --checksum-algorithm SHA256
+bun run $T/s3/s3-scrub.ts plan --dataset $D --out $W                        # expect exit 0, both FIF keys needing a scrub
+(eval "$(aws configure export-credentials --format env)" && python3 $T/hash/hash_stage.py compute --plan $W/plan.json --patches $W/patches.json --out $W/hashes.json --workers 2)
+bun run $T/s3/s3-scrub.ts assemble --dir $W                                 # dry run
+bun run $T/s3/s3-scrub.ts assemble --dir $W --execute                       # expect multipart=1
+bun run $T/s3/s3-scrub.ts verify --dir $W                                   # expect verify: ok
+(eval "$(aws configure export-credentials --format env)" && python3 $T/hash/hash_stage.py verify-new --assembled $W/assembled.json --out $W/new-hash-verified.json --workers 2)
+```
+
+Expected: the plan names both FIF keys with the reasons `fif-birthday`, `fif-subject-id`, `fif-subject-name`; `patches.json` is version 2 with five ranges per FIF key and the label `A0523`; assemble makes one put and one multipart whose first part is 8 MiB; both verifications pass.
+If the plan has other keys from earlier `nm099999` tests, they are planned too; a plan that is not exit 0 for a reason the FIF keys did not cause is cleaned up as below, and the canary is run again after `POST /admin/datasets/nm099999/reset`.
+Then delete every version of everything the canary made, with the bypass, and confirm nothing is left:
+
+```bash
+{ printf '%s\n' "$K1" "$K2"; jq -r '.entries | to_entries[] | .key, .value.newKey' $W/assembled.json; } | sort -u > $W/canary-keys.txt
+wc -l < $W/canary-keys.txt                                                  # expect 4: the two old keys and the two new ones
+while read -r k; do
+  aws s3api list-object-versions --bucket nemar --prefix "$D/objects/$k" --output json </dev/null \
+    | jq -r '(.Versions // []) + (.DeleteMarkers // []) | .[] | [.Key, .VersionId] | @tsv' \
+    | while IFS="$(printf '\t')" read -r obj v; do aws s3api delete-object --bucket nemar --key "$obj" --version-id "$v" --bypass-governance-retention </dev/null; done
+done < $W/canary-keys.txt
+aws s3api list-object-versions --bucket nemar --prefix $D/version/v9.9.9.json --output json \
+  | jq -r '(.Versions // []) + (.DeleteMarkers // []) | .[] | .VersionId' \
+  | while read -r v; do aws s3api delete-object --bucket nemar --key $D/version/v9.9.9.json --version-id "$v" </dev/null; done
+# The check reads its own list, from assembled.json and the two keys again, not the file above.
+{ printf '%s\n' "$K1" "$K2"; jq -r '.entries | to_entries[] | .key, .value.newKey' $W/assembled.json; } | sort -u \
+  | while read -r k; do
+      printf '%s ' "$k"
+      aws s3api list-object-versions --bucket nemar --prefix "$D/objects/$k" --output json </dev/null | jq '((.Versions // []) + (.DeleteMarkers // [])) | length'
+    done                                                                    # expect four lines, each ending in 0
+aws s3api list-object-versions --bucket nemar --prefix $D/version/v9.9.9.json --output json | jq '((.Versions // []) + (.DeleteMarkers // [])) | length'   # expect 0
+```
+
+The loops read one key per line (`while read -r`), so they work the same in bash and zsh, where an unquoted `$NEW` would be one word, and every `aws` inside a loop reads `/dev/null`, so it cannot swallow the rest of the list from the loop's standard input.
+Then remove the working directory `$W`.
+
+### The three FIF corrections (owner's decision of 2026-12-03)
+
+on007523, on004078 and on007353 are corrected in every version, in the open, one at a time, smallest first: on007523 (579 FIF files), then on004078 (1,440), then on007353 (1,235, of which 240 carry a birthday).
+Each gets a public issue on `nemarOrg/nemar-cli` before its run, saying, with no value, that a privacy correction of subject fields in its FIF headers is under way and that the dataset is private only while its correction runs.
+**The private window is the length of the run, and nothing more** (owner's answer of 2026-12-03): each dataset stays public until its run begins, is unpublished just before it (item 3 of "Before each dataset", because `delete-old` deletes only behind an anonymous refusal), and is published again right after the verification of step 16.
+Never unpublish one ahead of its run, and never leave one private after its step 16 passes; if a run stops for a person, say on the issue how long the dataset will stay private.
+For each, with `D` set to the dataset and every go given in the words of "Boxes and the go":
+
+```bash
+D=on007523; W=$HOME/scrub-work/$D; T=scripts/scrub; mkdir -p -m 700 "$W"   # then on004078, then on007353
+# Before each dataset, items 1 to 8; item 3 just before step 0, not earlier: nemar admin dataset unpublish $D, then C6
+git clone https://github.com/nemarDatasets/$D $W/clone && (cd $W/clone && git annex init)     # step 0, with the bundle and blob list as written there
+bun run $T/s3/s3-scrub.ts plan --dataset $D --out $W                                         # step 1: expect exit 0 and needScrub above 0
+bun run $T/plan/build-git-plan.ts --repo $W/clone --dataset $D --out $W/git-plan.json --s3-plan $W/plan.json > $W/git-plan.report.json   # step 2
+# steps 3 to 15c exactly as written above
+# step 16 right after, the same day: screen from inside, publish again (box), verify from outside; then step 17
+```
+
+What step 1 should show, from the read-only check of 2026-12-03, which read `v1.0.0` only and counted files, not keys: on007523, every file with a surname (503) or a birthday (233), their union; on004078, all 1,440; on007353, the 240 files MNE-Python did not anonymize, and none of its 995 anonymized ones (their shifted birthdays carry the marks).
+`needScrub` counts distinct keys over every version, so these are lower bounds for each version that holds the files: files with identical bytes share one key, and a later version can add keys.
+A `needScrub` of 0 is a stop, and so is one far below these: read why before planning again.
+Their git histories need no blanking (`dropPaths=0 jsonFilesBlanked=0`, no provenance file), but are rewritten because the FIF keys change.
+**Preconditions of the three, in addition to "Before each dataset":** C12 has passed and is recorded on the epic; and the re-pull runs a CLI that contains this importer (ADR 0159; expected in release 0.10.74, to be confirmed at release).
+What proves it: an automatic re-pull runs in the central `nemarDatasets/.github` workflow `run-upstream-repull.yml`, which the Worker dispatches with `cli_version` set to its own package version (`backend/src/services/upstream-repull-advance.ts`, `pkg.version`); the workflow installs exactly that release of the CLI and refuses the run (`auto-cli-version`) when the installed CLI is any other (`src/lib/repull/execute/automatic.ts` checks it again).
+So the Worker's version is the importer's: `curl -s https://api.nemar.org/health | jq -r .version` must print that release or a later one.
+A manual re-pull (`nemar admin repull ...`) runs the operator's own CLI, so `nemar --version` on that machine must print the same.
+An `on` mirror's re-pull reads upstream's unscrubbed files again, and that importer scrubs them before its copy with the same patch, so the re-pull keeps the corrected keys and no re-pull hold is needed.
 
 ## Residuals: what this procedure does not remove
 
