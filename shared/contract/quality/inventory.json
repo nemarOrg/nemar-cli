@@ -5,11 +5,11 @@
   "producers": {
     "nemar-floor": {
       "kind": "recipe",
-      "current_version": "1.0.0-b3"
+      "current_version": "1.0.0-b4"
     },
     "nemar-ica": {
       "kind": "recipe",
-      "current_version": "1.0.0-b3"
+      "current_version": "1.0.0-b4"
     },
     "nemar-metadata": {
       "kind": "checker",
