@@ -1647,6 +1647,7 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
       memory_mb: ica.memoryMb as number,
       gpus: ica.gpus,
     };
+    // This is the rule by which a registration at the earlier 13,312 MB is never offered the job, so GPU runners are re-registered at 16,384 MB or more.
     const short = await runner(e, { ...shape, memory_mb: shape.memory_mb - 1 });
     const jobId = await dispatchIca(e);
     expect(RunnerClaimResponseSchema.parse((await claim(short, 1)).body).jobs).toHaveLength(0);
