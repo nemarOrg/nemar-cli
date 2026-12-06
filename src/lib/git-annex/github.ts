@@ -14,6 +14,7 @@
  * One shared probe would change one caller's behavior, so they stay apart.
  */
 
+import { DATASETS_ORG, adminGitHubToken, githubApiBase } from "../pr-review-approve.js";
 import { runCommand } from "./run-command.js";
 
 /**
@@ -273,6 +274,155 @@ export async function acceptGitHubInvitation(repoFullName: string): Promise<{
   }
 
   return { accepted: true };
+}
+
+/** One of the caller's own pending invitations to a dataset repository, as GitHub lists it. */
+export interface DatasetInvitation {
+  /** GitHub's id for the invitation, which is what accepting it names. */
+  id: number;
+  /** The repository's name, which is the dataset id. */
+  datasetId: string;
+  /** When GitHub created the invitation (ISO 8601), or null when GitHub sent no date. */
+  createdAt: string | null;
+  /** GitHub marks an invitation expired after 7 days; an expired one cannot be accepted. */
+  expired: boolean;
+}
+
+export type DatasetInvitationsResult =
+  | { ok: true; invitations: DatasetInvitation[] }
+  | { ok: false; error: string };
+
+const INVITATIONS_PAGE_SIZE = 100;
+/** A person with more open invitations than this is told the list could not be read in full. */
+const INVITATIONS_MAX_PAGES = 10;
+const INVITATIONS_TIMEOUT_MS = 20_000;
+
+function invitationHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "nemar-cli dataset invitations",
+  };
+}
+
+/**
+ * The person's own GitHub token and GitHub's API origin: `GH_TOKEN`, else the account `gh` is
+ * signed in as. The origin is GitHub's unless the loopback-only test override names a stand-in.
+ */
+async function ownGitHubAccess(): Promise<
+  { ok: true; token: string; base: string } | { ok: false; error: string }
+> {
+  let base: string;
+  try {
+    base = githubApiBase();
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  const token = await adminGitHubToken();
+  if (!token.ok) return { ok: false, error: token.reason };
+  return { ok: true, token: token.token, base };
+}
+
+/**
+ * List the caller's pending repository invitations for dataset repositories (#2196).
+ *
+ * Read with the person's own GitHub credentials; nothing is sent to NEMAR. Invitations to
+ * repositories outside the datasets organization are left out: they are not NEMAR's to show or
+ * accept. A list that could not be read in full is an error, never a shorter list: "no
+ * invitations" must mean GitHub said so.
+ */
+export async function listDatasetInvitations(): Promise<DatasetInvitationsResult> {
+  const access = await ownGitHubAccess();
+  if (!access.ok) return access;
+
+  const invitations: DatasetInvitation[] = [];
+  for (let page = 1; ; page++) {
+    if (page > INVITATIONS_MAX_PAGES) {
+      return {
+        ok: false,
+        error: `Failed to list invitations: more than ${INVITATIONS_MAX_PAGES * INVITATIONS_PAGE_SIZE} pending`,
+      };
+    }
+    let entries: unknown;
+    try {
+      const res = await fetch(
+        `${access.base}/user/repository_invitations?per_page=${INVITATIONS_PAGE_SIZE}&page=${page}`,
+        {
+          headers: invitationHeaders(access.token),
+          signal: AbortSignal.timeout(INVITATIONS_TIMEOUT_MS),
+        },
+      );
+      if (!res.ok) {
+        return { ok: false, error: `Failed to list invitations: HTTP ${res.status}` };
+      }
+      entries = await res.json();
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Failed to list invitations: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    if (!Array.isArray(entries)) {
+      return { ok: false, error: "Failed to parse GitHub API response: not a list" };
+    }
+    for (const entry of entries) {
+      const inv = entry as {
+        id?: unknown;
+        created_at?: unknown;
+        expired?: unknown;
+        repository?: { name?: unknown; owner?: { login?: unknown } };
+      } | null;
+      const owner = inv?.repository?.owner?.login;
+      const name = inv?.repository?.name;
+      if (typeof inv?.id !== "number" || typeof owner !== "string" || typeof name !== "string") {
+        return {
+          ok: false,
+          error: "Failed to parse GitHub API response: an invitation is malformed",
+        };
+      }
+      if (owner.toLowerCase() !== DATASETS_ORG.toLowerCase()) continue;
+      invitations.push({
+        id: inv.id,
+        datasetId: name,
+        createdAt: typeof inv.created_at === "string" ? inv.created_at : null,
+        expired: inv.expired === true,
+      });
+    }
+    if (entries.length < INVITATIONS_PAGE_SIZE) break;
+  }
+  return { ok: true, invitations };
+}
+
+/**
+ * Accept one of the caller's own pending invitations by GitHub's id for it, as
+ * {@link listDatasetInvitations} returned it. The caller decides which to accept: this sends
+ * whatever id it is given, so an expired invitation must be filtered out before it.
+ */
+export async function acceptDatasetInvitation(
+  invitationId: number,
+): Promise<{ accepted: boolean; error?: string }> {
+  if (!Number.isSafeInteger(invitationId) || invitationId <= 0) {
+    return { accepted: false, error: `Invalid invitation id: ${invitationId}` };
+  }
+  const access = await ownGitHubAccess();
+  if (!access.ok) return { accepted: false, error: access.error };
+  try {
+    const res = await fetch(`${access.base}/user/repository_invitations/${invitationId}`, {
+      method: "PATCH",
+      headers: invitationHeaders(access.token),
+      signal: AbortSignal.timeout(INVITATIONS_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return { accepted: false, error: `Failed to accept invitation: HTTP ${res.status}` };
+    }
+    return { accepted: true };
+  } catch (error) {
+    return {
+      accepted: false,
+      error: `Failed to accept invitation: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
 }
 
 export async function configureGitHubRemote(
