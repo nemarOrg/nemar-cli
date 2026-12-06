@@ -1336,8 +1336,15 @@ function fruitlessRenewalMessage(args: {
   lines.push(
     "Re-running the command is safe and sends only what is missing.",
     `If this happens again, write to support@nemar.org ${datasetId ? `about ${datasetId}` : "with the dataset id"}.`,
-    `(git-annex: ${args.rawError ?? "no error text"})`,
   );
+  // git-annex's error in full, on one line, so the message stays one paragraph.
+  const raw = args.rawError
+    ?.split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("; ")
+    .replace(/:; /g, ": ");
+  if (raw) lines.push(`(git-annex: ${raw})`);
   return lines.join(" ");
 }
 
