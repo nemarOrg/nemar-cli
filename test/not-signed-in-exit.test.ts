@@ -132,6 +132,7 @@ const SIGNED_OUT: readonly Row[] = [
   { args: ["admin", "users", "email-preferences", "show"], stream: "stdout" },
   { args: ["admin", "users", "email-preferences", "update", "--news", "true"], stream: "stdout" },
   { args: ["admin", "fleet", "drift"], stream: "stdout" },
+  { args: ["admin", "notify", "--status", "1"], stream: "stdout" },
   { args: ["auth", "setup-ssh"], stream: "stdout" },
   { args: ["sandbox"], stream: "stdout" },
   { args: ["sandbox", "status"], stream: "stdout" },
