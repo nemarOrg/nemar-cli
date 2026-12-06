@@ -73,7 +73,7 @@ import {
   DERIVATIVE_STORE_CRON,
   derivativesLogLine,
   runComputeDerivativesCron,
-  runComputeDerivativesStoreCron,
+  runDerivativeStoreJob,
 } from "./services/compute-derivatives";
 import { holdReaperLogLine, reapExpiredHolds } from "./services/compute-hold-reaper";
 import {
@@ -998,23 +998,19 @@ const workerHandlers = recordHandlerFailures({
     // job and for the daily pass's reason: it writes to and deletes from a private bucket; so it is
     // not in staging's triggers or DEV_CRON_ALLOWLIST, and the pass also refuses outside exact
     // production on its own. It is dark wherever the derivatives bucket is not bound, reads no
-    // compute switch, makes no DOI and sends no mail. Every pass reports to the heartbeat ledger,
-    // an idle one too; one line when it did something or a row is pending.
+    // compute switch, makes no DOI and sends no mail. `runDerivativeStoreJob` runs the pass
+    // (`runComputeDerivativesStoreCron`) and writes its one line when it did something or a row is
+    // pending. An idle pass and a pass that made progress report to the heartbeat ledger; a pass
+    // with work and no progress leaves the job's row as it was, so a stalled store reads late.
     if (event.cron === DERIVATIVE_STORE_CRON) {
       if (!isNonProductionEnv(env)) {
         ctx.waitUntil(
-          beat("compute-derivatives-store", () => runComputeDerivativesStoreCron(env))
-            .then((r) => {
-              const log = r ? derivativesLogLine(r, "store") : null;
-              if (log?.level === "error") console.error(log.line);
-              else if (log) console.log(log.line);
-            })
-            .catch((err) =>
-              console.error(
-                "[compute-derivatives] store pass failed:",
-                err instanceof Error ? err.name : typeof err,
-              ),
+          beat("compute-derivatives-store", () => runDerivativeStoreJob(env)).catch((err) =>
+            console.error(
+              "[compute-derivatives] store pass failed:",
+              err instanceof Error ? err.name : typeof err,
             ),
+          ),
         );
       }
       return;

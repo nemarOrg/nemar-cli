@@ -19,8 +19,9 @@
  * MUTATIONS (each fails a test below): move the pass back into the tick's branch (the production test finds the
  * stamp open and the tick test finds it closed); drop the production guard of the pass's branch (the staging
  * test counts an extra `waitUntil`, though the pass itself still refuses there); drop the branch's early
- * `return` (the daily section's jobs are handed too); drop `beat` (no job row in the ledger). The wiring and the
- * committed triggers are pinned in `cron-sweep-wiring.test.ts`.
+ * `return` (the daily section's jobs are handed too); drop `beat` (no job row in the ledger); drop the
+ * pending-rows term of `derivativeStoreStalled` (the stalled pass writes the job's row, and the job is not
+ * late). The wiring and the committed triggers are pinned in `cron-sweep-wiring.test.ts`.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
@@ -36,7 +37,9 @@ import {
 } from "../src/services/compute-derivatives";
 import { dispatchPipelineJob } from "../src/services/compute-pipeline";
 import { sha256Hex } from "../src/services/compute-records";
-import { D1_TICK_STATEMENT_THRESHOLD } from "../src/services/heartbeat-check";
+import { type JobHeartbeatRow, ledgerTime } from "../src/services/heartbeat";
+import { D1_TICK_STATEMENT_THRESHOLD, evaluateJob } from "../src/services/heartbeat-check";
+import { HEARTBEAT_REGISTRY } from "../src/services/heartbeat-registry";
 import type { Bindings } from "../src/types/bindings";
 import { seedComputeUsers } from "./helpers/compute-app";
 import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
@@ -307,6 +310,18 @@ const storeTicks = async () =>
       }>()
   ).results;
 
+/** The pass's own row in the ledger, whole. */
+const jobRow = async (): Promise<JobHeartbeatRow> => {
+  const row = await db()
+    .prepare("SELECT * FROM job_heartbeats WHERE job_id = 'compute-derivatives-store'")
+    .first<JobHeartbeatRow>();
+  if (!row) throw new Error("the pass has no ledger row");
+  return row;
+};
+
+/** The most D1 statements a pass with nothing to do makes: its seven scans and reads, with room for two more. */
+const IDLE_PASS_D1_STATEMENTS = 9;
+
 const copiesMade = () =>
   standin.log.filter((r) => r.op === "CopyObject" && r.bucket === DERIVATIVES_BUCKET).length;
 
@@ -359,7 +374,69 @@ describe("scheduled() and the derivative store's own cron", () => {
       { jobs: 1, jobs_failed: 0 },
       { jobs: 1, jobs_failed: 0 },
     ]);
+    // The ledger holds the idle pass's own count, which is small: an idle minute costs D1 a handful of reads.
+    const idle = (await jobRow()).last_d1_statements;
+    expect(idle).toBeGreaterThan(0);
+    expect(idle).toBeLessThanOrEqual(IDLE_PASS_D1_STATEMENTS);
   }, 60_000);
+
+  test("in production, a pass with work that copies nothing leaves the job's ledger row as it was, and the job reads late 92 minutes after its last progress (MUTATION: drop the pending-rows term of derivativeStoreStalled)", async () => {
+    const entry = HEARTBEAT_REGISTRY.find((e) => e.id === "compute-derivatives-store");
+    if (!entry) throw new Error("the pass is not registered");
+    expect(entry.everyMinutes + entry.graceMinutes).toBe(91);
+    /** The product's last quality file is refused with a status that is the object's own. */
+    const refuseOne = (times: number) =>
+      standin.failWith({
+        op: "CopyObject",
+        bucket: DERIVATIVES_BUCKET,
+        keyIncludes: "sub-03_qc.json",
+        status: 404,
+        times,
+      });
+    // 1. A pass that makes progress up to the refused file: it reports ok.
+    refuseOne(1);
+    await fire(DERIVATIVE_STORE_CRON, "production");
+    expect(await derivativeStates()).toEqual(["copying"]);
+    const progressed = copiesMade();
+    expect(progressed).toBeGreaterThan(1);
+    expect((await jobRow()).last_outcome).toBe("ok");
+    // 92 minutes go by: the ledger's times of that pass are moved back, nothing else.
+    const then = ledgerTime(new Date(Date.now() - 92 * 60_000));
+    await db()
+      .prepare(
+        "UPDATE job_heartbeats SET last_started_at = ?1, last_finished_at = ?1, last_ok_at = ?1 WHERE job_id = 'compute-derivatives-store'",
+      )
+      .bind(then)
+      .run();
+    const before = await jobRow();
+
+    // 2. A pass with a row pending that copies nothing (nothing stops it: the refusal is the object's own).
+    refuseOne(100);
+    const handed = await fire(DERIVATIVE_STORE_CRON, "production");
+    expect(handed).toHaveLength(2);
+    expect(copiesMade()).toBe(progressed + 1);
+    expect(await derivativeStates()).toEqual(["copying"]);
+    const stalled = await jobRow();
+    expect(stalled).toEqual(before);
+    expect(evaluateJob(entry, stalled, new Date())).toBe("late");
+    // The boundary is the job's minute and its grace: at 91 minutes it is not late yet.
+    const lastOk = Date.parse(`${then.replace(" ", "T")}Z`);
+    expect(evaluateJob(entry, stalled, new Date(lastOk + 91 * 60_000))).toBe("on_time");
+    expect(evaluateJob(entry, stalled, new Date(lastOk + 92 * 60_000))).toBe("late");
+    // The pass ran and did not fail: its trigger reports, and the tick counts the job with no failure.
+    const trigger = (await reported()).find((row) => row.job_id === "tick-derivative-store");
+    expect(trigger?.last_outcome).toBe("ok");
+    expect((await storeTicks()).at(-1)).toMatchObject({ jobs: 1, jobs_failed: 0 });
+
+    // 3. The refusal ends: the next pass copies, stores, and reports ok again.
+    standin.clearFailures();
+    await fire(DERIVATIVE_STORE_CRON, "production");
+    expect(await derivativeStates()).toEqual(["stored"]);
+    const again = await jobRow();
+    expect(again.last_outcome).toBe("ok");
+    expect(again.last_ok_at).not.toBe(then);
+    expect(evaluateJob(entry, again, new Date())).toBe("on_time");
+  }, 90_000);
 
   for (const environment of ["staging", "development", "test"]) {
     test(`in ${environment}, its cron hands no job and leaves the stamp and the store alone`, async () => {

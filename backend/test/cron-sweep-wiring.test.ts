@@ -218,7 +218,8 @@ const SWEEP_WIRING: Record<
   // pass in an invocation of their own every minute (production's "* * * * *"), off the 30-minute tick, whose
   // D1 allowance other jobs share. It copies into and deletes from the same private bucket, so it is
   // production-only there and absent from DEV_CRON_ALLOWLIST; it also refuses outside exact production on its
-  // own.
+  // own. `scheduled()` calls it through `runDerivativeStoreJob` (OWN_CRON_DRIVER), which adds its log line and
+  // what a stalled pass reports to the heartbeat ledger.
   runComputeDerivativesStoreCron: "own-cron-prod-only",
   sweepBlockedBidsValidationRequests: "all-envs",
   // The MeSH mirror's sync: its download and parse run in an invocation of their own
@@ -276,6 +277,15 @@ const OWN_CRON_BRANCH: Record<string, string> = {
   runMeshSyncCron: "MESH_SYNC_CRON",
   sweepHeldImports: "HELD_IMPORT_SWEEP_CRON",
   runComputeDerivativesStoreCron: "DERIVATIVE_STORE_CRON",
+};
+
+/**
+ * For an `own-cron-prod-only` job that `scheduled()` does not call by its own name: the same-module function it
+ * calls instead, which runs the job. The placement checks below are made on that name, the job itself must not
+ * be called from `index.ts` at all, and the driver's own file must call the job exactly once.
+ */
+const OWN_CRON_DRIVER: Record<string, string> = {
+  runComputeDerivativesStoreCron: "runDerivativeStoreJob",
 };
 
 /** Each own-cron constant's value, imported from its module, for the trigger tests below. */
@@ -494,11 +504,24 @@ describe("every sweep service is declared and driven", () => {
     });
   }
 
-  for (const [name, kind] of Object.entries(SWEEP_WIRING)) {
+  for (const [job, kind] of Object.entries(SWEEP_WIRING)) {
     if (kind === "helper" || kind === "cron-wrapped" || kind === "nonprod-only") continue;
+    const driver = kind === "own-cron-prod-only" ? OWN_CRON_DRIVER[job] : undefined;
+    // The name `scheduled()` calls: the job's own, or its driver's.
+    const name = driver ?? job;
 
     if (kind === "own-cron-prod-only") {
-      const constant = OWN_CRON_BRANCH[name];
+      const constant = OWN_CRON_BRANCH[job];
+
+      if (driver !== undefined) {
+        test(`${job} is driven through ${driver}, which calls it exactly once, and never from index.ts`, () => {
+          const code = serviceFileCodeLinesDefining(driver)?.join("\n") ?? null;
+          expect(code).not.toBeNull();
+          expect(serviceFileCodeLinesDefining(job)?.join("\n")).toBe(code as string);
+          expect(callCount(code ?? "", job)).toBe(1);
+          expect(callCount(allCode, job)).toBe(0);
+        });
+      }
 
       test(`${name} names the cron constant its own branch is keyed on`, () => {
         expect(constant).toBeDefined();
