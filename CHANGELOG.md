@@ -41,14 +41,16 @@ A claim is bounded by the registration, so a GPU registration of 13312 MB is nev
   The limit this left, a mirror missing an unpinned key above 5 GB that could be neither copied with proof nor recorded as absent at the source, is closed by the next entry (#2900).
   An upstream re-pull keeps the full gate (ADR 0111).
   The gate's refusal no longer cites ADR 0064's 90%, which it never enforced: its bar is every key.
-- **Content recovery copies a missing key above 5 GB from an unpinned source, and proves it (#2900, ADR 0164's note of 2026-12-05).**
+- **Content recovery copies a missing key above 5 GB from an unpinned source, and proves it before it exists (#2900, ADR 0164's note of 2026-12-05).**
   Such a key was reported `unrecoverable` and left out of the recovery report, so its mirror could never pass the import tree gate; the owner ruled on 2026-12-05 that the copy is to be fixed.
-  Now `nemar admin rework annex content-recovery <on id> --apply` copies it inside S3 by parts: it starts only from a version its own signed HEAD answered for, and every part names that version id and carries its ETag as a condition, so the object assembled is one version of the source or the copy fails.
-  Once the bucket reports the key's declared size, the copy is read back from `s3://nemar` in 256 MiB ranges through a temporary file on the operator's host, the bytes are counted, and their SHA-256 or MD5 must be the key's own (`verification: "streamed-hash"`); an object of another size or hash is deleted and the key is `failed`.
-  A failed copy aborts its multipart upload, and a rerun first aborts any upload an earlier run left open for the key, then starts from the first part.
-  A key above 5 GB now follows the verdict rule of every other key (`unrecoverable` only when the signed and the anonymous HEAD of every candidate are refused), with one difference: no multipart copy is started from a source that did not answer the signed HEAD.
+  Now `nemar admin rework annex content-recovery <on id> --apply` first reads the source version by ranged, signed GETs (256 MiB at a time through a temporary file on the operator's host, the version id and ETag on every range, the bytes counted, a failed range asked for up to three times) and hashes it with the key's own SHA-256 or MD5 and with CRC-64/NVME; a source of another size or hash is `failed` and nothing is copied.
+  The copy itself stays inside S3, by parts: it starts only from a version its own signed HEAD answered for, every part names that version id and carries its ETag as a condition, and the completion carries the key's size and the CRC-64/NVME of the bytes that were hashed, so S3 refuses to assemble anything else (`verification: "streamed-hash"`).
+  No object is current under the key before that: a failed copy aborts its multipart upload, SIGINT or SIGTERM aborts it and removes the temporary file, and a rerun first aborts any upload an earlier run left open for the key.
+  An applied run with such a copy takes `s3://nemar/<id>/staging/content-recovery.lock`, and a second run of the same dataset refuses; a run killed outright leaves the lock, and the refusal names the command that removes it.
+  A key above 5 GB now follows the verdict rule of every other key (`unrecoverable` only when the signed and the anonymous HEAD of every candidate are refused), with one difference: no multipart copy is started from a source that did not answer the signed HEAD, and a source that answers the HEAD and refuses the read of its bytes is `failed`.
+  An object that fails verification is deleted by its version id (a delete without one only hid it behind a delete marker), and a delete the bucket refuses is reported as left in the bucket; the read-back HEAD names the version the copy wrote.
   `sourceHoldsUnproven` remains for one case, an unpinned object above 5 GB whose key carries no SHA-256 or MD5, which could only be taken on its size.
-  A copy from a pinned source is proven as before, and no download-and-upload fallback was added.
+  A pinned source that carries a full-object CRC64 is completed under that CRC64 without being downloaded, and no download-and-upload fallback was added.
   Before the first production use the owner runs one multipart canary under object lock on a scratch prefix of `nm099999` (the command is in the pull request).
 
 ### Fixed

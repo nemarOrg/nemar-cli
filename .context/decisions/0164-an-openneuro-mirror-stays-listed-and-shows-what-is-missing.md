@@ -58,18 +58,21 @@ A Digital Object Identifier (DOI) is never minted over recoverable content.
 **What was built.**
 
 - A key above 5 GB follows the rule of every other key: it is copied when a source serves it, and it is `unrecoverable` only when the signed and the anonymous HEAD of every candidate are refused (403 or 404). A 5xx, a timeout or a failed copy is `failed`.
-- The copy stays inside S3, by parts. A multipart copy starts only from a version this run's own signed HEAD answered for, and every part names that version id and carries the version's ETag as a condition, so the object assembled is one version of the source or the copy fails.
-- A copy from a source nothing pins to the key is proven against the key's own hash: once the bucket reports the key's declared size, the copy is read back in ranges through a temporary file, the bytes are counted, and their SHA-256 (or MD5, by the key's backend) must be the key's. A copy from a pinned source is still matched to the source's full-object CRC64, as before.
-- An object of another size or another hash is deleted and the key is `failed`, never present. A failed copy aborts its multipart upload, and a rerun aborts any upload an earlier run left open for the key and starts from the first part.
-- No download-and-upload path was added. Recovery already copies its pinned keys above 5 GB from the source by parts with the operator's own credentials, so the source does not refuse that copy to this identity; a source that serves an object only to an anonymous reader leaves the key `failed`, at any size, as #2868 decided.
+- **Nothing is an object under the real key before its content is proven.** A multipart copy becomes the current object the moment it is completed, so the proof comes first. The source version is read by ranged, signed GETs (the version id and the ETag on every range, the bytes counted, a failed range asked for again), and hashed with the key's own SHA-256 or MD5 and with CRC-64/NVME in one pass. A source of another size or hash is refused and nothing is copied.
+- The copy stays inside S3, by parts. It starts only from a version this run's own signed HEAD answered for, every part names that version id and carries the version's ETag as a condition, and the completion carries the key's size and the CRC-64/NVME of the bytes that were hashed. S3 refuses to complete any other assembly, the upload is aborted, and the recovery compares the checksum the completion reports as well.
+- A pinned source that carries a full-object CRC64 of its own gives that as the completion's condition, without being downloaded; a pinned source without one is hashed like any other.
+- A failed copy aborts its multipart upload, an interrupt (SIGINT, SIGTERM) aborts it and removes the temporary file, and a rerun aborts any upload an earlier run left open for the key and starts from the first part. A bad object, wherever one could still be written, is deleted by its version id, and a delete the bucket refuses is reported as an object left in the bucket.
+- Two recoveries of one dataset cannot abort each other's uploads: an applied run with a multipart copy to make takes `s3://nemar/<id>/staging/content-recovery.lock` (written only if absent), and a second run refuses.
+- No download-and-upload path was added. Recovery already copies its pinned keys above 5 GB from the source by parts with the operator's own credentials, so the source does not refuse that copy to this identity. A source that answers the signed HEAD and refuses the signed read of its bytes, or the reverse, leaves the key `failed`, never present.
 
 **What is left.**
 One case keeps `sourceHoldsUnproven`: an unpinned object above 5 GB whose key carries no SHA-256 or MD5 (another git-annex backend).
 Its copy could only be taken on its size, so it is not copied and not counted as absent at the source.
 No such key is known in the fleet, which has not been measured for it.
+A pinned source above 5 GB with neither a CRC64 of its own nor a hashable key is still completed on its size and reported `size-and-pin`.
 
 **Before the first production use.**
-The stand-in answers for S3 in the tests, so one multipart object is assembled under object lock on the real bucket by the owner, on a scratch prefix of `nm099999`, with the calls this path makes; the command is in nemarOrg/nemar-cli#2900's pull request.
+The stand-in answers for S3 in the tests, so one multipart object is assembled under object lock on the real bucket by the owner, on a scratch prefix of `nm099999`, with the calls this path makes, including a completion with a deliberately wrong CRC-64/NVME that S3 must refuse; the command is in nemarOrg/nemar-cli#2900's pull request.
 
 ## Alternatives considered
 
