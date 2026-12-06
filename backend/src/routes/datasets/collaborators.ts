@@ -29,7 +29,7 @@ import {
   OWNER_REMOVAL_LIMITS,
   type OwedRemovalReason,
   openOwedRemovals,
-  owedStatementForGrant,
+  owedStatementsForGrant,
   settleOwedRemovals,
 } from "../../services/github-removals-owed";
 import { type Bindings, type Variables, hasRole } from "../../types/bindings";
@@ -693,9 +693,15 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     // record means a failed or interrupted cancellation is still owed afterward. A throw is fatal
     // -> 500 with nothing removed (the batch is atomic), and the retry is clean.
     try {
-      const [, s3Del] = await db.batch([
-        // First: it reads the row the last statement deletes.
-        owedStatementForGrant(db, dataset.id, target.id, target.github_username),
+      const owedStatements = owedStatementsForGrant(
+        db,
+        dataset.id,
+        target.id,
+        target.github_username,
+      );
+      const results = await db.batch([
+        // First: they read the row the last statement deletes.
+        ...owedStatements,
         db
           .prepare("DELETE FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
           .bind(target.id, datasetId),
@@ -704,7 +710,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
           .bind(dataset.id, target.id),
       ]);
       // changes=0 on the S3 delete is a benign idempotent case (no row -> no access).
-      if ((s3Del?.meta.changes ?? 0) === 0) {
+      if ((results[owedStatements.length]?.meta.changes ?? 0) === 0) {
         console.warn(
           `[collaborators] no user_s3_permissions row for user=${target.id} prefix=${datasetId} (already absent)`,
         );
@@ -718,8 +724,15 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     // a fresh read of this one repository. An open invitation is a grant not yet used, and it ends
     // with the grant. Best-effort for the ANSWER (still 204), never for the work: what GitHub did
     // not confirm stays on the record. `none` means nothing named the person on GitHub (no handle,
-    // no recorded id), so there was nothing to ask.
-    let githubOutcome: "ended" | "none" | OwedRemovalReason = "none";
+    // no recorded id), so there was nothing to ask; `nothing` means GitHub was asked and held
+    // nothing of theirs.
+    let githubOutcome:
+      | "ended"
+      | "nothing"
+      | "none"
+      | "repository_gone"
+      | "superseded"
+      | OwedRemovalReason = "none";
     try {
       const owed = (await openOwedRemovals(db, target.id)).filter(
         (record) => record.dataset_id === datasetId,
@@ -729,7 +742,15 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
           limits: OWNER_REMOVAL_LIMITS,
           by: "request",
         });
-        githubOutcome = settled.owed[0]?.reason ?? "ended";
+        githubOutcome =
+          settled.owed[0]?.reason ??
+          (settled.ended > 0
+            ? "ended"
+            : settled.repositoryGone > 0
+              ? "repository_gone"
+              : settled.superseded > 0
+                ? "superseded"
+                : "nothing");
       }
     } catch (err) {
       githubOutcome = "unavailable";
@@ -751,7 +772,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
           JSON.stringify({
             removed_user_id: target.id,
             removed_username: target.username,
-            // What GitHub confirmed; anything but `ended` or `none` is still owed on the record.
+            // What GitHub confirmed. `unavailable` and `budget` are still owed on the record.
             github: githubOutcome,
           }),
         )

@@ -32,6 +32,7 @@ import {
 } from "../../../shared/contract/collaborators.js";
 import type { Bindings } from "../types/bindings";
 import { getDatasetsTokenWithRefresher } from "./github-auth";
+import { supersedeOnGrantStatement } from "./github-removals-owed";
 import {
   type GrantAuth,
   type GrantWriteOutcome,
@@ -385,6 +386,17 @@ export async function ensureCollaboratorGrant(
             "UPDATE access_requests SET status = 'approved', decided_at = CURRENT_TIMESTAMP, decided_by = ? WHERE dataset_id = ? AND user_id = ? AND status = 'pending'",
           )
           .bind(req.grantedBy, req.datasetPk, req.granteeUserId),
+        // After the statements read by position. A removal that was still owed on GitHub for this
+        // person and repository (an earlier removal or revocation GitHub never confirmed) is
+        // superseded by this grant: worked later, it would cancel the invitation just recorded.
+        // It applies only when the grant row is there, so not when the approval lost its race.
+        supersedeOnGrantStatement(db, {
+          datasetPk: req.datasetPk,
+          datasetId: req.datasetId,
+          userId: req.granteeUserId,
+          githubUserId: seen.userId,
+          login: seen.login ?? req.granteeGithubUsername,
+        }),
       ]);
       resolved = results[3]?.meta?.changes ?? 0;
     } catch (e) {

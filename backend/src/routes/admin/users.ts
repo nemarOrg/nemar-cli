@@ -383,7 +383,7 @@ async function endGithubAccess(
     });
   } catch (error) {
     console.error(`GitHub removals for ${label} not attempted (they stay owed):`, error);
-    return { done: 0, owed: [] };
+    return { done: 0, ended: 0, nothing: 0, repositoryGone: 0, superseded: 0, owed: [] };
   }
 }
 
@@ -620,12 +620,21 @@ async function finalizeRevocation(
   //
   // Outside the cascade batch above, as before: a failure here answers 500 with the account
   // already `revoked` (#2929 is that residual; this narrows it to the one batch below).
-  await db.batch([
-    // First: they read the rows the next statement deletes.
-    ...owedStatementsForAccount(db, user.id, user.github_username, "revoke"),
-    db.prepare("DELETE FROM dataset_collaborators WHERE user_id = ?").bind(user.id),
-    db.prepare("DELETE FROM user_s3_permissions WHERE user_id = ?").bind(user.id),
-  ]);
+  const endNemarSideGrants = () =>
+    db.batch([
+      // First: they read the rows the next statement deletes.
+      ...owedStatementsForAccount(db, user.id, user.github_username, "revoke"),
+      db.prepare("DELETE FROM dataset_collaborators WHERE user_id = ?").bind(user.id),
+      db.prepare("DELETE FROM user_s3_permissions WHERE user_id = ?").bind(user.id),
+    ]);
+  try {
+    await endNemarSideGrants();
+  } catch (error) {
+    // Once more, at once: the batch is atomic and safe to repeat, and a second failure is the 500
+    // of #2929 (the account is `revoked`, the grants stand, and the retry of the route is refused).
+    console.error(`NEMAR-side grant removal failed for ${label}; trying once more:`, error);
+    await endNemarSideGrants();
+  }
 
   // The GitHub work: remove the collaborator and cancel every invitation (an open invitation is a
   // grant not yet used). Bounded, and it never fails a revocation. A web/ORCID account with no
@@ -1776,9 +1785,11 @@ export function registerUsersRoutes(admin: AdminRouter): void {
     // never written twice). The tombstone's own batch is not touched, and stays this route's
     // first batch: the statements run one by one, and a failure withdraws what the first wrote.
     const withdrawOwedRecords = async () => {
-      // The account still stands with its grants, so nothing is owed yet: withdraw the records
-      // this call wrote and nothing has worked on. Best-effort; one left behind only removes
-      // GitHub access early, and the retry of this delete writes none twice.
+      // The account still stands with its grants, so nothing is owed: withdraw the records this
+      // call wrote and nothing has worked on. Best-effort. One left behind removes nothing while
+      // the grant row or the approved account stands: the owed work closes it as superseded
+      // without asking GitHub (services/github-removals-owed.ts). The retry of this delete
+      // rewrites it, and writes no second one.
       try {
         await db
           .prepare(
