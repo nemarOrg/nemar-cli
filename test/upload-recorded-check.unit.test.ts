@@ -38,6 +38,7 @@ import { ok } from "../src/lib/upload/types";
 import {
   chmodTreeWritable,
   directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -95,6 +96,7 @@ const step = (
     remote: REMOTE,
     remoteIdentity: `directory:${dir}:${REMOTE}`,
     inventory: directoryInventory(dir, REMOTE),
+    checkPlace: directoryPlace(dir, REMOTE),
     addTargets,
     dataFiles: addTargets,
     jobs: 2,
@@ -318,6 +320,7 @@ describe("what the step prints about files the remote lost", () => {
           ok({
             remoteIdentity: `directory:${dir}:${REMOTE}`,
             inventory,
+            checkPlace: directoryPlace(dir, REMOTE),
           }),
       }),
     );
@@ -471,6 +474,7 @@ describe("a recent passed check is not repeated", () => {
         ok({
           remoteIdentity: directoryIdentity(store),
           inventory: directoryInventory(dir, REMOTE),
+          checkPlace: directoryPlace(dir, REMOTE),
         }),
     });
     expect(first.status).toBe("ok");
@@ -497,7 +501,11 @@ describe("a recent passed check is not repeated", () => {
         dataFiles: r.targets,
         jobs: 2,
         openRemote: async () =>
-          ok({ remoteIdentity, inventory: directoryInventory(r.dir, REMOTE) }),
+          ok({
+            remoteIdentity,
+            inventory: directoryInventory(r.dir, REMOTE),
+            checkPlace: directoryPlace(r.dir, REMOTE),
+          }),
       }),
     );
 

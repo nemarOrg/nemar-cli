@@ -171,6 +171,21 @@ export function directoryInventory(repo: string, name: string): ListInventory & 
   return list;
 }
 
+/**
+ * The place check of a `directory` remote listed by {@link directoryInventory}: that lists the
+ * directory the remote itself is configured with, so the two are one place whenever the remote
+ * has a uuid and a directory; otherwise the reason.
+ */
+export function directoryPlace(repo: string, name: string): () => Promise<string | null> {
+  return async () => {
+    const uuid = await run(["git", "config", "--get", `remote.${name}.annex-uuid`], repo);
+    if (uuid.exitCode !== 0 || !uuid.stdout.trim()) return `${name} has no uuid in this clone`;
+    const store = await run(["git", "config", "--get", `remote.${name}.annex-directory`], repo);
+    if (store.exitCode !== 0 || !store.stdout.trim()) return `${name} is not a directory remote`;
+    return null;
+  };
+}
+
 /** Paths git-annex considers annexed in the working tree (present or not). */
 export async function annexedSet(dir: string): Promise<Set<string>> {
   const { stdout, exitCode, stderr } = await run(["git", "annex", "find", "--include", "*"], dir);

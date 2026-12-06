@@ -1719,7 +1719,7 @@ export async function copyAnnexedToRemote(args: {
    * records. A remote whose inventory reads its own configured store (a test's directory remote)
    * has nothing to compare.
    */
-  checkPlace?: () => Promise<string | null>;
+  checkPlace: () => Promise<string | null>;
   /**
    * Whether a recent size check covers this count and target/path/key fingerprint (see
    * `isSizeCheckFresh`), so the remote is not listed again.
@@ -1874,7 +1874,7 @@ export async function copyAnnexedToRemote(args: {
   const listRemote = async (
     files: number,
   ): Promise<Extract<RemoteInventory, { status: "listed" }> | { error: string }> => {
-    const misplaced = await args.checkPlace?.();
+    const misplaced = await args.checkPlace();
     if (misplaced) {
       return {
         error: `${misplaced}: the location log of one place is not reconciled with a listing of another, so nothing was listed, recorded or withdrawn`,
@@ -2656,7 +2656,7 @@ export interface OpenedRemote {
    */
   inventory: ListInventory;
   /** Why `inventory` may not list the place the remote stores to; see `copyAnnexedToRemote`. */
-  checkPlace?: () => Promise<string | null>;
+  checkPlace: () => Promise<string | null>;
 }
 
 export type OpenRemote = () => Promise<Step<OpenedRemote>>;
@@ -3474,7 +3474,7 @@ export async function copyAnnexedForPush(args: {
   /** How the remote is listed for the size check; a push has no stamp, so it lists every time. */
   inventory: ListInventory;
   /** Why `inventory` may not list the place `remote` stores to; see `copyAnnexedToRemote`. */
-  checkPlace?: () => Promise<string | null>;
+  checkPlace: () => Promise<string | null>;
   /** Told when the remote's listing starts (`page` 0) and after each page read. */
   onListing?: (files: number, page: number) => void;
   /** Named in the advice of a failed size check. */

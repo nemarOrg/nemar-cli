@@ -24,6 +24,7 @@ import {
 import { copyAnnexedToRemote, listAnnexedPaths, trackDataFiles } from "../src/lib/upload/transfer";
 import {
   directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -126,6 +127,7 @@ async function stepAgainst(answers: number[], name: string) {
     absolutePath: dir,
     remote: REMOTE,
     inventory: directoryInventory(dir, REMOTE),
+    checkPlace: directoryPlace(dir, REMOTE),
     addTargets: targets,
     dataFiles: targets,
     jobs: 2,

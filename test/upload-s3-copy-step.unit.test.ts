@@ -51,6 +51,7 @@ import {
   annexedSet,
   chmodTreeWritable,
   directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -99,6 +100,7 @@ const step = (
     absolutePath: dir,
     remote: REMOTE,
     inventory: directoryInventory(dir, REMOTE),
+    checkPlace: directoryPlace(dir, REMOTE),
     addTargets,
     dataFiles,
     jobs: 2,
@@ -352,6 +354,7 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
         absolutePath: dir,
         remote: REMOTE,
         inventory: directoryInventory(dir, REMOTE),
+        checkPlace: directoryPlace(dir, REMOTE),
         addTargets: targets,
         dataFiles: targets,
         jobs: 2,
@@ -469,6 +472,7 @@ describe("the size check reads a key for every annexed file, or checks nothing",
       copyAnnexedToRemote({
         absolutePath: dir,
         remote: REMOTE,
+        checkPlace: directoryPlace(dir, REMOTE),
         remoteIdentity: `directory:${dir}`,
         inventory,
         addTargets: [],
@@ -516,6 +520,7 @@ describe("the size check reads a key for every annexed file, or checks nothing",
     const outcome = await copyAnnexedToRemote({
       absolutePath: dir,
       remote: REMOTE,
+      checkPlace: directoryPlace(dir, REMOTE),
       remoteIdentity: `directory:${dir}`,
       inventory,
       addTargets: [],
@@ -612,6 +617,7 @@ describe("copyAnnexedToRemote: every annexed file must be recorded at the remote
     const outcome = await copyAnnexedToRemote({
       absolutePath: dir,
       remote: REMOTE,
+      checkPlace: directoryPlace(dir, REMOTE),
       addTargets: [],
       dataFiles: targets,
       jobs: 2,
@@ -692,6 +698,7 @@ describe("copyAnnexedToRemote: every annexed file must be recorded at the remote
     const outcome = await copyAnnexedToRemote({
       absolutePath: dir,
       remote: REMOTE,
+      checkPlace: directoryPlace(dir, REMOTE),
       inventory: async (...args) => {
         const listed = await list(...args);
         renameSync(store, `${store}.gone`);

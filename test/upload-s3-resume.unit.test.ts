@@ -46,7 +46,7 @@ import {
 import { saveDatasetStep } from "../src/lib/upload/finalize";
 import { type UploadFileEntry, uploadDataToS3 } from "../src/lib/upload/transfer";
 import { type DatasetInfo, ok } from "../src/lib/upload/types";
-import { chmodTreeWritable, directoryInventory } from "./helpers/annex-repo";
+import { chmodTreeWritable, directoryInventory, directoryPlace } from "./helpers/annex-repo";
 
 // Every test here builds a real git-annex repository and drives the production upload
 // path against it: roughly 25 git and git-annex processes, 0.9 to 1.4 s per test on an idle
@@ -357,7 +357,11 @@ describe("uploadDataToS3 resume when s3_upload is already stamped complete (#107
       {
         openRemote: async () => {
           opened += 1;
-          return ok({ remoteIdentity: `directory:${store}`, inventory });
+          return ok({
+            remoteIdentity: `directory:${store}`,
+            inventory,
+            checkPlace: directoryPlace(dir, "nemar-s3"),
+          });
         },
       },
     );
@@ -383,7 +387,11 @@ describe("uploadDataToS3 resume when s3_upload is already stamped complete (#107
       {
         openRemote: async () => {
           opened += 1;
-          return ok({ remoteIdentity: `directory:${store}`, inventory });
+          return ok({
+            remoteIdentity: `directory:${store}`,
+            inventory,
+            checkPlace: directoryPlace(dir, "nemar-s3"),
+          });
         },
       },
     );
