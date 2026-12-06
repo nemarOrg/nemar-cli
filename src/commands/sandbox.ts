@@ -11,12 +11,13 @@ import chalk from "chalk";
 import { Command } from "commander";
 import ora from "ora";
 import { formatBytesCli } from "../../shared/bytes.js";
+import { requireSignedIn } from "../lib/admin-command.js";
 import { completeSandbox, getSandboxStatus, resetSandbox } from "../lib/api/auth.js";
 import { requestUploadCredentials } from "../lib/api/data.js";
 import { createDataset, finalizeDataset } from "../lib/api/datasets.js";
 import { ApiError } from "../lib/api/errors.js";
 import { SANDBOX_ATTESTATION } from "../lib/attestation.js";
-import { deleteConfig, getConfig, isAuthenticated, setConfig } from "../lib/config.js";
+import { deleteConfig, getConfig, setConfig } from "../lib/config.js";
 import {
   type ConfirmOptions,
   NO_DESCRIPTION,
@@ -25,6 +26,7 @@ import {
   YES_OPTION,
   confirm,
 } from "../lib/confirm.js";
+import { markReportedExit } from "../lib/debug-log.js";
 import { pushToGitHub, saveDataset } from "../lib/git-annex/clone-push.js";
 import {
   acceptGitHubInvitation,
@@ -119,11 +121,7 @@ async function sandboxAction(): Promise<void> {
   console.log();
 
   // Step 1: Check authentication
-  if (!isAuthenticated()) {
-    console.log(chalk.red("Not authenticated"));
-    console.log(chalk.dim("Run 'nemar auth login' first"));
-    return;
-  }
+  if (!requireSignedIn()) return;
 
   // Step 2: Check if already completed. The local flag is a CACHE of a fact
   // the account carries (#1274), so a miss asks the backend instead of walking
@@ -165,6 +163,9 @@ async function sandboxAction(): Promise<void> {
     if (prereqs.errors.some((e) => e.includes("GitHub"))) {
       console.log(chalk.dim("    Run 'gh auth login' to authenticate with GitHub"));
     }
+    // Training did not run: exit 1, and the lines above already say what to install or do.
+    process.exitCode = 1;
+    markReportedExit();
     return;
   }
   prereqSpinner.succeed("All prerequisites met");
@@ -175,6 +176,9 @@ async function sandboxAction(): Promise<void> {
 
   if (!ghAuth.authenticated) {
     ghSpinner.fail("GitHub CLI not authenticated");
+    // Training did not run: exit 1, and the lines below say what to do.
+    process.exitCode = 1;
+    markReportedExit();
     console.log(chalk.red(`  ${ghAuth.error}`));
     console.log();
     console.log("GitHub CLI is required for sandbox training. Install and authenticate:");
@@ -469,11 +473,7 @@ sandboxCommand
   .description("Check sandbox training completion status")
   .option("--refresh", "Fetch latest status from server")
   .action(async (options: { refresh?: boolean }) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Not authenticated"));
-      console.log(chalk.dim("Run 'nemar auth login' first"));
-      return;
-    }
+    if (!requireSignedIn()) return;
 
     if (options.refresh) {
       // Fetch from server
@@ -529,11 +529,7 @@ sandboxCommand
   .option(YES_OPTION, YES_DESCRIPTION)
   .option(NO_OPTION, NO_DESCRIPTION)
   .action(async (options: ConfirmOptions) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Not authenticated"));
-      console.log(chalk.dim("Run 'nemar auth login' first"));
-      return;
-    }
+    if (!requireSignedIn()) return;
 
     const localConfig = getConfig();
     if (!localConfig.sandboxCompleted) {

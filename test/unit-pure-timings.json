@@ -989,6 +989,7 @@
     "test/no-shared-process-signal.unit.test.ts": 400,
     "test/no-verify-annex.unit.test.ts": 8395,
     "test/normalize-dataset.test.ts": 13127,
+    "test/not-signed-in-single-helper.unit.test.ts": 60,
     "test/npm-publish-idempotent.unit.test.ts": 710,
     "test/object-lock-batch-size.unit.test.ts": 32,
     "test/oidc-conformance-config.test.ts": 114,

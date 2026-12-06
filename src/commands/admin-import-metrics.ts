@@ -94,7 +94,7 @@ export const importMetricsCommand = new Command("metrics")
   .option("--json", "Output the route's JSON as it came")
   .option("--backfill", "First read up to 50 older mirrors' snapshot times from OpenNeuro")
   .action(async (options: { json?: boolean; backfill?: boolean }) => {
-    requireAuth();
+    requireAuth(options.json);
     let res: PublishMetricsResponse;
     try {
       res = await request<PublishMetricsResponse>(
