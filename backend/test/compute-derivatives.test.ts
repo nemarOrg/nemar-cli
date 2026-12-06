@@ -4464,26 +4464,45 @@ describe("the storing pass in its own invocation (ADR 0148 decision 9, as amende
 
   test("two passes that overlap on one row count each object once, leave the cursor right and delete nothing (MUTATION: advance the count whatever it was read as)", async () => {
     const env = envOf();
-    await zarrJob();
-    // The first pass's first copy is held while a second pass runs to its end on the same row.
+    // 1. The storing pass's first copy is held while a second call copies two objects of the same row and ends.
+    const made = await zarrJob();
+    let inner: Awaited<ReturnType<typeof syncAll>> | undefined;
+    lossy.beforePut = async () => {
+      lossy.beforePut = async () => {};
+      inner = await syncAll(env, { maxObjects: 2 });
+    };
+    const held = await storePass();
+    expect(inner).toMatchObject({ copied: 2, stored: 0, deleted: 0, errored: 0 });
+    // The held pass read the count as 0 and the row now says 2: its copy is not counted, and it stops.
+    expect(held.counts).toMatchObject({ copied: 0, stored: 0, deleted: 0, errored: 0, failed: 0 });
+    const row = await one(env, `stamp_id = ${made.stampId}`);
+    expect(row).toMatchObject({ state: "copying", copied: 2, object_count: 5, attempts: 0 });
+    expect(await keysUnder(row.key)).toHaveLength(2);
+    // Three copies were sent for two objects: the held one overwrote its own object and deleted none.
+    expect(copiesMade()).toBe(3);
+    const rest = await storePass();
+    expect(rest.counts).toMatchObject({ copied: 3, stored: 1, deleted: 0 });
+    expect(await one(env, `key = '${row.key}'`)).toMatchObject({ state: "stored", copied: 5 });
+    expect(await keysUnder(row.key)).toHaveLength(6);
+
+    // 2. Two whole storing passes on one row: the second runs to its end inside the first one's first copy.
+    const next = await zarrJob();
+    const before = copiesMade();
     let second: DerivativeStorePass | undefined;
     lossy.beforePut = async () => {
-      if (second !== undefined) return;
       lossy.beforePut = async () => {};
       second = await storePass();
     };
     const first = await storePass();
     expect(second).toBeDefined();
-    const inner = second as unknown as DerivativeStorePass;
-    expect(inner.counts).toMatchObject({ copied: 5, stored: 1, deleted: 0, errored: 0, later: 0 });
+    const whole = second as unknown as DerivativeStorePass;
+    expect(whole.counts).toMatchObject({ copied: 5, stored: 1, deleted: 0, errored: 0, later: 0 });
     expect(first.counts).toMatchObject({ copied: 0, stored: 0, deleted: 0, errored: 0, failed: 0 });
-    expect(first.counts.copied + inner.counts.copied).toBe(5);
-    const row = await one(env);
-    expect(row).toMatchObject({ state: "stored", copied: 5, object_count: 5, attempts: 0 });
+    const both = await one(env, `stamp_id = ${next.stampId}`);
+    expect(both).toMatchObject({ state: "stored", copied: 5, object_count: 5, attempts: 0 });
     // The five files and the description: the first pass's late copy overwrote its object and deleted none.
-    expect(await keysUnder(row.key)).toHaveLength(6);
-    // Six copies were sent, one of them twice over the same object.
-    expect(copiesMade()).toBe(6);
+    expect(await keysUnder(both.key)).toHaveLength(6);
+    expect(copiesMade() - before).toBe(6);
   });
 
   test("a stalled pass is one with work and no progress; an idle pass and a pass that copies are not (MUTATION: drop a term of derivativeStoreStalled)", async () => {
