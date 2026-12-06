@@ -14,6 +14,7 @@
  * One shared probe would change one caller's behavior, so they stay apart.
  */
 
+import { isBoundedDatasetId } from "../admin-command.js";
 import { DATASETS_ORG, adminGitHubToken, githubApiBase } from "../pr-review-approve.js";
 import { runCommand } from "./run-command.js";
 
@@ -288,83 +289,120 @@ export interface DatasetInvitation {
   expired: boolean;
 }
 
+/**
+ * Why the invitations could not be read: `credentials` (no token: no `GH_TOKEN` and no signed-in
+ * `gh`), `refused` (GitHub answered 4xx; `status` says which), `unavailable` (GitHub did not
+ * answer, answered 5xx, or answered with a redirect, which is never followed), `unreadable` (a
+ * 200 whose body is not the list GitHub documents, or more invitations than are read). Only the
+ * last may be a fault of this program.
+ */
+export type DatasetInvitationsFailure = {
+  ok: false;
+  kind: "credentials" | "refused" | "unavailable" | "unreadable";
+  error: string;
+  status?: number;
+};
+
 export type DatasetInvitationsResult =
-  | { ok: true; invitations: DatasetInvitation[] }
-  | { ok: false; error: string };
+  | {
+      ok: true;
+      invitations: DatasetInvitation[];
+      /**
+       * Accept one listed invitation by GitHub's id for it, with the token the list was read
+       * with. It sends whatever id it is given: the caller filters an expired invitation out.
+       */
+      accept(invitationId: number): Promise<{ accepted: boolean; error?: string }>;
+    }
+  | DatasetInvitationsFailure;
 
 const INVITATIONS_PAGE_SIZE = 100;
 /** A person with more open invitations than this is told the list could not be read in full. */
 const INVITATIONS_MAX_PAGES = 10;
 const INVITATIONS_TIMEOUT_MS = 20_000;
 
-function invitationHeaders(token: string): Record<string, string> {
-  return {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "nemar-cli dataset invitations",
-  };
+/**
+ * One request to GitHub with the person's own token. A redirect is an error and is never
+ * followed: the token is for GitHub's API origin and must not be carried to another one.
+ */
+function invitationFetch(url: string, token: string, method: "GET" | "PATCH"): Promise<Response> {
+  return fetch(url, {
+    method,
+    redirect: "error",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "nemar-cli dataset invitations",
+    },
+    signal: AbortSignal.timeout(INVITATIONS_TIMEOUT_MS),
+  });
 }
 
 /**
- * The person's own GitHub token and GitHub's API origin: `GH_TOKEN`, else the account `gh` is
- * signed in as. The origin is GitHub's unless the loopback-only test override names a stand-in.
+ * List the caller's pending repository invitations for dataset repositories (#2196), and hand
+ * back the means to accept one.
+ *
+ * Read with the person's own GitHub credentials (`GH_TOKEN`, else the account `gh` is signed in
+ * as), resolved once for the list and every accept; nothing is sent to NEMAR. The origin is
+ * GitHub's unless the loopback-only test override names a stand-in. Only an invitation to a
+ * repository of the datasets organization whose name is a dataset id is returned: another
+ * owner's repository, or the organization's own `.github`, is not NEMAR's to show or accept. A
+ * list that could not be read in full is a failure, never a shorter list: "no invitations" must
+ * mean GitHub said so.
  */
-async function ownGitHubAccess(): Promise<
-  { ok: true; token: string; base: string } | { ok: false; error: string }
-> {
+export async function listDatasetInvitations(): Promise<DatasetInvitationsResult> {
   let base: string;
   try {
     base = githubApiBase();
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    return {
+      ok: false,
+      kind: "credentials",
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
-  const token = await adminGitHubToken();
-  if (!token.ok) return { ok: false, error: token.reason };
-  return { ok: true, token: token.token, base };
-}
-
-/**
- * List the caller's pending repository invitations for dataset repositories (#2196).
- *
- * Read with the person's own GitHub credentials; nothing is sent to NEMAR. Invitations to
- * repositories outside the datasets organization are left out: they are not NEMAR's to show or
- * accept. A list that could not be read in full is an error, never a shorter list: "no
- * invitations" must mean GitHub said so.
- */
-export async function listDatasetInvitations(): Promise<DatasetInvitationsResult> {
-  const access = await ownGitHubAccess();
-  if (!access.ok) return access;
+  const found = await adminGitHubToken();
+  if (!found.ok) return { ok: false, kind: "credentials", error: found.reason };
+  const token = found.token;
 
   const invitations: DatasetInvitation[] = [];
   for (let page = 1; ; page++) {
     if (page > INVITATIONS_MAX_PAGES) {
       return {
         ok: false,
+        kind: "unreadable",
         error: `Failed to list invitations: more than ${INVITATIONS_MAX_PAGES * INVITATIONS_PAGE_SIZE} pending`,
       };
     }
     let entries: unknown;
     try {
-      const res = await fetch(
-        `${access.base}/user/repository_invitations?per_page=${INVITATIONS_PAGE_SIZE}&page=${page}`,
-        {
-          headers: invitationHeaders(access.token),
-          signal: AbortSignal.timeout(INVITATIONS_TIMEOUT_MS),
-        },
+      const res = await invitationFetch(
+        `${base}/user/repository_invitations?per_page=${INVITATIONS_PAGE_SIZE}&page=${page}`,
+        token,
+        "GET",
       );
       if (!res.ok) {
-        return { ok: false, error: `Failed to list invitations: HTTP ${res.status}` };
+        return {
+          ok: false,
+          kind: res.status >= 400 && res.status < 500 ? "refused" : "unavailable",
+          error: `Failed to list invitations: HTTP ${res.status}`,
+          status: res.status,
+        };
       }
       entries = await res.json();
     } catch (error) {
       return {
         ok: false,
+        kind: "unavailable",
         error: `Failed to list invitations: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
     if (!Array.isArray(entries)) {
-      return { ok: false, error: "Failed to parse GitHub API response: not a list" };
+      return {
+        ok: false,
+        kind: "unreadable",
+        error: "Failed to parse GitHub API response: not a list",
+      };
     }
     for (const entry of entries) {
       const inv = entry as {
@@ -378,10 +416,14 @@ export async function listDatasetInvitations(): Promise<DatasetInvitationsResult
       if (typeof inv?.id !== "number" || typeof owner !== "string" || typeof name !== "string") {
         return {
           ok: false,
+          kind: "unreadable",
           error: "Failed to parse GitHub API response: an invitation is malformed",
         };
       }
+      // The whole owner, never a prefix of it: GitHub logins are case-insensitive, and another
+      // account may be named to look like this one.
       if (owner.toLowerCase() !== DATASETS_ORG.toLowerCase()) continue;
+      if (!isBoundedDatasetId(name)) continue;
       invitations.push({
         id: inv.id,
         datasetId: name,
@@ -391,38 +433,30 @@ export async function listDatasetInvitations(): Promise<DatasetInvitationsResult
     }
     if (entries.length < INVITATIONS_PAGE_SIZE) break;
   }
-  return { ok: true, invitations };
-}
 
-/**
- * Accept one of the caller's own pending invitations by GitHub's id for it, as
- * {@link listDatasetInvitations} returned it. The caller decides which to accept: this sends
- * whatever id it is given, so an expired invitation must be filtered out before it.
- */
-export async function acceptDatasetInvitation(
-  invitationId: number,
-): Promise<{ accepted: boolean; error?: string }> {
-  if (!Number.isSafeInteger(invitationId) || invitationId <= 0) {
-    return { accepted: false, error: `Invalid invitation id: ${invitationId}` };
-  }
-  const access = await ownGitHubAccess();
-  if (!access.ok) return { accepted: false, error: access.error };
-  try {
-    const res = await fetch(`${access.base}/user/repository_invitations/${invitationId}`, {
-      method: "PATCH",
-      headers: invitationHeaders(access.token),
-      signal: AbortSignal.timeout(INVITATIONS_TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      return { accepted: false, error: `Failed to accept invitation: HTTP ${res.status}` };
+  const accept = async (invitationId: number): Promise<{ accepted: boolean; error?: string }> => {
+    if (!Number.isSafeInteger(invitationId) || invitationId <= 0) {
+      return { accepted: false, error: `Invalid invitation id: ${invitationId}` };
     }
-    return { accepted: true };
-  } catch (error) {
-    return {
-      accepted: false,
-      error: `Failed to accept invitation: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
+    try {
+      const res = await invitationFetch(
+        `${base}/user/repository_invitations/${invitationId}`,
+        token,
+        "PATCH",
+      );
+      if (!res.ok) {
+        return { accepted: false, error: `Failed to accept invitation: HTTP ${res.status}` };
+      }
+      return { accepted: true };
+    } catch (error) {
+      return {
+        accepted: false,
+        error: `Failed to accept invitation: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  };
+
+  return { ok: true, invitations, accept };
 }
 
 export async function configureGitHubRemote(

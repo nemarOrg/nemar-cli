@@ -19,8 +19,8 @@
  *   claim the bucket cannot back, and of preflightBucketAnnexUuid,
  *   fetchOriginAnnexBranch and annexUuidPreflightAction in #1909, the #1320
  *   check prepare runs before configuring nemar-s3 and the Step 4b it reads,
- *   and of listDatasetInvitations and acceptDatasetInvitation in #2196, a
- *   person's own pending dataset invitations on GitHub
+ *   and of listDatasetInvitations in #2196, a person's own pending dataset
+ *   invitations on GitHub and the means to accept one
  *   (`nemar dataset invitations`).
  *
  * INTERNAL_WIRING lists symbols exported ONLY so sibling git-annex/* modules
@@ -124,7 +124,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "wayForward",
   ],
   github: [
-    "acceptDatasetInvitation",
     "acceptGitHubInvitation",
     "configureGitHubRemote",
     "getGitHubToken",
@@ -343,7 +342,6 @@ const INTERNAL_WIRING = [
 const MONOLITH_EXPORTS = [
   "ANNEX_REMOTE_EXISTS_RE",
   "NEMAR_S3_REMOTE_NAME",
-  "acceptDatasetInvitation",
   "acceptGitHubInvitation",
   "annexRemoteExists",
   "annexUuidPreflightAction",
