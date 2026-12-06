@@ -777,7 +777,7 @@ export function extractCopyError(stdout: string, stderr: string): string {
   return picked || "Failed to copy to remote";
 }
 
-/** One parsed `--json` record of `git annex copy` or `git annex fsck`. */
+/** One parsed `--json` record of `git annex copy`. */
 export interface CopyJsonRecord {
   file: string | null;
   key: string | null;
@@ -886,9 +886,9 @@ export function parseCopyJson(stdout: string, secrets: readonly string[] = []): 
 }
 
 /**
- * Error text for a failed JSON-mode `git annex copy` run: the per-file error messages git-annex reported
- * (bounded like extractCopyError), falling back to the human-output extraction when no
- * record failed. File names are shown escaped. Exported for unit tests.
+ * Error text for a failed JSON-mode `git annex copy` run: the per-file error messages
+ * git-annex reported (bounded like extractCopyError), falling back to the human-output
+ * extraction when no record failed. File names are shown escaped. Exported for unit tests.
  *
  * When no record failed, stdout is NOT searched for error words: in JSON mode every
  * record carries an `error-messages` key, so the word "error" matches a success
@@ -902,7 +902,6 @@ export function extractCopyJsonError(
   stderr: string,
   exitCode?: number,
 ): string {
-  const command = "copy";
   const failed = records.filter((r) => !r.success);
   const lines = failed.map((r) => {
     const why =
@@ -916,11 +915,11 @@ export function extractCopyJsonError(
   if (lines.length === 0) {
     const code = exitCode === undefined ? "" : ` with exit code ${exitCode}`;
     if (records.length === 0 && stdout.trim()) {
-      return `git annex ${command} failed${code}; its output was not recognized as ${command} records${err ? `: ${err}` : ""}`;
+      return `git annex copy failed${code}; its output was not recognized as copy records${err ? `: ${err}` : ""}`;
     }
     return err
-      ? `git annex ${command} failed${code}: ${err}`
-      : `git annex ${command} failed${code} without saying why`;
+      ? `git annex copy failed${code}: ${err}`
+      : `git annex copy failed${code} without saying why`;
   }
   const shown =
     lines.length > MAX_COPY_ERROR_LINES

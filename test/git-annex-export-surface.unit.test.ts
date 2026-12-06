@@ -277,7 +277,7 @@ const INTERNAL_WIRING = [
   "extractCopyJsonError",
   "setAssumeUnchanged",
   // The credential redaction of what a subprocess prints, shared by the verbose log and
-  // the copy and presence-check errors: unit tested, consumed by sibling modules only.
+  // the copy errors: unit tested, consumed by sibling modules only.
   "credentialValues",
   "redactCredentials",
   // The focused runCommand test pins the production inactivity threshold.
