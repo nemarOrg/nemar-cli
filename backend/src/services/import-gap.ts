@@ -137,3 +137,29 @@ export async function mirrorGapCovered(
   if (check.gap.missing.digest !== (await keySetDigestWeb(distinct))) return false;
   return partialDataCheckAllowed(db, datasetId, check.gap.missing, check.gap.tree);
 }
+
+/**
+ * Does finalize's data check stand for the one `complete` the import-state callback accepts over a
+ * quarantine (ADR 0164, #2897)? Yes only for an OpenNeuro mirror whose check of this attempt found
+ * nothing missing, or found a gap the recovery report covers (`recoveryCovers`, the rule of
+ * {@link partialDataCheckAllowed}). `carried` is the check the `complete` post itself carries;
+ * without one, the check the job recorded is read: every statement that starts an attempt clears
+ * it, so a recorded check is this attempt's. No check at all is "no". The report is read now and
+ * not when the check was recorded, because a later recovery run replaces it. The quarantine's
+ * cause is not asked here: the callback's UPDATE decides it in the statement that writes.
+ */
+export async function refusalQuarantineCheckStands(
+  db: D1Database,
+  datasetId: string,
+  carried: { gap: RecordedGap | null } | null,
+): Promise<boolean> {
+  if (!(await isMirrorDataset(db, datasetId))) return false;
+  let check = carried;
+  if (check === null) {
+    const recorded = await readJobCheck(db, datasetId);
+    if (!recorded || recorded.verifiedCommit === null) return false;
+    check = { gap: recorded.gap };
+  }
+  if (check.gap === null) return true;
+  return recoveryCovers(await readRecoveryReport(db, datasetId), check.gap.missing, check.gap.tree);
+}

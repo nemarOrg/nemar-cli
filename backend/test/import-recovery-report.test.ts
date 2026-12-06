@@ -673,3 +673,75 @@ describe("a published mirror with a gap and the reclassify sweep", () => {
     expect(decide(await judgedIntegrity(realD1(db), MIRROR, grown))).toBe("dispatch");
   });
 });
+
+describe("GET /admin/imports says whether a run of a job may be writing now", () => {
+  const list = async (query: string) => {
+    const res = await app.request(
+      `/admin/imports${query}`,
+      { headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
+      env(),
+      ctx,
+    );
+    return {
+      status: res.status,
+      imports: ((await res.json()) as { imports?: Array<Record<string, unknown>> }).imports ?? [],
+    };
+  };
+  const flags = async () => {
+    const { imports } = await list(`?dataset=${MIRROR}`);
+    expect(imports).toHaveLength(1);
+    return { leased: imports[0]?.dispatch_leased, open: imports[0]?.attempt_open };
+  };
+  const set = (sql: string) =>
+    db.run(`UPDATE import_jobs SET ${sql} WHERE dataset_id = ?`, [MIRROR]);
+
+  test("`dataset` keeps one job, and refuses what is not a dataset id", async () => {
+    seedDataset("on000602", "openneuro");
+    expect((await list("")).imports).toHaveLength(2);
+    const one = await list(`?dataset=${MIRROR}`);
+    expect(one.imports.map((j) => j.dataset_id)).toEqual([MIRROR]);
+    expect((await list("?dataset=on000699")).imports).toEqual([]);
+    expect((await list("?dataset=nope")).status).toBe(400);
+  });
+
+  test("`attempt_open` is the attempt's age against the stuck sweep's six hours, whatever the failure's time", async () => {
+    // The seed's attempt started an hour ago.
+    expect((await flags()).open).toBe(1);
+    // A failure newer than the attempt (one shard failed) does not close it.
+    set("status = 'quarantined', completed_at = datetime('now')");
+    expect((await flags()).open).toBe(1);
+    set("attempt_started_at = datetime('now', '-7 hours')");
+    expect((await flags()).open).toBe(0);
+    set("attempt_started_at = NULL");
+    expect((await flags()).open).toBe(0);
+  });
+
+  test("`dispatch_leased` follows the dispatch lease: live until the run calls back or the lease ends", async () => {
+    set("status = 'failed'");
+    expect((await flags()).leased).toBe(0);
+    const leased = await app.request(
+      "/admin/imports/dispatch-lease",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ADMIN_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ source_ids: [`ds${MIRROR.slice(2)}`] }),
+      },
+      env(),
+      ctx,
+    );
+    expect(leased.status).toBe(200);
+    expect((await flags()).leased).toBe(1);
+    // The run's first callback carries its URL: the lease is over.
+    set(
+      "workflow_run_url = 'https://example.org/run/1', updated_at = datetime('now', '+1 minutes')",
+    );
+    expect((await flags()).leased).toBe(0);
+    // A lease past its time is over too.
+    set("workflow_run_url = NULL");
+    expect((await flags()).leased).toBe(1);
+    db.run(
+      "UPDATE audit_log SET details = json_set(details, '$.dispatched_until', datetime('now', '-1 minutes')) WHERE action = 'manual_import_dispatch'",
+    );
+    expect((await flags()).leased).toBe(0);
+  });
+});

@@ -1522,7 +1522,7 @@ What step 1 should show, from the read-only check of 2026-12-03, which read `v1.
 `needScrub` counts distinct keys over every version, so these are lower bounds for each version that holds the files: files with identical bytes share one key, and a later version can add keys.
 A `needScrub` of 0 is a stop, and so is one far below these: read why before planning again.
 Their git histories need no blanking (`dropPaths=0 jsonFilesBlanked=0`, no provenance file), but are rewritten because the FIF keys change.
-**Preconditions of the three, in addition to "Before each dataset":** C12 has passed and is recorded on the epic; and the re-pull runs a CLI that contains this importer (ADR 0159; expected in release 0.10.74, to be confirmed at release).
+**Preconditions of the three, in addition to "Before each dataset":** C12 has passed and is recorded on the epic; and the re-pull runs a CLI that contains this importer (ADR 0159; it ships in release 0.10.72).
 What proves it: an automatic re-pull runs in the central `nemarDatasets/.github` workflow `run-upstream-repull.yml`, which the Worker dispatches with `cli_version` set to its own package version (`backend/src/services/upstream-repull-advance.ts`, `pkg.version`); the workflow installs exactly that release of the CLI and refuses the run (`auto-cli-version`) when the installed CLI is any other (`src/lib/repull/execute/automatic.ts` checks it again).
 So the Worker's version is the importer's: `curl -s https://api.nemar.org/health | jq -r .version` must print that release or a later one.
 A manual re-pull (`nemar admin repull ...`) runs the operator's own CLI, so `nemar --version` on that machine must print the same.

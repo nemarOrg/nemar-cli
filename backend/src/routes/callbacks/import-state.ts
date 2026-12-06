@@ -7,6 +7,7 @@
  */
 
 import { KEY_SET_DIGEST_RE } from "../../../../shared/content-recovery-report.js";
+import { applyEditWithAudit } from "../../db/audit-log.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
 import {
@@ -15,10 +16,12 @@ import {
   lastErrorAssignmentSql,
 } from "../../services/import-error.js";
 import { fileImportFailureIssueIfNeeded } from "../../services/import-failure-issue.js";
+import { refusalQuarantineCheckStands } from "../../services/import-gap.js";
 import {
   ATTEMPT_START_SET_SQL,
   IMPORT_STATUSES,
   type ImportStatus,
+  OPENNEURO_UPSTREAM_MARKER,
   attemptStartedAfterFailureSql,
   runImportRecovery,
 } from "../../services/import-recovery.js";
@@ -57,6 +60,13 @@ export interface ImportStateBody {
   /** Digest of the whole tree's annexed key set the check read: a report covers one tree. */
   data_tree_digest?: string;
 }
+
+/**
+ * The audit action of the one transition this callback makes out of a quarantine (ADR 0164): a
+ * mirror quarantined because OpenNeuro refused its objects, left `complete` by a finalize whose
+ * data check stands.
+ */
+export const REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION = "import_refusal_quarantine_lifted";
 
 /** A full commit id, lower-case hex, as git and GitHub name it. */
 const COMMIT_RE = /^[0-9a-f]{40}$/;
@@ -217,6 +227,54 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
         );
       }
     }
+    // `complete` is accepted over `quarantined` in exactly one case (ADR 0164, #2897): the dataset
+    // is an OpenNeuro mirror, the quarantine is the upstream refusal (the job's error carries the
+    // upstream marker, which is what `classifyRecovery` reads to quarantine it as
+    // `upstream_inaccessible`), and finalize's data check of this attempt stands: it found nothing
+    // missing, or the recovery report covers its gap (`refusalQuarantineCheckStands`). The check is
+    // the one this post carries, or else the one the job recorded: finalize posts its check as
+    // `finalizing`, which is recorded over a quarantine, and the workflow's `complete` post that
+    // follows carries none. Without this the job can never complete: nothing else writes over a
+    // quarantine, the release answers `job-not-complete`, and the retry engine re-dispatches a
+    // copy only OpenNeuro can change. The mirror and the check are decided here; the cause is
+    // decided by the UPDATE's own WHERE, in the statement that writes the status.
+    let liftsRefusalQuarantine = false;
+    if (status === "complete") {
+      try {
+        const before = await c.env.DB.prepare("SELECT status FROM import_jobs WHERE dataset_id = ?")
+          .bind(body.dataset_id)
+          .first<{ status: string }>();
+        if (before?.status === "quarantined") {
+          const carried =
+            body.data_verified_commit !== undefined && body.data_verified_keys !== undefined
+              ? {
+                  gap:
+                    body.data_keys_missing !== undefined
+                      ? {
+                          missing: {
+                            count: body.data_keys_missing,
+                            digest: body.data_missing_digest ?? "",
+                          },
+                          tree: {
+                            count: body.data_verified_keys + body.data_keys_missing,
+                            digest: body.data_tree_digest ?? "",
+                          },
+                        }
+                      : null,
+                }
+              : null;
+          liftsRefusalQuarantine = await refusalQuarantineCheckStands(
+            c.env.DB,
+            body.dataset_id,
+            carried,
+          );
+        }
+      } catch (err) {
+        console.error(`[import-state] quarantine read failed for ${body.dataset_id}:`, err);
+        return c.json({ error: "Failed to record import state" }, 500);
+      }
+    }
+    let liftedRefusalQuarantine = false;
     const runUrl = body.workflow_run_url ?? null;
     const shardsTotal = body.shards_total ?? null;
     const errorMsg = body.error_message ?? null;
@@ -251,13 +309,14 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
           .run();
       } else {
         // Monotonic: `failed` may upgrade an in-flight row; complete/rolled_back/
-        // quarantined are sticky (the WHERE refuses a regressing update). The
-        // 9th bind feeds the completed_at CASE on a fresh insert.
+        // quarantined are sticky (the WHERE refuses a regressing update), but for the one
+        // lift of an upstream-refusal quarantine decided above. The 9th bind feeds the
+        // completed_at CASE on a fresh insert; the 10th and 11th are the lift's.
         //
         // A row this callback CREATES is an attempt nothing stamped yet (the workflow never posts
         // `preparing`), so the insert stamps `attempt_started_at` (ADR 0156). Only the insert: an
         // existing row's attempt began where it was stamped, and a later stage does not restart it.
-        await c.env.DB.prepare(
+        const upsert = c.env.DB.prepare(
           `INSERT INTO import_jobs
              (dataset_id, source, source_id, stage, status, shards_total, workflow_run_url,
               last_error, completed_at, created_at, updated_at, attempt_started_at)
@@ -293,20 +352,42 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
              completed_at = CASE WHEN excluded.status IN ('complete','failed','quarantined','rolled_back')
                                  THEN datetime('now') ELSE import_jobs.completed_at END,
              updated_at = datetime('now')
-           WHERE import_jobs.status NOT IN ('complete','rolled_back','quarantined')`,
-        )
-          .bind(
-            body.dataset_id,
-            body.source,
-            body.source_id,
-            stage,
-            status,
-            shardsTotal,
-            runUrl,
-            errorMsg,
-            status,
-          )
-          .run();
+           WHERE import_jobs.status NOT IN ('complete','rolled_back','quarantined')
+              OR (? = 1 AND import_jobs.status = 'quarantined'
+                  AND instr(COALESCE(import_jobs.last_error, ''), ?) > 0)`,
+        ).bind(
+          body.dataset_id,
+          body.source,
+          body.source_id,
+          stage,
+          status,
+          shardsTotal,
+          runUrl,
+          errorMsg,
+          status,
+          liftsRefusalQuarantine ? 1 : 0,
+          OPENNEURO_UPSTREAM_MARKER,
+        );
+        if (liftsRefusalQuarantine) {
+          // The lift and its audit row are one batch: the row is written only if the upsert
+          // changed the job, by the system, where recovery records its own transitions.
+          liftedRefusalQuarantine = await applyEditWithAudit(c.env.DB, upsert, {
+            userId: null,
+            action: REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION,
+            resourceId: body.dataset_id,
+            details: JSON.stringify({
+              from: "quarantined",
+              to: "complete",
+              cause: "upstream_inaccessible",
+              data_verified_commit: body.data_verified_commit,
+              data_verified_keys: body.data_verified_keys,
+              data_keys_missing: body.data_keys_missing,
+              workflow_run_url: runUrl,
+            }),
+          });
+        } else {
+          await upsert.run();
+        }
       }
       // Finalize's tree check (ADR 0156), recorded whatever the status did: it is a fact about
       // the bucket at a commit, and the monotonic guard above may have refused a status that
@@ -340,6 +421,12 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
     } catch (err) {
       console.error(`[import-state] upsert failed for ${body.dataset_id}:`, err);
       return c.json({ error: "Failed to record import state" }, 500);
+    }
+
+    if (liftedRefusalQuarantine) {
+      console.log(
+        `[import-state] ${body.dataset_id}: upstream-refusal quarantine lifted by a finalize whose data check stands`,
+      );
     }
 
     // On a landed terminal failure, run the rollback-or-quarantine decision. Only
