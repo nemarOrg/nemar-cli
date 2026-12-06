@@ -58,6 +58,7 @@ import {
   notFoundUpstreamNote,
   quarantineNote,
 } from "./import-recovery.js";
+import { mirrorGapCovered } from "./import-release.js";
 
 /** ~2 weeks: the window an incomplete/failed import is retried before an
  *  upstream-inaccessible row is parked on the blocklist. */
@@ -478,6 +479,23 @@ function nowSqlite(ms: number): string {
     .replace(/\.\d+Z$/, "");
 }
 
+/**
+ * An integrity read as the retry engine judges it: `complete` when the bucket holds every key, and
+ * also when the dataset is an OpenNeuro mirror whose missing keys are exactly its recorded,
+ * report-covered gap (`mirrorGapCovered`, ADR 0164). Every lane that would otherwise read a gap as
+ * an incomplete import asks here: the reclassify sweep, the retry candidates, the blocklist
+ * re-check, and the forced verify route. Throws when the gap could not be read; the caller then
+ * decides nothing.
+ */
+export async function judgedIntegrity(
+  db: D1Database,
+  datasetId: string,
+  verified: { complete: boolean; missingKeys: readonly string[] },
+): Promise<{ complete: boolean }> {
+  if (verified.complete) return { complete: true };
+  return { complete: await mirrorGapCovered(db, datasetId, verified.missingKeys) };
+}
+
 async function writeAudit(
   db: D1Database,
   action: string,
@@ -512,6 +530,8 @@ async function writeAudit(
 export async function reclassifyCompleteRows(
   env: Bindings,
   batchSize: number = RECLASSIFY_BATCH,
+  /** The integrity read: the bucket's, or, in a test, the same comparison over a listing it holds. */
+  deps: { verify?: typeof verifyDatasetVersionS3 } = {},
 ): Promise<{ checked: number; reclassified: number }> {
   if (isNonProductionEnv(env)) {
     console.log("[import-retry] reclassifyCompleteRows skipped (non-production)");
@@ -536,7 +556,7 @@ export async function reclassifyCompleteRows(
   for (const row of rows) {
     let verified: DatasetVersionIntegrityResult;
     try {
-      verified = await verifyDatasetVersionS3(env, row.dataset_id);
+      verified = await (deps.verify ?? verifyDatasetVersionS3)(env, row.dataset_id);
     } catch (err) {
       console.error(
         `[import-retry] reclassify verify failed for ${row.dataset_id}:`,
@@ -563,7 +583,21 @@ export async function reclassifyCompleteRows(
       continue;
     }
 
-    if (verified.complete) {
+    // A mirror whose missing keys are exactly the gap its finalize recorded, covered by its
+    // recovery report, is as complete as its source allows (ADR 0164): left `complete`, or the
+    // retry engine would re-dispatch a published mirror forever. The stamp above still says what
+    // is missing. A read that fails decides nothing: the row is tried again next tick.
+    let judged: { complete: boolean };
+    try {
+      judged = await judgedIntegrity(env.DB, row.dataset_id, verified);
+    } catch (err) {
+      console.error(
+        `[import-retry] reclassify gap read failed for ${row.dataset_id}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      continue;
+    }
+    if (judged.complete) {
       await env.DB.prepare(
         "UPDATE import_jobs SET integrity_checked_at = datetime('now') WHERE dataset_id = ?",
       )
@@ -1191,7 +1225,18 @@ export async function sweepImportRetries(env: Bindings): Promise<void> {
       );
       continue;
     }
-    inputs.push(retryCandidateInput(row, verified, now));
+    // Decided on the judged reading (ADR 0164): a mirror's covered gap is `recover`, not a dispatch.
+    let judged: { complete: boolean };
+    try {
+      judged = await judgedIntegrity(env.DB, row.dataset_id, verified);
+    } catch (err) {
+      console.error(
+        `[import-retry] gap read failed for ${row.dataset_id}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      continue;
+    }
+    inputs.push(retryCandidateInput(row, judged, now));
   }
 
   const { recovered, blocklisted, dispatched, newlyBlocklisted } = await runDailyRetryTick(
@@ -1239,7 +1284,17 @@ export async function sweepImportRetries(env: Bindings): Promise<void> {
       );
       continue;
     }
-    if (verified.complete) {
+    let judged: { complete: boolean };
+    try {
+      judged = await judgedIntegrity(env.DB, row.dataset_id, verified);
+    } catch (err) {
+      console.error(
+        `[import-retry] blocklist recheck gap read failed for ${row.dataset_id}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      continue;
+    }
+    if (judged.complete) {
       await recoverRow(env.DB, row.dataset_id);
       blocklistRecovered++;
       continue;
