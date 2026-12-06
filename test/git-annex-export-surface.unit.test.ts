@@ -86,6 +86,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "annexRemoteExists",
     "annexUuidPreflightAction",
     "awsCredentialEnv",
+    "bucketBaseUrl",
     "bucketMarkerUrls",
     "buildS3RemoteArgs",
     "clearAnnexCredentials",
@@ -99,8 +100,10 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "preflightBucketAnnexUuid",
     "readBucketAnnexUuid",
     "selectAnnexS3Remote",
+    "signedGet",
     "toS3Credentials",
     "uuidsNamedInRemoteLog",
+    "xmlText",
   ],
   "remote-verify": [
     "bucketPublicUrls",
@@ -327,6 +330,12 @@ const INTERNAL_WIRING = [
   "readBucketAnnexUuid",
   // The marker read's key and URLs (PR #2697), pure and exported for its unit test.
   "bucketMarkerUrls",
+  // The signed, bounded, never-redirected read and its helpers, shared with the size check's
+  // listing of a dataset's prefix (#1934, src/lib/upload/remote-inventory.ts). Consumed by that
+  // module, never by the CLI directly.
+  "bucketBaseUrl",
+  "signedGet",
+  "xmlText",
 ];
 
 /**
