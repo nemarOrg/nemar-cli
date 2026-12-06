@@ -18,8 +18,11 @@ earlier releases are described only by their generated notes.
 **What a script can observe.**
 Three changes reach a script's exit status, all from the deposit-path epic (#2911):
 
-- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` (on standard error for `nemar admin ... --json`); earlier releases printed a similar message and, from most of these commands, exited 0. `nemar sandbox` also exits 1 when its prerequisite check fails or `gh` is not signed in. `nemar auth status` still exits 0 (#2918).
-- `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: before the commit, when the upload credentials fail with anything but a 403 or `nemar-s3` cannot be set up (no commit is made); after it, on a failed data copy, a failed size check, or a git-annex branch GitHub refused after the data was copied (#2944). A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
+- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` (on standard error for `nemar admin ... --json`); earlier releases printed a similar message and, from most of these commands, exited 0.
+  `nemar sandbox` also exits 1 when its prerequisite check fails or `gh` is not signed in.
+  `nemar auth status` still exits 0 (#2918).
+- `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: before the commit, when the upload credentials fail with anything but a 403 or `nemar-s3` cannot be set up (no commit is made); after it, on a failed data copy, a failed size check, or a git-annex branch GitHub refused after the data was copied (#2944).
+  A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
 - An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
 
 ### Changed
@@ -46,7 +49,10 @@ Three changes reach a script's exit status, all from the deposit-path epic (#291
 - **A corrupt `config.json` is reported before any command runs (#2914).**
   The two lines name the file, what is wrong with it, and how to move it aside; every command but `nemar doctor` and `nemar completion bash|zsh|fish` exits 1, and no command reports it as a network failure any more.
 - **A file that outlasts a credential lease is named (#2943).**
-  After two refusals with nothing delivered, the copy names the largest pending file with its size; only when the refusal came in the last tenth of the lease does it give the lease length and say the file outlasted it (`The upload credential expired during the copy twice in a row with no file delivered`). An earlier refusal says how far into the lease it came and asks for the clock to be checked, credentials expired on arrival point to the clock, and a lease with no stated expiration is called of unknown length; the credentials line states the lease (`Upload credentials received (expires in 2 h)`).
+  After two refusals with nothing delivered, the copy names the largest pending file with its size.
+  Only when the refusal came in the last tenth of the lease does it say the file outlasted the lease, with the lease length (`The upload credential expired during the copy twice in a row with no file delivered`).
+  An earlier refusal says how far into the lease it came, with the lease length (`refused 3 min into a 2 h lease`), and asks for the clock to be checked; credentials expired on arrival point to the clock, and a lease with no stated expiration is called of unknown length.
+  The credentials line states the lease (`Upload credentials received (expires in 2 h)`).
 
 ## 0.10.72 - 2026-12-06
 
