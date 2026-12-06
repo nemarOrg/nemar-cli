@@ -30,6 +30,7 @@ import {
   reconcileCollaborators,
 } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
+import type { CollaboratorReconcileResult } from "../../services/github/collaborators";
 import { preflightRecording, takePreflight } from "../../services/identifier-preflight";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "../../services/repo-spec";
 import { generateDatasetUploadUrls, getBucketPolicy, markDatasetPrivate } from "../../services/s3";
@@ -1437,14 +1438,14 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // Ensure the owner holds maintain on their repo (the create-time grant is
       // non-fatal and can silently fail). Private reconcile: owner=maintain +
       // ledger writers=push, no ruleset.
-      let finalizeRemoved: string[] | undefined;
+      let finalizeReconcile: CollaboratorReconcileResult | undefined;
       try {
         const { ownerLogin, approvedWriters } = await resolveRepoCollaborators(db, datasetId);
         const rec = await reconcileCollaborators(
           { repo: datasetId, visibility: "private", ownerLogin, approvedWriters },
           pat,
         );
-        finalizeRemoved = rec.removed;
+        finalizeReconcile = rec;
         if (rec.errors.length > 0) {
           warnings.push(`Collaborator reconcile: ${rec.errors.join("; ")}`);
         }
@@ -1452,7 +1453,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         console.error("Failed to reconcile collaborators on finalize:", error);
       }
       // Mirror any reconcile removals into D1 (own try/catch; flags a divergence).
-      await mirrorReconcileRemovals(db, datasetId, finalizeRemoved);
+      await mirrorReconcileRemovals(db, datasetId, finalizeReconcile);
 
       // Update dataset timestamp (status remains 'active' per schema constraint)
       await db

@@ -9,6 +9,7 @@
 
 import { Hono } from "hono";
 import { adminMiddleware, authMiddleware, cookieOriginGuard } from "../../middleware/auth";
+import { registerCollaboratorAdminRoutes } from "./collaborators";
 import { registerComputeAdminRoutes } from "./compute";
 import { registerComputeAccessAdminRoutes } from "./compute-access";
 import { registerComputeDerivativeAdminRoutes } from "./compute-derivatives";
@@ -86,6 +87,7 @@ registerUserKeyRoutes(adminRoutes);
 registerUserNameRoutes(adminRoutes);
 registerUserUsernameRoutes(adminRoutes);
 registerDoiRoutes(adminRoutes);
+registerCollaboratorAdminRoutes(adminRoutes);
 registerLicenseLineageRoutes(adminRoutes);
 registerLicensePermissionRoutes(adminRoutes);
 registerFleetRoutes(adminRoutes);

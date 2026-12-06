@@ -20,6 +20,7 @@ import { NEMAR_APP_ID } from "../../../../shared/nemar-app.js";
 import { PR_REVIEW_CHECK_NAME } from "../../../../shared/pr-review.js";
 import { HttpError } from "../retry";
 import {
+  type ApprovedWriter,
   type CollaboratorReconcileResult,
   type DirectCollaborator,
   computeCollaboratorActions,
@@ -926,7 +927,11 @@ export async function ensureRepoToSpec(
   pat: string,
   opts: {
     visibility: "public" | "private";
-    collaborators?: { ownerLogin: string | null; approvedWriters: string[]; skipLogins?: string[] };
+    collaborators?: {
+      ownerLogin: string | null;
+      approvedWriters: ApprovedWriter[];
+      skipLogins?: string[];
+    };
     dryRun?: boolean;
     /**
      * What to do about the required review (ADR 0107). `undefined` leaves the review ruleset
