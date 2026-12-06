@@ -6177,7 +6177,7 @@ Examples:
                 ? "no NEMAR dataset id could be read from the origin remote"
                 : isAuthenticated()
                   ? "NEMAR's upload credentials could not be obtained (see above)"
-                  : "you are not signed in to NEMAR ('nemar auth login')";
+                  : "this shell has no NEMAR sign-in (run 'nemar auth login')";
               console.log(
                 chalk.yellow(
                   `  The size check lists the remote only with upload credentials from NEMAR, and this push used AWS credentials from the environment because ${why}. Run 'nemar dataset push' again once that is resolved to have the sizes checked.`,
