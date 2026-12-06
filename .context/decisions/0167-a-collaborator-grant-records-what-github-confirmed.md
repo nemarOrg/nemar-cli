@@ -73,10 +73,17 @@ Residuals, none of them closed by this decision:
 - **A person who moves to a new GitHub account on purpose is refused.**
   Their grants answer `github_handle_changed` until the owner removes the collaborator and invites again.
   The sentence shown advises correcting the handle in Settings, which does not clear the refusal.
-- **The repository reconcile undoes the takeover refusal.**
-  `reconcileCollaborators` (through `services/repo-spec.ts`) still invites every recorded writer by the handle on their profile and stamps nothing, so a handle this route refused is invited at the next reconcile (#2928).
-- **The columns go stale between calls.**
-  Nothing in this decision refreshes them.
+- **The repository reconcile invites by handle only where no account is recorded.**
+  `reconcileCollaborators` (through `services/repo-spec.ts`) matches a writer whose row records an account id by that id and only by it:
+  found under any login it is kept, and found nowhere it is sent nothing, so a handle this route refused is no longer invited at the next reconcile (#2928).
+  A row with no recorded id is still invited by the handle on the profile, as before; that is the residual above, unchanged.
+  The reconcile stamps `accepted` for the writers its own collaborator list showed, and no other state, because it reads no invitations.
+- **The columns are refreshed by reads, never by writes.**
+  A daily production job (`runCollaboratorReconcile`, `backend/src/services/collaborator-reconcile.ts`), the collaborator listing and an administrator's reconcile re-read GitHub and stamp what a complete read shows.
+  None of them sends, renews or deletes an invitation or removes anyone; the one exception is the administrator's route with `apply` and `reinvite`, which runs `ensureCollaboratorGrant`.
+  A repository that cannot be read is stamped nothing and is retried every night.
+  An organization owner, who is in neither list, is recognized from the organization's owners; when those cannot be read, a row with no recorded id is left as it is.
+  A direct collaborator without push is stamped `accepted` by these readers, since GitHub does show them on the repository; the label then reads as access while the person cannot push, until the repository reconcile or a renewed invite raises the role.
 
 ## Alternatives considered
 
