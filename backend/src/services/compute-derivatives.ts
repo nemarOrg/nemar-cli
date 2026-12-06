@@ -178,9 +178,15 @@ export const DERIVATIVE_STORE_CRON = "* * * * *";
  *
  * The allowances. Cloudflare's limits page gives Workers Paid 10,000 subrequests an invocation by default
  * (configurable, up to ten million; Free has 50), and every call to D1, R2 or a fetch counts; D1 takes 1,000
- * queries an invocation on Workers Paid, a batch counting as one; and a Cron Trigger's invocation may run for
- * 15 minutes. This Worker sets no `[limits]`, so the defaults apply. The pass's branch of `scheduled()` returns
- * before every other job, so it shares none of them.
+ * queries an invocation on Workers Paid, a batch counting as one. Of time, the same page says that scheduled
+ * Workers have a maximum wall time of 15 minutes an invocation, and that a Cron Trigger with an interval under
+ * one hour has at most 5 minutes of CPU time, 30 seconds by default (15 minutes of CPU time are for intervals
+ * of an hour or more). This Worker sets no `[limits]`, so the defaults apply: 30 seconds of CPU. The pass relies
+ * on neither time figure but on its own deadlines: no copy is started after `DERIVATIVE_STORE_OBJECT_DEADLINE_MS`
+ * (50 seconds) and a copy is given up after 30, so a pass ends within about 80 seconds of its start, and it
+ * spends that time waiting on D1 and R2, which is not CPU time. A pass that outlasts its minute overlaps the
+ * next one safely (`ADVANCE_COPIED_SQL`). The pass's branch of `scheduled()` returns before every other job,
+ * so it shares none of the allowances.
  *
  * Why it left the 30-minute tick. That tick's jobs share one invocation, and their stated D1 bounds already sum
  * past 1,000 (`lib/invocation-budget.ts`), so the pass could not be raised there: at 50 objects a tick a
