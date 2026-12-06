@@ -24,6 +24,11 @@ While datasets remain, it ends with `Next batch:` and the exact command for the 
 The pass is over when a run prints no next command.
 Each batch is a command the owner runs and reads before the next one; there is no loop to leave running.
 
+The exit code speaks for that batch only:
+0 when nothing remains after it, every repository it read could be read, and every grant in it is settled, so nothing is left to send.
+A dataset an earlier batch could not read is named in that batch's output; the owner repairs it from there (step 4), and later exit codes do not remember it.
+A plain read without `--reinvite` reports states, and its exit code does not judge them.
+
 ## 1. Dry run
 
 ```sh
@@ -48,6 +53,8 @@ Read the batch before going on:
 - `Not settled:` counts the grants that did not end settled, by outcome (for example `github_refused`).
 - `GitHub could not be read for:` names datasets that were passed over with nothing recorded; note them for step 4.
 - `Stopped early:` means the call ended before its limit; the next command resumes after the last dataset it finished.
+- `The outcome is unknown` means the call got no answer, so invitations may have been sent.
+  Run the dry run it prints for the same batch, or the same command again: an invitation already sent reads as `pending`, and nothing is sent for it.
 
 ## 3. The next batches
 
@@ -74,14 +81,14 @@ nemar dataset invitations --accept
 
 It accepts every pending dataset invitation on their GitHub account.
 
-## 6. Dry run again
+## 6. The final check: a re-invite dry run over the whole pass
 
 ```sh
-nemar admin users collaborations USERNAME --limit 100
+nemar admin users collaborations USERNAME --reinvite --limit 100
 ```
 
+It sends nothing; it says what a re-invite would still send.
 Run each printed next command until none is printed.
-Every row is expected to show `pending` or `accepted`;
-the last batch of a clean pass exits 0.
-A row still `expired` or `absent` goes back to step 4 for that dataset.
-To also record these states, add `--apply`: it records GitHub's state for every collaborator of each dataset read, and sends nothing.
+The repair is done when the last batch exits 0 and no batch named a dataset under `GitHub could not be read for:`.
+A row with `would_renew` (still `expired` or `absent`) goes back to step 4 for that dataset.
+To also record these states, add `--apply` without `--reinvite`: it records GitHub's state for every collaborator of each dataset read, and sends nothing.
