@@ -1055,17 +1055,20 @@ describe("what a record keeps, and when it stops", () => {
     expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 0 });
   });
 
-  test("a repository GitHub no longer has: the record is closed as gone", async () => {
+  test("a repository GitHub no longer has and no dataset names: the record is closed as gone", async () => {
     const dataset = addDataset();
     seedGrant(dataset);
+    github.failEverything = 500;
+    expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
+    // The dataset was deleted since, and its repository with it.
+    github.failEverything = undefined;
     github.goneRepos.add(dataset);
+    db.query("DELETE FROM user_s3_permissions WHERE s3_prefix = ?").run(dataset);
+    db.query("DELETE FROM datasets WHERE dataset_id = ?").run(dataset);
 
-    const res = await request("POST", "/admin/revoke/c4-target");
-    const body = (await res.json()) as { repos_removed?: number; owed?: unknown };
+    const later = await performOwedGithubRemovals(env());
 
-    expect(res.status).toBe(200);
-    expect(body.repos_removed).toBe(1);
-    expect(body.owed).toBeUndefined();
+    expect(later).toMatchObject({ examined: 1, done: 1, repositoryGone: 1, owed: [] });
     expect(owedRows()).toEqual([
       expect.objectContaining({ done_by_kind: "repository_gone", github_login: null }),
     ]);
@@ -1118,14 +1121,16 @@ describe("what a record keeps, and when it stops", () => {
     expect(github.requests).toEqual([]);
   });
 
-  test("owed for more than 30 days: the same, and a record with only a login keeps it", async () => {
+  test("owed for more than 30 days and asked three times: the same, and a record with only a login keeps it", async () => {
     const dataset = addDataset();
     github.addInvitation(dataset, TARGET_LOGIN);
     seedGrant(dataset);
     github.failEverything = 500;
     expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
     expect(needsPerson()).toEqual([null]);
-    db.query("UPDATE github_removals_owed SET created_at = datetime('now', '-31 days')").run();
+    db.query(
+      "UPDATE github_removals_owed SET created_at = datetime('now', '-31 days'), attempts = 2",
+    ).run();
 
     expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 1 });
 
@@ -1420,5 +1425,259 @@ describe("POST /admin/github-removals/:id/close, an owner's statement for a reco
     expect(audits).toHaveLength(1);
     expect(JSON.parse(audits[0]?.details ?? "{}")).toMatchObject({ verified_on_github: false });
     expect(audits[0]?.user_id).not.toBe(ownerId);
+  });
+});
+
+describe("the final review's probes", () => {
+  const SECOND_LOGIN = "c4-second-";
+  const SECOND_GITHUB_ID = 900_403;
+  const ageRecords = (days: number, attempts: number) =>
+    db
+      .query(
+        `UPDATE github_removals_owed SET created_at = datetime('now', '-${days} days'), attempts = ?`,
+      )
+      .run(attempts);
+
+  test("two datasets naming one repository: the revoke still ends both grants, and one record is owed", async () => {
+    const one = addDataset();
+    const two = addDataset();
+    db.query("UPDATE datasets SET github_repo = ? WHERE dataset_id = ?").run(
+      `nemarDatasets/${one}`,
+      two,
+    );
+    github.addInvitation(one, TARGET_LOGIN);
+    seedGrant(one);
+    seedGrant(two);
+    github.failEverything = 500;
+
+    const res = await request("POST", "/admin/revoke/c4-target");
+
+    expect(res.status).toBe(200);
+    expect(grantRows()).toBe(0);
+    expect(s3Rows()).toBe(0);
+    expect(openOwed().map((r) => r.repo)).toEqual([one]);
+
+    github.failEverything = undefined;
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ done: 1 });
+    expect(githubHolds(one)).toEqual(NOTHING_ON_GITHUB);
+  });
+
+  test("a revoke the budget cut short, then a re-approval: the collaborator grant's invitation is still canceled", async () => {
+    const dataset = addDataset();
+    const id = github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset, { state: "pending", userId: TARGET_GITHUB_ID, invitationId: id });
+    Object.assign(ACCOUNT_REMOVAL_LIMITS, { requests: 0 });
+    expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
+    expect(openOwed()).toEqual([expect.objectContaining({ reason: "budget", attempts: 0 })]);
+    expect(grantRows()).toBe(0);
+
+    // Approved again. The grant row is gone and stays gone, so the invitation is still owed.
+    setStatus("approved");
+    const later = await performOwedGithubRemovals(env());
+
+    expect(later).toMatchObject({ examined: 1, superseded: 0, done: 1 });
+    expect(githubHolds(dataset)).toEqual(NOTHING_ON_GITHUB);
+  });
+
+  test("removed while GitHub is down, then invited again under another GitHub account: the first account's invitation is still canceled", async () => {
+    const dataset = addDataset();
+    const first = github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset, { state: "pending", userId: TARGET_GITHUB_ID, invitationId: first });
+    github.failEverything = 503;
+    expect((await request("DELETE", `/datasets/${dataset}/collaborators/c4-target`)).status).toBe(
+      204,
+    );
+    github.failEverything = undefined;
+
+    // The person now uses a second GitHub account, and the owner invites them again.
+    github.addUser(SECOND_LOGIN, SECOND_GITHUB_ID);
+    db.query("UPDATE users SET github_username = ? WHERE id = ?").run(SECOND_LOGIN, targetId);
+    const invited = await app.request(
+      `/datasets/${dataset}/invite`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "X-CLI-Version": CLI_VERSION,
+          Authorization: `Bearer ${OWNER_KEY}`,
+        },
+        body: JSON.stringify({ username: "c4-target" }),
+      },
+      env(),
+    );
+    expect(invited.status).toBe(200);
+    expect(
+      github
+        .invitations(dataset)
+        .map((i) => i.invitee.id)
+        .sort(),
+    ).toEqual([TARGET_GITHUB_ID, SECOND_GITHUB_ID]);
+
+    // The new grant is for another GitHub identity: the record is not superseded by it.
+    expect(openOwed()).toEqual([
+      expect.objectContaining({ github_user_id: TARGET_GITHUB_ID, github_invitation_id: first }),
+    ]);
+
+    // Nor by the owed run, which works it: the first account's invitation goes, the new one stays.
+    const later = await performOwedGithubRemovals(env());
+    expect(later).toMatchObject({ examined: 1, superseded: 0, done: 1 });
+    expect(github.invitations(dataset).map((i) => i.invitee.id)).toEqual([SECOND_GITHUB_ID]);
+    expect(grantRows()).toBe(1);
+  });
+
+  test("the same when neither side has a GitHub id: another handle is another identity", async () => {
+    const dataset = addDataset();
+    github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset);
+    github.failEverything = 503;
+    expect((await request("DELETE", `/datasets/${dataset}/collaborators/c4-target`)).status).toBe(
+      204,
+    );
+    github.failEverything = undefined;
+    github.addUser(SECOND_LOGIN, SECOND_GITHUB_ID);
+    db.query("UPDATE users SET github_username = ? WHERE id = ?").run(SECOND_LOGIN, targetId);
+    github.addInvitation(dataset, SECOND_LOGIN);
+    seedGrant(dataset);
+
+    const later = await performOwedGithubRemovals(env());
+
+    expect(later).toMatchObject({ examined: 1, superseded: 0, done: 1 });
+    expect(github.invitations(dataset).map((i) => i.invitee.id)).toEqual([SECOND_GITHUB_ID]);
+  });
+
+  test("an old record that a pass did not reach is not marked, and the next pass selects it", async () => {
+    const dataset = addDataset();
+    github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset);
+    Object.assign(ACCOUNT_REMOVAL_LIMITS, { requests: 0 });
+    expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
+    ageRecords(40, 0);
+
+    expect(await performOwedGithubRemovals(env(), { requests: 0 })).toMatchObject({
+      examined: 1,
+      owed: [{ repo: dataset, reason: "budget" }],
+    });
+    expect(needsPerson()).toEqual([null]);
+
+    // And a rate limit that stops a pass at the record leaves it for the next one too.
+    github.failEverything = 429;
+    github.failHeaders = { "retry-after": "60" };
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 1 });
+    expect(needsPerson()).toEqual([null]);
+
+    github.failEverything = undefined;
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 1, done: 1 });
+    expect(githubHolds(dataset)).toEqual(NOTHING_ON_GITHUB);
+  });
+
+  test("an old record is marked at its third answered attempt, not before", async () => {
+    const dataset = addDataset();
+    github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset);
+    github.failEverything = 500;
+    expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
+    ageRecords(40, 1);
+
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 1 });
+    expect(openOwed()[0]?.attempts).toBe(2);
+    expect(needsPerson()).toEqual([null]);
+
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 1 });
+    expect(openOwed()[0]?.attempts).toBe(3);
+    expect(needsPerson()[0]).not.toBeNull();
+  });
+
+  test("a marked record that the same grant's next removal rewrites gets a full run again", async () => {
+    const dataset = addDataset();
+    github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset);
+    github.failEverything = 500;
+    expect((await request("DELETE", `/datasets/${dataset}/collaborators/c4-target`)).status).toBe(
+      204,
+    );
+    ageRecords(40, 13);
+    db.query("UPDATE github_removals_owed SET needs_person_at = datetime('now')").run();
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 0 });
+
+    // Granted again (written directly) and removed again, GitHub still down.
+    seedGrant(dataset);
+    expect((await request("DELETE", `/datasets/${dataset}/collaborators/c4-target`)).status).toBe(
+      204,
+    );
+
+    // One record, started over: this removal's own attempt, today's date, not marked.
+    expect(owedRows()).toHaveLength(1);
+    expect(openOwed()[0]?.attempts).toBe(1);
+    expect(needsPerson()).toEqual([null]);
+    expect(
+      db
+        .query<{ fresh: number }, []>(
+          "SELECT created_at > datetime('now', '-1 day') AS fresh FROM github_removals_owed",
+        )
+        .get()?.fresh,
+    ).toBe(1);
+    github.failEverything = undefined;
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 1, done: 1 });
+    expect(githubHolds(dataset)).toEqual(NOTHING_ON_GITHUB);
+  });
+
+  test("GitHub answers 404 for a repository a dataset still names: the record stays owed, identifiers kept", async () => {
+    const dataset = addDataset();
+    const id = github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset, { state: "pending", userId: TARGET_GITHUB_ID, invitationId: id });
+    // As an installation that can no longer see the repository would be answered.
+    github.goneRepos.add(dataset);
+
+    const res = await request("POST", "/admin/revoke/c4-target");
+    const body = (await res.json()) as { repos_removed?: number; owed?: unknown };
+
+    expect(res.status).toBe(200);
+    expect(body.repos_removed).toBe(0);
+    expect(body.owed).toEqual([{ repo: dataset, reason: "unavailable" }]);
+    expect(openOwed()).toEqual([
+      expect.objectContaining({
+        reason: "unavailable",
+        github_user_id: TARGET_GITHUB_ID,
+        github_invitation_id: id,
+      }),
+    ]);
+
+    // The repository is visible again: the work is done after all.
+    github.goneRepos.clear();
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ done: 1, repositoryGone: 0 });
+    expect(githubHolds(dataset)).toEqual(NOTHING_ON_GITHUB);
+  });
+
+  test("GitHub answers 404 for the account's id while it is still a collaborator: the lists decide, and it is removed", async () => {
+    const dataset = addDataset();
+    github.addCollaborator(dataset, TARGET_LOGIN);
+    github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset, { state: "accepted", userId: TARGET_GITHUB_ID });
+    github.userByIdStatus = 404;
+
+    const res = await request("POST", "/admin/revoke/c4-target");
+    const body = (await res.json()) as { repos_removed?: number; owed?: unknown };
+
+    expect(res.status).toBe(200);
+    expect(body.repos_removed).toBe(1);
+    expect(githubHolds(dataset)).toEqual(NOTHING_ON_GITHUB);
+    expect(openOwed()).toEqual([]);
+  });
+
+  test("the same 404 with the collaborator list unreadable settles nothing", async () => {
+    const dataset = addDataset();
+    github.addCollaborator(dataset, TARGET_LOGIN);
+    seedGrant(dataset, { state: "accepted", userId: TARGET_GITHUB_ID });
+    github.userByIdStatus = 404;
+    github.listStatus = { collaborators: 500 };
+
+    const res = await request("POST", "/admin/revoke/c4-target");
+    const body = (await res.json()) as { repos_removed?: number; owed?: unknown };
+
+    expect(res.status).toBe(200);
+    expect(body.repos_removed).toBe(0);
+    expect(body.owed).toEqual([{ repo: dataset, reason: "unavailable" }]);
+    expect(githubHolds(dataset).collaborator).toBe(1);
+    expect(github.writes()).toEqual([]);
   });
 });
