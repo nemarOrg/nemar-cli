@@ -1006,3 +1006,99 @@ describe("sweepCiTestAccounts is wired non-production only", () => {
     expect(allowlist).not.toContain(SECTION);
   });
 });
+
+// The collaborator reconcile (#2196): a daily job whose name carries neither "sweep" nor "Cron", so
+// the discovery above never sees it and its wiring is pinned here. It reads repositories of the
+// shared nemarDatasets organization for rows of real people, so it is production-only twice over:
+// inside the daily production-only block, and refusing on its own (cron-dev-safety.test.ts and
+// collaborator-reconcile.test.ts prove the second at run time).
+describe("runCollaboratorReconcile is wired production-only, on the daily tick", () => {
+  const NAME = "runCollaboratorReconcile";
+
+  test("is called exactly once in scheduled(), inside the prod-only block", () => {
+    expect(callCount(allCode, NAME)).toBe(1);
+    expect(callCount(prodOnlyCode, NAME)).toBe(1);
+  });
+
+  test("reports under its heartbeat id, with the raw job inside beat and the handler after it", () => {
+    const body = waitUntilBody(prodOnlyCode, `beat("collaborator-reconcile"`);
+    expect(body).toMatch(
+      /beat\("collaborator-reconcile",\s*\(\)\s*=>\s*runCollaboratorReconcile\(env\)\)/,
+    );
+    // The handler is chained AFTER beat: a `.catch` inside it would record every failure as ok.
+    expect(body).toMatch(/runCollaboratorReconcile\(env\)\)\s*\.catch\(/);
+  });
+
+  test("it is NOT in DEV_CRON_ALLOWLIST", () => {
+    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
+    expect(allowlist).not.toContain(NAME);
+  });
+
+  test("it adds no trigger: production's and staging's cron strings are the ones already there", () => {
+    expect(WRANGLER.triggers?.crons).toEqual([
+      "0 3 * * *",
+      "*/30 * * * *",
+      "20 5 * * *",
+      "15,45 * * * *",
+    ]);
+    expect(WRANGLER.env?.dev?.triggers?.crons).toEqual(["0 4 * * *"]);
+  });
+
+  test("the service imports only readers, the stamp statement and its own plumbing", () => {
+    // An allowlist, not a list of forbidden names: a writer exported under a new name, or a new
+    // module with one, fails here until someone adds it to this list on purpose.
+    const ALLOWED: Record<string, string[]> = {
+      "../../../shared/contract/collaborators.js": ["CollaboratorGithubState"],
+      "../types/bindings": ["Bindings"],
+      "./collaborator-grants": [
+        "GrantGithubSeen",
+        "isGrantAccount",
+        "matchGrant",
+        "readRepoGrantLists",
+        "stampStatement",
+      ],
+      "./github-auth": ["getDatasetsTokenWithRefresher"],
+      "./github/collaborators": ["GRANT_LIST_MAX_PAGES", "GrantAuth", "readOrgOwners"],
+      "./github/shared": ["errText"],
+      "./repull-switches": ["isExactProduction"],
+    };
+    const source = readFileSync(join(SERVICES_DIR, "collaborator-reconcile.ts"), "utf8");
+    const imports = [...source.matchAll(/^import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+"([^"]+)";/gm)];
+    // Every import statement of the file is one this pattern reads (no default, namespace or
+    // side-effect import, and no dynamic one).
+    expect(imports.length).toBe(source.match(/^import\b/gm)?.length ?? -1);
+    expect(source).not.toMatch(/\bimport\(|\brequire\(/);
+    const seen: Record<string, string[]> = {};
+    for (const [, names, from] of imports) {
+      seen[from as string] = (names as string)
+        .split(",")
+        .map((n) => n.trim().replace(/^type\s+/, ""))
+        .filter(Boolean)
+        .sort();
+    }
+    expect(seen).toEqual(
+      Object.fromEntries(Object.entries(ALLOWED).map(([from, names]) => [from, [...names].sort()])),
+    );
+    // And it makes no request of its own: every one goes through an imported reader.
+    expect(codeLines(source.split("\n")).join("\n")).not.toMatch(/\bfetch\s*\(/);
+  });
+
+  test("the service sends GitHub no write and no mail, and touches no upload permission", () => {
+    const code = serviceFileCodeLinesDefining(NAME)?.join("\n") ?? "";
+    expect(code).not.toBe("");
+    for (const forbidden of [
+      "putPushCollaborator",
+      "deleteRepoInvitation",
+      "addCollaborator",
+      "removeCollaborator",
+      "ensureCollaboratorGrant",
+      "sendEmail",
+      "user_s3_permissions",
+      'method: "PUT"',
+      'method: "DELETE"',
+      'method: "POST"',
+    ]) {
+      expect(code).not.toContain(forbidden);
+    }
+  });
+});

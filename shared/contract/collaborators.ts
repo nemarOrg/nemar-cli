@@ -7,6 +7,9 @@
  * website all read the vocabulary from here; the sentences shown for each live in
  * ./account-copy.ts under `collaborator.github.*` and `collaborator.invite.*`.
  *
+ * The schemas of the administrator's reconcile (`POST /admin/collaborators/reconcile`) are at the
+ * foot of the file.
+ *
  * Kept out of ./index.ts, like ./admin-user.ts: a dataset owner's surface, not a catalog one.
  *
  * Zero deps beyond zod (extraction-ready for @nemar/contract).
@@ -125,7 +128,11 @@ export const collaboratorListItemSchema = z.object({
   access_type: z.string(),
   granted_at: z.string(),
   granted_by_username: z.string().nullable(),
-  /** NULL: never checked against GitHub. */
+  /**
+   * NULL: never checked against GitHub. Since the listing checks a row before serving it, a NULL
+   * in a listing that is not stale means the person has no GitHub handle on their profile (there
+   * is nothing to check); in a stale one it can also be a row GitHub could not be read for yet.
+   */
   github_state: collaboratorGithubStateSchema.nullable(),
   github_checked_at: z.string().nullable(),
   github_invitation_id: z.number().int().nullable(),
@@ -139,5 +146,122 @@ export const collaboratorListResponseSchema = z.object({
   dataset_id: z.string(),
   collaborators: z.array(collaboratorListItemSchema),
   count: z.number().int(),
+  /**
+   * True when GitHub could not be read for this listing, in whole or for some of its rows: the
+   * `github_*` fields are then the stored ones, from the last check that completed. The list
+   * itself is never refused over GitHub. Optional, read as false: a backend from before the field
+   * existed does not send it.
+   */
+  github_state_stale: z.boolean().optional().default(false),
+  /** The sentence for a stale listing (`collaborator.github.stale_note`); absent otherwise. */
+  github_state_note: z.string().optional(),
 });
 export type CollaboratorListResponse = z.infer<typeof collaboratorListResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// POST /admin/collaborators/reconcile
+// ---------------------------------------------------------------------------
+
+/** The most datasets one reconcile call reads, and the number it reads when none is given. */
+export const COLLABORATOR_RECONCILE_MAX_LIMIT = 100;
+export const COLLABORATOR_RECONCILE_DEFAULT_LIMIT = 50;
+/** The most renewals one call attempts: each one can make GitHub mail a person. */
+export const COLLABORATOR_RECONCILE_MAX_RENEWALS = 50;
+
+/**
+ * An administrator's reconcile of one account's or one dataset's grants. There is no "everything":
+ * at least one of `username` and `dataset_id` is required. Without `apply` it is a dry run that
+ * reads GitHub and writes nothing; `reinvite` renews a grant GitHub shows as `expired` or `absent`
+ * and acts only together with `apply`.
+ */
+export const collaboratorReconcileRequestFields = z.object({
+  username: z.string().min(1).max(64).optional(),
+  dataset_id: z.string().min(1).max(32).optional(),
+  reinvite: z.boolean().optional(),
+  apply: z.boolean().optional(),
+  limit: z.number().int().min(1).max(COLLABORATOR_RECONCILE_MAX_LIMIT).optional(),
+});
+
+/** The rule the fields alone cannot say: a scope is required. */
+export const collaboratorReconcileScopeRule = {
+  check: (body: { username?: string; dataset_id?: string }) =>
+    body.username !== undefined || body.dataset_id !== undefined,
+  message: "Give a username, a dataset_id, or both",
+} as const;
+
+/**
+ * The request as a client builds it. Open to unknown keys, like every schema of the contract, so
+ * an older client is never broken by a newer one; the route itself refuses a field it does not
+ * know (routes/admin/collaborators.ts), because a misspelled `apply` must not pass for a dry run.
+ */
+export const collaboratorReconcileRequestSchema = collaboratorReconcileRequestFields.refine(
+  collaboratorReconcileScopeRule.check,
+  { message: collaboratorReconcileScopeRule.message },
+);
+export type CollaboratorReconcileRequest = z.infer<typeof collaboratorReconcileRequestSchema>;
+
+/**
+ * What happened to one grant: `read` (a dry run saw it), `stamped`, `would_renew` (a dry run with
+ * `reinvite`), `no_handle` (the person has no GitHub handle, so nothing was asked),
+ * `undetermined` (the grant may be an organization owner's and the owners could not be read),
+ * `not_reached` (the call stopped before this grant's renewal), `account_not_active` (a renewal
+ * was asked for and the account is not `approved`: nothing is sent and no permission is written
+ * for it), `record_failed` (GitHub confirmed
+ * a renewal and the database write failed; the same call again records it), or the invite code a
+ * renewal answered with (`resent`, `github_unavailable`, `github_handle_changed`, ...).
+ */
+export const COLLABORATOR_RECONCILE_OUTCOMES = [
+  "read",
+  "stamped",
+  "would_renew",
+  "no_handle",
+  "undetermined",
+  "not_reached",
+  "record_failed",
+  "account_not_active",
+  ...COLLABORATOR_INVITE_CODES,
+] as const;
+export type CollaboratorReconcileOutcome = (typeof COLLABORATOR_RECONCILE_OUTCOMES)[number];
+
+export const collaboratorReconcileGrantSchema = z.object({
+  dataset_id: z.string(),
+  /** The NEMAR username of the collaborator. */
+  username: z.string(),
+  /** What a complete read of GitHub showed; null when none completed or nothing can be said. */
+  github_state: collaboratorGithubStateSchema.nullable(),
+  outcome: z.enum(COLLABORATOR_RECONCILE_OUTCOMES),
+});
+export type CollaboratorReconcileGrant = z.infer<typeof collaboratorReconcileGrantSchema>;
+
+export const collaboratorReconcileResponseSchema = z.object({
+  apply: z.boolean(),
+  reinvite: z.boolean(),
+  /** One entry per matching grant of every dataset the call read. */
+  grants: z.array(collaboratorReconcileGrantSchema),
+  /** Grants by the state GitHub showed. */
+  states: z.record(collaboratorGithubStateSchema, z.number().int()),
+  /** Invitations sent by this call. Zero without `apply` and `reinvite`. */
+  renewed: z.number().int(),
+  /**
+   * Renewals this call attempted, whatever each came to. This is what the cap of
+   * COLLABORATOR_RECONCILE_MAX_RENEWALS counts, because an attempt can send GitHub a request that
+   * mails a person and still end as a refusal.
+   */
+  renewals_attempted: z.number().int(),
+  /** Grants a dry run with `reinvite` found `expired` or `absent`. */
+  would_renew: z.number().int(),
+  /** Matching datasets this call did not finish: past the limit, or after it stopped. */
+  remaining: z.number().int(),
+  /** Why the call ended before the limit, when it did. */
+  stopped: z.enum(["github_unavailable", "renewal_cap", "deadline", "record_failed"]).nullable(),
+  /** Datasets whose repository could not be read; nothing was stamped on them. */
+  unavailable: z.array(z.string()),
+  /**
+   * Datasets with a grant stamped `accepted` whose collaborator is on the repository without push.
+   * `reinvite` does not act on these.
+   */
+  accepted_without_push: z.object({ count: z.number().int(), dataset_ids: z.array(z.string()) }),
+  /** Invitations on the repositories read that match no collaborator row. Never deleted. */
+  stray_invitations: z.number().int(),
+});
+export type CollaboratorReconcileResponse = z.infer<typeof collaboratorReconcileResponseSchema>;

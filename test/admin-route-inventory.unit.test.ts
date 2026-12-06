@@ -180,6 +180,9 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "GET /github-removals": 1,
   // An owner's close of a record marked as needing a person (ownerMiddleware plus the handler).
   "POST /github-removals/:id/close": 2,
+  // #2196: an administrator re-reads, and on command repairs, collaborator grants (the body
+  // validator plus the handler). Dry run unless `apply`; an invitation only with `reinvite` too.
+  "POST /collaborators/reconcile": 2,
   // ADR 0096: one account's details and an admin edit of it, keyed by id because
   // a web/ORCID account has no username. The PATCH is a single handler on
   // purpose: owner-only applies to three of its eight fields, so the
@@ -469,7 +472,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(301);
+    expect(adminRoutes.routes.length).toBe(303);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

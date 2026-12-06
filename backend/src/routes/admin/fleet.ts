@@ -436,7 +436,7 @@ export function registerFleetRoutes(admin: AdminRouter): void {
       );
     }
 
-    if (!dryRun) await mirrorReconcileRemovals(db, datasetId, result.reconcile?.removed);
+    if (!dryRun) await mirrorReconcileRemovals(db, datasetId, result.reconcile);
     return c.json({ dataset_id: datasetId, dry_run: dryRun, result });
   });
 
@@ -612,7 +612,7 @@ export function registerFleetRoutes(admin: AdminRouter): void {
           dryRun: dryRun,
           review: automaticReviewIntent(c.env, d.dataset_id, d),
         });
-        if (!dryRun) await mirrorReconcileRemovals(db, d.dataset_id, spec.reconcile?.removed);
+        if (!dryRun) await mirrorReconcileRemovals(db, d.dataset_id, spec.reconcile);
         results.push({ dataset_id: d.dataset_id, steps: spec.steps });
       } catch (e) {
         results.push({

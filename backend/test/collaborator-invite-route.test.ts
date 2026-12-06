@@ -1089,7 +1089,9 @@ describe("POST /datasets/:id/access-requests/:username/approve", () => {
 describe("GET /datasets/:id/collaborators", () => {
   test("returns the GitHub columns as stored, NULL for a row never checked", async () => {
     await invite();
-    const unchecked = addUser("c1-legacy", "c1-legacy-");
+    // No handle: the listing has nothing to ask GitHub about this person, so the row is served as
+    // stored. (A row of a person WITH a handle is refreshed first; collaborator-reconcile.test.ts.)
+    const unchecked = addUser("c1-legacy", null);
     db.query(
       `INSERT INTO dataset_collaborators (dataset_id, user_id, granted_by, access_type, granted_at)
        SELECT id, ?, ?, 'invited', ? FROM datasets WHERE dataset_id = ?`,

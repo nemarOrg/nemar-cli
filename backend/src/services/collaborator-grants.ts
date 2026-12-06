@@ -8,7 +8,9 @@
  * that keep those true:
  *
  * - {@link readGrantGithubState}: what GitHub shows for one person on one repository. Four states,
- *   or `available: false`. A failed read is never a state.
+ *   or `available: false`. A failed read is never a state. Its two halves are exported for the
+ *   reconcile, which reads a repository once for every grant on it: {@link readRepoGrantLists} and
+ *   {@link matchGrant}.
  * - {@link ensureCollaboratorGrant}: the one function the invite and approve routes call. It
  *   reads, acts, and reads again, and it records a grant only on what a COMPLETE read showed.
  *   GitHub's answer to the request itself (a 201, a 204) records nothing, with the single
@@ -34,6 +36,7 @@ import type { Bindings } from "../types/bindings";
 import { getDatasetsTokenWithRefresher } from "./github-auth";
 import { supersedeOnGrantStatement } from "./github-removals-owed";
 import {
+  type DirectCollaborator,
   type GrantAuth,
   type GrantWriteOutcome,
   type RepoInvitation,
@@ -62,7 +65,9 @@ import { errText } from "./github/shared";
 export const GRANT_GITHUB_DEADLINE_MS = 12_000;
 
 /** Why a read could not be used, when the reason is one no retry changes. */
-type UnavailableReason = typeof INVITATIONS_LIST_FORBIDDEN | typeof COLLABORATOR_LIST_TOO_LONG;
+export type UnavailableReason =
+  | typeof INVITATIONS_LIST_FORBIDDEN
+  | typeof COLLABORATOR_LIST_TOO_LONG;
 
 /** What a complete read of GitHub showed for one grant. */
 export type GrantGithubSeen = {
@@ -94,25 +99,33 @@ function confirms(seen: GrantGithubSeen): boolean {
 }
 
 /**
- * Read one grant's state from GitHub: the repository's direct collaborators and its invitations,
- * each to its last page. A list that answered non-2xx, threw, timed out, would not parse, held a
- * malformed entry or did not reach its last page makes the whole read unavailable; it is never
- * read as "not there".
- *
- * Matching is by `githubUserId` when the grant has one recorded, and then ONLY by it: a login that
- * matches under another id is another account. Without one it is by login, ignoring case. Two
- * requests when each list fits one page.
+ * A repository's direct collaborators and its invitations, each read to its last page, or the
+ * reason they were not. `pages` is what the read cost in requests, complete or not.
  */
-export async function readGrantGithubState(
+export type RepoGrantLists = (
+  | {
+      available: true;
+      collaborators: Array<DirectCollaborator & { id: number }>;
+      invitations: RepoInvitation[];
+    }
+  | { available: false; detail: string; reason: UnavailableReason | null }
+) & { pages: number };
+
+/**
+ * Read the two lists every grant state is decided from. A list that answered non-2xx, threw, timed
+ * out, would not parse, held a malformed entry or did not reach its last page makes the WHOLE read
+ * unavailable; it is never read as "not there". Two requests when each list fits one page.
+ */
+export async function readRepoGrantLists(
   repo: string,
-  who: { githubUserId: number | null; login: string },
   auth: GrantAuth,
   deadline?: AbortSignal,
-): Promise<GrantGithubRead> {
+): Promise<RepoGrantLists> {
   const [collaborators, invitations] = await Promise.all([
     readDirectCollaborators(repo, auth, deadline),
     listRepoInvitations(repo, auth, deadline),
   ]);
+  const pages = collaborators.pages + invitations.pages;
   if (!collaborators.complete || !invitations.complete) {
     const details: string[] = [];
     let tooLong = false;
@@ -126,17 +139,39 @@ export async function readGrantGithubState(
       available: false,
       detail: details.join("; "),
       reason: forbidden ? INVITATIONS_LIST_FORBIDDEN : tooLong ? COLLABORATOR_LIST_TOO_LONG : null,
+      pages,
     };
   }
+  return {
+    available: true,
+    collaborators: collaborators.items,
+    invitations: invitations.items,
+    pages,
+  };
+}
 
-  const login = who.login.toLowerCase();
-  const isThem = (entry: { id: number; login: string }) =>
-    who.githubUserId !== null ? entry.id === who.githubUserId : entry.login.toLowerCase() === login;
+/** True when a list entry is the account of `who`: by the recorded id when there is one, and then ONLY by it. */
+export function isGrantAccount(
+  who: { githubUserId: number | null; login: string },
+  entry: { id: number; login: string },
+): boolean {
+  return who.githubUserId !== null
+    ? entry.id === who.githubUserId
+    : entry.login.toLowerCase() === who.login.toLowerCase();
+}
 
-  const collaborator = collaborators.items.find(isThem);
+/**
+ * What two COMPLETE lists show for one person. Matching is by `githubUserId` when the grant has one
+ * recorded, and then ONLY by it: a login that matches under another id is another account. Without
+ * one it is by login, ignoring case.
+ */
+export function matchGrant(
+  lists: Extract<RepoGrantLists, { available: true }>,
+  who: { githubUserId: number | null; login: string },
+): GrantGithubSeen {
+  const collaborator = lists.collaborators.find((c) => isGrantAccount(who, c));
   if (collaborator) {
     return {
-      available: true,
       state: "accepted",
       canPush: roleCanPush(collaborator.role_name),
       invitation: null,
@@ -144,19 +179,37 @@ export async function readGrantGithubState(
       login: collaborator.login,
     };
   }
-  const theirs = invitations.items.filter((i) => isThem({ id: i.userId, login: i.login }));
+  const theirs = lists.invitations.filter((i) =>
+    isGrantAccount(who, { id: i.userId, login: i.login }),
+  );
   // An open invitation beside an expired one is still an open invitation.
   const invitation = theirs.find((i) => !i.expired) ?? theirs[0];
   if (invitation) {
     return {
-      available: true,
       state: invitation.expired ? "expired" : "pending",
       invitation,
       userId: invitation.userId,
       login: invitation.login,
     };
   }
-  return { available: true, state: "absent", invitation: null, userId: null, login: null };
+  return { state: "absent", invitation: null, userId: null, login: null };
+}
+
+/**
+ * Read one grant's state from GitHub: {@link readRepoGrantLists}, then {@link matchGrant}. An
+ * unavailable read is never a state.
+ */
+export async function readGrantGithubState(
+  repo: string,
+  who: { githubUserId: number | null; login: string },
+  auth: GrantAuth,
+  deadline?: AbortSignal,
+): Promise<GrantGithubRead> {
+  const lists = await readRepoGrantLists(repo, auth, deadline);
+  if (!lists.available) {
+    return { available: false, detail: lists.detail, reason: lists.reason };
+  }
+  return { available: true, ...matchGrant(lists, who) };
 }
 
 export interface CollaboratorGrantRequest {
@@ -214,13 +267,14 @@ function sqliteTime(iso: string): string {
 }
 
 /**
- * The one statement that writes the `github_*` columns. `state` is typed to the four states, so
- * "could not be read" has no way in. A read that showed no account keeps the recorded id and
- * login: they say who the grant was confirmed for.
+ * The one statement that writes the `github_*` columns, for this module and for the reconcile
+ * (services/collaborator-reconcile.ts, services/repo-spec.ts). `state` is typed to the four
+ * states, so "could not be read" has no way in. A read that showed no account keeps the recorded
+ * id and login: they say who the grant was confirmed for.
  */
-function stampStatement(
+export function stampStatement(
   db: D1Database,
-  req: CollaboratorGrantRequest,
+  req: Pick<CollaboratorGrantRequest, "datasetPk" | "granteeUserId">,
   seen: GrantGithubSeen,
 ): D1PreparedStatement {
   return db

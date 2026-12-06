@@ -156,6 +156,13 @@ export interface DirectCollaborator {
   id?: number;
 }
 
+/**
+ * One approved writer from the ledger. A bare string is a profile handle with no recorded account.
+ * `githubUserId` is the account id GitHub showed when the grant was confirmed (ADR "A collaborator
+ * grant records what GitHub confirmed"): with one, the writer is matched by that id and ONLY by it.
+ */
+export type ApprovedWriter = string | { login: string; githubUserId?: number | null };
+
 export interface CollaboratorActions {
   toAdd: Array<{ login: string; role: "push" | "maintain" }>;
   toPromote: Array<{ login: string; role: "push" | "maintain" }>;
@@ -180,7 +187,7 @@ export function computeCollaboratorActions(opts: {
   current: DirectCollaborator[];
   visibility: "public" | "private";
   ownerLogin: string | null;
-  approvedWriters: string[];
+  approvedWriters: ApprovedWriter[];
   skipLogins?: string[];
   /**
    * Lowercased logins of nemarDatasets org owners/admins. They already hold
@@ -203,9 +210,27 @@ export function computeCollaboratorActions(opts: {
   const desired = new Map<string, { login: string; role: "push" | "maintain" }>();
   if (opts.ownerLogin && ownerLogin && !orgAdmins.has(ownerLogin))
     desired.set(ownerLogin, { login: opts.ownerLogin, role: "maintain" });
+  // The account ids the listing carries. An entry without one (never GitHub's own answer, only a
+  // caller that built the list by hand) cannot be matched by id.
+  const currentById = new Map<number, DirectCollaborator>();
+  for (const c of opts.current) if (typeof c.id === "number") currentById.set(c.id, c);
   for (const w of opts.approvedWriters) {
-    const l = w.toLowerCase();
-    if (l && l !== ownerLogin && !orgAdmins.has(l)) desired.set(l, { login: w, role: "push" });
+    const handle = typeof w === "string" ? w : w.login;
+    const recordedId = typeof w === "string" ? null : (w.githubUserId ?? null);
+    if (recordedId !== null) {
+      // A grant confirmed for an account follows that account. On the repository: keep it under
+      // the login GitHub shows now (a rename), raising the role if needed. Nowhere on it: send
+      // NOTHING. The handle on the profile may be another account's by now, and an invitation is
+      // the owner's or an administrator's act, never this reconcile's (#2928).
+      const there = currentById.get(recordedId);
+      if (!there) continue;
+      const l = there.login.toLowerCase();
+      if (l !== ownerLogin && !orgAdmins.has(l))
+        desired.set(l, { login: there.login, role: "push" });
+      continue;
+    }
+    const l = handle.toLowerCase();
+    if (l && l !== ownerLogin && !orgAdmins.has(l)) desired.set(l, { login: handle, role: "push" });
   }
 
   const currentByLogin = new Map(opts.current.map((c) => [c.login.toLowerCase(), c]));
@@ -307,6 +332,14 @@ export interface CollaboratorReconcileResult {
   promoted: string[];
   removed: string[];
   errors: string[];
+  /**
+   * The direct collaborators this reconcile read and did not remove, with their account ids: the
+   * people GitHub showed on the repository. Absent when the list could not be read. The ledger
+   * glue stamps `accepted` from it and from nothing else (`mirrorReconcileRemovals`).
+   */
+  present?: Array<{ login: string; id: number }>;
+  /** The account ids of `removed`, where the listing carried one. */
+  removedIds?: number[];
 }
 
 /**
@@ -318,7 +351,7 @@ export async function reconcileCollaborators(
     repo: string;
     visibility: "public" | "private";
     ownerLogin: string | null;
-    approvedWriters: string[];
+    approvedWriters: ApprovedWriter[];
     skipLogins?: string[];
   },
   pat: string,
@@ -375,6 +408,14 @@ export async function reconcileCollaborators(
     } catch (e) {
       result.errors.push(`remove ${login}: ${errText(e)}`);
     }
+  }
+  const gone = new Set(result.removed);
+  result.removedIds = [];
+  result.present = [];
+  for (const c of current) {
+    if (typeof c.id !== "number") continue;
+    if (gone.has(c.login)) result.removedIds.push(c.id);
+    else result.present.push({ login: c.login, id: c.id });
   }
   if (result.errors.length > 0) {
     console.error(`[reconcile-collaborators] ${opts.repo}: ${result.errors.join("; ")}`);
@@ -435,7 +476,7 @@ function refresher(auth: GrantAuth): (() => Promise<string>) | undefined {
  * it, or null when no answer arrived (a network error, a timeout, a body that would not parse, a
  * malformed entry, the page cap). `tooLong` marks the page cap.
  */
-export type ListRead<T> =
+export type ListRead<T> = (
   | { complete: true; items: T[] }
   | {
       complete: false;
@@ -444,7 +485,11 @@ export type ListRead<T> =
       tooLong?: true;
       /** GitHub refused this read for its rate limit (see {@link isRateLimitAnswer}). */
       rateLimited?: true;
-    };
+    }
+) & {
+  /** Pages asked for, whatever each answered: what a caller with a request budget counts. */
+  pages: number;
+};
 
 /**
  * True for an answer that is GitHub's rate limit speaking: a 403 or a 429 that carries
@@ -507,7 +552,12 @@ async function readWholeList<Raw, T>(
         },
       );
     } catch (e) {
-      return { complete: false, status: null, detail: `${what} page ${page}: ${errText(e)}` };
+      return {
+        complete: false,
+        status: null,
+        detail: `${what} page ${page}: ${errText(e)}`,
+        pages: page,
+      };
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
@@ -516,33 +566,50 @@ async function readWholeList<Raw, T>(
         status: response.status,
         detail: `${what} page ${page}: HTTP ${response.status}`,
         ...(isRateLimitAnswer(response) ? { rateLimited: true as const } : {}),
+        pages: page,
       };
     }
     let items: unknown;
     try {
       items = await response.json();
     } catch (e) {
-      return { complete: false, status: null, detail: `${what} page ${page}: ${errText(e)}` };
+      return {
+        complete: false,
+        status: null,
+        detail: `${what} page ${page}: ${errText(e)}`,
+        pages: page,
+      };
     }
     if (!Array.isArray(items)) {
-      return { complete: false, status: null, detail: `${what} page ${page}: not a list` };
+      return {
+        complete: false,
+        status: null,
+        detail: `${what} page ${page}: not a list`,
+        pages: page,
+      };
     }
     for (const raw of items) {
       const item = pick(raw as Raw);
       // An entry without the fields a match needs cannot be passed over: it may be the person
       // asked about, and guessing a missing field would invent a state.
       if (item === null) {
-        return { complete: false, status: null, detail: `${what} page ${page}: malformed entry` };
+        return {
+          complete: false,
+          status: null,
+          detail: `${what} page ${page}: malformed entry`,
+          pages: page,
+        };
       }
       if (item !== SKIP) out.push(item);
     }
-    if (items.length < GRANT_LIST_PAGE_SIZE) return { complete: true, items: out };
+    if (items.length < GRANT_LIST_PAGE_SIZE) return { complete: true, items: out, pages: page };
   }
   return {
     complete: false,
     status: null,
     detail: `${what}: more than ${GRANT_LIST_MAX_PAGES} pages`,
     tooLong: true,
+    pages: GRANT_LIST_MAX_PAGES,
   };
 }
 
@@ -615,6 +682,32 @@ export function listRepoInvitations(
         expired: i.expired,
       };
     },
+    deadline,
+  );
+}
+
+/**
+ * The organization's owners, read to the last page or not at all. GitHub's members API spells the
+ * owner role `role=admin`.
+ *
+ * An owner holds admin on every repository through the organization and never appears among a
+ * repository's direct collaborators or its invitations, so the two lists alone would show an
+ * owner's grant as `absent`. A reader of grant states needs this third list to tell the two apart,
+ * and an incomplete read of it is no evidence that somebody is not an owner. The bounded
+ * counterpart of `listOrgAdmins`, which throws and has no deadline.
+ */
+export function readOrgOwners(
+  auth: GrantAuth,
+  deadline?: AbortSignal,
+): Promise<ListRead<{ login: string; id: number }>> {
+  return readWholeList(
+    "organization owners",
+    `/orgs/${ORG_NAME}/members?role=admin`,
+    auth,
+    (m: { login?: unknown; id?: unknown } | null) =>
+      typeof m?.login === "string" && typeof m.id === "number"
+        ? { login: m.login, id: m.id }
+        : null,
     deadline,
   );
 }

@@ -2,8 +2,8 @@
  * A stateful GitHub stand-in for one repository's collaborators and invitations (#2196).
  *
  * Bun.serve on 127.0.0.1, reached only through `NEMAR_GITHUB_API_URL`. It keeps what GitHub would
- * keep (accounts, direct collaborators, repository invitations) and answers the endpoints the
- * collaborator grant and its removal use, so a test can arrange a state, call the real route, and then read both
+ * keep (accounts, direct collaborators, repository invitations, the organization's owners) and
+ * answers the endpoints the collaborator grant, its reconcile and its removal use, so a test can arrange a state, call the real route, and then read both
  * what the route was told and what it asked for.
  *
  * `collaborators(repo)` and `invitations(repo)` return the stored entries themselves, so a test can
@@ -67,9 +67,11 @@ export interface CollaboratorStandIn {
   ): number;
   collaborators(repo: string): StandInCollaborator[];
   invitations(repo: string): StandInInvitation[];
+  /** Make an existing account an owner of the organization (`GET /orgs/ORG/members?role=admin`). */
+  addOrgOwner(login: string): void;
   put: PutBehavior;
-  /** A status to answer a whole list with, instead of the list. */
-  listStatus: { collaborators?: number; invitations?: number };
+  /** A status to answer a whole list with, instead of the list. `owners` is the organization's. */
+  listStatus: { collaborators?: number; invitations?: number; owners?: number };
   /**
    * Answer page 1 of this list and fail every later page with 502: a list that is cut before its
    * last page.
@@ -120,6 +122,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
   let users = new Map<string, number>();
   let collaborators = new Map<string, StandInCollaborator[]>();
   let invitations = new Map<string, StandInInvitation[]>();
+  let owners: Array<{ login: string; id: number }> = [];
   let nextInvitationId = 7_000;
   let heldPuts: Array<() => void> = [];
 
@@ -153,6 +156,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       users = new Map();
       collaborators = new Map();
       invitations = new Map();
+      owners = [];
       standIn.requests.length = 0;
       standIn.put = { kind: "real" };
       standIn.listStatus = {};
@@ -207,6 +211,11 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
         expired: opts.expired ?? false,
       });
       return id;
+    },
+    addOrgOwner(login) {
+      const found = findLogin(login);
+      if (!found) throw new Error(`stand-in: no account ${login}`);
+      owners.push({ login: found[0], id: found[1] });
     },
     collaborators: (repo) => [...list(collaborators, repo)],
     invitations: (repo) => [...list(invitations, repo)],
@@ -299,6 +308,12 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       }
       if (repository && !repository[2] && req.method === "GET") {
         return json({ name: repository[1], full_name: `${ORG}/${repository[1]}` });
+      }
+
+      if (url.pathname === `/orgs/${ORG}/members` && req.method === "GET") {
+        const forced = standIn.listStatus.owners;
+        if (forced) return json({ message: `stand-in: owners list answers ${forced}` }, forced);
+        return json(url.searchParams.get("role") === "admin" ? page(owners, url) : []);
       }
 
       const m = url.pathname.match(
