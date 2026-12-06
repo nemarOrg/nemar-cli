@@ -3,7 +3,12 @@
  * `services/iam.ts` still calls: `ListAccessKeys`, `DeleteAccessKey`, `DeleteUserPolicy` and
  * `DeleteUser`. It answers with IAM's XML, keeps the users it was told about (so a deleted key or
  * user answers `NoSuchEntity` afterwards, as IAM does), and can be told per action to refuse
- * (`fail`, a 403 `AccessDenied`) or to close the connection without answering (`drop`).
+ * (`fail`, a 403 `AccessDenied`) or to close the connection without answering (`drop`), and to
+ * refuse the deletion of one named access key (`failKey`).
+ *
+ * Every error body carries {@link IAM_STANDIN_MARKER} in its message: a stand-in for anything
+ * sensitive a response body might hold. A test asserts the marker reaches no stored column, no
+ * response and no log, which holds only while NEMAR keeps an error's code and drops its body.
  *
  * It is a raw TCP listener on 127.0.0.1 and not `Bun.serve`, because closing a connection without
  * a response is one of the things it has to do. It decides nothing about NEMAR: the code under test
@@ -15,6 +20,9 @@
 
 export type IamAction = "ListAccessKeys" | "DeleteAccessKey" | "DeleteUserPolicy" | "DeleteUser";
 export type IamFault = "fail" | "drop";
+
+/** Planted in every error body; must never leave the IAM client's caller. */
+export const IAM_STANDIN_MARKER = "STANDIN-BODY-MARKER-5f1c9a";
 
 export interface IamRequest {
   action: string;
@@ -34,6 +42,8 @@ export interface IamStandin {
   keysOf(userName: string): string[];
   /** Make every later call of `action` refuse or drop, until `clearFaults()`. */
   setFault(action: IamAction, fault: IamFault): void;
+  /** Refuse every later `DeleteAccessKey` of this one key id, until `clearFaults()`. */
+  failKey(accessKeyId: string): void;
   clearFaults(): void;
   stop(): void;
 }
@@ -51,19 +61,23 @@ function ok(action: string, result = ""): { status: number; body: string } {
 function error(status: number, code: string, message: string): { status: number; body: string } {
   return {
     status,
-    body: `<ErrorResponse xmlns="${XMLNS}"><Error><Type>Sender</Type><Code>${code}</Code><Message>${message}</Message></Error><RequestId>${REQUEST_ID}</RequestId></ErrorResponse>`,
+    body: `<ErrorResponse xmlns="${XMLNS}"><Error><Type>Sender</Type><Code>${code}</Code><Message>${message} ${IAM_STANDIN_MARKER}</Message></Error><RequestId>${REQUEST_ID}</RequestId></ErrorResponse>`,
   };
 }
 
 export function startIamStandin(): IamStandin {
   const users = new Map<string, Set<string>>();
   const faults = new Map<string, IamFault>();
+  const failedKeys = new Set<string>();
   const requests: IamRequest[] = [];
 
   function answer(req: IamRequest): { status: number; body: string } {
     const { action, userName, accessKeyId } = req;
     if (faults.get(action) === "fail") {
       return error(403, "AccessDenied", `stand-in refuses ${action}`);
+    }
+    if (action === "DeleteAccessKey" && accessKeyId !== null && failedKeys.has(accessKeyId)) {
+      return error(403, "AccessDenied", `stand-in refuses to delete ${accessKeyId}`);
     }
     const keys = userName === null ? undefined : users.get(userName);
     if (keys === undefined) {
@@ -149,7 +163,11 @@ export function startIamStandin(): IamStandin {
     hasUser: (userName) => users.has(userName),
     keysOf: (userName) => [...(users.get(userName) ?? [])],
     setFault: (action, fault) => void faults.set(action, fault),
-    clearFaults: () => faults.clear(),
+    failKey: (accessKeyId) => void failedKeys.add(accessKeyId),
+    clearFaults: () => {
+      faults.clear();
+      failedKeys.clear();
+    },
     stop() {
       listener.stop(true);
       // Left pointing at the closed port, never removed: a later test in this process that

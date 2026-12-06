@@ -21,6 +21,7 @@ import { registerDoiRoutes } from "./doi";
 import { registerExemplarRoutes } from "./exemplar";
 import { registerFleetRoutes } from "./fleet";
 import { registerHeartbeatAdminRoutes } from "./heartbeats";
+import { registerIamCleanupRoutes } from "./iam-cleanup";
 import { registerIdentifierSweepAdminRoutes } from "./identifier-sweep";
 import { registerImportCoverageRoutes } from "./import-coverage";
 import { registerImportHeldRoutes } from "./import-held";
@@ -76,6 +77,8 @@ adminRoutes.use("*", cookieOriginGuard);
 // The cost is that an account literally named `duplicates` is unreachable
 // through `GET /admin/users/:username`; the same trade backfill-names makes.
 registerUserDuplicateRoutes(adminRoutes);
+// The same for `GET /users/iam-cleanup` (#1267): before registerUsersRoutes, for the same reason.
+registerIamCleanupRoutes(adminRoutes);
 registerUsersRoutes(adminRoutes);
 registerUserEditRoutes(adminRoutes);
 registerUserKeyRoutes(adminRoutes);
