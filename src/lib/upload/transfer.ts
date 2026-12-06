@@ -1095,11 +1095,20 @@ export function describeLogAfterUnverified(changes: LogChanges, remote: string):
 
 /**
  * What an incomplete run says of the files it calls lost at the remote (`lostAtRemote`): a
- * complete listing did not show them at the size their annex key declares, and their content is
- * not here to send again. Pure; exported for the push and for unit tests.
+ * complete listing did not show them at the size their annex key declares. That their content is
+ * not here is said once, by the line that gives the command to fetch it. Pure; exported for the
+ * push and for unit tests.
  */
 export function describeLostAtRemote(lost: number, remote = "the S3 remote"): string {
-  return `The listing of ${remote} does not show ${lost} of them at the size ${lost === 1 ? "its annex key declares, and its" : "their annex keys declare, and their"} content is not in this repository.`;
+  return `The listing of ${remote} does not show ${lost === 1 ? "1 of the missing files at the size its annex key declares" : `${lost.toLocaleString("en-US")} of the missing files at the size their annex keys declare`}.`;
+}
+
+/**
+ * "1 of the missing files has", "At least 3 of the missing files have": the subject of the line
+ * that says which missing files have no content in this repository.
+ */
+function missingWithoutContent(n: number, known: boolean): string {
+  return `${known ? "" : "At least "}${n.toLocaleString("en-US")} of the missing files ${n === 1 ? "has" : "have"}`;
 }
 
 /**
@@ -2754,8 +2763,7 @@ export async function transferAnnexedData(args: {
         const command = explicit
           ? `git annex get -- ${shellQuote(first)}`
           : `git annex get --not --in ${S3_REMOTE_NAME}`;
-        const atLeast = outcome.notLocalKnown ? "" : "At least ";
-        const some = `${atLeast}${n} of them ${n === 1 ? "has" : "have"} no content in this repository, so ${n === 1 ? "it cannot" : "they cannot"} be uploaded from here.`;
+        const some = `${missingWithoutContent(n, outcome.notLocalKnown)} no content in this repository, so ${n === 1 ? "it cannot" : "they cannot"} be uploaded from here.`;
         console.log(
           chalk.yellow(
             `${some} ${lost > 0 ? "Get the content from another copy of the dataset" : `Fetch ${n === 1 ? "it" : "them"}`} with \`${command}\`, then re-run.`,
@@ -3227,7 +3235,7 @@ export async function copyAnnexedForPush(args: {
         withdrawnNote +
         (lost > 0 ? `${describeLostAtRemote(lost, args.remote)} ` : "") +
         (outcome.notLocal.length > 0
-          ? `${outcome.notLocalKnown ? "" : "At least "}${outcome.notLocal.length} of them have no content in this repository; ${lost > 0 ? "get the content from another copy of the dataset" : "fetch them"} with \`git annex get --not --in ${args.remote}\`, then re-run.`
+          ? `${missingWithoutContent(outcome.notLocal.length, outcome.notLocalKnown)} no content in this repository; ${lost > 0 ? "get the content from another copy of the dataset" : `fetch ${outcome.notLocal.length === 1 ? "it" : "them"}`} with \`git annex get --not --in ${args.remote}\`, then re-run.`
           : "Re-run the same command to resume copying.");
       return {
         success: false,

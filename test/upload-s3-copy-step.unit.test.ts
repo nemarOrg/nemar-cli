@@ -1299,12 +1299,12 @@ describe("what the step says", () => {
     expect(describeRecordedCoverage({ ...plan, listedObjects: null })).toBeNull();
   });
 
-  test("a file the listing did not show and whose content is not here is said to be so, with no fsck", () => {
+  test("a file the listing did not show is said to be so, among the missing files, with no fsck", () => {
     expect(describeLostAtRemote(1)).toBe(
-      "The listing of the S3 remote does not show 1 of them at the size its annex key declares, and its content is not in this repository.",
+      "The listing of the S3 remote does not show 1 of the missing files at the size its annex key declares.",
     );
     expect(describeLostAtRemote(2, "nemar-s3")).toBe(
-      "The listing of nemar-s3 does not show 2 of them at the size their annex keys declare, and their content is not in this repository.",
+      "The listing of nemar-s3 does not show 2 of the missing files at the size their annex keys declare.",
     );
   });
 });

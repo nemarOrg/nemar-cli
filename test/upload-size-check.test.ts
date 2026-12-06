@@ -1476,7 +1476,7 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain("1 of 3 annexed files are not recorded at nemar-s3");
     expect(r.log).toContain(
-      "At least 1 of them have no content in this repository; get the content from another copy of the dataset with `git annex get --not --in nemar-s3`, then re-run.",
+      "At least 1 of the missing files has no content in this repository; get the content from another copy of the dataset with `git annex get --not --in nemar-s3`, then re-run.",
     );
   }, 240_000);
 

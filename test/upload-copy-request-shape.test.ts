@@ -441,8 +441,15 @@ describe(`recorded files are judged by the listing alone, on git-annex ${VERSION
     expect(run.text).toContain("S3 upload incomplete: 1 of 3 annexed data files");
     expect(run.text).toContain(B);
     expect(run.text).toContain(
-      "The listing of the S3 remote does not show 1 of them at the size its annex key declares, and its content is not in this repository.",
+      "The listing of the S3 remote does not show 1 of the missing files at the size its annex key declares.",
     );
+    expect(run.text).toContain(
+      "1 of the missing files has no content in this repository, so it cannot be uploaded from here.",
+    );
+    // The verdict says once that the content is not here (the withdrawal line), and the fetch
+    // line says what to do about it; the line about the listing does not say it again.
+    const verdict = run.text.slice(run.text.indexOf("S3 upload incomplete"));
+    expect(verdict.split("content is not in this repository").length - 1).toBe(1);
     expect(run.text).toContain("Get the content from another copy of the dataset");
     expect(run.text).not.toContain("fsck");
     expect(requests.filter((e) => e.op === "PutObject")).toEqual([]);
