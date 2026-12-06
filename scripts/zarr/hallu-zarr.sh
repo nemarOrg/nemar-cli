@@ -1315,7 +1315,7 @@ deploy_verified() {
   done
   if [[ -z "$CHOSEN_TAG" ]]; then
     err "FATAL: no ${DEPLOY_TAG_PREFIX}/vX.Y.Z tag verifies against $TRUST_FILE${RECORDED_TAG:+ at or above the deployed $RECORDED_TAG}. Refusing to convert (exit $EXIT_DEPLOY_UNVERIFIED); the queue is untouched."
-    err "The owner signs and pushes a deploy tag (see .rules/release-and-repull.md); $0 --verify-deploy shows what a run would deploy."
+    err "A deploy tag signed by a key in the anchor is needed: the release workflow signs one per release once configured, the owner otherwise (see .rules/release-and-repull.md); $0 --verify-deploy shows what a run would deploy."
     [[ -n "$bootstrap" ]] && safe_rm "$DRIVER_REPO"
     exit "$EXIT_DEPLOY_UNVERIFIED"
   fi
@@ -1347,7 +1347,8 @@ deploy_verified() {
 }
 
 # A release with no deploy tag yet is the normal state between auto-tag and the
-# owner's signature; say so on every run, so a node left behind is visible. A failed
+# signature (the release workflow's, or the owner's by hand); say so on every run,
+# so a node left behind is visible. A failed
 # ls-remote says nothing: freshness is a report, never a reason to stop. Staging
 # (--test) numbers its deploy-dev/ tags independently of releases, so it is skipped.
 deploy_freshness() {
