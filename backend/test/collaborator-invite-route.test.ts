@@ -30,6 +30,7 @@ import {
   collaboratorListResponseSchema,
 } from "../../shared/contract/collaborators";
 import { datasetRoutes } from "../src/routes/datasets";
+import { ensureCollaboratorGrant } from "../src/services/collaborator-grants";
 import { GRANT_LIST_MAX_PAGES } from "../src/services/github/collaborators";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
@@ -1008,8 +1009,31 @@ describe("POST /datasets/:id/access-requests/:username/approve", () => {
     expect(body.error).toBe("No pending access request from 'c1-invitee'");
     expect(requestStatus()).toBe("denied");
     expect(grant()).toEqual(NOTHING);
-    // The PUT had already been sent: the invitation is on GitHub with no NEMAR-side grant behind it.
-    expect(github.invitations(dataset)).toHaveLength(1);
+    // The PUT had already been sent. The invitation it created is withdrawn, so the person who
+    // was just denied has nothing on GitHub to accept.
+    expect(writes()).toEqual(["PUT", "DELETE"]);
+    expect(github.invitations(dataset)).toEqual([]);
+  });
+
+  test("the request is denied while GitHub is being read, and an invitation was already there: it is not this call's, and stays", async () => {
+    seedAccessRequest();
+    const existing = github.addInvitation(dataset, INVITEE_LOGIN);
+    let denied: Response | undefined;
+    github.onRequest = async () => {
+      if (!denied) {
+        denied = new Response(null);
+        denied = await call("POST", "/access-requests/c1-invitee/deny");
+      }
+    };
+
+    const res = await approve();
+
+    expect(denied?.status).toBe(200);
+    expect(res.status).toBe(404);
+    expect(requestStatus()).toBe("denied");
+    expect(grant()).toEqual(NOTHING);
+    expect(writes()).toEqual([]);
+    expect(github.invitations(dataset).map((i) => i.id)).toEqual([existing]);
   });
 
   test("GitHub creates the invitation: the grant is recorded and the request approved", async () => {
@@ -1105,6 +1129,61 @@ describe("GET /datasets/:id/collaborators", () => {
       github_user_id: null,
       github_login: null,
     });
+  });
+});
+
+describe("the deadline over the whole GitHub conversation", () => {
+  // `deadlineMs` is an argument of the function and of nothing else: no route passes it, so this
+  // one case calls the function the routes call, with the same database and stand-in.
+  test("a slow GitHub runs past it after the PUT: 503, nothing recorded, and the next call records what was sent", async () => {
+    // Each answer takes 600 ms: the first read ends at about 600, the PUT at 1200, and the second
+    // read would end at 1800, past a deadline of 1500.
+    github.delayMs = 600;
+    const datasetPk = db
+      .query<{ id: number }, [string]>("SELECT id FROM datasets WHERE dataset_id = ?")
+      .get(dataset)?.id;
+    if (datasetPk === undefined) throw new Error("seed: no dataset");
+
+    const slow = await ensureCollaboratorGrant(
+      { GITHUB_ADMIN_PAT: PAT, ENVIRONMENT: "test" } as Bindings,
+      realD1(db),
+      {
+        repoName: dataset,
+        datasetPk,
+        datasetId: dataset,
+        granteeUserId: inviteeId,
+        granteeGithubUsername: INVITEE_LOGIN,
+        grantedBy: ownerId,
+        accessType: "invited",
+      },
+      { deadlineMs: 1_500 },
+    );
+
+    expect(slow).toMatchObject({
+      code: "github_unavailable",
+      status: 503,
+      message: accountCopy("collaborator.invite.github_unavailable"),
+      granted: false,
+    });
+    expect(writes()).toEqual(["PUT"]);
+    expect(grant()).toEqual(NOTHING);
+
+    github.delayMs = 0;
+    const next = await invite();
+    expect(next.status).toBe(200);
+    expect(((await next.json()) as Answer).code).toBe("still_pending");
+    expect(writes()).toEqual(["PUT"]);
+    expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
+  });
+
+  test("the option is not something a request can set", async () => {
+    github.delayMs = 150;
+    const res = await call("POST", "/invite?deadlineMs=1&deadline_ms=1", {
+      username: "c1-invitee",
+      deadlineMs: 1,
+    });
+    expect(res.status).toBe(200);
+    expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
   });
 });
 

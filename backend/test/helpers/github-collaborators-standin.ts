@@ -83,6 +83,8 @@ export interface CollaboratorStandIn {
   deleteStatus?: number;
   /** Called with each request as it arrives; the request is answered after it settles. */
   onRequest?: (request: RecordedRequest) => void | Promise<void>;
+  /** Wait this long before answering each request: a slow GitHub. */
+  delayMs: number;
   /** Answer this many of the next requests with 401, whatever they are, then answer normally. */
   unauthorized: number;
   /**
@@ -145,6 +147,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       standIn.deleteStatus = undefined;
       standIn.onRequest = undefined;
       standIn.unauthorized = 0;
+      standIn.delayMs = 0;
       standIn.putBarrier = undefined;
       heldPuts = [];
     },
@@ -188,6 +191,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
     hangAfterFirstPage: {},
     garble: {},
     unauthorized: 0,
+    delayMs: 0,
     fillInvitations(repo, count) {
       const filler: StandInInvitation[] = [];
       for (let n = 0; n < count; n++) {
@@ -210,6 +214,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       const recorded = { method: req.method, path: url.pathname + url.search };
       standIn.requests.push(recorded);
       await standIn.onRequest?.(recorded);
+      if (standIn.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, standIn.delayMs));
       if (standIn.unauthorized > 0) {
         standIn.unauthorized--;
         return json({ message: "Bad credentials" }, 401);

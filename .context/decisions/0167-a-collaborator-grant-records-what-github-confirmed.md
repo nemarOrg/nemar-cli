@@ -59,7 +59,8 @@ This refines ADR 0002 (access control rides on GitHub collaboration, not a NEMAR
 - Listing and deleting invitations needs the installation's repository Administration permission.
   A 403 on the list is a distinct, logged failure (`invitations_list_forbidden`) that records nothing.
 - A repository with more than 500 direct collaborators or more than 500 invitations cannot be invited to: the call answers 503 with `collaborator_list_too_long` until entries are removed on GitHub.
-- An approval that loses a race with a denial records nothing, but its PUT may already have created an invitation on GitHub, with no NEMAR-side grant behind it.
+- An approval that loses a race with a denial records nothing and withdraws the invitation its own PUT created (a best-effort delete, logged); an invitation that was already there before the call is left alone.
+  Residual: if the delete fails, or the person accepted the invitation (or had their role raised) before the approval came to record, they hold push on GitHub with no NEMAR record. That is logged at error level with the dataset and the login for an admin to act on; nothing repairs it automatically.
 - A kept row whose collaborator is on the repository without push is not stamped: none of the four states describes it.
 
 Residuals, none of them closed by this decision:

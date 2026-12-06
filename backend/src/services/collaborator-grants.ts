@@ -304,12 +304,19 @@ function unavailable(
  * @throws GrantRecordError when GitHub confirmed the grant and the database write failed. The
  *   same call again finds GitHub's state at step 2 and records it.
  * @throws AccessRequestNotPendingError when an approval's request stopped being pending before
- *   the grant was recorded. Nothing was recorded; an invitation the PUT created stays on GitHub.
+ *   the grant was recorded. Nothing was recorded, and an invitation this call's PUT created is
+ *   withdrawn (best effort, logged). If the person had already accepted it, that is logged as
+ *   CRITICAL for an admin: GitHub access without a NEMAR record.
  */
 export async function ensureCollaboratorGrant(
   env: Bindings,
   db: D1Database,
   req: CollaboratorGrantRequest,
+  /**
+   * For a test of the deadline only. No route passes it: the deadline of a real call is
+   * {@link GRANT_GITHUB_DEADLINE_MS} and nothing in a request can change it.
+   */
+  opts: { deadlineMs?: number } = {},
 ): Promise<CollaboratorGrantAnswer> {
   const row = await db
     .prepare(
@@ -321,7 +328,7 @@ export async function ensureCollaboratorGrant(
   const who = { githubUserId: row?.github_user_id ?? null, login: req.granteeGithubUsername };
   const where = `${req.repoName} login=${req.granteeGithubUsername} user=${req.granteeUserId}`;
 
-  const deadline = AbortSignal.timeout(GRANT_GITHUB_DEADLINE_MS);
+  const deadline = AbortSignal.timeout(opts.deadlineMs ?? GRANT_GITHUB_DEADLINE_MS);
   let auth: GrantAuth;
   try {
     auth = await getDatasetsTokenWithRefresher(env);
@@ -390,6 +397,30 @@ export async function ensureCollaboratorGrant(
       console.warn(
         `${TAG} ${where}: the access request stopped being pending while GitHub was asked; nothing recorded (GitHub shows ${seen.state})`,
       );
+      // `renewed` is "this call sent the PUT". An invitation it created must not outlive the
+      // refusal: the requester could accept it and hold push with no NEMAR record. One the first
+      // read already showed is not this call's to delete.
+      if (renewed && seen.state === "pending") {
+        const withdrawn = await deleteRepoInvitation(
+          req.repoName,
+          seen.invitation.id,
+          auth,
+          deadline,
+        );
+        if (withdrawn.answered && (withdrawn.status === 204 || withdrawn.status === 404)) {
+          console.warn(
+            `${TAG} ${where}: withdrew invitation ${seen.invitation.id}, sent by this call`,
+          );
+        } else {
+          console.error(
+            `${TAG} CRITICAL ${where} dataset=${req.datasetId}: invitation ${seen.invitation.id} for account ${seen.userId} was sent by an approval whose request is no longer pending and could NOT be withdrawn (${withdrawn.answered ? `HTTP ${withdrawn.status}` : withdrawn.detail}); delete it on GitHub`,
+          );
+        }
+      } else if (renewed && seen.state === "accepted") {
+        console.error(
+          `${TAG} CRITICAL ${where} dataset=${req.datasetId}: account ${seen.userId ?? "unknown"} (${seen.login ?? req.granteeGithubUsername}) holds push on GitHub after an approval whose request is no longer pending; no NEMAR record was written, so remove the collaborator on GitHub or invite them`,
+        );
+      }
       throw new AccessRequestNotPendingError();
     }
     if (hadRow && !renewed) return;
