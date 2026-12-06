@@ -384,6 +384,7 @@
     "test/test-typecheck-ratchet.unit.test.ts",
     "test/update-check.test.ts",
     "test/upload-access-why.unit.test.ts",
+    "test/upload-copy-request-shape.test.ts",
     "test/upload-copy-verify.unit.test.ts",
     "test/upload-data-steps.unit.test.ts",
     "test/upload-explicit-dataset-id.test.ts",
