@@ -1551,7 +1551,8 @@ describe("the final review's probes", () => {
     seedGrant(dataset);
     Object.assign(ACCOUNT_REMOVAL_LIMITS, { requests: 0 });
     expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
-    ageRecords(40, 0);
+    // Old, and tried often enough before: still not marked by a pass that never asked GitHub.
+    ageRecords(40, 5);
 
     expect(await performOwedGithubRemovals(env(), { requests: 0 })).toMatchObject({
       examined: 1,
@@ -1559,7 +1560,8 @@ describe("the final review's probes", () => {
     });
     expect(needsPerson()).toEqual([null]);
 
-    // And a rate limit that stops a pass at the record leaves it for the next one too.
+    // And an old record's first answered attempt, here a rate limit, leaves it for the next pass.
+    ageRecords(40, 0);
     github.failEverything = 429;
     github.failHeaders = { "retry-after": "60" };
     expect(await performOwedGithubRemovals(env())).toMatchObject({ examined: 1 });
