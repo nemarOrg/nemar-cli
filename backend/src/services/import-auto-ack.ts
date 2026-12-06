@@ -43,6 +43,7 @@
  * verdict is never drawn from an infrastructure failure (ADR 0053).
  */
 
+import { OPENNEURO_MIRROR_ID_RE } from "../../../shared/content-recovery-report.js";
 import {
   CI_PENDING_BLOCK_REASONS,
   type PublicationBlockReason,
@@ -95,7 +96,7 @@ import { readUpstreamAccess } from "./upstream-access";
 export { HELD_CAUSES, type HeldCause, isHeldCause };
 
 /** An OpenNeuro mirror's id. Only these are ever acknowledged or released by the server. */
-export const MIRROR_ID_RE = /^on\d{6}$/;
+export const MIRROR_ID_RE = OPENNEURO_MIRROR_ID_RE;
 
 /** The same id shape as a SQL GLOB, for the acknowledgment's own guard. */
 const MIRROR_ID_GLOB = "on[0-9][0-9][0-9][0-9][0-9][0-9]";

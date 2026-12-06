@@ -33,6 +33,11 @@
  * dispatch id pattern accepts `on` ids (`APPROVAL_DISPATCH_ID_RE.dev`).
  */
 
+import {
+  type ContentRecoveryReport,
+  type MissingKeySet,
+  recoveryCovers,
+} from "../../../shared/content-recovery-report.js";
 import { CI_PENDING_BLOCK_REASONS } from "../../../shared/contract/publication.js";
 import type { HeldCause } from "../../../shared/contract/publish-metrics.js";
 import { type ScreenState, screenGate } from "../../../shared/identifier-screen-report.js";
@@ -155,23 +160,88 @@ export type ReleaseOutcome =
 export const DATA_UNVERIFIED = "data_unverified";
 
 export const DATA_UNVERIFIED_MESSAGE =
-  "The data of this OpenNeuro import was not verified: its finalize did not report the check that every annexed key of the tree has an object of its declared size in the bucket. Run the import's finalize again (nemar admin import openneuro <ds id> --phase finalize), which checks the bucket and reports it.";
+  "The data of this import was not verified: its finalize did not report the check that every annexed key of the tree has an object of its declared size in the bucket, or it reported keys missing that no content-recovery report on record covers (ADR 0164: only an OpenNeuro mirror, and only for the keys an applied recovery run reported unrecoverable). Run the import's finalize again (nemar admin import openneuro <ds id> --phase finalize), which checks the bucket and reports it; for missing keys, run nemar admin rework annex content-recovery <on id> --apply first.";
 
 /**
- * Does the approval refuse this dataset as `data_unverified`? Only an `on` dataset whose import
- * job's current attempt began after migration 0181 (it carries `attempt_started_at`, which no row
- * had before) and has no recorded tree check. A job older than that keeps the manual approval it
- * has today; a dataset with no import job is not an import.
+ * Is this dataset an OpenNeuro mirror (ADR 0164)? Its id is in the `on` band AND its row says
+ * `source = 'openneuro'`: the two name the same set, and both are asked so a row that disagrees
+ * with its id is never treated as a mirror.
  */
-export async function importDataUnverified(db: D1Database, datasetId: string): Promise<boolean> {
+export async function isMirrorDataset(db: D1Database, datasetId: string): Promise<boolean> {
   if (!MIRROR_ID_RE.test(datasetId)) return false;
-  const job = await db
+  const row = await db
+    .prepare("SELECT source FROM datasets WHERE dataset_id = ?")
+    .bind(datasetId)
+    .first<{ source: string | null }>();
+  return row?.source === "openneuro";
+}
+
+/** A dataset's recorded content-recovery report (migration 0186), or null. */
+export async function readRecoveryReport(
+  db: D1Database,
+  datasetId: string,
+): Promise<ContentRecoveryReport | null> {
+  return await db
     .prepare(
-      "SELECT attempt_started_at, data_verified_commit FROM import_jobs WHERE dataset_id = ?",
+      `SELECT dataset_id, reported_at, missing, recovered, unrecoverable, failed,
+              unrecoverable_bytes, unrecoverable_digest
+         FROM content_recovery_reports WHERE dataset_id = ?`,
     )
     .bind(datasetId)
-    .first<{ attempt_started_at: string | null; data_verified_commit: string | null }>();
-  return job !== null && job.attempt_started_at !== null && job.data_verified_commit === null;
+    .first<ContentRecoveryReport>();
+}
+
+/**
+ * May a tree check that found `missing` keys without an object stand for this dataset (ADR 0164)?
+ * Only for an OpenNeuro mirror, and only when content recovery was attempted and reported exactly
+ * those keys unrecoverable: the recorded report covers the set (`recoveryCovers`). Every other
+ * dataset, a mirror with no report, and a mirror whose report names another set, are "no". Asked
+ * when finalize reports the check (the import-state callback) and again at the approval, because
+ * a later recovery run replaces the report.
+ */
+export async function partialDataCheckAllowed(
+  db: D1Database,
+  datasetId: string,
+  missing: MissingKeySet,
+): Promise<boolean> {
+  if (!(await isMirrorDataset(db, datasetId))) return false;
+  return recoveryCovers(await readRecoveryReport(db, datasetId), missing);
+}
+
+/**
+ * Does the approval refuse this dataset as `data_unverified`?
+ *
+ * A job whose recorded tree check found keys missing (`data_keys_missing`, ADR 0164) is refused
+ * unless {@link partialDataCheckAllowed} says the gap is a mirror's, reported by content recovery;
+ * this is asked for every dataset, so a deposit that is not a mirror never passes with a gap.
+ *
+ * Otherwise: only an `on` dataset whose import job's current attempt began after migration 0181
+ * (it carries `attempt_started_at`, which no row had before) and has no recorded tree check. A job
+ * older than that keeps the manual approval it has today; a dataset with no import job is not an
+ * import.
+ */
+export async function importDataUnverified(db: D1Database, datasetId: string): Promise<boolean> {
+  const job = await db
+    .prepare(
+      `SELECT attempt_started_at, data_verified_commit, data_keys_missing, data_missing_digest
+         FROM import_jobs WHERE dataset_id = ?`,
+    )
+    .bind(datasetId)
+    .first<{
+      attempt_started_at: string | null;
+      data_verified_commit: string | null;
+      data_keys_missing: number | null;
+      data_missing_digest: string | null;
+    }>();
+  if (job === null) return false;
+  if (job.data_keys_missing !== null && job.data_keys_missing > 0) {
+    return !(await partialDataCheckAllowed(db, datasetId, {
+      count: job.data_keys_missing,
+      digest: job.data_missing_digest ?? "",
+    }));
+  }
+  if (!MIRROR_ID_RE.test(datasetId)) return false;
+  return job.attempt_started_at !== null && job.data_verified_commit === null;
 }
 
 /**

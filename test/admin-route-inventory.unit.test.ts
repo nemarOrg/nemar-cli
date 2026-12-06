@@ -267,6 +267,10 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "GET /imports/publish-metrics": 1,
   // Epic #2713 (#2715, ADR 0157): the held mirror imports and their causes.
   "GET /imports/held": 1,
+  // #2868 (ADR 0164): a mirror's content-recovery report, recorded by an applied recovery run and
+  // read by the import tree gate. One handler each: the router's admin middleware is the gate.
+  "GET /imports/:id/recovery-report": 1,
+  "POST /imports/:id/recovery-report": 1,
   "POST /imports/:id/rollback": 1,
   "POST /imports/:id/retry": 1,
   "POST /imports/:id/verify": 1,
@@ -445,7 +449,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(293);
+    expect(adminRoutes.routes.length).toBe(295);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware
