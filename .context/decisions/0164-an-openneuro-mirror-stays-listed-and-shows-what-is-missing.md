@@ -74,6 +74,31 @@ A pinned source above 5 GB with neither a CRC64 of its own nor a hashable key is
 **Before the first production use.**
 The stand-in answers for S3 in the tests, so one multipart object is assembled under object lock on the real bucket by the owner, on a scratch prefix of `nm099999`, with the calls this path makes, including a completion with a deliberately wrong CRC-64/NVME that S3 must refuse; the command is in nemarOrg/nemar-cli#2900's pull request.
 
+## Note of 2026-12-05: finalize's `complete` lifts an upstream-refusal quarantine (release 0.10.72 seam)
+
+This note records a seam fix of release 0.10.72; this ADR stays proposed.
+
+**The gap.**
+A copy that OpenNeuro refuses quarantines the job as `upstream_inaccessible` (ADR 0158, amendment of 2026-12-05).
+After an applied content recovery, the same run's finalize passes the import tree gate with its gap covered and records its data check, but the workflow's `complete` post was refused: the import-state callback never wrote over a quarantine (ADR 0158, decision 5).
+The server's release then answered `job-not-complete`, and the retry engine re-dispatched the import for its whole window.
+
+**The rule.**
+The import-state callback accepts `complete` over `quarantined` in exactly one case, all of:
+
+- the dataset is an OpenNeuro mirror (`isMirrorDataset`);
+- the job's quarantine is the upstream refusal: its `last_error` carries the upstream marker, which is what `classifyRecovery` reads to quarantine it as `upstream_inaccessible`;
+- finalize's data check of this attempt stands: it found nothing missing, or the recovery report covers its gap by `recoveryCovers`, read when the `complete` post arrives.
+
+The check is the one the post carries, or else the one the job recorded.
+Finalize posts its check as `finalizing`, which is recorded over a quarantine, and the workflow's `complete` post that follows carries none; every statement that starts an attempt clears the recorded check, so a recorded check is this attempt's.
+Every other `complete` over a quarantine is refused as before, and so is any status over `rolled_back` or `complete`.
+The transition is recorded as an `import_refusal_quarantine_lifted` audit row, and `last_error` is kept (ADR 0051).
+
+**What is left.**
+A finalize run by hand posts its check and no `complete`, so the job stays quarantined until the workflow's next run of the import completes it; an administrator's approval is not blocked meanwhile.
+The retry engine still clears the recorded check when it dispatches, because the run it dispatches records its own.
+
 ## Alternatives considered
 
 - **Keep ADR 0064 for mirrors:** withdraw below 90% after the notice period. It lost because it hides usable content and breaks the expectation that NEMAR lists every OpenNeuro dataset.
