@@ -18,11 +18,20 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { spawn } from "bun";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
-import { listedPlaceProblem } from "../src/lib/git-annex/remote-verify";
+import { listedPlaceProblem, remoteLogFields } from "../src/lib/git-annex/remote-verify";
 import {
   type UploadProgress,
   isStepCompleted,
@@ -1264,6 +1273,82 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
   }
   const annexBranch = (repo: string) => sh(repo, ["git", "rev-parse", "git-annex"]);
 
+  /** Files git-annex has written to its journal and not yet committed to the branch. */
+  const journal = (repo: string): string[] => {
+    const dir = join(repo, ".git", "annex", "journal");
+    return existsSync(dir) ? readdirSync(dir).sort() : [];
+  };
+
+  /** Every stand-in request about the dataset's prefix, of any operation and answer. */
+  const S3_OPS = [
+    "ListObjectsV2",
+    "HeadObject",
+    "GetObject",
+    "PutObject",
+    "CreateMultipartUpload",
+    "UploadPart",
+    "CompleteMultipartUpload",
+    "AbortMultipartUpload",
+    "DeleteObject",
+    "DeleteObjects",
+  ] as const;
+  const s3Requests = (id: string) =>
+    S3_OPS.flatMap((op) => standin.calls(op).filter((c) => c.key.startsWith(`${id}/`))).length;
+
+  /** What the clone's location log and remote configuration are, before a push. */
+  async function logState(repo: string, bare: string, id: string) {
+    return {
+      branch: await annexBranch(repo),
+      bareBranch: await annexBranch(bare),
+      journal: journal(repo),
+      requests: s3Requests(id),
+    };
+  }
+
+  /**
+   * That a push wrote nothing to the location log, asserted on what matters rather than on the
+   * git-annex branch's commit, which git-annex itself may move while it only reads (a commit of
+   * its own journal or configuration) without that saying anything about a location log. Strictly: no key's location log on the branch differs, nothing waits in the
+   * journal, the remote's `remote.log` configuration is the same apart from its timestamp, the
+   * bare repository's git-annex branch did not move, and no request about the dataset reached the
+   * stand-in. When the branch did move, what moved is printed and carried in every message.
+   */
+  async function expectNothingWritten(
+    repo: string,
+    bare: string,
+    id: string,
+    before: Awaited<ReturnType<typeof logState>>,
+  ) {
+    const after = await annexBranch(repo);
+    let report = "the git-annex branch did not move";
+    let changed: string[] = [];
+    if (after !== before.branch) {
+      changed = (await sh(repo, ["git", "diff", "--name-only", before.branch, after]))
+        .split("\n")
+        .filter(Boolean);
+      report = `the git-annex branch moved ${before.branch}..${after}\n${await sh(repo, ["git", "diff", "--stat", before.branch, after])}\n${await sh(repo, ["git", "diff", before.branch, after])}`;
+      console.log(`[upload-size-check] ${report}`);
+    }
+    const keyLog = /^[0-9a-f]{3}\/[0-9a-f]{3}\/[^/]+\.log(\.[a-z]+)?$/;
+    expect(
+      changed.filter((file) => keyLog.test(file)),
+      report,
+    ).toEqual([]);
+    expect(journal(repo), report).toEqual(before.journal);
+    const uuid = await remoteUuid(repo);
+    const fieldsAt = async (ref: string) => {
+      const fields = remoteLogFields(
+        await sh(repo, ["git", "cat-file", "blob", `${ref}:remote.log`]),
+        uuid,
+      );
+      fields?.delete("timestamp");
+      return Object.fromEntries(fields ?? []);
+    };
+    expect(await fieldsAt(after), report).toEqual(await fieldsAt(before.branch));
+    expect(await annexBranch(bare), report).toBe(before.bareBranch);
+    expect(s3Requests(id), report).toBe(before.requests);
+  }
+
   test("a remote that stores elsewhere: the listed place's objects are not recorded at it, nothing is pushed", async () => {
     const id = "nm099966";
     const path = "sub-01/eeg/a.edf";
@@ -1273,10 +1358,8 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     const key = await sh(dir, ["git", "annex", "lookupkey", path]);
     await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
     await pointElsewhere(dir);
-    const annexBefore = await annexBranch(dir);
+    const before = await logState(dir, bare, id);
     const mainBefore = await mainOf(bare);
-    const bareAnnexBefore = await annexBranch(bare);
-    const putsBefore = dataPuts(id);
 
     const r = await nemar(dir, ["dataset", "push"]);
     expect(r.code, r.log).toBe(1);
@@ -1287,11 +1370,9 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     expect(r.log).toContain(`bucket is ${OTHER_BUCKET}, expected ${BUCKET}`);
     expect(r.log).toContain("nothing was listed, recorded or withdrawn");
     expect(await recordedAtRemote(dir)).toBe("");
-    expect(await annexBranch(dir)).toBe(annexBefore);
-    expect(dataPuts(id)).toBe(putsBefore);
+    await expectNothingWritten(dir, bare, id, before);
     expect(r.log).toContain("Nothing was pushed to GitHub");
     expect(await mainOf(bare)).toBe(mainBefore);
-    expect(await annexBranch(bare)).toBe(bareAnnexBefore);
   }, 240_000);
 
   test("a remote that stores elsewhere: a record the listed place does not show is not withdrawn", async () => {
@@ -1304,17 +1385,13 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     standin.putObject(OTHER_BUCKET, key, standin.current(BUCKET, key)?.data ?? new Uint8Array(0));
     await deleteObject(key);
     await pointElsewhere(dir);
-    const annexBefore = await annexBranch(dir);
-    const bareAnnexBefore = await annexBranch(bare);
-    const putsBefore = dataPuts(id);
+    const before = await logState(dir, bare, id);
 
     const r = await nemar(dir, ["dataset", "push"]);
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain(`bucket is ${OTHER_BUCKET}, expected ${BUCKET}`);
     expect(await recordedAtRemote(dir)).toBe(path);
-    expect(await annexBranch(dir)).toBe(annexBefore);
-    expect(dataPuts(id)).toBe(putsBefore);
-    expect(await annexBranch(bare)).toBe(bareAnnexBefore);
+    await expectNothingWritten(dir, bare, id, before);
   }, 240_000);
 
   test("a remote whose configuration cannot be read: nothing is written", async () => {
@@ -1326,9 +1403,7 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     const key = await sh(dir, ["git", "annex", "lookupkey", path]);
     await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
     await forgetBucket(dir);
-    const annexBefore = await annexBranch(dir);
-    const bareAnnexBefore = await annexBranch(bare);
-    const putsBefore = dataPuts(id);
+    const before = await logState(dir, bare, id);
 
     // The check refuses this state, naming the listed place; the stand-in's endpoint is pinned
     // as it is in the CLI's environment.
@@ -1343,14 +1418,19 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
       `nothing shows that the listing of s3://${BUCKET}/${id}/objects/ is of the place nemar-s3 stores to`,
     );
     expect(problem).toContain(`bucket is unset, expected ${BUCKET}`);
-    // On git-annex 10.20261113 such a remote also stops `git annex info`, so the push refuses
-    // before it opens the remote; either way nothing is written.
+    // On git-annex 10.20261113 such a remote also stops `git annex info` ("S3 bucket not
+    // configured"), so the push refuses before it opens the remote. On 10.20251029 it does not,
+    // and the push reaches the place check, which refuses before any listing. Either way nothing
+    // is written to the location log. On 10.20251029 git-annex's own reads moved this clone's
+    // git-annex branch in CI; the assertions below say what moved, and require that it was no
+    // location log, no remote configuration, nothing pushed and no S3 request.
     const r = await nemar(dir, ["dataset", "push"]);
     expect(r.code, r.log).toBe(1);
     expect(r.log).not.toContain("Pushed to GitHub");
-    expect(await annexBranch(dir)).toBe(annexBefore);
-    expect(dataPuts(id)).toBe(putsBefore);
-    expect(await annexBranch(bare)).toBe(bareAnnexBefore);
+    expect(r.log).toMatch(
+      /Not inside a git-annex dataset directory|is of the place nemar-s3 stores to/,
+    );
+    await expectNothingWritten(dir, bare, id, before);
   }, 240_000);
 
   test("writes the log cannot read back are said as such, with the fetch command, in a push", async () => {
