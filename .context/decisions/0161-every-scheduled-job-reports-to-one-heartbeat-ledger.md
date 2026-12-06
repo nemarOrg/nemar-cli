@@ -46,7 +46,7 @@ a daily check reports any job that is late or failing within a day.
   a GitHub workflow or a host line gets the larger of 2 hours and a quarter of its cadence.
 - **Three sources.**
   *Worker:* `heartbeatHandlers` wraps the scheduled handler inside the D1 guard;
-  each tick writes its row and its trigger's heartbeat (`tick-30m`, `tick-daily`, `tick-mesh`, `tick-import-release`) at its start, without waiting for that write before the jobs run,
+  each tick writes its row and its trigger's heartbeat (`tick-30m`, `tick-daily`, `tick-mesh`, `tick-import-release`, `tick-derivative-store`) at its start, without waiting for that write before the jobs run,
   each job's call is `beat("<id>", () => job(env))`, which returns the job's own promise unchanged and upserts the job's row in one statement when it settles,
   and the tick's row is completed once every job has settled.
   A failed ledger write is logged and changes no job's outcome.
@@ -114,3 +114,23 @@ a daily check reports any job that is late or failing within a day.
 - `.context/plans/reliability-floor/plan-g2b.md` (the design and its owner questions).
 - ADR 0052, ADR 0053, ADR 0054; the ADR "A transient backend condition answers 503 with Retry-After" (the D1 guard the counts live in).
 - Migration `0184_job_heartbeats.sql`; `backend/src/services/heartbeat.ts`; `backend/src/services/heartbeat-registry.ts`.
+
+## Amendment 2026-12-05 (nemar-cli #2902): a fifth Worker trigger, every minute
+
+The derivative store's storing pass has a trigger of its own, `* * * * *`, production only (ADR 0148, the amendment of the same date).
+No rule of this ADR changes.
+Its trigger heartbeat is `tick-derivative-store` and its one job is `compute-derivatives-store`; the entry `compute-derivatives-tick` left the registry, and its row stays in `job_heartbeats`, read by nothing.
+Both are due every minute with the grace of a 30-minute job, 90 minutes, which the registry gives every Worker job due at least that often.
+Every pass reports, an idle one too, so a pass that stops is late after 91 minutes and reported by the next daily check.
+
+**What it costs the ledger.**
+The trigger writes 1,440 tick rows a day, so `scheduled_tick_runs` holds about 21,500 rows under its 14-day prune, where production's four earlier triggers write 98 a day and about 1,400 in all (migration 0184's comment says about 700, from before the release sweep's trigger).
+That is about 2 MB with the index, estimated from the row's columns, not measured.
+The rows are kept, one per tick as decided: they are the D1 measurement of the heaviest scheduled user of D1, and a registered trigger with no row in a week is reported as missing.
+A sampled or rolled-up row for a frequent trigger was considered and left: it changes what a tick row means, for a table that stays small.
+The pass holds its own D1 statements at or under 650 by a counted worst case and a test, so with the ledger's four it stays under the 800 at which a tick is reported.
+
+**What changes for a reader.**
+`GET /admin/heartbeats` lists the 48 newest ticks of each trigger, where it listed the 48 newest of all, which would now be the last 48 minutes of one trigger.
+The weekly report's D1 table gains the line of `* * * * *`, about 10,000 ticks a week, and reads those rows in its one query; the daily check reads and prunes them with the others.
+Neither was changed.

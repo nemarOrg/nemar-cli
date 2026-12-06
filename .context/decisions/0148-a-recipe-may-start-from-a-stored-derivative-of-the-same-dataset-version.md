@@ -96,3 +96,33 @@ A floor product also takes many passes to become `stored` (the store copies at m
 - nemarOrg/nemar-cli#2584, nemarOrg/nemar-process#137 (cards P0 to P3), nemarOrg/nemar-process#136.
 - `shared/contract/compute.ts` (`DerivativeInputSchema`, `COMPUTE_DERIVATIVE_INPUT_MAX_BYTES`), `shared/contract/compute-launch.ts` and `compute-launch.schema.json` (version 3, `derivative_input_request`, `derivative_input_response`, `/data/derived`), `shared/compute-recipes.ts` (`RECIPE_FLOOR_DECISIONS_FLAG`), `shared/compute-state.ts` (`derivative_input_mismatch`), `test/compute-derivative-input-contract.unit.test.ts`.
 - Decisions 9 to 11: migration `0171_compute_parent_key.sql`, `backend/src/services/compute-derivatives.ts` (`runComputeDerivativesTickCron`, `RESTORE_KEY_SQL`), `backend/test/compute-derivatives.test.ts`, `backend/test/compute-parent-key-migration.test.ts`.
+
+## Amendment 2026-12-05 (nemar-cli #2902): the storing pass has an invocation of its own, every minute
+
+Decision 9's verdict stands: beside the daily pass, a bounded storing pass, production only and self-fenced, with its progress in D1.
+What changes is where it runs and its bounds.
+It no longer rides the 30-minute tick: it has a cron expression of its own, `* * * * *`, and its branch of `scheduled()` returns before every other job, so it shares its allowances with nothing (10,000 subrequests and 1,000 D1 queries an invocation, 15 minutes, on Workers Paid).
+Each pass first brings up to 10 open stamps up to date (`syncPipelineStamps`), which until now only an administrator's read or dispatch did; then it keys at most 10 stamps, works on at most 20 copying rows and copies at most 150 objects, one after another, starting no stamp after 20 seconds and no copy after 50.
+By its own count a pass makes at most 1,500 subrequests and 650 D1 statements, each held by a test and checked against a measured pass; the 650 is under the 800 at which the heartbeat ledger reports a tick (ADR 0161).
+Rows of the registry's current recipe versions take their turns before any other row.
+It reports to the heartbeat ledger on every pass, as `compute-derivatives-store` on the trigger `tick-derivative-store`.
+
+**A briefly unavailable D1.**
+A statement D1 refuses for a reason that passes (an export, a reset, an overload) stops the pass where it is and is counted `later`: no failed turn is counted against a row, in this pass, the daily pass or an administrator's sync.
+
+**Why.**
+On 2026-12-05 the b4 floor canary on 19 datasets left about 19,400 objects to copy: at 50 objects a tick the largest dataset would have been stored nine days later.
+The tick could not be raised, because its jobs' stated D1 bounds already sum past the allowance they share.
+One copy took 0.63 seconds (150 objects in 94 seconds), so the 50-second deadline, not the 150-object cap, ends a pass: 75 to 79 objects, about 4,500 to 4,700 an hour.
+Copies are not made at once here: that needs a ledger of chunks, which is card ST2's.
+
+**What stays.**
+Expiry, the cleanup of ended rows and the checkpoint-map fill stay the daily pass's.
+Every statement of the store, the check of each object by size and entity tag (ETag), and the rule that a row is stored only when every file is in are unchanged.
+
+**Why an amendment and not a new ADR.**
+This ADR is still `proposed`, and decision 9's verdict stands with another place and other numbers.
+The decision that replaces the pass's engine is a new ADR (card ST2), which supersedes decision 9 whole.
+
+**Receipts.**
+`backend/src/services/compute-derivatives.ts` (`runComputeDerivativesStoreCron`, `DERIVATIVE_STORE_CRON`, `derivativeStoreWorstCase`, `derivativeStoreWorstCaseD1`, which replace `runComputeDerivativesTickCron` and the tick's counts named above), `backend/test/compute-derivatives.test.ts`, `backend/test/compute-derivatives-cron.test.ts`.
