@@ -4462,6 +4462,56 @@ describe("the storing pass in its own invocation (ADR 0148 decision 9, as amende
     });
   });
 
+  test("refused rows take turns: a row that stops every pass does not keep the next refused row from its turn (MUTATION: order refused rows by created_at)", async () => {
+    const env = envOf();
+    const [first, second] = await twoCopyingRows();
+    // Both rows are being refused, the older one tried longer ago.
+    for (const [row, hours] of [
+      [first, 3],
+      [second, 2],
+    ] as const) {
+      await sql(
+        env,
+        `UPDATE compute_derivatives SET retry_since = datetime('now', '-4 hours'), retry_cause = 'http_503',
+           last_attempt_at = datetime('now', '-${hours} hours') WHERE key = ?1`,
+        row.key,
+      );
+    }
+    const causes = async () => [
+      (await one(env, `key = '${first.key}'`)).retry_cause,
+      (await one(env, `key = '${second.key}'`)).retry_cause,
+    ];
+    /** One pass the endpoint stops at its first row with `status`, then a minute goes by, as between two ticks. */
+    const stoppedPass = async (status: number) => {
+      refuse(status, 1);
+      const pass = await storePass();
+      expect(pass).toMatchObject({ s3: `http_${status}`, d1: null, pending_rows: 2 });
+      expect(pass.counts).toMatchObject({ later: 1, copied: 0, stored: 0, failed: 0 });
+      standin.clearFailures();
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET last_attempt_at = datetime(last_attempt_at, '-1 minutes') WHERE state = 'copying'",
+      );
+    };
+    // The older row stops the pass: the cause it records says which row the pass worked on.
+    await stoppedPass(500);
+    expect(await causes()).toEqual(["http_500", "http_503"]);
+    // The next pass works on the second row, not on the one that just stopped a pass.
+    await stoppedPass(429);
+    expect(await causes()).toEqual(["http_500", "http_429"]);
+    // And the one after returns to the first.
+    await stoppedPass(408);
+    expect(await causes()).toEqual(["http_408", "http_429"]);
+    // No turn was counted and nothing was copied.
+    for (const row of [first, second]) {
+      expect(await one(env, `key = '${row.key}'`)).toMatchObject({
+        state: "copying",
+        attempts: 0,
+        copied: row.copied,
+      });
+    }
+  });
+
   test("two passes that overlap on one row count each object once, leave the cursor right and delete nothing (MUTATION: advance the count whatever it was read as)", async () => {
     const env = envOf();
     // 1. The storing pass's first copy is held while a second call copies two objects of the same row and ends.
