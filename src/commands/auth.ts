@@ -44,6 +44,7 @@ import {
   printProfileGaps,
   signupAffiliationStep,
 } from "../lib/account-gaps.js";
+import { requireSignedIn } from "../lib/admin-command.js";
 import {
   type ProfilePatchRequest,
   type UploadAccessRequestResponse,
@@ -1404,13 +1405,8 @@ authCommand
 
 /** Exported setup-ssh action handler for use in root-level shortcuts */
 export async function setupSSHAction(options: { force?: boolean }): Promise<void> {
-  // Check authentication
-  if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' first to authenticate");
-    return;
-  }
+  // Nothing can be set up for nobody: say so and exit 1.
+  if (!requireSignedIn()) return;
 
   const config = getConfig();
 
