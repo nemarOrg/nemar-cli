@@ -31,7 +31,13 @@ import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
 const VERSION = new TextDecoder()
   .decode(Bun.spawnSync(["git", "annex", "version", "--raw"]).stdout)
   .trim();
-console.log(`[dataset-update-copy-cli] git-annex ${VERSION}`);
+const GATED = Bun.spawnSync(["git", "annex", "verifyremote", "--help"], {
+  stdout: "ignore",
+  stderr: "ignore",
+}).success;
+console.log(
+  `[dataset-update-copy-cli] git-annex ${VERSION}, gate ${GATED ? "present" : "absent: the not-vouched-for test is skipped, it needs git-annex 10.20261113 or later (the unverified-remote gate)"}`,
+);
 
 const REGION = "us-east-2";
 const BUCKET = "nemar";
@@ -219,6 +225,7 @@ async function publishedClone(
   id: string,
   mode: CredentialMode,
   remotes: "nemar-s3" | "none" = "nemar-s3",
+  options: { recordedBucket?: string; cloneName?: string } = {},
 ) {
   MODE[id] = mode;
   const dummy = { AWS_ACCESS_KEY_ID: KEY_FIRST, AWS_SECRET_ACCESS_KEY: SECRET };
@@ -245,20 +252,25 @@ async function publishedClone(
   await sh(work, ["git", "add", "."]);
   await sh(work, ["git", "commit", "-q", "-m", "snapshot 1.0.0"]);
   if (remotes === "nemar-s3") {
-    await initS3Remote(work, id, dummy);
+    await initS3Remote(work, id, options.recordedBucket ?? BUCKET, dummy);
     await sh(work, ["git", "annex", "copy", "--to", "nemar-s3", "."], dummy);
   }
   const bare = join(scratch.root, "gh", `${id}.git`);
   await sh(scratch.root, ["git", "init", "-q", "--bare", "-b", "main", bare]);
   await sh(work, ["git", "push", "-q", bare, "main", "git-annex"]);
-  const out = join(scratch.root, `clone-${id}`);
+  const out = join(scratch.root, options.cloneName ?? `clone-${id}`);
   const cloned = await nemar(scratch.root, ["dataset", "clone", id, "-o", out]);
   expect(cloned.code, cloned.log).toBe(0);
   return { bare, out };
 }
 
-/** nemar-s3 at the stand-in, under the dataset's prefix, enabled in every clone. */
-async function initS3Remote(work: string, id: string, dummy: Record<string, string>) {
+/** nemar-s3 at the stand-in in `bucket`, under the dataset's prefix, enabled in every clone. */
+async function initS3Remote(
+  work: string,
+  id: string,
+  bucket: string,
+  dummy: Record<string, string>,
+) {
   await sh(
     work,
     [
@@ -268,14 +280,14 @@ async function initS3Remote(work: string, id: string, dummy: Record<string, stri
       "nemar-s3",
       "type=S3",
       "encryption=none",
-      `bucket=${BUCKET}`,
+      `bucket=${bucket}`,
       `fileprefix=${id}/objects/`,
       `datacenter=${REGION}`,
       "signature=v4",
       "autoenable=true",
       "protocol=http",
       "partsize=1GiB",
-      `publicurl=https://${BUCKET}.s3.${REGION}.amazonaws.com`,
+      `publicurl=https://${bucket}.s3.${REGION}.amazonaws.com`,
       "host=127.0.0.1",
       `port=${port}`,
       "requeststyle=path",
@@ -482,7 +494,10 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
 
   test("a copy that fails on one file: exit 1, no branch on origin, no pull request; the finish it names works", async () => {
     const id = "nm099913";
-    const { bare, out } = await publishedClone(id, "issue");
+    // A space and a quote in the clone's path, so the printed command must quote the paths it reads.
+    const { bare, out } = await publishedClone(id, "issue", "nemar-s3", {
+      cloneName: `clone ${id} o'q`,
+    });
     const files = addRecordings(out, 2);
     const prsBefore = prCreates().length;
     // The first new object goes through, the second is refused (and git-annex's own retry of it).
@@ -510,6 +525,7 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(again.log).toContain("No changes detected.");
     const printed = /^ {4}(nemar dataset push --pr .+)$/m.exec(r.log)?.[1] as string;
     expect(printed, r.log).toBeDefined();
+    expect(printed).toContain(join(out, ".git", "nemar-update-pr-body").replaceAll("'", `'\\''`));
     const body = readFileSync(join(out, ".git", "nemar-update-pr-body"), "utf8");
     expect(body.startsWith(DESCRIPTION)).toBe(true);
     // A path in a code span: pasted inside double quotes, it would be run as a command.
@@ -592,4 +608,54 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(r.log).toContain("The S3 copies are not recorded on GitHub yet");
     expect(await originRef(bare, "refs/heads/git-annex")).toBe(annexBefore);
   }, 240_000);
+
+  test("the branch refused by origin after the copy: exit 1, no pull request, and the finishing command", async () => {
+    const id = "nm099920";
+    const { bare, out } = await publishedClone(id, "issue");
+    const files = addRecordings(out, 1);
+    const hook = join(bare, "hooks", "pre-receive");
+    writeFileSync(
+      hook,
+      '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/heads/update/*) echo "test hook: update branches refused" >&2; exit 1;; esac; done\nexit 0\n',
+    );
+    chmodSync(hook, 0o755);
+    const prsBefore = prCreates().length;
+    const r = await update(out);
+    expect(prCreates(), r.log).toHaveLength(prsBefore);
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toContain("Push failed");
+    expect(r.log).toContain("The branch was not pushed to GitHub.");
+    expect(r.log).toMatch(
+      /^ {4}nemar dataset push --pr -t "\$\(cat '[^']+\/nemar-update-pr-title'\)" -b "\$\(cat '[^']+\/nemar-update-pr-body'\)"$/m,
+    );
+    expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
+    // The copy ran first, as in every update that holds credentials.
+    await expectAtStandinWithSize(id, out, files);
+  }, 240_000);
+
+  test.skipIf(!GATED)(
+    "nemar-s3 records another bucket than the backend names: not vouched for, exit 1 before any commit (needs the gate)",
+    async () => {
+      const id = "nm099921";
+      const { bare, out } = await publishedClone(id, "issue", "nemar-s3", {
+        recordedBucket: "elsewhere",
+      });
+      addRecordings(out, 1);
+      const head = await sh(out, ["git", "rev-parse", "HEAD"]);
+      const prsBefore = prCreates().length;
+      const putsBefore = standin.opCount("PutObject");
+      const r = await update(out);
+      expect(prCreates(), r.log).toHaveLength(prsBefore);
+      expect(r.code, r.log).toBe(1);
+      expect(r.log).toContain("bucket is elsewhere, expected nemar");
+      expect(r.log).toContain("NEMAR did not vouch for the data remote.");
+      expect(r.log).toContain(
+        "No commit was made, and nothing was sent to S3 or pushed to GitHub.",
+      );
+      expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
+      expect(standin.opCount("PutObject")).toBe(putsBefore);
+      expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
+    },
+    240_000,
+  );
 });
