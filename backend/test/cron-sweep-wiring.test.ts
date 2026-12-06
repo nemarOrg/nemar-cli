@@ -1102,3 +1102,41 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
     }
   });
 });
+
+// The owed GitHub removals (#2196): a daily job whose name carries neither "sweep" nor "Cron", so
+// the discovery above never sees it and its wiring is pinned here. It WRITES to GitHub (removes a
+// collaborator, deletes an invitation) on repositories of the shared nemarDatasets organization, so
+// it is production-only twice over: inside the daily production-only block, and refusing on its own
+// (cron-dev-safety.test.ts and collaborator-removal-cancels-invitation.test.ts prove the second at
+// run time).
+describe("performOwedGithubRemovals is wired production-only, on the daily tick", () => {
+  const NAME = "performOwedGithubRemovals";
+
+  test("is called exactly once in scheduled(), inside the prod-only block", () => {
+    expect(callCount(allCode, NAME)).toBe(1);
+    expect(callCount(prodOnlyCode, NAME)).toBe(1);
+  });
+
+  test("reports under its heartbeat id, with the raw job inside beat and the handler after it", () => {
+    const body = waitUntilBody(prodOnlyCode, `beat("github-removals-owed"`);
+    expect(body).toMatch(
+      /beat\("github-removals-owed",\s*\(\)\s*=>\s*performOwedGithubRemovals\(env\)\)/,
+    );
+    // The handler is chained AFTER beat: a `.catch` inside it would record every failure as ok.
+    expect(body).toMatch(/performOwedGithubRemovals\(env\)\)\s*\.catch\(/);
+  });
+
+  test("it is NOT in DEV_CRON_ALLOWLIST", () => {
+    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
+    expect(allowlist).not.toContain(NAME);
+    expect(allowlist).not.toContain("github-removals-owed");
+  });
+
+  test("the function refuses outside exact production before it touches the database", () => {
+    const source = readFileSync(join(SERVICES_DIR, "github-removals-owed.ts"), "utf8");
+    const body = source.slice(source.indexOf("export async function performOwedGithubRemovals"));
+    const refusal = body.indexOf("if (!isExactProduction(env))");
+    expect(refusal).toBeGreaterThan(-1);
+    expect(refusal).toBeLessThan(body.indexOf("env.DB"));
+  });
+});
