@@ -86,28 +86,16 @@ export {
   addCollaborator,
   addCollaboratorToAllRepos,
   computeCollaboratorActions,
-  deleteRepoInvitation,
-  isOrgOwnerRefusal,
   listDirectCollaborators,
   listOrgAdmins,
-  listRepoInvitations,
-  lookupGitHubUserId,
-  putPushCollaborator,
-  readDirectCollaborators,
   reconcileCollaborators,
   removeCollaborator,
   removeCollaboratorFromAllRepos,
-  roleCanPush,
 } from "./github/collaborators";
 export type {
   CollaboratorActions,
   CollaboratorReconcileResult,
   DirectCollaborator,
-  GitHubUserIdLookup,
-  GrantAuth,
-  GrantWriteOutcome,
-  ListRead,
-  RepoInvitation,
 } from "./github/collaborators";
 export {
   commitEnrichmentWithBidsignore,
