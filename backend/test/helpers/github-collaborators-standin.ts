@@ -2,8 +2,8 @@
  * A stateful GitHub stand-in for one repository's collaborators and invitations (#2196).
  *
  * Bun.serve on 127.0.0.1, reached only through `NEMAR_GITHUB_API_URL`. It keeps what GitHub would
- * keep (accounts, direct collaborators, repository invitations) and answers the five endpoints the
- * collaborator grant uses, so a test can arrange a state, call the real route, and then read both
+ * keep (accounts, direct collaborators, repository invitations) and answers the six endpoints the
+ * collaborator grant and its removal use, so a test can arrange a state, call the real route, and then read both
  * what the route was told and what it asked for.
  *
  * `collaborators(repo)` and `invitations(repo)` return the stored entries themselves, so a test can
@@ -276,6 +276,17 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
         const at = items.findIndex((i) => String(i.id) === tail);
         if (at < 0) return json({ message: "Not Found" }, 404);
         items.splice(at, 1);
+        return new Response(null, { status: 204 });
+      }
+
+      if (req.method === "DELETE" && kind === "collaborators" && tail) {
+        // The strict reading of what is not measured: removing a collaborator removes the direct
+        // collaborator and leaves every invitation where it was. 204 either way, as GitHub
+        // answers for a login that is not a collaborator.
+        const found = findLogin(decodeURIComponent(tail));
+        const items = list(collaborators, repo);
+        const at = found ? items.findIndex((c) => c.id === found[1]) : -1;
+        if (at >= 0) items.splice(at, 1);
         return new Response(null, { status: 204 });
       }
 
