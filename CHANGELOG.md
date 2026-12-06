@@ -18,17 +18,17 @@ earlier releases are described only by their generated notes.
 **What a script can observe.**
 Three changes reach a script's exit status, all from the deposit-path epic (#2911):
 
-- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1; it printed `Error: Not authenticated` and exited 0 (#2918).
-- `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: on a failed data copy, a failed size check, or a git-annex branch GitHub refused (#2944).
+- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` (on standard error for `nemar admin ... --json`); earlier releases printed a similar message and, from most of these commands, exited 0. `nemar sandbox` also exits 1 when its prerequisite check fails or `gh` is not signed in. `nemar auth status` still exits 0 (#2918).
+- `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: before the commit, when the upload credentials fail with anything but a 403 or `nemar-s3` cannot be set up (no commit is made); after it, on a failed data copy, a failed size check, or a git-annex branch GitHub refused after the data was copied (#2944). A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
 - An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
 
 ### Changed
 
 - **An upload or a push checks every annexed file's size at the S3 remote before it completes (#2924, #2940, #2953; #1934, #941).**
   The copy lists the dataset's own prefix once before it copies, and a file the location log records at the remote that the listing shows at another size, or not at all, is withdrawn from the log and sent again, once per run.
-  After the copy the prefix is listed again; a file still not there at the size its annex key declares fails the run with `S3 upload failed the size check:` (`S3 push failed` from `nemar dataset push` and `update`), names the file with both sizes, and asks the person to write to support@nemar.org, since re-running will not repair it.
+  If the run sent anything, the prefix is listed again after the copy; a file still not there at the size its annex key declares fails the run with `S3 upload failed the size check:` (`S3 push failed` from `nemar dataset push` and `update`), names the file with both sizes, or as not at the remote, and asks the person to write to support@nemar.org, since re-running will not repair it.
   Nothing is pushed to GitHub after a failed size check.
-  After the remote is set up, the copy asks S3 only for object writes and `ListObjectsV2` of `<id>/objects/`: no `HeadObject`, no `git annex copy` without `--fast`, no `fsck --from`; whether a recorded key is at the remote is decided by that one listing (ADR 0169, "Recorded keys are judged by one listing of the dataset's prefix", which replaces ADR 0094's check of recorded files and leaves its save-step skip standing).
+  After the remote is set up, the copy asks S3 only for object writes and `ListObjectsV2` of `<id>/objects/`, plus, once per clone when git-annex has not verified `nemar-s3`, a `ListObjectsV2` of `<id>/objects/annex-uuid` (`max-keys=1`) and a `GetObject` of that marker, all inside the dataset's prefix: no `HeadObject`, no `git annex copy` without `--fast`, no `fsck --from`; whether a recorded key is at the remote is decided by that one listing (ADR 0169, "Recorded keys are judged by one listing of the dataset's prefix", which replaces ADR 0094's check of recorded files and leaves its save-step skip standing).
   A credential that may list only its own prefix is then enough for every upload and push after set-up; narrowing the session policy is ADR 0165 ("Session credentials list only their own prefix", proposed, the owner's decision), and this release does not change it.
   The only skip is the six-hour size-check stamp, for an upload with nothing to copy; the recorded-check stamp is retired.
   A push with AWS credentials from the environment rather than NEMAR's says that object sizes were NOT checked, and why.
@@ -46,7 +46,7 @@ Three changes reach a script's exit status, all from the deposit-path epic (#291
 - **A corrupt `config.json` is reported before any command runs (#2914).**
   The two lines name the file, what is wrong with it, and how to move it aside; every command but `nemar doctor` and `nemar completion bash|zsh|fish` exits 1, and no command reports it as a network failure any more.
 - **A file that outlasts a credential lease is named (#2943).**
-  After two refusals with nothing delivered, the copy names the largest pending file with its size and the lease length (`The upload credential expired during the copy twice in a row with no file delivered`), or says how far into the lease the refusal came, or that the clock looks wrong; the credentials line states the lease (`Upload credentials received (expires in 2 h)`).
+  After two refusals with nothing delivered, the copy names the largest pending file with its size; only when the refusal came in the last tenth of the lease does it give the lease length and say the file outlasted it (`The upload credential expired during the copy twice in a row with no file delivered`). An earlier refusal says how far into the lease it came and asks for the clock to be checked, credentials expired on arrival point to the clock, and a lease with no stated expiration is called of unknown length; the credentials line states the lease (`Upload credentials received (expires in 2 h)`).
 
 ## 0.10.72 - 2026-12-06
 
