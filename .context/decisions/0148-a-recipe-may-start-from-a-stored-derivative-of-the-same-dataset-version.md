@@ -117,6 +117,8 @@ A source object that is gone still fails its row at once (`source_missing`), and
 
 **A stalled pass.**
 A pass that had work and made no progress (nothing copied, stored or failed, and either a stop or a row still pending) leaves the job's heartbeat as it was, so a store stalled for 91 minutes reads `late` at the next daily check (ADR 0161, the amendment of the same date).
+A lone refused row keeps that alarm up, deliberately, and it can stand for weeks: a row refused for the object's own reason (a 404 on its only pending object) never ends `copy_failed` while no other row has been stored since, a row with a deterministic fault of the endpoint's class never fails at all, and neither has a ceiling, so the job reads `late` until the results' retention (30 days by default) ends the row `source_missing`.
+An operator reads the row's `retry_since` and `retry_cause`, then uses the administrator's retry of follow-up #2903 or waits for the retention.
 
 **A briefly unavailable D1.**
 A statement D1 refuses for a reason that passes (an export, a reset, an overload) stops the pass where it is and is counted `later`: no failed turn is counted against a row, in this pass, the daily pass or an administrator's sync.

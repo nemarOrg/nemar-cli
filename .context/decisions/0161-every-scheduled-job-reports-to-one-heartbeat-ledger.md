@@ -125,6 +125,8 @@ The trigger's heartbeat is written on every tick, as every trigger's is, so `tic
 The job reports `ok` for an idle pass and for a pass that made progress.
 A pass that had work and made no progress (nothing copied, stored or failed, and either a stop by D1 or by the copy endpoint, or a row still pending) returns `BEAT_SKIPPED` and leaves the job's row as it was, so after 91 minutes of such passes the daily check reads the job `late` on the tracking issue.
 A stall is not reported `failed`: one D1 refusal at the moment of the check would open the issue.
+The `late` reading is deliberate and can stand for weeks: one refused row that never copies, with no other row stored since (an object's own refusal, such as a 404 on its only pending object, or a deterministic fault of the endpoint's class), makes every pass skip its heartbeat until the results' retention (30 days by default) ends the row `source_missing`, and no ceiling ends it sooner.
+An operator reads the row's `retry_since` and `retry_cause`, then uses the administrator's retry of follow-up #2903 or waits for the retention.
 A pass that D1 stopped returns before it reads the backlog, so it never writes the `store_backlog` warning; its line's `d1` and, after 91 minutes, the `late` job say so.
 A pass that the copy endpoint stopped still reads the backlog, and its line says by what (`s3=`).
 

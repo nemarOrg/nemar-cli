@@ -39,6 +39,8 @@ What an operator checks after the deploy, read-only:
 2. A job that finishes after the deploy has a derivative row within 5 minutes of its end, with no pipeline status read in between.
 3. `GET /admin/heartbeats` shows `tick-derivative-store` and `compute-derivatives-store` `on_time`, the job's `last_d1_statements` at or under 650, and no tick of `* * * * *` over 800 statements.
 4. A store with work copying nothing for 91 minutes reads `late`: `compute-derivatives-store` is then `late` on `GET /admin/heartbeats` and on the heartbeat tracking issue after the next daily check, while `tick-derivative-store` stays `on_time`. The pass's line says why (`d1=`, `s3=`, or `pending_rows` with `copied=0`).
+   One refused row alone can hold the job `late` for weeks, and that is deliberate: with no other row stored since, a row refused for its object's own reason (a 404 on its only pending object) never ends `copy_failed`, and a row with a deterministic fault of the endpoint's class never fails, until the results' retention (30 days by default) ends it `source_missing`.
+   Read the row's `retry_since` and `retry_cause`, then use the administrator's retry of follow-up #2903 or wait for the retention; no ceiling ends the row sooner.
 
 ### Changed
 
