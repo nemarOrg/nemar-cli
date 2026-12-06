@@ -456,7 +456,7 @@ describe("file names that are printed", () => {
     const { dir, targets } = await stranded("get-hint-many", ["a.edf", "b.edf"]);
     const { text } = await transfer(dir, targets);
     expect(text).toContain(
-      "2 of them have no content in this repository, so they cannot be uploaded from here",
+      "2 of the missing files have no content in this repository, so they cannot be uploaded from here",
     );
     expect(text).toContain("Fetch them with `git annex get --not --in nemar-s3`, then re-run");
     // And that command, run for real, selects those two files and no other. Nothing can be
@@ -478,7 +478,7 @@ describe("file names that are printed", () => {
     const { dir, targets } = await stranded("get-hint-one", ["it's a file.edf"]);
     const { text } = await transfer(dir, targets);
     expect(text).toContain(
-      "1 of them has no content in this repository, so it cannot be uploaded from here",
+      "1 of the missing files has no content in this repository, so it cannot be uploaded from here",
     );
     expect(text).toContain("Fetch it with `git annex get -- 'it'\\''s a file.edf'`, then re-run");
   });
@@ -503,8 +503,9 @@ describe("file names that are printed", () => {
 });
 
 describe("what the step says while it works", () => {
-  test("one recorded file is checked with a spinner that counts it correctly", async () => {
-    // Guards the wording for a single file: "1 data file", not "1 data files" or "are".
+  test("one recorded file is confirmed by the listing in words that count it correctly", async () => {
+    // Guards the wording for a single file: "1 data file", not "1 data files" or "are", and
+    // that the remote is not asked about it file by file.
     const { dir, targets } = await dataset("one-file", { "a.edf": 3_000 });
     expect(
       (
@@ -519,8 +520,11 @@ describe("what the step says while it works", () => {
     const { value, text } = await transfer(dir, targets);
 
     expect(value.status).toBe("ok");
-    expect(text).toContain("Checking the S3 remote for 1 data file...");
+    expect(text).toContain(
+      "The listing of the S3 remote covered 1 object; it confirmed the 1 data file already recorded there, with no request per file.",
+    );
     expect(text).not.toContain("1 data file are");
+    expect(text).not.toContain("Checking the S3 remote");
   });
 
   test("with nothing annexed there is no spinner at all", async () => {

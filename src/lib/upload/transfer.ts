@@ -29,8 +29,6 @@ import { displayName, isPrintableInCommand } from "../display-name.js";
 import { acceptGitHubInvitation, configureGitHubRemote } from "../git-annex/github.js";
 import { PRIME_MIN_FILE_BYTES, primeIndexStat } from "../git-annex/index-prime.js";
 import {
-  ADD_CHUNK_MAX_PATHS,
-  chunkAddTargets,
   configureLargefiles,
   ensureGitAnnexInitialized,
   gitAnnexAdd,
@@ -60,30 +58,24 @@ import {
   toS3Credentials,
 } from "../git-annex/s3-remote.js";
 import {
-  type CopyOutcome,
   type OutputState,
-  type RemoteHoldsOutcome,
   batchSetKeysAbsent,
   batchSetKeysPresent,
-  checkRemoteHolds,
   copyPathsToAnnexRemote,
   getRemoteUuid,
   listAnnexedKeys,
 } from "../git-annex/transfer.js";
 import {
-  RECORDED_CHECK_VALID_TEXT,
+  SIZE_CHECK_VALID_TEXT,
   type UploadProgress,
-  clearRecordedChecked,
   clearSizeChecked,
   clearStepCompleted,
   fingerprintAnnexedFiles,
   hasFileListChanged,
   initUploadProgress,
-  isRecordedCheckFresh,
   isSizeCheckFresh,
   isStepCompleted,
   markFileUploaded,
-  markRecordedChecked,
   markSizeChecked,
   markStepCompleted,
   writeUploadProgress,
@@ -783,16 +775,14 @@ export interface UploadSummaryExtras {
    * found at the remote already. Defaults to `confirmed`.
    */
   sent?: number;
-  /** Files the location log recorded at the remote that were missing there and were sent again. */
-  resent?: number;
-  /** Recorded files whose content is not in this repository, checked with `git annex fsck`. */
-  recordedNoLocal?: number;
-  /** True when the recorded files were not asked about, because a recent check covered them. */
-  recordedCheckSkipped?: boolean;
   /** How much of git-annex's output for the files sent as new could be used; default `understood`. */
   output?: OutputState;
-  /** The same for the check of the recorded files. */
-  recordedOutput?: OutputState;
+  /**
+   * The size check's state (`SizeCheckSummary.state`). `fresh` means no listing was read in this
+   * run, so the files already recorded are said to be recorded and not checked again, never to
+   * be at the remote. Default `listed`.
+   */
+  sizeCheck?: SizeCheckSummary["state"];
 }
 
 /** Why a count git-annex printed cannot be trusted, in words. */
@@ -807,15 +797,15 @@ function whyUnknown(state: OutputState): string {
  * of copy records: `total` annexed files are now recorded at the remote, of which
  * `attempted` were not recorded before this run and were copied, and `confirmed` of those
  * were reported as successful copies by git-annex. The rest, `total - attempted`, were
- * already recorded and were checked (see {@link UploadSummaryExtras}) unless a recent
- * check made this run skip that.
+ * already recorded, and the listing the caller states beside this line (`formatSizeCheck`)
+ * showed each of them at the size its key declares. When no listing was read because a fresh
+ * size-check stamp covered the same files (`sizeCheck` is `fresh`, which only a run with nothing
+ * to copy can be), they are said to be recorded at the remote and not checked again, with the
+ * stamp's reason in the same sentence: this run has no evidence that they are there.
  *
  * It says what was done and no more. "Uploaded" is used only when git-annex reported
- * transferring every file it was given; a count git-annex could not give, or a check whose
- * output was not understood, is said to be unknown rather than rounded to the good case.
- * "Recorded", not "verified": the evidence for a file sent now is S3's acknowledged,
- * MD5-checked PUT and for one already recorded git-annex's own presence check against the
- * remote in this run, and neither is a bucket listing.
+ * transferring every file it was given; a count git-annex could not give is said to be
+ * unknown rather than rounded to the good case.
  * Pure; exported for unit tests.
  */
 export function formatUploadSummary(
@@ -825,80 +815,39 @@ export function formatUploadSummary(
   extras: UploadSummaryExtras = {},
 ): string {
   if (total === 0) return "No annexed data files, so nothing was copied to S3";
-  const resent = extras.resent ?? 0;
-  const noLocal = extras.recordedNoLocal ?? 0;
   const sent = extras.sent ?? confirmed;
-  const skipped = extras.recordedCheckSkipped === true;
   const copyOutput = extras.output ?? "understood";
-  const checkOutput = extras.recordedOutput ?? "understood";
   const recorded = Math.max(0, total - attempted);
 
-  if (attempted === 0 && resent === 0) {
-    if (skipped) {
-      return `All ${total} data files are recorded at the S3 remote; not checked again, because these files and their annex keys passed a check at this destination within the last ${RECORDED_CHECK_VALID_TEXT}`;
-    }
-    if (checkOutput !== "understood") {
-      return `All ${total} data files are recorded at the S3 remote (${whyUnknown(checkOutput)}, so what its check found is unknown)`;
-    }
-    let how: string;
-    if (noLocal === 0) how = total === 1 ? "git-annex checked it" : "git-annex checked each one";
-    else if (noLocal >= total) {
-      how =
-        total === 1
-          ? "it has no local content, so it was checked with git-annex fsck"
-          : "none has local content, so git-annex fsck checked them";
-    } else {
-      how = `${total - noLocal} checked by git-annex copy, ${noLocal} without local content checked with git-annex fsck`;
+  if (attempted === 0) {
+    if (extras.sizeCheck === "fresh") {
+      return total === 1
+        ? `The 1 data file is recorded at the S3 remote and was not checked again, because it and its annex key passed the size check at this destination within the last ${SIZE_CHECK_VALID_TEXT}`
+        : `All ${total} data files are recorded at the S3 remote and were not checked again, because these files and their annex keys passed the size check at this destination within the last ${SIZE_CHECK_VALID_TEXT}`;
     }
     return total === 1
-      ? `The 1 data file is already at the S3 remote (${how}; nothing to copy)`
-      : `All ${total} data files are already at the S3 remote (${how}; nothing to copy)`;
+      ? "The 1 data file is already at the S3 remote (nothing to copy)"
+      : `All ${total} data files are already at the S3 remote (nothing to copy)`;
   }
 
   const parts: string[] = [];
-  if (attempted > 0) {
-    const files = countDataFiles(attempted);
-    const hedge =
-      copyOutput !== "understood"
-        ? `${whyUnknown(copyOutput)}, so how many it transferred is unknown; the location log is what shows them recorded`
-        : confirmed < attempted
-          ? `git-annex confirmed ${confirmed} of ${attempted}; the rest are recorded in the location log`
-          : confirmed > attempted
-            ? `git-annex reported ${confirmed} successful copies for ${attempted} files`
-            : sent < attempted
-              ? `git-annex reported transferring ${sent}`
-              : "";
-    parts.push(
-      hedge
-        ? `${files} not yet recorded at the S3 remote ${wasWere(attempted)} copied (${hedge})`
-        : `Uploaded ${files} to S3`,
-    );
-  } else {
-    parts.push("Sent no new files to S3");
-  }
-  if (recorded > 0) {
-    if (skipped) {
-      parts.push(
-        `${recorded} already recorded at the remote ${wasWere(recorded)} not checked again, because these files and their annex keys passed a check at this destination within the last ${RECORDED_CHECK_VALID_TEXT}`,
-      );
-    } else if (checkOutput !== "understood") {
-      parts.push(
-        `${recorded} ${wasWere(recorded)} already recorded at the remote (${whyUnknown(checkOutput)}, so what its check found is unknown)`,
-      );
-    } else {
-      const present = Math.max(0, recorded - noLocal - resent);
-      if (present > 0) parts.push(`${present} ${wasWere(present)} already at the remote`);
-      if (noLocal > 0) {
-        parts.push(
-          `${noLocal} recorded ${noLocal === 1 ? "file" : "files"} with no local content ${wasWere(noLocal)} checked with git-annex fsck`,
-        );
-      }
-      if (resent > 0) {
-        const verb = wasWere(resent);
-        parts.push(`${resent} ${verb} recorded but missing at the remote and ${verb} sent again`);
-      }
-    }
-  }
+  const files = countDataFiles(attempted);
+  const hedge =
+    copyOutput !== "understood"
+      ? `${whyUnknown(copyOutput)}, so how many it transferred is unknown; the location log is what shows them recorded`
+      : confirmed < attempted
+        ? `git-annex confirmed ${confirmed} of ${attempted}; the rest are recorded in the location log`
+        : confirmed > attempted
+          ? `git-annex reported ${confirmed} successful copies for ${attempted} files`
+          : sent < attempted
+            ? `git-annex reported transferring ${sent}`
+            : "";
+  parts.push(
+    hedge
+      ? `${files} not yet recorded at the S3 remote ${wasWere(attempted)} copied (${hedge})`
+      : `Uploaded ${files} to S3`,
+  );
+  if (recorded > 0) parts.push(`${recorded} ${wasWere(recorded)} already at the remote`);
   parts.push("all recorded at the remote");
   return parts.join("; ");
 }
@@ -912,18 +861,13 @@ export interface S3CopyPlan {
   /** Bounded copy batches needed for those pending paths. */
   copyBatchCount: number;
   /**
-   * The ones the log already records. Unless `recordedCheckSkipped`, the remote itself is
-   * asked about each, after the pending copy, and any it has lost are sent again or, with
-   * no local content to send, reported missing.
+   * The ones the log records at the remote after the listing was reconciled with it: the
+   * listing showed each at the size its key declares (or a fresh size-check stamp covers them).
+   * The remote is not asked about them one by one.
    */
   recorded: number;
-  /**
-   * Of `recorded`, the ones whose content is not in this repository. `git annex copy`
-   * cannot check those, so they are asked with `git annex fsck --fast --from`.
-   */
-  recordedNoLocal: number;
-  /** True when a recent check of these recorded files and annex keys means they are not asked again. */
-  recordedCheckSkipped: boolean;
+  /** Objects in the listing the plan was made from, or null when a fresh stamp spared it. */
+  listedObjects: number | null;
   /** Data files at or under the size threshold that the annex did not take; see {@link SmallNotAnnexed}. */
   smallNotAnnexed: SmallNotAnnexed;
   /** What the listing taken before the copy changed in the location log; see {@link LogReconcile}. */
@@ -1007,23 +951,8 @@ export type S3CopyOutcome =
       confirmed: number;
       /** Of `attempted`, the ones git-annex reported transferring rather than finding there. */
       sent: number;
-      /** Recorded at the remote by the log but missing there, and sent again. */
-      resent: number;
-      /** Recorded files with no content here, whose presence was asked with `git annex fsck`. */
-      recordedNoLocal: number;
-      /** The recorded files were not asked about, because a recent check covered them. */
-      recordedCheckSkipped: boolean;
       /** How much of git-annex's output for the new files could be used. */
       output: OutputState;
-      /** The same for the check of the recorded files. */
-      recordedOutput: OutputState;
-      /**
-       * Every annexed file was sent or asked about in THIS run and git-annex's output
-       * for all of it was understood: the one state worth stamping as a passed check.
-       */
-      remoteConfirmed: boolean;
-      /** Fingerprint of the target and annexed path/key set, or null if keys/identity are unavailable. */
-      recordedCheckFingerprint: string | null;
       /** What the comparison of every annexed key with one listing of the remote found. */
       sizeCheck: SizeCheckSummary;
       /** What the listings of this run changed in the location log, in files. */
@@ -1060,12 +989,13 @@ export type S3CopyOutcome =
       notLocal: string[];
       /**
        * False when the walk that finds `notLocal` failed, so it holds only the files known
-       * to have no content here (the ones `fsck` asked about) and may be short.
+       * to have no content here (the ones whose record the listing withdrew) and may be short.
        */
       notLocalKnown: boolean;
       /**
-       * Of `missing`, the ones the log recorded at the remote and `fsck` reported it no
-       * longer holds. `fsck` can also strike a key because the remote could not be read.
+       * Of `missing`, the ones the log recorded at the remote, which a complete listing did not
+       * show at the size their key declares, and whose content is not here to send again: their
+       * records were withdrawn. Never decided from a listing that could not be read in full.
        */
       lostAtRemote: string[];
       /** What this run changed in the location log; a withdrawn record stays withdrawn. */
@@ -1092,8 +1022,9 @@ export function changedNothing(changes: LogChanges): boolean {
 /**
  * What a run that did not end `ok` changed in the location log, one sentence each: the files
  * withdrawn and sent again, those withdrawn and not sent because their content is not here (with
- * the `git annex get` that fetches them, unless `getHint` is false because the caller already
- * prints it), those withdrawn and not yet sent, and those recorded from a listing without sending.
+ * the `git annex get` that fetches them; when `getHint` is false the caller prints its own line
+ * saying they have no content here and how to fetch them, so this one says only that they were
+ * not sent), those withdrawn and not yet sent, and those recorded from a listing without sending.
  * Empty when nothing changed. Pure; exported for the push and for unit tests.
  */
 export function describeLogChanges(
@@ -1117,12 +1048,10 @@ export function describeLogChanges(
   const noContent = changes.noContent.length;
   if (noContent > 0) {
     const command = fetchCommand(changes.noContent);
-    const fetch =
-      options.getHint === false
-        ? ""
-        : `: fetch ${noContent === 1 ? "it" : "them"} with \`${command}\`, then re-run`;
     lines.push(
-      `${files(noContent)} withdrawn from the location log ${wasWere(noContent)} not sent, because ${noContent === 1 ? "its" : "their"} content is not in this repository${fetch}.`,
+      options.getHint === false
+        ? `${files(noContent)} withdrawn from the location log ${wasWere(noContent)} not sent.`
+        : `${files(noContent)} withdrawn from the location log ${wasWere(noContent)} not sent, because ${noContent === 1 ? "its" : "their"} content is not in this repository: fetch ${noContent === 1 ? "it" : "them"} with \`${command}\`, then re-run.`,
     );
   }
   const unsent = changes.withdrawn - changes.sentAgain - noContent;
@@ -1178,6 +1107,24 @@ export function describeLogAfterUnverified(changes: LogChanges, remote: string):
 }
 
 /**
+ * What an incomplete run says of the files it calls lost at the remote (`lostAtRemote`): a
+ * complete listing did not show them at the size their annex key declares. It says nothing of their
+ * content: the line after it says they have no content in this repository and gives the command
+ * to fetch it. Pure; exported for the push and for unit tests.
+ */
+export function describeLostAtRemote(lost: number, remote = "the S3 remote"): string {
+  return `The listing of ${remote} does not show ${lost === 1 ? "1 of the missing files at the size its annex key declares" : `${lost.toLocaleString("en-US")} of the missing files at the size their annex keys declare`}.`;
+}
+
+/**
+ * "1 of the missing files has", "At least 3 of the missing files have": the subject of the line
+ * that says which missing files have no content in this repository.
+ */
+function missingWithoutContent(n: number, known: boolean): string {
+  return `${known ? "" : "At least "}${n.toLocaleString("en-US")} of the missing files ${n === 1 ? "has" : "have"}`;
+}
+
+/**
  * The reconcile's part of a success line, or "" when it changed nothing. Pure; exported for the
  * push's line and for unit tests.
  */
@@ -1224,13 +1171,12 @@ export interface SizeCheckSummary {
 export const UNSIZED_REASON = "the size check reads no size from the annex key";
 
 /**
- * The size check's part of a success line. Pure; exported for unit tests.
+ * The size check's part of a success line: "" when nothing is annexed, and when a fresh stamp
+ * spared the listing, because `formatUploadSummary` then says so in its own sentence. Pure;
+ * exported for unit tests.
  */
 export function formatSizeCheck(check: SizeCheckSummary): string {
-  if (check.state === "nothing_annexed") return "";
-  if (check.state === "fresh") {
-    return `sizes at the remote not listed again, because these files and their annex keys passed the size check at this destination within the last ${RECORDED_CHECK_VALID_TEXT}`;
-  }
+  if (check.state === "nothing_annexed" || check.state === "fresh") return "";
   const files = (n: number) => (n === 1 ? "1 file" : `${n.toLocaleString()} files`);
   const unsized =
     check.unsized > 0 ? `, ${files(check.unsized)} could not be (${UNSIZED_REASON})` : "";
@@ -1270,7 +1216,7 @@ function describeFileSize(bytes: number): string {
 export const LEASE_RAN_OUT_FRACTION = 0.9;
 
 /**
- * Why a batch or a recorded-file check stopped after its credential was refused twice with
+ * Why a copy batch stopped after its credential was refused twice with
  * nothing delivered, naming the largest file in it, with its size when it is known (never a
  * made-up zero), and ending with git-annex's own error.
  *
@@ -1282,7 +1228,7 @@ export const LEASE_RAN_OUT_FRACTION = 0.9;
  * before it arrived, says so.
  */
 function fruitlessRenewalMessage(args: {
-  /** "copy" or "recorded-file check". */
+  /** What was refused, for the words: "copy". */
   operation: string;
   paths: readonly string[];
   sizeOf: (path: string) => number | undefined;
@@ -1305,8 +1251,7 @@ function fruitlessRenewalMessage(args: {
       : largestSize === undefined
         ? displayName(largest)
         : `${displayName(largest)} (${describeFileSize(largestSize)})`;
-  const where = args.operation === "copy" ? "still pending in this batch" : "in this check";
-  const largestIs = `The largest file ${where} is ${file}`;
+  const largestIs = `The largest file still pending in this batch is ${file}`;
 
   const { leaseMs, leaseIssuedAtMs, datasetId } = args.session;
   const elapsedMs = (args.nowMs ?? Date.now()) - (leaseIssuedAtMs ?? Number.NaN);
@@ -1420,236 +1365,12 @@ async function renewUploadCredentials(
   return null;
 }
 
-function expiredCredentialError(outcome: CopyOutcome | RemoteHoldsOutcome): string | undefined {
-  const errors = [
-    outcome.error,
-    ...("absent" in outcome ? outcome.absent.flatMap((file) => file.errors) : []),
-  ];
-  return errors.find(isExpiredCredentialError);
-}
-
-function planRecordedCheckBatches(
-  paths: string[],
-  sizes: Map<string, number>,
-  maxFiles?: number,
-): string[][] {
-  const batches: string[][] = [];
-  let knownSizePaths: string[] = [];
-  const flushKnownSizePaths = () => {
-    if (knownSizePaths.length === 0) return;
-    batches.push(
-      ...planCopyBatches(knownSizePaths, sizes, {
-        maxFiles: maxFiles ?? ADD_CHUNK_MAX_PATHS,
-      }),
-    );
-    knownSizePaths = [];
-  };
-
-  for (const path of paths) {
-    if (sizes.has(path)) {
-      knownSizePaths.push(path);
-    } else {
-      // Legacy annexed paths can be outside today's upload plan. A missing size is
-      // unknown, not zero: isolate it so it cannot hide inside a large lease batch.
-      flushKnownSizePaths();
-      batches.push([path]);
-    }
-  }
-  flushKnownSizePaths();
-  return batches;
-}
-
-/**
- * Run one argv-bounded recorded-file check under the shared upload lease. A check
- * that reports an expired lease is repeated only for this chunk; after refresh its
- * result replaces the stale attempt, including any fsck location-log corrections.
- */
-async function runRecordedCheckChunk<T extends CopyOutcome | RemoteHoldsOutcome>(args: {
-  session: UploadCredentialSession;
-  run: (credentials: S3Credentials | undefined) => Promise<T>;
-  operation: "copy check" | "presence check";
-  /** The paths this chunk checks, and their sizes, for the words of a failure. */
-  paths: readonly string[];
-  sizeOf: (path: string) => number | undefined;
-}): Promise<{ success: true; outcome: T } | { success: false; error: string }> {
-  let fruitlessExpiredAttempts = 0;
-  let useJustRenewedLease = false;
-  const sentPaths = new Set<string>();
-  let sentCountReliable = true;
-  for (;;) {
-    if (!useJustRenewedLease && uploadCredentialsNeedRefresh(args.session)) {
-      const renewalError = await renewUploadCredentials(
-        args.session,
-        "close to expiry",
-        "recorded-file verification",
-      );
-      if (renewalError) return { success: false, error: renewalError };
-    }
-    useJustRenewedLease = false;
-
-    const started = Date.now();
-    const outcome = await args.run(currentUploadCredentials(args.session));
-    recordUploadBatchDuration(args.session, Date.now() - started);
-
-    const sentCountBeforeAttempt = sentPaths.size;
-    if ("sentPaths" in outcome) {
-      for (const path of outcome.sentPaths) sentPaths.add(path);
-      if (outcome.output !== "understood" || outcome.filesSent !== outcome.sentPaths.length) {
-        sentCountReliable = false;
-      }
-    }
-    // A newly reported transfer makes the next chunk retry less fruitless. This
-    // signal only bounds retries; the location log remains the durable authority.
-    const transferredNewPath = sentPaths.size > sentCountBeforeAttempt;
-
-    const explicitExpiry = expiredCredentialError(outcome);
-    // S3 HeadObject errors are generic, so git-annex cannot always name an expired
-    // token. If an errored check returns after its known lease expiration, refresh it.
-    const failedAfterLeaseExpiry = Boolean(
-      args.session.lease &&
-        args.session.lease.expiresAtMs <= Date.now() &&
-        (outcome.error !== undefined || ("absent" in outcome && outcome.absent.length > 0)),
-    );
-    const expired =
-      explicitExpiry ??
-      (failedAfterLeaseExpiry
-        ? "The credential lease expired while the recorded-file check was running"
-        : undefined);
-    if (!expired) {
-      if (!outcome.success) {
-        return {
-          success: false,
-          error: outcome.error ?? `Failed to run the recorded-file ${args.operation}`,
-        };
-      }
-      if ("sentPaths" in outcome) {
-        return {
-          success: true,
-          outcome: {
-            ...outcome,
-            filesSent: sentCountReliable ? sentPaths.size : outcome.filesSent,
-            sentPaths: [...sentPaths],
-            output: sentCountReliable
-              ? outcome.output
-              : worseOutputState(outcome.output, "unrecognized"),
-          } as T,
-        };
-      }
-      return { success: true, outcome };
-    }
-
-    if (!args.session.lease || !args.session.renewLease) {
-      return {
-        success: false,
-        error:
-          outcome.error ??
-          `Expired upload credentials interrupted the recorded-file ${args.operation}: ${expired}`,
-      };
-    }
-    if (transferredNewPath) {
-      fruitlessExpiredAttempts = 0;
-    } else {
-      fruitlessExpiredAttempts++;
-    }
-    if (fruitlessExpiredAttempts >= MAX_FRUITLESS_REFRESHES) {
-      return {
-        success: false,
-        error: fruitlessRenewalMessage({
-          operation: "recorded-file check",
-          paths: args.paths,
-          sizeOf: args.sizeOf,
-          session: args.session,
-          // git-annex's own error wins; a refusal seen only from the clock has none to quote.
-          rawError: outcome.error ?? explicitExpiry,
-        }),
-      };
-    }
-    const renewalError = await renewUploadCredentials(
-      args.session,
-      explicitExpiry
-        ? "expired during recorded-file verification"
-        : "lease expired during recorded-file verification",
-      "recorded-file verification",
-    );
-    if (renewalError) return { success: false, error: renewalError };
-    useJustRenewedLease = true;
-  }
-}
-
 function worseOutputState(a: OutputState, b: OutputState): OutputState {
   return a === "unrecognized" || b === "unrecognized"
     ? "unrecognized"
     : a === "partial" || b === "partial"
       ? "partial"
       : "understood";
-}
-
-async function checkRecordedWithContent(args: {
-  absolutePath: string;
-  remote: string;
-  paths: string[];
-  sizes: Map<string, number>;
-  /** Sizes for the words of a failure: the inventory's, else the annex key's. */
-  sizeOf: (path: string) => number | undefined;
-  jobs: number;
-  batchMaxFiles?: number;
-  credentialSession: UploadCredentialSession;
-}): Promise<
-  | { success: true; filesSent: number; sentPaths: string[]; output: OutputState }
-  | { success: false; error: string }
-> {
-  let filesSent = 0;
-  const sentPaths: string[] = [];
-  let output: OutputState = "understood";
-  for (const batch of planRecordedCheckBatches(args.paths, args.sizes, args.batchMaxFiles)) {
-    for (const chunk of chunkAddTargets(batch)) {
-      const check = await runRecordedCheckChunk({
-        session: args.credentialSession,
-        operation: "copy check",
-        paths: chunk,
-        sizeOf: args.sizeOf,
-        run: (credentials) =>
-          copyPathsToAnnexRemote(args.absolutePath, args.remote, chunk, args.jobs, credentials),
-      });
-      if (!check.success) return check;
-      filesSent += check.outcome.filesSent;
-      sentPaths.push(...check.outcome.sentPaths);
-      output = worseOutputState(output, check.outcome.output);
-    }
-  }
-  return { success: true, filesSent, sentPaths, output };
-}
-
-async function checkRecordedWithoutLocalContent(args: {
-  absolutePath: string;
-  remote: string;
-  paths: string[];
-  sizeOf: (path: string) => number | undefined;
-  jobs: number;
-  credentialSession: UploadCredentialSession;
-}): Promise<RemoteHoldsOutcome> {
-  let present = 0;
-  let absent: RemoteHoldsOutcome["absent"] = [];
-  let unanswered: string[] = [];
-  let output: OutputState = "understood";
-  for (const chunk of chunkAddTargets(args.paths)) {
-    const check = await runRecordedCheckChunk({
-      session: args.credentialSession,
-      operation: "presence check",
-      paths: chunk,
-      sizeOf: args.sizeOf,
-      run: (credentials) =>
-        checkRemoteHolds(args.absolutePath, args.remote, chunk, args.jobs, credentials),
-    });
-    if (!check.success) {
-      return { success: false, error: check.error, present, absent, unanswered, output };
-    }
-    present += check.outcome.present;
-    absent = absent.concat(check.outcome.absent);
-    unanswered = unanswered.concat(check.outcome.unanswered);
-    output = worseOutputState(output, check.outcome.output);
-  }
-  return { success: true, present, absent, unanswered, output };
 }
 
 /**
@@ -1743,8 +1464,8 @@ async function copyPendingInBatches(args: {
       if (remaining.length === 0) break;
       if (copied.success) {
         // A clean git-annex exit can omit a path whose content is not in this
-        // repository. Preserve the existing fsck/final-location-log diagnosis
-        // below instead of turning that condition into a generic copy error.
+        // repository. Preserve the final location-log diagnosis below instead
+        // of turning that condition into a generic copy error.
         break;
       }
       if (!isExpiredCredentialError(copied.error)) {
@@ -1789,8 +1510,11 @@ async function copyPendingInBatches(args: {
  *     git-annex did not annex. It would be committed to git and never reach S3, and nothing
  *     below can see it: it looks only at annexed files.
  *  3. List the remote once (`inventory`) and reconcile the location log with the listing, by the
- *     one size rule (`isKeyPresentAtDeclaredSize`). git-annex's presence check is one HEAD per
- *     key and accepts any 200, so an object shorter or longer than its key passes it (#1934):
+ *     one size rule (`isKeyPresentAtDeclaredSize`). The listing is the only judge of what the
+ *     remote holds, for every annexed key whether or not its content is here: git-annex's own
+ *     presence check is one HEAD per key, accepts any 200, so an object shorter or longer than its
+ *     key passes it (#1934), and a HEAD of a missing key answers 403 to a credential that may list
+ *     only the dataset's prefix (#941). So nothing here sends a HEAD or runs `fsck` against it:
  *     a. a key the log records at the remote that the listing shows at another size or not at
  *        all is withdrawn from the log (`batchSetKeysAbsent`), whether or not its content is
  *        here: the record is untrue either way;
@@ -1804,16 +1528,10 @@ async function copyPendingInBatches(args: {
  *     and destination, on a run with nothing pending, spares this listing.
  *  4. Copy exactly the pending paths, always with `--fast`, so an object of the wrong size under
  *     a pending key's name is replaced and not found and recorded again. A key withdrawn in 3a
- *     whose content is not here cannot be sent: the run ends `incomplete`, and the record stays
- *     withdrawn.
- *  5. Have git-annex ask the remote about every path the log already records, unless
- *     `skipRecordedCheck` says it did recently. A `copy` WITHOUT `--fast` makes one presence
- *     check per key (bounded by `-J`) and sends again any the remote has lost. A path whose
- *     content is not in this repository cannot be asked that way (`copy` skips it with exit 0
- *     and never contacts the remote), so those go through `git annex fsck --fast --from`,
- *     which fails the record it finds missing and corrects the log.
- *  6. Require EVERY annexed file to be recorded at the remote, not only this run's targets.
- *  7. If anything was sent, list the remote again and decide by the size rule. A key this run
+ *     whose content is not here cannot be sent: the run ends `incomplete`, names it as not shown
+ *     by the listing (`lostAtRemote`), and the record stays withdrawn.
+ *  5. Require EVERY annexed file to be recorded at the remote, not only this run's targets.
+ *  6. If anything was sent, list the remote again and decide by the size rule. A key this run
  *     sent that is still at another size or not there ends the run `size_check_failed`: it is
  *     sent once per run, never again in the same run. A key that was not sent and is now wrong
  *     goes back to 3 for its one send. A run that sent nothing takes its verdict from the
@@ -1847,12 +1565,6 @@ export async function copyAnnexedToRemote(args: {
   /** Effective destination identity; absent for direct callers disables stamp reuse. */
   remoteIdentity?: string;
   /**
-   * Whether a recent check covers this count and target/path/key fingerprint (see
-   * `isRecordedCheckFresh`), so the remote is not asked about them again. Without a target
-   * identity, the key walk and stamp reuse are both skipped.
-   */
-  skipRecordedCheck?: (recordedCount: number, fingerprint: string) => boolean;
-  /**
    * How the remote's content is listed for the size check. Required: every way of opening a
    * remote decides how its content is listed, and there is no run without the check.
    */
@@ -1873,9 +1585,8 @@ export async function copyAnnexedToRemote(args: {
   skipSizeCheck?: (count: number, fingerprint: string) => boolean;
   /**
    * Told BEFORE the first write to the location log (a record withdrawn or added from a listing)
-   * and BEFORE anything that can send bytes to the remote (the copy of the pending files, or a
-   * check of the recorded files that sends again what the remote lost); it may be told more than
-   * once. The caller that keeps a size-check stamp drops it here, so a run killed after a
+   * and BEFORE anything that can send bytes to the remote (the copy of the pending files); it may
+   * be told more than once. The caller that keeps a size-check stamp drops it here, so a run killed after a
    * withdrawal or after sending cannot leave a stamp that predates what it changed.
    */
   onMaySend?: () => void | Promise<void>;
@@ -1893,32 +1604,6 @@ export async function copyAnnexedToRemote(args: {
   } catch (listError) {
     return { status: "unreadable", error: errorDetail(listError) };
   }
-
-  // The count alone cannot identify what the remote check covered: a collaborator can
-  // replace one recorded key with another without changing the count. This local key walk
-  // gives the resume stamp a stable identity; if it cannot be read, or there is no target
-  // identity to bind it to, the upload still performs the remote check but does not cache it.
-  let annexedKeys: Map<string, string> | null = null;
-  if (annexedBefore.size > 0 && args.remoteIdentity) {
-    try {
-      annexedKeys = await listAnnexedKeys(absolutePath);
-    } catch {
-      // This lookup only enables the resume optimization. The ordinary copy and remote
-      // checks below remain the source of truth.
-    }
-  }
-  const fingerprintPaths = (paths: Iterable<string>): string | null => {
-    if (!annexedKeys) return null;
-    const entries: Array<readonly [string, string]> = [];
-    for (const path of paths) {
-      const key = annexedKeys.get(path);
-      if (key === undefined) return null;
-      entries.push([path, key]);
-    }
-    if (!args.remoteIdentity) return null;
-    return fingerprintAnnexedFiles(entries, args.remoteIdentity);
-  };
-  const checkedFingerprint = fingerprintPaths(annexedBefore);
 
   const notAnnexed = findDataFilesNotAnnexed(addTargets, annexedBefore);
   if (notAnnexed.blocking.length > 0) {
@@ -2224,7 +1909,7 @@ export async function copyAnnexedToRemote(args: {
   // THE STAMP RULE, which every path to `ok` holds: the verdict comes from a complete listing
   // taken after the last byte this run sent, or this run sent nothing and the stamp is fresh for
   // the same fingerprint and destination. A stamp says what a listing showed THEN; a file that
-  // is pending now, or that the check of recorded files sends again, is what it did not see.
+  // is pending now is what it did not see.
   const startFingerprint = fingerprintKeys(keysNow);
   const stampFresh =
     keysNow.size > 0 &&
@@ -2272,12 +1957,6 @@ export async function copyAnnexedToRemote(args: {
   let confirmed = 0;
   let sent = 0;
   let output: OutputState = "understood";
-  let resent = 0;
-  let recordedOutput: OutputState = "understood";
-  let recordedNoLocal: string[] = [];
-  let skipCheck = false;
-  let notConfirmed: Array<{ file: string; errors: string[] }> = [];
-  let unanswered: string[] = [];
   let sizeCheck: SizeCheckSummary;
 
   for (let round = 1; ; round++) {
@@ -2314,55 +1993,29 @@ export async function copyAnnexedToRemote(args: {
       return unverifiable("the remote was not listed after this run sent files");
     }
 
-    // Pending and recorded paths come from the annex location log, not just this run's add
-    // targets. Use the complete current inventory so resumed paths keep their real sizes and
-    // the byte bound still applies. Only a path missing from the inventory has an unknown size
-    // and is checked alone (ADR 0094); sizing the recorded check from addTargets instead
-    // isolates every recorded file on a resume, which starts one git-annex process per file.
+    // Pending paths come from the annex location log, not just this run's add targets. Use the
+    // complete current inventory so resumed paths keep their real sizes and the byte bound still
+    // applies. Only a path missing from the inventory has an unknown size and is copied alone
+    // (ADR 0094); sizing from addTargets instead would isolate every resumed file, which starts
+    // one git-annex process per file.
     const copyBatches = planCopyBatches(pending, inventorySizes, {
       maxFiles: args.batchMaxFiles,
       maxBytes: args.batchMaxBytes,
     });
-    let recordedWithContent: string[] = [];
     if (round === 1) {
       const pendingSet = new Set(pending);
-      const recorded = [...annexedBefore].filter((p) => !pendingSet.has(p)).sort();
-      const recordedFingerprint = fingerprintPaths(recorded);
-      skipCheck =
-        recorded.length > 0 &&
-        checkedFingerprint !== null &&
-        recordedFingerprint !== null &&
-        args.skipRecordedCheck?.(recorded.length, recordedFingerprint) === true;
-      // Split the recorded files by whether this repository holds their content: `copy` can
-      // check those that it does, and only `fsck` can check the others.
-      recordedWithContent = recorded;
-      if (recorded.length > 0 && !skipCheck) {
-        try {
-          const notHere = await listAnnexedPathsNotAt(absolutePath, "here");
-          recordedNoLocal = recorded.filter((p) => notHere.has(p));
-          recordedWithContent = recorded.filter((p) => !notHere.has(p));
-        } catch (listError) {
-          return unverifiable(
-            `which recorded files have content here could not be read (${errorDetail(listError)})`,
-          );
-        }
-      }
       await args.onPlan?.({
         total: annexedBefore.size,
         pending: pending.length,
         copyBatchCount: copyBatches.length,
-        recorded: recorded.length,
-        recordedNoLocal: recordedNoLocal.length,
-        recordedCheckSkipped: skipCheck,
+        recorded: [...annexedBefore].filter((p) => !pendingSet.has(p)).length,
+        listedObjects: listing === null ? null : listing.sizes.size,
         smallNotAnnexed,
         reconciled: { ...reconciled },
         withdrawnNoContent: withdrawnNoContent.size,
       });
     }
-    const checksRecorded = round === 1 && !skipCheck;
-    if (pending.length > 0 || (checksRecorded && recordedWithContent.length > 0)) {
-      await args.onMaySend?.();
-    }
+    if (pending.length > 0) await args.onMaySend?.();
 
     const copy = await copyPendingInBatches({
       absolutePath,
@@ -2388,67 +2041,11 @@ export async function copyAnnexedToRemote(args: {
     sent += copy.filesSent;
     output = worseOutputState(output, copy.output);
 
-    let resentNow = 0;
-    if (checksRecorded) {
-      const check = await checkRecordedWithContent({
-        absolutePath,
-        remote,
-        paths: recordedWithContent,
-        sizes: inventorySizes,
-        sizeOf: sizeFrom(keysAfterCopy.keys),
-        jobs: args.jobs,
-        batchMaxFiles: args.batchMaxFiles,
-        credentialSession,
-      });
-      if (!check.success) return copyFailed(check.error ?? "Failed to check the remote");
-      resentNow = check.filesSent;
-      resent += check.filesSent;
-      noteSent(check.sentPaths, keysAfterCopy.keys);
-      noteSentOut(check.sentPaths, keysAfterCopy.keys);
-      if (check.output === "unrecognized") sendsKnown = false;
-      recordedOutput = check.output;
-
-      if (recordedNoLocal.length > 0) {
-        const holds = await checkRecordedWithoutLocalContent({
-          absolutePath,
-          remote,
-          paths: recordedNoLocal,
-          sizeOf: sizeFrom(keysAfterCopy.keys),
-          jobs: args.jobs,
-          credentialSession,
-        });
-        if (!holds.success) return copyFailed(holds.error ?? "Failed to check the remote");
-        // A file the remote lacks is struck from the location log by fsck, so the walk below
-        // reports it, and the content is not here to send again. A file fsck could not ask
-        // about (an unreachable remote) is NOT struck, so the walk cannot see it: it is
-        // sorted out after the walk, never read as present.
-        notConfirmed = holds.absent;
-        // A path fsck printed no record for was not asked; it is never read as present.
-        unanswered = holds.unanswered;
-        if (holds.output !== "understood" && recordedOutput === "understood") {
-          recordedOutput = holds.output;
-        }
-      }
-    }
-
     let missing: string[];
     try {
       missing = [...(await listAnnexedPathsNotAt(absolutePath, remote))].sort();
     } catch (verifyError) {
       return unverifiable(errorDetail(verifyError));
-    }
-    const missingSet = new Set(missing);
-    const unasked: Array<{ file: string; why: string }> = [
-      ...notConfirmed
-        .filter((a) => !missingSet.has(a.file))
-        .map((a) => ({ file: a.file, why: a.errors[0] ?? "no reason given" })),
-      ...unanswered.map((file) => ({ file, why: "git-annex gave no result for it" })),
-    ];
-    if (unasked.length > 0) {
-      const first = unasked[0];
-      return unverifiable(
-        `git-annex could not confirm that ${unasked.length} recorded ${unasked.length === 1 ? "file" : "files"} with no local content ${unasked.length === 1 ? "is" : "are"} at the remote (${displayName(first.file)}: ${first.why})`,
-      );
     }
     if (missing.length > 0) {
       // A file annexed since the plan counts toward the total as well as the missing.
@@ -2461,16 +2058,10 @@ export async function copyAnnexedToRemote(args: {
         const absent = await listAnnexedPathsNotAt(absolutePath, "here");
         notLocal = missing.filter((p) => absent.has(p));
       } catch {
-        // The hint is a courtesy, but it must not point the wrong way: a file fsck asked
-        // about because it has no content here, or struck as lost, has none, so those are
-        // still known. The rest are not.
+        // The hint is a courtesy, but it must not point the wrong way: a file whose record the
+        // listing withdrew is known to have no content here. The rest are not known.
         notLocalKnown = false;
-        const known = new Set([
-          ...recordedNoLocal,
-          ...notConfirmed.map((a) => a.file),
-          ...withdrawnNoContent,
-        ]);
-        notLocal = missing.filter((p) => known.has(p));
+        notLocal = missing.filter((p) => withdrawnNoContent.has(p));
       }
       return {
         status: "incomplete",
@@ -2478,7 +2069,7 @@ export async function copyAnnexedToRemote(args: {
         total,
         notLocal,
         notLocalKnown,
-        lostAtRemote: notConfirmed.map((a) => a.file).sort(),
+        lostAtRemote: missing.filter((p) => withdrawnNoContent.has(p)),
         changes: changes(),
       };
     }
@@ -2492,7 +2083,7 @@ export async function copyAnnexedToRemote(args: {
       sizeCheck = { state: "nothing_annexed", checked: 0, unsized: 0, pages: 0, files: 0 };
       break;
     }
-    if (pending.length === 0 && resentNow === 0) {
+    if (pending.length === 0) {
       // Nothing was sent in this round, so no byte of it followed the listing in hand: that
       // listing judges the keys as they are now. After the reconcile every key it showed
       // missing or at another size is pending, so with nothing pending it shows none; one it
@@ -2535,13 +2126,7 @@ export async function copyAnnexedToRemote(args: {
     attempted,
     confirmed,
     sent,
-    resent,
-    recordedNoLocal: recordedNoLocal.length,
-    recordedCheckSkipped: skipCheck,
     output,
-    recordedOutput,
-    remoteConfirmed: !skipCheck && output === "understood" && recordedOutput === "understood",
-    recordedCheckFingerprint: checkedFingerprint,
     sizeCheck,
     sizeCheckFingerprint: fingerprintKeys(keysNow),
     reconciled,
@@ -2917,56 +2502,17 @@ export function dropSizeCheckStamp(absolutePath: string, progress: UploadProgres
   writeUploadProgress(absolutePath, progress);
 }
 
-/** Recorded files above which the check of the remote is announced with an estimate. */
-const ANNOUNCE_CHECK_ABOVE = 5_000;
-
 /**
- * What one presence check against S3 costs: 50 to 100 ms a request from a typical
- * host, so the middle of that. It is an estimate for a person deciding whether to wait,
- * not a bound.
+ * The line that says how the files already recorded at the remote were confirmed: by the one
+ * listing the plan was made from, which covered `listedObjects` objects, not by a request per
+ * file. Null when nothing is recorded or no listing was taken (a fresh size-check stamp, which
+ * the success line states). Pure; exported for tests.
  */
-const CHECK_SECONDS_PER_FILE = 0.075;
-
-/** "about 5 minutes", "about 1 hour 10 minutes": a duration for a person, never to the second. */
-export function describeDuration(seconds: number): string {
-  if (seconds < 60) return "under a minute";
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `about ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  const h = `${hours} ${hours === 1 ? "hour" : "hours"}`;
-  return rest === 0 ? `about ${h}` : `about ${h} ${rest} ${rest === 1 ? "minute" : "minutes"}`;
-}
-
-/**
- * The lines that say what the check of the already-recorded files will cost, or that it is
- * being skipped. Asking the remote about a recorded file costs one request each, so on a
- * dataset with tens of thousands of files a resume spends minutes on it before anything
- * else, and a silent wait of that size reads as a hang. Empty when nothing is recorded.
- * Otherwise it says that the check is skipped, or how many files need `fsck` and, above
- * {@link ANNOUNCE_CHECK_ABOVE} recorded files, the estimate. Pure; exported for tests.
- */
-export function describeRecordedCheck(plan: S3CopyPlan, jobs: number): string[] {
-  const lines: string[] = [];
-  if (plan.recorded === 0) return lines;
-  if (plan.recordedCheckSkipped) {
-    lines.push(
-      `  These ${plan.recorded} recorded files and their annex keys passed a check at this destination within the last ${RECORDED_CHECK_VALID_TEXT}; the remote is not asked about them again.`,
-    );
-    return lines;
-  }
-  if (plan.recordedNoLocal > 0) {
-    lines.push(
-      `  ${countDataFiles(plan.recordedNoLocal)} recorded at the S3 remote ${plan.recordedNoLocal === 1 ? "has" : "have"} no content in this repository, so the remote is asked about ${plan.recordedNoLocal === 1 ? "it" : "them"} with git-annex fsck.`,
-    );
-  }
-  if (plan.recorded > ANNOUNCE_CHECK_ABOVE) {
-    const seconds = Math.ceil((plan.recorded * CHECK_SECONDS_PER_FILE) / Math.max(1, jobs));
-    lines.push(
-      `  The remote is asked about each of the ${plan.recorded.toLocaleString("en-US")} files already recorded there, one request each: ${describeDuration(seconds)} with ${jobs} parallel ${jobs === 1 ? "job" : "jobs"} (50 to 100 ms a request; --jobs changes it). A run that gets through it, with git-annex's answers understood, lets a re-run within ${RECORDED_CHECK_VALID_TEXT} skip it.`,
-    );
-  }
-  return lines;
+export function describeRecordedCoverage(plan: S3CopyPlan): string | null {
+  if (plan.recorded === 0 || plan.listedObjects === null) return null;
+  const count = (n: number, one: string, many: string) =>
+    `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+  return `  The listing of the S3 remote covered ${count(plan.listedObjects, "object", "objects")}; it confirmed the ${count(plan.recorded, "data file", "data files")} already recorded there, with no request per file.`;
 }
 
 /**
@@ -3043,8 +2589,6 @@ export async function transferAnnexedData(args: {
           console.log(chalk.dim(`  ${line}`));
         }
       },
-      skipRecordedCheck: (recordedCount: number, fingerprint: string) =>
-        isRecordedCheckFresh(progress, recordedCount, fingerprint),
       inventory: opened.value.inventory,
       checkPlace: opened.value.checkPlace,
       skipSizeCheck: (count: number, fingerprint: string) =>
@@ -3102,14 +2646,12 @@ export async function transferAnnexedData(args: {
           );
           for (const line of previewPaths(leftOut, 3)) console.log(chalk.yellow(line));
         }
-        for (const line of describeRecordedCheck(plan, args.jobs)) console.log(chalk.dim(line));
-        const asking = plan.recordedCheckSkipped ? 0 : plan.recorded;
+        const coverage = describeRecordedCoverage(plan);
+        if (coverage) console.log(chalk.dim(coverage));
         if (plan.pending > 0) {
           spinner = ora(
-            `Uploading ${countDataFiles(plan.pending)} in ${plan.copyBatchCount.toLocaleString()} ${plan.copyBatchCount === 1 ? "copy batch" : "copy batches"} to S3${asking > 0 ? ` (then checking the S3 remote for ${countDataFiles(asking)} already recorded)` : ""}...`,
+            `Uploading ${countDataFiles(plan.pending)} in ${plan.copyBatchCount.toLocaleString()} ${plan.copyBatchCount === 1 ? "copy batch" : "copy batches"} to S3...`,
           ).start();
-        } else if (asking > 0) {
-          spinner = ora(`Checking the S3 remote for ${countDataFiles(asking)}...`).start();
         }
       },
     };
@@ -3169,11 +2711,6 @@ export async function transferAnnexedData(args: {
     // No failed run leaves a size-check stamp behind, whatever it failed on: a later run with
     // nothing pending must list the remote, not ride a stamp from before this one.
     clearSizeChecked(progress);
-    // And a listing that showed an object missing which the log records has disproved the
-    // recorded check: dropped, so the next run asks the remote and sends that object again.
-    if (outcome.status === "size_check_failed" && outcome.notAtRemote.length > 0) {
-      clearRecordedChecked(progress);
-    }
     writeUploadProgress(absolutePath, progress);
   }
 
@@ -3227,18 +2764,7 @@ export async function transferAnnexedData(args: {
         console.log(chalk.red(line));
       }
       const lost = outcome.lostAtRemote.length;
-      if (lost > 0) {
-        console.log(
-          chalk.red(
-            `git-annex reports that the S3 remote no longer holds ${lost} of them: fsck did not find ${lost === 1 ? "it" : "them"} there and struck ${lost === 1 ? "it" : "them"} from the location log.`,
-          ),
-        );
-        console.log(
-          chalk.yellow(
-            `If the remote could not be read, rather than having lost the objects, \`git annex fsck --fast --from ${S3_REMOTE_NAME}\` puts back the keys that were struck only for that reason.`,
-          ),
-        );
-      }
+      if (lost > 0) console.log(chalk.red(describeLostAtRemote(lost)));
       const n = outcome.notLocal.length;
       if (n > 0) {
         const first = outcome.notLocal[0];
@@ -3249,8 +2775,7 @@ export async function transferAnnexedData(args: {
         const command = explicit
           ? `git annex get -- ${shellQuote(first)}`
           : `git annex get --not --in ${S3_REMOTE_NAME}`;
-        const atLeast = outcome.notLocalKnown ? "" : "At least ";
-        const some = `${atLeast}${n} of them ${n === 1 ? "has" : "have"} no content in this repository, so ${n === 1 ? "it cannot" : "they cannot"} be uploaded from here.`;
+        const some = `${missingWithoutContent(n, outcome.notLocalKnown)} no content in this repository, so ${n === 1 ? "it cannot" : "they cannot"} be uploaded from here.`;
         console.log(
           chalk.yellow(
             `${some} ${lost > 0 ? "Get the content from another copy of the dataset" : `Fetch ${n === 1 ? "it" : "them"}`} with \`${command}\`, then re-run.`,
@@ -3277,12 +2802,6 @@ export async function transferAnnexedData(args: {
     // stops registering as changed on the next run (#884).
     markFileUploaded(progress, file.path, { size: file.size, mtimeMs: file.mtimeMs });
   }
-  // A run that had the remote answer for every file, and understood the answers, is what a
-  // re-run may rely on for a while; a skipped or unreadable check must not refresh it. The
-  // count and target/path/key fingerprint keep changed destinations or replaced annex keys from riding on it.
-  if (outcome.remoteConfirmed && outcome.recordedCheckFingerprint !== null) {
-    markRecordedChecked(progress, outcome.total, outcome.recordedCheckFingerprint);
-  }
   // The size-check stamp is written only for a listing read in THIS run: a run that relied on
   // a fresh stamp leaves that stamp's time alone, so it cannot be renewed without a listing.
   if (outcome.sizeCheck.state === "listed" && outcome.sizeCheckFingerprint !== null) {
@@ -3294,15 +2813,12 @@ export async function transferAnnexedData(args: {
     .join("; ");
   const copySummary = formatUploadSummary(outcome.total, outcome.attempted, outcome.confirmed, {
     sent: outcome.sent,
-    resent: outcome.resent,
-    recordedNoLocal: outcome.recordedNoLocal,
-    recordedCheckSkipped: outcome.recordedCheckSkipped,
     output: outcome.output,
-    recordedOutput: outcome.recordedOutput,
+    sizeCheck: outcome.sizeCheck.state,
   });
   const summary = sizeLine ? `${copySummary}; ${sizeLine}` : copySummary;
   // A summary that says something is unknown is a warning, not a success line.
-  const uncertain = outcome.output !== "understood" || outcome.recordedOutput !== "understood";
+  const uncertain = outcome.output !== "understood";
   if (spinner) {
     if (uncertain) (spinner as Ora).warn(summary);
     else (spinner as Ora).succeed(summary);
@@ -3615,10 +3131,10 @@ export type PushCopyResult =
  * 2 h credential. The location log says what is pending (`listPendingAtRemote`); the pending
  * paths go out in bounded batches with the upload's lease (renewed through the same
  * `POST /datasets/:id/upload-credentials`, at most `DEFAULT_MAX_REFRESHES` times), the files
- * already recorded at the remote are asked about once, and the result is accepted only when
- * every annexed file is recorded there and a listing of the remote (`inventory`) shows each key
- * at the size it declares. A record the listing disproves is withdrawn and the file sent again,
- * once (`copyAnnexedToRemote`).
+ * already recorded at the remote are judged by the listing alone, and the result is accepted
+ * only when every annexed file is recorded there and a listing of the remote (`inventory`) shows
+ * each key at the size it declares. A record the listing disproves is withdrawn and the file sent
+ * again, once (`copyAnnexedToRemote`).
  *
  * Sizes for batching come from the annex keys, so no file is read. Cached credentials are
  * cleared before and after. Nothing here touches validation, the identifier preflight,
@@ -3727,10 +3243,12 @@ export async function copyAnnexedForPush(args: {
       const withdrawnNote = describeLogChanges(outcome.changes, args.remote, { getHint: false })
         .map((line) => `${line} `)
         .join("");
+      const lost = outcome.lostAtRemote.length;
       const hint =
         withdrawnNote +
+        (lost > 0 ? `${describeLostAtRemote(lost, args.remote)} ` : "") +
         (outcome.notLocal.length > 0
-          ? `${outcome.notLocalKnown ? "" : "At least "}${outcome.notLocal.length} of them have no content in this repository; fetch them with \`git annex get --not --in ${args.remote}\`, then re-run.`
+          ? `${missingWithoutContent(outcome.notLocal.length, outcome.notLocalKnown)} no content in this repository; ${lost > 0 ? "get the content from another copy of the dataset" : `fetch ${outcome.notLocal.length === 1 ? "it" : "them"}`} with \`git annex get --not --in ${args.remote}\`, then re-run.`
           : "Re-run the same command to resume copying.");
       return {
         success: false,

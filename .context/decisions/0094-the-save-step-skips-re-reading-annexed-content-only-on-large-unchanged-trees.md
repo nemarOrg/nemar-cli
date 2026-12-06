@@ -8,6 +8,10 @@ Issue #1642, see also the 2026-09-18 comment on #1455 (the save step's re-read),
 Relates to [ADR 0031](0031-the-annex-policy-has-one-source-and-data-may-wear-a-metadata-extension.md) (the annex policy and what the save annexes).
 Relates to [ADR 0060](0060-an-imported-tree-is-brought-onto-nemars-annex-policy-in-prepare.md), which records what `git annex add` considers: only files git sees as new or modified, which is why a re-run re-tracks a changed file, and why a file that was edited while a stale flag hid it is not re-tracked.
 
+To be partially superseded by [ADR 0169](0169-recorded-keys-are-judged-by-one-listing-of-the-datasets-prefix.md) (issues #941 and #1934; 0169 is proposed; it takes effect when the deposit-path epic merges to dev):
+the S3 step no longer asks the remote about each recorded file; one listing of the dataset's prefix judges every recorded key, and the size-check stamp is the only skip.
+The section "The check of recorded files that precedes the save" and the amendment of 2026-10-09 are kept as the record; the rest of this ADR stands.
+
 ## Context
 
 `git annex add` stages an unlocked file through `git update-index --index-info`, which leaves its index entry with zero stat data.
@@ -64,6 +68,8 @@ Measured on local disk, that first `git status` took about 0.35 to 0.45 s agains
 
 ## The check of recorded files that precedes the save
 
+_To be superseded by [ADR 0169](0169-recorded-keys-are-judged-by-one-listing-of-the-datasets-prefix.md) (0169 is proposed; it takes effect when the deposit-path epic merges to dev): recorded keys are judged by one listing of the dataset's prefix, with no `HEAD`, `copy` without `--fast` or `fsck --from`, and the `remote_checked_*` stamp is retired; the section below is kept as the record._
+
 The save only follows an S3 step whose answer is trusted, so the cost of that step belongs here too.
 When the S3 step has something to add or copy, it does not take the location log's word for a file it already records at the remote: it asks the remote itself.
 It uses `git annex copy --to` without `--fast` for files whose content is in this repository, and `git annex fsck --fast --numcopies=1 --mincopies=1 --from` for files whose content is not (`copy` skips those with exit 0 and never contacts the remote).
@@ -101,6 +107,8 @@ fsck strikes a key from the location log when it finds the object missing, and a
 - `test/upload-recorded-check.unit.test.ts` - the check of recorded files, the stamp
 
 ## Amendment (issue #1644 follow-up, 2026-10-09)
+
+_To be superseded by [ADR 0169](0169-recorded-keys-are-judged-by-one-listing-of-the-datasets-prefix.md) (0169 is proposed; it takes effect when the deposit-path epic merges to dev): the recorded-file check this amendment describes no longer exists; the amendment is kept as the record._
 
 The recorded-file presence check shares the upload's renewable STS credential session with
 pending copies. It refreshes before a bounded check chunk when the remaining lease is shorter

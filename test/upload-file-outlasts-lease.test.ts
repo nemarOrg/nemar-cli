@@ -18,13 +18,7 @@ import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { spawn } from "bun";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
-import {
-  type UploadProgress,
-  clearRecordedChecked,
-  isStepCompleted,
-  readUploadProgress,
-  retainTrackingAfterSuccess,
-} from "../src/lib/upload-progress";
+import { isStepCompleted, readUploadProgress } from "../src/lib/upload-progress";
 import { runDataSteps } from "../src/lib/upload/data-steps";
 import type { UploadFileEntry } from "../src/lib/upload/transfer";
 import type { DatasetInfo } from "../src/lib/upload/types";
@@ -222,21 +216,16 @@ async function objectKey(dir: string, id: string, path: string): Promise<string>
   return `${id}/objects/${await sh(dir, ["git", "annex", "calckey", path])}`;
 }
 
-/** Upload steps 9 to 11 over `dataFiles`, all of them new to this run unless `resume` says so. */
-async function upload(
-  dir: string,
-  id: string,
-  dataFiles: UploadFileEntry[],
-  resume?: { filesToUpload: UploadFileEntry[]; progress: UploadProgress | null },
-) {
+/** Upload steps 9 to 11 over `dataFiles`, all of them new to this run. */
+async function upload(dir: string, id: string, dataFiles: UploadFileEntry[]) {
   const { value, text } = await inProcess(() =>
     runDataSteps(
       {
         absolutePath: dir,
         options: { jobs: "2" },
         dataFiles,
-        filesToUpload: resume?.filesToUpload ?? dataFiles,
-        uploadProgress: resume?.progress ?? null,
+        filesToUpload: dataFiles,
+        uploadProgress: null,
         datasetInfo: info(id),
         coAuthorEnrichment: undefined,
         author: undefined,
@@ -500,36 +489,6 @@ describe("a file that outlasts one credential lease", () => {
     }
   }, 180_000);
 
-  test("the recorded-file check that keeps being refused names the file in the same words", async () => {
-    const id = "nm099940";
-    const path = "sub-01/eeg/recorded.edf";
-    const dir = await newDataset(id);
-    const dataFiles = writeData(dir, { [path]: 7_000 });
-    const first = await upload(dir, id, dataFiles);
-    expect(first.status, first.text).toBe("ok");
-    expect(retainTrackingAfterSuccess(dir)).toBe(true);
-    const progress = readUploadProgress(dir);
-    if (!progress) throw new Error("no upload progress after a finished upload");
-    // The recorded-file check runs again; its HEAD finds nothing, so git-annex sends the file,
-    // and that PUT is refused.
-    clearRecordedChecked(progress);
-    const key = await objectKey(dir, id, path);
-    standin.inject("HeadObject", { status: 404, code: "NoSuchKey", key });
-    standin.inject("PutObject", { status: 400, code: "ExpiredToken", key });
-    try {
-      const run = await upload(dir, id, dataFiles, { filesToUpload: [], progress });
-      console.log(`[upload-file-outlasts-lease] recorded check:\n${run.text}`);
-      expect(run.status, run.text).toBe("fail");
-      expect(run.text).toMatch(
-        /The upload credential was refused (\d+ s|under 1 s) into a 2 h lease during the recorded-file check, twice in a row with no file delivered/,
-      );
-      expect(run.text).toContain(`The largest file in this check is ${path} (6.8 KiB).`);
-      expect(run.text).toContain(`write to support@nemar.org about ${id}.`);
-      expect(run.text).toContain("ExpiredToken");
-    } finally {
-      standin.clearFaults();
-    }
-  }, 180_000);
   test("a renewal after a delivered file restarts the clock the next refusal is timed from", async () => {
     const id = "nm099941";
     // The first lease runs two hours; every renewal runs 4 s. The listing is held 5 s, so a
@@ -556,40 +515,6 @@ describe("a file that outlasts one credential lease", () => {
         /The upload credential was refused (\d+ s|under 1 s) into a 4 s lease during the copy/,
       );
       expect(run.text).not.toContain(SPEED);
-    } finally {
-      standin.restore(before);
-    }
-  }, 180_000);
-
-  test("a HEAD refused with a plain 403 after the lease ran out quotes git-annex, never our own words", async () => {
-    const id = "nm099942";
-    const path = "sub-01/eeg/headcheck.edf";
-    const dir = await newDataset(id);
-    const dataFiles = writeData(dir, { [path]: 3_000 });
-    const first = await upload(dir, id, dataFiles);
-    expect(first.status, first.text).toBe("ok");
-    expect(retainTrackingAfterSuccess(dir)).toBe(true);
-    const progress = readUploadProgress(dir);
-    if (!progress) throw new Error("no upload progress after a finished upload");
-    clearRecordedChecked(progress);
-    // Leases of 2 s, and every HEAD held 4 s and then refused with a 403 that names no expiry:
-    // only the clock says the lease ran out.
-    LEASE_SECONDS.set(id, 2);
-    const key = await objectKey(dir, id, path);
-    const before = standin.snapshot();
-    standin.inject("HeadObject", { status: 403, code: "AccessDenied", key });
-    standin.stallNext("HEAD", 4_000, 20);
-    try {
-      const run = await upload(dir, id, dataFiles, { filesToUpload: [], progress });
-      console.log(`[upload-file-outlasts-lease] HEAD 403 after the lease:\n${run.text}`);
-      expect(run.status, run.text).toBe("fail");
-      expect(run.text).toContain(
-        "The upload credential expired during the recorded-file check twice in a row with no file delivered.",
-      );
-      expect(run.text).toContain(`The largest file in this check is ${path} (2.9 KiB)`);
-      expect(run.text).not.toContain("The credential lease expired while the recorded-file check");
-      const quoted = /\(git-annex: ([^)]*)/.exec(run.text)?.[1];
-      if (quoted !== undefined) expect(quoted).not.toContain("credential lease expired");
     } finally {
       standin.restore(before);
     }

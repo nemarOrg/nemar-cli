@@ -32,9 +32,9 @@ import {
 // output in test/copy-json-real.unit.test.ts: hand-written error JSON hid a bug here.
 
 describe("formatUploadSummary", () => {
-  test("a resume where git-annex checked everything says so instead of 'Uploaded 0'", () => {
+  test("a resume with nothing to copy says so instead of 'Uploaded 0'", () => {
     expect(formatUploadSummary(165, 0, 0)).toBe(
-      "All 165 data files are already at the S3 remote (git-annex checked each one; nothing to copy)",
+      "All 165 data files are already at the S3 remote (nothing to copy)",
     );
   });
 

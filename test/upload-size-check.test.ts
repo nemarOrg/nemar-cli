@@ -581,9 +581,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     const run = requestsOfRun("wrong size, no content here", before, requestCounts(id, key));
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toContain("S3 upload incomplete: 1 of 2 annexed data files");
-    expect(second.text).toContain(
-      "1 file withdrawn from the location log was not sent, because its content is not in this repository.",
-    );
+    expect(second.text).toContain("1 file withdrawn from the location log was not sent.");
     expect(second.text).toContain("no content in this repository");
     expect(second.text).toContain(`git annex get -- '${path}'`);
     // The withdrawal stays: the log no longer claims the short object.
@@ -620,10 +618,10 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
 
   test("withdrawn files are told apart by what became of them, whatever the run ends in", async () => {
     // a: a short object, content here (withdrawn, sent again). b: not at the remote, no content
-    // here (withdrawn, not sent). c: whole at the remote, no content here, and the check of it
-    // cannot reach the remote, so the run cannot verify. Neither file is said to be sent that
-    // was not, and b gets the command that fetches it. a2 holds a's content under another name:
-    // one key, sent once, so both are "sent again" and neither "not sent".
+    // here (withdrawn, not sent). c: whole at the remote, no content here, judged by the listing
+    // alone (no HEAD and no PUT). The run ends incomplete, for b. Neither file is said to be
+    // sent that was not, and b gets the command that fetches it. a2 holds a's content under
+    // another name: one key, sent once, so both are "sent again" and neither "not sent".
     const id = "nm099970";
     const a = "sub-01/eeg/a.edf";
     const a2 = "sub-02/eeg/a.edf";
@@ -644,13 +642,13 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     await deleteObject(keyB);
     await sh(dir, ["git", "annex", "drop", "--force", "--", b, c]);
     expect(retainTrackingAfterSuccess(dir)).toBe(true);
-    standin.inject("HeadObject", { status: 500, code: "InternalError", key: keyC });
     try {
       const before = requestCounts(id, keyA);
+      const beforeC = requestCounts(id, keyC);
       const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
       const run = requestsOfRun("three files, a", before, requestCounts(id, keyA));
       expect(second.status, second.text).toBe("fail");
-      expect(second.text).toMatch(/could not verify/i);
+      expect(second.text).toContain("S3 upload incomplete: 1 of 4 annexed data files");
       expect(second.text).toContain(
         "  2 data files recorded at the S3 remote were at another size or not there in its listing: withdrawn from the location log, to be sent again",
       );
@@ -661,11 +659,14 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
         "2 files recorded at the remote at another size or not there were withdrawn from the location log and sent again in this run.",
       );
       expect(second.text).not.toContain("not sent before the run stopped");
-      expect(second.text).toContain(
-        `1 file withdrawn from the location log was not sent, because its content is not in this repository: fetch it with \`git annex get -- '${b}'\`, then re-run.`,
-      );
+      expect(second.text).toContain("1 file withdrawn from the location log was not sent.");
+      expect(second.text).toContain(`\`git annex get -- '${b}'\`, then re-run.`);
       expect(second.text).not.toContain("Nothing was retracted");
       expect(run).toMatchObject({ HeadObject: 0, PutObject: 1 });
+      expect(requestCounts(id, keyC)).toMatchObject({
+        HeadObject: beforeC.HeadObject,
+        PutObject: beforeC.PutObject,
+      });
       expect(standin.current(BUCKET, keyA)?.data.length).toBe(4096);
       // b stays withdrawn; a was sent again and recorded; c was never touched.
       expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([a, c, a2].sort());
@@ -754,11 +755,10 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
     const key = await objectKey(dir, id, path);
     await deleteObject(key);
-    // The recorded check passed minutes ago and is not repeated; the size-check stamp is for
-    // another set, so the remote is listed, and the listing finds the hole.
+    // The size-check stamp is for another set, so the remote is listed, and the listing finds
+    // the hole.
     const progress = readUploadProgress(dir) as UploadProgress;
     progress.size_checked_fingerprint = "another-set";
-    expect(typeof progress.remote_checked_at).toBe("string");
     expect(writeUploadProgress(dir, progress)).toBe(true);
     const before = requestCounts(id, key);
 
@@ -891,9 +891,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     const runB = requestsOfRun("mixed, b (no content here)", beforeB, requestCounts(id, keyB));
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toContain("S3 upload incomplete: 1 of 3 annexed data files");
-    expect(second.text).toContain(
-      "1 file withdrawn from the location log was not sent, because its content is not in this repository.",
-    );
+    expect(second.text).toContain("1 file withdrawn from the location log was not sent.");
     expect(runA).toMatchObject({ HeadObject: 0, PutObject: 1 });
     expect(runB.PutObject).toBe(0);
     expect(standin.current(BUCKET, keyA)?.data.length).toBe(4096);
@@ -1464,14 +1462,15 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     const id = "nm099974";
     const { dir } = await withdrawable(id);
     await sh(dir, ["git", "push", "-q", "origin", "main", "git-annex"]);
-    // The read of which files have content here, made for the incomplete verdict, fails.
-    const r = await withFault("here 2", () =>
+    // The read of which files have content here, made for the incomplete verdict, fails: the
+    // first such read after the reconcile's writes.
+    const r = await withFault("here 1", () =>
       nemar(dir, ["dataset", "push"], { PATH: `${FAULT.dir}:${env.PATH}` }),
     );
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain("1 of 3 annexed files are not recorded at nemar-s3");
     expect(r.log).toContain(
-      "At least 1 of them have no content in this repository; fetch them with `git annex get --not --in nemar-s3`, then re-run.",
+      "At least 1 of the missing files has no content in this repository; get the content from another copy of the dataset with `git annex get --not --in nemar-s3`, then re-run.",
     );
   }, 240_000);
 
