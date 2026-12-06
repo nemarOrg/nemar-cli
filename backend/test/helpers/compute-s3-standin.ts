@@ -31,14 +31,16 @@
  * test asserts on what was actually sent (one CopyObject, no second). `failWith` makes the next
  * matching request answer an error without touching a bucket.
  *
- * WHAT IT DOES WHEN ITS OWN BUCKET DROPS A REQUEST (#2892, #2797). Under bun a bucket is Miniflare's
+ * WHAT IT DOES WHEN ITS OWN BUCKET DROPS A REQUEST (#2797; #2892 shows the same single 500, its cause
+ * not confirmed). Under bun a bucket is Miniflare's
  * platform proxy, and a read of an object's bytes is a synchronous round trip to workerd over a
  * loopback socket. On a loaded machine that request has been seen reset (`ECONNRESET: The socket
  * connection was closed unexpectedly`), which this server used to answer as a 500 `InternalError`: the
  * code under test then read a copy the S3 interface refused, where nothing of S3 had refused anything.
  * So the READ of an object (`readObject`, for a copy's source and for a GET) is tried again when the
  * failure is the test infrastructure's (`isInfrastructureError`), and only then, a bounded number of
- * times; a read is idempotent. A write is not tried again: a test's bucket may count or alter one.
+ * times with a pause before each new try, as `retryInfrastructure` pauses, so that one reset under
+ * load is not met by every try at once; a read is idempotent. A write is not tried again: a test's bucket may count or alter one.
  * Whatever is still answered as a 500 is logged with the error that caused it, so a refusal that no
  * test injected names its cause in the run's output.
  */
@@ -51,6 +53,8 @@ export const STANDIN_REGION = "auto";
 export const STANDIN_MAX_EXPIRES = 604_800;
 /** How many times an object's read is tried when the test infrastructure drops it (the first included). */
 export const STANDIN_READ_ATTEMPTS = 3;
+/** The pause before an object's read is tried again, times the number of the try that failed. */
+export const STANDIN_READ_PAUSE_MS = 40;
 
 /** An error as one log line: its name and its message, never a stack. */
 const errorLine = (err: unknown): string =>
@@ -59,7 +63,7 @@ const errorLine = (err: unknown): string =>
 /**
  * An object's bytes, and its ETag when asked for (`withEtag`: one more round trip to workerd, which a copy
  * has no use for), or null when the bucket has no such key. A read the test infrastructure dropped is made
- * again, up to `STANDIN_READ_ATTEMPTS` in all; any other error, and the last infrastructure one, is thrown.
+ * again after a pause, up to `STANDIN_READ_ATTEMPTS` in all; any other error, and the last infrastructure one, is thrown.
  */
 async function readObject(
   bucket: R2Bucket,
@@ -75,6 +79,7 @@ async function readObject(
     } catch (err) {
       if (attempt >= STANDIN_READ_ATTEMPTS || !isInfrastructureError(err)) throw err;
       console.warn(`[compute-s3-standin] read_retried attempt=${attempt} error=${errorLine(err)}`);
+      await Bun.sleep(STANDIN_READ_PAUSE_MS * attempt);
     }
   }
 }

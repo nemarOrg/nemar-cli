@@ -104,6 +104,7 @@ import {
 import {
   type ComputeS3Standin,
   STANDIN_READ_ATTEMPTS,
+  STANDIN_READ_PAUSE_MS,
   startComputeS3Standin,
 } from "./helpers/compute-s3-standin";
 import { seedUser } from "./helpers/compute-seed";
@@ -2517,16 +2518,22 @@ describe("a copy that cannot be trusted, and a copy that cannot be made", () => 
   }, 120_000);
 });
 
-describe("a request the stand-in's own bucket drops is not a refusal of the S3 interface (#2892, #2797)", () => {
+describe("a request the stand-in's own bucket drops is not a refusal of the S3 interface (#2797)", () => {
   /** What bun reports when Miniflare's loopback socket to workerd is closed under a request. */
   const reset = () => new TypeError("ECONNRESET: The socket connection was closed unexpectedly.");
   /** The results bucket as the S3 interface reads it, whose next `times` reads of an object throw `what()`. */
-  function resultsDropping(times: number, what: () => Error): { reads: () => number } {
+  function resultsDropping(
+    times: number,
+    what: () => Error,
+  ): { reads: () => number; at: number[] } {
     const real = fx.harness.results;
     let reads = 0;
+    /** When each read arrived. */
+    const at: number[] = [];
     standinBuckets[HARNESS_BUCKETS.results] = {
       get: async (k: string) => {
         reads++;
+        at.push(performance.now());
         if (reads <= times) throw what();
         return real.get(k);
       },
@@ -2535,12 +2542,12 @@ describe("a request the stand-in's own bucket drops is not a refusal of the S3 i
       delete: (k: string | string[]) => real.delete(k),
       put: (k: string, v: Uint8Array | string) => real.put(k, v),
     } as unknown as R2Bucket;
-    return { reads: () => reads };
+    return { reads: () => reads, at };
   }
   const refusedCopies = () =>
     standin.log.filter((q) => q.op === "CopyObject" && q.status !== 200).length;
 
-  test("a source read that the infrastructure reset once is read again, and the copy is answered (MUTATION: read the source once)", async () => {
+  test("a source read that the infrastructure reset once is read again after a pause, and the copy is answered (MUTATION: read the source once; MUTATION: read again at once)", async () => {
     const env = envOf();
     await zarrJob();
     const dropped = resultsDropping(1, reset);
@@ -2552,6 +2559,10 @@ describe("a request the stand-in's own bucket drops is not a refusal of the S3 i
     expect(refusedCopies()).toBe(0);
     // Five sources, and the first of them twice.
     expect(dropped.reads()).toBe(6);
+    // The second read of it waited its pause: a lower bound only, so a slow machine cannot fail it.
+    expect((dropped.at[1] as number) - (dropped.at[0] as number)).toBeGreaterThanOrEqual(
+      STANDIN_READ_PAUSE_MS - 1,
+    );
     expect(lines.filter((l) => l.includes("[compute-s3-standin] read_retried"))).toHaveLength(1);
     expect(lines.some((l) => l.includes("copy_failed"))).toBe(false);
   });
