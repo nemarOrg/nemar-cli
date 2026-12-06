@@ -42,6 +42,7 @@ import {
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../src/db/audit-log";
 import {
   ADVANCE_COPIED_SQL,
+  DERIVATIVE_MAX_ATTEMPTS,
   DERIVATIVE_TICK_MAX_OBJECTS,
   DERIVATIVE_TICK_ROWS,
   DERIVATIVE_TICK_STAMPS,
@@ -100,7 +101,12 @@ import {
   seedEegDataset,
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
-import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
+import {
+  type ComputeS3Standin,
+  STANDIN_READ_ATTEMPTS,
+  STANDIN_READ_PAUSE_MS,
+  startComputeS3Standin,
+} from "./helpers/compute-s3-standin";
 import { seedUser } from "./helpers/compute-seed";
 import { wrapD1 } from "./helpers/d1";
 import {
@@ -2512,6 +2518,96 @@ describe("a copy that cannot be trusted, and a copy that cannot be made", () => 
   }, 120_000);
 });
 
+describe("a request the stand-in's own bucket drops is not a refusal of the S3 interface (#2797)", () => {
+  /** What bun reports when Miniflare's loopback socket to workerd is closed under a request. */
+  const reset = () => new TypeError("ECONNRESET: The socket connection was closed unexpectedly.");
+  /** The results bucket as the S3 interface reads it, whose next `times` reads of an object throw `what()`. */
+  function resultsDropping(
+    times: number,
+    what: () => Error,
+  ): { reads: () => number; at: number[] } {
+    const real = fx.harness.results;
+    let reads = 0;
+    /** When each read arrived. */
+    const at: number[] = [];
+    standinBuckets[HARNESS_BUCKETS.results] = {
+      get: async (k: string) => {
+        reads++;
+        at.push(performance.now());
+        if (reads <= times) throw what();
+        return real.get(k);
+      },
+      head: (k: string) => real.head(k),
+      list: (o?: Parameters<R2Bucket["list"]>[0]) => real.list(o),
+      delete: (k: string | string[]) => real.delete(k),
+      put: (k: string, v: Uint8Array | string) => real.put(k, v),
+    } as unknown as R2Bucket;
+    return { reads: () => reads, at };
+  }
+  const refusedCopies = () =>
+    standin.log.filter((q) => q.op === "CopyObject" && q.status !== 200).length;
+
+  test("a source read that the infrastructure reset once is read again after a pause, and the copy is answered (MUTATION: read the source once; MUTATION: read again at once)", async () => {
+    const env = envOf();
+    await zarrJob();
+    const dropped = resultsDropping(1, reset);
+    let result: Awaited<ReturnType<typeof syncAll>> | undefined;
+    const lines = await logged(async () => {
+      result = await syncAll(env);
+    });
+    expect(result).toMatchObject({ created: 1, copied: 5, stored: 1, later: 0, errored: 0 });
+    expect(refusedCopies()).toBe(0);
+    // Five sources, and the first of them twice.
+    expect(dropped.reads()).toBe(6);
+    // The second read of it waited its pause: a lower bound only, so a slow machine cannot fail it.
+    expect((dropped.at[1] as number) - (dropped.at[0] as number)).toBeGreaterThanOrEqual(
+      STANDIN_READ_PAUSE_MS - 1,
+    );
+    expect(lines.filter((l) => l.includes("[compute-s3-standin] read_retried"))).toHaveLength(1);
+    expect(lines.some((l) => l.includes("copy_failed"))).toBe(false);
+  });
+
+  test("a read that keeps being reset is given up after its tries, answered 500, and the cause is logged (MUTATION: retry without a limit)", async () => {
+    const env = envOf();
+    await zarrJob();
+    const dropped = resultsDropping(STANDIN_READ_ATTEMPTS, reset);
+    let result: Awaited<ReturnType<typeof syncAll>> | undefined;
+    const lines = await logged(async () => {
+      result = await syncAll(env);
+    });
+    expect(result).toMatchObject({ created: 1, copied: 0, stored: 0, later: 1 });
+    expect(dropped.reads()).toBe(STANDIN_READ_ATTEMPTS);
+    expect(refusedCopies()).toBe(1);
+    expect(
+      lines.some(
+        (l) =>
+          l.includes("[compute-s3-standin] internal_error op=CopyObject") &&
+          l.includes("ECONNRESET"),
+      ),
+    ).toBe(true);
+    expect(lines.some((l) => l.includes("copy_failed") && l.includes("status=500"))).toBe(true);
+    // The row waits, as for any copy the interface refused, and the next sync finishes it.
+    expect(await syncAll(env)).toMatchObject({ copied: 5, stored: 1 });
+  });
+
+  test("an error that is not the infrastructure's is never read again: it is answered 500 at once (MUTATION: retry every error)", async () => {
+    const env = envOf();
+    await zarrJob();
+    const dropped = resultsDropping(1, () => new Error("the bucket said no"));
+    let result: Awaited<ReturnType<typeof syncAll>> | undefined;
+    const lines = await logged(async () => {
+      result = await syncAll(env);
+    });
+    expect(result).toMatchObject({ created: 1, copied: 0, stored: 0, later: 1 });
+    expect(dropped.reads()).toBe(1);
+    expect(refusedCopies()).toBe(1);
+    expect(lines.some((l) => l.includes("read_retried"))).toBe(false);
+    expect(
+      lines.some((l) => l.includes("internal_error") && l.includes("the bucket said no")),
+    ).toBe(true);
+  });
+});
+
 describe("what the world does while a copy is in flight", () => {
   /** The Worker's own binding to the derivatives bucket, with something happening just before a put. */
   const bindingWithPutHook = (hook: (key: string) => Promise<void>): R2Bucket =>
@@ -3661,21 +3757,48 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     const env = envOf();
     // The record and the table, and 1,498 more files: 1,500 in all.
     const made = await zarrJob({ extra: 1498 });
-    expect(made.files.size).toBe(1500);
-    const most = Math.ceil(1500 / DERIVATIVE_TICK_MAX_OBJECTS);
+    const files = made.files.size;
+    expect(files).toBe(1500);
+    const most = Math.ceil(files / DERIVATIVE_TICK_MAX_OBJECTS);
+    // HOW MANY PASSES, FROM THE CODE'S OWN BOUNDS (#2797). A pass copies `DERIVATIVE_TICK_MAX_OBJECTS` objects, or
+    // what is left, unless a copy is refused: then it stops where it is, counts the turn `later`, and the next
+    // pass goes on from the same object (`failedTurn`). So with no turn lost the passes are exactly `most`, and
+    // every lost turn adds at most one: `most <= passes <= most + lost`. This case injects no refusal, so `lost`
+    // is 0 unless the machine under the stand-in dropped a request, which has happened on a loaded runner; the
+    // pass count is then judged against the turns the passes themselves reported, never against a fixed number.
+    // The loop's own limit is the most the code allows before the row is no longer copying: every object needs
+    // at most `DERIVATIVE_MAX_ATTEMPTS` turns, the last of which ends the row `failed`.
     let passes = 0;
-    while (passes < most + 5) {
+    let lost = 0;
+    let state = "copying";
+    while (state === "copying" && passes < files * DERIVATIVE_MAX_ATTEMPTS) {
       passes++;
+      const before = (await all(env))[0]?.copied ?? 0;
       const r = await runComputeDerivativesTickCron(prod());
       expect(r).not.toBeNull();
-      expect((r as NonNullable<typeof r>).copied).toBeLessThanOrEqual(DERIVATIVE_TICK_MAX_OBJECTS);
-      expect((r as NonNullable<typeof r>).errored).toBe(0);
-      if ((await one(env)).state === "stored") break;
+      const pass = r as NonNullable<typeof r>;
+      expect(pass.errored).toBe(0);
+      expect(pass.copied).toBeLessThanOrEqual(DERIVATIVE_TICK_MAX_OBJECTS);
+      // A pass that lost no turn did all a pass may: a full pass, or the rest of the product.
+      if (pass.later === 0) {
+        expect(pass.copied).toBe(Math.min(DERIVATIVE_TICK_MAX_OBJECTS, files - before));
+      } else {
+        lost++;
+      }
+      state = (await one(env)).state;
     }
-    expect(passes).toBe(most);
+    expect(state).toBe("stored");
+    expect(passes).toBeGreaterThanOrEqual(most);
+    expect(passes).toBeLessThanOrEqual(most + lost);
     const row = await one(env);
-    expect(row).toMatchObject({ state: "stored", copied: 1500, object_count: 1500 });
-    expect(copiesMade()).toBe(1500);
+    expect(row).toMatchObject({ state: "stored", copied: files, object_count: files });
+    // Every object's copy was answered once, and a lost turn is one copy the interface refused, sent again.
+    const copies = standin.log.filter(
+      (q) => q.op === "CopyObject" && q.bucket === DERIVATIVES_BUCKET,
+    );
+    expect(copies.filter((q) => q.status === 200)).toHaveLength(files);
+    expect(new Set(copies.filter((q) => q.status === 200).map((q) => q.key)).size).toBe(files);
+    expect(copiesMade()).toBe(files + lost);
     // A listing answers at most 1,000 keys a page.
     let under = 0;
     let cursor: string | undefined;
