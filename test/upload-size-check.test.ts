@@ -1,12 +1,14 @@
 /**
- * An upload or a push says the data is at the remote only after one listing of the dataset's own
- * prefix showed every annexed key there at the size its key declares (#1934).
+ * An upload or a push says the data is at the remote only after a listing of the dataset's own
+ * prefix showed every annexed key there at the size its key declares (#1934), and it repairs what
+ * the listing disproves.
  *
  * git-annex's presence check is one HEAD per key and accepts any 200, so an object shorter or
  * longer than its key passes `git annex copy` and `git annex fsck --fast --from` alike. These
- * tests replace a stored object behind git-annex and require the next run to name the file with
- * both sizes, stamp nothing and (for a push) exit 1 before git is pushed. A listing that cannot
- * be read in full is "could not verify", never a verdict.
+ * tests replace or delete a stored object behind git-annex and require the next run to withdraw
+ * its location-log record and send the file again with `--fast` (one PUT, no HEAD), once: a file
+ * sent again that is still wrong fails the run, named with both sizes, unstamped. A listing that
+ * cannot be read in full is "could not verify", never a verdict, and writes nothing to the log.
  *
  * Upload steps 9 to 11 run in this process (`runDataSteps`, the production remote pointed at the
  * local S3 stand-in through `testEndpoint`); `nemar dataset push` runs as the real CLI entry
@@ -86,8 +88,12 @@ function apiAnswer(req: RecordedRequest): Response {
   return Response.json({ error: "not stood in" }, { status: 404 });
 }
 
-async function sh(cwd: string, args: string[]): Promise<string> {
-  const p = spawn(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
+async function sh(
+  cwd: string,
+  args: string[],
+  extra: Record<string, string> = {},
+): Promise<string> {
+  const p = spawn(args, { cwd, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
@@ -273,13 +279,63 @@ const stamped = (dir: string): boolean => {
   return progress !== null && isStepCompleted(progress, "s3_upload");
 };
 
+const OBJECT_OPS = [
+  "HeadObject",
+  "PutObject",
+  "CreateMultipartUpload",
+  "UploadPart",
+  "CompleteMultipartUpload",
+] as const;
+
+/** What the stand-in was asked about one object, and how often the dataset's prefix was listed. */
+function requestCounts(id: string, key: string): Record<string, number> {
+  const counts: Record<string, number> = { ListObjectsV2: inventoryCalls(id).length };
+  for (const op of OBJECT_OPS) {
+    counts[op] = standin.calls(op).filter((c) => c.key === key && c.status < 300).length;
+  }
+  return counts;
+}
+
+/** The requests of one run: `after` less `before`, printed so the report can quote it. */
+function requestsOfRun(
+  label: string,
+  before: Record<string, number>,
+  after: Record<string, number>,
+): Record<string, number> {
+  const run = Object.fromEntries(
+    Object.keys(after).map((op) => [op, (after[op] ?? 0) - (before[op] ?? 0)]),
+  );
+  console.log(`[upload-size-check] ${label}: ${JSON.stringify(run)}`);
+  return run;
+}
+
+/** The location log's answer for the remote, every annexed file whatever its local content. */
+const recordedAtRemote = (dir: string) =>
+  sh(dir, ["git", "annex", "find", "--include", "*", "--in", "nemar-s3"]);
+
+const deleteObject = async (key: string) => {
+  const gone = await fetch(`${standin.url}/${BUCKET}/${key}`, { method: "DELETE" });
+  expect(gone.status).toBeLessThan(300);
+  expect(standin.current(BUCKET, key)).toBeUndefined();
+};
+
+/** Objects put under the dataset's prefix, the remote's `annex-uuid` marker left out. */
+const dataPuts = (id: string) =>
+  standin
+    .calls("PutObject")
+    .filter((c) => c.key.startsWith(`${id}/objects/`) && !c.key.endsWith("/annex-uuid")).length;
+
+/** The remote's uuid, as the location log names it. */
+const remoteUuid = (dir: string) => sh(dir, ["git", "config", "remote.nemar-s3.annex-uuid"]);
+const sizeStampOf = (dir: string) => readUploadProgress(dir)?.size_checked_at;
+
 describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION}`, () => {
   test("the environment reaches no real host", () => {
     expect(env[API_URL_OVERRIDE_ENV]).toStartWith("http://localhost:");
     expect(standin.url).toStartWith("http://127.0.0.1:");
   });
 
-  test("a clean upload completes, stamps, and lists the dataset's prefix", async () => {
+  test("a clean upload completes, stamps, and lists the dataset's prefix before and after the copy", async () => {
     const id = "nm099940";
     const { dir, first } = await uploaded(id, {
       "sub-01/eeg/a.edf": 4096,
@@ -291,51 +347,63 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     );
     const calls = inventoryCalls(id);
     console.log(`[upload-size-check] clean run: ${calls.length} ListObjectsV2 request(s)`);
-    expect(calls.length).toBe(1);
+    expect(calls.length).toBe(2);
     expect(first.text).toMatch(/2 .*size-checked/);
+    expect(first.text).not.toContain("sent again");
   }, 180_000);
 
-  test("an object replaced by a shorter one fails the next run, named with both sizes, unstamped", async () => {
+  test("an object replaced by a shorter one is withdrawn and sent again by the next run: one PUT, no HEAD", async () => {
     const id = "nm099941";
     const path = "sub-01/eeg/a.edf";
     const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
-    standin.putObject(BUCKET, await objectKey(dir, id, path), new Uint8Array(1000));
+    const key = await objectKey(dir, id, path);
+    standin.putObject(BUCKET, key, new Uint8Array(1000));
     // What a finished upload leaves behind: the tracking stamp alone.
     expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const before = requestCounts(id, key);
     const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
-    expect(second.status, second.text).toBe("fail");
-    expect(second.text).toContain(path);
-    expect(second.text).toContain("4096");
-    expect(second.text).toContain("1000");
-    expect(second.text).toMatch(/1 of 2 /);
-    expect(second.text).toContain("(1 at another size)");
-    expect(second.text).toContain("Nothing was marked uploaded.");
+    const run = requestsOfRun("shorter object replaced", before, requestCounts(id, key));
+    expect(second.status, second.text).toBe("ok");
+    // One listing to find it, one PUT to replace it with no HEAD before it, one listing to judge.
+    expect(run).toEqual({
+      ListObjectsV2: 2,
+      HeadObject: 0,
+      PutObject: 1,
+      CreateMultipartUpload: 0,
+      UploadPart: 0,
+      CompleteMultipartUpload: 0,
+    });
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
     expect(second.text).toContain(
-      "An object at another size has to be sent again, and this version of the CLI cannot do that: re-running the command will report the same wrong sizes.",
+      "1 data file recorded at the S3 remote was at another size in its listing: withdrawn from the location log, to be sent again",
     );
-    expect(second.text).not.toContain("is sent again by re-running");
-    expect(second.text).not.toContain("sub-01/eeg/b.edf");
-    expect(stamped(dir)).toBe(false);
+    expect(second.text).toContain("1 file at another size at the remote was sent again");
+    expect(second.text).toMatch(/2 files size-checked/);
+    expect(await recordedAtRemote(dir)).toContain(path);
+    expect(stamped(dir)).toBe(true);
   }, 180_000);
 
-  test("an object longer than its key declares fails the same way, with a new file pending", async () => {
+  test("an object longer than its key declares is replaced the same way, beside a new file", async () => {
     const id = "nm099942";
     const path = "sub-01/eeg/a.edf";
     const { dir, dataFiles } = await uploaded(id, { [path]: 4096 });
-    standin.putObject(BUCKET, await objectKey(dir, id, path), new Uint8Array(5000));
+    const key = await objectKey(dir, id, path);
+    standin.putObject(BUCKET, key, new Uint8Array(5000));
     expect(retainTrackingAfterSuccess(dir)).toBe(true);
     const added = writeData(dir, { "sub-02/eeg/c.edf": 2048 });
+    const before = requestCounts(id, key);
     const second = await upload(dir, id, [...dataFiles, ...added], added, readUploadProgress(dir));
-    expect(second.status, second.text).toBe("fail");
-    expect(second.text).toContain(path);
-    expect(second.text).toContain("4096");
-    expect(second.text).toContain("5000");
-    expect(stamped(dir)).toBe(false);
-    // Nothing is marked uploaded by a run that failed the size check.
-    expect(readUploadProgress(dir)?.files["sub-02/eeg/c.edf"]?.status).not.toBe("uploaded");
+    const run = requestsOfRun("longer object replaced", before, requestCounts(id, key));
+    expect(second.status, second.text).toBe("ok");
+    expect(run.PutObject).toBe(1);
+    expect(run.HeadObject).toBe(0);
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
+    expect(second.text).toContain("1 file at another size at the remote was sent again");
+    expect(readUploadProgress(dir)?.files["sub-02/eeg/c.edf"]?.status).toBe("uploaded");
+    expect(stamped(dir)).toBe(true);
   }, 180_000);
 
-  test("a zero-byte file whose key declares 0 passes; an emptied object under a sized key fails", async () => {
+  test("a zero-byte file whose key declares 0 passes; an emptied object under a sized key is replaced", async () => {
     const id = "nm099943";
     const { dir, dataFiles } = await uploaded(id, {
       "sub-01/eeg/empty.edf": 0,
@@ -343,20 +411,24 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     });
     expect(await sh(dir, ["git", "annex", "lookupkey", "sub-01/eeg/empty.edf"])).toContain("-s0--");
     expect(stamped(dir)).toBe(true);
-    standin.putObject(BUCKET, await objectKey(dir, id, "sub-01/eeg/a.edf"), new Uint8Array(0));
+    const key = await objectKey(dir, id, "sub-01/eeg/a.edf");
+    const emptyKey = await objectKey(dir, id, "sub-01/eeg/empty.edf");
+    standin.putObject(BUCKET, key, new Uint8Array(0));
     expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const emptyPuts = requestCounts(id, emptyKey).PutObject;
     const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
-    expect(second.status, second.text).toBe("fail");
-    expect(second.text).toContain("sub-01/eeg/a.edf");
-    expect(second.text).not.toContain("empty.edf");
-    expect(stamped(dir)).toBe(false);
+    expect(second.status, second.text).toBe("ok");
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
+    // The zero-byte object is at its declared size and is not sent again.
+    expect(requestCounts(id, emptyKey).PutObject).toBe(emptyPuts);
+    expect(second.text).toContain("1 file at another size at the remote was sent again");
   }, 180_000);
 
   for (const fault of [
     { status: 403, code: "AccessDenied" },
     { status: 500, code: "InternalError" },
   ]) {
-    test(`a listing that answers ${fault.status} ends in "could not verify" and stamps nothing`, async () => {
+    test(`a listing that answers ${fault.status} ends in "could not verify", before anything is sent or recorded`, async () => {
       const id = `nm09995${fault.status === 403 ? 0 : 1}`;
       const { dir } = await newDataset(id);
       const dataFiles = writeData(dir, { "sub-01/eeg/a.edf": 4096 });
@@ -364,6 +436,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
       const refusedBefore = standin
         .calls("ListObjectsV2")
         .filter((c) => c.status === fault.status).length;
+      const putsBefore = dataPuts(id);
       try {
         const run = await upload(dir, id, dataFiles, dataFiles, null);
         expect(run.status, run.text).toBe("fail");
@@ -375,20 +448,19 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
         // three times before the listing is given up.
         const refused = standin.calls("ListObjectsV2").filter((c) => c.status === fault.status);
         expect(refused.length - refusedBefore).toBe(fault.status === 403 ? 1 : 3);
-        expect(run.text).toContain("Nothing was marked uploaded");
+        expect(run.text).toContain("Nothing was marked uploaded. Nothing was retracted");
         expect(stamped(dir)).toBe(false);
         expect(readUploadProgress(dir)?.files["sub-01/eeg/a.edf"]?.status).not.toBe("uploaded");
-        // The location log is left alone: the copy it recorded is not retracted.
-        expect(await sh(dir, ["git", "annex", "find", "--in", "nemar-s3"])).toBe(
-          "sub-01/eeg/a.edf",
-        );
+        // The listing comes before the copy, so nothing was sent and nothing recorded.
+        expect(dataPuts(id)).toBe(putsBefore);
+        expect(await recordedAtRemote(dir)).toBe("");
       } finally {
         standin.clearFaults();
       }
     }, 180_000);
   }
 
-  test("a key recorded at the remote whose content is not in this repository is checked like any other", async () => {
+  test("a wrong-size key with no content here is withdrawn, ends incomplete, and is no longer recorded", async () => {
     const id = "nm099949";
     const path = "sub-01/eeg/a.edf";
     const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
@@ -397,84 +469,91 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(await sh(dir, ["git", "annex", "find", "--not", "--in", "here"])).toBe(path);
     standin.putObject(BUCKET, key, new Uint8Array(1000));
     expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const before = requestCounts(id, key);
     const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    const run = requestsOfRun("wrong size, no content here", before, requestCounts(id, key));
     expect(second.status, second.text).toBe("fail");
-    expect(second.text).toContain(`${path}: 1000 bytes at the remote, 4096 bytes declared`);
+    expect(second.text).toContain("S3 upload incomplete: 1 of 2 annexed data files");
+    expect(second.text).toContain(
+      "1 of them was withdrawn from the location log in this run: the listing of the remote showed its object at another size or not there.",
+    );
+    expect(second.text).toContain("no content in this repository");
+    expect(second.text).toContain(`git annex get -- '${path}'`);
+    // The withdrawal stays: the log no longer claims the short object.
+    expect(await recordedAtRemote(dir)).toBe("sub-01/eeg/b.edf");
+    expect(run.PutObject).toBe(0);
+    expect(standin.current(BUCKET, key)?.data.length).toBe(1000);
     expect(stamped(dir)).toBe(false);
   }, 180_000);
 
-  /** The remote's uuid, as the location log names it. */
-  const remoteUuid = (dir: string) => sh(dir, ["git", "config", "remote.nemar-s3.annex-uuid"]);
-  const sizeStampOf = (dir: string) => readUploadProgress(dir)?.size_checked_at;
-  const deleteObject = async (key: string) => {
-    const gone = await fetch(`${standin.url}/${BUCKET}/${key}`, { method: "DELETE" });
-    expect(gone.status).toBeLessThan(300);
-    expect(standin.current(BUCKET, key)).toBeUndefined();
-  };
-
-  test("a key this run recorded again is listed whatever the stamp says, and the failed run leaves no stamp to ride", async () => {
-    // The #1934 mechanism under a fresh stamp: the log is told the key is not at the remote,
-    // a short object sits under it, and git-annex's presence check (any 200) records it
-    // present again. Run 2 had a pending file, so the stamp does not cover it; run 3 has
-    // nothing pending, and must not find a stamp from before run 2.
+  test("an earlier run that left a short object unrecorded: the object is replaced, with no HEAD", async () => {
+    // What an interrupted run can leave: the location log does not record the key, and a short
+    // object sits under its name. Without `--fast` git-annex's HEAD finds it and records it.
     const id = "nm099952";
     const path = "sub-01/eeg/a.edf";
     const { dir, dataFiles } = await uploaded(id, { [path]: 4096 });
-    expect(typeof sizeStampOf(dir)).toBe("string");
     const key = await sh(dir, ["git", "annex", "lookupkey", path]);
     await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
     expect(await sh(dir, ["git", "annex", "find", "--not", "--in", "nemar-s3"])).toBe(path);
     standin.putObject(BUCKET, `${id}/objects/${key}`, new Uint8Array(1000));
-    const listedBefore = inventoryCalls(id).length;
+    const before = requestCounts(id, `${id}/objects/${key}`);
 
     const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
-    expect(second.status, second.text).toBe("fail");
-    expect(second.text).toContain(`${path}: 1000 bytes at the remote, 4096 bytes declared`);
-    expect(inventoryCalls(id).length - listedBefore).toBe(1);
-    expect(stamped(dir)).toBe(false);
-    expect(sizeStampOf(dir)).toBeUndefined();
-    // git-annex did record it present again: the log alone would call this upload complete.
-    expect(await sh(dir, ["git", "annex", "find", "--not", "--in", "nemar-s3"])).toBe("");
-
-    const third = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
-    expect(third.status, third.text).toBe("fail");
-    expect(third.text).toContain(`${path}: 1000 bytes at the remote, 4096 bytes declared`);
-    expect(inventoryCalls(id).length - listedBefore).toBe(2);
-    expect(stamped(dir)).toBe(false);
-    expect(standin.current(BUCKET, `${id}/objects/${key}`)?.data.length).toBe(1000);
+    const run = requestsOfRun(
+      "short object, unrecorded",
+      before,
+      requestCounts(id, `${id}/objects/${key}`),
+    );
+    expect(second.status, second.text).toBe("ok");
+    expect(run).toMatchObject({ ListObjectsV2: 2, HeadObject: 0, PutObject: 1 });
+    expect(standin.current(BUCKET, `${id}/objects/${key}`)?.data.length).toBe(4096);
+    expect(await recordedAtRemote(dir)).toBe(path);
+    expect(stamped(dir)).toBe(true);
   }, 240_000);
 
-  test("a file sent again by the recorded check means the remote is listed, fresh stamp or not", async () => {
-    const id = "nm099953";
-    const lost = "sub-01/eeg/a.edf";
-    const short = "sub-01/eeg/b.edf";
-    const { dir, dataFiles } = await uploaded(id, { [lost]: 4096, [short]: 3000 });
-    const lostKey = await objectKey(dir, id, lost);
-    await deleteObject(lostKey);
-    standin.putObject(BUCKET, await objectKey(dir, id, short), new Uint8Array(1000));
-    // The size-check stamp stays fresh; only the recorded check's stamp is gone, so that check
-    // runs, finds one object missing and sends it again.
-    const progress = readUploadProgress(dir) as UploadProgress;
-    const sizeStamp = progress.size_checked_at;
-    expect(typeof sizeStamp).toBe("string");
-    progress.remote_checked_at = undefined;
-    progress.remote_checked_count = undefined;
-    progress.remote_checked_fingerprint = undefined;
-    expect(writeUploadProgress(dir, progress)).toBe(true);
-    expect(readUploadProgress(dir)?.size_checked_at).toBe(sizeStamp);
+  test("an earlier run that left a whole object unrecorded: it is recorded, with no PUT at all", async () => {
+    const id = "nm099960";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
+    const key = await sh(dir, ["git", "annex", "lookupkey", path]);
+    await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
+    expect(await sh(dir, ["git", "annex", "find", "--not", "--in", "nemar-s3"])).toBe(path);
+    const putsBefore = dataPuts(id);
     const listedBefore = inventoryCalls(id).length;
 
     const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
-    expect(standin.current(BUCKET, lostKey)?.data.length).toBe(4096);
+    expect(second.status, second.text).toBe("ok");
+    expect(dataPuts(id)).toBe(putsBefore);
+    // Nothing was sent, so the one listing that found it is also the verdict.
     expect(inventoryCalls(id).length - listedBefore).toBe(1);
-    expect(second.status, second.text).toBe("fail");
-    expect(second.text).toContain(`${short}: 1000 bytes at the remote, 3000 bytes declared`);
-    expect(second.text).not.toContain(`${lost}:`);
-    expect(sizeStampOf(dir)).toBeUndefined();
+    expect(second.text).toContain(
+      "1 file already at the remote at the declared size was recorded without sending",
+    );
+    expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([path, "sub-01/eeg/b.edf"]);
+    expect(stamped(dir)).toBe(true);
+  }, 180_000);
 
-    const third = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
-    expect(third.status, third.text).toBe("fail");
-    expect(inventoryCalls(id).length - listedBefore).toBe(2);
+  test("an object deleted behind git-annex is sent again in the same run", async () => {
+    const id = "nm099953";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
+    const key = await objectKey(dir, id, path);
+    await deleteObject(key);
+    // The recorded check passed minutes ago and is not repeated; the size-check stamp is for
+    // another set, so the remote is listed, and the listing finds the hole.
+    const progress = readUploadProgress(dir) as UploadProgress;
+    progress.size_checked_fingerprint = "another-set";
+    expect(typeof progress.remote_checked_at).toBe("string");
+    expect(writeUploadProgress(dir, progress)).toBe(true);
+    const before = requestCounts(id, key);
+
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    const run = requestsOfRun("deleted object", before, requestCounts(id, key));
+    expect(second.status, second.text).toBe("ok");
+    expect(run).toMatchObject({ HeadObject: 0, PutObject: 1 });
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
+    expect(second.text).toContain("1 file recorded at the remote but not there was sent again");
+    expect(stamped(dir)).toBe(true);
   }, 240_000);
 
   test("the size-check stamp is off the disk before the first byte of a run is sent", async () => {
@@ -498,48 +577,41 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(typeof sizeStampOf(dir)).toBe("string");
   }, 180_000);
 
-  test("an object missing from the listing is its own verdict, and the re-run it promises sends it again", async () => {
+  test("a listing that would withdraw every one of two or more records withdraws nothing", async () => {
+    // A complete, empty listing of a dataset with recorded files is also what a listing of the
+    // wrong place (another bucket, environment or prefix) looks like.
     const id = "nm099955";
-    const path = "sub-01/eeg/a.edf";
-    const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
-    const key = await objectKey(dir, id, path);
-    await deleteObject(key);
-    // The recorded check passed minutes ago and is not repeated; the size-check stamp is for
-    // another set, so the remote is listed.
-    const progress = readUploadProgress(dir) as UploadProgress;
-    progress.size_checked_fingerprint = "another-set";
-    expect(typeof progress.remote_checked_at).toBe("string");
-    expect(writeUploadProgress(dir, progress)).toBe(true);
+    const a = "sub-01/eeg/a.edf";
+    const b = "sub-01/eeg/b.edf";
+    const { dir, dataFiles } = await uploaded(id, { [a]: 4096, [b]: 3000 });
+    await deleteObject(await objectKey(dir, id, a));
+    await deleteObject(await objectKey(dir, id, b));
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const putsBefore = dataPuts(id);
 
     const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
     expect(second.status, second.text).toBe("fail");
-    expect(second.text).toContain("(1 not there at all)");
+    expect(second.text).toMatch(/could not verify/i);
     expect(second.text).toContain(
-      `${path}: not at the remote, though the location log records it there`,
+      "the listing of the remote shows none of the 2 files the location log records there; no record is withdrawn on the word of one such listing, so this run changed nothing",
     );
-    expect(second.text).toContain(
-      "An object that is not at the remote is sent again by re-running the command, when its content is in this repository.",
-    );
-    expect(second.text).not.toContain("at another size has to be sent again");
-    expect(second.text).not.toContain("bytes at the remote");
-    // The listing disproved the recorded check, so its stamp is gone and the next run asks.
-    expect(readUploadProgress(dir)?.remote_checked_at).toBeUndefined();
+    expect(second.text).toContain("Nothing was retracted");
+    expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([a, b]);
+    expect(dataPuts(id)).toBe(putsBefore);
+    expect(stamped(dir)).toBe(false);
+  }, 180_000);
 
-    const third = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
-    expect(third.status, third.text).toBe("ok");
-    expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
-    expect(stamped(dir)).toBe(true);
-  }, 240_000);
-
-  test("a run that could not verify leaves no size-check stamp, and says what is true of the log", async () => {
+  test("a run that could not verify changes nothing in the log, leaves no size-check stamp, and says so", async () => {
     const id = "nm099956";
-    const { dir, dataFiles } = await uploaded(id, { "sub-01/eeg/a.edf": 4096 });
-    // Nothing pending and the recorded check fresh, so this run sends nothing; the size-check
-    // stamp is for another set, so the remote is listed, and the listing is refused.
+    const path = "sub-01/eeg/a.edf";
+    const { dir, dataFiles } = await uploaded(id, { [path]: 4096 });
+    // Nothing pending and the recorded check fresh; the size-check stamp is for another set, so
+    // the remote is listed, and the listing is refused.
     const progress = readUploadProgress(dir) as UploadProgress;
     progress.size_checked_fingerprint = "another-set";
     expect(writeUploadProgress(dir, progress)).toBe(true);
     expect(typeof sizeStampOf(dir)).toBe("string");
+    const putsBefore = dataPuts(id);
     standin.inject("ListObjectsV2", { status: 403, code: "AccessDenied", key: `${id}/objects/` });
     try {
       const run = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
@@ -548,7 +620,10 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
       expect(run.text).toContain(
         "Nothing was retracted: the location log records what git-annex recorded, including any file this run copied.",
       );
-      expect(run.text).not.toContain("nothing recorded about the remote was changed");
+      expect(run.text).not.toContain("withdrew");
+      // An unread listing never withdraws and never sends.
+      expect(await recordedAtRemote(dir)).toBe(path);
+      expect(dataPuts(id)).toBe(putsBefore);
       expect(sizeStampOf(dir)).toBeUndefined();
       expect(stamped(dir)).toBe(false);
     } finally {
@@ -572,9 +647,8 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
       const run = await upload(dir, id, dataFiles, dataFiles, null);
       expect(run.status, run.text).toBe("ok");
       expect(run.text).toContain("Renewed upload credentials (expired before the size check");
-      // One request to open the remote, one to renew; the second listing is the one read.
+      // One request to open the remote, one to renew.
       expect(credentialRequests()).toBe(2);
-      expect(inventoryCalls(id).length).toBe(1);
       expect(run.text).toMatch(/1 file size-checked/);
       expect(stamped(dir)).toBe(true);
     } finally {
@@ -602,33 +676,94 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     }
   }, 180_000);
 
-  test("a file name with a space, +, &, %, a non-ASCII letter and a newline is named whole, on one line", async () => {
+  test("credentials that expire during the resend are renewed and the resend goes on", async () => {
+    const id = "nm099961";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
+    const key = await objectKey(dir, id, path);
+    standin.putObject(BUCKET, key, new Uint8Array(1000));
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    // Twice: git-annex retries a failed transfer once on its own, so one refusal never reaches
+    // the CLI (measured on 10.20261113).
+    standin.inject("PutObject", { status: 400, code: "ExpiredToken", key, times: 2 });
+    const before = requestCounts(id, key);
+    try {
+      const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+      const run = requestsOfRun("resend after expiry", before, requestCounts(id, key));
+      expect(second.status, second.text).toBe("ok");
+      expect(second.text).toContain("Renewed upload credentials (expired during copy");
+      expect(run).toMatchObject({ HeadObject: 0, PutObject: 1 });
+      expect(
+        standin.calls("PutObject").filter((c) => c.key === key && c.status === 400),
+      ).toHaveLength(2);
+      expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
+      expect(stamped(dir)).toBe(true);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("a file sent again that is still at another size fails the run once, named whole on one line", async () => {
+    // The stand-in shortens the object again before every listing, so the one send this run
+    // allows cannot repair it. RUNAWAY bounds the shortening: a run that sent the file again
+    // and again would, after that many listings, find it whole, end `ok`, and fail this test
+    // instead of running forever.
     const id = "nm099959";
-    const odd = "sub-01/eeg/odd +&%\u00e9\nname.edf";
+    const odd = "sub-01/eeg/odd +&%é\nname.edf";
     const { dir, dataFiles, first } = await uploaded(id, { [odd]: 4096, "sub-01/eeg/b.edf": 3000 });
     expect(first.text).toMatch(/2 files size-checked/);
     // `git annex lookupkey` does not take a name with a newline, so the object is found by
     // its size: the name's non-ASCII letter makes the file 4097 bytes, and its key says so.
-    const oddKey = standin.keys(BUCKET, `${id}/objects/`).filter((k) => k.includes("-s4097--"));
-    expect(oddKey).toHaveLength(1);
-    standin.putObject(BUCKET, oddKey[0] as string, new Uint8Array(10));
+    const oddKeys = standin.keys(BUCKET, `${id}/objects/`).filter((k) => k.includes("-s4097--"));
+    expect(oddKeys).toHaveLength(1);
+    const oddKey = oddKeys[0] as string;
+    const RUNAWAY = 6;
+    let active = true;
+    const firstListing = standin.opCount("ListObjectsV2") + 1;
+    for (let n = firstListing; n < firstListing + RUNAWAY; n++) {
+      standin.beforeOp(
+        "ListObjectsV2",
+        () => {
+          if (active) standin.putObject(BUCKET, oddKey, new Uint8Array(10));
+        },
+        n,
+      );
+    }
     expect(retainTrackingAfterSuccess(dir)).toBe(true);
-    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    const before = requestCounts(id, oddKey);
+    let second: Awaited<ReturnType<typeof upload>>;
+    try {
+      second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    } finally {
+      active = false;
+    }
+    const run = requestsOfRun("still wrong after the resend", before, requestCounts(id, oddKey));
+    expect(run.PutObject).toBe(1);
+    expect(run.ListObjectsV2).toBe(2);
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toMatch(/1 of 2 /);
+    expect(second.text).toContain("(1 at another size)");
+    expect(second.text).toContain("after this run sent it again");
     const named = second.text.split("\n").filter((line) => line.includes("bytes at the remote"));
     expect(named).toHaveLength(1);
     // The newline is written out as two characters, so the message stays one line.
     expect(named[0]).toContain(
-      "sub-01/eeg/odd +&%\u00e9\\nname.edf: 10 bytes at the remote, 4097 bytes declared",
+      "sub-01/eeg/odd +&%é\\nname.edf: 10 bytes at the remote, 4097 bytes declared",
     );
-  }, 180_000);
+    expect(second.text).toContain(
+      `This file was sent again in this run and is still not at the remote at the size its annex key declares, so re-running will not repair it. Write to support@nemar.org with the dataset id (${id}) and the file name above.`,
+    );
+    expect(second.text).toContain("Nothing was marked uploaded.");
+    expect(second.text).not.toContain("sub-01/eeg/b.edf:");
+    expect(stamped(dir)).toBe(false);
+  }, 240_000);
 
   test("a progress file stamped by an older CLI is checked again", async () => {
     const id = "nm099944";
     const path = "sub-01/eeg/a.edf";
     const { dir, dataFiles } = await uploaded(id, { [path]: 4096 });
-    standin.putObject(BUCKET, await objectKey(dir, id, path), new Uint8Array(1000));
+    const key = await objectKey(dir, id, path);
+    standin.putObject(BUCKET, key, new Uint8Array(1000));
     // The older CLI's file: `s3_upload` stamped, and no size-check stamp of any kind.
     const before = readUploadProgress(dir) as UploadProgress;
     const old: UploadProgress = {
@@ -642,17 +777,21 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     const listedBefore = inventoryCalls(id).length;
     const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
     expect(inventoryCalls(id).length).toBeGreaterThan(listedBefore);
-    expect(second.status, second.text).toBe("fail");
-    expect(second.text).toContain(path);
+    expect(second.status, second.text).toBe("ok");
     expect(second.text).not.toContain("S3 upload already completed (skipping)");
-    expect(stamped(dir)).toBe(false);
+    expect(second.text).toContain("1 file at another size at the remote was sent again");
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
+    expect(stamped(dir)).toBe(true);
   }, 180_000);
 });
 
 describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${VERSION}`, () => {
   /** An uploaded dataset pushed to its bare repository, then one more annexed file committed. */
-  async function pushable(id: string) {
-    const made = await uploaded(id, { "sub-01/eeg/a.edf": 4096 });
+  async function pushable(
+    id: string,
+    files: Record<string, number> = { "sub-01/eeg/a.edf": 4096 },
+  ) {
+    const made = await uploaded(id, files);
     await sh(made.dir, ["git", "push", "-q", "origin", "main", "git-annex"]);
     writeData(made.dir, { "sub-02/eeg/c.edf": 2048 });
     await sh(made.dir, ["git", "annex", "add", "sub-02/eeg/c.edf"]);
@@ -661,39 +800,65 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
   }
   const mainOf = (repo: string) => sh(repo, ["git", "rev-parse", "main"]);
 
-  test("a clean push copies, checks sizes and pushes git", async () => {
+  test("a clean push lists before and after the copy, checks sizes and pushes git", async () => {
     const id = "nm099945";
     const { dir, bare } = await pushable(id);
     const listedBefore = inventoryCalls(id).length;
     const r = await nemar(dir, ["dataset", "push"]);
     expect(r.code, r.log).toBe(0);
-    expect(inventoryCalls(id).length).toBe(listedBefore + 1);
+    expect(inventoryCalls(id).length).toBe(listedBefore + 2);
     expect(r.log).toMatch(/2 .*size-checked/);
     expect(await mainOf(bare)).toBe(await mainOf(dir));
   }, 240_000);
 
-  test("a shorter object at the remote: exit 1, the file named with both sizes, git not pushed", async () => {
+  test("a shorter object at the remote is sent again before git is pushed", async () => {
     const id = "nm099946";
     const path = "sub-01/eeg/a.edf";
     const { dir, bare } = await pushable(id);
-    const before = await mainOf(bare);
-    standin.putObject(BUCKET, await objectKey(dir, id, path), new Uint8Array(1000));
+    const key = await objectKey(dir, id, path);
+    standin.putObject(BUCKET, key, new Uint8Array(1000));
+    const before = requestCounts(id, key);
     const r = await nemar(dir, ["dataset", "push"]);
-    expect(r.code, r.log).toBe(1);
-    expect(r.log).toContain(path);
-    expect(r.log).toContain("4096");
-    expect(r.log).toContain("1000");
-    expect(r.log).toContain("Nothing was pushed to GitHub");
-    // Pushing git alone would publish a git-annex branch that records the short object present.
-    expect(r.log).not.toContain("--no-s3");
-    expect(r.log).toContain("git must not be pushed on its own");
-    expect(await mainOf(bare)).toBe(before);
+    const run = requestsOfRun("push, shorter object", before, requestCounts(id, key));
+    expect(r.code, r.log).toBe(0);
+    expect(run).toMatchObject({ ListObjectsV2: 2, HeadObject: 0, PutObject: 1 });
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
+    expect(r.log).toContain("1 file at another size at the remote was sent again");
+    expect(await mainOf(bare)).toBe(await mainOf(dir));
   }, 240_000);
 
-  test("a listing that answers 403: exit 1, could not verify, git not pushed", async () => {
+  test("a multipart-size object at another size is replaced by one multipart upload", async () => {
+    // 13 MiB under a 6 MiB part size: three parts. A part size under about 5.1 MiB is refused by
+    // S3's 5 MiB minimum, because git-annex builds parts from whole 32,752-byte reads.
+    const id = "nm099962";
+    const path = "sub-01/eeg/big.edf";
+    const size = 13 * 1024 * 1024;
+    const { dir, bare } = await pushable(id, { [path]: size });
+    await sh(dir, ["git", "annex", "enableremote", "nemar-s3", "partsize=6MiB"], DUMMY_AWS);
+    const key = await objectKey(dir, id, path);
+    standin.putObject(BUCKET, key, new Uint8Array(32_752 * 3));
+    const before = requestCounts(id, key);
+    const r = await nemar(dir, ["dataset", "push"]);
+    const run = requestsOfRun("push, multipart object", before, requestCounts(id, key));
+    expect(r.code, r.log).toBe(0);
+    expect(run).toEqual({
+      ListObjectsV2: 2,
+      HeadObject: 0,
+      PutObject: 0,
+      CreateMultipartUpload: 1,
+      UploadPart: 3,
+      CompleteMultipartUpload: 1,
+    });
+    expect(standin.current(BUCKET, key)?.data.length).toBe(size);
+    expect(r.log).toContain("1 file at another size at the remote was sent again");
+    expect(await mainOf(bare)).toBe(await mainOf(dir));
+  }, 300_000);
+
+  test("a listing that answers 403: exit 1, could not verify, nothing sent, git not pushed", async () => {
     const id = "nm099947";
     const { dir, bare } = await pushable(id);
     const before = await mainOf(bare);
+    const putsBefore = dataPuts(id);
     standin.inject("ListObjectsV2", { status: 403, code: "AccessDenied", key: `${id}/objects/` });
     try {
       const r = await nemar(dir, ["dataset", "push"]);
@@ -703,6 +868,8 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
       expect(r.log).not.toContain("--no-s3");
       expect(r.log).toContain("git must not be pushed on its own");
       expect(r.log).toContain("Nothing was retracted");
+      // The listing comes before the copy: the new file was not sent.
+      expect(dataPuts(id)).toBe(putsBefore);
       expect(await mainOf(bare)).toBe(before);
     } finally {
       standin.clearFaults();

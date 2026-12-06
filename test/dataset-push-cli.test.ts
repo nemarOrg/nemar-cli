@@ -238,9 +238,10 @@ describe("nemar dataset push (entry point)", () => {
     // The renewing copy path ran with the stand-in's credentials.
     expect(cli.requests.some((q) => q.path.endsWith("/upload-credentials"))).toBe(true);
     expect(r.output).toContain(`all ${files.length} annexed file(s) recorded at ${S3_REMOTE_NAME}`);
-    // And each was compared with one listing of the dataset's own prefix.
+    // And each was compared with a listing of the dataset's own prefix: one before the copy, to
+    // reconcile the location log, and one after it, to decide.
     expect(r.output).toContain(`${files.length} size-checked against a listing of the remote`);
-    expect(standin.calls("ListObjectsV2").filter((c) => c.key === prefix)).toHaveLength(1);
+    expect(standin.calls("ListObjectsV2").filter((c) => c.key === prefix)).toHaveLength(2);
     expect(await recordedOnOrigin(bare, uuid)).toEqual([...files].sort());
     expect(existsSync(credsDir) ? readdirSync(credsDir) : []).toEqual([]);
   });
@@ -267,9 +268,9 @@ describe("nemar dataset push (entry point)", () => {
     } finally {
       standin.clearFaults();
     }
-    // A copy that failed is not followed by a size check.
+    // The listing before the copy is taken; a copy that failed is not followed by another.
     expect(standin.calls("ListObjectsV2").filter((c) => c.key === prefix)).toHaveLength(
-      listedBefore,
+      listedBefore + 1,
     );
     expect(r.exitCode).toBe(1);
     expect(r.output).toContain("S3 push failed");

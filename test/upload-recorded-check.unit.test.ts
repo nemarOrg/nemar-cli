@@ -112,6 +112,25 @@ async function loseObject(dir: string, store: string, path: string): Promise<voi
   for (const v of victims) rmSync(join(store, v), { recursive: true, force: true });
 }
 
+/**
+ * The remote's listing, with `change` run once right after the first listing is read: the remote
+ * changes between the listing that reconciles the location log and the check of the recorded
+ * files that follows it. Without it a lost object is withdrawn by the listing (#1934) and never
+ * reaches that check.
+ */
+function changedAfterListing(dir: string, change: () => Promise<void> | void) {
+  const list = directoryInventory(dir, REMOTE);
+  let done = false;
+  return async (...args: Parameters<typeof list>) => {
+    const listed = await list(...args);
+    if (!done) {
+      done = true;
+      await change();
+    }
+    return listed;
+  };
+}
+
 const dropLocal = async (dir: string, ...paths: string[]) =>
   expect((await run(["git", "annex", "drop", "--force", "--", ...paths], dir)).exitCode).toBe(0);
 
@@ -149,15 +168,18 @@ describe("recorded files whose content is not in this repository", () => {
 
     const outcome = await step(dir, targets);
 
+    // The listing taken before the copy shows the object gone: the record is withdrawn, and the
+    // content is not here to send again.
     expect(outcome).toEqual({
       status: "incomplete",
       missing: ["b.edf"],
       total: 3,
       notLocal: ["b.edf"],
       notLocalKnown: true,
-      lostAtRemote: ["b.edf"],
+      lostAtRemote: [],
+      withdrawn: ["b.edf"],
     });
-    // fsck wrote what it found into the location log, so the next walk sees it too.
+    // The withdrawn record stays withdrawn, so the next walk sees it too.
     expect(await listAnnexedPathsNotAt(dir, REMOTE)).toEqual(new Set(["b.edf"]));
   });
 
@@ -214,7 +236,8 @@ describe("recorded files whose content is not in this repository", () => {
     expect(outcome).toMatchObject({
       status: "incomplete",
       missing: ["c.edf"],
-      lostAtRemote: ["c.edf"],
+      lostAtRemote: [],
+      withdrawn: ["c.edf"],
       notLocal: ["c.edf"],
     });
   });
@@ -226,9 +249,11 @@ describe("recorded files whose content is not in this repository", () => {
     const { dir, store, targets } = await dataset("unreachable");
     expect((await step(dir, targets)).status).toBe("ok");
     await dropLocal(dir, "a.edf", "b.edf", "c.edf");
-    renameSync(store, `${store}.gone`);
 
-    const outcome = await step(dir, targets);
+    // The remote becomes unreachable after its listing showed every object.
+    const outcome = await step(dir, targets, {
+      inventory: changedAfterListing(dir, () => renameSync(store, `${store}.gone`)),
+    });
 
     expect(outcome.status).toBe("unverifiable");
     if (outcome.status !== "unverifiable") throw new Error("unreachable");
@@ -242,9 +267,12 @@ describe("recorded files whose content is not in this repository", () => {
     // The other half of the split: files WITH local content keep going through `copy`.
     const { dir, store, targets } = await dataset("with-content");
     expect((await step(dir, targets)).status).toBe("ok");
-    await loseObject(dir, store, "b.edf");
-
-    expect(await step(dir, targets)).toMatchObject({
+    // Lost after the listing, so the listing does not withdraw it and the copy check meets it.
+    expect(
+      await step(dir, targets, {
+        inventory: changedAfterListing(dir, () => loseObject(dir, store, "b.edf")),
+      }),
+    ).toMatchObject({
       status: "ok",
       attempted: 0,
       resent: 1,
@@ -254,7 +282,14 @@ describe("recorded files whose content is not in this repository", () => {
 });
 
 describe("what the step prints about files the remote lost", () => {
-  const transfer = (dir: string, targets: Target[]) => {
+  const transfer = (
+    dir: string,
+    targets: Target[],
+    inventory: Parameters<typeof copyAnnexedToRemote>[0]["inventory"] = directoryInventory(
+      dir,
+      REMOTE,
+    ),
+  ) => {
     const progress = initUploadProgress(dir, "nm000996", targets);
     return captured(() =>
       transferAnnexedData({
@@ -266,7 +301,7 @@ describe("what the step prints about files the remote lost", () => {
         openRemote: async () =>
           ok({
             remoteIdentity: `directory:${dir}:${REMOTE}`,
-            inventory: directoryInventory(dir, REMOTE),
+            inventory,
           }),
       }),
     );
@@ -278,10 +313,14 @@ describe("what the step prints about files the remote lost", () => {
     // fact, and the message offers the fsck that puts back keys struck for that reason.
     const { dir, store, targets } = await dataset("lost-wording");
     expect((await step(dir, targets)).status).toBe("ok");
-    await loseObject(dir, store, "b.edf");
     await dropLocal(dir, "b.edf");
 
-    const { value, text } = await transfer(dir, targets);
+    // Lost after the listing, so it is fsck that finds it gone.
+    const { value, text } = await transfer(
+      dir,
+      targets,
+      changedAfterListing(dir, () => loseObject(dir, store, "b.edf")),
+    );
 
     expect(value.status).toBe("fail");
     expect(text).toContain("git-annex reports that the S3 remote no longer holds 1 of them");
@@ -497,7 +536,7 @@ describe("a recent passed check is not repeated", () => {
     const { value, text } = await resume(r, withD);
 
     expect(value.status).toBe("ok");
-    expect(text).toContain("3 were recorded but missing at the remote and were sent again");
+    expect(text).toContain("3 files recorded at the remote but not there were sent again");
     expect(text).not.toContain("not checked again");
   });
 
@@ -509,7 +548,10 @@ describe("a recent passed check is not repeated", () => {
     const stamp = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     const r = await resumed("same-count-different-keys", stamp);
     const originalA = readFileSync(join(r.dir, "a.edf"), "utf8");
-    emptyStore(r.store);
+    // Two of the three objects are lost. A store that lost all of them is refused by the
+    // reconcile before anything is withdrawn (see the reconfigured-target test below).
+    await loseObject(r.dir, r.store, "a.edf");
+    await loseObject(r.dir, r.store, "b.edf");
 
     const changedA = `${originalA}changed`;
     writeFile(r.dir, "a.edf", changedA);
@@ -526,7 +568,7 @@ describe("a recent passed check is not repeated", () => {
     const { value, text } = await resume(r, changedTargets);
 
     expect(value.status).toBe("ok");
-    expect(text).toContain("3 were recorded but missing at the remote and were sent again");
+    expect(text).toContain("2 files recorded at the remote but not there were sent again");
     expect(text).not.toContain("not checked again");
     expect(readdirSync(r.store).length).toBeGreaterThan(0);
   });
@@ -550,11 +592,18 @@ describe("a recent passed check is not repeated", () => {
       ).stdout.trim(),
     ).toBe(newStore);
 
+    const before = await listAnnexedPathsNotAt(r.dir, REMOTE);
     const { value, text } = await resume(r, r.targets, directoryIdentity(newStore));
 
-    expect(value.status).toBe("ok");
+    // The stamp is not reused: the new destination is listed. Its listing shows none of the three
+    // recorded files, which is what a listing of the wrong place looks like, so the run withdraws
+    // nothing, sends nothing and says so.
+    expect(value.status).toBe("fail");
     expect(text).not.toContain("not checked again");
-    expect(readdirSync(newStore, { recursive: true }).length).toBeGreaterThan(0);
+    expect(text).toContain("the listing of the remote shows none of the 3 files");
+    expect(text).toContain("this run changed nothing");
+    expect(await listAnnexedPathsNotAt(r.dir, REMOTE)).toEqual(before);
+    expect(readdirSync(newStore, { recursive: true })).toEqual([]);
   });
 
   test("a stamp older than six hours is checked again, and refreshed", async () => {
@@ -599,9 +648,11 @@ describe("a recent passed check is not repeated", () => {
 
     const skipped = await step(dir, targets, { skipRecordedCheck: () => true });
 
+    // The listing shows its object at the declared size, so it is recorded, not sent.
     expect(skipped).toMatchObject({
       status: "ok",
-      attempted: 1,
+      attempted: 0,
+      reconciled: { wrongSize: 0, absent: 0, registered: 1 },
       recordedCheckSkipped: true,
       remoteConfirmed: false,
     });
@@ -617,6 +668,7 @@ describe("what a long check announces", () => {
     recordedNoLocal: 0,
     recordedCheckSkipped: false,
     smallNotAnnexed: { inGit: [], leftOut: [] },
+    reconciled: { wrongSize: 0, absent: 0, registered: 0 },
     copyBatchCount: 0,
     ...over,
   });
