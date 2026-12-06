@@ -27,9 +27,12 @@ import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
 import { Hono } from "hono";
+import { ACCOUNT_COPY } from "../../shared/contract/account-copy";
+import { IDENTITY_CONFLICT_MESSAGES } from "../../shared/contract/identity";
 import { authRoutes } from "../src/routes/auth";
 import { authOrcidRoutes } from "../src/routes/auth-orcid";
 import { authWebRoutes } from "../src/routes/auth-web";
+import { COMPUTE_DECISION_SUPPORT_FALLBACK } from "../src/services/email";
 import { PENDING_COOKIE_NAME, encodeState, signPending } from "../src/services/orcid-auth";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
@@ -300,7 +303,9 @@ describe("ORCID finalize refuses a duplicate identity", () => {
     const body = (await res.json()) as { error: string; code: string; message: string };
     expect(body.error).toBe("orcid_in_use");
     expect(body.code).toBe("orcid_in_use");
-    expect(body.message).toContain("nemar.org/settings");
+    expect(body.message).toBe(IDENTITY_CONFLICT_MESSAGES.orcid_in_use);
+    expect(body.message).toContain("support@nemar.org");
+    expect(body.message).not.toContain("Sign in to that account");
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM users").get()?.n).toBe(2);
   });
 
@@ -312,7 +317,9 @@ describe("ORCID finalize refuses a duplicate identity", () => {
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string; code: string; message: string };
     expect(body.error).toBe("orcid_already_linked");
-    expect(body.message).toContain("nemar.org/settings");
+    expect(body.message).toBe(IDENTITY_CONFLICT_MESSAGES.orcid_already_linked);
+    expect(body.message).toContain("support@nemar.org");
+    expect(body.message).not.toContain("Sign in to that account");
   });
 
   test("a case-variant of a live address is refused", async () => {
@@ -321,7 +328,9 @@ describe("ORCID finalize refuses a duplicate identity", () => {
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string; code: string; message: string };
     expect(body.error).toBe("email_in_use");
-    expect(body.message).toContain("nemar.org/settings");
+    expect(body.message).toBe(IDENTITY_CONFLICT_MESSAGES.email_in_use);
+    expect(body.message).toContain("support@nemar.org");
+    expect(body.message).not.toContain("Sign in to that account");
   });
 
   test("a soft-deleted row holding the iD does not block a new account", async () => {
@@ -401,7 +410,9 @@ describe("finalize maps a lost race to its typed refusal", () => {
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string; code: string; message: string };
     expect(body.code).toBe("email_in_use");
-    expect(body.message).toContain("nemar.org/settings");
+    expect(body.message).toBe(IDENTITY_CONFLICT_MESSAGES.email_in_use);
+    expect(body.message).toContain("support@nemar.org");
+    expect(body.message).not.toContain("Sign in to that account");
   });
 
   test("a concurrent iD claim is 409 orcid_in_use", async () => {
@@ -745,7 +756,9 @@ describe("email change refuses a target another account holds", () => {
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string; code: string; message: string };
     expect(body.error).toBe("email_in_use");
-    expect(body.message).toContain("nemar.org/settings");
+    expect(body.message).toBe(IDENTITY_CONFLICT_MESSAGES.email_in_use);
+    expect(body.message).toContain("support@nemar.org");
+    expect(body.message).not.toContain("Sign in to that account");
   });
 
   test("verify refuses a case-variant claimed between request and verify", async () => {
@@ -808,5 +821,33 @@ describe("email change refuses a target another account holds", () => {
     );
     expect(verified.status).toBe(200);
     expect(userByEmail("moved@nemar.test")?.id).toBe(id);
+  });
+});
+
+describe("the support address a refusal or an account sentence names", () => {
+  test("a sentence that names an address names the support address the backend mails from", () => {
+    // The account copy table forbids interpolating the address, so this is what keeps the written-out literal
+    // honest: the only address a sentence may carry is the one the backend's own mail falls back
+    // to. It also holds the line that no sentence carries a person's address.
+    const sentences: [string, string][] = [
+      ...Object.entries(ACCOUNT_COPY),
+      ...Object.entries(IDENTITY_CONFLICT_MESSAGES).map(([code, message]): [string, string] => [
+        `identity:${code}`,
+        message,
+      ]),
+    ];
+    const named = sentences.flatMap(([key, value]) =>
+      [...value.matchAll(/[\w.+-]+@[\w.-]*\w/g)].map(([address]) => ({ key, address })),
+    );
+    expect(named.filter(({ address }) => address !== COMPUTE_DECISION_SUPPORT_FALLBACK)).toEqual(
+      [],
+    );
+    expect(named.map(({ key }) => key).sort()).toEqual([
+      "claim.ambiguous",
+      "claim.unavailable",
+      "identity:email_in_use",
+      "identity:orcid_already_linked",
+      "identity:orcid_in_use",
+    ]);
   });
 });

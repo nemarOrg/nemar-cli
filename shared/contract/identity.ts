@@ -58,13 +58,25 @@ export const IDENTITY_CONFLICT_CODES: readonly string[] = identityConflictCodeSc
 export const IDENTITY_SETTINGS_URL = "https://nemar.org/settings";
 
 /**
+ * What a person does about an iD that already belongs to an account. One
+ * sentence for both ORCID codes, which differ only in how the holder holds the
+ * iD (a `users.orcid` value, or a sign-in record). It used to say "sign in to
+ * that account", which is a loop for the holder with no ORCID sign-in record:
+ * ORCID is the only way in, and it lands on this refusal (#2691). So it names
+ * the three ways out instead, in the order a person can try them alone.
+ */
+const ORCID_HELD_MESSAGE =
+  "That ORCID iD already belongs to a NEMAR account. Sign in with ORCID again and NEMAR offers to send a code to that account’s address to finish linking it. On a machine where that account still has an API key, run 'nemar auth profile orcid link' instead. Otherwise, write to support@nemar.org.";
+
+/**
  * The "what to do about it" half of every identity refusal.
  *
- * Each one names the self-service fix on the account that ALREADY exists,
- * because that is the only fix that does not need an admin: sign in to it and
- * change the email, change the GitHub username, or unlink/re-link the ORCID
- * iD. Merging two accounts is manual and is deliberately not offered here as
- * if it were a button.
+ * Each one names a fix the person can reach, and none tells a person to "sign
+ * in to that account": the refusal is often shown to someone who cannot
+ * (#2691). Where no self-service fix exists the sentence names the support
+ * address, written out and pinned to the backend's own by
+ * `backend/test/identity-refusals-route.test.ts`. Merging two accounts is manual and is
+ * deliberately not offered here as if it were a button.
  *
  * In the CONTRACT rather than in the backend because three clients render
  * them: the website (from `code`), the CLI (which shows the sentence directly,
@@ -72,11 +84,12 @@ export const IDENTITY_SETTINGS_URL = "https://nemar.org/settings";
  * `message`. One wording, three surfaces.
  */
 export const IDENTITY_CONFLICT_MESSAGES: Record<IdentityConflictCode, string> = {
-  orcid_in_use: `That ORCID iD already belongs to a NEMAR account. Sign in to that account instead; if you want the iD on a different account, unlink it there first (Settings, ${IDENTITY_SETTINGS_URL}).`,
-  orcid_already_linked: `That ORCID iD already belongs to a NEMAR account. Sign in to that account instead; if you want the iD on a different account, unlink it there first (Settings, ${IDENTITY_SETTINGS_URL}).`,
+  orcid_in_use: ORCID_HELD_MESSAGE,
+  orcid_already_linked: ORCID_HELD_MESSAGE,
   orcid_linked_other: `That ORCID iD is linked to a different NEMAR account. Unlink it there first (Settings, ${IDENTITY_SETTINGS_URL}), then link it here.`,
-  email_in_use: `That email address already belongs to a NEMAR account. Sign in to that account instead, or change its address first (Settings, ${IDENTITY_SETTINGS_URL}).`,
-  github_in_use: `That GitHub account is already linked to a NEMAR account. Sign in to that account instead, or change its GitHub username first (Settings, ${IDENTITY_SETTINGS_URL}).`,
+  email_in_use:
+    "That email address already belongs to a NEMAR account. If it is yours, sign in from a terminal that still has its API key and link ORCID there ('nemar auth profile orcid link'), or write to support@nemar.org from that address.",
+  github_in_use: `That GitHub account is already linked to a NEMAR account. If that account is yours, change its GitHub username there first (Settings, ${IDENTITY_SETTINGS_URL}).`,
   identity_conflict_remains:
     "The collision that flagged this account is still there. Resolve it on the other account first (change its email or GitHub username, or unlink its ORCID iD), or delete that account, then clear the flag.",
 };
