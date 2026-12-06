@@ -6148,6 +6148,7 @@ Examples:
                 listedPlaceProblem(cwd, remoteName, {
                   bucket: pushCreds.s3.bucket,
                   prefix: pushCreds.s3.prefix,
+                  region: pushCreds.s3.region,
                 }),
               datasetId: datasetIdForRenewal,
             });

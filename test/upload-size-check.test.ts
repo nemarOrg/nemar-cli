@@ -333,6 +333,19 @@ const dataPuts = (id: string) =>
     .calls("PutObject")
     .filter((c) => c.key.startsWith(`${id}/objects/`) && !c.key.endsWith("/annex-uuid")).length;
 
+/** Run `body` with `NEMAR_TEST_S3_ENDPOINT` set to `endpoint` (or unset), then restore it. */
+async function withTestEndpoint<T>(endpoint: string | null, body: () => Promise<T>): Promise<T> {
+  const saved = process.env.NEMAR_TEST_S3_ENDPOINT;
+  if (endpoint === null) Reflect.deleteProperty(process.env, "NEMAR_TEST_S3_ENDPOINT");
+  else process.env.NEMAR_TEST_S3_ENDPOINT = endpoint;
+  try {
+    return await body();
+  } finally {
+    if (saved === undefined) Reflect.deleteProperty(process.env, "NEMAR_TEST_S3_ENDPOINT");
+    else process.env.NEMAR_TEST_S3_ENDPOINT = saved;
+  }
+}
+
 /** The remote's uuid, as the location log names it. */
 const remoteUuid = (dir: string) => sh(dir, ["git", "config", "remote.nemar-s3.annex-uuid"]);
 const sizeStampOf = (dir: string) => readUploadProgress(dir)?.size_checked_at;
@@ -1163,8 +1176,9 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     expect(r.code, r.log).toBe(1);
     expect(r.log).toMatch(/could not verify/i);
     expect(r.log).toContain(
-      `nemar-s3 stores its objects at s3://${OTHER_BUCKET}/${id}/objects/ and the listing would be of s3://${BUCKET}/${id}/objects/, which is another place`,
+      `nothing shows that the listing of s3://${BUCKET}/${id}/objects/ is of the place nemar-s3 stores to: this clone's git-annex branch records nemar-s3 (`,
     );
+    expect(r.log).toContain(`bucket is ${OTHER_BUCKET}, expected ${BUCKET}`);
     expect(r.log).toContain("nothing was listed, recorded or withdrawn");
     expect(await recordedAtRemote(dir)).toBe("");
     expect(await annexBranch(dir)).toBe(annexBefore);
@@ -1190,7 +1204,7 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
 
     const r = await nemar(dir, ["dataset", "push"]);
     expect(r.code, r.log).toBe(1);
-    expect(r.log).toContain("which is another place");
+    expect(r.log).toContain(`bucket is ${OTHER_BUCKET}, expected ${BUCKET}`);
     expect(await recordedAtRemote(dir)).toBe(path);
     expect(await annexBranch(dir)).toBe(annexBefore);
     expect(dataPuts(id)).toBe(putsBefore);
@@ -1210,12 +1224,19 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     const bareAnnexBefore = await annexBranch(bare);
     const putsBefore = dataPuts(id);
 
-    // The check reads this state as unreadable, naming the listed place.
-    expect(
-      await listedPlaceProblem(dir, "nemar-s3", { bucket: BUCKET, prefix: `${id}/objects` }),
-    ).toBe(
-      `the configuration of nemar-s3 could not be read (its recorded configuration names no bucket), so nothing shows that the listing of s3://${BUCKET}/${id}/objects/ is of the place nemar-s3 stores to`,
+    // The check refuses this state, naming the listed place; the stand-in's endpoint is pinned
+    // as it is in the CLI's environment.
+    const problem = await withTestEndpoint(standin.url, () =>
+      listedPlaceProblem(dir, "nemar-s3", {
+        bucket: BUCKET,
+        prefix: `${id}/objects`,
+        region: REGION,
+      }),
     );
+    expect(problem).toContain(
+      `nothing shows that the listing of s3://${BUCKET}/${id}/objects/ is of the place nemar-s3 stores to`,
+    );
+    expect(problem).toContain(`bucket is unset, expected ${BUCKET}`);
     // On git-annex 10.20261113 such a remote also stops `git annex info`, so the push refuses
     // before it opens the remote; either way nothing is written.
     const r = await nemar(dir, ["dataset", "push"]);
@@ -1244,4 +1265,108 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     expect(inventoryCalls(id).length).toBe(listedBefore);
     expect(await mainOf(bare)).toBe(await mainOf(dir));
   }, 240_000);
+});
+
+describe("the place check reads the remote's whole recorded configuration", () => {
+  // A repository holding only a git-annex branch whose remote.log is the line under test, and the
+  // uuid enabled for nemar-s3: what `listedPlaceProblem` reads, with no git-annex involved. AWS's
+  // own endpoint, as in production (the test seam unset).
+  const UUID = "8a1f3c2e-0000-4000-8000-00000000c0de";
+  const LISTED = { bucket: "nemar", prefix: "nm000133/objects", region: "us-east-2" };
+  const BASE =
+    "autoenable=true bucket=nemar datacenter=us-east-2 encryption=none fileprefix=nm000133/objects/ host=s3.amazonaws.com port=80 protocol=https signature=v4 storageclass=STANDARD type=S3";
+  // What `buildS3RemoteArgs` passes today, as `initremote` records it (no host or port).
+  const CONFIGURED =
+    "type=S3 encryption=none bucket=nemar fileprefix=nm000133/objects/ datacenter=us-east-2 signature=v4 autoenable=true protocol=https partsize=1GiB publicurl=https://nemar.s3.us-east-2.amazonaws.com storageclass=STANDARD";
+  let n = 0;
+
+  async function placeOf(line: string, config: Record<string, string> = {}) {
+    n += 1;
+    const dir = join(scratch.root, `place-${n}`);
+    mkdirSync(dir, { recursive: true });
+    await sh(dir, ["git", "init", "-q"]);
+    await sh(dir, ["git", "config", "remote.nemar-s3.annex-uuid", UUID]);
+    for (const [key, value] of Object.entries(config)) await sh(dir, ["git", "config", key, value]);
+    const log = `${UUID} ${line} name=nemar-s3 timestamp=1700000000s\n`;
+    const write = (args: string[], input: string) => {
+      const p = Bun.spawnSync(["git", ...args], { cwd: dir, env, stdin: Buffer.from(input) });
+      if (p.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${p.stderr.toString()}`);
+      return p.stdout.toString().trim();
+    };
+    const blob = write(["hash-object", "-w", "--stdin"], log);
+    const tree = write(["mktree"], `100644 blob ${blob}\tremote.log\n`);
+    const commit = await sh(dir, ["git", "commit-tree", tree, "-m", "remote.log under test"]);
+    await sh(dir, ["git", "update-ref", "refs/heads/git-annex", commit]);
+    return withTestEndpoint(null, () => listedPlaceProblem(dir, "nemar-s3", LISTED));
+  }
+
+  const legitimate: Array<[string, string]> = [
+    ["the fleet's recorded line (host, port 80, protocol, storageclass)", BASE],
+    [
+      "the fleet's line with part size and public URL",
+      `${BASE} partsize=1GiB publicurl=https://nemar.s3.us-east-2.amazonaws.com`,
+    ],
+    ["the fleet's line with a part size", `${BASE} partsize=1GiB`],
+    [
+      "the fleet's line with a public URL",
+      `${BASE} publicurl=https://nemar.s3.us-east-2.amazonaws.com`,
+    ],
+    ["today's configure arguments, no host or port", CONFIGURED],
+    ["a part size changed by enableremote", CONFIGURED.replace("partsize=1GiB", "partsize=6MiB")],
+    [
+      "a public URL followed by the prefix",
+      CONFIGURED.replace(
+        "publicurl=https://nemar.s3.us-east-2.amazonaws.com",
+        "publicurl=https://nemar.s3.us-east-2.amazonaws.com/nm000133/objects",
+      ),
+    ],
+    ["AWS's host on port 443", BASE.replace("port=80", "port=443")],
+  ];
+  for (const [label, line] of legitimate) {
+    test(`same place: ${label}`, async () => {
+      expect(await placeOf(line)).toBeNull();
+    });
+  }
+
+  const refused: Array<[string, string, string]> = [
+    [
+      "another S3 service's host, same bucket and prefix",
+      BASE.replace("host=s3.amazonaws.com", "host=s3.other.example"),
+      "host=s3.other.example is not expected",
+    ],
+    ["another port", BASE.replace("port=80", "port=9000"), "port=9000 is not expected"],
+    ["an export remote", `${CONFIGURED} exporttree=yes`, "exporttree=yes is not expected"],
+    ["an import remote", `${CONFIGURED} importtree=yes`, "importtree=yes is not expected"],
+    [
+      "another bucket",
+      CONFIGURED.replace("bucket=nemar", "bucket=other"),
+      "bucket is other, expected nemar",
+    ],
+    [
+      "another prefix",
+      CONFIGURED.replace("nm000133/objects/", "nm000134/objects/"),
+      "fileprefix is nm000134/objects/, expected nm000133/objects/",
+    ],
+    [
+      "another region",
+      CONFIGURED.replace("datacenter=us-east-2", "datacenter=us-west-2"),
+      "datacenter is us-west-2, expected us-east-2",
+    ],
+  ];
+  for (const [label, line, why] of refused) {
+    test(`another place: ${label}`, async () => {
+      const problem = await placeOf(line);
+      expect(problem).toContain(
+        "nothing shows that the listing of s3://nemar/nm000133/objects/ is of the place nemar-s3 stores to",
+      );
+      expect(problem).toContain(why);
+    });
+  }
+
+  test("a sameas remote, whose configuration is another remote's, is not read", async () => {
+    const problem = await placeOf(CONFIGURED, {
+      "remote.nemar-s3.annex-config-uuid": "11111111-2222-4333-8444-555555555555",
+    });
+    expect(problem).toContain("a sameas remote");
+  });
 });

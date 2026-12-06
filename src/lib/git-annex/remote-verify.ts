@@ -469,42 +469,41 @@ async function mismatch(
 
 /**
  * Why the S3 special remote `name` may not store its objects where a listing of `listed` looks, or
- * null when this clone's git-annex branch records it there: the `bucket` and `fileprefix` on the
- * `remote.log` line of the uuid this clone has enabled for `name`, against `listed`'s bucket and
- * prefix. A configuration that cannot be read (no enabled uuid, no `remote.log`, no line or no
- * bucket for the uuid, a remote that is not S3) is a reason too: nothing then shows the two are one
- * place. Unlike {@link verifyExpectedRemotes} this asks on every git-annex version, verified remote
- * or not. The reason names both places.
+ * null when it does. The rule is the one {@link verifyExpectedRemotes} vouches by, stated once in
+ * {@link expectedS3Remote} and applied by {@link mismatch} (marker left out): the `remote.log` line
+ * of the uuid this clone has enabled must record `type=S3`, `listed`'s bucket, its prefix as
+ * `fileprefix`, `encryption=none`, its region as `datacenter`, `signature=v4`, and the endpoint (no
+ * host or port but AWS's own; the stand-in's under the test seam); may record `autoenable`, a part
+ * size, the protocol and a public URL of that bucket; and records nothing else, so `exporttree=yes`,
+ * `importtree=yes`, a `chunk=` or another host is another remote. Every branch of the git-annex
+ * history this clone holds must agree. A remote whose configuration is another remote's
+ * (`remote.<name>.annex-config-uuid`, a `sameas` remote) is not read. Unlike
+ * {@link verifyExpectedRemotes} this asks on every git-annex version, verified remote or not. The
+ * reason names the listed place.
  */
 export async function listedPlaceProblem(
   path: string,
   name: string,
-  listed: { bucket: string; prefix: string },
+  listed: { bucket: string; prefix: string; region: string },
 ): Promise<string | null> {
-  const listedPrefix = `${listed.prefix.replace(/\/+$/, "")}/`;
-  const listedAt = `s3://${listed.bucket}/${listedPrefix}`;
-  const unreadable = (why: string) =>
-    `the configuration of ${name} could not be read (${why}), so nothing shows that the listing of ${listedAt} is of the place ${name} stores to`;
-  const uuid = (
-    await runCommand(["git", "config", "--get", `remote.${name}.annex-uuid`], { cwd: path })
+  const listedAt = `s3://${listed.bucket}/${listed.prefix.replace(/\/+$/, "")}/`;
+  const notShown = (why: string) =>
+    `nothing shows that the listing of ${listedAt} is of the place ${name} stores to: ${why}`;
+  const sameas = (
+    await runCommand(["git", "config", "--get", `remote.${name}.annex-config-uuid`], { cwd: path })
   ).stdout.trim();
-  if (!uuid) return unreadable("it has no uuid in this clone's git config");
-  let remoteLog: string;
-  try {
-    remoteLog = await remoteLogAt(path, "refs/heads/git-annex");
-  } catch (error) {
-    return unreadable(error instanceof Error ? error.message : String(error));
+  if (sameas) {
+    return notShown(
+      `its configuration is that of another remote (${sameas}, a sameas remote), which is not read`,
+    );
   }
-  const fields = remoteLogFields(remoteLog, uuid);
-  if (!fields)
-    return unreadable(`this clone's git-annex branch records no configuration for ${uuid}`);
-  if (fields.get("type") !== "S3")
-    return unreadable(`it is not an S3 remote (type ${fields.get("type") ?? "unset"})`);
-  const bucket = fields.get("bucket");
-  if (!bucket) return unreadable("its recorded configuration names no bucket");
-  const fileprefix = fields.get("fileprefix") ?? "";
-  if (bucket === listed.bucket && fileprefix === listedPrefix) return null;
-  return `${name} stores its objects at s3://${bucket}/${fileprefix} and the listing would be of ${listedAt}, which is another place`;
+  let problem: string | null;
+  try {
+    problem = await mismatch(path, name, expectedS3Remote(listed, undefined, { marker: false }));
+  } catch (error) {
+    problem = `its configuration could not be read (${error instanceof Error ? error.message : String(error)})`;
+  }
+  return problem === null ? null : notShown(problem);
 }
 
 /**

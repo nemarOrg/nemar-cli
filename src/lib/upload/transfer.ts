@@ -2641,6 +2641,7 @@ function openS3Remote(
         listedPlaceProblem(absolutePath, S3_REMOTE_NAME, {
           bucket: creds.s3.bucket,
           prefix: creds.s3.prefix,
+          region: creds.s3.region,
         }),
     });
   };
