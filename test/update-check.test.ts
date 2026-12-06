@@ -33,9 +33,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import semver from "semver";
-import { initUpdateCheck, isNewerVersion } from "../src/lib/update-check";
+import { initUpdateCheck, installMethodForPath, isNewerVersion } from "../src/lib/update-check";
 import { version as currentVersion } from "../src/lib/version";
 
 const currentParsed = semver.parse(currentVersion);
@@ -202,7 +202,7 @@ describe("printUpdateBanner names the command for the way the CLI was installed 
    */
   async function bannerFrom(
     scriptPath: string,
-    opts: { bunInstall?: string } = {},
+    opts: { bunInstall?: string; bunGlobalDir?: string } = {},
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     // realpath: the temporary directory is a symlink on macOS, and the child resolves its own path.
     root = realpathSync(mkdtempSync(join(tmpdir(), "nemar-update-banner-")));
@@ -225,6 +225,7 @@ describe("printUpdateBanner names the command for the way the CLI was installed 
       NO_COLOR: "1",
     };
     if (opts.bunInstall) env.BUN_INSTALL = join(root, opts.bunInstall);
+    if (opts.bunGlobalDir) env.BUN_INSTALL_GLOBAL_DIR = join(root, opts.bunGlobalDir);
     const child = Bun.spawn([process.execPath, script], {
       cwd: root,
       env,
@@ -282,6 +283,24 @@ describe("printUpdateBanner names the command for the way the CLI was installed 
     expect(commandLine(r)).toBe("Run: npm install -g nemar-cli@latest");
   });
 
+  test("a moved Bun global directory (BUN_INSTALL_GLOBAL_DIR): the Bun install command", async () => {
+    // The directory is named `lib`, so without the variable this path would read as npm's.
+    const r = await bannerFrom("srv/lib/node_modules/nemar-cli/dist/index.js", {
+      bunGlobalDir: "srv/lib",
+    });
+    expect(commandLine(r)).toBe(BUN);
+  });
+
+  test("an npx cache path is not a global npm install: the Bun install command", async () => {
+    const r = await bannerFrom("home/.npm/_npx/0a1b2c3d/node_modules/nemar-cli/dist/index.js");
+    expect(commandLine(r)).toBe(BUN);
+  });
+
+  test("a project's own dependency is not a global npm install: the Bun install command", async () => {
+    const r = await bannerFrom("git/some-project/node_modules/nemar-cli/dist/index.js");
+    expect(commandLine(r)).toBe(BUN);
+  });
+
   test("a source checkout (bun run src/index.ts): the Bun install command", async () => {
     const r = await bannerFrom("git/nemar-cli/src/index.ts");
     expect(commandLine(r)).toBe(BUN);
@@ -296,5 +315,36 @@ describe("printUpdateBanner names the command for the way the CLI was installed 
     rmSync(root as string, { recursive: true, force: true });
     const npm = await bannerFrom("My Tools/node prefix/lib/node_modules/nemar-cli/dist/index.js");
     expect(commandLine(npm)).toBe("Run: npm install -g nemar-cli@latest");
+  });
+});
+
+describe("installMethodForPath (direct: path rules of a platform this suite does not run on)", () => {
+  test("Windows: npm's global directory is npm, whatever the case of the drive letter", () => {
+    const script = "C:\\Users\\a\\AppData\\Roaming\\npm\\node_modules\\nemar-cli\\dist\\index.js";
+    expect(installMethodForPath(script, ["C:\\Users\\a\\.bun"], win32)).toBe("npm");
+    expect(installMethodForPath(script, ["c:\\users\\a\\.bun"], win32)).toBe("npm");
+  });
+
+  test("Windows: a script inside Bun's directory is Bun's even when the drive letter's case differs", () => {
+    // The directory is named `npm`, so only the inside check can answer "bun" here.
+    const script = "c:\\Tools\\npm\\node_modules\\nemar-cli\\dist\\index.js";
+    expect(installMethodForPath(script, ["C:\\Tools\\npm"], win32)).toBe("bun");
+    expect(installMethodForPath(script, ["C:\\TOOLS\\NPM"], win32)).toBe("bun");
+    expect(installMethodForPath(script, ["D:\\Tools\\npm"], win32)).toBe("npm");
+  });
+
+  test("POSIX: case is significant, and a sibling directory is outside", () => {
+    const script = "/opt/Bun/lib/node_modules/nemar-cli/dist/index.js";
+    expect(installMethodForPath(script, ["/opt/Bun"], posix)).toBe("bun");
+    expect(installMethodForPath(script, ["/opt/bun"], posix)).toBe("npm");
+    expect(installMethodForPath(script, ["/opt/Bu"], posix)).toBe("npm");
+  });
+
+  test("a nested copy inside another global package reads from the innermost node_modules", () => {
+    const nested = "/usr/lib/node_modules/other/node_modules/nemar-cli/dist/index.js";
+    expect(installMethodForPath(nested, [], posix)).toBe("bun");
+    expect(installMethodForPath("/usr/lib/node_modules/nemar-cli-extra/x.js", [], posix)).toBe(
+      "bun",
+    );
   });
 });
