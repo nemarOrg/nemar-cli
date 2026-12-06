@@ -17,6 +17,7 @@
 
 import { z } from "zod";
 import type { AccountCopyKey } from "./account-copy.js";
+import { DATASET_ID_RE } from "./zarr-index.js";
 
 /**
  * What GitHub shows for one grant: `accepted` (a direct collaborator of the repository),
@@ -173,6 +174,10 @@ export const COLLABORATOR_RECONCILE_MAX_RENEWALS = 50;
  * at least one of `username` and `dataset_id` is required. Without `apply` it is a dry run that
  * reads GitHub and writes nothing; `reinvite` renews a grant GitHub shows as `expired` or `absent`
  * and acts only together with `apply`.
+ *
+ * The matching datasets are read in dataset id order, at most `limit` per call, starting after
+ * `after` (a dataset id; the start when absent). The answer's `next_after` is the `after` of the
+ * next call, so a pass over many datasets advances whether or not the calls write anything.
  */
 export const collaboratorReconcileRequestFields = z.object({
   username: z.string().min(1).max(64).optional(),
@@ -180,6 +185,7 @@ export const collaboratorReconcileRequestFields = z.object({
   reinvite: z.boolean().optional(),
   apply: z.boolean().optional(),
   limit: z.number().int().min(1).max(COLLABORATOR_RECONCILE_MAX_LIMIT).optional(),
+  after: z.string().regex(DATASET_ID_RE, "a NEMAR dataset id").optional(),
 });
 
 /** The rule the fields alone cannot say: a scope is required. */
@@ -223,6 +229,38 @@ export const COLLABORATOR_RECONCILE_OUTCOMES = [
 ] as const;
 export type CollaboratorReconcileOutcome = (typeof COLLABORATOR_RECONCILE_OUTCOMES)[number];
 
+/**
+ * The outcomes that leave a grant settled: read or recorded as GitHub shows it, or renewed, or an
+ * invitation already open or accepted. A pass is clean only when every grant it reported has one
+ * of these.
+ */
+export const COLLABORATOR_RECONCILE_SETTLED_OUTCOMES = [
+  "read",
+  "stamped",
+  "would_renew",
+  "sent",
+  "resent",
+  "still_pending",
+  "already_accepted",
+] as const satisfies readonly CollaboratorReconcileOutcome[];
+
+/**
+ * Every other outcome: nothing could be said or done for the grant, or the attempt failed. Each
+ * outcome is in exactly one of the two lists; a test holds that.
+ */
+export const COLLABORATOR_RECONCILE_UNSETTLED_OUTCOMES = [
+  "no_handle",
+  "undetermined",
+  "not_reached",
+  "record_failed",
+  "account_not_active",
+  "github_unavailable",
+  "github_refused",
+  "github_handle_not_found",
+  "github_handle_changed",
+  "user_no_github",
+] as const satisfies readonly CollaboratorReconcileOutcome[];
+
 export const collaboratorReconcileGrantSchema = z.object({
   dataset_id: z.string(),
   /** The NEMAR username of the collaborator. */
@@ -250,8 +288,17 @@ export const collaboratorReconcileResponseSchema = z.object({
   renewals_attempted: z.number().int(),
   /** Grants a dry run with `reinvite` found `expired` or `absent`. */
   would_renew: z.number().int(),
-  /** Matching datasets this call did not finish: past the limit, or after it stopped. */
+  /**
+   * Matching datasets after the last one this call finished (or after `after`, when it finished
+   * none): past the limit, or after it stopped.
+   */
   remaining: z.number().int(),
+  /**
+   * The `after` of the next call: the id of the last dataset this call finished, or the call's own
+   * `after` when it finished none. Null when nothing remains, and also when something remains but
+   * the call finished nothing and had no `after` (the next call starts at the beginning).
+   */
+  next_after: z.string().nullable(),
   /** Why the call ended before the limit, when it did. */
   stopped: z.enum(["github_unavailable", "renewal_cap", "deadline", "record_failed"]).nullable(),
   /** Datasets whose repository could not be read; nothing was stamped on them. */

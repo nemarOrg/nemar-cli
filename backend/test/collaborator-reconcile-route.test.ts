@@ -162,6 +162,7 @@ interface Answer {
   renewals_attempted?: number;
   would_renew?: number;
   remaining?: number;
+  next_after?: string | null;
   stray_invitations?: number;
 }
 
@@ -550,7 +551,8 @@ describe("with apply and reinvite", () => {
 
     expect(body).toMatchObject({ renewed: 2, remaining: 2 });
     expect(puts()).toHaveLength(2);
-    // Oldest check first.
+    // Dataset id order.
+    expect(body.next_after).toBe(sets[1]);
     expect(puts().map((r) => r.path.split("/")[3])).toEqual([sets[0], sets[1]]);
     expect(github.requests.some((r) => r.path.includes(`/${sets[2]}/`))).toBe(false);
     expect(github.requests.some((r) => r.path.includes(`/${sets[3]}/`))).toBe(false);
@@ -665,12 +667,15 @@ describe("the bounds of one call", () => {
       outcome: "not_reached",
     });
     expect(github.requests.some((r) => r.path.includes(`/${sets[3]}/`))).toBe(false);
-    // The same call again goes on from there.
+    // It finished the first two datasets: the next call resumes after the second.
+    expect(body.next_after).toBe(sets[1]);
     const again = await reconcile(
-      { username: "c2r-person", apply: true, reinvite: true },
+      { username: "c2r-person", apply: true, reinvite: true, after: body.next_after },
       { on: boundedApp({ maxRenewals: 2, deadlineMs: 60_000 }) },
     );
-    expect(again.body).toMatchObject({ renewed: 2, remaining: 0, stopped: null });
+    expect(again.body).toMatchObject({ renewed: 2, remaining: 0, next_after: null, stopped: null });
+    // Neither skipped nor repeated: one renewal for each dataset, in order.
+    expect(puts().map((r) => r.path.split("/")[3])).toEqual(sets);
   });
 
   test("the cap counts attempts: a renewal that sends its PUT and is refused still counts", async () => {
@@ -791,5 +796,75 @@ describe("the audit row of a call that throws", () => {
       dataset_ids: [sets[0]],
       remaining: 1,
     });
+  });
+});
+
+describe("the cursor: a pass over more datasets than the limit", () => {
+  /** GitHub reads of one dataset's collaborator list: one per time the route read the dataset. */
+  const readsOf = (dataset: string) =>
+    github.requests.filter(
+      (r) => r.method === "GET" && r.path.includes(`/${dataset}/collaborators`),
+    ).length;
+
+  async function walk(extra: Record<string, unknown>, limit: number): Promise<Answer[]> {
+    const answers: Answer[] = [];
+    let after: string | null | undefined;
+    // A bound on the loop, so a cursor that never advances fails here instead of hanging.
+    for (let call = 0; call < 20; call++) {
+      const { status, body } = await reconcile({
+        username: "c2r-person",
+        limit,
+        ...extra,
+        ...(after ? { after } : {}),
+      });
+      expect(status).toBe(200);
+      answers.push(body);
+      if ((body.remaining ?? 0) === 0) break;
+      after = body.next_after;
+    }
+    return answers;
+  }
+
+  for (const [name, extra] of [
+    ["a dry run", {}],
+    ["with apply", { apply: true }],
+  ] as const) {
+    test(`${name} reaches remaining 0 in ceil(total / limit) calls, reading each dataset once`, async () => {
+      const sets = deadGrants(5);
+      const answers = await walk(extra, 2);
+
+      expect(answers.map((a) => a.remaining)).toEqual([3, 1, 0]);
+      expect(answers.map((a) => a.next_after)).toEqual([sets[1], sets[3], null]);
+      expect(answers.flatMap((a) => (a.grants ?? []).map((g) => g.dataset_id))).toEqual(sets);
+      for (const dataset of sets) expect(readsOf(dataset)).toBe(1);
+      expect(github.writes()).toEqual([]);
+    });
+  }
+
+  test("an after that is not a dataset id is refused before GitHub is asked", async () => {
+    deadGrants(1);
+    for (const after of ["../nm000001", "nm1", "NM050001", "", 7]) {
+      const { status } = await reconcile({ username: "c2r-person", after });
+      expect(status).toBe(400);
+    }
+    expect(github.requests).toEqual([]);
+  });
+
+  test("a renewal GitHub refuses is reported as github_refused for every grant", async () => {
+    const sets = deadGrants(3);
+    github.put = { kind: "refuse", status: 422 };
+
+    const { status, body } = await reconcile({
+      username: "c2r-person",
+      apply: true,
+      reinvite: true,
+    });
+
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(0);
+    expect(puts()).toHaveLength(3);
+    expect((body.grants ?? []).map((g) => [g.dataset_id, g.outcome])).toEqual(
+      sets.map((d) => [d, "github_refused"]),
+    );
   });
 });
