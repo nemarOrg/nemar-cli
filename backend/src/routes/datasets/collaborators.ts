@@ -23,6 +23,10 @@ import {
   GrantRecordError,
   ensureCollaboratorGrant,
 } from "../../services/collaborator-grants";
+import {
+  LISTING_REFRESH_AFTER_MINUTES,
+  refreshGrantsForListing,
+} from "../../services/collaborator-reconcile";
 import { resolveEmailConfig, sendAccessRequestEmail } from "../../services/email";
 import { removeCollaborator } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
@@ -597,9 +601,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       return c.json({ error: "Only dataset owner or admin can view collaborators" }, 403);
     }
 
-    const collaborators = await db
-      .prepare(
-        `SELECT u.username, u.github_username, dc.access_type, dc.granted_at,
+    const listSql = `SELECT u.username, u.github_username, dc.access_type, dc.granted_at,
                 g.username as granted_by_username,
                 dc.github_state, dc.github_checked_at, dc.github_invitation_id,
                 dc.github_invited_at, dc.github_user_id, dc.github_login
@@ -607,15 +609,36 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
          JOIN users u ON dc.user_id = u.id AND u.deleted_at IS NULL
          LEFT JOIN users g ON dc.granted_by = g.id
          WHERE dc.dataset_id = ?
-         ORDER BY dc.granted_at DESC`,
+         ORDER BY dc.granted_at DESC`;
+
+    // The stamps go stale on their own (an invitation expires, a person accepts). When any row of
+    // a person with a GitHub handle was never checked, or was checked more than
+    // LISTING_REFRESH_AFTER_MINUTES ago, GitHub is read once for the dataset before the list is
+    // served. A person with no handle has nothing to check and never causes a read. The refresh
+    // only reads GitHub, is bounded, and cannot fail the listing: when GitHub could not be read
+    // the stored values are served with `github_state_stale`.
+    const due = await db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM dataset_collaborators dc
+           JOIN users u ON dc.user_id = u.id AND u.deleted_at IS NULL
+          WHERE dc.dataset_id = ?
+            AND u.github_username IS NOT NULL AND TRIM(u.github_username) <> ''
+            AND (dc.github_checked_at IS NULL
+                 OR dc.github_checked_at < datetime('now', '-${LISTING_REFRESH_AFTER_MINUTES} minutes'))`,
       )
       .bind(dataset.id)
-      .all();
+      .first<{ n: number }>();
+    const stale =
+      (due?.n ?? 0) > 0 ? (await refreshGrantsForListing(c.env, dataset.id)).stale : false;
+
+    const collaborators = await db.prepare(listSql).bind(dataset.id).all();
 
     return c.json({
       dataset_id: datasetId,
       collaborators: collaborators.results,
       count: collaborators.results.length,
+      github_state_stale: stale,
+      ...(stale ? { github_state_note: accountCopy("collaborator.github.stale_note") } : {}),
     });
   });
 

@@ -63,6 +63,7 @@ import { archiveRetrySweep } from "./services/archive-retry";
 import { AUTO_IMPORT_CRON, autoImportTick } from "./services/auto-import";
 import { runAvailabilityReportSweepCron } from "./services/availability-report";
 import { fetchAndSyncCitationCounts } from "./services/citation-counts-sync";
+import { runCollaboratorReconcile } from "./services/collaborator-reconcile";
 import {
   cancellationsLogLine,
   computeAdvanceLogLine,
@@ -2079,6 +2080,25 @@ const workerHandlers = recordHandlerFailures({
               err instanceof Error ? (err.stack ?? err.message) : err,
             ),
           ),
+      );
+
+      // #2196 (ADR "A collaborator grant records what GitHub confirmed"): the collaborator
+      // reconcile. It re-reads what GitHub shows for the collaborator rows checked longest ago and
+      // stamps their `github_*` columns. It only READS GitHub (no invitation is sent, renewed or
+      // deleted, nobody is removed, nothing is mailed) and writes nothing but those columns.
+      // PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST: it reads repositories of the
+      // shared nemarDatasets org for rows of real people, and the dev database holds real people's
+      // rows. It also refuses outside exact production on its own. At most 100 datasets and 250
+      // pages of GitHub lists a run (the arithmetic is on RECONCILE_MAX_GITHUB_PAGES), about 104 D1
+      // queries, on this tick's shared allowances. It logs its own line of counts; it rejects, and
+      // so beats `failed`, only when every repository it tried was unreadable.
+      ctx.waitUntil(
+        beat("collaborator-reconcile", () => runCollaboratorReconcile(env)).catch((err) =>
+          console.error(
+            "[collaborator-reconcile] run failed:",
+            err instanceof Error ? (err.stack ?? err.message) : err,
+          ),
+        ),
       );
     }
     // #804: refresh per-dataset citation counts from the citations dashboard
