@@ -639,7 +639,7 @@ export const ACCOUNT_COPY = {
     "This ORCID iD is listed on an existing NEMAR account. We can send a code to that account’s address, {label}, to finish linking your ORCID iD.",
   "claim.code_sent": "We sent a code to {label}. Enter it to finish linking your ORCID iD.",
   "claim.code_incorrect": "That code is not correct. Attempts left: {count}.",
-  "claim.too_many": "Too many codes were requested. Wait a few minutes, then try again.",
+  "claim.too_many": "Too many codes were requested. Try again later.",
   "claim.completed": "Your ORCID iD is now linked to this account. Sign in with ORCID from now on.",
   "claim.expired":
     "This request expired or the account changed. Sign in with ORCID again to start over.",
@@ -717,7 +717,7 @@ export const ACCOUNT_COPY = {
   // What `nemar auth login` says about the browser half of the same recovery: the offer of a code
   // is made by the sign-in page, so the terminal can only point at it.
   "cli.claim.page_offer_hint":
-    "If the sign-in page says your ORCID iD already belongs to a NEMAR account, follow its offer of a code to finish linking it.",
+    "If the sign-in page offers to send a code to an existing NEMAR account, accept it to finish linking your ORCID iD.",
   // Printed to the INVITEE, under their own list of pending GitHub invitations (#2196).
   "cli.collaborator.accept_hint":
     "Run `nemar dataset invitations --accept` to accept pending invitations.",
@@ -731,7 +731,7 @@ export const ACCOUNT_COPY = {
     "This invitation expired; ask the dataset owner to invite you again.",
   "cli.collaborator.invitations.accepted": "Accepted on GitHub.",
   "cli.collaborator.invitations.accept_failed":
-    "GitHub did not accept this invitation; nothing changed. Try again later.",
+    "This invitation could not be accepted on GitHub; nothing changed. Try again later.",
   // The one line `nemar dataset uninvite` prints. It says nothing about the GitHub invitation:
   // canceling that is best-effort, and this sentence only promises what the route recorded.
   "cli.collaborator.removed": "This collaborator was removed from the dataset.",
