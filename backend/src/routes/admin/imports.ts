@@ -28,6 +28,7 @@ import { ATTEMPT_START_SET_SQL, IMPORT_STATUSES } from "../../services/import-re
 import {
   DISPATCH_LEASE_MS,
   MANUAL_IMPORT_DISPATCH_ACTION,
+  judgedIntegrity,
   recoverRow,
 } from "../../services/import-retry";
 import { backfillSnapshotTimes, computePublishMetrics } from "../../services/publish-metrics";
@@ -560,7 +561,10 @@ export function registerImportRoutes(admin: AdminRouter): void {
 
     const verified = await verifyDatasetVersionS3(c.env, datasetId);
 
-    if (verified.complete) {
+    // A mirror's covered gap is read as complete here too (ADR 0164, `judgedIntegrity`); the
+    // response and the stamp below still carry the honest per-key result.
+    const judged = await judgedIntegrity(c.env.DB, datasetId, verified);
+    if (judged.complete) {
       await recoverRow(c.env.DB, datasetId);
     } else if (job.status === "complete") {
       await c.env.DB.prepare(

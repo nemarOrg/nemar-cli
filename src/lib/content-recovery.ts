@@ -1245,6 +1245,14 @@ export interface KeyRecoveryOutcome {
   verification?: VerificationMethod | "empty";
   detail?: string;
   /**
+   * Set on an `unrecoverable` key when the source holds an object that may be this key's content
+   * and this module will not take it: an unpinned object above CopyObject's 5 GB limit, whose copy
+   * could not be proven. That is a limit of ours, not the source lacking the content, so such a key
+   * is never part of the set a recovery report says is unrecoverable from the source (ADR 0164:
+   * "Some of those datasets are incomplete upstream, not on our side").
+   */
+  sourceHoldsUnproven?: boolean;
+  /**
    * An object that failed verification and could not be deleted.
    *
    * The one outcome worse than not copying at all (ADR 0063): a right-size,
@@ -1338,6 +1346,10 @@ export async function recoverKey(opts: {
   const OVERSIZED_DETAIL =
     "above CopyObject's 5 GB limit; a multipart copy cannot carry the key's SHA-256, " +
     "and matching the source's CRC64 would only prove we faithfully copied a guess";
+  // Any candidate set aside as oversized is an object the source holds: whatever else is found,
+  // an `unrecoverable` verdict for this key is not "the source does not have it".
+  const sourceHoldsUnproven = [entry.source, ...(entry.alternatives ?? [])].some(oversized);
+  const unproven = sourceHoldsUnproven ? { sourceHoldsUnproven: true as const } : {};
   if (oversized(entry.source) && (entry.alternatives ?? []).every(oversized)) {
     return {
       key: entry.key,
@@ -1345,6 +1357,7 @@ export async function recoverKey(opts: {
       action: "unrecoverable",
       origin,
       detail: OVERSIZED_DETAIL,
+      ...unproven,
     };
   }
   if (!opts.apply) {
@@ -1378,6 +1391,7 @@ export async function recoverKey(opts: {
         action: "unrecoverable",
         origin,
         detail: probeRefusals.join("; "),
+        ...unproven,
       };
     }
     return {
@@ -1386,6 +1400,7 @@ export async function recoverKey(opts: {
       action: "unrecoverable",
       origin,
       detail: "every recorded source for this key is unreadable",
+      ...unproven,
     };
   }
 
@@ -1404,6 +1419,21 @@ export async function recoverKey(opts: {
   // not `failed`, which paints the dataset red and exits 1 for an operator to
   // retry something that cannot change.
   const sizeRefusals: string[] = [];
+  // What each candidate's source said, as FACTS about the source and never read off a copy's error
+  // code: CopyObject answers `AccessDenied` for a destination that refuses the write (the wrong
+  // ambient credentials, an object lock) exactly as it does for a source it may not read, so the
+  // code alone cannot say whose fault a failed copy is (ADR 0164, #2868).
+  //  - `signedRefused`: the signed HEAD of the source itself answered 403 or 404. Only such a
+  //    candidate can count toward `unrecoverable`, below.
+  //  - `readableUncopied`: this run's own signed HEAD of the source succeeded at the key's length,
+  //    and the copy still did not land. The source serves it to us, so the fault is the
+  //    destination's or the transfer's; it is never in `signedRefused`, so the key is `failed`,
+  //    and this list only says why.
+  const readableUncopied: string[] = [];
+  const signedRefused = new Set<RecoverySource>();
+  /** A signed HEAD that failed without an answer about the object (a timeout, no connection). */
+  const signedUnanswered = new Map<RecoverySource, string | null>();
+  const sizeRefused = new Set<RecoverySource>();
   for (const source of candidates) {
     // Ask the source's length before copying it. Below 5 GB this only saves a
     // copy the checksum would refuse anyway; above it, it is the guard, because
@@ -1419,8 +1449,13 @@ export async function recoverKey(opts: {
       if (wrongSize) {
         refusals.push(wrongSize);
         sizeRefusals.push(wrongSize);
+        sizeRefused.add(source);
         continue;
       }
+    } else if (probe.refusedByUpstream) {
+      signedRefused.add(source);
+    } else {
+      signedUnanswered.set(source, probe.detail);
     }
     let copied: CopyResult;
     try {
@@ -1433,6 +1468,9 @@ export async function recoverKey(opts: {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       refusals.push(message);
+      // The source answered our signed HEAD a moment ago, so this is not the source refusing:
+      // remembered, and the next candidate is still tried in case it lands.
+      if (probe.readable) readableUncopied.push(message);
       // Unreadable source: try the next candidate rather than ending here.
       if (SOURCE_UNREADABLE.test(message)) continue;
       return {
@@ -1512,33 +1550,50 @@ export async function recoverKey(opts: {
       action: "unrecoverable",
       origin,
       detail: sizeRefusals.join("; "),
+      ...unproven,
     };
   }
 
-  // Every candidate refused. Ask the source anonymously: if it will not serve
-  // the object to ANYONE, this key is not a failure to retry, it is content
-  // upstream holds and does not publish, and a re-run gets the same answer
-  // forever. A probe that merely FAILED says nothing of the kind, so only an
-  // actual refusal earns `unrecoverable`: filing a network blip as a verdict
-  // about OpenNeuro is the unmeasured `upstream_403` mistake ADR 0064 corrects.
-  const probe = await isUpstreamObjectReadable(entry.source, opts.env);
+  // Every candidate refused. `unrecoverable` is earned per candidate, by EVERY one that was not
+  // ruled out by its length, and from two answers about the source itself: this run's signed HEAD
+  // of it was refused (403 or 404), and an anonymous HEAD of it is refused too, so it will not
+  // serve the object to anyone. A re-run then gets the same answer forever. A probe that merely
+  // FAILED (a timeout, a throttle, a 5xx) says nothing of the kind, and neither does a candidate
+  // the anonymous probe can read: filing either as a verdict about OpenNeuro is the unmeasured
+  // `upstream_403` mistake ADR 0064 corrects. The pin alone is not asked for all of them: a dead
+  // pin beside a readable alternative is a key we failed to copy.
   const detail = refusals[refusals.length - 1] ?? "no candidate source could be copied";
-  if (probe.refusedByUpstream) {
+  let refusedDetail: string | null = null;
+  for (const candidate of candidates) {
+    if (sizeRefused.has(candidate)) continue;
+    const anonymous = signedRefused.has(candidate)
+      ? await isUpstreamObjectReadable(candidate, opts.env)
+      : null;
+    if (anonymous?.refusedByUpstream) {
+      refusedDetail ??= anonymous.detail;
+      continue;
+    }
     return {
       key: entry.key,
       size: entry.size,
-      action: "unrecoverable",
-      origin: entry.source.origin,
-      detail: `upstream will not serve any recorded source for this key (${probe.detail}): ${detail.slice(0, 160)}`,
+      action: "failed",
+      origin: candidate.origin,
+      detail:
+        anonymous === null
+          ? readableUncopied.length > 0
+            ? `a source this run could read was not copied, so the fault is not the source's (the destination refused the write, or the transfer failed): ${(readableUncopied[readableUncopied.length - 1] ?? "").slice(0, 200)}`
+            : `the source could not be probed (${signedUnanswered.get(candidate) ?? "no answer"}), so whether upstream serves it is unknown: ${detail.slice(0, 160)}`
+          : anonymous.readable
+            ? `upstream serves a recorded source for this key to an anonymous reader, and the copy did not land: ${detail.slice(0, 160)}`
+            : `the source could not be probed (${anonymous.detail}), so whether upstream serves it is unknown: ${detail.slice(0, 160)}`,
     };
   }
   return {
     key: entry.key,
     size: entry.size,
-    action: "failed",
+    action: "unrecoverable",
     origin: entry.source.origin,
-    detail: probe.readable
-      ? detail
-      : `the source could not be probed (${probe.detail}), so whether upstream serves it is unknown: ${detail.slice(0, 160)}`,
+    detail: `upstream will not serve any recorded source for this key (${refusedDetail}): ${detail.slice(0, 160)}`,
+    ...unproven,
   };
 }

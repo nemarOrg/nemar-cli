@@ -86,6 +86,11 @@ export function dataAvailability(state: {
  * that were not already withdrawn sat under this threshold in the morning and were whole
  * by the afternoon, and six more came off the withdrawn list the same day, so a verdict
  * read from a stale column would have tombstoned content that exists.
+ *
+ * Not for an OpenNeuro mirror (ADR 0164, which partially supersedes ADR 0064 for mirrors): a
+ * mirror stays listed whatever share of its data keys is available, 0% included, with the share
+ * shown, so this threshold decides nothing for an `on` dataset. It is also not the import tree
+ * gate's bar, which is every key (`treeGate` in `import-finalize-gate.ts`).
  */
 export const MIN_DATA_AVAILABILITY = 0.9;
 

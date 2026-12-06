@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
 import ora from "ora";
+import type { ContentRecoveryReport, MissingKeySet } from "../../shared/content-recovery-report.js";
 import {
   isOpenNeuroTag,
   normalizeUpstreamTag,
@@ -34,10 +35,11 @@ import { decideReadme, readmeProvenanceStub } from "../../shared/standard-edits/
 import { addCi, importDataset, reindexDataset } from "./api/admin.js";
 import { getApiUrl } from "./api/client.js";
 import { getDataset, getUserCiStatus, hasReleasedVersion } from "./api/datasets.js";
-import { ApiError } from "./api/errors.js";
+import { ApiError, errorDetail } from "./api/errors.js";
 import { requestPublication } from "./api/publish.js";
 
 import { LEDGER_REPO_PATH } from "../../scripts/scrub/ledger.js";
+import { fetchRecoveryReport } from "./content-recovery-report.js";
 import { cloneDataset, pushToGitHub } from "./git-annex/clone-push.js";
 import { configureGitHubRemote } from "./git-annex/github.js";
 import { isNeverAnnexedMetadata, shouldAnnex } from "./git-annex/policy.js";
@@ -62,6 +64,8 @@ import {
 import { getAnnexWhereisAll, getRemoteUuid, listAnnexedKeys } from "./git-annex/transfer.js";
 import {
   DATA_AVAILABILITY_MARKER,
+  manifestGapCovered,
+  missingKeySetOf,
   registerTreeKeys,
   treeGate,
   verifyManifestObjects,
@@ -2219,7 +2223,7 @@ async function headCommit(datasetPath: string): Promise<string> {
 export function dataVerifiedPayload(
   openneuroId: string,
   nemarId: string,
-  verified: { commit: string; keys: number },
+  verified: DataVerified,
 ): Record<string, string | number> {
   return {
     dataset_id: nemarId,
@@ -2229,7 +2233,38 @@ export function dataVerifiedPayload(
     status: "finalizing",
     data_verified_commit: verified.commit,
     data_verified_keys: verified.keys,
+    // Only for a check that found keys missing (ADR 0164), so a full check's body is what it was.
+    ...(verified.missing && verified.missing.count > 0
+      ? {
+          data_keys_missing: verified.missing.count,
+          data_missing_digest: verified.missing.digest,
+          data_tree_digest: verified.missing.treeDigest,
+        }
+      : {}),
   };
+}
+
+/**
+ * Finalize's tree check: the commit whose tree it read, how many annexed keys it proved present,
+ * and, for an OpenNeuro mirror that passed the gate after content recovery (ADR 0164), the keys
+ * the tree names that the bucket cannot back. `keys` counts present keys only, so the dataset's
+ * availability is `keys / (keys + missing.count)`.
+ */
+export interface DataVerified {
+  commit: string;
+  keys: number;
+  /** The missing keys, and the digest of the whole tree's key set the check read. */
+  missing?: MissingKeySet & { treeDigest: string };
+}
+
+/** The availability a check found, in words: the share, the counts, and the 0% sentence. */
+export function availabilityLine(verified: DataVerified): string {
+  const missing = verified.missing?.count ?? 0;
+  const total = verified.keys + missing;
+  if (missing === 0) return `Availability: 100% of ${total} data key(s).`;
+  const percent = ((verified.keys / total) * 100).toFixed(1);
+  const line = `Availability: ${percent}% of data keys (${verified.keys} of ${total} present; ${missing} reported unrecoverable from the source by content recovery, ADR 0164).`;
+  return verified.keys === 0 ? `${line} No data is available from the source.` : line;
 }
 
 /** Attempts at reporting the data check, and the first pause between them (doubled each time). */
@@ -2254,7 +2289,7 @@ function reportFailureWords(err: unknown): string {
 export async function reportDataVerified(
   openneuroId: string,
   nemarId: string,
-  verified: { commit: string; keys: number },
+  verified: DataVerified,
   opts: { sleep?: (ms: number) => Promise<void>; retryMs?: number } = {},
 ): Promise<void> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -2280,7 +2315,7 @@ export async function reportDataVerified(
       });
       if (res.ok) {
         spinner.succeed(
-          `Reported the data check: ${verified.keys} annexed key(s) present at commit ${verified.commit.slice(0, 12)}`,
+          `Reported the data check: ${verified.keys} annexed key(s) present${verified.missing ? `, ${verified.missing.count} missing` : ""} at commit ${verified.commit.slice(0, 12)}`,
         );
         return;
       }
@@ -2299,6 +2334,25 @@ export async function reportDataVerified(
   }
   spinner.fail(`The data check could not be recorded after ${REPORT_ATTEMPTS} attempts.`);
   throw new Error(`the data check could not be recorded (${last}). ${rerun}.`);
+}
+
+/**
+ * The dataset's recorded content-recovery report (ADR 0164): `report` is null when there is none,
+ * and also when it could not be read, in which case `unread` says why. A report that could not be
+ * read lets nothing through: the gate refuses with its own line (the one the Worker classifies),
+ * and `unread` is appended so the run's log says the refusal was not decided from a report.
+ */
+async function readRecoveryReport(
+  nemarId: string,
+): Promise<{ report: ContentRecoveryReport | null; unread: string }> {
+  try {
+    return { report: await fetchRecoveryReport(nemarId), unread: "" };
+  } catch (err) {
+    return {
+      report: null,
+      unread: ` The content-recovery report of ${nemarId} could not be read (${errorDetail(err)}), so no missing key was let through: run finalize again.`,
+    };
+  }
 }
 
 /**
@@ -2371,7 +2425,7 @@ export async function finalizeImport(
   // The size-checked tree check this run made (ADR 0156): the commit whose tree it read and how
   // many annexed keys it proved present. Reported to the server below; it is what lets the server
   // publish the import by itself. `--skip-data` copies nothing and proves nothing.
-  let dataVerified: { commit: string; keys: number } | null = null;
+  let dataVerified: DataVerified | null = null;
   if (!options.skipData && manifest.items.length === 0) {
     const guardSpinner = ora("Confirming dataset has no annexed data...").start();
     const cloneResult = await cloneDataset(
@@ -2404,11 +2458,27 @@ export async function finalizeImport(
     const verifySpinner = ora("Verifying copied data...").start();
     const existing = await listExistingObjects(S3_BUCKET, `${nemarId}/objects/`, S3_REGION);
     const verified = verifyManifestObjects(manifest.items, existing);
+    // The dataset's recorded content-recovery report (ADR 0164), read only when something is
+    // missing. With one on record, a manifest gap is not decided here: the tree gate below says
+    // whether the missing keys are exactly the ones recovery reported unrecoverable, and
+    // `manifestGapCovered` then holds every missing item to that set (and refuses an item prepare
+    // uploaded from its clone). Without a report, finalize stops here as it always did.
+    let recovery: ContentRecoveryReport | null = null;
+    let recoveryRead = false;
+    let recoveryUnread = "";
     if (verified.message !== null) {
-      verifySpinner.fail(verified.message);
-      process.exit(1);
+      ({ report: recovery, unread: recoveryUnread } = await readRecoveryReport(nemarId));
+      recoveryRead = true;
+      if (recovery === null) {
+        verifySpinner.fail(`${verified.message}${recoveryUnread}`);
+        process.exit(1);
+      }
+      verifySpinner.warn(
+        `${verified.missing.length} of ${manifest.items.length} objects missing or wrong size at the destination; a content-recovery report is on record (${recovery.reported_at} UTC), so the tree check decides (ADR 0164)`,
+      );
+    } else {
+      verifySpinner.succeed(`Verified ${manifest.items.length} objects present`);
     }
-    verifySpinner.succeed(`Verified ${manifest.items.length} objects present`);
 
     // Re-clone, enable nemar-s3 (reuses the prepare uuid), register keys, push.
     // useGitHubToken: this runs on a CI runner that has GH_TOKEN (HTTPS App
@@ -2469,22 +2539,36 @@ export async function finalizeImport(
     // re-listing a 60,000-object dataset twice per finalize is not free.
     const treeGateSpinner = ora("Checking every annexed key has an object...").start();
     const treeKeys = new Set((await listAnnexedKeys(datasetPath)).values());
-    const gate = treeGate(treeKeys, existing, {
-      bucket: S3_BUCKET,
-      datasetId: nemarId,
-      manifestItems: manifest.items.length,
-    });
+    const at = { bucket: S3_BUCKET, datasetId: nemarId, manifestItems: manifest.items.length };
+    let gate = treeGate(treeKeys, existing, at, recovery);
+    if (!gate.ok && !recoveryRead) {
+      // The manifest was whole and the tree is not: the report is read now, and the gate asked
+      // again with it. A mirror without one, and a gap it does not cover, refuse just the same.
+      ({ report: recovery, unread: recoveryUnread } = await readRecoveryReport(nemarId));
+      gate = treeGate(treeKeys, existing, at, recovery);
+    }
     if (!gate.ok) {
-      treeGateSpinner.fail(gate.message);
+      treeGateSpinner.fail(`${gate.message}${recoveryUnread}`);
       process.exit(1);
     }
-    treeGateSpinner.succeed(gate.message);
+    if (!manifestGapCovered(verified, gate)) {
+      // Missing manifest items the gate's gap does not hold (or none at all): the copy's own
+      // shortfall, with its own remedy.
+      treeGateSpinner.fail(verified.message ?? "The manifest's objects are not all present.");
+      process.exit(1);
+    }
+    if (gate.unbacked.length > 0) treeGateSpinner.warn(gate.message);
+    else treeGateSpinner.succeed(gate.message);
 
-    // The TREE's keys, the same set the gate just proved, not `manifest.items`.
+    // The TREE's keys that the gate proved present, not `manifest.items`, and never a key the
+    // bucket cannot back: a mirror's unrecoverable keys (ADR 0164) are listed as missing, not
+    // advertised as content a clone could fetch (ADR 0005).
     // A failure is fatal: the data would be present but uncloneable. Finalize is
     // idempotent, so a re-run retries (re-clone, re-register, re-push).
+    const unbackedKeys = new Set(gate.unbacked);
+    const backedKeys = [...treeKeys].filter((key) => !unbackedKeys.has(key));
     const registerSpinner = ora("Registering files in git-annex...").start();
-    const registered = await registerTreeKeys(datasetPath, [...treeKeys], nemarUuid);
+    const registered = await registerTreeKeys(datasetPath, backedKeys, nemarUuid);
     if (!registered.ok) {
       registerSpinner.fail(registered.message);
       process.exit(1);
@@ -2505,7 +2589,18 @@ export async function finalizeImport(
     }
     pushSpinner.succeed("Pushed git-annex branch");
     // Proven present and now cloneable: the tree check holds for the commit the clone read.
-    dataVerified = { commit: await headCommit(datasetPath), keys: treeKeys.size };
+    dataVerified = {
+      commit: await headCommit(datasetPath),
+      keys: backedKeys.length,
+      ...(gate.unbacked.length > 0
+        ? {
+            missing: {
+              ...missingKeySetOf(gate.unbacked),
+              treeDigest: missingKeySetOf(treeKeys).digest,
+            },
+          }
+        : {}),
+    };
   }
 
   // Step 8: Deploy CI workflows now that remote main exists.
@@ -2633,6 +2728,7 @@ export async function finalizeImport(
       `\nImport complete: ${openneuroId} -> ${nemarId} (publication: ${publication.outcome})`,
     ),
   );
+  if (dataVerified?.missing) console.log(chalk.yellow(`  ${availabilityLine(dataVerified)}`));
   console.log(chalk.dim(`  GitHub: https://github.com/nemarDatasets/${nemarId}`));
   console.log(chalk.dim(`  Working dir: ${datasetPath}`));
   return publication;

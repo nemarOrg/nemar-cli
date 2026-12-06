@@ -16,7 +16,9 @@ earlier releases are described only by their generated notes.
 ## Unreleased
 
 **Deploy note.**
-No migration, no new binding, secret or cron trigger, and no image or recipe version move: `COMPUTE_RUNTIME_IMAGE` stays as it is.
+One migration, `0186_content_recovery_reports.sql` (a new `content_recovery_reports` table and three nullable `import_jobs` columns; no backfill), applied before the Worker deploys.
+No new binding, secret or cron trigger, and no image or recipe version move: `COMPUTE_RUNTIME_IMAGE` stays as it is.
+The CLI and the Worker may ship in either order: a CLI that finds no recovery-report route reads it as "no report" and refuses as before.
 One operator step, required before the next `nemar-ica` dispatch in each environment: register the GPU runners again with a memory of at least 16384 MB.
 A claim is bounded by the registration, so a GPU registration of 13312 MB is never offered a 16384 MB job, which then waits unclaimed; a job dispatched before the deploy keeps its 13312 MB.
 
@@ -27,6 +29,18 @@ A claim is bounded by the registration, so a GPU registration of 13312 MB is nev
   The canary dataset's largest recording (8,654,250 channel-samples) is 2810 MiB a fit, so five at once need 14306 MiB: 13312 gave a width of 4, about 980 minutes against the recipe's 840, and 16384 keeps the width at 5 with 2078 MiB to spare.
   `memoryMb` is a job-specification value, so no recipe version, image, fixture or derivative key changes; cores (6), minutes (840) and `nemar-floor` are unchanged.
   The memory is recipe-wide, so it is also what a Tapis job of `nemar-ica` would ask for, at the same charge; Tapis stays off.
+- **An OpenNeuro mirror passes the import tree gate after content recovery, and its availability is recorded (#2868, ADR 0164).**
+  Finalize refused to register an import with a single annexed key missing from the bucket, so a mirror that is incomplete at its source was never listed.
+  Now `nemar admin rework annex content-recovery <on id> --apply` records its report on the server (`POST /admin/imports/:id/recovery-report`, migration 0186): the counts, a digest of the set of keys it found unrecoverable from the source, and a digest of the whole tree's key set it measured.
+  The report is an administrator's recorded statement, audited, not proof that the run happened.
+  Finalize lets a mirror through only when the keys the bucket cannot back are exactly that set, in a tree of exactly those keys (so a report of an earlier snapshot never covers a later import); it registers the keys that have an object and never the missing ones, and reports the availability with its data check (`import_jobs.data_keys_missing`, beside `data_verified_keys`), 0% included ("no data is available from the source").
+  The import-state callback and the approval's `data_unverified` gate apply the same rule, so a check with keys missing stands only for a mirror whose report covers them.
+  Still refused, as before: a mirror whose recovery has not run or ran read-only, a key recovery did not reach or whose copy or probe failed, a report that could not be read, a missing object that prepare uploaded from its clone, and every dataset that is not an OpenNeuro mirror.
+  The retry engine reads such a mirror as complete while the keys missing from the bucket are exactly the gap its finalize recorded and the report covers (the reclassify sweep, the retry lanes, the blocklist re-check and `POST /admin/imports/:id/verify`), so a mirror published with a gap is not re-dispatched; a gap that has grown is reclassified as before, and `data_complete` still says what is missing.
+  The recovery itself is stricter about what it calls `unrecoverable`: a key is `failed` whenever a source this run could read was not copied (a destination that refuses the write answers `AccessDenied` exactly as an unreadable source does), every candidate source is asked, not the pin alone, and an unpinned object above 5 GB that the source holds is never counted as missing at the source.
+  Known limit, recorded in ADR 0164 and awaiting the owner's ruling (#2900): a mirror missing an unpinned key above 5 GB cannot pass the gate, because that key can be neither copied with proof nor recorded as absent at the source.
+  An upstream re-pull keeps the full gate (ADR 0111).
+  The gate's refusal no longer cites ADR 0064's 90%, which it never enforced: its bar is every key.
 
 ### Fixed
 

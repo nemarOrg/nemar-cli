@@ -6,6 +6,7 @@
  * intentional changes are import paths and the register-function wrapper.
  */
 
+import { KEY_SET_DIGEST_RE } from "../../../../shared/content-recovery-report.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
 import {
@@ -21,6 +22,7 @@ import {
   attemptStartedAfterFailureSql,
   runImportRecovery,
 } from "../../services/import-recovery.js";
+import { DATA_UNVERIFIED, partialDataCheckAllowed } from "../../services/import-release.js";
 import { scheduleNeurobagelSync } from "../../services/neurobagel-hooks.js";
 import type { WebhookRouter } from "../webhooks/shared.js";
 
@@ -44,6 +46,16 @@ export interface ImportStateBody {
    */
   data_verified_commit?: string;
   data_verified_keys?: number;
+  /**
+   * The availability the check found (ADR 0164): how many annexed keys the tree names that the
+   * bucket cannot back, and the digest of their set. Sent together, only with the check, and only
+   * when keys are missing; the route records them only for an OpenNeuro mirror whose recorded
+   * content-recovery report covers exactly that set, and refuses the post otherwise.
+   */
+  data_keys_missing?: number;
+  data_missing_digest?: string;
+  /** Digest of the whole tree's annexed key set the check read: a report covers one tree. */
+  data_tree_digest?: string;
 }
 
 /** A full commit id, lower-case hex, as git and GitHub name it. */
@@ -94,6 +106,35 @@ export function validateImportStateBody(body: unknown): string | null {
   ) {
     return "data_verified_keys must be a non-negative integer";
   }
+  const hasMissing = b.data_keys_missing !== undefined;
+  const hasDigest = b.data_missing_digest !== undefined;
+  const hasTree = b.data_tree_digest !== undefined;
+  if (hasMissing !== hasDigest || hasMissing !== hasTree) {
+    return "data_keys_missing, data_missing_digest and data_tree_digest are sent together";
+  }
+  if (hasMissing && !hasCommit) {
+    return "data_keys_missing is sent only with the data check (data_verified_commit)";
+  }
+  if (
+    hasMissing &&
+    (typeof b.data_keys_missing !== "number" ||
+      !Number.isSafeInteger(b.data_keys_missing) ||
+      b.data_keys_missing < 1)
+  ) {
+    return "data_keys_missing must be a positive integer (leave it out when nothing is missing)";
+  }
+  if (
+    hasDigest &&
+    (typeof b.data_missing_digest !== "string" || !KEY_SET_DIGEST_RE.test(b.data_missing_digest))
+  ) {
+    return "data_missing_digest must be a SHA-256 in lower-case hex";
+  }
+  if (
+    hasTree &&
+    (typeof b.data_tree_digest !== "string" || !KEY_SET_DIGEST_RE.test(b.data_tree_digest))
+  ) {
+    return "data_tree_digest must be a SHA-256 in lower-case hex";
+  }
   return null;
 }
 
@@ -137,6 +178,45 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
 
     const status = body.status as ImportStatus;
     const stage = body.stage;
+
+    // A check that found keys missing (ADR 0164) is decided BEFORE anything is written: it stands
+    // only for an OpenNeuro mirror whose recorded content-recovery report covers exactly those
+    // keys. Refused otherwise, and nothing of the post is recorded, so a gap the source was never
+    // asked about cannot become a recorded check that the approval or the release then trusts.
+    if (
+      status !== "preparing" &&
+      body.data_keys_missing !== undefined &&
+      body.data_missing_digest !== undefined &&
+      body.data_tree_digest !== undefined &&
+      body.data_verified_keys !== undefined
+    ) {
+      let allowed: boolean;
+      try {
+        allowed =
+          body.source === "openneuro" &&
+          (await partialDataCheckAllowed(
+            c.env.DB,
+            body.dataset_id,
+            { count: body.data_keys_missing, digest: body.data_missing_digest },
+            {
+              count: body.data_verified_keys + body.data_keys_missing,
+              digest: body.data_tree_digest,
+            },
+          ));
+      } catch (err) {
+        console.error(`[import-state] recovery-report read failed for ${body.dataset_id}:`, err);
+        return c.json({ error: "Failed to record import state" }, 500);
+      }
+      if (!allowed) {
+        return c.json(
+          {
+            error: `The data check of ${body.dataset_id} names ${body.data_keys_missing} missing key(s) that no content-recovery report on record covers. Only an OpenNeuro mirror may register with missing keys, and only the keys an applied recovery run of the same tree reported unrecoverable (ADR 0164): run nemar admin rework annex content-recovery ${body.dataset_id} --apply, then finalize again.`,
+            code: DATA_UNVERIFIED,
+          },
+          409,
+        );
+      }
+    }
     const runUrl = body.workflow_run_url ?? null;
     const shardsTotal = body.shards_total ?? null;
     const errorMsg = body.error_message ?? null;
@@ -232,7 +312,9 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
       // the bucket at a commit, and the monotonic guard above may have refused a status that
       // regresses (a re-run of finalize on a job already complete). Only a rolled-back job,
       // whose data is gone, is not given one, and a `preparing` post, which starts an attempt
-      // that has copied nothing yet, records none.
+      // that has copied nothing yet, records none. The availability it found (ADR 0164) is written
+      // with it, NULL for a check that found nothing missing, so a full check replaces an earlier
+      // partial one.
       if (
         status !== "preparing" &&
         body.data_verified_commit !== undefined &&
@@ -241,10 +323,18 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
         await c.env.DB.prepare(
           `UPDATE import_jobs
               SET data_verified_at = datetime('now'), data_verified_commit = ?,
-                  data_verified_keys = ?, updated_at = datetime('now')
+                  data_verified_keys = ?, data_keys_missing = ?, data_missing_digest = ?,
+                  data_tree_digest = ?, updated_at = datetime('now')
             WHERE dataset_id = ? AND status != 'rolled_back'`,
         )
-          .bind(body.data_verified_commit, body.data_verified_keys, body.dataset_id)
+          .bind(
+            body.data_verified_commit,
+            body.data_verified_keys,
+            body.data_keys_missing ?? null,
+            body.data_missing_digest ?? null,
+            body.data_tree_digest ?? null,
+            body.dataset_id,
+          )
           .run();
       }
     } catch (err) {

@@ -41,6 +41,28 @@ ADR 0064's 90% threshold, its notice period and its withdrawal remain the rule f
 - A reader can find a mirror that is mostly or entirely missing; the up-front availability figure is what keeps that honest, and a DOI may resolve to a record that holds no data.
 - The fleet availability sweep and the publish metrics (epic #2713) become the source of the shown figure; a stale figure says when it was measured.
 
+## Known limit of the #2868 implementation (2026-12-05, awaiting the owner's ruling)
+
+This section records a limit; it decides nothing, and this ADR stays proposed.
+
+**The limit.**
+A mirror that is missing an annexed key above 5 GB whose only upstream candidate is unpinned cannot pass the import tree gate, so it is not listed, although the Decision says a mirror stays listed whatever share of its data keys is available.
+
+**Why.**
+A copy above 5 GB is a multipart copy, which carries no SHA-256 of the whole object, so content recovery takes one only from a version that git-annex itself pinned.
+An unpinned object of the key's size at the key's path may be the content, so recovery neither copies it nor records it as absent at the source: it reports the key `unrecoverable` and marks it as held by the source (`sourceHoldsUnproven`), and the recovery report leaves it out of the set of keys unrecoverable from the source.
+The gate passes a mirror only when the keys the bucket cannot back are exactly that set, so this key never is covered.
+Counting it as absent would state that the source lacks content it may hold, which the availability figure and the "no data is available from the source" sentence must not do.
+
+**Which mirrors.**
+Any mirror with a missing key above 5 GB and no pin for it.
+The fleet has not been measured for this; nemarOrg/nemar-cli#2900 starts with a read-only count.
+
+**Remedies, for the owner to choose (nemarOrg/nemar-cli#2900).**
+
+- Pin and multipart-copy: establish the upstream version of the key, copy by parts from that pinned version, and match the source's full-object CRC64, as the pinned path already does.
+- Download and hash: stream the object through a host with the disk for it, compute the key's own hash, and upload only on a match.
+
 ## Alternatives considered
 
 - **Keep ADR 0064 for mirrors:** withdraw below 90% after the notice period. It lost because it hides usable content and breaks the expectation that NEMAR lists every OpenNeuro dataset.

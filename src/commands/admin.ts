@@ -6731,6 +6731,20 @@ Credentials:
   environment (AWS_PROFILE, AWS_ACCESS_KEY_ID, ...) for the copy, and API-minted
   credentials only to list what the bucket already holds.
 
+What an applied run records (ADR 0164):
+  for an OpenNeuro mirror (an "on" id), a run with --apply records its report on
+  the server: how many keys were missing, recovered, unrecoverable and failed,
+  and a digest of the set it found unrecoverable. An import's finalize registers
+  a mirror with missing keys only when the keys the bucket lacks are exactly that
+  set; a key this run did not reach (--limit) or whose copy failed is not in it,
+  so run again until nothing fails. Neither is an object above 5 GB that the
+  source holds and this command cannot prove (no pin): the source has it, so it
+  is never counted as missing at the source. The report is bound to the tree it
+  measured, so a report of an earlier snapshot does not cover a later one. A
+  read-only run records nothing, and no other dataset has a report: every deposit
+  that is not a mirror needs every key. The report is your recorded statement of
+  what this run found, audited under your account.
+
 Registering what it recovers:
   this writes no location log. Run \`nemar admin rework annex key-registration <id>
   --apply\` afterwards, which lists the bucket again and records what is there.
@@ -6854,7 +6868,11 @@ Examples:
       console.log(chalk.dim(`\n  Report written to ${options.json}`));
     }
     if (!options.apply) {
-      console.log(chalk.dim("\nRead-only: nothing was copied. Add --apply to recover."));
+      console.log(
+        chalk.dim(
+          "\nRead-only: nothing was copied, and no recovery report was recorded. Add --apply to recover.",
+        ),
+      );
     } else if (sweep.recoveredKeys > 0) {
       console.log(
         chalk.dim(
@@ -6862,6 +6880,15 @@ Examples:
             "`nemar admin rework annex key-registration <id> --apply` to record them.",
         ),
       );
+    }
+    if (options.apply) {
+      // The recorded fact the import tree gate reads (ADR 0164): what this run could not get.
+      const { recordRecoveryReports } = await import("../lib/content-recovery-report.js");
+      console.log();
+      const reports = await recordRecoveryReports(sweep.outcomes, true, (line) =>
+        console.log(`  ${line}`),
+      );
+      if (reports.failed.length > 0) process.exitCode = 1;
     }
     if (sweep.tally.failed > 0) process.exitCode = 1;
   });

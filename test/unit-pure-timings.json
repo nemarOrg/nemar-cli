@@ -1240,7 +1240,9 @@
     "test/zarr-write-out.test.ts": 48,
     "test/check-scheduled-watch.unit.test.ts": 119,
     "backend/test/admin-heartbeats.test.ts": 483,
-    "backend/test/credential-probe.test.ts": 472
+    "backend/test/credential-probe.test.ts": 472,
+    "backend/test/import-recovery-report.test.ts": 900,
+    "test/content-recovery-verdict.test.ts": 7500
   },
   "version": 1
 }

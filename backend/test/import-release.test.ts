@@ -23,6 +23,7 @@ import {
 import type { Server } from "bun";
 import { Hono } from "hono";
 import { APPROVAL_DISPATCH_TOKEN_HEADER } from "../../shared/contract/publication";
+import { keySetDigest } from "../../src/lib/content-recovery-report";
 import { IMPORTER_HOLD_REASONS } from "../../src/lib/import-publication";
 import { adminRoutes } from "../src/routes/admin";
 import webhooks from "../src/routes/webhooks";
@@ -36,6 +37,7 @@ import {
   RESCREEN_FAILED_AUDIT_ACTION,
   RESCREEN_MAX_FAILED_STARTS,
   dataCoversHead,
+  importDataUnverified,
   recheckCiPendingMirrors,
   redispatchLapsedRun,
   releaseHeldImport,
@@ -766,6 +768,119 @@ describe("the approval's data gate", () => {
     // Past the data gate: marked, then stopped at ci_check by the stand-in.
     expect(res.status).not.toBe(409);
     expect(request(id).approved_by).toBe(importerId);
+  });
+
+  describe("a check that found keys missing (ADR 0164)", () => {
+    const MISSING = [
+      "SHA256E-s200--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.edf",
+      "SHA256E-s300--cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.edf",
+    ];
+    /** The whole tree's keys: three the bucket backs (`seed` records 3 present) and `MISSING`. */
+    const TREE = [
+      ...MISSING,
+      "SHA256E-s1--1111111111111111111111111111111111111111111111111111111111111111.edf",
+      "SHA256E-s2--2222222222222222222222222222222222222222222222222222222222222222.edf",
+      "SHA256E-s3--3333333333333333333333333333333333333333333333333333333333333333.edf",
+    ];
+    /** Finalize recorded its check with `MISSING` not backed: 3 keys present, 2 missing. */
+    function partial(dataset = DATASET): void {
+      db.run(
+        "UPDATE import_jobs SET data_keys_missing = ?, data_missing_digest = ?, data_tree_digest = ? WHERE dataset_id = ?",
+        [MISSING.length, keySetDigest(MISSING), keySetDigest(TREE), dataset],
+      );
+    }
+    /** An applied recovery run's report for `dataset`, of the keys it found unrecoverable. */
+    function recovered(unrecoverable: string[], dataset = DATASET, tree = TREE): void {
+      db.run(
+        `INSERT INTO content_recovery_reports (dataset_id, missing, recovered, unrecoverable, failed,
+                                               unrecoverable_bytes, unrecoverable_digest,
+                                               tree_keys, tree_digest)
+         VALUES (?, ?, 0, ?, 0, 500, ?, ?, ?)
+         ON CONFLICT(dataset_id) DO UPDATE SET
+           unrecoverable = excluded.unrecoverable,
+           unrecoverable_digest = excluded.unrecoverable_digest,
+           tree_keys = excluded.tree_keys, tree_digest = excluded.tree_digest`,
+        [
+          dataset,
+          unrecoverable.length,
+          unrecoverable.length,
+          keySetDigest(unrecoverable),
+          tree.length,
+          keySetDigest(tree),
+        ],
+      );
+    }
+    const approve = (dataset = DATASET) =>
+      app.request(
+        `/admin/publish/${dataset}/approve`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${IMPORTER_KEY}`, "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        },
+        env(),
+      );
+    async function expectRefused(res: Response, id: number): Promise<void> {
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { code: string }).code).toBe("data_unverified");
+      expect(request(id).status).toBe("requested");
+      expect(request(id).approved_by).toBeNull();
+    }
+
+    test("a mirror whose recovery reported exactly those keys is not refused as data_unverified", async () => {
+      const id = seed();
+      partial();
+      recovered([...MISSING].reverse());
+      const res = await approve();
+      // Past the data gate: marked, then stopped at ci_check by the stand-in.
+      expect(res.status).not.toBe(409);
+      expect(request(id).approved_by).toBe(importerId);
+      expect(await importDataUnverified(realD1(db), DATASET)).toBe(false);
+    });
+
+    test("a mirror with no recovery on record is refused", async () => {
+      const id = seed();
+      partial();
+      await expectRefused(await approve(), id);
+    });
+
+    test("a mirror whose report is of another set is refused: a later run replaced it", async () => {
+      const id = seed();
+      partial();
+      recovered([MISSING[0] as string]);
+      await expectRefused(await approve(), id);
+      recovered([MISSING[0] as string, "SHA256E-s9--dddd.edf"]);
+      await expectRefused(await approve(), id);
+    });
+
+    test("a mirror whose report is of another tree is refused: an earlier snapshot's recovery", async () => {
+      const id = seed();
+      partial();
+      // The same missing keys, in a tree of the same size that named another key.
+      recovered(MISSING, DATASET, [...TREE.slice(0, 4), "SHA256E-s9--eeee.edf"]);
+      await expectRefused(await approve(), id);
+      recovered(MISSING, DATASET, TREE.slice(0, 4));
+      await expectRefused(await approve(), id);
+    });
+
+    test("a dataset that is not a mirror is refused with the same gap and the same report", async () => {
+      // By its id (a deposit band), and by its source (an `on` id that is not an OpenNeuro import).
+      const deposit = seed({ dataset: "nm000501" });
+      partial("nm000501");
+      recovered(MISSING, "nm000501");
+      await expectRefused(await approve("nm000501"), deposit);
+
+      const other = seed({ dataset: "on000502" });
+      db.run("UPDATE datasets SET source = NULL WHERE dataset_id = 'on000502'");
+      partial("on000502");
+      recovered(MISSING, "on000502");
+      await expectRefused(await approve("on000502"), other);
+
+      // The control: without the gap, neither is refused by the data gate.
+      db.run("UPDATE import_jobs SET data_keys_missing = NULL, data_missing_digest = NULL");
+      expect(await importDataUnverified(realD1(db), "nm000501")).toBe(false);
+      expect(await importDataUnverified(realD1(db), "on000502")).toBe(false);
+    });
   });
 });
 
