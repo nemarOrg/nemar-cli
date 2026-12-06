@@ -1612,10 +1612,11 @@ export async function copyAnnexedToRemote(args: {
    */
   skipSizeCheck?: (count: number, fingerprint: string) => boolean;
   /**
-   * Told once, BEFORE anything that can send bytes to the remote (the copy of the pending
-   * files, or a check of the recorded files that sends again what the remote lost). The caller
-   * that keeps a size-check stamp drops it here, so a run killed after sending cannot leave a
-   * stamp that predates what it sent.
+   * Told BEFORE the first write to the location log (a record withdrawn or added from a listing)
+   * and BEFORE anything that can send bytes to the remote (the copy of the pending files, or a
+   * check of the recorded files that sends again what the remote lost); it may be told more than
+   * once. The caller that keeps a size-check stamp drops it here, so a run killed after a
+   * withdrawal or after sending cannot leave a stamp that predates what it changed.
    */
   onMaySend?: () => void | Promise<void>;
   /** Told when the remote's listing starts (`page` 0) and after each page read. */
@@ -1836,6 +1837,9 @@ export async function copyAnnexedToRemote(args: {
         ),
       };
     }
+    // On disk before the log changes: a run killed after the withdrawal and before the copy must
+    // not leave a stamp that says the remote was checked.
+    await args.onMaySend?.();
     if (withdraw.size > 0) {
       const result = await batchSetKeysAbsent(absolutePath, [...withdraw.keys()], uuid);
       if (result.failed > 0) {
@@ -2534,6 +2538,15 @@ function openS3Remote(
   };
 }
 
+/**
+ * Forget the size-check stamp and write that to disk at once: what the upload tells
+ * {@link copyAnnexedToRemote} to do before the location log changes or a byte is sent.
+ */
+export function dropSizeCheckStamp(absolutePath: string, progress: UploadProgress): void {
+  clearSizeChecked(progress);
+  writeUploadProgress(absolutePath, progress);
+}
+
 /** Recorded files above which the check of the remote is announced with an estimate. */
 const ANNOUNCE_CHECK_ABOVE = 5_000;
 
@@ -2665,12 +2678,8 @@ export async function transferAnnexedData(args: {
       checkPlace: opened.value.checkPlace,
       skipSizeCheck: (count: number, fingerprint: string) =>
         isSizeCheckFresh(progress, count, fingerprint),
-      // On disk before the first byte goes out: a run killed after sending leaves no stamp
-      // that predates what it sent.
-      onMaySend: () => {
-        clearSizeChecked(progress);
-        writeUploadProgress(absolutePath, progress);
-      },
+      // On disk before the location log changes and before the first byte goes out.
+      onMaySend: () => dropSizeCheckStamp(absolutePath, progress),
       onListing: (files: number, page: number) => {
         const line = `Listing the S3 remote to check the sizes of ${countDataFiles(files)}${page > 0 ? ` (page ${page.toLocaleString()} read)` : ""}...`;
         if (spinner) spinner.text = line;

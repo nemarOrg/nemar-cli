@@ -27,13 +27,17 @@ import {
   type UploadProgress,
   initUploadProgress,
   isStepCompleted,
+  markSizeChecked,
   markStepCompleted,
+  readUploadProgress,
+  writeUploadProgress,
 } from "../src/lib/upload-progress";
 import {
   type BlockedRecovery,
   type SmallNotAnnexed,
   copyAnnexedToRemote,
   describeBlockedTracking,
+  dropSizeCheckStamp,
   formatUploadSummary,
   listAnnexedPathKeys,
   listAnnexedPaths,
@@ -313,6 +317,53 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
       resent: 0,
       reconciled: { wrongSize: 0, absent: 1, registered: 0 },
     });
+  });
+
+  test("the size-check stamp is off the disk before a record is withdrawn", async () => {
+    // A run stopped between the withdrawal and the copy must not leave a stamp saying the remote
+    // was checked. The stop is the plan callback throwing: it runs after the reconcile and
+    // before anything is copied.
+    const { dir, store, targets } = await dataset("stamp-before-withdrawal", {
+      "a.edf": 3_000,
+      "b.edf": 3_000,
+    });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    expect((await step(dir, targets)).status).toBe("ok");
+    const progress = initUploadProgress(dir, "nm099969", targets);
+    markSizeChecked(progress, 2, "a-fingerprint");
+    expect(writeUploadProgress(dir, progress)).toBe(true);
+    const key = (await run(["git", "annex", "lookupkey", "b.edf"], dir)).stdout.trim();
+    chmodTreeWritable(store);
+    for (const v of (readdirSync(store, { recursive: true }) as string[]).filter((e) =>
+      e.endsWith(`/${key}`),
+    )) {
+      rmSync(join(store, v), { recursive: true, force: true });
+    }
+
+    await expect(
+      copyAnnexedToRemote({
+        absolutePath: dir,
+        remote: REMOTE,
+        inventory: directoryInventory(dir, REMOTE),
+        addTargets: targets,
+        dataFiles: targets,
+        jobs: 2,
+        onMaySend: () => dropSizeCheckStamp(dir, progress),
+        onPlan: () => {
+          throw new Error("stopped after the withdrawal");
+        },
+      }),
+    ).rejects.toThrow("stopped after the withdrawal");
+    // The withdrawal happened, and the stamp was gone before it did.
+    expect(await listAnnexedPathsNotAt(dir, REMOTE)).toEqual(new Set(["b.edf"]));
+    expect(readUploadProgress(dir)?.size_checked_at).toBeUndefined();
   });
 
   test("when the lost objects cannot be sent again the step fails and claims nothing", async () => {
