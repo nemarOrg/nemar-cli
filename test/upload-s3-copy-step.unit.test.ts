@@ -235,11 +235,11 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
       rmSync(join(store, entry), { recursive: true, force: true });
   }
 
-  test("a store that lost every object is not repaired on one listing: nothing is withdrawn or sent", async () => {
-    // A listing that shows none of the recorded files looks the same whether the store lost
-    // everything or the listing is of the wrong place (another bucket, environment or prefix).
-    // Withdrawing every record on its word cannot be told apart afterwards, so the run writes
-    // nothing to the location log, sends nothing, and says so.
+  test("a store that lost every object is sent them again, and the result says so", async () => {
+    // `pending` comes from the log, so a log that still says "present" for content the store no
+    // longer holds would otherwise end in "nothing to copy" with an empty bucket. The listing
+    // shows none of the recorded files; their content is all here, so this run withdraws the
+    // records, sends every file again, and the listing after the copy proves it.
     const { dir, store, targets } = await dataset("store-lost", {
       "a.edf": 3_000,
       "b.edf": 3_000,
@@ -264,13 +264,14 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
 
     const outcome = await step(dir, targets);
 
-    expect(outcome).toEqual({
-      status: "unverifiable",
-      error:
-        "the listing of the remote shows none of the 3 files the location log records there; no record is withdrawn on the word of one such listing, so this run changed nothing",
-      withdrawn: 0,
+    expect(outcome).toMatchObject({
+      status: "ok",
+      total: 3,
+      attempted: 3,
+      resent: 0,
+      reconciled: { wrongSize: 0, absent: 3, registered: 0 },
     });
-    expect(readdirSync(store)).toEqual([]);
+    expect(objects()).toBeGreaterThan(0);
     expect(await listAnnexedPaths(dir, REMOTE)).toEqual(new Set(targets.map((t) => t.path)));
   });
 

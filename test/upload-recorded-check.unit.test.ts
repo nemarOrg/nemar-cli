@@ -548,8 +548,7 @@ describe("a recent passed check is not repeated", () => {
     const stamp = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     const r = await resumed("same-count-different-keys", stamp);
     const originalA = readFileSync(join(r.dir, "a.edf"), "utf8");
-    // Two of the three objects are lost. A store that lost all of them is refused by the
-    // reconcile before anything is withdrawn (see the reconfigured-target test below).
+    // Two of the three objects are lost.
     await loseObject(r.dir, r.store, "a.edf");
     await loseObject(r.dir, r.store, "b.edf");
 
@@ -592,18 +591,14 @@ describe("a recent passed check is not repeated", () => {
       ).stdout.trim(),
     ).toBe(newStore);
 
-    const before = await listAnnexedPathsNotAt(r.dir, REMOTE);
     const { value, text } = await resume(r, r.targets, directoryIdentity(newStore));
 
-    // The stamp is not reused: the new destination is listed. Its listing shows none of the three
-    // recorded files, which is what a listing of the wrong place looks like, so the run withdraws
-    // nothing, sends nothing and says so.
-    expect(value.status).toBe("fail");
+    // The stamp is not reused: the new destination is listed, shows none of the recorded files,
+    // and every one of them is sent there again, because its content is here.
+    expect(value.status).toBe("ok");
     expect(text).not.toContain("not checked again");
-    expect(text).toContain("the listing of the remote shows none of the 3 files");
-    expect(text).toContain("this run changed nothing");
-    expect(await listAnnexedPathsNotAt(r.dir, REMOTE)).toEqual(before);
-    expect(readdirSync(newStore, { recursive: true })).toEqual([]);
+    expect(text).toContain("3 files recorded at the remote but not there were sent again");
+    expect(readdirSync(newStore, { recursive: true }).length).toBeGreaterThan(0);
   });
 
   test("a stamp older than six hours is checked again, and refreshed", async () => {

@@ -1537,8 +1537,8 @@ async function copyPendingInBatches(args: {
  *        recorded from a listing, and is never withdrawn for anything but absence.
  *     A listing that could not be read in full writes nothing and ends `unverifiable`: an
  *     unread listing never withdraws and never records. Neither does a listing that would
- *     withdraw every one of two or more recorded keys at once, which is what a listing of the
- *     wrong bucket or prefix looks like. Only a fresh size-check stamp for the same files, keys
+ *     withdraw every one of two or more recorded keys at once (what a listing of the wrong
+ *     bucket or prefix looks like) when the content of any of them is not here to send again. Only a fresh size-check stamp for the same files, keys
  *     and destination, on a run with nothing pending, spares this listing.
  *  4. Copy exactly the pending paths, always with `--fast`, so an object of the wrong size under
  *     a pending key's name is replaced and not found and recorded again. A key withdrawn in 3a
@@ -1776,21 +1776,37 @@ export async function copyAnnexedToRemote(args: {
       return { pending: [...notAt].sort() };
     }
 
-    // A listing that would withdraw every record at once is more likely a listing of the wrong
-    // place (another bucket, environment or prefix) than a remote that lost everything. One
-    // listing is not enough to say which, and the withdrawal cannot be told apart afterwards.
+    // A listing that would withdraw every record at once looks the same whether the remote lost
+    // everything or the listing is of the wrong place (another bucket, environment or prefix).
+    // When this repository holds the content of every one of those keys, the same run sends them
+    // all again and the listing after the copy proves it, so the withdrawal heals itself. When it
+    // does not, a withdrawal on a wrong listing could not be undone by this run: nothing is
+    // written. A content question git-annex cannot answer counts as "not here".
     if (withdraw.size > 1 && withdraw.size === recordedKeys.size) {
-      const allAbsent = [...withdraw.values()].every((files) =>
-        files.every((f) => f.why === "absent"),
-      );
-      const n = recordedKeys.size.toLocaleString();
-      return {
-        outcome: unverifiable(
-          allAbsent
-            ? `the listing of the remote shows none of the ${n} files the location log records there; no record is withdrawn on the word of one such listing, so this run changed nothing`
-            : `the listing of the remote shows none of the ${n} files the location log records there at the size its annex key declares; no record is withdrawn on the word of one such listing, so this run changed nothing`,
-        ),
-      };
+      let notHere: Set<string> | null;
+      try {
+        notHere = await listAnnexedPathsNotAt(absolutePath, "here");
+      } catch {
+        notHere = null;
+      }
+      const keysNotHere = [...withdraw.values()].filter(
+        (files) => notHere === null || files.some((f) => notHere.has(f.path)),
+      ).length;
+      if (keysNotHere > 0) {
+        const allAbsent = [...withdraw.values()].every((files) =>
+          files.every((f) => f.why === "absent"),
+        );
+        const n = recordedKeys.size.toLocaleString();
+        const why =
+          notHere === null
+            ? "whether their content is in this repository could not be read"
+            : `${keysNotHere.toLocaleString()} of them ${keysNotHere === 1 ? "has" : "have"} no content in this repository to send again`;
+        return {
+          outcome: unverifiable(
+            `the listing of the remote shows none of the ${n} files the location log records there${allAbsent ? "" : " at the size its annex key declares"}, and ${why}; no record is withdrawn on the word of one such listing, so this run changed nothing`,
+          ),
+        };
+      }
     }
 
     const uuid = await getRemoteUuid(absolutePath, remote);

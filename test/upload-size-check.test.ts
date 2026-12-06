@@ -577,15 +577,17 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(typeof sizeStampOf(dir)).toBe("string");
   }, 180_000);
 
-  test("a listing that would withdraw every one of two or more records withdraws nothing", async () => {
+  test("a listing that would withdraw every one of two or more records, one without content here, withdraws nothing", async () => {
     // A complete, empty listing of a dataset with recorded files is also what a listing of the
-    // wrong place (another bucket, environment or prefix) looks like.
+    // wrong place (another bucket, environment or prefix) looks like. With a file whose content
+    // is not here, this run could not send back what it withdrew, so it writes nothing.
     const id = "nm099955";
     const a = "sub-01/eeg/a.edf";
     const b = "sub-01/eeg/b.edf";
     const { dir, dataFiles } = await uploaded(id, { [a]: 4096, [b]: 3000 });
     await deleteObject(await objectKey(dir, id, a));
     await deleteObject(await objectKey(dir, id, b));
+    await sh(dir, ["git", "annex", "drop", "--force", "--", b]);
     expect(retainTrackingAfterSuccess(dir)).toBe(true);
     const putsBefore = dataPuts(id);
 
@@ -593,11 +595,95 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toMatch(/could not verify/i);
     expect(second.text).toContain(
-      "the listing of the remote shows none of the 2 files the location log records there; no record is withdrawn on the word of one such listing, so this run changed nothing",
+      "the listing of the remote shows none of the 2 files the location log records there, and 1 of them has no content in this repository to send again; no record is withdrawn on the word of one such listing, so this run changed nothing",
     );
     expect(second.text).toContain("Nothing was retracted");
     expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([a, b]);
     expect(dataPuts(id)).toBe(putsBefore);
+    expect(stamped(dir)).toBe(false);
+  }, 180_000);
+
+  test("a prefix that lost every object, all content here, is sent everything again: PUTs, no HEAD", async () => {
+    const id = "nm099963";
+    const a = "sub-01/eeg/a.edf";
+    const b = "sub-01/eeg/b.edf";
+    const { dir, dataFiles } = await uploaded(id, { [a]: 4096, [b]: 3000 });
+    const keyA = await objectKey(dir, id, a);
+    const keyB = await objectKey(dir, id, b);
+    await deleteObject(keyA);
+    await deleteObject(keyB);
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const beforeA = requestCounts(id, keyA);
+    const beforeB = requestCounts(id, keyB);
+
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    const runA = requestsOfRun("every object lost, a", beforeA, requestCounts(id, keyA));
+    const runB = requestsOfRun("every object lost, b", beforeB, requestCounts(id, keyB));
+    expect(second.status, second.text).toBe("ok");
+    for (const run of [runA, runB]) {
+      expect(run).toMatchObject({ ListObjectsV2: 2, HeadObject: 0, PutObject: 1 });
+    }
+    expect(standin.current(BUCKET, keyA)?.data.length).toBe(4096);
+    expect(standin.current(BUCKET, keyB)?.data.length).toBe(3000);
+    expect(second.text).toContain("2 files recorded at the remote but not there were sent again");
+    expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([a, b]);
+    expect(stamped(dir)).toBe(true);
+  }, 180_000);
+
+  test("every recorded object at another size, all content here, is replaced", async () => {
+    const id = "nm099964";
+    const a = "sub-01/eeg/a.edf";
+    const b = "sub-01/eeg/b.edf";
+    const { dir, dataFiles } = await uploaded(id, { [a]: 4096, [b]: 3000 });
+    const keyA = await objectKey(dir, id, a);
+    const keyB = await objectKey(dir, id, b);
+    standin.putObject(BUCKET, keyA, new Uint8Array(1000));
+    standin.putObject(BUCKET, keyB, new Uint8Array(5000));
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const beforeA = requestCounts(id, keyA);
+    const beforeB = requestCounts(id, keyB);
+
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    const runA = requestsOfRun("every object wrong, a", beforeA, requestCounts(id, keyA));
+    const runB = requestsOfRun("every object wrong, b", beforeB, requestCounts(id, keyB));
+    expect(second.status, second.text).toBe("ok");
+    for (const run of [runA, runB]) {
+      expect(run).toMatchObject({ ListObjectsV2: 2, HeadObject: 0, PutObject: 1 });
+    }
+    expect(standin.current(BUCKET, keyA)?.data.length).toBe(4096);
+    expect(standin.current(BUCKET, keyB)?.data.length).toBe(3000);
+    expect(second.text).toContain("2 files at another size at the remote were sent again");
+    expect(stamped(dir)).toBe(true);
+  }, 180_000);
+
+  test("some objects missing, one without content here: both withdrawn, one sent, the run incomplete", async () => {
+    const id = "nm099965";
+    const a = "sub-01/eeg/a.edf";
+    const b = "sub-01/eeg/b.edf";
+    const c = "sub-01/eeg/c.edf";
+    const { dir, dataFiles } = await uploaded(id, { [a]: 4096, [b]: 3000, [c]: 2048 });
+    const keyA = await objectKey(dir, id, a);
+    const keyB = await objectKey(dir, id, b);
+    await deleteObject(keyA);
+    await deleteObject(keyB);
+    await sh(dir, ["git", "annex", "drop", "--force", "--", b]);
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const beforeA = requestCounts(id, keyA);
+    const beforeB = requestCounts(id, keyB);
+
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    const runA = requestsOfRun("mixed, a (content here)", beforeA, requestCounts(id, keyA));
+    const runB = requestsOfRun("mixed, b (no content here)", beforeB, requestCounts(id, keyB));
+    expect(second.status, second.text).toBe("fail");
+    expect(second.text).toContain("S3 upload incomplete: 1 of 3 annexed data files");
+    expect(second.text).toContain(
+      "1 of them was withdrawn from the location log in this run: the listing of the remote showed its object at another size or not there.",
+    );
+    expect(runA).toMatchObject({ HeadObject: 0, PutObject: 1 });
+    expect(runB.PutObject).toBe(0);
+    expect(standin.current(BUCKET, keyA)?.data.length).toBe(4096);
+    // b's withdrawal stays; a was sent again and recorded.
+    expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([a, c]);
     expect(stamped(dir)).toBe(false);
   }, 180_000);
 
