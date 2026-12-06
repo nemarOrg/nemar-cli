@@ -1552,7 +1552,8 @@ async function runRecordedCheckChunk<T extends CopyOutcome | RemoteHoldsOutcome>
           paths: args.paths,
           sizeOf: args.sizeOf,
           session: args.session,
-          rawError: explicitExpiry ? (outcome.error ?? explicitExpiry) : expired,
+          // git-annex's own error wins; a refusal seen only from the clock has none to quote.
+          rawError: outcome.error ?? explicitExpiry,
         }),
       };
     }
