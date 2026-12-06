@@ -16,7 +16,7 @@ import {
   datasetSearchEnvelopeSchema,
 } from "../../../shared/contract/index.js";
 import type { UploaderPreflight } from "../../../shared/identifier-screen-report.js";
-import { isUsernameArg } from "../username-arg.js";
+import { isPathStep } from "../username-arg.js";
 import { type RequestOptions, request } from "./client.js";
 import { ApiError, isRouteNotFound } from "./errors.js";
 
@@ -822,8 +822,9 @@ export async function listCollaborators(datasetId: string): Promise<ListCollabor
  * so the success is read as text; a refusal is still the JSON `ApiError`.
  */
 export async function removeCollaborator(datasetId: string, username: string): Promise<void> {
-  // The username becomes a path step: `.` and `..` would name another route, not a person.
-  if (!isUsernameArg(username)) {
+  // The username becomes a path step: empty, `.` and `..` would name another route, not a
+  // person. Everything else is percent-encoded below and is the route's to judge.
+  if (!isPathStep(username)) {
     throw new Error(`Not a username: ${JSON.stringify(username)}`);
   }
   await request<{ text: string }>(

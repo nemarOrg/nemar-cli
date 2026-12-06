@@ -19,7 +19,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nextTestDatasetId } from "../backend/test/helpers/fixture-ids";
@@ -125,10 +125,30 @@ async function run(args: string[], extraEnv: Record<string, string> = {}): Promi
   return r;
 }
 
-/** A config directory of its own, for a run that is signed out or points at another backend. */
-function configDir(name: string, config: Record<string, unknown>): string {
+/** The stand-in's address, as the isolated account stores it. */
+function standinUrl(): string {
+  const dir = cli.env().NEMAR_CONFIG_DIR as string;
+  const config = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) as {
+    accounts: { root: { apiUrl: string } };
+  };
+  return config.accounts.root.apiUrl;
+}
+
+/**
+ * A config directory of its own, for a run that is signed out or points at another backend. The
+ * account always stores a loopback API address: a config with none sends the CLI's first request
+ * (the notices read) to the production API, so one is refused here before anything is spawned.
+ */
+function configDir(name: string, account: { apiUrl: string; apiKey?: string }): string {
+  const host = new URL(account.apiUrl).hostname;
+  if (host !== "127.0.0.1" && host !== "localhost") {
+    throw new Error(`configDir: the API address must be loopback, got ${account.apiUrl}`);
+  }
   const made = mkdtempSync(join(scratch, `${name}-`));
-  writeFileSync(join(made, "config.json"), JSON.stringify(config));
+  writeFileSync(
+    join(made, "config.json"),
+    JSON.stringify({ activeAccount: "root", accounts: { root: { username: "root", ...account } } }),
+  );
   return made;
 }
 beforeEach(() => {
@@ -299,7 +319,36 @@ describe("dataset uninvite", () => {
     expect(r.stderr).toContain("--yes");
   });
 
-  for (const bad of [".", "..", "a/b", "-x", ""]) {
+  test("a username that starts with an underscore is removed like any other", async () => {
+    deleteAnswer = () => new Response(null, { status: 204 });
+    const r = await run(["dataset", "uninvite", "_abc", DATASET, "--yes"]);
+    expect(r.exitCode).toBe(0);
+    expect(cli.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
+      `DELETE /datasets/${DATASET}/collaborators/_abc`,
+    ]);
+  });
+
+  test("a username that starts with a hyphen is removed after the option separator", async () => {
+    deleteAnswer = () => new Response(null, { status: 204 });
+    // `--yes` comes first: everything after `--` is an argument, a later `--yes` included.
+    const r = await run(["dataset", "uninvite", "--yes", "--", "-abc", DATASET]);
+    expect(r.exitCode).toBe(0);
+    expect(cli.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
+      `DELETE /datasets/${DATASET}/collaborators/-abc`,
+    ]);
+  });
+
+  test("a name with a slash is sent percent-encoded, as one path step", async () => {
+    deleteAnswer = () =>
+      Response.json({ error: "not_found", message: "User 'a/b' not found" }, { status: 404 });
+    const r = await run(["dataset", "uninvite", "a/b", DATASET, "--yes"]);
+    expect(r.exitCode).toBe(1);
+    expect(cli.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
+      `DELETE /datasets/${DATASET}/collaborators/a%2Fb`,
+    ]);
+  });
+
+  for (const bad of [".", "..", ""]) {
     test(`a username of ${JSON.stringify(bad)} is refused before any request`, async () => {
       deleteAnswer = () => new Response(null, { status: 204 });
       // After `--`, so a leading hyphen reaches the command as the username it was typed as.
@@ -341,7 +390,8 @@ describe("dataset uninvite", () => {
   });
 
   test("signed out: exit 1, the sign-in command, and no request", async () => {
-    const dir = configDir("signed-out", {});
+    // An account with the stand-in's address and no key: signed out, and still not production.
+    const dir = configDir("signed-out", { apiUrl: standinUrl() });
     const r = await run(["dataset", "uninvite", "pending-one", DATASET, "--yes"], {
       NEMAR_CONFIG_DIR: dir,
     });
@@ -356,10 +406,8 @@ describe("dataset uninvite", () => {
     const port = gone.port;
     gone.stop(true);
     const dir = configDir("unreachable", {
-      activeAccount: "root",
-      accounts: {
-        root: { apiKey: "test-admin-key", username: "root", apiUrl: `http://127.0.0.1:${port}` },
-      },
+      apiKey: "test-admin-key",
+      apiUrl: `http://127.0.0.1:${port}`,
     });
     const r = await run(["dataset", "uninvite", "pending-one", DATASET, "--yes"], {
       NEMAR_CONFIG_DIR: dir,

@@ -353,7 +353,7 @@ import {
   initializeAnnexDataset,
 } from "../lib/upload/transfer.js";
 import { requireUserDatasetArgs } from "../lib/user-dataset-args.js";
-import { isUsernameArg } from "../lib/username-arg.js";
+import { isPathStep } from "../lib/username-arg.js";
 import { isMirror, refuseMirrorMajor } from "../lib/version-policy.js";
 import { version as cliVersion } from "../lib/version.js";
 
@@ -4559,8 +4559,9 @@ Examples:
     if (!args) return;
     const { username, datasetId } = args;
 
-    // The username becomes a path step of the request, so it is checked before anything is sent.
-    if (!isUsernameArg(username)) {
+    // The username becomes a path step of the request: empty, `.` and `..` are refused before
+    // anything is sent. Whether any other name is a collaborator is the backend's to answer.
+    if (!isPathStep(username)) {
       failMessage(`"${username}" is not a username.`, { answered: true });
       return;
     }
