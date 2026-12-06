@@ -1712,7 +1712,9 @@ describe("the final review's probes", () => {
 
 describe("the daily job github-removals-owed", () => {
   const DAILY_CRON = "0 3 * * *";
-  const SETTLE_TIMEOUT_MS = 30_000;
+  // The whole daily tick runs, every other job included; it takes 10 to 20 seconds on an idle
+  // machine, so the limits leave room for a loaded one.
+  const SETTLE_TIMEOUT_MS = 75_000;
 
   /** Fire the daily tick through the Worker's own `scheduled()` and wait for all it handed out. */
   async function fireDaily(environment: string): Promise<void> {
@@ -1777,7 +1779,7 @@ describe("the daily job github-removals-owed", () => {
       expect.objectContaining({ done_by_kind: "owed_work", github_login: null }),
     ]);
     expect(heartbeat()?.last_outcome).toBe("ok");
-  }, 40_000);
+  }, 90_000);
 
   test("through scheduled() on staging: GitHub receives no write, no record changes, no heartbeat row", async () => {
     const dataset = await leaveOneOwed();
@@ -1790,7 +1792,7 @@ describe("the daily job github-removals-owed", () => {
     expect(recordsAsStored()).toEqual(before);
     expect(githubHolds(dataset).invitations).toBe(1);
     expect(heartbeat()).toBeNull();
-  }, 40_000);
+  }, 90_000);
 
   for (const environment of [
     "development",
@@ -1857,7 +1859,7 @@ describe("the daily job github-removals-owed", () => {
       expect.objectContaining({ repo: dataset, reason: "unavailable", attempts: 2 }),
     ]);
     expect(githubHolds(dataset).invitations).toBe(1);
-  }, 40_000);
+  }, 90_000);
 
   test("the installation token cannot be minted, with two open records: the run rejects, and the records are still owed", async () => {
     const dataset = await leaveOneOwed();
