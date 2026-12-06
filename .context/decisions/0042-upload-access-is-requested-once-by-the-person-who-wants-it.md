@@ -4,6 +4,10 @@
 **Date:** 2026-09-05
 **Owner:** Seyed Yahya Shirazi
 
+Partially superseded by [ADR 0168](0168-no-admin-sweep-mails-an-account.md) (2026-12-06, issue #2315):
+the username backfill sends no mail.
+The rest of this ADR stands.
+
 ## Context
 
 ADR 0040 fixed the account tiers and made admin approval the single writer of
@@ -117,6 +121,7 @@ so an edit would be silently overwritten) while closing ADR 0041's dead end
   flag: an assigned row no longer has a NULL username, so it is never scanned
   again. There is no cron, deliberately -- the same reasoning ADR 0041 gives for
   `backfill-names`.
+  _Partially superseded on 2026-12-06 by [ADR 0168](0168-no-admin-sweep-mails-an-account.md): the backfill sends no mail; it stays dry-run by default and never automatic because it still writes usernames. The bullet is kept as the record._
 - **The CLI copy assumes nemarOrg/website#301 is deployed, and the release of
   epic #1250 is gated on it.** Every precondition except the email check sends
   the user to Settings on nemar.org, because that is where the field lives --
