@@ -1295,8 +1295,13 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
   const s3Requests = (id: string) =>
     S3_OPS.flatMap((op) => standin.calls(op).filter((c) => c.key.startsWith(`${id}/`))).length;
 
-  /** What the clone's location log and remote configuration are, before a push. */
+  /**
+   * What the clone's location log and remote configuration are, before a push. The journal must
+   * be empty: any git-annex command the push runs, a read included, commits a pending journal
+   * record to the branch, which would look like a write the push made.
+   */
   async function logState(repo: string, bare: string, id: string) {
+    expect(journal(repo), "the fixture left an uncommitted git-annex journal").toEqual([]);
     return {
       branch: await annexBranch(repo),
       bareBranch: await annexBranch(bare),
@@ -1402,6 +1407,10 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     // A key the listing shows whole and the log does not record: a reconcile would record it.
     const key = await sh(dir, ["git", "annex", "lookupkey", path]);
     await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
+    // setpresentkey leaves its record in the journal. On 10.20261113 forgetBucket's
+    // `verifyremote` commits it; 10.20251029 has no verifyremote, and the push's first git-annex
+    // read committed this record, which read as a withdrawal the push wrote. Commit it here.
+    await sh(dir, ["git", "annex", "merge"]);
     await forgetBucket(dir);
     const before = await logState(dir, bare, id);
 
@@ -1418,12 +1427,11 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
       `nothing shows that the listing of s3://${BUCKET}/${id}/objects/ is of the place nemar-s3 stores to`,
     );
     expect(problem).toContain(`bucket is unset, expected ${BUCKET}`);
-    // On git-annex 10.20261113 such a remote also stops `git annex info` ("S3 bucket not
-    // configured"), so the push refuses before it opens the remote. On 10.20251029 it does not,
-    // and the push reaches the place check, which refuses before any listing. Either way nothing
-    // is written to the location log. On 10.20251029 git-annex's own reads moved this clone's
-    // git-annex branch in CI; the assertions below say what moved, and require that it was no
-    // location log, no remote configuration, nothing pushed and no S3 request.
+    // Such a remote also stops `git annex info` (measured on 10.20261113 and 10.20251029), so the
+    // push refuses before it opens the remote; a push that got further would meet the place
+    // check, which refuses before any listing. Either way nothing is written to the location
+    // log. The assertions below say what moved, if anything, and require that it was no location
+    // log, no remote configuration, nothing pushed and no S3 request.
     const r = await nemar(dir, ["dataset", "push"]);
     expect(r.code, r.log).toBe(1);
     expect(r.log).not.toContain("Pushed to GitHub");
