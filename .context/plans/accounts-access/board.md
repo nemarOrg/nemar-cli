@@ -15,7 +15,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|
 | Plan | plan.md |
 | Repo | nemarOrg/nemar-cli |
-| Integration branch | EPIC_BRANCH (the manager creates the epic for milestone 0.10.78 with /project:epic-dev) |
+| Integration branch | feature/issue-2910-epic-g5a-accounts-access (the manager creates the epic for milestone 0.10.78 with /project:epic-dev) |
 | Manager id | - |
 | State | paused |
 | Cadence | 30m with workers running, 60m waiting on people |

@@ -11,7 +11,7 @@ Abbreviations used in this pack: Architecture Decision Record (ADR), pull reques
 
 ## 0. How the manager uses this plan
 
-- One epic for the milestone, created with `/project:epic-dev`; the cards call its branch `EPIC_BRANCH` and the manager substitutes the real name at dispatch.
+- One epic for the milestone, created with `/project:epic-dev`; the cards call its branch `feature/issue-2910-epic-g5a-accounts-access` and the manager substitutes the real name at dispatch.
 - Phase PRs squash-merge into the epic branch after one `project:pr-review-toolkit` review (at most two rounds); the epic-to-`dev` merge and every release belong to the lead.
 - Nothing in wave 2 of the sign-in lane (L1, L2) is dispatched before the owner answers Q4 to Q9; cards say which question they wait on.
 - Production and staging reads go to the lead as exact commands (section 5); no implementer runs one.

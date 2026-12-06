@@ -7,7 +7,7 @@ Abbreviations: Architecture Decision Record (ADR), pull request (PR), command-li
 
 ## Tokens the manager fills in at dispatch
 
-- `EPIC_BRANCH`: the epic branch for milestone 0.10.78, created with `/project:epic-dev`.
+- `feature/issue-2910-epic-g5a-accounts-access`: the epic branch for milestone 0.10.78, created with `/project:epic-dev`.
 - `NNNN` in a migration file name or an ADR file name: a placeholder; the manager assigns the number at the gate (migrations) or from the program board (ADRs).
 - `SCRATCH`: your own scratch folder, given by the manager; one folder per card.
 
@@ -21,7 +21,7 @@ Abbreviations: Architecture Decision Record (ADR), pull request (PR), command-li
 - Commits: under 50 characters, no emojis, no `Co-Authored-By` or any AI attribution, American English.
   Never `[skip ci]` in a commit of a PR that will be squash-merged.
 - Push once per round; never force-push, never rebase a pushed branch, never `git stash` (the stash is shared across worktrees).
-- The PR targets `EPIC_BRANCH`, never `dev` or `main`.
+- The PR targets `feature/issue-2910-epic-g5a-accounts-access`, never `dev` or `main`.
   PR body: one line per paragraph, a "Test plan" section listing the gates you ran and, one line each, "not run, would check: X because Y".
 - No production or staging command of any kind: no remote `wrangler`, no request to `api.nemar.org`, `data.nemar.org`, the dev Worker or `api.github.com`, no `nemar` command against a real backend, no SSH.
   A CLI you spawn in a test gets an environment built from nothing (no inherited `NEMAR_*`, `AWS_*`, `GH_TOKEN`).
