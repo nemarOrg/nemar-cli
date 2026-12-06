@@ -89,7 +89,7 @@ An open invitation is a grant that has not been used yet, and ends with it.
 - **A record closes in three ways only:** its work was done and GitHub answered (204, or 404 for something already gone, on an answered DELETE; nothing else counts);
   it was superseded, because the person holds a grant on the repository again or the account stands approved again, in which case GitHub is not asked;
   or a terminal rule applies (GitHub answers 404 for the repository itself, or the record names no repository).
-  Never by an attestation: there is no resolve route.
+  Never by an attestation, with one exception: a record marked as needing a person (below) may be closed by an owner's statement that the work was done by hand (`POST /admin/github-removals/:id/close`, never about the owner's own account), recorded as `attested` and audited as verifying nothing on GitHub.
 - **With a recorded GitHub id, nothing is deleted by handle.**
   The account is read by id and the collaborator removed under the login GitHub answers, so a renamed account is reached and whoever registered its old login is not touched.
   An invitation is deleted only by an id from a complete read matched to the person.
@@ -114,7 +114,9 @@ Residuals of this amendment:
   An invitation the repository reconcile sent without stamping the row (#2928) stays until the owed work or the sweep reads the repository.
 - **A failure of the NEMAR-side batch in a revoke** still answers 500 on an account that is already revoked, and the retry is refused (#2929); the batch is tried twice.
 - **The installation permission is still unconfirmed** (above): without it every list read is unavailable and the work stays owed.
-- **A record marked as needing a person** can be closed only by a later removal of the same grant, by being superseded, or by its repository going away.
+- **The superseded check runs once, before the loop,** not before each record, to stay inside the invocation's D1 allowance: a grant recorded during the loop's 25 seconds by a path that does not itself close the record can still have its removal sent.
+- **A login match alone supersedes a record,** even one that carries a GitHub id: a new account that uses the old login and is granted the same dataset closes the old account's record, whose work is then left undone.
+- **A record closed as `attested`** is an owner's statement; nothing checks it against GitHub.
 
 Receipts of this amendment: `backend/src/db/migrations/0191_github_removals_owed.sql`, `backend/src/services/github-removals-owed.ts`, `backend/test/collaborator-removal-cancels-invitation.test.ts`.
 

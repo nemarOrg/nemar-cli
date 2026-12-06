@@ -51,6 +51,9 @@
 --                                        GitHub was not asked;
 --                       repository_gone  GitHub answers 404 for the repository itself;
 --                       unusable         the terminal `failed` above.
+--                       attested         an owner stated that a person did the work by hand, for
+--                                        a record marked `needs_person_at` only. Nothing was
+--                                        verified on GitHub; the audit row names the owner.
 --
 -- At most ONE open record per account and repository (the partial unique index): a later removal
 -- rewrites the open record to what it now needs, and never adds a second.
@@ -76,7 +79,9 @@ CREATE TABLE github_removals_owed (
   done_at TEXT,
   done_by_kind TEXT CHECK (
     done_by_kind IS NULL
-    OR done_by_kind IN ('request', 'owed_work', 'superseded', 'repository_gone', 'unusable')
+    OR done_by_kind IN (
+      'request', 'owed_work', 'superseded', 'repository_gone', 'unusable', 'attested'
+    )
   ),
   CHECK ((done_at IS NULL) = (done_by_kind IS NULL)),
   -- A closed record names nobody on GitHub.

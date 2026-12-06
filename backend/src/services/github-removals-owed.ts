@@ -21,12 +21,15 @@
  * A record closes in exactly three ways: its work was done and GitHub answered; it was SUPERSEDED
  * (the person holds a grant on the repository again, or the account stands approved again, so
  * nothing is owed and GitHub is not asked); or a terminal rule applies (the repository is gone, or
- * the record names no repository). Never by an attestation. Closing a record nulls the login, the
- * GitHub id and the invitation id in the same statement.
+ * the record names no repository). Never by an attestation, with one exception that is not in
+ * this file: a record marked `needs_person_at`, which nothing retries, may be closed by an owner's
+ * statement that a person did the work (routes/admin/github-removals.ts). Closing a record nulls
+ * the login, the GitHub id and the invitation id in the same statement.
  *
  * Nothing here schedules the later run.
  */
 
+import type { GithubRemovalClosedBy } from "../../../shared/contract/github-removals.js";
 import type { Bindings } from "../types/bindings";
 import { getDatasetsTokenWithRefresher } from "./github-auth";
 import {
@@ -38,12 +41,7 @@ import {
 
 export type OwedRemovalSource = "owner_removal" | "revoke" | "delete";
 export type OwedRemovalReason = "unavailable" | "budget" | "failed";
-export type OwedRemovalClosedBy =
-  | "request"
-  | "owed_work"
-  | "superseded"
-  | "repository_gone"
-  | "unusable";
+export type OwedRemovalClosedBy = GithubRemovalClosedBy;
 
 /** One record, as the work reads it. The admin listing never returns `github_login`. */
 export interface OwedRemovalRecord {

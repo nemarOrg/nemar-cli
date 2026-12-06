@@ -19,6 +19,10 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import {
+  GITHUB_REMOVAL_ATTESTATION,
+  githubRemovalCloseResponseSchema,
+} from "../../shared/contract/github-removals.js";
 import { adminRoutes } from "../src/routes/admin";
 import { datasetRoutes } from "../src/routes/datasets";
 import {
@@ -1224,5 +1228,197 @@ describe("the remaining rules of the work", () => {
     expect(grantRows()).toBe(0);
     expect(s3Rows()).toBe(0);
     expectNothingLeft(repos);
+  });
+});
+
+describe("POST /admin/github-removals/:id/close, an owner's statement for a record that needs a person", () => {
+  const SECOND_OWNER_KEY = "c4removal-owner2-key-0123456789abcdef012345678";
+  const ADMIN_KEY = "c4removal-admin-key-0123456789abcdef0123456789";
+  let recordId: number;
+  let dataset: string;
+
+  const closeAs = (key: string, id: number | string, d1?: D1Database) =>
+    app.request(
+      `/admin/github-removals/${id}/close`,
+      { method: "POST", headers: { "X-CLI-Version": CLI_VERSION, Authorization: `Bearer ${key}` } },
+      env(d1),
+    );
+  const closeAudits = () =>
+    db
+      .query<{ user_id: number; resource_id: string; details: string }, []>(
+        "SELECT user_id, resource_id, details FROM audit_log WHERE action = 'github_removal_closed'",
+      )
+      .all();
+  const markNeedsPerson = () =>
+    db.query("UPDATE github_removals_owed SET needs_person_at = datetime('now')").run();
+
+  beforeEach(async () => {
+    for (const [username, key] of [
+      ["c4-owner-two", SECOND_OWNER_KEY],
+      ["c4-admin", ADMIN_KEY],
+    ] as const) {
+      const id =
+        username === "c4-admin"
+          ? addUser(username, "c4-admin-", "admin")
+          : (db
+              .query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?")
+              .get(username)?.id ?? 0);
+      db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
+        id,
+        await hashApiKey(key),
+        key.slice(0, 8),
+      );
+    }
+    // A removal GitHub never confirmed: the account is revoked, the record is open.
+    dataset = addDataset();
+    const invitation = github.addInvitation(dataset, TARGET_LOGIN);
+    seedGrant(dataset, {
+      state: "pending",
+      userId: TARGET_GITHUB_ID,
+      invitationId: invitation,
+    });
+    github.failEverything = 500;
+    expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
+    recordId = db.query<{ id: number }, []>("SELECT id FROM github_removals_owed").get()?.id ?? 0;
+    github.requests.length = 0;
+  });
+
+  test("an owner closes it: recorded as attested, identifiers gone, one audit row, GitHub not asked", async () => {
+    markNeedsPerson();
+
+    const res = await closeAs(OWNER_KEY, recordId);
+    const body = (await res.json()) as {
+      closed?: boolean;
+      attestation?: string;
+      verified_on_github?: boolean;
+      record?: Record<string, unknown>;
+    };
+
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({
+      closed: true,
+      attestation: GITHUB_REMOVAL_ATTESTATION,
+      verified_on_github: false,
+    });
+    expect(githubRemovalCloseResponseSchema.safeParse(body).success).toBe(true);
+    expect(body.record).toMatchObject({
+      id: recordId,
+      repo: dataset,
+      done_by_kind: "attested",
+      github_user_id: null,
+      github_invitation_id: null,
+    });
+    expect(body.record).not.toHaveProperty("github_login");
+    expect(owedRows()).toEqual([
+      expect.objectContaining({ done_by_kind: "attested", github_login: null }),
+    ]);
+    expect(github.requests).toEqual([]);
+    const audits = closeAudits();
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ user_id: ownerId, resource_id: String(recordId) });
+    expect(JSON.parse(audits[0]?.details ?? "{}")).toEqual({
+      attested_by_id: ownerId,
+      account_id: targetId,
+      repo: dataset,
+      source: "revoke",
+      reason: "unavailable",
+      attempts: 1,
+      attestation: GITHUB_REMOVAL_ATTESTATION,
+      verified_on_github: false,
+    });
+    expect(audits[0]?.details).not.toContain(TARGET_LOGIN);
+
+    // A second close finds it closed, and adds no audit row.
+    const again = await closeAs(SECOND_OWNER_KEY, recordId);
+    expect(again.status).toBe(409);
+    expect(((await again.json()) as { error: string }).error).toBe("already_closed");
+    expect(closeAudits()).toHaveLength(1);
+  });
+
+  test("a record that is still worked automatically cannot be closed by a statement", async () => {
+    const res = await closeAs(OWNER_KEY, recordId);
+
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("not_needing_person");
+    expect(openOwed()).toHaveLength(1);
+    expect(closeAudits()).toEqual([]);
+  });
+
+  test("a record the work already closed answers 409", async () => {
+    github.failEverything = undefined;
+    expect(await performOwedGithubRemovals(env())).toMatchObject({ done: 1 });
+
+    const res = await closeAs(OWNER_KEY, recordId);
+
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("already_closed");
+    expect(owedRows()[0]?.done_by_kind).toBe("owed_work");
+    expect(closeAudits()).toEqual([]);
+  });
+
+  test("an id that is not one answers 400, and one no record has answers 404", async () => {
+    markNeedsPerson();
+    for (const bad of ["0", "abc", "-1", "1e3", "12345678901234567890"]) {
+      const res = await closeAs(OWNER_KEY, bad);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("invalid_id");
+    }
+    const missing = await closeAs(OWNER_KEY, recordId + 1000);
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { error: string }).error).toBe("not_found");
+    expect(openOwed()).toHaveLength(1);
+  });
+
+  test("an owner cannot close a record about their own account", async () => {
+    markNeedsPerson();
+    db.query("UPDATE github_removals_owed SET user_id = ? WHERE id = ?").run(ownerId, recordId);
+
+    const res = await closeAs(OWNER_KEY, recordId);
+
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe("own_record");
+    expect(closeAudits()).toEqual([]);
+    // Another owner can.
+    expect((await closeAs(SECOND_OWNER_KEY, recordId)).status).toBe(200);
+  });
+
+  test("an admin who is not an owner cannot close; the record stays open", async () => {
+    markNeedsPerson();
+
+    const res = await closeAs(ADMIN_KEY, recordId);
+
+    expect(res.status).toBe(403);
+    expect(
+      db
+        .query<{ n: number }, []>(
+          "SELECT COUNT(*) AS n FROM github_removals_owed WHERE done_at IS NULL",
+        )
+        .get()?.n,
+    ).toBe(1);
+    expect(closeAudits()).toEqual([]);
+  });
+
+  test("another owner closes it between this close's read and its write: 409, and one audit row", async () => {
+    markNeedsPerson();
+    let raced = false;
+    const racing = interceptingD1(
+      realD1(db),
+      () => {},
+      async (statements) => {
+        if (raced || !statements.some((s) => s.sql.includes("done_by_kind = 'attested'"))) return;
+        raced = true;
+        expect((await closeAs(SECOND_OWNER_KEY, recordId)).status).toBe(200);
+      },
+    );
+
+    const res = await closeAs(OWNER_KEY, recordId, racing);
+
+    expect(raced).toBe(true);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("already_closed");
+    const audits = closeAudits();
+    expect(audits).toHaveLength(1);
+    expect(JSON.parse(audits[0]?.details ?? "{}")).toMatchObject({ verified_on_github: false });
+    expect(audits[0]?.user_id).not.toBe(ownerId);
   });
 });
