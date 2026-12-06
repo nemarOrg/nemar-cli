@@ -40,9 +40,9 @@ import {
  *
  * So this marker claims only the shortfall, and carries the availability figure
  * so the tracking issue can be triaged by severity rather than by guess: one key
- * of 65,063 and 935 of 935 are the same sentence without it. `admin fleet
- * content-recovery <id>` is the command that turns it into a verdict about
- * upstream.
+ * of 65,063 and 935 of 935 are the same sentence without it. `nemar admin rework
+ * annex content-recovery <id>` is the command that turns it into a verdict
+ * about upstream.
  */
 export const DATA_AVAILABILITY_MARKER = "[nemar-data-unavailable]";
 
