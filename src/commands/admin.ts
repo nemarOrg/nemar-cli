@@ -14,6 +14,7 @@
  * - nemar admin rework            - Change an existing dataset: revert, recover [status], and
  *   annex normalize/policy/key-registration/content-recovery
  * - nemar admin users verify/kind/kind-check/keys/duplicates/backfill-usernames - Accounts
+ * - nemar admin users collaborations/iam-cleanup - Repair collaborator grants; deferred IAM cleanups
  * - nemar admin users email-preferences show/update - Email notification opt-out
  * - nemar admin notice list/set/clear - System notice management
  * - nemar admin notify              - Send broadcast email to users
@@ -36,6 +37,17 @@ import {
   ADMIN_USER_SEARCH_MAX_TERMS,
   ADMIN_USER_SEARCH_MAX_TERM_CHARS,
 } from "../../shared/contract/admin-user.js";
+import {
+  COLLABORATOR_GITHUB_STATES,
+  COLLABORATOR_RECONCILE_DEFAULT_LIMIT,
+  COLLABORATOR_RECONCILE_MAX_LIMIT,
+  COLLABORATOR_RECONCILE_SETTLED_OUTCOMES,
+  type CollaboratorReconcileResponse,
+} from "../../shared/contract/collaborators.js";
+import {
+  IAM_CLEANUP_ATTESTATION,
+  type IamCleanupRecord,
+} from "../../shared/contract/iam-cleanup.js";
 import {
   ACCOUNT_KIND_VALUES,
   COMMUNITY_MAIL_CATEGORIES,
@@ -62,6 +74,7 @@ import {
 } from "../../shared/contract/neurobagel-admin.js";
 import { UNPUBLISH_CACHE_NOTE } from "../../shared/contract/publication.js";
 import { weeklyAttention } from "../../shared/contract/weekly-attention.js";
+import { DATASET_ID_RE } from "../../shared/contract/zarr-index.js";
 import { isOpenNeuroTag } from "../../shared/openneuro-tag.js";
 import {
   checkedAfterDatasetId,
@@ -121,6 +134,7 @@ import {
   type ReindexResponse,
   type ReviewAppIds,
   type ReviewRulesetOutcome,
+  type RevokeUserResponse,
   type SignalDefaultsSweepBatchResponse,
   type SummaryVersionCoverage,
   type UnpublishResponse,
@@ -170,16 +184,19 @@ import {
   importCoverageSweep,
   importIssueTriage,
   importWeeklySummary,
+  listIamCleanup,
   listKeysFor,
   listUsers,
   neurobagelRegenerate,
   neurobagelVerify,
   publishZarrCatalog,
+  reconcileCollaborators,
   recordingStatsSweep,
   recordingStatsSweepReset,
   reindexBulk,
   reindexDataset,
   remintExemplarDois,
+  resolveIamCleanup,
   restoreDataset,
   retryImport,
   revalidateDataset,
@@ -311,7 +328,8 @@ Description:
 User Management:
   users          - List and search accounts. Its subcommands: show, edit,
                    approve, revoke, role, verify, kind, kind-check, keys,
-                   email-preferences, duplicates, backfill-usernames
+                   email-preferences, duplicates, backfill-usernames,
+                   collaborations, iam-cleanup
 
 Dataset Management:
   dataset           - One dataset (alias 'repo'): publish, unpublish, withdraw, restore,
@@ -1282,14 +1300,42 @@ adminUsersCommand
     const spinner = ora(`Revoking ${label}...`).start();
 
     try {
-      await (username ? revokeUser(username) : revokeUserById(userId));
+      const res = await (username ? revokeUser(username) : revokeUserById(userId));
       spinner.succeed(`Revoked access for ${label}`);
+      // A 207: the account IS revoked and its IAM user could not be fully cleaned up. The server
+      // stored one record of what is left; print its id and where the open records are listed.
+      if (res.iam_cleanup !== undefined) printIamCleanupPending(res);
     } catch (error) {
       handleCommandError(error, spinner, "Failed to revoke user", {
         404: "User not found",
       });
     }
   });
+
+/** The IAM half of a revoke that answered 207. */
+function printIamCleanupPending(res: RevokeUserResponse): void {
+  const iam = res.iam_cleanup;
+  if (iam === undefined) return;
+  console.log();
+  console.log(chalk.yellow(res.warning ?? "User revoked with IAM cleanup pending"));
+  if (res.message) console.log(`  ${res.message}`);
+  if (res.security_impact) console.log(`  ${res.security_impact}`);
+  if (iam === null) {
+    // The answer named a pending cleanup in a shape this CLI cannot read: say so, invent nothing.
+    console.log(
+      chalk.yellow("  The pending IAM cleanup record could not be read from the answer."),
+    );
+    console.log(chalk.dim("  list open cleanups with `nemar admin users iam-cleanup`"));
+    return;
+  }
+  console.log(`  IAM user: ${iam.aws_iam_username}  reason: ${iam.reason}`);
+  console.log(
+    iam.pending_id === null
+      ? chalk.yellow("  The pending IAM cleanup record's id could not be read back.")
+      : `  Pending IAM cleanup record: ${iam.pending_id}`,
+  );
+  console.log(chalk.dim("  list open cleanups with `nemar admin users iam-cleanup`"));
+}
 
 // ============================================================================
 // Role Management (Owner Only)
@@ -10723,6 +10769,454 @@ duplicatesCommand
   });
 
 adminUsersCommand.addCommand(duplicatesCommand);
+
+// ============================================================================
+// Collaborator grants of one account (#2196; ADR "A collaborator grant records what GitHub
+// confirmed")
+// ============================================================================
+
+/**
+ * `nemar admin users collaborations USERNAME` reads GitHub for every dataset the account is a
+ * collaborator of (through `POST /admin/collaborators/reconcile`) and prints what it shows.
+ *
+ * A dry run by default. `--apply` stamps the states; `--reinvite` alone only says what would be
+ * renewed; `--reinvite --apply` re-creates the `expired` and `absent` invitations, each of which
+ * makes GitHub mail the invitee, at most the server's renewal cap per call. The scope is always the
+ * one named account, never a predicate over accounts.
+ *
+ * Exit 0 only when no repository was unavailable and nothing remains, so a shell loop can repeat
+ * the command until it is done.
+ */
+const collaborationsCommand = new Command("collaborations")
+  .description(
+    "Show one account's collaborator grants as GitHub shows them now, and repair them (dry run by default)",
+  )
+  .argument("<username>", "The account's NEMAR username")
+  .option("--dataset <id>", "Only this dataset")
+  .option("--after <dataset_id>", "Start after this dataset (the 'next' command prints it)")
+  .option(
+    "--reinvite",
+    "Renew invitations GitHub shows as expired or absent; sends nothing without --apply",
+  )
+  .option(
+    "--limit <n>",
+    `Datasets per call, 1 to ${COLLABORATOR_RECONCILE_MAX_LIMIT}`,
+    String(COLLABORATOR_RECONCILE_DEFAULT_LIMIT),
+  )
+  .option("--json", "Output the server's answer as JSON instead of the table");
+addApplyOption(
+  collaborationsCommand,
+  "Record the state GitHub shows for every collaborator of the datasets read; with --reinvite, also re-invite this account (GitHub mails it)",
+);
+collaborationsCommand.addHelpText(
+  "after",
+  `
+A dry run is the default: without --apply nothing is written and nothing is sent.
+
+  (no flag)            read GitHub and print each grant's state; writes nothing
+  --apply              also record the state GitHub shows, for every
+                       collaborator of each dataset read
+  --reinvite           print what would be re-invited; sends nothing
+  --reinvite --apply   re-invite this account's expired and absent grants;
+                       GitHub mails the account once per invitation
+
+Datasets are read in dataset id order, --limit per call. While 'remaining' is
+above zero the command prints the next one to run, with --after; the pass is
+over when it prints none.
+
+The exit code speaks for this batch only: 0 when nothing remains after it,
+every repository it read could be read, and every grant is settled (nothing
+left to send). Datasets an earlier batch could not read are named in that
+batch's output, to repair with --dataset. A plain read without --reinvite
+reports states; its exit code does not judge them.
+
+Examples:
+  $ nemar admin users collaborations lovelace
+  $ nemar admin users collaborations lovelace --dataset nm000200
+  $ nemar admin users collaborations lovelace --reinvite
+  $ nemar admin users collaborations lovelace --reinvite --apply --limit 50`,
+);
+
+const SETTLED_OUTCOMES: ReadonlySet<string> = new Set(COLLABORATOR_RECONCILE_SETTLED_OUTCOMES);
+
+/** The grants whose outcome is not settled, counted by outcome. */
+function unsettledOutcomes(res: CollaboratorReconcileResponse): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const g of res.grants) {
+    if (!SETTLED_OUTCOMES.has(g.outcome)) counts.set(g.outcome, (counts.get(g.outcome) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * The verdict a script reads: done only when nothing remains, every repository was read and every
+ * grant is settled.
+ */
+function collaborationsDone(res: CollaboratorReconcileResponse): boolean {
+  return res.unavailable.length === 0 && res.remaining === 0 && unsettledOutcomes(res).size === 0;
+}
+
+function printCollaborations(res: CollaboratorReconcileResponse, next: string | null): void {
+  console.log();
+  // Why the call ended early comes first: an empty table under it is not "nothing matched".
+  if (res.stopped !== null) {
+    console.log(chalk.red(`Stopped early: ${res.stopped}`));
+  }
+  if (!res.apply) {
+    console.log(
+      chalk.yellow(
+        res.reinvite
+          ? "DRY RUN: nothing was written and no invitation was sent. Add --apply to send them."
+          : "DRY RUN: nothing was written. Add --apply to record the states.",
+      ),
+    );
+  }
+  if (res.grants.length === 0) {
+    if (res.remaining === 0 && res.stopped === null) {
+      console.log(chalk.dim("No collaborator grants matched."));
+    }
+  } else {
+    const width = Math.max(7, ...res.grants.map((g) => g.dataset_id.length));
+    const userWidth = Math.max(8, ...res.grants.map((g) => g.username.length));
+    console.log(
+      chalk.bold(
+        `  ${"DATASET".padEnd(width)}  ${"USERNAME".padEnd(userWidth)}  ${"GITHUB".padEnd(8)}  OUTCOME`,
+      ),
+    );
+    for (const g of res.grants) {
+      // A null state is "no complete read", which is neither access nor its absence.
+      const state = g.github_state ?? "-";
+      console.log(
+        `  ${g.dataset_id.padEnd(width)}  ${g.username.padEnd(userWidth)}  ${state.padEnd(8)}  ${g.outcome}`,
+      );
+    }
+  }
+  console.log();
+  console.log(
+    chalk.cyan(
+      `states: ${COLLABORATOR_GITHUB_STATES.map((s) => `${s}=${res.states[s] ?? 0}`).join(" ")}`,
+    ),
+  );
+  const renewal = res.apply
+    ? `renewed=${res.renewed} renewals_attempted=${res.renewals_attempted}`
+    : `would_renew=${res.would_renew}`;
+  console.log(chalk.cyan(`${renewal} remaining=${res.remaining} stopped=${res.stopped ?? "none"}`));
+  if (res.unavailable.length > 0) {
+    console.log(
+      chalk.red(`GitHub could not be read for: ${res.unavailable.join(", ")} (nothing recorded)`),
+    );
+  }
+  if (res.accepted_without_push.count > 0) {
+    console.log(
+      chalk.yellow(
+        `Accepted without push access: ${res.accepted_without_push.dataset_ids.join(", ")}`,
+      ),
+    );
+  }
+  if (res.stray_invitations > 0) {
+    console.log(chalk.dim(`Invitations matching no collaborator record: ${res.stray_invitations}`));
+  }
+  const unsettled = unsettledOutcomes(res);
+  if (unsettled.size > 0) {
+    console.log(
+      chalk.red(
+        `Not settled: ${[...unsettled].map(([outcome, n]) => `${outcome}=${n}`).join(" ")}`,
+      ),
+    );
+  }
+  if (next !== null) {
+    console.log(chalk.yellow(`${res.remaining} dataset(s) remain. Next batch:`));
+    console.log(`  ${next}`);
+  }
+}
+
+/** One `collaborations` command line, as a person would type it. */
+function collaborationsCommandLine(
+  username: string,
+  options: { dataset?: string; reinvite?: boolean; apply?: boolean },
+  limit: number,
+  after: string | null | undefined,
+): string {
+  return [
+    "nemar admin users collaborations",
+    username,
+    ...(options.dataset !== undefined ? ["--dataset", options.dataset] : []),
+    ...(options.reinvite ? ["--reinvite"] : []),
+    ...(options.apply ? ["--apply"] : []),
+    "--limit",
+    String(limit),
+    ...(after ? ["--after", after] : []),
+  ].join(" ");
+}
+
+/** The command that reads the next batch, or null when nothing remains. */
+function nextCollaborationsCommand(
+  username: string,
+  options: { dataset?: string; reinvite?: boolean; apply?: boolean },
+  limit: number,
+  res: CollaboratorReconcileResponse,
+): string | null {
+  if (res.remaining === 0) return null;
+  return collaborationsCommandLine(username, options, limit, res.next_after);
+}
+
+collaborationsCommand.action(
+  async (
+    username: string,
+    options: {
+      dataset?: string;
+      after?: string;
+      reinvite?: boolean;
+      apply?: boolean;
+      limit: string;
+      json?: boolean;
+    },
+  ) => {
+    if (options.after !== undefined && !DATASET_ID_RE.test(options.after)) {
+      console.error(chalk.red(`Invalid --after '${options.after}': give a dataset id`));
+      markReportedExit();
+      process.exit(1);
+    }
+    // Checked before anything else: a bad bound is refused before any request is made.
+    const limit = /^[0-9]+$/.test(options.limit) ? Number.parseInt(options.limit, 10) : Number.NaN;
+    if (!Number.isInteger(limit) || limit < 1 || limit > COLLABORATOR_RECONCILE_MAX_LIMIT) {
+      console.error(
+        chalk.red(
+          `Invalid --limit '${options.limit}': give a whole number from 1 to ${COLLABORATOR_RECONCILE_MAX_LIMIT}`,
+        ),
+      );
+      markReportedExit();
+      process.exit(1);
+    }
+    if (!requireAuth()) return;
+
+    const apply = options.apply === true;
+    const reinvite = options.reinvite === true;
+    const spinner = ora(
+      apply && reinvite
+        ? `Re-inviting ${username}'s expired and absent grants...`
+        : `Reading ${username}'s grants on GitHub...`,
+    ).start();
+    let res: CollaboratorReconcileResponse;
+    try {
+      res = await reconcileCollaborators({
+        username,
+        ...(options.dataset !== undefined ? { dataset_id: options.dataset } : {}),
+        reinvite,
+        apply,
+        limit,
+        ...(options.after !== undefined ? { after: options.after } : {}),
+      });
+      spinner.stop();
+    } catch (err) {
+      spinner.fail("Collaborator reconcile failed");
+      console.error(chalk.red(errorDetail(err)));
+      if (isRefusal(err)) {
+        // The route refuses before it reads or sends anything.
+        markReportedExit();
+      } else if (apply && reinvite) {
+        // No answer arrived, so nobody here knows how far the call got.
+        const dryRun = collaborationsCommandLine(
+          username,
+          { ...options, apply: false },
+          limit,
+          options.after,
+        );
+        console.error(
+          chalk.yellow(
+            "The outcome is unknown: invitations may have been sent before the call failed.",
+          ),
+        );
+        console.error(chalk.yellow(`A dry run of this batch shows what GitHub has now: ${dryRun}`));
+        console.error(
+          chalk.yellow(
+            "Running the same command again is safe: an invitation already sent reads as pending, and nothing is sent for it.",
+          ),
+        );
+      }
+      process.exit(1);
+      return;
+    }
+
+    // Set before the --json branch returns, so a script reads the same verdict as a person. Not
+    // done is a state this run reports, not a failure of the command: no bug-report hint.
+    if (!collaborationsDone(res)) {
+      process.exitCode = 1;
+      markReportedExit();
+    }
+    if (options.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    printCollaborations(res, nextCollaborationsCommand(username, options, limit, res));
+  },
+);
+
+adminUsersCommand.addCommand(collaborationsCommand);
+
+// ============================================================================
+// Deferred IAM cleanup (#1267)
+// ============================================================================
+
+/**
+ * `nemar admin users iam-cleanup` lists the records a revoke or a delete left when it could not
+ * delete an account's IAM user; `--resolve ID` records an owner's statement that one was cleaned up
+ * by hand. NEMAR calls nothing in AWS for either.
+ */
+const iamCleanupCommand = new Command("iam-cleanup")
+  .description("List deferred IAM cleanups; an owner resolves one with --resolve")
+  .option("--all", "List every record, resolved ones too")
+  .option("--resolve <id>", "Record that this cleanup was done by hand (owner only)")
+  .option(YES_OPTION, YES_DESCRIPTION)
+  .option("--json", "Output the server's answer as JSON")
+  .addHelpText(
+    "after",
+    `
+--resolve asks for confirmation; without a terminal it needs --yes.
+
+Examples:
+  $ nemar admin users iam-cleanup
+  $ nemar admin users iam-cleanup --all
+  $ nemar admin users iam-cleanup --resolve 12`,
+  );
+
+function printIamCleanupRecords(records: IamCleanupRecord[], all: boolean): void {
+  const rows = records.map((r) => [
+    String(r.id),
+    String(r.user_id),
+    r.iam_username,
+    r.source,
+    r.reason,
+    r.created_at,
+    ...(all ? [r.resolved_at ?? "open"] : []),
+  ]);
+  const head = [
+    "ID",
+    "ACCOUNT",
+    "IAM USER",
+    "SOURCE",
+    "REASON",
+    "CREATED",
+    ...(all ? ["RESOLVED"] : []),
+  ];
+  const widths = head.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i]?.length ?? 0)));
+  const line = (cells: string[]) =>
+    `  ${cells.map((c, i) => (i === cells.length - 1 ? c : c.padEnd(widths[i] ?? 0))).join("  ")}`;
+  console.log(chalk.bold(line(head)));
+  for (const row of rows) console.log(line(row));
+}
+
+/** A 4xx: the server refused on purpose, and the command reported it; not a bug to file. */
+function isRefusal(err: unknown): boolean {
+  return err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500;
+}
+
+/** The server's own sentence for a refusal: `message` when the body has one, else `error`. */
+function serverRefusal(err: unknown): string {
+  if (err instanceof ApiError) {
+    const body = err.rawBody as { message?: unknown } | undefined;
+    if (typeof body?.message === "string") return body.message;
+  }
+  return errorDetail(err);
+}
+
+iamCleanupCommand.action(
+  async (options: { all?: boolean; resolve?: string; yes?: boolean; json?: boolean }) => {
+    if (options.resolve !== undefined) {
+      if (options.all) {
+        console.error(chalk.red("--resolve and --all cannot be combined: --all is for the list"));
+        markReportedExit();
+        process.exit(1);
+      }
+      const raw = options.resolve;
+      const id = /^[1-9][0-9]{0,14}$/.test(raw) ? Number.parseInt(raw, 10) : Number.NaN;
+      if (!Number.isInteger(id)) {
+        console.error(chalk.red(`Invalid record id: ${raw}`));
+        markReportedExit();
+        process.exit(1);
+      }
+      // Refused before any request: a statement about someone's AWS access is never made by a
+      // script that did not say --yes.
+      if (!options.yes && !process.stdin.isTTY) {
+        console.error(
+          chalk.red("Refusing to resolve without a terminal to confirm in; pass --yes to proceed."),
+        );
+        markReportedExit();
+        process.exit(1);
+      }
+      if (!requireAuth()) return;
+      if (!options.yes) {
+        // The question and its answer go to stderr, so stdout holds the JSON or nothing.
+        console.error(chalk.yellow(IAM_CLEANUP_ATTESTATION));
+        const prompt = inquirer.createPromptModule({ output: process.stderr });
+        let confirmed = false;
+        try {
+          ({ confirmed } = await prompt<{ confirmed: boolean }>([
+            {
+              type: "confirm",
+              name: "confirmed",
+              message: `Record that the IAM cleanup of record ${id} was done by hand?`,
+              default: false,
+            },
+          ]));
+        } catch {
+          // Ctrl-C or a closed terminal at the prompt: a cancel, not an error.
+          confirmed = false;
+        }
+        if (!confirmed) {
+          console.error(chalk.dim("Cancelled; nothing was recorded."));
+          return;
+        }
+      }
+      try {
+        const res = await resolveIamCleanup(id);
+        if (options.json) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        console.log(chalk.green(`Resolved IAM cleanup record ${res.record.id}.`));
+        console.log(`  ${res.attestation}`);
+        console.log(`  verified_in_aws: ${res.verified_in_aws}`);
+      } catch (err) {
+        console.error(chalk.red(`Not resolved: ${serverRefusal(err)}`));
+        if (isRefusal(err)) markReportedExit();
+        process.exit(1);
+      }
+      return;
+    }
+
+    if (!requireAuth()) return;
+    const all = options.all === true;
+    try {
+      const res = await listIamCleanup({ all });
+      if (options.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log();
+      console.log(chalk.cyan(`${res.open} open IAM cleanup record(s)`));
+      if (res.records.length === 0) {
+        console.log(chalk.dim(all ? "No records." : "No open records."));
+        return;
+      }
+      printIamCleanupRecords(res.records, all);
+      if (res.open > 0) {
+        console.log();
+        console.log(
+          chalk.dim(
+            "After cleaning one up in AWS, an owner records it with 'nemar admin users iam-cleanup --resolve <id>'.",
+          ),
+        );
+      }
+    } catch (err) {
+      console.error(chalk.red(`IAM cleanup list failed: ${serverRefusal(err)}`));
+      if (isRefusal(err)) markReportedExit();
+      process.exit(1);
+    }
+  },
+);
+
+adminUsersCommand.addCommand(iamCleanupCommand);
 
 // ============================================================================
 // Neurobagel federation artifacts (epic #1586 phase 4, ADR 0084)

@@ -15,6 +15,19 @@ import {
   adminUserShowResponseSchema,
 } from "../../../shared/contract/admin-user.js";
 import {
+  type CollaboratorReconcileRequest,
+  type CollaboratorReconcileResponse,
+  collaboratorReconcileResponseSchema,
+} from "../../../shared/contract/collaborators.js";
+import {
+  type IamCleanupListResponse,
+  type IamCleanupResolveResponse,
+  type IamCleanupRevokePending,
+  iamCleanupListResponseSchema,
+  iamCleanupResolveResponseSchema,
+  iamCleanupRevokePendingSchema,
+} from "../../../shared/contract/iam-cleanup.js";
+import {
   type AccountKind,
   type AdminUserListItem,
   type AdminUsersListResponse,
@@ -231,16 +244,45 @@ export async function approveUserById(id: number): Promise<ApproveResponse> {
 }
 
 /**
+ * The answer to a revoke. A 207 (the account IS revoked, and its IAM user could not be fully cleaned
+ * up) adds `iam_cleanup`, parsed with the contract's schema: its `pending_id` is the record listed by
+ * `GET /admin/users/iam-cleanup`. `iam_cleanup` is null when the answer carried one that does not
+ * parse, and absent when it carried none.
+ */
+export interface RevokeUserResponse {
+  message?: string;
+  warning?: string;
+  security_impact?: string;
+  iam_cleanup?: IamCleanupRevokePending | null;
+}
+
+/** Read a revoke's answer; only `iam_cleanup` is checked against a schema. */
+function readRevokeResponse(raw: Record<string, unknown>): RevokeUserResponse {
+  const text = (key: string) => (typeof raw[key] === "string" ? (raw[key] as string) : undefined);
+  const res: RevokeUserResponse = {
+    message: text("message"),
+    warning: text("warning"),
+    security_impact: text("security_impact"),
+  };
+  if (raw.iam_cleanup !== undefined) {
+    const parsed = iamCleanupRevokePendingSchema.safeParse(raw.iam_cleanup);
+    res.iam_cleanup = parsed.success ? parsed.data : null;
+  }
+  return res;
+}
+
+/**
  * Revoke a user's access (admin only)
  */
-export async function revokeUser(username: string): Promise<{ message: string }> {
-  return request<{ message: string }>(
+export async function revokeUser(username: string): Promise<RevokeUserResponse> {
+  const raw = await request<Record<string, unknown>>(
     `/admin/revoke/${username}`,
     {
       method: "POST",
     },
     true,
   );
+  return readRevokeResponse(raw);
 }
 
 /**
@@ -250,14 +292,15 @@ export async function revokeUser(username: string): Promise<{ message: string }>
  * one. Approval grants upload access to those accounts (ADR 0040), so revoke
  * has to be able to take it back from them.
  */
-export async function revokeUserById(id: number): Promise<{ message: string }> {
-  return request<{ message: string }>(
+export async function revokeUserById(id: number): Promise<RevokeUserResponse> {
+  const raw = await request<Record<string, unknown>>(
     `/admin/revoke/by-id/${id}`,
     {
       method: "POST",
     },
     true,
   );
+  return readRevokeResponse(raw);
 }
 
 /**
@@ -2564,6 +2607,56 @@ export async function clearIdentityConflict(id: number): Promise<ClearIdentityCo
     { method: "POST" },
     true,
     clearIdentityConflictResponseSchema,
+  );
+}
+
+// ============================================================================
+// Collaborator reconcile (#2196; ADR "A collaborator grant records what GitHub confirmed")
+// ============================================================================
+
+/**
+ * Read, and on command stamp or renew, one account's or one dataset's collaborator grants. Without
+ * `apply` it is a dry run that writes nothing; `reinvite` sends invitations only together with
+ * `apply`, and each one makes GitHub mail a person. The body is sent as given: no field is defaulted
+ * here, so what the caller did not ask for is never asked for.
+ */
+export async function reconcileCollaborators(
+  body: CollaboratorReconcileRequest,
+): Promise<CollaboratorReconcileResponse> {
+  return request(
+    "/admin/collaborators/reconcile",
+    { method: "POST", body: JSON.stringify(body) },
+    true,
+    collaboratorReconcileResponseSchema,
+  );
+}
+
+// ============================================================================
+// Deferred IAM cleanup (#1267)
+// ============================================================================
+
+/** The open IAM cleanup records, or every record with `all`, oldest first. */
+export async function listIamCleanup(
+  options: { all?: boolean } = {},
+): Promise<IamCleanupListResponse> {
+  return request(
+    `/admin/users/iam-cleanup${options.all ? "?all=1" : ""}`,
+    {},
+    true,
+    iamCleanupListResponseSchema,
+  );
+}
+
+/**
+ * Record an owner's statement that one IAM cleanup was done by hand (owner only). NEMAR verifies
+ * nothing in AWS; the answer says so.
+ */
+export async function resolveIamCleanup(id: number): Promise<IamCleanupResolveResponse> {
+  return request(
+    `/admin/users/iam-cleanup/${id}/resolve`,
+    { method: "POST" },
+    true,
+    iamCleanupResolveResponseSchema,
   );
 }
 

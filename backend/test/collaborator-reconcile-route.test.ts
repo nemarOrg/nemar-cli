@@ -78,12 +78,11 @@ function addUser(username: string, githubLogin: string | null, role = "member"):
   return row.id;
 }
 
-function addDataset(): string {
-  const id = nextTestDatasetId();
+function addDataset(id: string = nextTestDatasetId(), githubRepo = `nemarDatasets/${id}`): string {
   db.query(
     `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, visibility, status)
      VALUES (?, 'Reconcile Route Fixture', ?, ?, 0, 'private', 'active')`,
-  ).run(id, ownerId, `nemarDatasets/${id}`);
+  ).run(id, ownerId, githubRepo);
   return id;
 }
 
@@ -162,6 +161,7 @@ interface Answer {
   renewals_attempted?: number;
   would_renew?: number;
   remaining?: number;
+  next_after?: string | null;
   stray_invitations?: number;
 }
 
@@ -550,7 +550,8 @@ describe("with apply and reinvite", () => {
 
     expect(body).toMatchObject({ renewed: 2, remaining: 2 });
     expect(puts()).toHaveLength(2);
-    // Oldest check first.
+    // Dataset id order.
+    expect(body.next_after).toBe(sets[1]);
     expect(puts().map((r) => r.path.split("/")[3])).toEqual([sets[0], sets[1]]);
     expect(github.requests.some((r) => r.path.includes(`/${sets[2]}/`))).toBe(false);
     expect(github.requests.some((r) => r.path.includes(`/${sets[3]}/`))).toBe(false);
@@ -665,12 +666,15 @@ describe("the bounds of one call", () => {
       outcome: "not_reached",
     });
     expect(github.requests.some((r) => r.path.includes(`/${sets[3]}/`))).toBe(false);
-    // The same call again goes on from there.
+    // It finished the first two datasets: the next call resumes after the second.
+    expect(body.next_after).toBe(sets[1]);
     const again = await reconcile(
-      { username: "c2r-person", apply: true, reinvite: true },
+      { username: "c2r-person", apply: true, reinvite: true, after: body.next_after },
       { on: boundedApp({ maxRenewals: 2, deadlineMs: 60_000 }) },
     );
-    expect(again.body).toMatchObject({ renewed: 2, remaining: 0, stopped: null });
+    expect(again.body).toMatchObject({ renewed: 2, remaining: 0, next_after: null, stopped: null });
+    // Neither skipped nor repeated: one renewal for each dataset, in order.
+    expect(puts().map((r) => r.path.split("/")[3])).toEqual(sets);
   });
 
   test("the cap counts attempts: a renewal that sends its PUT and is refused still counts", async () => {
@@ -791,5 +795,202 @@ describe("the audit row of a call that throws", () => {
       dataset_ids: [sets[0]],
       remaining: 1,
     });
+  });
+});
+
+describe("the cursor: a pass over more datasets than the limit", () => {
+  /** GitHub reads of one dataset's collaborator list: one per time the route read the dataset. */
+  const readsOf = (dataset: string) =>
+    github.requests.filter(
+      (r) => r.method === "GET" && r.path.includes(`/${dataset}/collaborators`),
+    ).length;
+
+  async function walk(extra: Record<string, unknown>, limit: number): Promise<Answer[]> {
+    const answers: Answer[] = [];
+    let after: string | null | undefined;
+    // A bound on the loop, so a cursor that never advances fails here instead of hanging.
+    for (let call = 0; call < 20; call++) {
+      const { status, body } = await reconcile({
+        username: "c2r-person",
+        limit,
+        ...extra,
+        ...(after ? { after } : {}),
+      });
+      expect(status).toBe(200);
+      answers.push(body);
+      if ((body.remaining ?? 0) === 0) break;
+      after = body.next_after;
+    }
+    return answers;
+  }
+
+  for (const [name, extra] of [
+    ["a dry run", {}],
+    ["with apply", { apply: true }],
+  ] as const) {
+    test(`${name} reaches remaining 0 in ceil(total / limit) calls, reading each dataset once`, async () => {
+      const sets = deadGrants(5);
+      const answers = await walk(extra, 2);
+
+      expect(answers.map((a) => a.remaining)).toEqual([3, 1, 0]);
+      expect(answers.map((a) => a.next_after)).toEqual([sets[1], sets[3], null]);
+      expect(answers.flatMap((a) => (a.grants ?? []).map((g) => g.dataset_id))).toEqual(sets);
+      for (const dataset of sets) expect(readsOf(dataset)).toBe(1);
+      expect(github.writes()).toEqual([]);
+    });
+  }
+
+  test("an after that is not a dataset id is refused before GitHub is asked", async () => {
+    deadGrants(1);
+    for (const after of ["../nm000001", "nm1", "NM050001", "", 7]) {
+      const { status } = await reconcile({ username: "c2r-person", after });
+      expect(status).toBe(400);
+    }
+    expect(github.requests).toEqual([]);
+  });
+
+  test("a renewal GitHub refuses is reported as github_refused for every grant", async () => {
+    const sets = deadGrants(3);
+    github.put = { kind: "refuse", status: 422 };
+
+    const { status, body } = await reconcile({
+      username: "c2r-person",
+      apply: true,
+      reinvite: true,
+    });
+
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(0);
+    expect(puts()).toHaveLength(3);
+    expect((body.grants ?? []).map((g) => [g.dataset_id, g.outcome])).toEqual(
+      sets.map((d) => [d, "github_refused"]),
+    );
+  });
+});
+
+describe("where a call stops, the cursor stops", () => {
+  test("a read cut short by the call's own deadline is not unavailable, and the next call reads it", async () => {
+    const sets: string[] = [];
+    for (let n = 0; n < 3; n++) {
+      const dataset = addDataset();
+      sets.push(dataset);
+      grant(dataset, personId, { state: "pending", checkedAt: OLD });
+      github.addInvitation(dataset, PERSON_LOGIN);
+    }
+    // Each request takes 150 ms; one dataset's read is two of them. The deadline falls inside a
+    // later dataset's read.
+    github.delayMs = 150;
+
+    const { status, body } = await reconcile(
+      { username: "c2r-person" },
+      { on: boundedApp({ maxRenewals: 50, deadlineMs: 400 }) },
+    );
+
+    expect(status).toBe(200);
+    expect(body.stopped).toBe("deadline");
+    expect(body.unavailable).toEqual([]);
+    const read = (body.grants ?? []).filter((g) => g.outcome === "read").map((g) => g.dataset_id);
+    expect(read.length).toBeGreaterThan(0);
+    expect(read.length).toBeLessThan(3);
+    const cut = sets[read.length] as string;
+    // The cut dataset was started (its read was under way), and is reported as not reached.
+    expect((body.grants ?? []).find((g) => g.dataset_id === cut)?.outcome).toBe("not_reached");
+    expect(body.next_after).toBe(sets[read.length - 1]);
+    expect(body.remaining).toBe(3 - read.length);
+
+    github.delayMs = 0;
+    const next = await reconcile({ username: "c2r-person", after: body.next_after });
+    expect(next.body.grants?.[0]).toMatchObject({ dataset_id: cut, outcome: "read" });
+    expect(next.body.remaining).toBe(0);
+  }, 20_000);
+
+  test("owners that cannot be read stop the call before the first dead grant, and nothing is sent", async () => {
+    const sets = deadGrants(3);
+    github.listStatus.owners = 500;
+
+    const { status, body } = await reconcile({
+      username: "c2r-person",
+      apply: true,
+      reinvite: true,
+    });
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      stopped: "github_unavailable",
+      renewed: 0,
+      renewals_attempted: 0,
+    });
+    expect(body.next_after ?? null).toBeNull();
+    expect(body.remaining).toBe(3);
+    expect(body.unavailable).toEqual([]);
+    expect(puts()).toEqual([]);
+
+    github.listStatus.owners = undefined;
+    const again = await reconcile({ username: "c2r-person", apply: true, reinvite: true });
+    expect(again.body).toMatchObject({ renewed: 3, remaining: 0, stopped: null });
+    expect(puts().map((r) => r.path.split("/")[3])).toEqual(sets);
+  });
+
+  test("an unreadable dataset in the middle is named and finished, and the pass goes on", async () => {
+    const sets: string[] = [];
+    for (let n = 0; n < 3; n++) {
+      const dataset = addDataset();
+      sets.push(dataset);
+      grant(dataset, personId, { state: "pending", checkedAt: OLD });
+      github.addInvitation(dataset, PERSON_LOGIN);
+    }
+    github.onRequest = (r) => {
+      github.garble.collaborators = r.path.includes(`/${sets[1]}/`);
+    };
+
+    const { body } = await reconcile({ username: "c2r-person", limit: 2 });
+
+    expect(body.unavailable).toEqual([sets[1]]);
+    expect(body).toMatchObject({ stopped: null, remaining: 1, next_after: sets[1] });
+    const next = await reconcile({ username: "c2r-person", limit: 2, after: body.next_after });
+    expect(next.body.grants?.map((g) => g.dataset_id)).toEqual([sets[2]]);
+    expect(next.body.remaining).toBe(0);
+  });
+
+  test("a finished dataset after an unfinished one does not move the cursor", async () => {
+    // The first dataset's renewal is never attempted (a cap of 0); the second has no repository
+    // name, so it has nothing to read and is finished as it stands. The cursor must stay before
+    // the first.
+    const first = addDataset();
+    const second = addDataset(nextTestDatasetId(), "nemarDatasets");
+    grant(first, personId, { state: "absent", checkedAt: OLD });
+    grant(second, personId, { state: "absent", checkedAt: OLD });
+
+    const { body } = await reconcile(
+      { username: "c2r-person", apply: true, reinvite: true },
+      { on: boundedApp({ maxRenewals: 0, deadlineMs: 60_000 }) },
+    );
+
+    expect(body.stopped).toBe("renewal_cap");
+    expect(body.remaining).toBe(2);
+    expect(body.next_after ?? null).toBeNull();
+    expect(puts()).toEqual([]);
+  });
+
+  test("every next_after is accepted as after, for each dataset id prefix", async () => {
+    const sets = (["nm", "on", "xx"] as const).map((prefix) =>
+      addDataset(nextTestDatasetId(prefix)),
+    );
+    for (const dataset of sets) grant(dataset, personId, { state: "pending", checkedAt: OLD });
+
+    const seen: string[] = [];
+    let after: string | null | undefined;
+    for (let call = 0; call < 5; call++) {
+      const { status, body } = await reconcile({
+        username: "c2r-person",
+        limit: 1,
+        ...(after ? { after } : {}),
+      });
+      expect(status).toBe(200);
+      seen.push(...(body.grants ?? []).map((g) => g.dataset_id));
+      after = body.next_after;
+      if (!after) break;
+    }
+    expect(seen).toEqual([...sets].sort());
   });
 });

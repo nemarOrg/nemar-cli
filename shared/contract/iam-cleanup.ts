@@ -38,6 +38,23 @@ export type IamCleanupReason = (typeof IAM_CLEANUP_REASONS)[number];
 /** What replaces `iam_username` when a resolved record may no longer name its account. */
 export const IAM_CLEANUP_NAME_REMOVED = "removed";
 
+/**
+ * The `iam_cleanup` member of the 207 body of `POST /admin/revoke/...`: the account IS revoked, and
+ * its IAM user could not be fully cleaned up. `pending_id` is the record's id, null when it could
+ * not be read back after the insert.
+ */
+export const iamCleanupRevokePendingSchema = z
+  .object({
+    success: z.boolean(),
+    reason: z.enum(IAM_CLEANUP_REASONS),
+    pending_id: z.number().int().positive().nullable(),
+    errors: z.string(),
+    steps_attempted: z.array(z.string()),
+    aws_iam_username: z.string(),
+  })
+  .passthrough();
+export type IamCleanupRevokePending = z.infer<typeof iamCleanupRevokePendingSchema>;
+
 /** The longest `detail` a record stores. */
 export const IAM_CLEANUP_DETAIL_MAX = 300;
 

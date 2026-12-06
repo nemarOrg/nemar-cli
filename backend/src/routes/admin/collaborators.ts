@@ -3,11 +3,21 @@
  * collaborator grant records what GitHub confirmed").
  *
  *   POST /admin/collaborators/reconcile   admin
- *   body { username?, dataset_id?, reinvite?, apply?, limit? }
+ *   body { username?, dataset_id?, reinvite?, apply?, limit?, after? }
  *
  * SCOPE. At least one of `username` (every dataset that account is a collaborator of) and
  * `dataset_id` (every grant of that dataset) is required: there is no "everything". `limit` counts
- * datasets, 1 to 100, default 50, the oldest check first.
+ * datasets, 1 to 100, default 50.
+ *
+ * ORDER AND CURSOR. The matching datasets are read in dataset id order, starting after `after`
+ * (a dataset id). The answer's `remaining` counts the matching datasets after the last one this
+ * call finished, and `next_after` is that last one's id, the `after` of the next call. So a pass
+ * advances by its cursor, never by what it wrote: a dry run, which writes nothing, moves on as an
+ * apply does. A call that stops early reports the last dataset it finished, and the next call
+ * resumes after it. A dataset GitHub could not be read for is finished (reported in
+ * `unavailable`, nothing recorded) and is not read again by the same pass; it is repaired with
+ * `dataset_id`. The scheduled sweep (services/collaborator-reconcile.ts) keeps its own order: it
+ * shares the reading and stamping of a dataset with this route, not the choice of datasets.
  *
  * WHAT IT WRITES, by what it is told:
  *  - nothing without `apply`: it reads GitHub and reports each matching grant's state (a dry run;
@@ -32,8 +42,8 @@
  * COLLABORATOR_RECONCILE_MAX_RENEWALS renewal ATTEMPTS: every call of `ensureCollaboratorGrant`
  * counts, whatever it came to, because an attempt can send the PUT and still end as a refusal.
  * Past either bound, or at the first renewal GitHub could not be asked about
- * (`github_unavailable`), the call stops and reports `remaining`, and the same call again
- * continues (stamped datasets sort last). The deadline is checked before each dataset and each
+ * (`github_unavailable`), the call stops and reports `remaining` and `next_after`, and the same
+ * call with `after` set to `next_after` resumes at the first dataset it did not finish. The deadline is checked before each dataset and each
  * renewal; a renewal already started runs to the end of its own 12 s deadline.
  *
  * GitHub requests, with each list on one page: 2 for a dataset's read, 1 for the organization's
@@ -64,6 +74,7 @@ import {
   type CollaboratorGithubState,
   type CollaboratorReconcileGrant,
   type CollaboratorReconcileResponse,
+  collaboratorReconcilePage,
   collaboratorReconcileRequestFields,
   collaboratorReconcileScopeRule,
 } from "../../../../shared/contract/collaborators.js";
@@ -155,8 +166,7 @@ export function registerCollaboratorAdminRoutes(
       datasetPk = dataset.id;
     }
 
-    // The matching datasets, the oldest check of the matching grants first (never-checked
-    // first of all), so a call repeated after a stop goes on where the last one ended.
+    // Every matching dataset in dataset id order; the cursor then keeps the ones after `after`.
     const where: string[] = ["d.github_repo IS NOT NULL", "u.deleted_at IS NULL"];
     const binds: Array<number> = [];
     if (target) {
@@ -167,19 +177,22 @@ export function registerCollaboratorAdminRoutes(
       where.push("d.id = ?");
       binds.push(datasetPk);
     }
-    const matching = (
+    const all = (
       await db
         .prepare(
-          `SELECT d.id AS pk FROM dataset_collaborators dc
+          `SELECT d.id AS pk, d.dataset_id AS datasetId FROM dataset_collaborators dc
                JOIN datasets d ON d.id = dc.dataset_id
                JOIN users u ON u.id = dc.user_id
               WHERE ${where.join(" AND ")}
               GROUP BY d.id
-              ORDER BY MAX(dc.github_checked_at IS NULL) DESC, MIN(dc.github_checked_at), d.id`,
+              ORDER BY d.dataset_id`,
         )
         .bind(...binds)
-        .all<{ pk: number }>()
-    ).results.map((r) => r.pk);
+        .all<{ pk: number; datasetId: string }>()
+    ).results;
+    const after = body.after;
+    const pkOf = new Map(all.map((m) => [m.datasetId, m.pk]));
+    const ids = [...pkOf.keys()];
 
     const response: CollaboratorReconcileResponse = {
       apply,
@@ -193,14 +206,23 @@ export function registerCollaboratorAdminRoutes(
       renewals_attempted: 0,
       would_renew: 0,
       remaining: 0,
+      next_after: null,
       stopped: null,
       unavailable: [],
       accepted_without_push: { count: 0, dataset_ids: [] },
       stray_invitations: 0,
     };
 
-    const work = await loadGrantRows(db, matching.slice(0, limit));
-    let done = 0;
+    const { batch } = collaboratorReconcilePage(ids, after, limit);
+    const work = await loadGrantRows(
+      db,
+      batch.map((id) => pkOf.get(id) as number),
+    );
+    // A dataset of the batch with nothing to read (no repository name, no live collaborator) is
+    // finished as it stands; every other one is finished when the loop below says so.
+    const finished = new Set<string>(
+      batch.filter((id) => !work.some((w) => w.target.datasetId === id)),
+    );
     let session: ReconcileSession | null = null;
     const stamped: string[] = [];
 
@@ -223,7 +245,7 @@ export function registerCollaboratorAdminRoutes(
         // Nobody here that GitHub could be asked about: say so, and ask nothing.
         if (!mine.some((row) => row.handle?.trim())) {
           for (const row of mine) response.grants.push(entry(row, null, "no_handle"));
-          done++;
+          finished.add(dataset.datasetId);
           continue;
         }
 
@@ -240,18 +262,45 @@ export function registerCollaboratorAdminRoutes(
         }
 
         const result = await reconcileGrantRows(db, session, dataset, rows, { apply });
+        if (!result.available && session.deadline.aborted) {
+          // The call's own deadline cut the read short: that is not GitHub being unreadable, and
+          // the dataset is not finished, so the next call reads it.
+          for (const row of mine) response.grants.push(entry(row, null, "not_reached"));
+          response.stopped = "deadline";
+          break;
+        }
         if (!result.available) {
           console.error(`${TAG} admin: ${dataset.datasetId} unavailable (${result.detail})`);
           response.unavailable.push(dataset.datasetId);
           for (const row of mine) response.grants.push(entry(row, null, "github_unavailable"));
-          done++;
+          finished.add(dataset.datasetId);
           continue;
         }
         if (apply) stamped.push(dataset.datasetId);
         response.stray_invitations += result.strayInvitations;
 
+        // The organization's owners could not be read, so a grant GitHub shows nowhere cannot be
+        // called `absent` (an owner has access without being listed). That is GitHub unavailable
+        // for this call: stop with the dataset unfinished, so the next call reads it again.
+        const ownersUnread = mine.some(
+          (row) =>
+            result.findings.find((f) => f.userId === row.userId)?.undetermined ===
+            "owners_unavailable",
+        );
+        if (ownersUnread) {
+          console.error(`${TAG} admin: the organization's owners could not be read; stopping`);
+          for (const row of mine) {
+            const state = result.findings.find((f) => f.userId === row.userId)?.state ?? null;
+            response.grants.push(
+              entry(row, state, state === null ? "undetermined" : apply ? "stamped" : "read"),
+            );
+          }
+          response.stopped = "github_unavailable";
+          break;
+        }
+
         let withoutPush = false;
-        let finished = true;
+        let finishedHere = true;
         for (const row of mine) {
           const finding = result.findings.find((f) => f.userId === row.userId);
           if (!finding || finding.state === null) {
@@ -282,7 +331,7 @@ export function registerCollaboratorAdminRoutes(
           }
           if (response.stopped) {
             response.grants.push(entry(row, finding.state, "not_reached"));
-            finished = false;
+            finishedHere = false;
             continue;
           }
           if (response.renewals_attempted >= bounds.maxRenewals) {
@@ -292,7 +341,7 @@ export function registerCollaboratorAdminRoutes(
           }
           if (response.stopped) {
             response.grants.push(entry(row, finding.state, "not_reached"));
-            finished = false;
+            finishedHere = false;
             continue;
           }
 
@@ -312,26 +361,28 @@ export function registerCollaboratorAdminRoutes(
             response.grants.push(entry(row, answer.githubState ?? finding.state, answer.code));
             if (answer.code === "github_unavailable") {
               response.stopped = "github_unavailable";
-              finished = false;
+              finishedHere = false;
             }
           } catch (e) {
             if (!(e instanceof GrantRecordError)) throw e;
             response.grants.push(entry(row, finding.state, "record_failed"));
             response.stopped = "record_failed";
-            finished = false;
+            finishedHere = false;
           }
         }
         if (withoutPush) {
           response.accepted_without_push.count++;
           response.accepted_without_push.dataset_ids.push(dataset.datasetId);
         }
-        if (finished) done++;
+        if (finishedHere) finished.add(dataset.datasetId);
       }
     } catch (e) {
       failed = true;
       throw e;
     } finally {
-      response.remaining = matching.length - done;
+      const page = collaboratorReconcilePage(ids, after, limit, finished);
+      response.remaining = page.remaining;
+      response.next_after = page.next_after;
       // In a `finally`: a call that throws after earlier datasets were stamped or renewed still
       // leaves the record of what it did, and that it ended in an error.
       if (apply) {
