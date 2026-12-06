@@ -78,6 +78,46 @@ Residuals, none of them closed by this decision:
 - **The columns go stale between calls.**
   Nothing in this decision refreshes them.
 
+## Amendment, 2026-12-06: ending a grant ends its invitation, and what GitHub has not confirmed is recorded as owed
+
+The decision above left one thing open that it did not list: the three paths that end a grant (the dataset owner's removal of a collaborator, an administrator's revocation of an account, the owner-only deletion of one) removed a collaborator on GitHub and never an invitation, so an open invitation outlived the grant (#2196).
+An open invitation is a grant that has not been used yet, and ends with it.
+
+- **NEMAR-side first, then a record, then GitHub.**
+  On all three paths the `dataset_collaborators` rows and the upload permissions are deleted, and one `github_removals_owed` record per repository is written, before any GitHub request (migration `0191_github_removals_owed.sql`).
+  GitHub being down, slow, unreadable or over budget, or the request dying, never keeps NEMAR-side access and never loses the work.
+- **A record closes in three ways only:** its work was done and GitHub answered (204, or 404 for something already gone, on an answered DELETE; nothing else counts);
+  it was superseded, because the person holds a grant on the repository again or the account stands approved again, in which case GitHub is not asked;
+  or a terminal rule applies (GitHub answers 404 for the repository itself, or the record names no repository).
+  Never by an attestation: there is no resolve route.
+- **With a recorded GitHub id, nothing is deleted by handle.**
+  The account is read by id and the collaborator removed under the login GitHub answers, so a renamed account is reached and whoever registered its old login is not touched.
+  An invitation is deleted only by an id from a complete read matched to the person.
+  Without a recorded id the profile's handle is used, as before.
+- **What the table keeps.**
+  The repository, an internal account id (no foreign key, so it survives a tombstone) and, only while the work is owed, the login, the GitHub id and the invitation id.
+  Closing a record nulls all three in the same statement, and a CHECK refuses a closed record that holds one.
+  A record owed for 14 passes or 30 days is marked as needing a person, keeps the ids, loses the login when an id remains, and is no longer retried.
+- **Bounds.**
+  A revoke or a delete spends at most 400 GitHub requests (a read counted as two) in 25 seconds, four repositories at a time, and stops at GitHub's rate limit;
+  the dataset owner's removal has 12 seconds for its one repository.
+  The rest stays owed.
+- **The delete route's writes are not one batch.**
+  Its records are written before the tombstone, whose batch is shared and not changed, and are withdrawn if the tombstone fails.
+  A record that survives a failed withdrawal is closed as superseded while the account stands.
+- **Nothing schedules the owed work yet.**
+  `performOwedGithubRemovals` exists and is called by nothing until the production-only daily job is wired; until then an owed record is finished only by a later removal of the same grant.
+
+Residuals of this amendment:
+
+- **An `accepted` row gets no invitation lookup inside a revoke or a delete.**
+  An invitation the repository reconcile sent without stamping the row (#2928) stays until the owed work or the sweep reads the repository.
+- **A failure of the NEMAR-side batch in a revoke** still answers 500 on an account that is already revoked, and the retry is refused (#2929); the batch is tried twice.
+- **The installation permission is still unconfirmed** (above): without it every list read is unavailable and the work stays owed.
+- **A record marked as needing a person** can be closed only by a later removal of the same grant, by being superseded, or by its repository going away.
+
+Receipts of this amendment: `backend/src/db/migrations/0191_github_removals_owed.sql`, `backend/src/services/github-removals-owed.ts`, `backend/test/collaborator-removal-cancels-invitation.test.ts`.
+
 ## Alternatives considered
 
 - **Trust the PUT's status (record on 201 or 204, refuse otherwise):** closes the refused-request hole but not a request GitHub accepts and keeps nothing of, and it makes the unmeasured answer to a PUT over an open or expired invitation load-bearing.
