@@ -21,7 +21,6 @@ import {
   type ApiKeyCreateResponse,
   type ApiKeyListResponse,
   type BackfillUsernameOutcome,
-  type BackfillVerifyOutcome,
   type ClearIdentityConflictResponse,
   type CommunityMailPreferences,
   type DuplicateReport,
@@ -2491,16 +2490,7 @@ export interface BackfillUsernameResult {
   username?: string | null;
   given_name?: string | null;
   family_name?: string | null;
-  verify?: BackfillVerifyOutcome;
   error?: string;
-}
-
-/** One row of the verify-retry pass: an account that already has a username
- *  and still has an unproven inbox. */
-export interface BackfillVerifyRetry {
-  id: number;
-  email: string;
-  verify: BackfillVerifyOutcome;
 }
 
 export interface BackfillUsernamesResponse {
@@ -2513,20 +2503,12 @@ export interface BackfillUsernamesResponse {
   lookup_failed: number;
   conflict: number;
   /** Rows whose suggested base was saturated up to the suffix limit. Optional
-   *  for the same reason the verify counters are: a backend that predates the
-   *  split reports those rows inside `conflict`. */
+   *  because a backend that predates the split reports those rows inside
+   *  `conflict`. */
   exhausted?: number;
   /** Rows whose claim write threw. Optional for the same reason: a backend
    *  that predates #1274 had no such outcome -- it 500ed the whole batch. */
   write_failed?: number;
-  /** Verify-message outcomes, counted across BOTH passes. Optional so a
-   *  backend that predates the retry pass is rendered as unknown, not zero. */
-  verify_sent: number;
-  verify_failed?: number;
-  verify_rate_limited?: number;
-  verify_skipped_fence?: number;
-  verify_retried?: number;
-  verify_retries?: BackfillVerifyRetry[];
   /** Candidates still without a username after this batch; `null` when the
    *  count query itself failed (never confuse that with "nothing left"). */
   remaining: number | null;

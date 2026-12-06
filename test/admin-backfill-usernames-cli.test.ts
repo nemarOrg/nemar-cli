@@ -2,7 +2,7 @@
  * CLI `nemar admin users backfill-usernames` (ADR 0042, #1253, epic #1250), driven
  * through the real entry point (`bun run src/index.ts admin ...`).
  *
- * The sweep is destructive-ish (it assigns handles and mails people), so the
+ * The sweep is destructive-ish (it assigns handles), so the
  * two things pinned here are the ones an operator's decision rests on: that a
  * run without `--apply` says so loudly and sends `apply: false` on the wire,
  * and that a run which left work behind exits non-zero rather than reading as
@@ -55,7 +55,6 @@ const DRY_RUN_REPLY = {
   no_name: 0,
   lookup_failed: 0,
   conflict: 0,
-  verify_sent: 0,
   remaining: 2,
   results: [
     {
@@ -66,7 +65,6 @@ const DRY_RUN_REPLY = {
       username: "alovelace",
       given_name: "Ada",
       family_name: "Lovelace",
-      verify: "not_attempted",
     },
     {
       id: 22,
@@ -76,10 +74,13 @@ const DRY_RUN_REPLY = {
       username: "alovelace-2",
       given_name: "Alan",
       family_name: "Lovelace",
-      verify: "not_attempted",
     },
   ],
 };
+
+/** Tokens only the removed mail output printed (`verify_sent=`, `[verify: sent]`,
+ *  `verify failed`, `re-sent`, `would send`). Fixture addresses cannot match. */
+const REMOVED_MAIL_OUTPUT = /verify[:_ ]|re-sent|would send/i;
 
 let configDir: string;
 
@@ -97,15 +98,16 @@ async function runCli(
   args: string[],
   testApiUrl: string,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const env = {
-    ...process.env,
+  // Built from nothing: no inherited NEMAR_*, AWS_* or GH_TOKEN can reach the
+  // child, so it can only talk to the loopback server below.
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: configDir,
     NEMAR_CONFIG_DIR: configDir,
     TEST_API_URL: testApiUrl,
     NEMAR_NO_UPDATE_CHECK: "1",
     NO_COLOR: "1",
   };
-  env.FORCE_COLOR = undefined;
-  env.CLICOLOR_FORCE = undefined;
   const proc = spawn({
     cmd: ["bun", "run", CLI_ENTRY, ...args],
     cwd: REPO_ROOT,
@@ -153,23 +155,19 @@ describe("nemar admin users backfill-usernames", () => {
       apply: true,
       assigned: 2,
       would_assign: 0,
-      verify_sent: 1,
       remaining: 0,
-      results: DRY_RUN_REPLY.results.map((r, i) => ({
-        ...r,
-        outcome: "assigned",
-        verify: i === 0 ? "sent" : "skipped_fence",
-      })),
+      results: DRY_RUN_REPLY.results.map((r) => ({ ...r, outcome: "assigned" })),
     });
     try {
       const result = await runCli(["admin", "users", "backfill-usernames", "--apply"], server.url);
       expect(result.exitCode).toBe(0);
       expect(server.bodies[0]).toMatchObject({ apply: true });
       expect(result.stdout).not.toContain("DRY RUN");
-      // The verify outcome is printed per row: `skipped_fence` is the NORMAL
-      // result outside production and reads as a failure if it is not named.
-      expect(result.stdout).toContain("verify: sent");
-      expect(result.stdout).toContain("verify: skipped_fence");
+      expect(result.stdout).toContain("assigned   id 21 <ada@example.org>: alovelace");
+      // The command sends no mail, so none of the removed mail output is
+      // printed: the verify summary columns, the per-row suffix, the retry list.
+      expect(result.stdout).not.toMatch(REMOVED_MAIL_OUTPUT);
+      expect(result.stderr).not.toContain("older than this CLI");
     } finally {
       server.stop();
     }
@@ -202,7 +200,6 @@ describe("nemar admin users backfill-usernames", () => {
           outcome: "single_name",
           given_name: "Prince",
           family_name: null,
-          verify: "not_attempted",
         },
       ],
     });
@@ -238,7 +235,6 @@ describe("nemar admin users backfill-usernames", () => {
           outcome: "exhausted",
           given_name: "Ada",
           family_name: "Lovelace",
-          verify: "not_attempted",
           error: "No free variant of 'alovelace' within the suffix limit",
         },
       ],
@@ -278,7 +274,6 @@ describe("nemar admin users backfill-usernames", () => {
           username: "aaardvark",
           given_name: "Ada",
           family_name: "Aardvark",
-          verify: "not_attempted",
           error: "D1_ERROR: claim blocked for this row",
         },
       ],
@@ -310,7 +305,6 @@ describe("nemar admin users backfill-usernames", () => {
           email: "flaky@example.org",
           orcid: "0000-0002-1825-0097",
           outcome: "lookup_failed",
-          verify: "not_attempted",
           error: "ORCID personal-details -> HTTP 503",
         },
       ],
@@ -325,88 +319,53 @@ describe("nemar admin users backfill-usernames", () => {
     }
   });
 
-  test("an undelivered verify message is counted and exits non-zero", async () => {
-    // The failure used to appear in neither the summary nor the exit code, so
-    // a scripted sweep read "clean" while an account sat unable to finish
-    // onboarding.
+  test("an older backend that mailed is named in a warning, and the run still exits 0", async () => {
+    // A backend from before the command stopped mailing still sends codes and
+    // reports them in verify counters and a retry list. This CLI does not
+    // print those columns, so without the warning an operator would read a
+    // run that mailed people as one that did not.
     seedAuthenticatedConfig();
     const server = startServer({
       ...DRY_RUN_REPLY,
       apply: true,
-      assigned: 1,
+      assigned: 2,
       would_assign: 0,
-      verify_failed: 1,
       remaining: 0,
-      results: [{ ...DRY_RUN_REPLY.results[0], outcome: "assigned", verify: "failed" }],
+      verify_sent: 3,
+      verify_failed: 1,
+      verify_rate_limited: 0,
+      verify_retried: 1,
+      verify_retries: [{ id: 31, email: "retried@example.org", verify: "sent" }],
+      results: DRY_RUN_REPLY.results.map((r) => ({ ...r, outcome: "assigned", verify: "sent" })),
     });
     try {
       const result = await runCli(["admin", "users", "backfill-usernames", "--apply"], server.url);
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain("verify_failed=1");
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toContain(
+        "Warning: this server is older than this CLI and still mails accounts: it sent 3 verification messages during this run.",
+      );
+      expect(result.stdout).not.toMatch(REMOVED_MAIL_OUTPUT);
     } finally {
       server.stop();
     }
   });
 
-  test("a rate-limited verify message also exits non-zero", async () => {
+  test("an older backend's verify fields at zero or empty raise no warning", async () => {
     seedAuthenticatedConfig();
     const server = startServer({
       ...DRY_RUN_REPLY,
-      apply: true,
-      assigned: 1,
-      would_assign: 0,
-      verify_rate_limited: 1,
-      remaining: 0,
-      results: [{ ...DRY_RUN_REPLY.results[0], outcome: "assigned", verify: "rate_limited" }],
+      verify_sent: 0,
+      verify_failed: 0,
+      verify_rate_limited: 0,
+      verify_skipped_fence: 0,
+      verify_retried: 0,
+      verify_retries: [],
     });
-    try {
-      const result = await runCli(["admin", "users", "backfill-usernames", "--apply"], server.url);
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain("verify_rate_limited=1");
-    } finally {
-      server.stop();
-    }
-  });
-
-  test("the verify-retry pass is listed apart from the assignment plan", async () => {
-    // These accounts already have a username, so they are not part of the plan
-    // above; what is being reported is a message that never landed.
-    seedAuthenticatedConfig();
-    const server = startServer({
-      ...DRY_RUN_REPLY,
-      scanned: 0,
-      would_assign: 0,
-      results: [],
-      verify_retried: 2,
-      verify_sent: 1,
-      verify_retries: [
-        { id: 31, email: "retried@example.org", verify: "sent" },
-        { id: 32, email: "still-broken@example.org", verify: "failed" },
-      ],
-      verify_failed: 1,
-      remaining: 0,
-    });
-    try {
-      const result = await runCli(["admin", "users", "backfill-usernames", "--apply"], server.url);
-      expect(result.stdout).toContain("re-sent");
-      expect(result.stdout).toContain("retried@example.org");
-      expect(result.stdout).toContain("verify failed");
-      expect(result.stdout).toContain("still-broken@example.org");
-      expect(result.exitCode).toBe(1);
-    } finally {
-      server.stop();
-    }
-  });
-
-  test("a backend without the retry pass renders unchanged", async () => {
-    // `verify_failed` and `verify_retries` absent is an older backend, not a
-    // failure: the summary must not report phantom failures or exit non-zero.
-    seedAuthenticatedConfig();
-    const server = startServer(DRY_RUN_REPLY);
     try {
       const result = await runCli(["admin", "users", "backfill-usernames"], server.url);
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain("verify_failed=0");
+      expect(result.stderr).not.toContain("older than this CLI");
+      expect(result.stdout).not.toMatch(REMOVED_MAIL_OUTPUT);
     } finally {
       server.stop();
     }
@@ -461,7 +420,6 @@ describe("nemar admin users backfill-usernames", () => {
           outcome: "exhausted",
           given_name: "Ada",
           family_name: "Lovelace",
-          verify: "not_attempted",
           error: "No free variant of 'alovelace' within the suffix limit",
         },
       ],
