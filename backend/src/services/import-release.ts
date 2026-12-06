@@ -279,7 +279,8 @@ export async function mirrorGapCovered(
   const distinct = new Set(missingNow);
   if (distinct.size === 0) return false;
   const check = await readJobCheck(db, datasetId);
-  if (!check?.gap || check.gap.missing.count !== distinct.size) return false;
+  if (!check?.gap) return false;
+  // The digest is of the set, so equality is the same keys and the same number of them.
   if (check.gap.missing.digest !== (await keySetDigestWeb(distinct))) return false;
   return partialDataCheckAllowed(db, datasetId, check.gap.missing, check.gap.tree);
 }

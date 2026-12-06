@@ -580,6 +580,18 @@ describe("a published mirror with a gap and the reclassify sweep", () => {
     expect(state(MIRROR).status).toBe("incomplete");
   });
 
+  test("a mirror whose gap moved is reclassified: as many keys missing, and not the recorded ones", async () => {
+    await record(outcome(MIRROR, [[KEYS[2], "unrecoverable"]]));
+    await postState(check(MIRROR, [KEYS[2]]));
+    completed(MIRROR);
+    // The recorded key came back and another, which was present, is gone.
+    const result = await reclassifyCompleteRows(prod(), 10, {
+      verify: bucket([KEYS[0], KEYS[2]]),
+    });
+    expect(result).toEqual({ checked: 1, reclassified: 1 });
+    expect(state(MIRROR).status).toBe("incomplete");
+  });
+
   test("a mirror with a gap and no covering record is reclassified: no check, no report, a replaced report", async () => {
     // A full check on record, and a key gone since.
     await postState(check(MIRROR, []));
