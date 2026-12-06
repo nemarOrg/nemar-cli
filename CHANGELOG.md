@@ -23,7 +23,8 @@ One operator step, required before the next `nemar-ica` dispatch in each environ
 A claim is bounded by the registration, so a GPU registration of 13312 MB is never offered a 16384 MB job, which then waits unclaimed; a job dispatched before the deploy keeps its 13312 MB.
 
 **Deploy note, the derivative store's cron trigger (#2902).**
-This entry adds the one cron trigger of this release, which the note above was written before: production's `[triggers]` gain a fifth expression, `* * * * *`, and `[env.dev.triggers]` is unchanged.
+This change adds one production cron trigger, `* * * * *`, so this release does have a new cron trigger.
+The note above, which says there is none, belongs to another change and was written before this one: production's `[triggers]` gain a fifth expression, and `[env.dev.triggers]` is unchanged.
 No migration, binding, secret or switch comes with it, and a trigger change can take up to 15 minutes to reach the network.
 To roll back, deploy the reverted tree, which removes the trigger.
 A version rollback is not enough: triggers are applied apart from a Worker version and a rollback may keep the new one, and code from before this change runs its whole daily section for a cron expression it does not know, so it would run the daily jobs every minute.
