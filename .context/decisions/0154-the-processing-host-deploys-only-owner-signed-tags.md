@@ -1,6 +1,7 @@
 # ADR 0154: The processing host deploys only owner-signed tags
 
 **Status:** accepted
+**Amended by:** ADR 0166 (proposed: the release workflow signs each release's deploy tag with a key of its own, and the owner's key stays a signer)
 **Date:** 2026-12-03
 **Accepted:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
