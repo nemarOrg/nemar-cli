@@ -961,7 +961,7 @@ export interface LogChanges {
   /** Files recorded at the remote, without sending, from a listing that showed their declared size. */
   registered: number;
   /**
-   * False when git-annex's output for the copy could not be read, so which withdrawn files were
+   * False when git-annex's output for the copy could not be parsed, so which withdrawn files were
    * sent again is not known: `sentAgain` is then a floor, and nothing is said to be unsent.
    */
   sendsKnown: boolean;
@@ -2213,7 +2213,9 @@ export async function copyAnnexedToRemote(args: {
       jobs: args.jobs,
       credentialSession,
     });
-    if (copy.output !== "understood") sendsKnown = false;
+    // Unparsed output says nothing about which files went. A missing record ("partial") is a path
+    // git-annex skipped, which it did not send (a path with no content here).
+    if (copy.output === "unrecognized") sendsKnown = false;
     if (!copy.success) {
       noteSentOut(copy.sentPaths, keysNow);
       return copyFailed(copy.error ?? "Failed to copy to remote");
@@ -2243,7 +2245,7 @@ export async function copyAnnexedToRemote(args: {
       resent += check.filesSent;
       noteSent(check.sentPaths, keysAfterCopy.keys);
       noteSentOut(check.sentPaths, keysAfterCopy.keys);
-      if (check.output !== "understood") sendsKnown = false;
+      if (check.output === "unrecognized") sendsKnown = false;
       recordedOutput = check.output;
 
       if (recordedNoLocal.length > 0) {
