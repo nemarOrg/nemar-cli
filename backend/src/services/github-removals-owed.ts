@@ -27,7 +27,7 @@
  * statement that a person did the work (routes/admin/github-removals.ts). Closing a record nulls
  * the login, the GitHub id and the invitation id in the same statement.
  *
- * Nothing here schedules the later run.
+ * The later run is the production-only daily job `github-removals-owed` (index.ts).
  */
 
 import type { GithubRemovalClosedBy } from "../../../shared/contract/github-removals.js";
@@ -39,6 +39,7 @@ import {
   type RepoAccessWork,
   endRepoAccess,
 } from "./github/collaborators";
+import { isExactProduction } from "./repull-switches";
 
 export type OwedRemovalSource = "owner_removal" | "revoke" | "delete";
 export type OwedRemovalReason = "unavailable" | "budget" | "failed";
@@ -665,24 +666,66 @@ export async function settleOwedRemovals(
 }
 
 /**
- * The bounds of one later run of the owed work, when the caller gives none. A scheduled tick is
- * ONE invocation shared by all its jobs (lib/invocation-budget.ts), so this is a share: at most
- * 50 records, which is at most 50 D1 writes, one read and about 4 bulk statements, so under 60 of
- * D1_QUERIES_PER_INVOCATION, and 300 GitHub requests. Computed from the code, not measured.
+ * The bounds of one run of the daily job, and the most a caller may ask for (a larger value is
+ * clamped to these). A scheduled tick is ONE invocation shared by all its jobs
+ * (lib/invocation-budget.ts), so this is a share:
+ *
+ * - `records`: at most 50 open records a run.
+ * - `requests`: at most 300 logical GitHub requests (a read counted as two for each page). A record
+ *   starts only with its reserve left, so the count can pass 300 by one record's overrun at most
+ *   (a list longer than a page, or more invitations than one), for each of the `pool` workers.
+ * - D1: one select, at most two writes a record (the second only when GitHub's 404 for a
+ *   repository is not believed) and four bulk statements (unusable records, the superseded check,
+ *   unreached records, the long-owed check; each is one statement for up to 50 records): at most
+ *   1 + 2 x 50 + 4 = 105 D1 queries, of D1_QUERIES_PER_INVOCATION, and well under the 800
+ *   statements at which the heartbeat check reports a tick (`D1_TICK_STATEMENT_THRESHOLD`).
+ *   Computed from the code, not measured on a Worker.
+ * - `deadlineMs`: 25 seconds over all GitHub requests of the run; past it every request aborts.
+ * - `pool`: 4 repositories at a time.
  */
 export const OWED_WORK_DEFAULTS = { records: 50, requests: 300, deadlineMs: 25_000, pool: 4 };
 
+/** What a run came to. `skipped` is a run outside production: nothing was read, asked or written. */
+export type OwedWorkRun = SettleResult & { examined: number; skipped: boolean };
+
 /**
- * Do the owed work of up to `records` open records, the ones looked at longest ago first (never
- * looked at before any). A record marked `needs_person_at` is not picked up. For a scheduled
- * caller, in production only: every request here is a write against the datasets organization,
- * which production and staging share. This module schedules nothing.
+ * The daily job: do the owed work of up to `records` open records, the ones looked at longest ago
+ * first (never looked at before any). A record marked `needs_person_at` is not picked up.
+ *
+ * PRODUCTION ONLY, on its own account: outside exact production it returns `skipped` before any
+ * database or network use, so a staging tick, or an environment whose `ENVIRONMENT` is unset or
+ * misspelled, asks GitHub nothing and writes nothing. Every request here is a WRITE against the
+ * datasets organization, which production and staging share, and the staging database holds
+ * records about real people's grants.
+ *
+ * It resolves with what it did, GitHub down included (the records stay owed, and the log line and
+ * `GET /admin/github-removals` say so); it rejects only when the database cannot be read.
  */
 export async function performOwedGithubRemovals(
   env: Bindings,
+  /** For tests of the bounds; clamped to {@link OWED_WORK_DEFAULTS}. `scheduled()` passes none. */
   bounds: Partial<typeof OWED_WORK_DEFAULTS> = {},
-): Promise<SettleResult & { examined: number }> {
-  const limits = { ...OWED_WORK_DEFAULTS, ...bounds };
+): Promise<OwedWorkRun> {
+  if (!isExactProduction(env)) {
+    return {
+      done: 0,
+      ended: 0,
+      nothing: 0,
+      repositoryGone: 0,
+      superseded: 0,
+      owed: [],
+      examined: 0,
+      skipped: true,
+    };
+  }
+  const atMost = (key: keyof typeof OWED_WORK_DEFAULTS) =>
+    Math.max(0, Math.min(bounds[key] ?? OWED_WORK_DEFAULTS[key], OWED_WORK_DEFAULTS[key]));
+  const limits = {
+    records: atMost("records"),
+    requests: atMost("requests"),
+    deadlineMs: atMost("deadlineMs"),
+    pool: atMost("pool"),
+  };
   const rows = await env.DB.prepare(
     `SELECT ${RECORD_COLUMNS} FROM github_removals_owed
       WHERE done_at IS NULL AND needs_person_at IS NULL
@@ -697,7 +740,11 @@ export async function performOwedGithubRemovals(
     by: "owed_work",
     resolveAll: true,
   });
-  return { ...settled, examined: records.length };
+  // Counts only: no repository of a person, no login.
+  console.log(
+    `${TAG} examined ${records.length}, done ${settled.done} (ended ${settled.ended}, nothing ${settled.nothing}, repository gone ${settled.repositoryGone}), superseded ${settled.superseded}, still owed ${settled.owed.length}`,
+  );
+  return { ...settled, examined: records.length, skipped: false };
 }
 
 /** The columns the admin listing shows: everything but the login. */

@@ -864,9 +864,9 @@ export interface RepoAccessTarget {
 }
 
 /**
- * How much of GitHub is asked. A read counts as two requests, because it is retried once; that
- * count assumes a list fits one page (100 entries), which a dataset repository's lists do, and a
- * longer list is charged what it took.
+ * How much of GitHub is asked. A read counts as two requests for each page it asked for, because
+ * a page is retried once; a dataset repository's lists fit one page (100 entries), and the
+ * figures below assume that.
  *
  * - `collaborator`: remove the collaborator. One request by handle; three with a recorded id (the
  *   account is read by id first, and removed under the login GitHub answers).
@@ -1031,10 +1031,10 @@ export async function endRepoAccess(
     // One after the other, not together: a pool of callers each holding two connections would pass
     // the six simultaneous outgoing connections a Worker invocation is documented to have (not
     // measured here).
-    requests += 2;
     const collaborators = await readDirectCollaborators(repo, auth, deadline);
-    requests += 2;
+    requests += 2 * collaborators.pages;
     const invitations = await listRepoInvitations(repo, auth, deadline);
+    requests += 2 * invitations.pages;
     if (collaborators.complete) {
       const collaborator = canMatch ? collaborators.items.find(isThem) : undefined;
       if (collaborator) await dropCollaborator(collaborator.login);
@@ -1093,8 +1093,8 @@ export async function endRepoAccess(
     } else if (work === "invitation_by_id" && who.invitationId !== null) {
       await dropInvitation(who.invitationId);
     } else if (work !== "collaborator" && canMatch) {
-      requests += 2;
       const invitations = await listRepoInvitations(repo, auth, deadline);
+      requests += 2 * invitations.pages;
       if (!invitations.complete) noteList(invitations);
       else {
         for (const invitation of invitations.items) {

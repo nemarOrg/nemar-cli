@@ -101,6 +101,7 @@ import {
 } from "./services/email";
 import { pruneEmailDeliveryEvents } from "./services/email-events";
 import { isNonProductionEnv } from "./services/environment";
+import { performOwedGithubRemovals } from "./services/github-removals-owed";
 import { beat, errorDetail, heartbeatHandlers } from "./services/heartbeat";
 import { canRunHeartbeatCheck, runHeartbeatCheckCron } from "./services/heartbeat-check";
 import { resolveHostRoute } from "./services/host-routing";
@@ -2096,6 +2097,25 @@ const workerHandlers = recordHandlerFailures({
         beat("collaborator-reconcile", () => runCollaboratorReconcile(env)).catch((err) =>
           console.error(
             "[collaborator-reconcile] run failed:",
+            err instanceof Error ? (err.stack ?? err.message) : err,
+          ),
+        ),
+      );
+
+      // #2196 (ADR "A collaborator grant records what GitHub confirmed", its amendment): the GitHub
+      // removals still owed after a collaborator's access ended. A removal, a revocation or a
+      // deletion ends the NEMAR-side grant at once and records the GitHub work it could not finish
+      // (remove the collaborator, cancel the invitation); this job finishes it. It WRITES to
+      // GitHub: PRODUCTION-ONLY, deliberately NOT in DEV_CRON_ALLOWLIST (the nemarDatasets org is
+      // shared, and the dev database holds records about real people), and it refuses outside
+      // exact production on its own. At most 50 records, 300 GitHub requests, 105 D1 queries and
+      // 25 seconds a run (the arithmetic is on OWED_WORK_DEFAULTS), on this tick's shared
+      // allowances. It logs its own line of counts and resolves with GitHub down (the records stay
+      // owed); its own `.catch`, so a failure here touches no other job.
+      ctx.waitUntil(
+        beat("github-removals-owed", () => performOwedGithubRemovals(env)).catch((err) =>
+          console.error(
+            "[github-removals-owed] run failed:",
             err instanceof Error ? (err.stack ?? err.message) : err,
           ),
         ),
