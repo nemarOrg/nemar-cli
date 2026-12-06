@@ -81,7 +81,7 @@ beforeEach(async () => {
   workerEnv = {
     ENVIRONMENT: "test",
     DEV_ADMIN_NOTIFICATIONS: "1",
-    DEV_EMAIL_ALLOWLIST: "@nemar.test,@example.org",
+    DEV_EMAIL_ALLOWLIST: "@nemar.test,cmp-admin@example.org",
     RESEND_API_KEY: "fake-resend-key",
     FROM_EMAIL: "NEMAR <noreply@nemar.org>",
     APP_BASE_URL: "https://app.example.test",
