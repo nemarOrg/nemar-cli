@@ -101,9 +101,12 @@ import {
   type CredentialLease,
   DEFAULT_MAX_REFRESHES,
   DEFAULT_REFRESH_MARGIN_MS,
+  EXPIRED_ON_ARRIVAL,
   MAX_FRUITLESS_REFRESHES,
   RENEW_ATTEMPTS,
   type RenewRetryHandler,
+  credentialsReceivedLine,
+  describeLeaseLength,
   isExpiredCredentialError,
   isTransientRenewError,
   leaseFromResponse,
@@ -1246,32 +1249,6 @@ interface PendingCopyOutcome {
   output: OutputState;
 }
 
-/**
- * A lease length in hours and minutes, to the nearest minute: "2 h", "15 min", "1 h 30 min".
- * Spoken from the lease itself, so a Worker that issues another length is reported as it is.
- */
-export function describeLeaseLength(ms: number): string {
-  const minutes = Math.max(0, Math.round(ms / 60_000));
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (hours === 0) return `${rest} min`;
-  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
-}
-
-/**
- * The line printed when upload credentials arrive, with the lease the response carries
- * ("Upload credentials received (expires in 2 h)"). A response with no readable expiration says
- * so rather than print the fallback lease as if the Worker had issued it.
- */
-export function uploadCredentialsReceivedLine(
-  expiration: string | undefined,
-  nowMs = Date.now(),
-): string {
-  const expiresAtMs = expiration ? Date.parse(expiration) : Number.NaN;
-  if (!Number.isFinite(expiresAtMs)) return "Upload credentials received (expiry not stated)";
-  return `Upload credentials received (expires in ${describeLeaseLength(expiresAtMs - nowMs)})`;
-}
-
 /** "1.5 GiB", "12.3 MiB", "512 bytes": a file size in binary units. */
 function describeFileSize(bytes: number): string {
   const units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
@@ -1287,20 +1264,36 @@ function describeFileSize(bytes: number): string {
 }
 
 /**
- * Why a batch stopped after its credential expired twice with nothing delivered. git-annex reads
- * the credential when a batch starts, so a file whose transfer outlasts one lease cannot finish
- * however often the lease is renewed: the message names the largest file still pending, its size
- * when it is known (never a made-up zero), and the length of the lease it had.
+ * The share of a lease after which a refused credential counts as the lease running out: a
+ * refusal in its last tenth is a transfer that outlasted it, one earlier has another cause.
  */
-function fruitlessRenewalMessage(
-  remaining: string[],
-  sizes: ReadonlyMap<string, number>,
-  leaseMs: number | undefined,
-): string {
+export const LEASE_RAN_OUT_FRACTION = 0.9;
+
+/**
+ * Why a batch or a recorded-file check stopped after its credential was refused twice with
+ * nothing delivered, naming the largest file in it, with its size when it is known (never a
+ * made-up zero), and ending with git-annex's own error.
+ *
+ * git-annex reads the credential when a batch starts, so a file whose transfer outlasts one lease
+ * cannot finish however often the lease is renewed. That diagnosis is given only when the refusal
+ * came when the lease was running out (`LEASE_RAN_OUT_FRACTION`): an `InvalidAccessKeyId`, or an
+ * `ExpiredToken` seconds into a lease of hours, is not a slow connection, and the message says
+ * how far into the lease it came instead. A lease of unknown length, or one that had expired
+ * before it arrived, says so.
+ */
+function fruitlessRenewalMessage(args: {
+  /** "copy" or "recorded-file check". */
+  operation: string;
+  paths: readonly string[];
+  sizeOf: (path: string) => number | undefined;
+  session: UploadCredentialSession;
+  rawError: string | undefined;
+  nowMs?: number;
+}): string {
   let largest: string | undefined;
   let largestSize: number | undefined;
-  for (const path of remaining) {
-    const size = sizes.get(path);
+  for (const path of args.paths) {
+    const size = args.sizeOf(path);
     if (largest === undefined || (size !== undefined && (largestSize ?? -1) < size)) {
       largest = path;
       largestSize = size;
@@ -1308,32 +1301,72 @@ function fruitlessRenewalMessage(
   }
   const file =
     largest === undefined
-      ? "a file of this batch"
+      ? "unknown"
       : largestSize === undefined
         ? displayName(largest)
         : `${displayName(largest)} (${describeFileSize(largestSize)})`;
-  const lease =
-    leaseMs === undefined ? "of unknown length" : `${describeLeaseLength(leaseMs)} long`;
-  return [
-    "The upload credential expired during the copy twice in a row with no file delivered.",
-    `The largest file still pending in this batch is ${file}, and each credential lease is ${lease}.`,
-    "One file has to finish within one lease, so the connection is too slow for this file or the transfer is stalling.",
+  const where = args.operation === "copy" ? "still pending in this batch" : "in this check";
+  const largestIs = `The largest file ${where} is ${file}`;
+
+  const { leaseMs, leaseIssuedAtMs, datasetId } = args.session;
+  const elapsedMs = (args.nowMs ?? Date.now()) - (leaseIssuedAtMs ?? Number.NaN);
+  let lines: string[];
+  if (leaseMs === undefined || !Number.isFinite(elapsedMs)) {
+    lines = [
+      `The upload credential was refused during the ${args.operation} twice in a row with no file delivered.`,
+      `${largestIs}, and the credential lease is of unknown length, because the credentials response stated no expiration.`,
+    ];
+  } else if (leaseMs <= 0) {
+    lines = [
+      `The upload credential was refused during the ${args.operation} twice in a row with no file delivered, and ${EXPIRED_ON_ARRIVAL}.`,
+      `${largestIs}.`,
+    ];
+  } else if (elapsedMs >= leaseMs * LEASE_RAN_OUT_FRACTION) {
+    lines = [
+      `The upload credential expired during the ${args.operation} twice in a row with no file delivered.`,
+      `${largestIs}, and each credential lease is ${describeLeaseLength(leaseMs)} long.`,
+      "One file has to finish within one lease, so the connection is too slow for this file or the transfer is stalling.",
+    ];
+  } else {
+    lines = [
+      `The upload credential was refused ${describeLeaseLength(elapsedMs)} into a ${describeLeaseLength(leaseMs)} lease during the ${args.operation}, twice in a row with no file delivered, so the lease running out does not explain it.`,
+      `${largestIs}.`,
+    ];
+  }
+  lines.push(
     "Re-running the command is safe and sends only what is missing.",
-    "If this happens again, write to support@nemar.org with the dataset id.",
-  ].join(" ");
+    `If this happens again, write to support@nemar.org ${datasetId ? `about ${datasetId}` : "with the dataset id"}.`,
+    `(git-annex: ${args.rawError ?? "no error text"})`,
+  );
+  return lines.join(" ");
 }
 
 interface UploadCredentialSession {
   credentials: S3Credentials | undefined;
   lease: CredentialLease | undefined;
-  /** How long the current lease ran from when it arrived, for the words of a failure. */
+  /** When the current lease arrived, by this computer's clock, for the words of a failure. */
+  leaseIssuedAtMs?: number;
+  /**
+   * How long the current lease ran from when it arrived; undefined when the response stated no
+   * expiration, and zero or less when it had already expired by this computer's clock.
+   */
   leaseMs?: number;
+  /** Named in the words of a failure. */
+  datasetId?: string;
   renewLease: (() => Promise<CredentialLease>) | undefined;
   refreshes: number;
   longestBatchMs: number;
   onCredentialsRenewed: ((count: number, reason: string) => void) | undefined;
   /** Told before each wait between renewal tries, so a long wait is not silent. */
   onRenewRetry?: RenewRetryHandler;
+}
+
+/** Record the lease that just arrived on the session, with when it arrived and how long it runs. */
+function noteLease(session: UploadCredentialSession, lease: CredentialLease): void {
+  const now = Date.now();
+  session.lease = lease;
+  session.leaseIssuedAtMs = now;
+  session.leaseMs = lease.stated === false ? undefined : lease.expiresAtMs - now;
 }
 
 function currentUploadCredentials(session: UploadCredentialSession): S3Credentials | undefined {
@@ -1363,8 +1396,7 @@ async function renewUploadCredentials(
   }
   for (let attempt = 1; ; attempt++) {
     try {
-      session.lease = await session.renewLease();
-      session.leaseMs = session.lease.expiresAtMs - Date.now();
+      noteLease(session, await session.renewLease());
       break;
     } catch (error) {
       if (attempt >= RENEW_ATTEMPTS || !isTransientRenewError(error)) {
@@ -1429,6 +1461,9 @@ async function runRecordedCheckChunk<T extends CopyOutcome | RemoteHoldsOutcome>
   session: UploadCredentialSession;
   run: (credentials: S3Credentials | undefined) => Promise<T>;
   operation: "copy check" | "presence check";
+  /** The paths this chunk checks, and their sizes, for the words of a failure. */
+  paths: readonly string[];
+  sizeOf: (path: string) => number | undefined;
 }): Promise<{ success: true; outcome: T } | { success: false; error: string }> {
   let fruitlessExpiredAttempts = 0;
   let useJustRenewedLease = false;
@@ -1512,7 +1547,13 @@ async function runRecordedCheckChunk<T extends CopyOutcome | RemoteHoldsOutcome>
     if (fruitlessExpiredAttempts >= MAX_FRUITLESS_REFRESHES) {
       return {
         success: false,
-        error: `Recorded-file ${args.operation} keeps failing with expired credentials: ${expired}`,
+        error: fruitlessRenewalMessage({
+          operation: "recorded-file check",
+          paths: args.paths,
+          sizeOf: args.sizeOf,
+          session: args.session,
+          rawError: explicitExpiry ? (outcome.error ?? explicitExpiry) : expired,
+        }),
       };
     }
     const renewalError = await renewUploadCredentials(
@@ -1540,6 +1581,8 @@ async function checkRecordedWithContent(args: {
   remote: string;
   paths: string[];
   sizes: Map<string, number>;
+  /** Sizes for the words of a failure: the inventory's, else the annex key's. */
+  sizeOf: (path: string) => number | undefined;
   jobs: number;
   batchMaxFiles?: number;
   credentialSession: UploadCredentialSession;
@@ -1555,6 +1598,8 @@ async function checkRecordedWithContent(args: {
       const check = await runRecordedCheckChunk({
         session: args.credentialSession,
         operation: "copy check",
+        paths: chunk,
+        sizeOf: args.sizeOf,
         run: (credentials) =>
           copyPathsToAnnexRemote(args.absolutePath, args.remote, chunk, args.jobs, credentials),
       });
@@ -1571,6 +1616,7 @@ async function checkRecordedWithoutLocalContent(args: {
   absolutePath: string;
   remote: string;
   paths: string[];
+  sizeOf: (path: string) => number | undefined;
   jobs: number;
   credentialSession: UploadCredentialSession;
 }): Promise<RemoteHoldsOutcome> {
@@ -1582,6 +1628,8 @@ async function checkRecordedWithoutLocalContent(args: {
     const check = await runRecordedCheckChunk({
       session: args.credentialSession,
       operation: "presence check",
+      paths: chunk,
+      sizeOf: args.sizeOf,
       run: (credentials) =>
         checkRemoteHolds(args.absolutePath, args.remote, chunk, args.jobs, credentials),
     });
@@ -1608,8 +1656,8 @@ async function copyPendingInBatches(args: {
   absolutePath: string;
   remote: string;
   batches: string[][];
-  /** Sizes from the data-file inventory; a path missing from it has no known size. */
-  sizes: ReadonlyMap<string, number>;
+  /** Sizes for the words of a failure: the inventory's, else the annex key's. */
+  sizeOf: (path: string) => number | undefined;
   jobs: number;
   credentialSession: UploadCredentialSession;
 }): Promise<PendingCopyOutcome> {
@@ -1700,7 +1748,15 @@ async function copyPendingInBatches(args: {
 
       noProgressExpiredAttempts = delivered > 0 ? 0 : noProgressExpiredAttempts + 1;
       if (noProgressExpiredAttempts >= MAX_FRUITLESS_REFRESHES) {
-        return fail(fruitlessRenewalMessage(remaining, args.sizes, args.credentialSession.leaseMs));
+        return fail(
+          fruitlessRenewalMessage({
+            operation: "copy",
+            paths: remaining,
+            sizeOf: args.sizeOf,
+            session: args.credentialSession,
+            rawError: copied.error,
+          }),
+        );
       }
       const renewalError = await renewUploadCredentials(
         args.credentialSession,
@@ -1778,6 +1834,8 @@ export async function copyAnnexedToRemote(args: {
   batchMaxBytes?: number;
   onCredentialsRenewed?: (count: number, reason: string) => void;
   onRenewRetry?: RenewRetryHandler;
+  /** Named in the words of a failure, when the caller knows it. */
+  datasetId?: string;
   /** Effective destination identity; absent for direct callers disables stamp reuse. */
   remoteIdentity?: string;
   /**
@@ -1878,14 +1936,17 @@ export async function copyAnnexedToRemote(args: {
 
   const credentialSession: UploadCredentialSession = {
     credentials: args.credentials,
-    lease: args.lease,
-    ...(args.lease ? { leaseMs: args.lease.expiresAtMs - Date.now() } : {}),
+    lease: undefined,
+    ...(args.datasetId ? { datasetId: args.datasetId } : {}),
     renewLease: args.renewLease,
     refreshes: 0,
     longestBatchMs: 0,
     onCredentialsRenewed: args.onCredentialsRenewed,
     onRenewRetry: args.onRenewRetry,
   };
+  // The first lease arrived before this step, so measuring it here undercounts its length. That
+  // never reaches a message: a failure needs two refused attempts, and a renewal comes between.
+  if (args.lease) noteLease(credentialSession, args.lease);
 
   // What this run changed in the location log, and what it sent, for the words of any outcome.
   const reconciled: LogReconcile = { wrongSize: 0, absent: 0, registered: 0 };
@@ -2191,6 +2252,14 @@ export async function copyAnnexedToRemote(args: {
     }
   };
   const inventorySizes = new Map(args.dataFiles.map((file) => [file.path, file.size]));
+  // A size for the words of a failure: the inventory's, else what the annex key declares (a path
+  // annexed by an earlier run can be missing from today's inventory), as a push sizes every file.
+  const sizeFrom =
+    (keys: ReadonlyMap<string, string>) =>
+    (path: string): number | undefined => {
+      const key = keys.get(path);
+      return inventorySizes.get(path) ?? (key ? (annexKeyFieldSize(key) ?? undefined) : undefined);
+    };
   let attempted = 0;
   let confirmed = 0;
   let sent = 0;
@@ -2291,7 +2360,7 @@ export async function copyAnnexedToRemote(args: {
       absolutePath,
       remote,
       batches: copyBatches,
-      sizes: inventorySizes,
+      sizeOf: sizeFrom(keysNow),
       jobs: args.jobs,
       credentialSession,
     });
@@ -2318,6 +2387,7 @@ export async function copyAnnexedToRemote(args: {
         remote,
         paths: recordedWithContent,
         sizes: inventorySizes,
+        sizeOf: sizeFrom(keysAfterCopy.keys),
         jobs: args.jobs,
         batchMaxFiles: args.batchMaxFiles,
         credentialSession,
@@ -2335,6 +2405,7 @@ export async function copyAnnexedToRemote(args: {
           absolutePath,
           remote,
           paths: recordedNoLocal,
+          sizeOf: sizeFrom(keysAfterCopy.keys),
           jobs: args.jobs,
           credentialSession,
         });
@@ -2757,7 +2828,7 @@ function openS3Remote(
     let creds: Awaited<ReturnType<typeof requestUploadCredentials>>;
     try {
       creds = await requestUploadCredentials(datasetInfo.dataset_id);
-      spinner.succeed(uploadCredentialsReceivedLine(creds.credentials.expiration));
+      spinner.succeed(credentialsReceivedLine("Upload", creds.credentials.expiration));
     } catch (credError) {
       spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
       console.log(chalk.red("  Upload credentials are required for S3 access."));
@@ -2944,6 +3015,7 @@ export async function transferAnnexedData(args: {
       credentials: opened.value.credentials,
       lease: opened.value.lease,
       renewLease: opened.value.renewLease,
+      datasetId: progress.dataset_id,
       batchMaxFiles: args.copyBatchMaxFiles,
       onCredentialsRenewed: (count: number, reason: string) => {
         const line = `Renewed upload credentials (${reason}; renewal ${count})`;
@@ -3588,6 +3660,7 @@ export async function copyAnnexedForPush(args: {
       credentials: args.lease.credentials,
       lease: args.lease,
       renewLease: args.renewLease,
+      datasetId: args.datasetId,
       batchMaxFiles: args.batchMaxFiles,
       onCredentialsRenewed: (count, reason) => {
         renewals = count;

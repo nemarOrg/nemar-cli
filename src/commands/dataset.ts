@@ -339,7 +339,11 @@ import {
   verifyGhCli,
 } from "../lib/upload/preflight.js";
 import { datasetObjectsPrefix, s3Inventory } from "../lib/upload/remote-inventory.js";
-import { leaseFromResponse, renewRetryLine } from "../lib/upload/s3-copy-session.js";
+import {
+  credentialsReceivedLine,
+  leaseFromResponse,
+  renewRetryLine,
+} from "../lib/upload/s3-copy-session.js";
 import {
   DEFAULT_UPLOAD_ANNEX_JOBS,
   UNSIZED_REASON,
@@ -349,7 +353,6 @@ import {
   createOrResumeDataset,
   formatReconcile,
   initializeAnnexDataset,
-  uploadCredentialsReceivedLine,
 } from "../lib/upload/transfer.js";
 import { requireUserDatasetArgs } from "../lib/user-dataset-args.js";
 import { isMirror, refuseMirrorMajor } from "../lib/version-policy.js";
@@ -1105,7 +1108,7 @@ async function fetchPrivateDatasetCreds(
   const spinner = ora("Requesting download credentials...").start();
   try {
     const creds = await requestDownloadCredentials(datasetId);
-    spinner.succeed("Download credentials received (2h expiry)");
+    spinner.succeed(credentialsReceivedLine("Download", creds.credentials.expiration));
     return toS3Credentials(creds.credentials);
   } catch (error) {
     spinner.fail("Failed to get download credentials");
@@ -5735,7 +5738,7 @@ Examples:
         const credSpinner = ora("Requesting download credentials...").start();
         try {
           getCreds = await requestDownloadCredentials(getDatasetId);
-          credSpinner.succeed("Download credentials received (2h expiry)");
+          credSpinner.succeed(credentialsReceivedLine("Download", getCreds.credentials.expiration));
         } catch (error) {
           credSpinner.fail("Failed to get download credentials");
           console.log(chalk.red(`  ${(error as Error).message}`));
@@ -6029,7 +6032,7 @@ Examples:
           spinner = ora("Requesting upload credentials...").start();
           try {
             pushCreds = await requestUploadCredentials(pushDatasetId);
-            spinner.succeed(uploadCredentialsReceivedLine(pushCreds.credentials.expiration));
+            spinner.succeed(credentialsReceivedLine("Upload", pushCreds.credentials.expiration));
           } catch (credError) {
             // The backend returns 403 when the user is authenticated but is not
             // a NEMAR collaborator on this dataset. Detect that and call

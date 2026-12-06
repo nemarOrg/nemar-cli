@@ -14,6 +14,11 @@ import type { S3Credentials } from "../git-annex/s3-remote.js";
 export interface CredentialLease {
   credentials: S3Credentials;
   expiresAtMs: number;
+  /**
+   * False when the response carried no readable expiration, so `expiresAtMs` is the fallback
+   * and says nothing about the lease the Worker issued. Absent means stated.
+   */
+  stated?: boolean;
 }
 
 /** Refresh before the remaining lease cannot cover this margin and one batch. */
@@ -91,8 +96,43 @@ export function leaseFromResponse(
   nowMs = Date.now(),
 ): CredentialLease {
   const parsed = expiration ? Date.parse(expiration) : Number.NaN;
-  const expiresAtMs = Number.isFinite(parsed) ? parsed : nowMs + FALLBACK_LEASE_MS;
-  return { credentials, expiresAtMs };
+  const stated = Number.isFinite(parsed);
+  return { credentials, expiresAtMs: stated ? parsed : nowMs + FALLBACK_LEASE_MS, stated };
+}
+
+/**
+ * A length of time in hours and minutes, to the nearest minute ("2 h", "15 min", "1 h 30 min");
+ * under a minute, in seconds ("45 s"). Spoken from the lease itself, so a Worker that issues
+ * another length is reported as it is.
+ */
+export function describeLeaseLength(ms: number): string {
+  if (ms < 59_500) return `${Math.max(0, Math.round(ms / 1000))} s`;
+  const minutes = Math.round(ms / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours === 0) return `${rest} min`;
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
+}
+
+/** What a lease that had expired before it arrived means: the two clocks disagree. */
+export const EXPIRED_ON_ARRIVAL =
+  "by this computer's clock they had already expired when they arrived; check the system time";
+
+/**
+ * The line printed when upload or download credentials arrive, with the lease the response
+ * carries ("Upload credentials received (expires in 2 h)"). A response with no readable expiration
+ * says so rather than print the fallback lease as if the Worker had issued it, and one that has
+ * already expired by this computer's clock says to check the clock rather than print "0 min".
+ */
+export function credentialsReceivedLine(
+  noun: "Upload" | "Download",
+  expiration: string | undefined,
+  nowMs = Date.now(),
+): string {
+  const expiresAtMs = expiration ? Date.parse(expiration) : Number.NaN;
+  if (!Number.isFinite(expiresAtMs)) return `${noun} credentials received (expiry not stated)`;
+  if (expiresAtMs <= nowMs) return `${noun} credentials received, but ${EXPIRED_ON_ARRIVAL}`;
+  return `${noun} credentials received (expires in ${describeLeaseLength(expiresAtMs - nowMs)})`;
 }
 
 /** Split paths in order, bounded by count and known total bytes. */
