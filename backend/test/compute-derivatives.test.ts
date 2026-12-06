@@ -100,7 +100,11 @@ import {
   seedEegDataset,
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
-import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
+import {
+  type ComputeS3Standin,
+  STANDIN_READ_ATTEMPTS,
+  startComputeS3Standin,
+} from "./helpers/compute-s3-standin";
 import { seedUser } from "./helpers/compute-seed";
 import { wrapD1 } from "./helpers/d1";
 import {
@@ -2510,6 +2514,86 @@ describe("a copy that cannot be trusted, and a copy that cannot be made", () => 
     expect(second.stored).toBe(1);
     expect((await one(env, `key = '${(untried[0] as Der).key}'`)).state).toBe("stored");
   }, 120_000);
+});
+
+describe("a request the stand-in's own bucket drops is not a refusal of the S3 interface (#2892, #2797)", () => {
+  /** What bun reports when Miniflare's loopback socket to workerd is closed under a request. */
+  const reset = () => new TypeError("ECONNRESET: The socket connection was closed unexpectedly.");
+  /** The results bucket as the S3 interface reads it, whose next `times` reads of an object throw `what()`. */
+  function resultsDropping(times: number, what: () => Error): { reads: () => number } {
+    const real = fx.harness.results;
+    let reads = 0;
+    standinBuckets[HARNESS_BUCKETS.results] = {
+      get: async (k: string) => {
+        reads++;
+        if (reads <= times) throw what();
+        return real.get(k);
+      },
+      head: (k: string) => real.head(k),
+      list: (o?: Parameters<R2Bucket["list"]>[0]) => real.list(o),
+      delete: (k: string | string[]) => real.delete(k),
+      put: (k: string, v: Uint8Array | string) => real.put(k, v),
+    } as unknown as R2Bucket;
+    return { reads: () => reads };
+  }
+  const refusedCopies = () =>
+    standin.log.filter((q) => q.op === "CopyObject" && q.status !== 200).length;
+
+  test("a source read that the infrastructure reset once is read again, and the copy is answered (MUTATION: read the source once)", async () => {
+    const env = envOf();
+    await zarrJob();
+    const dropped = resultsDropping(1, reset);
+    let result: Awaited<ReturnType<typeof syncAll>> | undefined;
+    const lines = await logged(async () => {
+      result = await syncAll(env);
+    });
+    expect(result).toMatchObject({ created: 1, copied: 5, stored: 1, later: 0, errored: 0 });
+    expect(refusedCopies()).toBe(0);
+    // Five sources, and the first of them twice.
+    expect(dropped.reads()).toBe(6);
+    expect(lines.filter((l) => l.includes("[compute-s3-standin] read_retried"))).toHaveLength(1);
+    expect(lines.some((l) => l.includes("copy_failed"))).toBe(false);
+  });
+
+  test("a read that keeps being reset is given up after its tries, answered 500, and the cause is logged (MUTATION: retry without a limit)", async () => {
+    const env = envOf();
+    await zarrJob();
+    const dropped = resultsDropping(STANDIN_READ_ATTEMPTS, reset);
+    let result: Awaited<ReturnType<typeof syncAll>> | undefined;
+    const lines = await logged(async () => {
+      result = await syncAll(env);
+    });
+    expect(result).toMatchObject({ created: 1, copied: 0, stored: 0, later: 1 });
+    expect(dropped.reads()).toBe(STANDIN_READ_ATTEMPTS);
+    expect(refusedCopies()).toBe(1);
+    expect(
+      lines.some(
+        (l) =>
+          l.includes("[compute-s3-standin] internal_error op=CopyObject") &&
+          l.includes("ECONNRESET"),
+      ),
+    ).toBe(true);
+    expect(lines.some((l) => l.includes("copy_failed") && l.includes("status=500"))).toBe(true);
+    // The row waits, as for any copy the interface refused, and the next sync finishes it.
+    expect(await syncAll(env)).toMatchObject({ copied: 5, stored: 1 });
+  });
+
+  test("an error that is not the infrastructure's is never read again: it is answered 500 at once (MUTATION: retry every error)", async () => {
+    const env = envOf();
+    await zarrJob();
+    const dropped = resultsDropping(1, () => new Error("the bucket said no"));
+    let result: Awaited<ReturnType<typeof syncAll>> | undefined;
+    const lines = await logged(async () => {
+      result = await syncAll(env);
+    });
+    expect(result).toMatchObject({ created: 1, copied: 0, stored: 0, later: 1 });
+    expect(dropped.reads()).toBe(1);
+    expect(refusedCopies()).toBe(1);
+    expect(lines.some((l) => l.includes("read_retried"))).toBe(false);
+    expect(
+      lines.some((l) => l.includes("internal_error") && l.includes("the bucket said no")),
+    ).toBe(true);
+  });
 });
 
 describe("what the world does while a copy is in flight", () => {

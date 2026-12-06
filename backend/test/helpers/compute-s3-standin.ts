@@ -30,13 +30,54 @@
  * Every request is logged, with its operation, bucket, key, status and whether it was presigned, so a
  * test asserts on what was actually sent (one CopyObject, no second). `failWith` makes the next
  * matching request answer an error without touching a bucket.
+ *
+ * WHAT IT DOES WHEN ITS OWN BUCKET DROPS A REQUEST (#2892, #2797). Under bun a bucket is Miniflare's
+ * platform proxy, and a read of an object's bytes is a synchronous round trip to workerd over a
+ * loopback socket. On a loaded machine that request has been seen reset (`ECONNRESET: The socket
+ * connection was closed unexpectedly`), which this server used to answer as a 500 `InternalError`: the
+ * code under test then read a copy the S3 interface refused, where nothing of S3 had refused anything.
+ * So the READ of an object (`readObject`, for a copy's source and for a GET) is tried again when the
+ * failure is the test infrastructure's (`isInfrastructureError`), and only then, a bounded number of
+ * times; a read is idempotent. A write is not tried again: a test's bucket may count or alter one.
+ * Whatever is still answered as a 500 is logged with the error that caused it, so a refusal that no
+ * test injected names its cause in the run's output.
  */
 
 import { createHash } from "node:crypto";
 import { AwsV4Signer } from "aws4fetch";
+import { isInfrastructureError } from "./neurobagel-harness";
 
 export const STANDIN_REGION = "auto";
 export const STANDIN_MAX_EXPIRES = 604_800;
+/** How many times an object's read is tried when the test infrastructure drops it (the first included). */
+export const STANDIN_READ_ATTEMPTS = 3;
+
+/** An error as one log line: its name and its message, never a stack. */
+const errorLine = (err: unknown): string =>
+  err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+
+/**
+ * An object's bytes, and its ETag when asked for (`withEtag`: one more round trip to workerd, which a copy
+ * has no use for), or null when the bucket has no such key. A read the test infrastructure dropped is made
+ * again, up to `STANDIN_READ_ATTEMPTS` in all; any other error, and the last infrastructure one, is thrown.
+ */
+async function readObject(
+  bucket: R2Bucket,
+  key: string,
+  withEtag = false,
+): Promise<{ bytes: Uint8Array; etag: string | null } | null> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const object = await bucket.get(key);
+      if (!object) return null;
+      const bytes = new Uint8Array(await object.arrayBuffer());
+      return { bytes, etag: withEtag ? object.etag : null };
+    } catch (err) {
+      if (attempt >= STANDIN_READ_ATTEMPTS || !isInfrastructureError(err)) throw err;
+      console.warn(`[compute-s3-standin] read_retried attempt=${attempt} error=${errorLine(err)}`);
+    }
+  }
+}
 
 export type StandinOp =
   | "PutObject"
@@ -378,12 +419,12 @@ export function startComputeS3Standin(options: StandinOptions): ComputeS3Standin
     if (entry.op === "CopyObject") {
       const source = /^\/?([^/]+)\/(.+)$/.exec(entry.copySource ?? "");
       const from = source ? options.buckets[source[1] as string] : undefined;
-      const object = from && source ? await from.get(source[2] as string) : null;
+      const object = from && source ? await readObject(from, source[2] as string) : null;
       if (!object) {
         entry.code = "NoSuchKey";
         return errorXml("NoSuchKey", "the copy source does not exist", 404);
       }
-      const bytes = new Uint8Array(await object.arrayBuffer());
+      const bytes = object.bytes;
       // The Workers overload inferred under Bun includes null even for this unconditional put.
       const put = (await bucket.put(key, bytes)) as R2Object;
       return xml(
@@ -421,12 +462,12 @@ export function startComputeS3Standin(options: StandinOptions): ComputeS3Standin
     }
 
     if (entry.op === "GetObject") {
-      const object = await bucket.get(key);
+      const object = await readObject(bucket, key, true);
       if (!object) {
         entry.code = "NoSuchKey";
         return errorXml("NoSuchKey", "no such key", 404);
       }
-      const bytes = new Uint8Array(await object.arrayBuffer());
+      const bytes = object.bytes;
       return new Response(bytes, {
         status: 200,
         headers: {
@@ -479,6 +520,10 @@ export function startComputeS3Standin(options: StandinOptions): ComputeS3Standin
         entry.status = response.status;
         return response;
       } catch (err) {
+        // Not a refusal a test asked for (`failWith` answers above): say what it was.
+        console.error(
+          `[compute-s3-standin] internal_error op=${entry.op} bucket=${entry.bucket ?? "none"} error=${errorLine(err)}`,
+        );
         entry.status = 500;
         entry.code = "InternalError";
         return errorXml("InternalError", err instanceof Error ? err.message : "error", 500);
