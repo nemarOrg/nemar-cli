@@ -38,6 +38,7 @@ A claim is bounded by the registration, so a GPU registration of 13312 MB is nev
   Still refused, as before: a mirror whose recovery has not run or ran read-only, a key recovery did not reach or whose copy or probe failed, a report that could not be read, a missing object that prepare uploaded from its clone, and every dataset that is not an OpenNeuro mirror.
   The retry engine reads such a mirror as complete while the keys missing from the bucket are exactly the gap its finalize recorded and the report covers (the reclassify sweep, the retry lanes, the blocklist re-check and `POST /admin/imports/:id/verify`), so a mirror published with a gap is not re-dispatched; a gap that has grown is reclassified as before, and `data_complete` still says what is missing.
   The recovery itself is stricter about what it calls `unrecoverable`: a key is `failed` whenever a source this run could read was not copied (a destination that refuses the write answers `AccessDenied` exactly as an unreadable source does), every candidate source is asked, not the pin alone, and an unpinned object above 5 GB that the source holds is never counted as missing at the source.
+  Known limit, recorded in ADR 0164 and awaiting the owner's ruling (#2900): a mirror missing an unpinned key above 5 GB cannot pass the gate, because that key can be neither copied with proof nor recorded as absent at the source.
   An upstream re-pull keeps the full gate (ADR 0111).
   The gate's refusal no longer cites ADR 0064's 90%, which it never enforced: its bar is every key.
 
