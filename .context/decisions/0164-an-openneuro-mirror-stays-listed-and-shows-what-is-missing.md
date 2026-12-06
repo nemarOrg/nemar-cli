@@ -62,14 +62,14 @@ A Digital Object Identifier (DOI) is never minted over recoverable content.
 - The copy stays inside S3, by parts. It starts only from a version this run's own signed HEAD answered for, every part names that version id and carries the version's ETag as a condition, and the completion carries the key's size and the CRC-64/NVME of the bytes that were hashed. S3 refuses to complete any other assembly, the upload is aborted, and the recovery compares the checksum the completion reports as well.
 - A pinned source that carries a full-object CRC64 of its own gives that as the completion's condition, without being downloaded; a pinned source without one is hashed like any other.
 - A failed copy aborts its multipart upload, an interrupt (SIGINT, SIGTERM) aborts it and removes the temporary file, and a rerun aborts any upload an earlier run left open for the key and starts from the first part. A bad object, wherever one could still be written, is deleted by its version id, and a delete the bucket refuses is reported as an object left in the bucket.
-- Two recoveries of one dataset cannot abort each other's uploads: an applied run with a multipart copy to make takes `s3://nemar/<id>/staging/content-recovery.lock` (written only if absent), and a second run refuses.
+- Two recoveries of one dataset cannot abort each other's uploads: an applied run with a multipart copy to make takes `s3://nemar/staging/content-recovery-locks/<id>.lock` (written only if absent), and a second run refuses, naming the holder and how to tell a stale lock. The lock is outside the dataset's prefix because the bucket is public by default: everything under a public dataset's prefix is anonymously readable, top-level `staging/` never is, nothing that reads a dataset enumerates it, and no cleanup removes it.
 - No download-and-upload path was added. Recovery already copies its pinned keys above 5 GB from the source by parts with the operator's own credentials, so the source does not refuse that copy to this identity. A source that answers the signed HEAD and refuses the signed read of its bytes, or the reverse, leaves the key `failed`, never present.
 
 **What is left.**
 One case keeps `sourceHoldsUnproven`: an unpinned object above 5 GB whose key carries no SHA-256 or MD5 (another git-annex backend).
 Its copy could only be taken on its size, so it is not copied and not counted as absent at the source.
 No such key is known in the fleet, which has not been measured for it.
-A pinned source above 5 GB with neither a CRC64 of its own nor a hashable key is still completed on its size and reported `size-and-pin`.
+A pinned source above 5 GB with neither a CRC64 of its own nor a hashable key is still completed on its size and reported `size-and-pin`; such keys are counted apart in the run's tally, its printed summary and the recovery report's body (`recovered_size_only`), and a CRC64 question that merely failed is `failed`, not this.
 
 **Before the first production use.**
 The stand-in answers for S3 in the tests, so one multipart object is assembled under object lock on the real bucket by the owner, on a scratch prefix of `nm099999`, with the calls this path makes, including a completion with a deliberately wrong CRC-64/NVME that S3 must refuse; the command is in nemarOrg/nemar-cli#2900's pull request.
