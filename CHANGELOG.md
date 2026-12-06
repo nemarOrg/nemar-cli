@@ -13,6 +13,41 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+**What a script can observe.**
+Three changes reach a script's exit status, all from the deposit-path epic (#2911):
+
+- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1; it printed `Error: Not authenticated` and exited 0 (#2918).
+- `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: on a failed data copy, a failed size check, or a git-annex branch GitHub refused (#2944).
+- An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
+
+### Changed
+
+- **An upload or a push checks every annexed file's size at the S3 remote before it completes (#2924, #2940, #2953; #1934, #941).**
+  The copy lists the dataset's own prefix once before it copies, and a file the location log records at the remote that the listing shows at another size, or not at all, is withdrawn from the log and sent again, once per run.
+  After the copy the prefix is listed again; a file still not there at the size its annex key declares fails the run with `S3 upload failed the size check:` (`S3 push failed` from `nemar dataset push` and `update`), names the file with both sizes, and asks the person to write to support@nemar.org, since re-running will not repair it.
+  Nothing is pushed to GitHub after a failed size check.
+  After the remote is set up, the copy asks S3 only for object writes and `ListObjectsV2` of `<id>/objects/`: no `HeadObject`, no `git annex copy` without `--fast`, no `fsck --from`; whether a recorded key is at the remote is decided by that one listing (ADR 0169, "Recorded keys are judged by one listing of the dataset's prefix", which replaces ADR 0094's check of recorded files and leaves its save-step skip standing).
+  A credential that may list only its own prefix is then enough for every upload and push after set-up; narrowing the session policy is ADR 0165 ("Session credentials list only their own prefix", proposed, the owner's decision), and this release does not change it.
+  The only skip is the six-hour size-check stamp, for an upload with nothing to copy; the recorded-check stamp is retired.
+  A push with AWS credentials from the environment rather than NEMAR's says that object sizes were NOT checked, and why.
+- **`nemar dataset update` copies through the push path and stops before the pull request on failure (#2944).**
+  It asks for upload credentials, sets up `nemar-s3` and checks NEMAR vouches for it before it creates the branch; a failure there exits 1 with no commit made.
+  A 403 on the credentials request (a contributor without write access) still opens the pull request, without the data.
+  After the commit, a failed copy or a refused branch or git-annex branch exits 1, keeps the update committed on its branch, and prints the `nemar dataset push --pr` command that finishes it, with the title and body saved in the git directory.
+- **The update banner names the update command for the installation (#2916).**
+  `bun install -g nemar-cli@latest`, `npm install -g nemar-cli@latest` or `bunx nemar-cli@latest`, declared once in `shared/cli-update.ts` and read by the CLI and the Worker; the old `bun update -g nemar-cli` stays inside the caret range Bun recorded and never crosses a minor version.
+
+### Fixed
+
+- **A refused git-annex branch fails the upload's push step (#2917).**
+  `Main branch pushed, but the git-annex branch was not` now stops the upload with exit 1 and no stamp, so a re-run pushes the branch; a resumed upload checks that a branch an earlier run pushed is still on GitHub.
+- **A corrupt `config.json` is reported before any command runs (#2914).**
+  The two lines name the file, what is wrong with it, and how to move it aside; every command but `nemar doctor` and `nemar completion bash|zsh|fish` exits 1, and no command reports it as a network failure any more.
+- **A file that outlasts a credential lease is named (#2943).**
+  After two refusals with nothing delivered, the copy names the largest pending file with its size and the lease length (`The upload credential expired during the copy twice in a row with no file delivered`), or says how far into the lease the refusal came, or that the clock looks wrong; the credentials line states the lease (`Upload credentials received (expires in 2 h)`).
+
 ## 0.10.72 - 2026-12-06
 
 **Deploy note.**
