@@ -43,6 +43,8 @@ import {
 const CLI_VERSION = "0.10.70";
 const PAT = "collab-standin-token";
 const OWNER_KEY = "collabinvite-owner-key-0123456789abcdef0123456";
+const INVITEE_KEY = "collabinvite-invitee-key-0123456789abcdef01234";
+const STRANGER_KEY = "collabinvite-stranger-key-0123456789abcdef0123";
 const OWNER_LOGIN = "c1-owner-";
 const INVITEE_LOGIN = "c1-invitee-";
 const INVITEE_GITHUB_ID = 900_001;
@@ -91,34 +93,56 @@ beforeEach(async () => {
   dataset = nextTestDatasetId();
   ownerId = addUser("c1-owner", OWNER_LOGIN);
   inviteeId = addUser("c1-invitee", INVITEE_LOGIN);
-  db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
-    ownerId,
-    await hashApiKey(OWNER_KEY),
-    OWNER_KEY.slice(0, 8),
-  );
+  for (const [userId, key] of [
+    [ownerId, OWNER_KEY],
+    [inviteeId, INVITEE_KEY],
+    [addUser("c1-stranger", "c1-stranger-"), STRANGER_KEY],
+  ] as const) {
+    db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
+      userId,
+      await hashApiKey(key),
+      key.slice(0, 8),
+    );
+  }
   db.query(
     `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, visibility, status)
      VALUES (?, 'Collaborator Fixture', ?, ?, 0, 'private', 'active')`,
   ).run(dataset, ownerId, `nemarDatasets/${dataset}`);
 });
 
-function call(method: "GET" | "POST", path: string, body?: unknown): Promise<Response> {
-  return app.request(
+/** Every answer of these routes that was checked for a leaked template placeholder. */
+let answersChecked = 0;
+
+async function call(
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+  key: string = OWNER_KEY,
+): Promise<Response> {
+  const res = await app.request(
     `/datasets/${dataset}${path}`,
     {
       method,
       headers: {
         "content-type": "application/json",
         "X-CLI-Version": CLI_VERSION,
-        Authorization: `Bearer ${OWNER_KEY}`,
+        Authorization: `Bearer ${key}`,
       },
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
     },
     { DB: realD1(db), ENVIRONMENT: "test", GITHUB_ADMIN_PAT: PAT } as Bindings,
   );
+  // No answer may show a person a template: "{date}" is a sentence nobody filled.
+  const said = (await res.clone().json()) as { message?: unknown; error?: unknown };
+  for (const text of [said.message, said.error]) {
+    if (typeof text === "string") expect(text).not.toMatch(/[{}]/);
+  }
+  answersChecked++;
+  return res;
 }
 
-const invite = (username = "c1-invitee") => call("POST", "/invite", { username });
+const invite = (username = "c1-invitee", key: string = OWNER_KEY) =>
+  call("POST", "/invite", { username }, key);
 
 interface Answer {
   error?: string;
@@ -298,7 +322,8 @@ describe("POST /datasets/:id/invite, a first invitation", () => {
       expect(grant()).toEqual(NOTHING);
       expect(res.status).toBe(refusal.http);
       expect(body.code).toBe(refusal.code);
-      expect(body.error).toBe(refusal.code);
+      // A released CLI prints `error`, so it holds the sentence; the word is in `code`.
+      expect(body.error).toBe(refusal.sentence);
       expect(body.message).toBe(refusal.sentence);
     });
   }
@@ -506,7 +531,7 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
 
     expect(res.status).toBe(409);
     expect(body).toMatchObject({
-      error: "already_accepted",
+      error: accountCopy("collaborator.invite.already_accepted"),
       code: "already_accepted",
       message: accountCopy("collaborator.invite.already_accepted"),
       github_state: "accepted",
@@ -698,6 +723,33 @@ describe("GitHub cannot be read: 503, nothing sent, nothing written", () => {
       arrange: () => {
         github.fillInvitations(dataset, GRANT_LIST_MAX_PAGES * 100);
       },
+      detail: "collaborator_list_too_long",
+    },
+    // A damaged entry is never read with a default: "not expired" and "no date" are both guesses
+    // that would turn the invitee's expired invitation into an open one.
+    {
+      name: "the invitee's invitation has no `expired` field",
+      arrange: () => {
+        Reflect.deleteProperty(github.invitations(dataset)[0] as object, "expired");
+      },
+    },
+    {
+      name: "the invitee's invitation has a `created_at` that is not a time",
+      arrange: () => {
+        Object.assign(github.invitations(dataset)[0] as object, { created_at: "not a time" });
+      },
+    },
+    {
+      name: "an invitation's invitee is an object without a login or an id",
+      arrange: () => {
+        Object.assign(github.invitations(dataset)[0] as object, { invitee: {} });
+      },
+    },
+    {
+      name: "every request is answered 401, and a fresh token changes nothing",
+      arrange: () => {
+        github.unauthorized = 1_000;
+      },
     },
   ];
 
@@ -712,7 +764,7 @@ describe("GitHub cannot be read: 503, nothing sent, nothing written", () => {
 
       expect(res.status).toBe(503);
       expect(body).toMatchObject({
-        error: "github_unavailable",
+        error: accountCopy("collaborator.invite.github_unavailable"),
         code: "github_unavailable",
         message: accountCopy("collaborator.invite.github_unavailable"),
         github_state: null,
@@ -737,6 +789,14 @@ describe("GitHub cannot be read: 503, nothing sent, nothing written", () => {
       });
     }, 15_000);
   }
+
+  test("an open invitation with a `created_at` that is not a time is unreadable too: no answer is built from it", async () => {
+    github.addInvitation(dataset, INVITEE_LOGIN);
+    Object.assign(github.invitations(dataset)[0] as object, { created_at: "" });
+    const res = await invite();
+    expect(res.status).toBe(503);
+    expect(grant()).toEqual(NOTHING);
+  });
 
   test("with no record yet, an unreadable GitHub leaves none", async () => {
     github.listStatus.collaborators = 500;
@@ -766,8 +826,191 @@ describe("GitHub cannot be read: 503, nothing sent, nothing written", () => {
   });
 });
 
+describe("what the lists hold besides the person asked about", () => {
+  test("an invitation whose invitee is null (a deleted GitHub account) is passed over", async () => {
+    seedExistingGrant();
+    github.addInvitation(dataset, INVITEE_LOGIN, { expired: true });
+    github.fillInvitations(dataset, 1);
+    Object.assign(github.invitations(dataset)[0] as object, { invitee: null });
+
+    const res = await invite();
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as Answer).code).toBe("resent");
+    expect(writes()).toEqual(["DELETE", "PUT"]);
+  });
+
+  test("a stale token is refreshed once on a 401 and the invite goes through", async () => {
+    github.unauthorized = 1;
+    const res = await invite();
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as Answer).code).toBe("sent");
+    // The first read's two requests, one of them asked again, then the PUT and the second read.
+    expect(github.requests).toHaveLength(6);
+    expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
+  });
+
+  test("the PUT is answered 401: unavailable, nothing recorded", async () => {
+    github.onRequest = (r) => {
+      if (r.method === "PUT") github.unauthorized = 1;
+    };
+    const res = await invite();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as Answer).code).toBe("github_unavailable");
+    expect(grant()).toEqual(NOTHING);
+  });
+});
+
+describe("a direct collaborator whose role is below write does not have the grant", () => {
+  for (const withRow of [false, true]) {
+    test(`a 'read' collaborator, ${withRow ? "with" : "without"} a record: the role is raised, then read back, then recorded`, async () => {
+      if (withRow) seedExistingGrant();
+      github.addCollaborator(dataset, INVITEE_LOGIN, "read");
+
+      const res = await invite();
+      const body = (await res.json()) as Answer;
+
+      expect(res.status).toBe(200);
+      expect(body).toMatchObject({ code: "already_accepted", github_state: "accepted" });
+      expect(writes()).toEqual(["PUT"]);
+      expect(github.collaborators(dataset).map((c) => c.role_name)).toEqual(["write"]);
+      expect(github.invitations(dataset)).toEqual([]);
+      expect(grant()).toMatchObject({
+        rows: [{ github_state: "accepted", github_user_id: INVITEE_GITHUB_ID }],
+        s3: 1,
+      });
+    });
+
+    test(`a 'read' collaborator, ${withRow ? "with" : "without"} a record, whose role GitHub will not raise: nothing new is recorded`, async () => {
+      if (withRow) seedExistingGrant();
+      github.addCollaborator(dataset, INVITEE_LOGIN, "read");
+      github.put = { kind: "refuse", status: 422, body: { message: "Validation Failed" } };
+
+      const res = await invite();
+      const body = (await res.json()) as Answer;
+
+      expect(res.status).toBe(502);
+      expect(body.code).toBe("github_refused");
+      expect(writes()).toEqual(["PUT"]);
+      expect(github.collaborators(dataset).map((c) => c.role_name)).toEqual(["read"]);
+      if (withRow) {
+        // Kept, and not stamped: none of the four states says "on the repository without push".
+        expect(grant()).toMatchObject({
+          rows: [{ granted_at: SEEDED_AT, github_state: null, github_checked_at: null }],
+          s3: 1,
+        });
+      } else {
+        expect(grant()).toEqual(NOTHING);
+      }
+    });
+  }
+
+  for (const role of ["triage", "write", "maintain", "admin"] as const) {
+    test(`a '${role}' collaborator ${role === "triage" ? "cannot push either: the PUT is sent" : "can push: nothing is sent"}`, async () => {
+      github.addCollaborator(dataset, INVITEE_LOGIN, role);
+      const res = await invite();
+      expect(res.status).toBe(200);
+      expect(writes()).toEqual(role === "triage" ? ["PUT"] : []);
+    });
+  }
+});
+
+describe("who may grant, and to whom: refused before GitHub is asked", () => {
+  // GitHub is arranged to show access in every case, so a guard that let the call through would
+  // record a grant at once and without a single write to catch it by. What is asserted is that
+  // GitHub was not even asked.
+  const untouched = () => {
+    expect(github.requests).toEqual([]);
+    expect(grant()).toEqual(NOTHING);
+  };
+  const approveAs = (key: string) =>
+    call("POST", "/access-requests/c1-invitee/approve", undefined, key);
+
+  beforeEach(() => {
+    github.addCollaborator(dataset, INVITEE_LOGIN);
+    seedAccessRequest();
+  });
+
+  test("someone who is not the owner invites: 403", async () => {
+    const res = await invite("c1-invitee", STRANGER_KEY);
+    expect(res.status).toBe(403);
+    untouched();
+  });
+
+  test("someone who is not the owner approves: 403, the request stays pending", async () => {
+    const res = await approveAs(STRANGER_KEY);
+    expect(res.status).toBe(403);
+    untouched();
+    expect(requestStatus()).toBe("pending");
+  });
+
+  test("the requester approves their own request: 403, the request stays pending", async () => {
+    const res = await approveAs(INVITEE_KEY);
+    expect(res.status).toBe(403);
+    untouched();
+    expect(requestStatus()).toBe("pending");
+  });
+
+  test("the requester invites themselves: 403", async () => {
+    const res = await invite("c1-invitee", INVITEE_KEY);
+    expect(res.status).toBe(403);
+    untouched();
+  });
+
+  for (const status of ["pending", "verified", "revoked"] as const) {
+    test(`an invitee whose account is '${status}': refused by invite and by approve`, async () => {
+      // A `pending` account cannot hold a verified email (a trigger refuses the row).
+      db.query("UPDATE users SET status = ?, email_verified = ? WHERE id = ?").run(
+        status,
+        status === "pending" ? 0 : 1,
+        inviteeId,
+      );
+
+      const invited = await invite();
+      expect(invited.status).toBe(400);
+      untouched();
+
+      const approved = await approveAs(OWNER_KEY);
+      expect(approved.status).toBe(400);
+      untouched();
+      expect(requestStatus()).toBe("pending");
+    });
+  }
+
+  test("an invitee whose account is deleted: not found by invite and by approve", async () => {
+    db.query("UPDATE users SET deleted_at = datetime('now') WHERE id = ?").run(inviteeId);
+
+    const invited = await invite();
+    expect(invited.status).toBe(404);
+    untouched();
+
+    const approved = await approveAs(OWNER_KEY);
+    expect(approved.status).toBe(404);
+    untouched();
+    expect(requestStatus()).toBe("pending");
+  });
+});
+
 describe("POST /datasets/:id/access-requests/:username/approve", () => {
   const approve = () => call("POST", "/access-requests/c1-invitee/approve");
+
+  test("the request is denied while GitHub is being asked: not a grant, and the answer says it is no longer pending", async () => {
+    seedAccessRequest();
+    let denied: Response | undefined;
+    github.onRequest = async (r) => {
+      if (r.method === "PUT") denied = await call("POST", "/access-requests/c1-invitee/deny");
+    };
+
+    const res = await approve();
+    const body = (await res.json()) as Answer;
+
+    expect(denied?.status).toBe(200);
+    expect(res.status).toBe(404);
+    expect(body.error).toBe("No pending access request from 'c1-invitee'");
+    expect(requestStatus()).toBe("denied");
+    expect(grant()).toEqual(NOTHING);
+    // The PUT had already been sent: the invitation is on GitHub with no NEMAR-side grant behind it.
+    expect(github.invitations(dataset)).toHaveLength(1);
+  });
 
   test("GitHub creates the invitation: the grant is recorded and the request approved", async () => {
     seedAccessRequest();
@@ -863,6 +1106,10 @@ describe("GET /datasets/:id/collaborators", () => {
       github_login: null,
     });
   });
+});
+
+test("every answer in this file was checked for an unfilled placeholder", () => {
+  expect(answersChecked).toBeGreaterThan(60);
 });
 
 test("the state list is the four states GitHub can show, and has no word for 'could not be read'", () => {

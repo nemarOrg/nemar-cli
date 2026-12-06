@@ -97,12 +97,14 @@ export {
   reconcileCollaborators,
   removeCollaborator,
   removeCollaboratorFromAllRepos,
+  roleCanPush,
 } from "./github/collaborators";
 export type {
   CollaboratorActions,
   CollaboratorReconcileResult,
   DirectCollaborator,
   GitHubUserIdLookup,
+  GrantAuth,
   GrantWriteOutcome,
   ListRead,
   RepoInvitation,

@@ -6,6 +6,9 @@
  * collaborator grant uses, so a test can arrange a state, call the real route, and then read both
  * what the route was told and what it asked for.
  *
+ * `collaborators(repo)` and `invitations(repo)` return the stored entries themselves, so a test can
+ * damage one (remove a field, null the invitee) and the list then serves it as damaged.
+ *
  * It is deliberately the STRICT reading of what GitHub has not been measured to do: a PUT for a
  * login whose invitation has expired is refused (422) until that invitation is deleted, and a PUT
  * for a login with an open invitation answers 201 with that same invitation and sends nothing new.
@@ -78,8 +81,10 @@ export interface CollaboratorStandIn {
   garble: { collaborators?: boolean; invitations?: boolean };
   /** A status to refuse `DELETE /invitations/ID` with; the invitation stays. */
   deleteStatus?: number;
-  /** Called with each request as it arrives, before it is answered. */
-  onRequest?: (request: RecordedRequest) => void;
+  /** Called with each request as it arrives; the request is answered after it settles. */
+  onRequest?: (request: RecordedRequest) => void | Promise<void>;
+  /** Answer this many of the next requests with 401, whatever they are, then answer normally. */
+  unauthorized: number;
   /**
    * Hold every PUT until this many have arrived, then answer them in turn: two calls that both
    * read the repository before either invitation exists.
@@ -139,6 +144,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       standIn.garble = {};
       standIn.deleteStatus = undefined;
       standIn.onRequest = undefined;
+      standIn.unauthorized = 0;
       standIn.putBarrier = undefined;
       heldPuts = [];
     },
@@ -181,6 +187,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
     cutAfterFirstPage: {},
     hangAfterFirstPage: {},
     garble: {},
+    unauthorized: 0,
     fillInvitations(repo, count) {
       const filler: StandInInvitation[] = [];
       for (let n = 0; n < count; n++) {
@@ -202,7 +209,11 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       const url = new URL(req.url);
       const recorded = { method: req.method, path: url.pathname + url.search };
       standIn.requests.push(recorded);
-      standIn.onRequest?.(recorded);
+      await standIn.onRequest?.(recorded);
+      if (standIn.unauthorized > 0) {
+        standIn.unauthorized--;
+        return json({ message: "Bad credentials" }, 401);
+      }
       if (req.headers.get("authorization") !== `Bearer ${token}`) {
         return json({ message: "Bad credentials" }, 401);
       }
@@ -292,10 +303,13 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
           );
         }
         if (!found) return json({ message: "Not Found" }, 404);
-        if (list(collaborators, repo).some((c) => c.id === found[1])) {
+        const already = list(collaborators, repo).find((c) => c.id === found[1]);
+        if (already) {
+          // As GitHub does for an existing collaborator: the role is set, and nobody is mailed.
+          already.role_name = "write";
           return new Response(null, { status: 204 });
         }
-        const prior = list(invitations, repo).find((i) => i.invitee.id === found[1]);
+        const prior = list(invitations, repo).find((i) => i.invitee?.id === found[1]);
         if (prior?.expired) {
           return json(
             { message: "Validation Failed (stand-in: an expired invitation is in the way)" },

@@ -28,11 +28,6 @@ export const COLLABORATOR_GITHUB_STATES = ["accepted", "pending", "expired", "ab
 export type CollaboratorGithubState = (typeof COLLABORATOR_GITHUB_STATES)[number];
 export const collaboratorGithubStateSchema = z.enum(COLLABORATOR_GITHUB_STATES);
 
-/** The states in which GitHub confirms the grant exists or is on its way. */
-export function isConfirmedOnGithub(state: CollaboratorGithubState): boolean {
-  return state === "accepted" || state === "pending";
-}
-
 /**
  * Every answer `POST /datasets/:id/invite` and the access-request approve route give about the
  * GitHub side of a grant, as the response's `code`.
@@ -86,6 +81,28 @@ export const COLLABORATOR_INVITE_REFUSAL_STATUS = {
  */
 export const INVITATIONS_LIST_FORBIDDEN = "invitations_list_forbidden";
 
+/**
+ * The machine detail on a `github_unavailable` answer when the repository's collaborators or
+ * invitations run past the pages NEMAR reads: nobody can be invited to that repository until
+ * entries are removed on GitHub, and no retry changes that either.
+ */
+export const COLLABORATOR_LIST_TOO_LONG = "collaborator_list_too_long";
+
+/**
+ * The codes a non-2xx answer can carry (`already_accepted` only as the 409). On these the body's
+ * `error` holds the SENTENCE, as it did before the codes existed, because a released CLI prints
+ * `error`; the word is in `code`. The one exception is `user_no_github`, whose `error` has always
+ * been that word.
+ */
+export const COLLABORATOR_INVITE_REFUSAL_CODES: readonly string[] = [
+  "already_accepted",
+  "github_unavailable",
+  "github_refused",
+  "github_handle_not_found",
+  "github_handle_changed",
+  "user_no_github",
+] satisfies readonly CollaboratorInviteCode[];
+
 /** The body of an invite or approve answer about a grant. */
 export const collaboratorInviteResponseSchema = z
   .object({
@@ -94,7 +111,7 @@ export const collaboratorInviteResponseSchema = z
     /** What the last complete read of GitHub showed; null when none completed. */
     github_state: collaboratorGithubStateSchema.nullable(),
     dataset_id: z.string(),
-    /** Set on a refusal, equal to `code`, for a client that reads `error`. */
+    /** Set on a refusal: the sentence again (the word, for `user_no_github`), for a client that reads `error`. */
     error: z.string().optional(),
     detail: z.string().optional(),
   })

@@ -18,6 +18,7 @@ import {
 } from "../../../../shared/contract/collaborators.js";
 import { authMiddleware } from "../../middleware/auth";
 import {
+  AccessRequestNotPendingError,
   type CollaboratorGrantAnswer,
   GrantRecordError,
   ensureCollaboratorGrant,
@@ -32,14 +33,15 @@ import type { DatasetsRouter } from "./shared";
 /**
  * The body of an invite or approve answer about a grant: the typed outcome of
  * `ensureCollaboratorGrant`, whose sentence comes from shared/contract/account-copy.ts. A refusal
- * also carries `error`, equal to `code`, for a client that reads that field.
+ * carries that sentence in `error` as well as in `message`, and the word in `code`: a released CLI
+ * prints `error`, which held a sentence on these routes before the codes existed.
  */
 function grantBody(
   grant: CollaboratorGrantAnswer,
   extra: Record<string, string>,
 ): Record<string, unknown> {
   return {
-    ...(grant.status === 200 ? {} : { error: grant.code }),
+    ...(grant.status === 200 ? {} : { error: grant.message }),
     code: grant.code,
     message: grant.message,
     github_state: grant.githubState,
@@ -502,6 +504,11 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
         accessType: "requested",
       });
     } catch (error) {
+      // Denied (or approved) by someone else while GitHub was being asked: the
+      // same answer as a request that was not pending to begin with.
+      if (error instanceof AccessRequestNotPendingError) {
+        return c.json({ error: `No pending access request from '${username}'` }, 404);
+      }
       if (!(error instanceof GrantRecordError)) throw error;
       // GitHub confirmed the grant but the database write failed; the request
       // stays pending and a retry is safe (the grant is idempotent).

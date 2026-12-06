@@ -392,12 +392,16 @@ export async function reconcileCollaborators(
 // asked" into an answer about the repository.
 // ============================================================================
 
-/** The bounds of one read for a waiting person, as `validateGitHubUsername` keeps them. */
+/** A read is tried twice, with a short sleep between; both attempts and the sleep share one bound. */
 const GRANT_READ_ATTEMPTS = 2;
-const GRANT_READ_RETRY_DELAY_MS = 500;
-const GRANT_READ_MAX_WAIT_MS = 2_000;
-/** One request (a read with its one retry, or a write) may take this long. */
-export const GRANT_REQUEST_TIMEOUT_MS = 4_000;
+const GRANT_READ_RETRY_DELAY_MS = 250;
+const GRANT_READ_MAX_WAIT_MS = 1_000;
+/**
+ * One request (a read with its one retry and the sleep between, or a write) may take this long.
+ * The abort signal is made once per request and the transport reuses it across attempts, so this
+ * is a bound on the whole request, not on each attempt.
+ */
+export const GRANT_REQUEST_TIMEOUT_MS = 2_500;
 
 /**
  * The most pages of one list that are read: 500 entries. A dataset repository has a handful of
@@ -409,20 +413,38 @@ export const GRANT_LIST_MAX_PAGES = 5;
 const GRANT_LIST_PAGE_SIZE = 100;
 
 /**
+ * The token a grant's GitHub conversation runs under. `refresh` mints a new one after a 401 (a
+ * stale installation token); the new token replaces `token` for every later request.
+ */
+export interface GrantAuth {
+  token: string;
+  refresh?: () => Promise<string>;
+}
+
+function refresher(auth: GrantAuth): (() => Promise<string>) | undefined {
+  const refresh = auth.refresh;
+  if (!refresh) return undefined;
+  return async () => {
+    auth.token = await refresh();
+    return auth.token;
+  };
+}
+
+/**
  * A list read to its last page, or the reason it was not. `status` is the HTTP status that stopped
- * it, or null when no answer arrived (a network error, a timeout, a body that would not parse, the
- * page cap).
+ * it, or null when no answer arrived (a network error, a timeout, a body that would not parse, a
+ * malformed entry, the page cap). `tooLong` marks the page cap.
  */
 export type ListRead<T> =
   | { complete: true; items: T[] }
-  | { complete: false; status: number | null; detail: string };
+  | { complete: false; status: number | null; detail: string; tooLong?: true };
 
 /** A repository invitation, as `GET /repos/ORG/REPO/invitations` lists it. */
 export interface RepoInvitation {
   id: number;
   login: string;
   userId: number;
-  /** GitHub's ISO 8601 creation time. */
+  /** GitHub's ISO 8601 creation time; always one `Date.parse` reads. */
   createdAt: string;
   expired: boolean;
 }
@@ -432,16 +454,20 @@ function grantSignal(deadline: AbortSignal | undefined): AbortSignal {
   return deadline ? AbortSignal.any([perRequest, deadline]) : perRequest;
 }
 
+/** What `pick` says about an entry that is well formed and concerns no account. */
+const SKIP = Symbol("skip");
+
 /**
- * Read every page of a list. Complete means: every page answered 2xx with a JSON array, and the
- * last one read held fewer than a full page. Anything else is incomplete, whatever was read before
- * it: half a list would show a person as absent who is on the page that failed.
+ * Read every page of a list. Complete means: every page answered 2xx with a JSON array of
+ * well-formed entries, and the last one read held fewer than a full page. Anything else is
+ * incomplete, whatever was read before it: half a list would show a person as absent who is on the
+ * page that failed. A 401 is answered once with a fresh token when the caller can mint one.
  */
 async function readWholeList<Raw, T>(
   what: string,
   path: string,
-  pat: string,
-  pick: (raw: Raw) => T | null,
+  auth: GrantAuth,
+  pick: (raw: Raw) => T | typeof SKIP | null,
   deadline: AbortSignal | undefined,
 ): Promise<ListRead<T>> {
   const out: T[] = [];
@@ -451,12 +477,13 @@ async function readWholeList<Raw, T>(
     try {
       response = await githubFetchWithRetry(
         `${GITHUB_API()}${path}${separator}per_page=${GRANT_LIST_PAGE_SIZE}&page=${page}`,
-        { headers: ghHeaders(pat), signal: grantSignal(deadline) },
+        { headers: ghHeaders(auth.token), signal: grantSignal(deadline) },
         {
           kind: "interactive",
           maxAttempts: GRANT_READ_ATTEMPTS,
           delayMs: GRANT_READ_RETRY_DELAY_MS,
           maxThrottleMs: GRANT_READ_MAX_WAIT_MS,
+          refreshTokenOn401: refresher(auth),
         },
       );
     } catch (e) {
@@ -481,11 +508,12 @@ async function readWholeList<Raw, T>(
     }
     for (const raw of items) {
       const item = pick(raw as Raw);
-      // An entry without the fields a match needs cannot be skipped: it may be the person asked about.
+      // An entry without the fields a match needs cannot be passed over: it may be the person
+      // asked about, and guessing a missing field would invent a state.
       if (item === null) {
         return { complete: false, status: null, detail: `${what} page ${page}: malformed entry` };
       }
-      out.push(item);
+      if (item !== SKIP) out.push(item);
     }
     if (items.length < GRANT_LIST_PAGE_SIZE) return { complete: true, items: out };
   }
@@ -493,24 +521,31 @@ async function readWholeList<Raw, T>(
     complete: false,
     status: null,
     detail: `${what}: more than ${GRANT_LIST_MAX_PAGES} pages`,
+    tooLong: true,
   };
+}
+
+/** True when a direct collaborator's role lets them push (write, maintain or admin). */
+export function roleCanPush(roleName: string): boolean {
+  return roleRank(roleName) >= ROLE_RANK.push;
 }
 
 /** A repository's direct collaborators with their account ids, read to the last page or not at all. */
 export function readDirectCollaborators(
   repo: string,
-  pat: string,
+  auth: GrantAuth,
   deadline?: AbortSignal,
 ): Promise<ListRead<DirectCollaborator & { id: number }>> {
   return readWholeList(
     "collaborators",
     `/repos/${ORG_NAME}/${encodeURIComponent(repo)}/collaborators?affiliation=direct`,
-    pat,
-    (c: { login?: unknown; id?: unknown; role_name?: unknown }) =>
+    auth,
+    (c: { login?: unknown; id?: unknown; role_name?: unknown } | null) =>
       typeof c?.login === "string" && typeof c.id === "number"
         ? {
             login: c.login,
             id: c.id,
+            // As `listDirectCollaborators` reads a missing role: the lowest one.
             role_name: typeof c.role_name === "string" ? c.role_name : "read",
           }
         : null,
@@ -522,33 +557,43 @@ export function readDirectCollaborators(
  * A repository's invitations, open and expired, read to the last page or not at all. Needs the
  * installation's repository Administration permission; without it GitHub answers 403, which comes
  * back as `{ complete: false, status: 403 }`.
+ *
+ * An entry must say who it is for, when it was made and whether it expired: `expired` that is not
+ * a boolean or a `created_at` that is not a time makes the read incomplete, because reading either
+ * as a default would report an expired invitation as open. The one entry that is passed over is an
+ * invitation whose `invitee` is null, which is what GitHub shows for a deleted account: it is
+ * nobody's invitation.
  */
 export function listRepoInvitations(
   repo: string,
-  pat: string,
+  auth: GrantAuth,
   deadline?: AbortSignal,
 ): Promise<ListRead<RepoInvitation>> {
   return readWholeList(
     "invitations",
     `/repos/${ORG_NAME}/${encodeURIComponent(repo)}/invitations`,
-    pat,
-    (i: {
-      id?: unknown;
-      invitee?: { login?: unknown; id?: unknown } | null;
-      created_at?: unknown;
-      expired?: unknown;
-    }) =>
-      typeof i?.id === "number" &&
-      typeof i.invitee?.login === "string" &&
-      typeof i.invitee.id === "number"
-        ? {
-            id: i.id,
-            login: i.invitee.login,
-            userId: i.invitee.id,
-            createdAt: typeof i.created_at === "string" ? i.created_at : "",
-            expired: i.expired === true,
-          }
-        : null,
+    auth,
+    (
+      i: {
+        id?: unknown;
+        invitee?: { login?: unknown; id?: unknown } | null;
+        created_at?: unknown;
+        expired?: unknown;
+      } | null,
+    ) => {
+      if (i === null || typeof i !== "object" || typeof i.id !== "number") return null;
+      if (i.invitee === null) return SKIP;
+      if (typeof i.invitee?.login !== "string" || typeof i.invitee.id !== "number") return null;
+      if (typeof i.expired !== "boolean") return null;
+      if (typeof i.created_at !== "string" || Number.isNaN(Date.parse(i.created_at))) return null;
+      return {
+        id: i.id,
+        login: i.invitee.login,
+        userId: i.invitee.id,
+        createdAt: i.created_at,
+        expired: i.expired,
+      };
+    },
     deadline,
   );
 }
@@ -561,7 +606,7 @@ export type GrantWriteOutcome =
 async function grantWrite(
   method: "PUT" | "DELETE",
   path: string,
-  pat: string,
+  auth: GrantAuth,
   body: unknown,
   deadline: AbortSignal | undefined,
 ): Promise<GrantWriteOutcome> {
@@ -570,7 +615,7 @@ async function grantWrite(
     // the caller reads GitHub back after any outcome, which is what decides.
     const response = await fetch(`${GITHUB_API()}${path}`, {
       method,
-      headers: { ...ghHeaders(pat), "Content-Type": "application/json" },
+      headers: { ...ghHeaders(auth.token), "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: grantSignal(deadline),
     });
@@ -585,13 +630,13 @@ async function grantWrite(
 export function deleteRepoInvitation(
   repo: string,
   invitationId: number,
-  pat: string,
+  auth: GrantAuth,
   deadline?: AbortSignal,
 ): Promise<GrantWriteOutcome> {
   return grantWrite(
     "DELETE",
     `/repos/${ORG_NAME}/${encodeURIComponent(repo)}/invitations/${invitationId}`,
-    pat,
+    auth,
     undefined,
     deadline,
   );
@@ -607,14 +652,14 @@ export function deleteRepoInvitation(
 export function putPushCollaborator(
   repo: string,
   login: string,
-  pat: string,
+  auth: GrantAuth,
   deadline?: AbortSignal,
 ): Promise<GrantWriteOutcome> {
   assertGitHubLogin(login);
   return grantWrite(
     "PUT",
     `/repos/${ORG_NAME}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(login)}`,
-    pat,
+    auth,
     { permission: "push" },
     deadline,
   );
@@ -641,12 +686,12 @@ export type GitHubUserIdLookup =
 
 /**
  * `GET /users/LOGIN`, for its numeric id, under the caller's deadline. Like
- * `validateGitHubUsername`, 404 is the only not-found: a 403, a 429, a 5xx or a thrown error is no
- * evidence about the account.
+ * `validateGitHubUsername`, 404 is the only not-found: a 401, a 403, a 429, a 5xx or a thrown error
+ * is no evidence about the account.
  */
 export async function lookupGitHubUserId(
   login: string,
-  pat: string,
+  auth: GrantAuth,
   deadline?: AbortSignal,
 ): Promise<GitHubUserIdLookup> {
   if (!GITHUB_LOGIN_CHARS_RE.test(login)) return { status: "not_found" };
@@ -654,12 +699,13 @@ export async function lookupGitHubUserId(
   try {
     response = await githubFetchWithRetry(
       `${GITHUB_API()}/users/${encodeURIComponent(login)}`,
-      { headers: ghHeaders(pat), signal: grantSignal(deadline) },
+      { headers: ghHeaders(auth.token), signal: grantSignal(deadline) },
       {
         kind: "interactive",
         maxAttempts: GRANT_READ_ATTEMPTS,
         delayMs: GRANT_READ_RETRY_DELAY_MS,
         maxThrottleMs: GRANT_READ_MAX_WAIT_MS,
+        refreshTokenOn401: refresher(auth),
       },
     );
   } catch (e) {
