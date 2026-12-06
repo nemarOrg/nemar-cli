@@ -6737,8 +6737,13 @@ What an applied run records (ADR 0164):
   and a digest of the set it found unrecoverable. An import's finalize registers
   a mirror with missing keys only when the keys the bucket lacks are exactly that
   set; a key this run did not reach (--limit) or whose copy failed is not in it,
-  so run again until nothing fails. A read-only run records nothing, and no
-  other dataset has a report: every deposit that is not a mirror needs every key.
+  so run again until nothing fails. Neither is an object above 5 GB that the
+  source holds and this command cannot prove (no pin): the source has it, so it
+  is never counted as missing at the source. The report is bound to the tree it
+  measured, so a report of an earlier snapshot does not cover a later one. A
+  read-only run records nothing, and no other dataset has a report: every deposit
+  that is not a mirror needs every key. The report is your recorded statement of
+  what this run found, audited under your account.
 
 Registering what it recovers:
   this writes no location log. Run \`nemar admin rework annex key-registration <id>
