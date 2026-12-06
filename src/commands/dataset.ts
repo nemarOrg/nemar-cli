@@ -199,6 +199,7 @@ import { checkDownloadPrerequisites, checkPrerequisites } from "../lib/git-annex
 import {
   type ExpectedRemotes,
   expectedFromS3Config,
+  listedPlaceProblem,
   verifyExpectedRemotes,
 } from "../lib/git-annex/remote-verify.js";
 import {
@@ -6141,6 +6142,13 @@ Examples:
                 prefix: pushCreds.s3.prefix,
                 expectedPrefix: datasetObjectsPrefix(datasetIdForRenewal),
               }),
+              // The remote this push selected must store to the place that is listed, or its
+              // location log would be reconciled with a listing of somewhere else.
+              checkPlace: () =>
+                listedPlaceProblem(cwd, remoteName, {
+                  bucket: pushCreds.s3.bucket,
+                  prefix: pushCreds.s3.prefix,
+                }),
               datasetId: datasetIdForRenewal,
             });
             if (!copied.success) {

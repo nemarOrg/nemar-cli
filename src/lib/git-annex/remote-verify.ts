@@ -468,6 +468,46 @@ async function mismatch(
 }
 
 /**
+ * Why the S3 special remote `name` may not store its objects where a listing of `listed` looks, or
+ * null when this clone's git-annex branch records it there: the `bucket` and `fileprefix` on the
+ * `remote.log` line of the uuid this clone has enabled for `name`, against `listed`'s bucket and
+ * prefix. A configuration that cannot be read (no enabled uuid, no `remote.log`, no line or no
+ * bucket for the uuid, a remote that is not S3) is a reason too: nothing then shows the two are one
+ * place. Unlike {@link verifyExpectedRemotes} this asks on every git-annex version, verified remote
+ * or not. The reason names both places.
+ */
+export async function listedPlaceProblem(
+  path: string,
+  name: string,
+  listed: { bucket: string; prefix: string },
+): Promise<string | null> {
+  const listedPrefix = `${listed.prefix.replace(/\/+$/, "")}/`;
+  const listedAt = `s3://${listed.bucket}/${listedPrefix}`;
+  const unreadable = (why: string) =>
+    `the configuration of ${name} could not be read (${why}), so nothing shows that the listing of ${listedAt} is of the place ${name} stores to`;
+  const uuid = (
+    await runCommand(["git", "config", "--get", `remote.${name}.annex-uuid`], { cwd: path })
+  ).stdout.trim();
+  if (!uuid) return unreadable("it has no uuid in this clone's git config");
+  let remoteLog: string;
+  try {
+    remoteLog = await remoteLogAt(path, "refs/heads/git-annex");
+  } catch (error) {
+    return unreadable(error instanceof Error ? error.message : String(error));
+  }
+  const fields = remoteLogFields(remoteLog, uuid);
+  if (!fields)
+    return unreadable(`this clone's git-annex branch records no configuration for ${uuid}`);
+  if (fields.get("type") !== "S3")
+    return unreadable(`it is not an S3 remote (type ${fields.get("type") ?? "unset"})`);
+  const bucket = fields.get("bucket");
+  if (!bucket) return unreadable("its recorded configuration names no bucket");
+  const fileprefix = fields.get("fileprefix") ?? "";
+  if (bucket === listed.bucket && fileprefix === listedPrefix) return null;
+  return `${name} stores its objects at s3://${bucket}/${fileprefix} and the listing would be of ${listedAt}, which is another place`;
+}
+
+/**
  * Run `git annex verifyremote <name>` and confirm it with the nonce it prints, so git-annex lets
  * pushes and transfers through again. Only for a remote {@link verifyExpectedRemotes} matched.
  */

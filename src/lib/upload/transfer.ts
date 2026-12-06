@@ -44,7 +44,11 @@ import {
   describeAnnexSizeThreshold,
   isCaseVariantData,
 } from "../git-annex/policy.js";
-import { type ExpectedRemotes, expectedFromS3Config } from "../git-annex/remote-verify.js";
+import {
+  type ExpectedRemotes,
+  expectedFromS3Config,
+  listedPlaceProblem,
+} from "../git-annex/remote-verify.js";
 import { ensureLocalMainBranch, getCurrentBranch } from "../git-annex/repo-state.js";
 import { runCommand } from "../git-annex/run-command.js";
 import {
@@ -1594,6 +1598,15 @@ export async function copyAnnexedToRemote(args: {
    */
   inventory: ListInventory;
   /**
+   * Why the place `inventory` lists may not be where `remote` stores its objects, or null when it
+   * is; asked before every listing. Every caller whose remote and listing are configured apart (an
+   * S3 remote's `remote.log` against the backend's bucket and prefix) passes it: a log reconciled
+   * with a listing of another place records keys that were never sent there, or withdraws true
+   * records. A remote whose inventory reads its own configured store (a test's directory remote)
+   * has nothing to compare.
+   */
+  checkPlace?: () => Promise<string | null>;
+  /**
    * Whether a recent size check covers this count and target/path/key fingerprint (see
    * `isSizeCheckFresh`), so the remote is not listed again.
    */
@@ -1717,6 +1730,12 @@ export async function copyAnnexedToRemote(args: {
   const listRemote = async (
     files: number,
   ): Promise<Extract<RemoteInventory, { status: "listed" }> | { error: string }> => {
+    const misplaced = await args.checkPlace?.();
+    if (misplaced) {
+      return {
+        error: `${misplaced}: the location log of one place is not reconciled with a listing of another, so nothing was listed, recorded or withdrawn`,
+      };
+    }
     const onPage = (page: number) => args.onListing?.(files, page);
     args.onListing?.(files, 0);
     let inventory = await args.inventory(currentUploadCredentials(credentialSession), onPage);
@@ -2426,6 +2445,8 @@ export interface OpenedRemote {
    * prefix with the current lease; a test's directory remote lists its store directory.
    */
   inventory: ListInventory;
+  /** Why `inventory` may not list the place the remote stores to; see `copyAnnexedToRemote`. */
+  checkPlace?: () => Promise<string | null>;
 }
 
 export type OpenRemote = () => Promise<Step<OpenedRemote>>;
@@ -2502,6 +2523,13 @@ function openS3Remote(
         expectedPrefix: config.prefix,
         ...(testEndpoint ? { testEndpoint } : {}),
       }),
+      // The remote was just configured for this place; the check still reads what its
+      // `remote.log` records, so an enable that did not take is never reconciled against it.
+      checkPlace: () =>
+        listedPlaceProblem(absolutePath, S3_REMOTE_NAME, {
+          bucket: creds.s3.bucket,
+          prefix: creds.s3.prefix,
+        }),
     });
   };
 }
@@ -2634,6 +2662,7 @@ export async function transferAnnexedData(args: {
       skipRecordedCheck: (recordedCount: number, fingerprint: string) =>
         isRecordedCheckFresh(progress, recordedCount, fingerprint),
       inventory: opened.value.inventory,
+      checkPlace: opened.value.checkPlace,
       skipSizeCheck: (count: number, fingerprint: string) =>
         isSizeCheckFresh(progress, count, fingerprint),
       // On disk before the first byte goes out: a run killed after sending leaves no stamp
@@ -3211,6 +3240,8 @@ export async function copyAnnexedForPush(args: {
   batchMaxFiles?: number;
   /** How the remote is listed for the size check; a push has no stamp, so it lists every time. */
   inventory: ListInventory;
+  /** Why `inventory` may not list the place `remote` stores to; see `copyAnnexedToRemote`. */
+  checkPlace?: () => Promise<string | null>;
   /** Told when the remote's listing starts (`page` 0) and after each page read. */
   onListing?: (files: number, page: number) => void;
   /** Named in the advice of a failed size check. */
@@ -3248,6 +3279,7 @@ export async function copyAnnexedForPush(args: {
       onRenewRetry: args.onRenewRetry,
       onPlan: args.onPlan,
       inventory: args.inventory,
+      checkPlace: args.checkPlace,
       onListing: args.onListing,
     });
   } finally {

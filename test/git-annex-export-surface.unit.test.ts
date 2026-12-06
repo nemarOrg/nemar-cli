@@ -115,6 +115,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "expectedNemarS3Remote",
     "expectedOpenNeuroPublicRemote",
     "expectedS3Remote",
+    "listedPlaceProblem",
     "remoteLogFields",
     "s3Endpoint",
     "s3RemoteFields",
@@ -320,6 +321,9 @@ const INTERNAL_WIRING = [
   "vouchForExpectedRemotes",
   "expectedForCopy",
   "expectedFromS3Config",
+  // Whether a remote's recorded bucket and prefix are the place a size-check listing reads
+  // (#1934), asked by the upload and the push before the location log is reconciled.
+  "listedPlaceProblem",
   "wayForward",
   "configureS3RemoteArgs",
   "bucketPublicUrls",

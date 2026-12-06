@@ -22,6 +22,7 @@ import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { spawn } from "bun";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
+import { listedPlaceProblem } from "../src/lib/git-annex/remote-verify";
 import {
   type UploadProgress,
   isStepCompleted,
@@ -960,6 +961,183 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     } finally {
       standin.clearFaults();
     }
+  }, 240_000);
+
+  /** The bucket the selected remote is pointed at in the two-store tests: not the listed one. */
+  const OTHER_BUCKET = "nemar-other";
+
+  /**
+   * Point `nemar-s3` at another bucket and confirm it the way a person who trusts it would, so
+   * the push's own vouching (git-annex 10.20261113 and later) has nothing left to refuse: what
+   * stands between this remote and the listing of the backend's place is the check under test,
+   * as on a git-annex without that gate.
+   */
+  async function pointElsewhere(dir: string): Promise<void> {
+    await sh(
+      dir,
+      ["git", "annex", "enableremote", "nemar-s3", `bucket=${OTHER_BUCKET}`],
+      DUMMY_AWS,
+    );
+    await trustRemote(dir);
+    const fields = await sh(dir, ["git", "cat-file", "blob", "git-annex:remote.log"]);
+    expect(fields).toContain(`bucket=${OTHER_BUCKET}`);
+  }
+
+  /** `git annex verifyremote nemar-s3`, confirmed with its nonce; nothing on a git-annex without it. */
+  async function trustRemote(dir: string): Promise<void> {
+    const asked = spawn(["git", "annex", "verifyremote", "nemar-s3"], {
+      cwd: dir,
+      env: { ...env, ...DUMMY_AWS },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([
+      new Response(asked.stdout).text(),
+      new Response(asked.stderr).text(),
+      asked.exited,
+    ]);
+    const nonce = /--safe (\d+)/.exec(`${out}\n${err}`)?.[1];
+    if (nonce) {
+      await sh(dir, ["git", "annex", "verifyremote", "nemar-s3", "--safe", nonce], DUMMY_AWS);
+    }
+  }
+
+  /** Run git with `input` on stdin. */
+  async function gitWithInput(dir: string, args: string[], input: string): Promise<string> {
+    const p = spawn(["git", ...args], {
+      cwd: dir,
+      env,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    p.stdin.write(input);
+    p.stdin.end();
+    const [out, err, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    if (code !== 0) throw new Error(`git ${args.join(" ")}: ${err}`);
+    return out.trim();
+  }
+
+  /**
+   * Record, on this clone's git-annex branch, a later configuration of `nemar-s3` that names no
+   * bucket: what a damaged or hand-edited `remote.log` leaves. Written with git plumbing, because
+   * git-annex will not record it.
+   */
+  async function forgetBucket(dir: string): Promise<void> {
+    const uuid = await remoteUuid(dir);
+    const log = await sh(dir, ["git", "cat-file", "blob", "git-annex:remote.log"]);
+    const line = log.split("\n").find((l) => l.startsWith(`${uuid} `));
+    if (!line) throw new Error("no remote.log line for nemar-s3");
+    const later = line
+      .split(" ")
+      .filter((token) => !token.startsWith("bucket="))
+      .map((token) =>
+        token.startsWith("timestamp=") ? `timestamp=${Date.now() / 1000 + 60}s` : token,
+      )
+      .join(" ");
+    const blob = await gitWithInput(dir, ["hash-object", "-w", "--stdin"], `${log}\n${later}\n`);
+    const tree = (await sh(dir, ["git", "ls-tree", "git-annex"]))
+      .split("\n")
+      .map((entry) => (entry.endsWith("\tremote.log") ? `100644 blob ${blob}\tremote.log` : entry))
+      .join("\n");
+    const newTree = await gitWithInput(dir, ["mktree"], `${tree}\n`);
+    const commit = await sh(dir, [
+      "git",
+      "commit-tree",
+      newTree,
+      "-p",
+      "git-annex",
+      "-m",
+      "remote.log without a bucket",
+    ]);
+    await sh(dir, ["git", "update-ref", "refs/heads/git-annex", commit]);
+    await trustRemote(dir);
+  }
+  const annexBranch = (repo: string) => sh(repo, ["git", "rev-parse", "git-annex"]);
+
+  test("a remote that stores elsewhere: the listed place's objects are not recorded at it, nothing is pushed", async () => {
+    const id = "nm099966";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, bare } = await uploaded(id, { [path]: 4096 });
+    await sh(dir, ["git", "push", "-q", "origin", "main", "git-annex"]);
+    // The listed place holds the object at its size, and the log does not record it.
+    const key = await sh(dir, ["git", "annex", "lookupkey", path]);
+    await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
+    await pointElsewhere(dir);
+    const annexBefore = await annexBranch(dir);
+    const mainBefore = await mainOf(bare);
+    const bareAnnexBefore = await annexBranch(bare);
+    const putsBefore = dataPuts(id);
+
+    const r = await nemar(dir, ["dataset", "push"]);
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toMatch(/could not verify/i);
+    expect(r.log).toContain(
+      `nemar-s3 stores its objects at s3://${OTHER_BUCKET}/${id}/objects/ and the listing would be of s3://${BUCKET}/${id}/objects/, which is another place`,
+    );
+    expect(r.log).toContain("nothing was listed, recorded or withdrawn");
+    expect(await recordedAtRemote(dir)).toBe("");
+    expect(await annexBranch(dir)).toBe(annexBefore);
+    expect(dataPuts(id)).toBe(putsBefore);
+    expect(r.log).toContain("Nothing was pushed to GitHub");
+    expect(await mainOf(bare)).toBe(mainBefore);
+    expect(await annexBranch(bare)).toBe(bareAnnexBefore);
+  }, 240_000);
+
+  test("a remote that stores elsewhere: a record the listed place does not show is not withdrawn", async () => {
+    const id = "nm099967";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, bare } = await uploaded(id, { [path]: 4096 });
+    await sh(dir, ["git", "push", "-q", "origin", "main", "git-annex"]);
+    // The object lives in the other bucket, where the remote now points; the listed place lacks it.
+    const key = await objectKey(dir, id, path);
+    standin.putObject(OTHER_BUCKET, key, standin.current(BUCKET, key)?.data ?? new Uint8Array(0));
+    await deleteObject(key);
+    await pointElsewhere(dir);
+    const annexBefore = await annexBranch(dir);
+    const bareAnnexBefore = await annexBranch(bare);
+    const putsBefore = dataPuts(id);
+
+    const r = await nemar(dir, ["dataset", "push"]);
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toContain("which is another place");
+    expect(await recordedAtRemote(dir)).toBe(path);
+    expect(await annexBranch(dir)).toBe(annexBefore);
+    expect(dataPuts(id)).toBe(putsBefore);
+    expect(await annexBranch(bare)).toBe(bareAnnexBefore);
+  }, 240_000);
+
+  test("a remote whose configuration cannot be read: nothing is written", async () => {
+    const id = "nm099968";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, bare } = await uploaded(id, { [path]: 4096 });
+    await sh(dir, ["git", "push", "-q", "origin", "main", "git-annex"]);
+    // A key the listing shows whole and the log does not record: a reconcile would record it.
+    const key = await sh(dir, ["git", "annex", "lookupkey", path]);
+    await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
+    await forgetBucket(dir);
+    const annexBefore = await annexBranch(dir);
+    const bareAnnexBefore = await annexBranch(bare);
+    const putsBefore = dataPuts(id);
+
+    // The check reads this state as unreadable, naming the listed place.
+    expect(
+      await listedPlaceProblem(dir, "nemar-s3", { bucket: BUCKET, prefix: `${id}/objects` }),
+    ).toBe(
+      `the configuration of nemar-s3 could not be read (its recorded configuration names no bucket), so nothing shows that the listing of s3://${BUCKET}/${id}/objects/ is of the place nemar-s3 stores to`,
+    );
+    // On git-annex 10.20261113 such a remote also stops `git annex info`, so the push refuses
+    // before it opens the remote; either way nothing is written.
+    const r = await nemar(dir, ["dataset", "push"]);
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).not.toContain("Pushed to GitHub");
+    expect(await annexBranch(dir)).toBe(annexBefore);
+    expect(dataPuts(id)).toBe(putsBefore);
+    expect(await annexBranch(bare)).toBe(bareAnnexBefore);
   }, 240_000);
 
   test("with AWS keys from the environment the push says sizes were not checked, and lists nothing", async () => {
