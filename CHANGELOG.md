@@ -13,6 +13,18 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Added
+
+- **The release workflow can sign the processing host's deploy tag (ADR 0166, proposed; amends ADR 0154; owner decision of 2026-12-06).**
+  A new workflow, `sign-deploy-tag.yml`, starts when auto-tag completes on `main` and runs `scripts/ci/sign-deploy-tag.sh`, which signs `deploy/vX.Y.Z` on `vX.Y.Z^{commit}` with a dedicated SSH key, verifies the tag the way the host does and pushes that one ref, never forced.
+  Nothing changes until the owner has done two things by hand: stored the key as the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment (restricted to `main` first, with the public half in the repository variable `DEPLOY_SIGNING_PUBKEY`), and added the key's line to the host's anchor; the commands are in `.rules/release-and-repull.md`.
+  Without the secret the run is green with a notice and the owner signs by hand as before; a deploy tag already on origin is never replaced; the secret without the variable, or a tag that does not verify, is a red run and nothing is pushed.
+  It signs only a stable release whose tag is on origin and whose commit is on `main` with the same version in `package.json`; staging `deploy-dev/` tags and rollbacks stay the owner's.
+  What this gives up, stated in the ADR: the CI signature means "the release workflow ran on `main`", not "the owner looked", so a change to that workflow or script on `main`, or an administrator editing the environment, can use the key.
+  The host's verification is unchanged; two of its messages no longer say that only the owner signs, and its tests now cover an anchor with two signers and the removal of one.
+
 ## 0.10.72 - 2026-12-06
 
 **Deploy note.**
