@@ -24,15 +24,19 @@ A grant is never recorded on GitHub's acceptance of a request alone, and a read 
   "GitHub could not be read" is not a state: the column's CHECK refuses it and no code path maps it to `absent`.
 - **Read, act, read back.**
   The one function both routes call (`ensureCollaboratorGrant`, `backend/src/services/collaborator-grants.ts`) reads the repository's direct collaborators and invitations, each to its last page.
-  It sends nothing when GitHub already shows access or an open invitation, deletes an expired invitation, sends one PUT, and reads again.
-  That second read is the verdict: `pending` or `accepted` is recorded, whatever the PUT answered, and anything else records nothing new.
+  It sends nothing when GitHub already shows a collaborator who can push or an open invitation, deletes an expired invitation, sends one PUT, and reads again.
+  That second read is the verdict: an open invitation or a collaborator who can push is recorded, whatever the PUT answered, and anything else records nothing new.
+  A direct collaborator whose role is below write is not the grant: the PUT raises the role (GitHub mails nobody for an existing collaborator) and the read-back decides.
 - **A read is complete or it is unavailable.**
-  A non-2xx answer (403 and 404 included), a network error, a timeout, a body that does not parse, a later page that fails, or a list longer than 5 pages makes the whole read unavailable.
+  A non-2xx answer (401, 403 and 404 included), a network error, a timeout, a body that does not parse, an entry without the fields a match needs (an invitation whose `expired` is not a boolean or whose `created_at` is not a time), a later page that fails, or a list longer than 5 pages makes the whole read unavailable.
+  The one entry passed over is an invitation whose invitee is null, which is a deleted GitHub account.
   The call then answers 503 `github_unavailable`, writes nothing, and leaves an existing row untouched.
-  One deadline of 20 seconds bounds the whole GitHub conversation of a call.
+  A 401 is answered once with a freshly minted token before it counts.
+  One deadline of 12 seconds bounds the whole GitHub conversation of a call: four steps of at most 2.5 seconds each, and below the 15 seconds the website's invite form waits.
 - **The record is one batch.**
   The row (`INSERT OR IGNORE`, so a renewal keeps `granted_at` and `granted_by`), its stamp, the upload permission and the resolution of a pending access request are written together or not at all.
   The batch runs only inside an owner's or an admin's invite or approve call.
+  An approval's batch is conditional on its access request still being pending, so a request denied while GitHub was being asked is never recorded as a grant.
 - **A row that exists is kept.**
   When GitHub shows no grant after the attempt, the row stays, because it is the owner's decision, and is stamped with what was seen.
   A stamped `absent` or `expired` row still carries its NEMAR-side access; reconciling that is a separate decision.
@@ -47,15 +51,31 @@ This refines ADR 0002 (access control rides on GitHub collaboration, not a NEMAR
 ## Consequences
 
 - An owner can renew a dead invitation by inviting again, and is told which of the outcomes happened; every sentence is declared once in `shared/contract/account-copy.ts`.
+- A refusal's body carries the sentence in `error` and `message` and the word in `code`, because a released CLI prints `error`.
 - An invite costs 2 GitHub requests when nothing is sent, 5 for a first invitation and 6 for a renewal, against 1 before.
 - A call that dies between GitHub's answer and the database write leaves an invitation with no record, which is the safe direction; the next call finds it and records it.
   The same path adopts an invitation someone made by hand on GitHub, since the owner is granting that person in that call.
 - Two calls at once for one person can both send a PUT, so GitHub may mail the invitee twice; one row and one permission result. There is no lock.
 - Listing and deleting invitations needs the installation's repository Administration permission.
   A 403 on the list is a distinct, logged failure (`invitations_list_forbidden`) that records nothing.
-- **Residual:** a first invitation has no recorded id and trusts the GitHub handle on the invitee's profile.
-  A handle that a stranger registered before the first invitation is invited as if it were the person.
-- The columns go stale between calls; nothing in this decision refreshes them, and the ledger reconcile (`reconcileCollaborators`) still adds every recorded writer who is not a direct collaborator without stamping anything.
+- A repository with more than 500 direct collaborators or more than 500 invitations cannot be invited to: the call answers 503 with `collaborator_list_too_long` until entries are removed on GitHub.
+- An approval that loses a race with a denial records nothing, but its PUT may already have created an invitation on GitHub, with no NEMAR-side grant behind it.
+- A kept row whose collaborator is on the repository without push is not stamped: none of the four states describes it.
+
+Residuals, none of them closed by this decision:
+
+- **The installation permission is unconfirmed.**
+  Whether the datasets installation may list and delete repository invitations is settled by the first staging run, not by anything measured here.
+- **A grant without a recorded id trusts the profile's handle.**
+  That is every first invitation, every renewal of a row from before the migration, and every organization owner's row (their access never shows an id).
+  A handle that a stranger registered before such a call is invited as if it were the person.
+- **A person who moves to a new GitHub account on purpose is refused.**
+  Their grants answer `github_handle_changed` until the owner removes the collaborator and invites again.
+  The sentence shown advises correcting the handle in Settings, which does not clear the refusal.
+- **The repository reconcile undoes the takeover refusal.**
+  `reconcileCollaborators` (through `services/repo-spec.ts`) still invites every recorded writer by the handle on their profile and stamps nothing, so a handle this route refused is invited at the next reconcile (#2928).
+- **The columns go stale between calls.**
+  Nothing in this decision refreshes them.
 
 ## Alternatives considered
 
@@ -66,6 +86,6 @@ This refines ADR 0002 (access control rides on GitHub collaboration, not a NEMAR
 
 ## Receipts
 
-- #2196; epic #2910.
+- #2196; epic #2910; #2928 (the reconcile residual).
 - `backend/src/db/migrations/0187_collaborator_github_state.sql`, `shared/contract/collaborators.ts`, `backend/test/collaborator-invite-route.test.ts`.
 - GitHub REST: repository collaborators and repository invitations.
