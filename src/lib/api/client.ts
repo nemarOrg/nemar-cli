@@ -13,6 +13,7 @@
 
 import type { ZodType } from "zod";
 import { ADMIN_USER_ERROR_CODES } from "../../../shared/contract/admin-user.js";
+import { COLLABORATOR_INVITE_REFUSAL_CODES } from "../../../shared/contract/collaborators.js";
 import { COMPUTE_ACCESS_ERROR_CODES } from "../../../shared/contract/compute-access.js";
 import {
   DEVICE_AUTH_REFUSAL_CODES,
@@ -466,8 +467,16 @@ export async function request<T>(
     // `field`, the sentence in `message`.
     const isMailPreferenceCode =
       typeof data.error === "string" && SELF_MAIL_PREFERENCE_ERROR_CODES.includes(data.error);
+    // The collaborator invite and approve refusals (#2196): the word is in `code`, the sentence in
+    // `message`, and `error` repeats the sentence for a CLI released before this rule. Keyed on
+    // `code` for that reason, and on `error` too because `user_no_github` has always put its word
+    // there.
+    const isCollaboratorInviteCode = [data.code, data.error].some(
+      (word) => typeof word === "string" && COLLABORATOR_INVITE_REFUSAL_CODES.includes(word),
+    );
     const prefersMessage =
       hasBlockReason ||
+      isCollaboratorInviteCode ||
       isMailPreferenceCode ||
       isPublicationRefusalCode ||
       isApprovalRefusalCode ||

@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { accountCopy } from "../shared/contract/account-copy";
+import { COLLABORATOR_INVITE_REFUSAL_CODES } from "../shared/contract/collaborators";
 import { API_URL_OVERRIDE_ENV, request } from "../src/lib/api/client";
 import { ApiError } from "../src/lib/api/errors";
 
@@ -178,5 +180,52 @@ describe("string errors are unchanged", () => {
     const err = await failureOf(body);
     expect(err.code).toBeUndefined();
     expect(err.rawBody).toEqual(body);
+  });
+});
+
+// The invite and approve refusals (#2196): a word in `code`, the sentence in `message`. The bodies
+// below are the ones `backend/src/routes/datasets/collaborators.ts` builds; the sentence is read
+// from the one place it is declared.
+describe("a collaborator invite refusal", () => {
+  const cases = [
+    { code: "already_accepted", status: 409, key: "collaborator.invite.already_accepted" },
+    { code: "github_unavailable", status: 503, key: "collaborator.invite.github_unavailable" },
+    { code: "github_refused", status: 502, key: "collaborator.invite.github_refused" },
+    { code: "github_handle_not_found", status: 409, key: "collaborator.invite.handle_not_found" },
+    { code: "github_handle_changed", status: 409, key: "collaborator.invite.handle_changed" },
+  ] as const;
+
+  for (const { code, status, key } of cases) {
+    test(`${code} prints the sentence, never the bare word`, async () => {
+      const sentence = accountCopy(key);
+      const err = await failureOf(
+        { error: sentence, code, message: sentence, github_state: null, dataset_id: "nm050000" },
+        status,
+      );
+      expect(err.statusCode).toBe(status);
+      expect(err.message).toBe(sentence);
+    });
+
+    test(`${code} with the word in error (a backend that leads with the code) still prints the sentence`, async () => {
+      const sentence = accountCopy(key);
+      const err = await failureOf({ error: code, code, message: sentence }, status);
+      expect(err.message).toBe(sentence);
+      expect(err.message).not.toBe(code);
+    });
+  }
+
+  test("user_no_github, whose error has always been the word, prints the sentence", async () => {
+    const sentence = accountCopy("collaborator.invite.no_handle");
+    const err = await failureOf(
+      { error: "user_no_github", code: "user_no_github", message: sentence },
+      409,
+    );
+    expect(err.message).toBe(sentence);
+  });
+
+  test("every refusal code the contract declares is covered here", () => {
+    expect([...cases.map((c) => c.code), "user_no_github"].sort()).toEqual(
+      [...COLLABORATOR_INVITE_REFUSAL_CODES].sort(),
+    );
   });
 });
