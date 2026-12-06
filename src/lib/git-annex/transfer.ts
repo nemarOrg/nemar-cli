@@ -885,14 +885,8 @@ export function parseCopyJson(stdout: string, secrets: readonly string[] = []): 
   return parseJsonRecords(stdout, "copy", secrets);
 }
 
-/** The same for `git annex fsck --json`. Exported for unit tests. */
-export function parseFsckJson(stdout: string, secrets: readonly string[] = []): CopyJsonRecord[] {
-  return parseJsonRecords(stdout, "fsck", secrets);
-}
-
 /**
- * Error text for a failed JSON-mode `git annex` run (`command` says which: `copy`, or
- * `fsck` for the presence check): the per-file error messages git-annex reported
+ * Error text for a failed JSON-mode `git annex copy` run: the per-file error messages git-annex reported
  * (bounded like extractCopyError), falling back to the human-output extraction when no
  * record failed. File names are shown escaped. Exported for unit tests.
  *
@@ -907,8 +901,8 @@ export function extractCopyJsonError(
   stdout: string,
   stderr: string,
   exitCode?: number,
-  command: "copy" | "fsck" = "copy",
 ): string {
+  const command = "copy";
   const failed = records.filter((r) => !r.success);
   const lines = failed.map((r) => {
     const why =
@@ -935,8 +929,7 @@ export function extractCopyJsonError(
           ...lines.slice(-MAX_COPY_ERROR_LINES),
         ]
       : lines;
-  const what = command === "copy" ? "to copy" : "the presence check";
-  return [`${failed.length} file(s) failed ${what}:`, ...shown, ...(err ? [err] : [])].join("\n");
+  return [`${failed.length} file(s) failed to copy:`, ...shown, ...(err ? [err] : [])].join("\n");
 }
 
 /**
@@ -963,8 +956,7 @@ export interface CopyOutcome {
 /**
  * Run one JSON-mode `git annex copy --to <remote>` over `pathspecs` and say what it
  * amounted to. Without `fast`, git-annex checks the remote for the content of each key
- * and re-sends one the location log wrongly says is there, which is how a check of
- * recorded files notices a store that lost objects. That check is one HEAD per key and
+ * and re-sends one the location log wrongly says is there. That check is one HEAD per key and
  * accepts any 200, so a key whose object is at the wrong size is recorded present again
  * without a byte sent (#1934). With `fast`, git-annex trusts the location log and sends
  * every key it does not record at the remote, with no HEAD first, which writes a new
@@ -1021,119 +1013,6 @@ async function runJsonCopy(
     };
   }
   return { success: true, filesCopied, filesSent, sentPaths, output };
-}
-
-/** What {@link checkRemoteHolds} found. */
-export interface RemoteHoldsOutcome {
-  /** False when the check itself could not run (the remote is unreachable, git-annex was killed). */
-  success: boolean;
-  error?: string;
-  /** Files git-annex reported as present at the remote. */
-  present: number;
-  /**
-   * Files whose fsck record FAILED, with its reason: either the remote lacks them (fsck
-   * then also strikes them from the location log) or fsck could not ask. Which of the two
-   * is told by the location log afterwards, never by the wording.
-   */
-  absent: Array<{ file: string; errors: string[] }>;
-  /**
-   * Paths fsck printed no record for at all: not asked, whatever the exit status said.
-   * A caller must not read these as present.
-   */
-  unanswered: string[];
-  /** `partial` when any path has no record; `unrecognized` when nonempty output has no records. */
-  output: OutputState;
-}
-
-/**
- * Ask the remote itself whether it holds the content of `paths`, for files whose content
- * is NOT in this repository. `git annex copy --to` cannot do that: it has no content to
- * send, so it skips such a path with exit 0, no record and no contact with the remote,
- * and a clone that holds only pointers hits this on every file. `git annex fsck --fast
- * --from <remote>` checks presence only (no content is read), exits 1 with a failed
- * record for each file the remote lacks, and corrects the location log to say so, so the
- * walk that follows sees it. Run with `-J jobs`, in argv-safe chunks.
- *
- * `--numcopies=1 --mincopies=1`: fsck also enforces the repository's numcopies, so with
- * `git annex numcopies 2` configured and the one copy at this remote it fails a file the
- * remote DOES hold ("Only 1 of 2 trustworthy copies exist"), and no re-run could help.
- * This question is whether the remote holds the file, not whether there are enough copies.
- */
-export async function checkRemoteHolds(
-  datasetPath: string,
-  remoteName: string,
-  paths: string[],
-  jobs = 4,
-  credentials?: S3Credentials,
-): Promise<RemoteHoldsOutcome> {
-  const env = awsCredentialEnv(credentials);
-  const secrets = credentialValues(env);
-  let present = 0;
-  let unrecognized = false;
-  const unanswered: string[] = [];
-  const absent: Array<{ file: string; errors: string[] }> = [];
-  const state = (): OutputState => {
-    if (unrecognized) return "unrecognized";
-    return unanswered.length > 0 ? "partial" : "understood";
-  };
-  try {
-    for (const chunk of chunkAddTargets(paths)) {
-      const { stdout, stderr, exitCode } = await runCommand(
-        [
-          "git",
-          "annex",
-          "fsck",
-          "--fast",
-          "--numcopies=1",
-          "--mincopies=1",
-          "--from",
-          remoteName,
-          "-J",
-          jobs.toString(),
-          "--json",
-          "--json-error-messages",
-          "--",
-          ...chunk,
-        ],
-        { cwd: datasetPath, env },
-      );
-      const records = parseFsckJson(stdout, secrets);
-      const failed = records.filter((r) => !r.success);
-      present += records.length - failed.length;
-      if (records.length === 0 && stdout.trim()) unrecognized = true;
-      const answered = new Set(records.map((r) => r.file));
-      for (const p of chunk) if (!answered.has(p)) unanswered.push(p);
-      for (const r of failed)
-        absent.push({ file: r.file ?? r.key ?? "(unknown file)", errors: r.errors });
-      if (exitCode !== 0 && failed.length === 0) {
-        // Non-zero with no failed record: the check did not run, which says nothing about the files.
-        return {
-          success: false,
-          error: extractCopyJsonError(
-            records,
-            stdout,
-            redactCredentials(stderr, secrets),
-            exitCode,
-            "fsck",
-          ),
-          present,
-          absent,
-          unanswered,
-          output: state(),
-        };
-      }
-    }
-    return { success: true, present, absent, unanswered, output: state() };
-  } catch (e) {
-    return {
-      success: false,
-      error: e instanceof Error ? e.message : String(e),
-      present,
-      absent,
-      unanswered,
-      output: state(),
-    };
-  }
 }
 
 /**

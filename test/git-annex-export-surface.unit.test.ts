@@ -165,7 +165,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "MAX_UNAVAILABLE_SAMPLE",
     "batchSetKeysAbsent",
     "batchSetKeysPresent",
-    "checkRemoteHolds",
     "classifyGetOutcome",
     "collectFileManifest",
     "copyPathsToAnnexRemote",
@@ -184,7 +183,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "getRemoteUuid",
     "listAnnexedKeys",
     "parseCopyJson",
-    "parseFsckJson",
     "setKeyPresent",
   ],
   "repo-state": [
@@ -271,13 +269,10 @@ const INTERNAL_WIRING = [
   "copyPathsToAnnexRemote",
   "getAnnexKeysForPaths",
   "listAnnexedKeys",
-  // The upload S3 step's JSON copy accounting, its presence check for files with no
-  // local content, the credential redaction of what both print, and its save-step
-  // helper: unit tested, consumed by sibling modules only.
+  // The upload S3 step's JSON copy accounting, the credential redaction of what it
+  // prints, and its save-step helper: unit tested, consumed by sibling modules only.
   "parseCopyJson",
   "extractCopyJsonError",
-  "checkRemoteHolds",
-  "parseFsckJson",
   "setAssumeUnchanged",
   // The credential redaction of what a subprocess prints, shared by the verbose log and
   // the copy and presence-check errors: unit tested, consumed by sibling modules only.
