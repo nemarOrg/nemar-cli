@@ -7,8 +7,12 @@
  * send, so a policy that lists only the dataset's own prefix is designed against a measurement and
  * a git-annex upgrade that changes a request fails here first:
  *
- *  - Only `initremote` on a prefix with no marker sends a bucket-level request: a version 1 list
- *    with no prefix and no parameters, and CreateBucket when that list is not answered.
+ *  - Only `initremote` sends a bucket-level request, and only when the prefix's marker does not
+ *    hold the remote's uuid: a version 1 list with no prefix and no parameters, and CreateBucket
+ *    when that list is not answered.
+ *  - `initremote ... uuid=<U>` on a prefix whose marker already holds exactly `<U>` sends one
+ *    `GET` of the marker and nothing else. With no marker, or another uuid's, it falls back to the
+ *    list, and with the list answered it refuses to reuse the prefix and leaves the marker alone.
  *  - `enableremote`, every copy, `fsck --fast --from` and `get` send object-level requests only.
  *  - `copy --to` asks `HEAD` for the key first; `copy --fast --to` does not.
  *
@@ -61,6 +65,12 @@ type Operation =
   | "get after the re-point"
   | "initremote, the list refused and CreateBucket answering 409"
   | "initremote, the list refused and CreateBucket answering 403"
+  | "initremote uuid=, the marker holding that uuid"
+  | "copy --fast --to through the preset remote"
+  | "get through the preset remote"
+  | "initremote uuid=, the marker holding another uuid"
+  | "initremote uuid=, no marker"
+  | "initremote uuid=, another uuid's marker, the list answered"
   | "copy --to, HEAD answering 403"
   | "copy --fast --to, HEAD answering 403";
 
@@ -117,6 +127,20 @@ const EXPECTED: Record<Operation, string[]> = {
     "denied: GET bucket",
     "denied: PUT bucket",
   ],
+  "initremote uuid=, the marker holding that uuid": ["preset: GET marker"],
+  "copy --fast --to through the preset remote": ["preset: PUT key"],
+  "get through the preset remote": ["preset: GET key"],
+  "initremote uuid=, the marker holding another uuid": [
+    "other: GET marker",
+    "other: GET bucket",
+    "other: PUT bucket",
+  ],
+  "initremote uuid=, no marker": ["bare: GET marker", "bare: GET bucket", "bare: PUT bucket"],
+  "initremote uuid=, another uuid's marker, the list answered": [
+    "listed-other: GET marker",
+    "listed-other: GET bucket",
+    "listed-other: GET marker",
+  ],
   "copy --to, HEAD answering 403": ["main: HEAD key"],
   "copy --fast --to, HEAD answering 403": ["main: PUT key"],
 };
@@ -139,6 +163,13 @@ const seen: string[] = [];
 let s3: S3Standin;
 let front: ReturnType<typeof Bun.serve>;
 let version = "";
+let frontUrl = "";
+let secondPreset: Observed;
+let markerWithNewline: Observed;
+/** A uuid the caller chose and wrote to the marker before `initremote`, and another remote's. */
+const PRESET_UUID = "0d1c2b3a-4f5e-4d6c-8b7a-9e8f7a6b5c4d";
+const OTHER_UUID = "11111111-2222-4333-8444-555555555555";
+const uuidArg = `uuid=${PRESET_UUID}`;
 let env: Record<string, string>;
 
 function record(req: Request): void {
@@ -207,8 +238,10 @@ beforeAll(async () => {
   if (!annexInstalled) return;
   s3 = startS3Standin({ region: REGION, onRequest: record });
   // The stand-in answers a version 1 list with 501, which is how the CreateBucket of `initremote`
-  // is seen at all. This front answers that one request as an empty bucket would and passes
-  // everything else to the stand-in, to show what `initremote` sends when the list is answered.
+  // is seen at all. This front answers that one request itself and passes everything else to the
+  // stand-in: for a bucket named `listed...` as S3 answers a caller that may list (git-annex reads
+  // only that it succeeded, so the listing is empty), and for any other bucket with 403
+  // AccessDenied, as S3 answers a session whose policy refuses the list.
   front = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -216,7 +249,14 @@ beforeAll(async () => {
       record(req);
       const url = new URL(req.url);
       const segments = url.pathname.split("/").filter(Boolean);
-      if (req.method === "GET" && segments.length === 1 && url.search === "") {
+      const isList = req.method === "GET" && segments.length === 1 && url.search === "";
+      if (isList && !segments[0]?.startsWith("listed")) {
+        return new Response(
+          `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`,
+          { status: 403, headers: { "content-type": "application/xml" } },
+        );
+      }
+      if (isList) {
         return new Response(
           `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${segments[0]}</Name><Prefix></Prefix><Marker></Marker><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>`,
           { headers: { "content-type": "application/xml" } },
@@ -232,6 +272,7 @@ beforeAll(async () => {
       });
     },
   });
+  frontUrl = `http://127.0.0.1:${front.port}`;
   const home = join(scratch.root, "home");
   mkdirSync(home, { recursive: true });
   env = {
@@ -311,11 +352,7 @@ beforeAll(async () => {
   const listed = await newRepo("listed");
   await observe(
     "initremote on a new prefix, the list answered",
-    annex(
-      "initremote",
-      REMOTE,
-      ...remoteArgs("listed", { endpoint: `http://127.0.0.1:${front.port}` }),
-    ),
+    annex("initremote", REMOTE, ...remoteArgs("listed", { endpoint: frontUrl })),
     listed,
   );
 
@@ -365,9 +402,64 @@ beforeAll(async () => {
   ] as const) {
     const repo = await newRepo(bucket);
     s3.inject("CreateBucket", fault);
-    await observe(operation, annex("initremote", REMOTE, ...remoteArgs(bucket)), repo);
+    await observe(
+      operation,
+      annex("initremote", REMOTE, ...remoteArgs(bucket, { endpoint: frontUrl })),
+      repo,
+    );
     s3.clearFaults();
   }
+
+  // ---- initremote told its uuid: the marker written first, by the caller ----
+  const marker = `${PREFIX}/annex-uuid`;
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  s3.inject("CreateBucket", { code: "AccessDenied", status: 403 });
+  s3.putObject("preset", marker, bytes(PRESET_UUID));
+  const preset = await newRepo("preset");
+  await observe(
+    "initremote uuid=, the marker holding that uuid",
+    annex("initremote", REMOTE, ...remoteArgs("preset", { endpoint: frontUrl }), uuidArg),
+    preset,
+  );
+  await addFiles(preset, { "f.bin": "f".repeat(4096) });
+  await observe(
+    "copy --fast --to through the preset remote",
+    annex("copy", "--fast", "--to", REMOTE, "f.bin"),
+    preset,
+  );
+  await must(annex("drop", "--force", "-q", "f.bin"), preset);
+  await observe("get through the preset remote", annex("get", "f.bin"), preset);
+  // A second repository told the same uuid: what a run repeated after a failure does.
+  secondPreset = await sh(
+    annex("initremote", REMOTE, ...remoteArgs("preset", { endpoint: frontUrl }), uuidArg),
+    await newRepo("preset-again"),
+  );
+  s3.putObject("other", marker, bytes(OTHER_UUID));
+  await observe(
+    "initremote uuid=, the marker holding another uuid",
+    annex("initremote", REMOTE, ...remoteArgs("other", { endpoint: frontUrl }), uuidArg),
+    await newRepo("other"),
+  );
+  await observe(
+    "initremote uuid=, no marker",
+    annex("initremote", REMOTE, ...remoteArgs("bare", { endpoint: frontUrl }), uuidArg),
+    await newRepo("bare"),
+  );
+  s3.clearFaults();
+  s3.putObject("listed-other", marker, bytes(OTHER_UUID));
+  await observe(
+    "initremote uuid=, another uuid's marker, the list answered",
+    annex("initremote", REMOTE, ...remoteArgs("listed-other", { endpoint: frontUrl }), uuidArg),
+    await newRepo("listed-other"),
+  );
+  // The marker must hold the uuid and nothing else: with a newline after it, it is not adopted.
+  s3.inject("CreateBucket", { code: "AccessDenied", status: 403 });
+  s3.putObject("newline", marker, bytes(`${PRESET_UUID}\n`));
+  markerWithNewline = await sh(
+    annex("initremote", REMOTE, ...remoteArgs("newline", { endpoint: frontUrl }), uuidArg),
+    await newRepo("newline"),
+  );
+  s3.clearFaults();
 });
 
 afterAll(() => {
@@ -420,6 +512,9 @@ describe.skipIf(!annexInstalled)("what git-annex sends to S3", () => {
       .map(([operation]) => operation);
     expect(failing.sort()).toEqual([
       "copy --to, HEAD answering 403",
+      "initremote uuid=, another uuid's marker, the list answered",
+      "initremote uuid=, no marker",
+      "initremote uuid=, the marker holding another uuid",
       "initremote, the list refused and CreateBucket answering 403",
       "initremote, the list refused and CreateBucket answering 409",
     ]);
@@ -440,6 +535,33 @@ describe.skipIf(!annexInstalled)("what git-annex sends to S3", () => {
     expect(result("initremote, the list refused and CreateBucket answering 403").stderr).toContain(
       "AccessDenied",
     );
+  });
+
+  test("initremote told its uuid adopts a marker that holds exactly that uuid, and no other", async () => {
+    const text = (bucket: string) =>
+      new TextDecoder().decode(s3.current(bucket, `${PREFIX}/annex-uuid`)?.data);
+    // Adopted: the remote is that uuid, the marker was read once and never written.
+    const recorded = spawn({
+      cmd: ["git", "config", `remote.${REMOTE}.annex-uuid`],
+      cwd: join(scratch.root, "preset"),
+      env,
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    expect((await new Response(recorded.stdout).text()).trim()).toBe(PRESET_UUID);
+    await recorded.exited;
+    expect(s3.versions("preset", `${PREFIX}/annex-uuid`)).toHaveLength(1);
+    expect(secondPreset.exitCode).toBe(0);
+    // Not adopted: another uuid's marker stays as it was, and no marker is written where none was.
+    expect(text("other")).toBe(OTHER_UUID);
+    expect(s3.versions("other", `${PREFIX}/annex-uuid`)).toHaveLength(1);
+    expect(s3.keys("bare", "")).toEqual([]);
+    // With the list answered git-annex refuses the prefix itself and still leaves the marker.
+    const refused = result("initremote uuid=, another uuid's marker, the list answered");
+    expect(refused.stderr).toContain("Cannot reuse this bucket");
+    expect(text("listed-other")).toBe(OTHER_UUID);
+    expect(s3.versions("listed-other", `${PREFIX}/annex-uuid`)).toHaveLength(1);
+    expect(markerWithNewline.exitCode).not.toBe(0);
   });
 
   test("an answered list means no CreateBucket, and the marker is written", () => {
