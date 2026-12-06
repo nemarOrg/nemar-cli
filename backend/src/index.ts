@@ -100,7 +100,7 @@ import {
 } from "./services/email";
 import { pruneEmailDeliveryEvents } from "./services/email-events";
 import { isNonProductionEnv } from "./services/environment";
-import { beat, heartbeatHandlers } from "./services/heartbeat";
+import { beat, errorDetail, heartbeatHandlers } from "./services/heartbeat";
 import { canRunHeartbeatCheck, runHeartbeatCheckCron } from "./services/heartbeat-check";
 import { resolveHostRoute } from "./services/host-routing";
 import { sweepIdentifierScreens } from "./services/identifier-screen";
@@ -1471,12 +1471,9 @@ const workerHandlers = recordHandlerFailures({
                 if (result.error) console.error(result.line);
                 else console.log(result.line);
               })
-              .catch((err) =>
-                console.error(
-                  "[heartbeat-check] tick failed:",
-                  err instanceof Error ? err.name : typeof err,
-                ),
-              ),
+              // The ledger keeps the class name alone (ADR 0161); this line carries the message too,
+              // bounded and with credentials redacted, so a failure says which call it came from.
+              .catch((err) => console.error("[heartbeat-check] tick failed:", errorDetail(err))),
           );
         }
       }

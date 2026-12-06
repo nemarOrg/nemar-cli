@@ -161,6 +161,35 @@ export function errorWord(err: unknown): string {
   return word === "" ? "unnamed" : word;
 }
 
+/** The most of an error's message a log line carries. */
+const ERROR_DETAIL_MESSAGE_LIMIT = 200;
+
+/**
+ * A rejection for a LOG line, never for the ledger (`last_error` stays {@link errorWord}'s one word):
+ * the word, then the error's message on one line, cut to 200 characters, with anything shaped like a
+ * GitHub token or a `Bearer` credential replaced by `[redacted]`. Only the word when there is no
+ * string message. The class name alone could not say which call a `TypeError` came from.
+ */
+export function errorDetail(err: unknown): string {
+  const word = errorWord(err);
+  let message: unknown;
+  try {
+    // A `message` getter can throw; reading it must never replace the outcome.
+    message =
+      typeof err === "object" && err !== null ? (err as { message?: unknown }).message : undefined;
+  } catch {
+    message = undefined;
+  }
+  if (typeof message !== "string") return word;
+  const line = message
+    .replace(/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, "[redacted]")
+    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, ERROR_DETAIL_MESSAGE_LIMIT);
+  return line === "" ? word : `${word}: ${line}`;
+}
+
 interface TickState {
   db: D1Database;
   now: () => Date;

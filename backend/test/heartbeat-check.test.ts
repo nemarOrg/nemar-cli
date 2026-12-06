@@ -672,7 +672,7 @@ describe("daily heartbeat check", () => {
       last_started_at: "2026-12-04 12:00:00",
     });
     expect(failedLines.filter((line) => line.startsWith("[heartbeat-check]"))).toEqual([
-      "[heartbeat-check] tick failed: Error",
+      "[heartbeat-check] tick failed: Error: Heartbeat tracking issue request failed (HTTP 500)",
     ]);
     expect(await publicLastCheck()).toEqual({ last_check_at: "2026-12-03T12:00:00Z" });
 

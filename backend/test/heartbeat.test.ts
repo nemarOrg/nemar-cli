@@ -28,6 +28,7 @@ import {
   type ScheduledTickRunRow,
   UPSERT_HEARTBEAT_SQL,
   beat,
+  errorDetail,
   errorWord,
   heartbeatHandlers,
   ledgerTime,
@@ -527,6 +528,38 @@ describe("errorWord and ledgerTime", () => {
       },
     };
     expect(errorWord(hostile)).toBe("non-error");
+  });
+
+  test("errorDetail adds the message for a log line: one line, cut, credentials redacted", () => {
+    expect(errorDetail(new TypeError("Invalid redirect value"))).toBe(
+      "TypeError: Invalid redirect value",
+    );
+    expect(errorDetail(new Error("first\n  second\tthird "))).toBe("Error: first second third");
+    const long = errorDetail(new Error("m".repeat(500)));
+    expect(long).toBe(`Error: ${"m".repeat(200)}`);
+    expect(
+      errorDetail(
+        new Error(
+          "sent Authorization: Bearer abc.def-123 and ghp_abcDEF123 and github_pat_11AA_bb and ghs_zz9",
+        ),
+      ),
+    ).toBe(
+      "Error: sent Authorization: Bearer [redacted] and [redacted] and [redacted] and [redacted]",
+    );
+    // A credential cut by the length limit is still redacted: redaction runs before the cut.
+    expect(errorDetail(new Error(`${"m".repeat(195)} ghp_${"s".repeat(40)}`))).not.toContain(
+      "ghp_",
+    );
+    expect(errorDetail(new Error(""))).toBe("Error");
+    expect(errorDetail("a thrown string")).toBe("non-error");
+    expect(errorDetail({ name: "Odd", message: 7 })).toBe("Odd");
+    const hostile = {
+      name: "Hostile",
+      get message(): string {
+        throw new Error("getter");
+      },
+    };
+    expect(errorDetail(hostile)).toBe("Hostile");
   });
 
   test("ledgerTime is the form datetime() writes", () => {
