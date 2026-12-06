@@ -52,11 +52,9 @@ import {
   sendWebUploadAccessGrantedEmail,
 } from "../../services/email";
 import { applyEmailVerification } from "../../services/email-verification";
-import { decrypt } from "../../services/encryption";
 import { isNonProductionEnv } from "../../services/environment";
 import { removeCollaborator } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
-import { revokeUserIamAccess } from "../../services/iam";
 import { emailFieldSchema, normalizeGithubHandle, normalizeOrcid } from "../../services/identity";
 import { loadEmailPreferences, saveEmailPreferences } from "../../services/mail-preferences";
 import { oidcEndStatements } from "../../services/oidc-cascade";
@@ -83,6 +81,7 @@ import {
   splitMatchedIn,
 } from "../../services/user-search";
 import { type Bindings, type Variables, isDemotion, parseRole } from "../../types/bindings";
+import { attemptIamCleanup, iamCleanupInsert, iamCleanupOpenId, iamKeysGone } from "./iam-cleanup";
 import type { AdminRouter } from "./shared";
 
 /** Row shape shared by both approve routes (username-keyed and id-keyed). */
@@ -412,91 +411,21 @@ async function finalizeRevocation(
 
   const label = user.username ?? `id ${user.id}`;
 
-  // Revoke IAM access if configured - SECURITY CRITICAL
-  // Uses owner credentials to forcefully delete ALL access keys
-  let iamRevoked = false;
-  let iamRevocationError: string | null = null;
-  let iamRevocationSteps: string[] = [];
-
-  if (user.aws_iam_username && user.aws_access_key_id_encrypted && c.env.ENCRYPTION_KEY) {
-    try {
-      const accessKeyId = await decrypt(user.aws_access_key_id_encrypted, c.env.ENCRYPTION_KEY);
-
-      // Use aggressive cleanup with owner credentials
-      const result = await revokeUserIamAccess(
-        {
-          accessKeyId: c.env.AWS_ACCESS_KEY_ID,
-          secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
-          region: c.env.AWS_REGION,
-        },
-        user.aws_iam_username,
-        accessKeyId,
-      );
-
-      iamRevoked = result.success;
-      iamRevocationSteps = result.steps;
-
-      if (result.errors.length > 0) {
-        // Partial failure - some steps succeeded, some failed
-        iamRevocationError = result.errors.join("; ");
-        console.error(
-          "IAM revocation partial failure for",
-          label,
-          "\nErrors:",
-          result.errors,
-          "\nSteps:",
-          result.steps,
-        );
-
-        // Track partial failures for follow-up
-        try {
-          await db
-            .prepare(
-              `INSERT INTO iam_revocation_failures (user_id, username, iam_username, error_message, created_at)
-               VALUES (?, ?, ?, ?, datetime('now'))`,
-            )
-            .bind(user.id, user.username, user.aws_iam_username, iamRevocationError)
-            .run();
-        } catch {
-          console.error("Could not track IAM failure in database");
-        }
-      } else {
-        // Complete success
-        console.log(`IAM revocation succeeded for ${label}:\n${result.steps.join("\n")}`);
-      }
-    } catch (error) {
-      // Complete failure - couldn't even start cleanup
-      const errMsg = errorMessage(error);
-      console.error("CRITICAL SECURITY: Failed to revoke IAM access for", label, errMsg);
-
-      iamRevocationError = errMsg;
-
-      // Track complete failures
-      try {
-        await db
-          .prepare(
-            `INSERT INTO iam_revocation_failures (user_id, username, iam_username, error_message, created_at)
-             VALUES (?, ?, ?, ?, datetime('now'))`,
-          )
-          .bind(user.id, user.username, user.aws_iam_username, errMsg)
-          .run();
-      } catch {
-        console.error("Could not track IAM failure in database");
-      }
-    }
+  // Delete the account's IAM user, if it has one (accounts provisioned under the old per-user scheme).
+  // A network step, so never in a batch, and it never stops the revocation: whatever it leaves behind
+  // becomes one row of `iam_cleanup_pending`, written in the cascade batch below (#1267). The three IAM
+  // columns are NOT nulled here; they are nulled in that batch, so they go only with the record.
+  const iam = await attemptIamCleanup(c.env, user);
+  if (iam.kind === "cleaned") {
+    console.log(`IAM revocation succeeded for ${label}:\n${iam.steps.join("\n")}`);
+  } else if (iam.kind === "pending") {
+    console.error(
+      `IAM cleanup pending (${iam.reason}) for ${label}, IAM user ${iam.iamUsername}: ${iam.detail}`,
+    );
   }
-
-  // Clear IAM credentials from database (even if revocation failed)
-  await db
-    .prepare(`
-      UPDATE users
-      SET aws_iam_username = NULL,
-          aws_access_key_id_encrypted = NULL,
-          aws_secret_access_key_encrypted = NULL
-      WHERE id = ?
-    `)
-    .bind(user.id)
-    .run();
+  // True when no access key can still be live, which includes an account that never had an IAM user
+  // (there is nothing left to revoke). False exactly when a key may remain.
+  const iamRevoked = iamKeysGone(iam);
 
   // Revoke all tokens
   await db
@@ -530,12 +459,9 @@ async function finalizeRevocation(
   // the route and reaches this cascade again. After the status write, a retry
   // would hit the "User already revoked" 409 and the sessions and grants would
   // never be reached at all -- the failure would be unrecoverable through the
-  // route. (The retry is not a perfect replay of the FIRST attempt: the IAM
-  // block above nulls `aws_iam_username` even when revocation failed, so a
-  // second pass skips IAM and lands plain `revoked`, with the
-  // `iam_revocation_failures` row as the surviving signal. That is pre-existing
-  // and orthogonal; what matters here is that the credential cascade is
-  // reachable on the retry.)
+  // route. (The retry replays the IAM step too: the IAM columns are nulled in the
+  // batch, not before it, so a batch that failed left them on the row, and every
+  // IAM call treats an entity that is already gone as done.)
 
   // Update user status, IN THE SAME BATCH as the cascade (below), and last.
   //
@@ -545,8 +471,13 @@ async function finalizeRevocation(
   // status and the cascade commit together: a registration is either before it (and ended by it) or after
   // it (and refused by the guard). The batch is atomic, so the retry property below is unchanged: if it
   // throws, the account is still `approved` and the admin's retry re-enters.
-  // If IAM revocation failed, mark as revoked_iam_pending for manual cleanup
-  const finalStatus = iamRevoked || !user.aws_iam_username ? "revoked" : "revoked_iam_pending";
+  //
+  // The status is `revoked`, always: the only revoked status the CHECK on `users.status` allows. A
+  // pending IAM cleanup is a record in the same batch, never a status. Two statements sit just ahead of
+  // the status write for it: the record (when the IAM step left something behind) and the UPDATE that
+  // nulls the three IAM columns. Both are in the batch so that the IAM user name leaves the row only
+  // together with the record that keeps it: if the batch fails, the row still names the IAM user, the
+  // retry runs the IAM step again and reaches the record.
 
   // service_access (migration 0062) gates real (non-sandbox) uploads and
   // compute independently of `status` -- clearing it here closes issue
@@ -574,7 +505,7 @@ async function finalizeRevocation(
     .prepare(
       `
     UPDATE users
-    SET status = ?,
+    SET status = 'revoked',
         service_access = 0,
         service_access_granted_at = NULL,
         service_access_granted_by = NULL,
@@ -586,9 +517,14 @@ async function finalizeRevocation(
     WHERE id = ?
   `,
     )
-    .bind(finalStatus, user.id);
+    .bind(user.id);
 
-  await db.batch([
+  // Two statements when the IAM step left something behind: the record (written only if the account
+  // has no open one for this IAM user already) and the read of that open record's id.
+  const iamRecord = iam.kind === "pending" ? iamCleanupInsert(db, user.id, "revoke", iam) : null;
+  const iamRecordId =
+    iam.kind === "pending" ? iamCleanupOpenId(db, user.id, iam.iamUsername) : null;
+  const cascade = [
     db
       .prepare(
         "UPDATE web_sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL",
@@ -619,9 +555,28 @@ async function finalizeRevocation(
     // In this batch for the same reason as the rest: a revoked account that is approved again must
     // come back with nothing, and a cascade outside the batch could fail alone.
     ...oidcEndStatements(user.id, "account_revoked").map((s) => db.prepare(s.sql).bind(...s.binds)),
+    // The record of an IAM cleanup that is still owed (#1267), then the IAM columns it was read from.
+    ...(iamRecord && iamRecordId ? [iamRecord, iamRecordId] : []),
+    db
+      .prepare(
+        `UPDATE users
+         SET aws_iam_username = NULL,
+             aws_access_key_id_encrypted = NULL,
+             aws_secret_access_key_encrypted = NULL
+         WHERE id = ?`,
+      )
+      .bind(user.id),
     // The status and the service-access stamps, last (see above).
     statusWrite,
-  ]);
+  ];
+  const cascadeResults = await db.batch(cascade);
+  // The record's id, for the response: read back inside the batch, at that read's own position (the
+  // insert may have found an open record and written nothing).
+  const iamPendingId =
+    iamRecordId === null
+      ? null
+      : ((cascadeResults[cascade.indexOf(iamRecordId)]?.results?.[0] as { id: number } | undefined)
+          ?.id ?? null);
   // The logouts are queued; the first attempt is made after the response, so no partner can slow or
   // fail this revocation, and a partner that fails leaves the account revoked (the tick retries).
   deferLogoutDelivery(c.env, user.id, backgroundOf(c));
@@ -711,6 +666,8 @@ async function finalizeRevocation(
         failed_removals: failedRemovals,
         email_sent: emailSent,
         iam_revoked: iamRevoked,
+        iam_cleanup_reason: iam.kind === "pending" ? iam.reason : undefined,
+        iam_cleanup_pending_id: iamPendingId ?? undefined,
         // Mirrors the approval audit row: upload access is a thing that was
         // taken away here, not something to infer from the status (ADR 0040).
         service_access_cleared: true,
@@ -723,8 +680,9 @@ async function finalizeRevocation(
     );
   }
 
-  // If IAM revocation had errors, return warning with detailed steps
-  if (iamRevocationError) {
+  // The IAM step left something behind: the account IS revoked, and the record says what is owed.
+  if (iam.kind === "pending") {
+    const resolveStep = `Then an owner resolves the record: POST /admin/users/iam-cleanup/${iamPendingId}/resolve`;
     return c.json(
       {
         warning: iamRevoked
@@ -736,28 +694,29 @@ async function finalizeRevocation(
         user: {
           id: user.id,
           username: user.username,
-          status: finalStatus,
+          status: "revoked",
         },
         iam_cleanup: {
           success: iamRevoked,
-          errors: iamRevocationError,
-          steps_attempted: iamRevocationSteps,
-          aws_iam_username: user.aws_iam_username,
+          reason: iam.reason,
+          pending_id: iamPendingId,
+          errors: iam.detail,
+          steps_attempted: iam.steps,
+          aws_iam_username: iam.iamUsername,
         },
         action_required: iamRevoked
           ? [
               "Review IAM cleanup steps above",
-              `Check AWS console for user '${user.aws_iam_username}'`,
+              `Check AWS console for user '${iam.iamUsername}'`,
               "Verify no orphaned resources remain",
+              resolveStep,
             ]
           : [
-              `1. Manually delete IAM user '${user.aws_iam_username}' in AWS console`,
+              `1. Manually delete IAM user '${iam.iamUsername}' in AWS console`,
               "2. Or use AWS CLI: aws iam list-access-keys --user-name <username>",
               "3. Delete each key: aws iam delete-access-key --user-name <username> --access-key-id <key>",
               "4. Delete user: aws iam delete-user --user-name <username>",
-              // Keyed on the id, which every account has: a web/ORCID row has
-              // no username to put in a WHERE clause.
-              `5. Update user status: UPDATE users SET status = 'revoked' WHERE id = ${user.id}`,
+              `5. ${resolveStep}`,
             ],
         security_impact: iamRevoked
           ? "Most IAM resources cleaned up. Review steps for any remaining items."
@@ -777,7 +736,7 @@ async function finalizeRevocation(
     user: {
       id: user.id,
       username: user.username,
-      status: finalStatus,
+      status: "revoked",
     },
     repos_removed: reposRemoved,
     failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
@@ -1002,7 +961,7 @@ export function registerUsersRoutes(admin: AdminRouter): void {
       // consumer should get that meaning without having to know to add a status
       // param, and a future path that revokes a row some other way must not be
       // able to put a dead account back in an admin's queue. Belt and braces, on
-      // purpose. (`revoked_iam_pending` is excluded by the same clause.)
+      // purpose.
       //
       // Server-side, unlike the tier filters the CLI applies over the returned
       // rows, because this one cannot be computed from what the listing used to
@@ -1754,39 +1713,52 @@ export function registerUsersRoutes(admin: AdminRouter): void {
     const originalGithub = target.github_username;
     const originalEmail = target.email;
 
-    // Best-effort IAM cleanup if (legacy) per-user IAM creds exist. Per-user IAM
-    // is deprecated and rows generally have aws_iam_username NULL, but if one is
-    // set we must not leave live keys behind. Non-fatal: recorded, never blocks.
-    let iamWarning: string | null = null;
-    if (target.aws_iam_username && target.aws_access_key_id_encrypted) {
-      if (!c.env.ENCRYPTION_KEY) {
-        // Creds exist but we can't decrypt them to revoke — surface loudly rather
-        // than silently leave live IAM keys behind (the columns are still nulled
-        // by the mask below, but the AWS-side keys would remain active).
-        iamWarning = "ENCRYPTION_KEY not configured; live IAM credentials were NOT revoked";
-        console.error(
-          `[delete-user] ENCRYPTION_KEY missing for id=${id}; live IAM creds NOT revoked`,
+    // IAM cleanup if (legacy) per-user IAM credentials exist. It never blocks the delete, and what it
+    // leaves behind is recorded BEFORE the tombstone (#1267): the mask nulls `aws_iam_username`, so a
+    // record written after it could be lost with the only copy of the name. If the record cannot be
+    // written the delete stops here with the row intact, and a retry is clean. A retry after a failed
+    // tombstone finds the open record for the same IAM user and adds no second one (the insert is
+    // conditional, and a partial unique index holds the same rule).
+    const iam = await attemptIamCleanup(c.env, target);
+    const iamWarning: string | null = iam.kind === "pending" ? iam.detail : null;
+    let iamPendingId: number | null = null;
+    let iamCleanupNote: string | null = null;
+    if (iam.kind === "pending") {
+      try {
+        await iamCleanupInsert(db, id, "delete", iam).run();
+        iamPendingId =
+          (await iamCleanupOpenId(db, id, iam.iamUsername).first<{ id: number }>())?.id ?? null;
+        if (iamPendingId === null) throw new Error("the record was not found after its insert");
+      } catch (error) {
+        console.error(`[delete-user] IAM cleanup record not written for id=${id}:`, error);
+        return c.json(
+          {
+            error:
+              "The pending IAM cleanup could not be recorded; user was NOT deleted. Retry or contact an operator.",
+            detail: errorMessage(error),
+          },
+          500,
         );
-      } else {
-        try {
-          const accessKeyId = await decrypt(
-            target.aws_access_key_id_encrypted,
-            c.env.ENCRYPTION_KEY,
-          );
-          const result = await revokeUserIamAccess(
-            {
-              accessKeyId: c.env.AWS_ACCESS_KEY_ID,
-              secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
-              region: c.env.AWS_REGION,
-            },
-            target.aws_iam_username,
-            accessKeyId,
-          );
-          if (result.errors.length > 0) iamWarning = result.errors.join("; ");
-        } catch (error) {
-          iamWarning = errorMessage(error);
-          console.error(`[delete-user] IAM revoke failed for id=${id}:`, iamWarning);
-        }
+      }
+      // The record id, not the IAM user name: the name embeds the username this delete erases.
+      console.error(
+        `[delete-user] IAM cleanup pending (${iam.reason}) for id=${id}, record ${iamPendingId}: ${iam.detail}`,
+      );
+    } else if (iam.kind === "cleaned" && target.aws_iam_username) {
+      // This run's cleanup completed, but an earlier attempt (a delete whose tombstone failed, or a
+      // revoke) may have left an open record for the same IAM user. It is not closed here: closing a
+      // record is an owner's statement. Its id is returned so that owner knows to make it. A failed
+      // lookup costs the note, never the delete.
+      try {
+        iamPendingId =
+          (await iamCleanupOpenId(db, id, target.aws_iam_username).first<{ id: number }>())?.id ??
+          null;
+      } catch (error) {
+        console.error(`[delete-user] open IAM cleanup record lookup failed for id=${id}:`, error);
+      }
+      if (iamPendingId !== null) {
+        iamCleanupNote =
+          "This run's IAM cleanup completed. The record is from an earlier attempt and stays open until an owner resolves it.";
       }
     }
 
@@ -1888,6 +1860,8 @@ export function registerUsersRoutes(admin: AdminRouter): void {
         github_repos_removed: reposRemoved,
         failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
         iam_warning: iamWarning ?? undefined,
+        iam_cleanup_pending_id: iamPendingId ?? undefined,
+        iam_cleanup_note: iamCleanupNote ?? undefined,
       },
       masked: true,
     });

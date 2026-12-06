@@ -34,7 +34,7 @@ export async function resolveRepoCollaborators(
          FROM datasets d JOIN users u ON d.owner_user_id = u.id
         WHERE d.dataset_id = ?
           AND u.deleted_at IS NULL
-          AND u.status NOT IN ('revoked', 'revoked_iam_pending')`,
+          AND u.status <> 'revoked'`,
     )
     .bind(datasetId)
     .first<{ gh: string | null }>();
