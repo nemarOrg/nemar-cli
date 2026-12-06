@@ -302,4 +302,116 @@ describe.skipIf(!awsInstalled)("an applied recovery's verdicts and the report th
       unrecoverable_digest: keySetDigest([keys.gone]),
     });
   }, 60_000);
+  /**
+   * The verdict rule, one key per pair of answers the source gives this run's signed HEAD and an
+   * anonymous HEAD. Every key has an upstream object of its size (so each has a candidate) and a
+   * copy the stand-in answers `AccessDenied` (404 for the absent pair), so the loop reaches the
+   * rule. The signed answer is a fault for the first HEAD of the source only; the answer
+   * after it is what the next reader, the anonymous probe, gets.
+   */
+  test("unrecoverable needs the signed read refused AND the anonymous read refused: 403 or 404, never a 5xx", async () => {
+    const RULE_ID = "on099969";
+    const RULE = ["signed5xx", "anon5xx", "anonReadable", "both403", "both404"] as const;
+    type Rule = (typeof RULE)[number];
+    const SIGNED = "ASIATESTDUMMY000001";
+    const data = (name: Rule) => Buffer.alloc(120 + RULE.indexOf(name) * 30, name);
+    const src = (name: Rule) => `ds${RULE_ID.slice(2)}/sub-01/eeg/${name}.edf`;
+
+    const work = join(scratch.root, "rule-work");
+    mkdirSync(join(work, "sub-01", "eeg"), { recursive: true });
+    await ok(["git", "init", "-q", "-b", "main"], work);
+    await ok(["git", "annex", "init", "-q", "import"], work);
+    for (const name of RULE) writeFileSync(join(work, `sub-01/eeg/${name}.edf`), data(name));
+    await ok(
+      [
+        "git",
+        "-c",
+        "annex.backend=MD5E",
+        "-c",
+        "annex.largefiles=anything",
+        "annex",
+        "add",
+        "-q",
+        ".",
+      ],
+      work,
+    );
+    await ok(["git", "commit", "-qm", "imported"], work);
+    const byPath = await listAnnexedKeys(work);
+    const key = (name: Rule) => byPath.get(`sub-01/eeg/${name}.edf`) as string;
+    const ruleOrigin = join(scratch.root, `${RULE_ID}.git`);
+    await ok(["git", "init", "-q", "--bare", "-b", "main", ruleOrigin], scratch.root);
+    await ok(["git", "push", "-q", ruleOrigin, "main", "git-annex"], work);
+
+    stand.clearFaults();
+    for (const name of RULE) {
+      stand.putObject(UPSTREAM, src(name), new Uint8Array(data(name)));
+      stand.inject("CopyObject", {
+        code: name === "both404" ? "NoSuchKey" : "AccessDenied",
+        status: name === "both404" ? 404 : 403,
+        key: `${RULE_ID}/objects/${key(name)}`,
+      });
+    }
+    // `first` answers the first HEAD of the source only, which is this run's signed one (the
+    // log is asserted below); a fault without it answers every later reader.
+    const head = (name: Rule, status: number, code: string, first = false) =>
+      stand.inject("HeadObject", { code, status, key: src(name), ...(first ? { times: 1 } : {}) });
+    // signed 5xx, anonymous 403
+    head("signed5xx", 500, "InternalError", true);
+    head("signed5xx", 403, "AccessDenied");
+    // signed 403, anonymous 5xx
+    head("anon5xx", 403, "AccessDenied", true);
+    head("anon5xx", 500, "InternalError");
+    // signed 403, anonymous readable (no fault for a later reader)
+    head("anonReadable", 403, "AccessDenied", true);
+    // 403 to everyone, 404 to everyone
+    head("both403", 403, "AccessDenied");
+    head("both404", 404, "NotFound");
+
+    const outcome = await recoverDatasetContent(
+      RULE_ID,
+      () => listExistingObjects("nemar", `${RULE_ID}/objects/`, REGION),
+      {
+        workRoot: join(scratch.root, "rule-recovery-work"),
+        apply: true,
+        originUrl: ruleOrigin,
+        concurrency: 1,
+      },
+    );
+    expect(outcome.error).toBeUndefined();
+    const by = Object.fromEntries(
+      outcome.keys.map((k) => [RULE.find((n) => key(n) === k.key) ?? k.key, k]),
+    ) as Record<Rule, (typeof outcome.keys)[number]>;
+    expect(Object.fromEntries(RULE.map((n) => [n, by[n].action]))).toEqual({
+      signed5xx: "failed",
+      anon5xx: "failed",
+      anonReadable: "failed",
+      both403: "unrecoverable",
+      both404: "unrecoverable",
+    });
+    expect(by.signed5xx.detail).toContain("could not be probed");
+    expect(by.anon5xx.detail).toContain("could not be probed");
+    expect(by.anonReadable.detail).toContain(
+      "serves a recorded source for this key to an anonymous reader",
+    );
+    expect(by.both403.detail).toContain("will not serve any recorded source");
+    expect(by.both404.detail).toContain("will not serve any recorded source");
+    // Each pair was really asked as described: the first HEAD of a source is this run's signed
+    // one, and an anonymous one followed only where the signed read was refused.
+    const heads = (name: Rule) =>
+      stand.log
+        .filter((e) => e.op === "HeadObject" && e.key === src(name))
+        .map((e) => `${e.keyId === SIGNED ? "signed" : "anonymous"} ${e.status}`);
+    expect(heads("signed5xx")).toEqual(["signed 500"]);
+    expect(heads("anon5xx")).toEqual(["signed 403", "anonymous 500"]);
+    expect(heads("anonReadable")).toEqual(["signed 403", "anonymous 200"]);
+    expect(heads("both403")).toEqual(["signed 403", "anonymous 403"]);
+    expect(heads("both404")).toEqual(["signed 404", "anonymous 404"]);
+    // Only the two the source refuses to everyone are in the report's set.
+    expect(recoveryReportBody(outcome, true)).toMatchObject({
+      unrecoverable: 2,
+      failed: 3,
+      unrecoverable_digest: keySetDigest([key("both403"), key("both404")]),
+    });
+  }, 240_000);
 });
