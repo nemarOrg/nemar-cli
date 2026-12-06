@@ -965,6 +965,26 @@ describe("a removal that is no longer owed is superseded, and GitHub is not aske
     expect(githubHolds(dataset).collaborator).toBe(0);
   });
 
+  test("the check itself cannot run: nothing is sent to GitHub, and the record stays owed", async () => {
+    const dataset = addOwnedDataset();
+    github.failEverything = 500;
+    expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
+    github.failEverything = undefined;
+    setStatus("approved");
+    github.requests.length = 0;
+    const failing = interceptingD1(realD1(db), (sql) => {
+      if (sql.includes("RETURNING id")) throw new Error("D1 is unavailable (injected)");
+    });
+
+    const later = await performOwedGithubRemovals(env(failing));
+
+    // A removal that may no longer be owed is not sent on a guess.
+    expect(later).toMatchObject({ done: 0, owed: [{ repo: dataset, reason: "unavailable" }] });
+    expect(github.requests).toEqual([]);
+    expect(githubHolds(dataset).collaborator).toBe(1);
+    expect(openOwed()).toHaveLength(1);
+  });
+
   test("after a deletion, a new account with the same GitHub login is invited: it is untouched", async () => {
     const dataset = addDataset();
     github.addInvitation(dataset, TARGET_LOGIN);
