@@ -42,6 +42,7 @@ import {
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../src/db/audit-log";
 import {
   ADVANCE_COPIED_SQL,
+  DERIVATIVE_MAX_ATTEMPTS,
   DERIVATIVE_TICK_MAX_OBJECTS,
   DERIVATIVE_TICK_ROWS,
   DERIVATIVE_TICK_STAMPS,
@@ -3745,21 +3746,48 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     const env = envOf();
     // The record and the table, and 1,498 more files: 1,500 in all.
     const made = await zarrJob({ extra: 1498 });
-    expect(made.files.size).toBe(1500);
-    const most = Math.ceil(1500 / DERIVATIVE_TICK_MAX_OBJECTS);
+    const files = made.files.size;
+    expect(files).toBe(1500);
+    const most = Math.ceil(files / DERIVATIVE_TICK_MAX_OBJECTS);
+    // HOW MANY PASSES, FROM THE CODE'S OWN BOUNDS (#2797). A pass copies `DERIVATIVE_TICK_MAX_OBJECTS` objects, or
+    // what is left, unless a copy is refused: then it stops where it is, counts the turn `later`, and the next
+    // pass goes on from the same object (`failedTurn`). So with no turn lost the passes are exactly `most`, and
+    // every lost turn adds at most one: `most <= passes <= most + lost`. This case injects no refusal, so `lost`
+    // is 0 unless the machine under the stand-in dropped a request, which has happened on a loaded runner; the
+    // pass count is then judged against the turns the passes themselves reported, never against a fixed number.
+    // The loop's own limit is the most the code allows before the row is no longer copying: every object needs
+    // at most `DERIVATIVE_MAX_ATTEMPTS` turns, the last of which ends the row `failed`.
     let passes = 0;
-    while (passes < most + 5) {
+    let lost = 0;
+    let state = "copying";
+    while (state === "copying" && passes < files * DERIVATIVE_MAX_ATTEMPTS) {
       passes++;
+      const before = (await all(env))[0]?.copied ?? 0;
       const r = await runComputeDerivativesTickCron(prod());
       expect(r).not.toBeNull();
-      expect((r as NonNullable<typeof r>).copied).toBeLessThanOrEqual(DERIVATIVE_TICK_MAX_OBJECTS);
-      expect((r as NonNullable<typeof r>).errored).toBe(0);
-      if ((await one(env)).state === "stored") break;
+      const pass = r as NonNullable<typeof r>;
+      expect(pass.errored).toBe(0);
+      expect(pass.copied).toBeLessThanOrEqual(DERIVATIVE_TICK_MAX_OBJECTS);
+      // A pass that lost no turn did all a pass may: a full pass, or the rest of the product.
+      if (pass.later === 0) {
+        expect(pass.copied).toBe(Math.min(DERIVATIVE_TICK_MAX_OBJECTS, files - before));
+      } else {
+        lost++;
+      }
+      state = (await one(env)).state;
     }
-    expect(passes).toBe(most);
+    expect(state).toBe("stored");
+    expect(passes).toBeGreaterThanOrEqual(most);
+    expect(passes).toBeLessThanOrEqual(most + lost);
     const row = await one(env);
-    expect(row).toMatchObject({ state: "stored", copied: 1500, object_count: 1500 });
-    expect(copiesMade()).toBe(1500);
+    expect(row).toMatchObject({ state: "stored", copied: files, object_count: files });
+    // Every object's copy was answered once, and a lost turn is one copy the interface refused, sent again.
+    const copies = standin.log.filter(
+      (q) => q.op === "CopyObject" && q.bucket === DERIVATIVES_BUCKET,
+    );
+    expect(copies.filter((q) => q.status === 200)).toHaveLength(files);
+    expect(new Set(copies.filter((q) => q.status === 200).map((q) => q.key)).size).toBe(files);
+    expect(copiesMade()).toBe(files + lost);
     // A listing answers at most 1,000 keys a page.
     let under = 0;
     let cursor: string | undefined;
