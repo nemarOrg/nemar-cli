@@ -489,6 +489,19 @@ function serviceFileCodeLinesDefining(exportName: string): string[] | null {
   return null;
 }
 
+/**
+ * The text of the top-level `export function <name>(` in `lines`, from its declaration to the first line that
+ * is a bare `}` in column 0 (its closing brace, as Biome formats it), or null if there is none. A count over
+ * this is a count of what the function itself calls, not of what its file calls.
+ */
+function exportedFunctionBody(lines: string[], name: string): string | null {
+  const start = lines.findIndex((l) =>
+    new RegExp(`^export\\s+(?:async\\s+)?function\\s+${name}\\s*\\(`).test(l),
+  );
+  const length = start < 0 ? -1 : lines.slice(start).findIndex((l) => l === "}");
+  return length < 0 ? null : lines.slice(start, start + length + 1).join("\n");
+}
+
 describe("every sweep service is declared and driven", () => {
   const sweeps = discoverSweepExports();
 
@@ -515,9 +528,14 @@ describe("every sweep service is declared and driven", () => {
 
       if (driver !== undefined) {
         test(`${job} is driven through ${driver}, which calls it exactly once, and never from index.ts`, () => {
-          const code = serviceFileCodeLinesDefining(driver)?.join("\n") ?? null;
+          const lines = serviceFileCodeLinesDefining(driver);
+          const code = lines?.join("\n") ?? null;
           expect(code).not.toBeNull();
           expect(serviceFileCodeLinesDefining(job)?.join("\n")).toBe(code as string);
+          // The driver's own body calls the job once, and nothing else in its file calls it.
+          const body = exportedFunctionBody(lines ?? [], driver);
+          expect(body).not.toBeNull();
+          expect(callCount(body ?? "", job)).toBe(1);
           expect(callCount(code ?? "", job)).toBe(1);
           expect(callCount(allCode, job)).toBe(0);
         });
