@@ -50,7 +50,7 @@ import {
   verdictOf,
 } from "../../shared/pr-review.js";
 import { PUBLICATION_DATASET_ID_RE } from "../../shared/publication-limits.js";
-import { say } from "../lib/admin-command.js";
+import { requireSignedIn, say } from "../lib/admin-command.js";
 import {
   clearPrReviewAuthor,
   getPrReview,
@@ -591,13 +591,7 @@ export function standingLines(s: ContributorStanding): string[] {
 // ---------------------------------------------------------------------------------------------
 
 function requireAuth(json?: boolean): boolean {
-  if (!isAuthenticated()) {
-    const out = say(json);
-    out(chalk.red("Error: Not authenticated"));
-    out(chalk.dim("  Run 'nemar auth login' first"));
-    return false;
-  }
-  return true;
+  return requireSignedIn(json);
 }
 
 function die(message: string, hint?: string, json?: boolean): never {

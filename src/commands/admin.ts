@@ -335,15 +335,10 @@ Examples:
   );
 
 /**
- * Check authentication and show error if not authenticated
+ * Check authentication: when nobody is signed in, say so and set exit code 1 (`requireSignedIn`).
  */
 function requireAuth(): boolean {
-  if (!isAuthenticated()) {
-    console.log(chalk.red("Error: Not authenticated"));
-    console.log(chalk.dim("  Run 'nemar auth login' first"));
-    return false;
-  }
-  return true;
+  return requireSignedIn();
 }
 
 // ============================================================================
