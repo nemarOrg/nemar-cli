@@ -165,7 +165,7 @@ describe.skipIf(!awsInstalled)("an applied recovery's verdicts and the report th
   function reportOf(o: DatasetRecoveryOutcome): ContentRecoveryReport {
     const body = recoveryReportBody(o, true);
     if (body === null) throw new Error("the applied, measured run recorded no report");
-    const { applied: _applied, ...stored } = body;
+    const { applied: _applied, recovered_size_only: _sizeOnly, ...stored } = body;
     return { dataset_id: ID, reported_at: "2026-12-05 12:00:00", ...stored };
   }
   const gate = async (report: ContentRecoveryReport) =>
@@ -246,8 +246,10 @@ describe.skipIf(!awsInstalled)("an applied recovery's verdicts and the report th
     expect([...passed.unbacked].sort()).toEqual([keys.refused, keys.gone].sort());
     expect(passed.available).toBe(0.5);
   }, 240_000);
-  test("an unpinned object above 5 GB is the source's to give: unrecoverable to us, and never in the report's set", async () => {
-    const big = `SHA256E-s${COPY_OBJECT_LIMIT + 1}--${"a".repeat(64)}.edf`;
+  // Since #2900 a key above 5 GB is copied by parts and proven by hashing the copy, so this is
+  // the one case left: a key whose backend carries no hash the copy could be compared with.
+  test("an unpinned object above 5 GB whose key carries no SHA-256 or MD5 is the source's to give: unrecoverable to us, and never in the report's set", async () => {
+    const big = `SHA1E-s${COPY_OBJECT_LIMIT + 1}--${"a".repeat(40)}.edf`;
     const entry = planKeyRecovery({
       key: big,
       paths: ["sub-01/eeg/big.edf"],
@@ -278,6 +280,19 @@ describe.skipIf(!awsInstalled)("an applied recovery's verdicts and the report th
       apply: true,
     });
     expect(outcome).toMatchObject({ action: "unrecoverable", sourceHoldsUnproven: true });
+    expect(outcome.detail).toContain("could only be taken on its size");
+    // The same object under a key that carries a SHA-256 is not set aside: its source is asked
+    // like any other key's (here it has none in the stand-in, so both HEADs answer 404).
+    const hashed = `SHA256E-s${COPY_OBJECT_LIMIT + 1}--${"a".repeat(64)}.edf`;
+    const asked = await recoverKey({
+      entry: { ...entry, key: hashed },
+      destBucket: "nemar",
+      destKey: `${DEST_PREFIX}${hashed}`,
+      apply: true,
+    });
+    expect(asked.action).toBe("unrecoverable");
+    expect(asked.sourceHoldsUnproven).toBeUndefined();
+    expect(asked.detail).toContain("will not serve any recorded source");
     // Beside a key the source truly lacks, only that one is in the recorded set.
     const body = recoveryReportBody(
       {
@@ -288,6 +303,7 @@ describe.skipIf(!awsInstalled)("an applied recovery's verdicts and the report th
         missingBytes: outcome.size + 300,
         recovered: 0,
         recoveredBytes: 0,
+        recoveredSizeOnly: 0,
         unrecoverable: 2,
         unrecoverableBytes: outcome.size + 300,
         failed: 0,

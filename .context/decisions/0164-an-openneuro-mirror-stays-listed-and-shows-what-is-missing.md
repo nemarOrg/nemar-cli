@@ -41,27 +41,38 @@ ADR 0064's 90% threshold, its notice period and its withdrawal remain the rule f
 - A reader can find a mirror that is mostly or entirely missing; the up-front availability figure is what keeps that honest, and a DOI may resolve to a record that holds no data.
 - The fleet availability sweep and the publish metrics (epic #2713) become the source of the shown figure; a stale figure says when it was measured.
 
-## Known limit of the #2868 implementation (2026-12-05, awaiting the owner's ruling)
+## Note of 2026-12-05: a key above 5 GB is recovered, by the owner's ruling (nemarOrg/nemar-cli#2900)
 
-This section records a limit; it decides nothing, and this ADR stays proposed.
+This note records a ruling and what was built for it; this ADR stays proposed.
 
-**The limit.**
-A mirror that is missing an annexed key above 5 GB whose only upstream candidate is unpinned cannot pass the import tree gate, so it is not listed, although the Decision says a mirror stays listed whatever share of its data keys is available.
+**The limit this replaces.**
+The #2868 implementation never copied a missing annexed key above 5 GB whose only upstream candidate was unpinned:
+a copy above 5 GB is a multipart copy, which carries no SHA-256 of the whole object, and recovery took one only from a version that git-annex itself pinned.
+It reported such a key `unrecoverable`, marked it as held by the source (`sourceHoldsUnproven`) and left it out of the report's set, so a mirror with one could never pass the import tree gate.
 
-**Why.**
-A copy above 5 GB is a multipart copy, which carries no SHA-256 of the whole object, so content recovery takes one only from a version that git-annex itself pinned.
-An unpinned object of the key's size at the key's path may be the content, so recovery neither copies it nor records it as absent at the source: it reports the key `unrecoverable` and marks it as held by the source (`sourceHoldsUnproven`), and the recovery report leaves it out of the set of keys unrecoverable from the source.
-The gate passes a mirror only when the keys the bucket cannot back are exactly that set, so this key never is covered.
-Counting it as absent would state that the source lacks content it may hold, which the availability figure and the "no data is available from the source" sentence must not do.
+**The ruling (owner, 2026-12-05).**
+Fix the copy, so the data becomes available.
+A mirror is not listed with such an object shown as missing, and the limit is not accepted as permanent.
+A Digital Object Identifier (DOI) is never minted over recoverable content.
 
-**Which mirrors.**
-Any mirror with a missing key above 5 GB and no pin for it.
-The fleet has not been measured for this; nemarOrg/nemar-cli#2900 starts with a read-only count.
+**What was built.**
 
-**Remedies, for the owner to choose (nemarOrg/nemar-cli#2900).**
+- A key above 5 GB follows the rule of every other key: it is copied when a source serves it, and it is `unrecoverable` only when the signed and the anonymous HEAD of every candidate are refused (403 or 404). A 5xx, a timeout or a failed copy is `failed`.
+- **Nothing is an object under the real key before its content is proven.** A multipart copy becomes the current object the moment it is completed, so the proof comes first. The source version is read by ranged, signed GETs (the version id and the ETag on every range, the bytes counted, a failed range asked for again), and hashed with the key's own SHA-256 or MD5 and with CRC-64/NVME in one pass. A source of another size or hash is refused and nothing is copied.
+- The copy stays inside S3, by parts. It starts only from a version this run's own signed HEAD answered for, every part names that version id and carries the version's ETag as a condition, and the completion carries the key's size and the CRC-64/NVME of the bytes that were hashed. S3 refuses to complete any other assembly, the upload is aborted, and the recovery compares the checksum the completion reports as well.
+- A pinned source that carries a full-object CRC64 of its own gives that as the completion's condition, without being downloaded; a pinned source without one is hashed like any other.
+- A failed copy aborts its multipart upload, an interrupt (SIGINT, SIGTERM) aborts it and removes the temporary file, and a rerun aborts any upload an earlier run left open for the key and starts from the first part. A bad object, wherever one could still be written, is deleted by its version id, and a delete the bucket refuses is reported as an object left in the bucket.
+- Two recoveries of one dataset cannot abort each other's uploads: an applied run with a multipart copy to make takes `s3://nemar/staging/content-recovery-locks/<id>.lock` (written only if absent), and a second run refuses, naming the holder and how to tell a stale lock. The lock is outside the dataset's prefix because the bucket is public by default: everything under a public dataset's prefix is anonymously readable, top-level `staging/` never is, nothing that reads a dataset enumerates it, and no cleanup removes it.
+- No download-and-upload path was added. Recovery already copies its pinned keys above 5 GB from the source by parts with the operator's own credentials, so the source does not refuse that copy to this identity. A source that answers the signed HEAD and refuses the signed read of its bytes, or the reverse, leaves the key `failed`, never present.
 
-- Pin and multipart-copy: establish the upstream version of the key, copy by parts from that pinned version, and match the source's full-object CRC64, as the pinned path already does.
-- Download and hash: stream the object through a host with the disk for it, compute the key's own hash, and upload only on a match.
+**What is left.**
+One case keeps `sourceHoldsUnproven`: an unpinned object above 5 GB whose key carries no SHA-256 or MD5 (another git-annex backend).
+Its copy could only be taken on its size, so it is not copied and not counted as absent at the source.
+No such key is known in the fleet, which has not been measured for it.
+A pinned source above 5 GB with neither a CRC64 of its own nor a hashable key is still completed on its size and reported `size-and-pin`; such keys are counted apart in the run's tally, its printed summary and the recovery report's body (`recovered_size_only`), and a CRC64 question that merely failed is `failed`, not this.
+
+**Before the first production use.**
+The stand-in answers for S3 in the tests, so one multipart object is assembled under object lock on the real bucket by the owner, on a scratch prefix of `nm099999`, with the calls this path makes, including a completion with a deliberately wrong CRC-64/NVME that S3 must refuse; the command is in nemarOrg/nemar-cli#2900's pull request.
 
 ## Alternatives considered
 

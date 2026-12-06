@@ -50,6 +50,12 @@ export interface ContentRecoveryReportBody {
   /** Annexed keys with no object of their declared size before the run. */
   missing: number;
   recovered: number;
+  /**
+   * How many of `recovered` rest on the key's size and a git-annex pin alone, with no hash or
+   * checksum compared (#2900). Optional: a CLI before it sends none. The server checks it and
+   * records it in the audit entry of the report; the stored row does not carry it.
+   */
+  recovered_size_only?: number;
   /** Keys the source answered about and will not, or cannot, serve. */
   unrecoverable: number;
   /** Keys whose copy or probe failed: not a verdict about the source. */
@@ -64,7 +70,8 @@ export interface ContentRecoveryReportBody {
 }
 
 /** The stored report, as `GET /admin/imports/:id/recovery-report` returns it. */
-export interface ContentRecoveryReport extends Omit<ContentRecoveryReportBody, "applied"> {
+export interface ContentRecoveryReport
+  extends Omit<ContentRecoveryReportBody, "applied" | "recovered_size_only"> {
   dataset_id: string;
   /** When the server recorded it (SQLite UTC, `YYYY-MM-DD HH:MM:SS`). */
   reported_at: string;
@@ -140,6 +147,13 @@ export function validateRecoveryReportBody(body: unknown): string | null {
     if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
       return `${field} must be a non-negative integer`;
     }
+  }
+  if (b.recovered_size_only !== undefined) {
+    const v = b.recovered_size_only;
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
+      return "recovered_size_only must be a non-negative integer";
+    }
+    if (v > (b.recovered as number)) return "recovered_size_only cannot be more than recovered";
   }
   if (
     typeof b.unrecoverable_digest !== "string" ||

@@ -61,6 +61,16 @@
  *    `x-amz-copy-source-if-match`, 412 on mismatch), CompleteMultipartUpload (validates the part
  *    list and, as S3 does, refuses any non-final part under 5 MiB with EntityTooSmall; the object
  *    ETag is the multipart form `<md5 of the md5s>-<parts>`), AbortMultipartUpload.
+ *  - Full-object CRC64NVME of a multipart upload created with `x-amz-checksum-algorithm:
+ *    CRC64NVME` and `x-amz-checksum-type: FULL_OBJECT`: CompleteMultipartUpload computes it over
+ *    the assembled bytes, returns it (`<ChecksumCRC64NVME>`, `<ChecksumType>`), and HEAD returns it
+ *    under `x-amz-checksum-mode: ENABLED`. A completion that carries `x-amz-checksum-crc64nvme` is
+ *    refused with 400 BadDigest when the value is not the assembled bytes' CRC, and one that
+ *    carries `x-amz-mp-object-size` is refused with 400 InvalidRequest when the assembled object
+ *    is another size; a refused completion leaves the upload open, as on S3. ASSUMED from the
+ *    documentation ("Checking object integrity", full-object checksums for multipart uploads),
+ *    not measured: the error codes and that a part copy contributes to a full-object CRC are the
+ *    content-recovery canary's to show (nemar-cli #2900).
  *  - CopyObject (a PUT with `x-amz-copy-source` and no part number), across buckets: the source
  *    `<bucket>/<key>` with an optional `?versionId=`, `x-amz-copy-source-if-match` (412 on
  *    mismatch), a new version at the destination holding the source version's bytes, its ETag the
@@ -114,6 +124,10 @@ export interface StoredVersion {
   kmsKeyId?: string;
   cacheControl?: string;
   lock?: { mode: string; until: Date };
+  /** The full-object CRC64NVME (base64) of an object completed from an upload that asked for one. */
+  crc64?: string;
+  /** The `x-amz-meta-*` headers of the put, by name without the prefix; HEAD returns them. */
+  metadata?: Record<string, string>;
 }
 
 export interface StandinLogEntry {
@@ -141,6 +155,10 @@ export interface StandinLogEntry {
   items?: Array<{ key: string; versionId: string | null }>;
   /** A CopyObject or UploadPartCopy request: its `x-amz-copy-source` header, as sent. */
   copySource?: string;
+  /** A CompleteMultipartUpload request: the full-object CRC64NVME it expected, as sent. */
+  expectedCrc64?: string;
+  /** A CompleteMultipartUpload request: the object size it expected, as sent. */
+  expectedSize?: string;
 }
 
 export interface Fault {
@@ -213,6 +231,12 @@ export interface S3Standin {
    * requests would: the request succeeds whatever ETag it names. What a canary must catch.
    */
   setIgnoreIfMatch(ignore: boolean): void;
+  /**
+   * An endpoint that ignores the conditions of a CompleteMultipartUpload (the expected full-object
+   * checksum and the expected object size): it assembles whatever the parts hold. What a canary
+   * must catch, and what the caller's own comparison of the returned checksum is for.
+   */
+  setIgnoreCompletionConditions(ignore: boolean): void;
   /** Entries per ListObjectVersions / ListObjectsV2 page. */
   setPageSize(n: number): void;
   /** A truncated ListObjectVersions page names its next key but not its next version id. */
@@ -226,7 +250,8 @@ export interface S3Standin {
    */
   stallBodyNext(opts: { keyPrefix: string; bytes: number; ms: number }): void;
   /**
-   * Hold the next `times` calls of `op` (only CopyObject honors it) before they take effect: until
+   * Hold the next `times` calls of `op` (CopyObject, UploadPartCopy and CompleteMultipartUpload
+   * honor it) before they take effect: until
    * `releaseHolds()` ends them, the client goes away, or `ms` passes. A copy that hangs.
    * `holding()` counts the calls held now.
    */
@@ -289,6 +314,8 @@ interface Upload {
   sse?: string;
   kmsKeyId?: string;
   lock?: { mode: string; until: Date };
+  /** Created with CRC64NVME and FULL_OBJECT: the completed object carries that checksum. */
+  fullObjectCrc64: boolean;
   parts: Map<number, { data: Uint8Array; etag: string }>;
 }
 
@@ -480,6 +507,7 @@ export function startS3Standin(
   const opCounts = new Map<StandinOp, number>();
   let denyBypass = false;
   let ignoreIfMatch = false;
+  let ignoreCompletionConditions = false;
   let pageSize = 1000;
   let omitVersionIdMarker = false;
   const stalls: Array<{ method: string; ms: number; times: number }> = [];
@@ -815,6 +843,13 @@ export function startS3Standin(
         if (v.sse) headers["x-amz-server-side-encryption"] = v.sse;
         if (v.kmsKeyId) headers["x-amz-server-side-encryption-aws-kms-key-id"] = v.kmsKeyId;
         if (v.cacheControl) headers["Cache-Control"] = v.cacheControl;
+        for (const [name, value] of Object.entries(v.metadata ?? {})) {
+          headers[`x-amz-meta-${name}`] = value;
+        }
+        if (v.crc64 && (req.headers.get("x-amz-checksum-mode") ?? "").toUpperCase() === "ENABLED") {
+          headers["x-amz-checksum-crc64nvme"] = v.crc64;
+          headers["x-amz-checksum-type"] = "FULL_OBJECT";
+        }
         return new Response(null, { status: 200, headers });
       }
 
@@ -970,6 +1005,9 @@ export function startS3Standin(
           sse: req.headers.get("x-amz-server-side-encryption") ?? undefined,
           kmsKeyId: req.headers.get("x-amz-server-side-encryption-aws-kms-key-id") ?? undefined,
           lock,
+          fullObjectCrc64:
+            (req.headers.get("x-amz-checksum-algorithm") ?? "").toUpperCase() === "CRC64NVME" &&
+            (req.headers.get("x-amz-checksum-type") ?? "").toUpperCase() === "FULL_OBJECT",
           parts: new Map(),
         });
         if (fault) return fail("CreateMultipartUpload", fault);
@@ -1000,6 +1038,13 @@ export function startS3Standin(
             record({ ...base, status: fault.status });
             return s3Error(fault.code, fault.status, `induced ${fault.code} (test)`);
           }
+          await holdFor("UploadPartCopy", req);
+          if (req.signal.aborted) {
+            record({ ...base, status: 499 });
+            return new Response(null, { status: 499 });
+          }
+          // Read again after the hold: an upload aborted meanwhile is gone.
+          const upload = uploads.get(q.get("uploadId") ?? "");
           if (!upload) {
             record({ ...base, status: 404 });
             return s3Error("NoSuchUpload", 404);
@@ -1075,9 +1120,16 @@ export function startS3Standin(
       if (req.method === "POST" && q.has("uploadId")) {
         const text = await req.text();
         const id = q.get("uploadId") ?? "";
-        const upload = uploads.get(id);
+        const expectedCrc64 = req.headers.get("x-amz-checksum-crc64nvme") ?? undefined;
+        const expectedSize = req.headers.get("x-amz-mp-object-size") ?? undefined;
         const fault = enter("CompleteMultipartUpload", key);
-        if (fault) return fail("CompleteMultipartUpload", fault);
+        if (fault) return fail("CompleteMultipartUpload", fault, { expectedCrc64, expectedSize });
+        await holdFor("CompleteMultipartUpload", req);
+        if (req.signal.aborted) {
+          record({ op: "CompleteMultipartUpload", key, status: 499 });
+          return new Response(null, { status: 499 });
+        }
+        const upload = uploads.get(id);
         if (!upload) {
           record({ op: "CompleteMultipartUpload", key, status: 404 });
           return s3Error("NoSuchUpload", 404);
@@ -1097,7 +1149,7 @@ export function startS3Standin(
               };
         });
         const bad = (code: string, status = 400) => {
-          record({ op: "CompleteMultipartUpload", key, status });
+          record({ op: "CompleteMultipartUpload", key, status, expectedCrc64, expectedSize });
           return s3Error(code, status);
         };
         if (parsedParts.length === 0 || parsedParts.includes(null)) return bad("MalformedXML");
@@ -1121,6 +1173,22 @@ export function startS3Standin(
           data.set(d, off);
           off += d.length;
         }
+        // The two conditions a completion can carry, checked against the bytes actually assembled
+        // and before anything becomes an object; a refused completion leaves the upload open.
+        if (
+          !ignoreCompletionConditions &&
+          expectedSize !== undefined &&
+          expectedSize !== String(total)
+        ) {
+          return bad("InvalidRequest");
+        }
+        const crc64 =
+          upload.fullObjectCrc64 || expectedCrc64 !== undefined
+            ? crc64nvme(data).toString("base64")
+            : undefined;
+        if (!ignoreCompletionConditions && expectedCrc64 !== undefined && expectedCrc64 !== crc64) {
+          return bad("BadDigest");
+        }
         const etag = `"${createHash("md5")
           .update(Buffer.concat(datas.map(md5)))
           .digest("hex")}-${listed.length}"`;
@@ -1134,11 +1202,22 @@ export function startS3Standin(
           sse: upload.sse,
           kmsKeyId: upload.kmsKeyId,
           lock: upload.lock,
+          crc64: upload.fullObjectCrc64 ? crc64 : undefined,
         });
         uploads.delete(id);
-        record({ op: "CompleteMultipartUpload", key, status: 200, size: total });
+        record({
+          op: "CompleteMultipartUpload",
+          key,
+          status: 200,
+          size: total,
+          expectedCrc64,
+          expectedSize,
+        });
+        const checksumXml = upload.fullObjectCrc64
+          ? `<ChecksumCRC64NVME>${crc64}</ChecksumCRC64NVME><ChecksumType>FULL_OBJECT</ChecksumType>`
+          : "";
         return xml(
-          `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Location>http://standin/${xmlEscape(key)}</Location><Bucket>${xmlEscape(bucket)}</Bucket><Key>${xmlEscape(key)}</Key><ETag>${xmlEscape(etag)}</ETag></CompleteMultipartUploadResult>`,
+          `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Location>http://standin/${xmlEscape(key)}</Location><Bucket>${xmlEscape(bucket)}</Bucket><Key>${xmlEscape(key)}</Key><ETag>${xmlEscape(etag)}</ETag>${checksumXml}</CompleteMultipartUploadResult>`,
           200,
           { "x-amz-version-id": versionIdNew },
         );
@@ -1282,6 +1361,11 @@ export function startS3Standin(
           kmsKeyId: req.headers.get("x-amz-server-side-encryption-aws-kms-key-id") ?? undefined,
           cacheControl: req.headers.get("cache-control") ?? undefined,
           lock,
+          metadata: Object.fromEntries(
+            [...req.headers.entries()]
+              .filter(([name]) => name.startsWith("x-amz-meta-"))
+              .map(([name, value]) => [name.slice("x-amz-meta-".length), value]),
+          ),
         });
         record({
           op: "PutObject",
@@ -1440,6 +1524,9 @@ export function startS3Standin(
     },
     setIgnoreIfMatch(ignore) {
       ignoreIfMatch = ignore;
+    },
+    setIgnoreCompletionConditions(ignore) {
+      ignoreCompletionConditions = ignore;
     },
     setPageSize(n) {
       pageSize = n;

@@ -105,6 +105,9 @@ export function registerImportRecoveryReportRoutes(admin: AdminRouter): void {
         details: JSON.stringify({
           missing: body.missing,
           recovered: body.recovered,
+          ...(body.recovered_size_only !== undefined
+            ? { recovered_size_only: body.recovered_size_only }
+            : {}),
           unrecoverable: body.unrecoverable,
           failed: body.failed,
           unrecoverable_bytes: body.unrecoverable_bytes,

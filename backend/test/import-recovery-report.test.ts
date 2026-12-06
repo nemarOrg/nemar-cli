@@ -92,6 +92,7 @@ function outcome(
     missingBytes: 100 * verdicts.length,
     recovered: n("recovered"),
     recoveredBytes: 100 * n("recovered"),
+    recoveredSizeOnly: 0,
     unrecoverable: n("unrecoverable"),
     unrecoverableBytes: 100 * n("unrecoverable"),
     failed: n("failed"),
@@ -174,12 +175,20 @@ describe("the body an applied recovery run records", () => {
       applied: true,
       missing: 3,
       recovered: 1,
+      recovered_size_only: 0,
       unrecoverable: 1,
       failed: 1,
       unrecoverable_bytes: 100,
       unrecoverable_digest: keySetDigest([KEYS[0]]),
       tree_keys: 3,
       tree_digest: TREE.digest,
+    });
+    // A key recovered on its size and a pin alone is counted apart from a verified copy (#2900).
+    const sizeOnly = outcome(MIRROR, [[KEYS[2], "recovered"]]);
+    (sizeOnly.keys[0] as { verification?: string }).verification = "size-and-pin";
+    expect(recoveryReportBody(sizeOnly, true)).toMatchObject({
+      recovered: 1,
+      recovered_size_only: 1,
     });
     // The set is a set: order and repeats do not change it, another key does.
     expect(keySetDigest([KEYS[1], KEYS[0], KEYS[0]])).toBe(keySetDigest([KEYS[0], KEYS[1]]));
@@ -261,7 +270,12 @@ describe("the recovery-report routes", () => {
       .query("SELECT user_id, resource_id, details FROM audit_log WHERE action = ?")
       .all(RECOVERY_REPORT_AUDIT_ACTION) as Array<{ user_id: number; details: string }>;
     expect(audits).toHaveLength(2);
-    expect(JSON.parse(audits[1]?.details ?? "{}")).toMatchObject({ unrecoverable: 2, failed: 0 });
+    expect(JSON.parse(audits[1]?.details ?? "{}")).toMatchObject({
+      unrecoverable: 2,
+      failed: 0,
+      // The size-only count is recorded in the audit entry; the stored row does not carry it.
+      recovered_size_only: 0,
+    });
   });
 
   test("a dataset that is not a mirror has no report: by its id, and by its source", async () => {

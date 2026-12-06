@@ -13,7 +13,7 @@ import {
 } from "../../shared/content-recovery-report.js";
 import { request } from "./api/client.js";
 import { isRouteNotFound } from "./api/errors.js";
-import type { KeyRecoveryOutcome } from "./content-recovery.js";
+import { type KeyRecoveryOutcome, isSizeOnlyRecovery } from "./content-recovery.js";
 import type { DatasetRecoveryOutcome } from "./fleet-content-recovery.js";
 import { keySetDigest } from "./key-set-digest.js";
 
@@ -21,9 +21,11 @@ export { keySetDigest };
 
 /**
  * Is this key one the SOURCE cannot give: reported `unrecoverable`, and not for a limit of ours?
- * An unpinned object above 5 GB is `unrecoverable` to the recovery although the source holds it
- * (`sourceHoldsUnproven`); ADR 0164 lists a mirror for what is "incomplete upstream, not on our
- * side", so such a key is left out and can never be part of a gap a report covers.
+ * Since #2900 a key above 5 GB is copied by parts and proven like any other, so the one key still
+ * marked `sourceHoldsUnproven` is an unpinned object above 5 GB whose key carries no SHA-256 or MD5
+ * to hash the copy against: `unrecoverable` to the recovery although the source holds it. ADR 0164
+ * lists a mirror for what is "incomplete upstream, not on our side", so such a key is left out and
+ * can never be part of a gap a report covers.
  */
 function isAbsentAtSource(k: KeyRecoveryOutcome): boolean {
   return k.action === "unrecoverable" && k.sourceHoldsUnproven !== true;
@@ -50,6 +52,7 @@ export function recoveryReportBody(
     applied: true,
     missing: outcome.missing,
     recovered: outcome.recovered,
+    recovered_size_only: outcome.keys.filter(isSizeOnlyRecovery).length,
     unrecoverable: absent.length,
     failed: outcome.failed,
     unrecoverable_bytes: absent.reduce((total, k) => total + k.size, 0),
