@@ -1174,6 +1174,7 @@
     "test/trigger-prescreen.test.ts": 9,
     "test/trigger-version-doi.test.ts": 8,
     "test/update-check.test.ts": 17,
+    "test/update-command-single-declaration.unit.test.ts": 500,
     "test/upload-access-why.unit.test.ts": 54,
     "test/upload-copy-verify.unit.test.ts": 2461,
     "test/upload-data-steps.unit.test.ts": 19990,
