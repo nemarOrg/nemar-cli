@@ -40,6 +40,8 @@ A claim is bounded by the registration, so a GPU registration of 13312 MB is nev
 - **An OpenNeuro copy that upstream refuses is quarantined as `upstream_inaccessible` and retried, instead of being rolled back (#2641, ADR 0158 amendment of 2026-12-05).**
   The copy phase prints the `[openneuro-upstream-inaccessible]` marker only when every failed object of a shard was refused (an anonymous HTTP 403, or a 404 after a signed 403); a 5xx, a timeout or a destination `AccessDenied` gets the plain failure line and the ordinary retry path.
   A refused copy is left to the daily retry engine, never the fast first retry, and a finalize finding of a later attempt replaces an earlier attempt's marker.
+- **`bun run migrations:d1-check` keeps its catalog query in the run's own temporary directory (#2860).**
+  Two runs from different checkouts shared one file under the system temporary directory, and one could read or delete the other's query; the directory is removed when the run ends, on a failure too. A development gate only.
 
 ## 0.10.71 - 2026-12-05
 

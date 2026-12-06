@@ -157,6 +157,9 @@ function bunSqliteCatalog(): { objects: string[]; columns: Map<string, string> }
   return { objects: objectInventory(master), columns };
 }
 
+/** The wrangler child in flight, so a signal that ends this run ends it too and leaves no orphan. */
+let running: { kill(): void } | undefined;
+
 async function wrangler(args: string[]): Promise<{ ok: boolean; output: string }> {
   const proc = Bun.spawn({
     cmd: [WRANGLER, "d1", ...args],
@@ -165,11 +168,13 @@ async function wrangler(args: string[]): Promise<{ ok: boolean; output: string }
     stderr: "pipe",
     env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
   });
+  running = proc;
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ]);
   const code = await proc.exited;
+  running = undefined;
   return { ok: code === 0, output: `${stdout}\n${stderr}` };
 }
 
@@ -232,7 +237,19 @@ async function main(): Promise<void> {
   console.log("Wiping local D1 state...");
   rmSync(LOCAL_STATE, { recursive: true, force: true });
 
+  // Every SQL file of this run, the catalog query included, lives in a directory of the run's own:
+  // a fixed name under the system temp directory is shared by every checkout on the machine, and two
+  // runs overwrote and deleted each other's query (#2860). It is removed when the process ends by
+  // a `process.exit` below, a normal return, an uncaught error, or an interrupt or termination signal
+  // (which also end the wrangler child in flight and exit with the conventional 130 and 143). A SIGKILL, which no process sees, leaves it.
   const tmp = mkdtempSync(join(tmpdir(), "nemar-d1-check-"));
+  process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
+  const endOn = (status: number) => () => {
+    running?.kill();
+    process.exit(status);
+  };
+  process.on("SIGINT", endOn(130));
+  process.on("SIGTERM", endOn(143));
   const files = migrationFiles();
   console.log(`Replaying ${files.length} migrations through real D1...`);
 
@@ -252,7 +269,6 @@ async function main(): Promise<void> {
           "not relax the check. See the header of 0077_identity_uniqueness.sql for the " +
           "GLOB-length case.",
       );
-      rmSync(tmp, { recursive: true, force: true });
       process.exit(1);
     }
   };
@@ -266,13 +282,11 @@ async function main(): Promise<void> {
       failures = await replayWithFixture(files, apply, d1Engine(tmp), progress);
     } catch (error) {
       console.error(`\nFixture step failed: ${error instanceof Error ? error.message : error}`);
-      rmSync(tmp, { recursive: true, force: true });
       process.exit(1);
     }
     if (failures.length > 0) {
       console.error("\nSeeded-data assertions FAILED on real D1:");
       for (const failure of failures) console.error(`  ${failure}`);
-      rmSync(tmp, { recursive: true, force: true });
       process.exit(1);
     }
   } else {
@@ -281,7 +295,6 @@ async function main(): Promise<void> {
       progress();
     }
   }
-  rmSync(tmp, { recursive: true, force: true });
   console.log(
     seeded
       ? "\nAll migrations applied on real D1; seeded repairs verified."
@@ -295,26 +308,15 @@ async function main(): Promise<void> {
 
   // One file: the object inventory, then `PRAGMA table_info` per table in a
   // fixed order, so the result sets can be zipped back to table names.
-  const queryPath = join(tmpdir(), "nemar-d1-catalog.sql");
-  writeFileSync(
-    queryPath,
+  const dump = await d1File(
+    tmp,
+    "catalog.sql",
     [
       "SELECT type, name FROM sqlite_master;",
       ...tableNames.map((t) => `PRAGMA table_info("${t}");`),
     ].join("\n"),
+    true,
   );
-  const dump = await wrangler([
-    "execute",
-    DB_NAME,
-    "-c",
-    CONFIG,
-    "--local",
-    "--file",
-    queryPath,
-    "--json",
-    "-y",
-  ]);
-  rmSync(queryPath, { force: true });
   if (!dump.ok) {
     console.error("Could not read the resulting D1 catalog:\n", dump.output.trim());
     process.exit(1);
