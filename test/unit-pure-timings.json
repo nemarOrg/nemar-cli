@@ -1203,6 +1203,7 @@
     "test/upload-s3-copy-step.unit.test.ts": 16441,
     "test/upload-save-failures.unit.test.ts": 4884,
     "test/upload-save-skip.unit.test.ts": 12972,
+    "test/upload-size-check-stamp.unit.test.ts": 15000,
     "test/upload-size-check.test.ts": 70000,
     "test/upload-steps.unit.test.ts": 185,
     "test/upload-success-next-steps.test.ts": 736,

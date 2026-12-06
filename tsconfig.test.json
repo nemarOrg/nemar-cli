@@ -401,6 +401,7 @@
     "test/upload-s3-resume.unit.test.ts",
     "test/upload-save-failures.unit.test.ts",
     "test/upload-save-skip.unit.test.ts",
+    "test/upload-size-check-stamp.unit.test.ts",
     "test/upload-steps.unit.test.ts",
     "test/upload-success-next-steps.test.ts",
     "test/upload-track-data.unit.test.ts",
