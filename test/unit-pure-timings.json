@@ -1186,6 +1186,7 @@
     "test/upload-copy-verify.unit.test.ts": 2461,
     "test/upload-data-steps.unit.test.ts": 19990,
     "test/upload-date-normalization.test.ts": 939,
+    "test/upload-file-outlasts-lease.test.ts": 95000,
     "test/upload-identifier-preflight-cli.test.ts": 8803,
     "test/upload-identifier-preflight.test.ts": 1306,
     "test/upload-index-prime.unit.test.ts": 45259,
