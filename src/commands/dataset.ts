@@ -337,9 +337,11 @@ import {
   validateBidsStep,
   verifyGhCli,
 } from "../lib/upload/preflight.js";
+import { datasetObjectsPrefix, s3Inventory } from "../lib/upload/remote-inventory.js";
 import { leaseFromResponse, renewRetryLine } from "../lib/upload/s3-copy-session.js";
 import {
   DEFAULT_UPLOAD_ANNEX_JOBS,
+  UNSIZED_REASON,
   acceptRepoInvitation,
   configureRemotes,
   copyAnnexedForPush,
@@ -5993,6 +5995,8 @@ Examples:
     // succeeds, so the pushed git-annex branch already records the copies.
     let spinner: ReturnType<typeof ora>;
     let s3PushFailed = false;
+    // Set when the copy went through and the size check is what stopped the push (#1934).
+    let sizeCheckStopped: "size_check_failed" | "unverifiable" | null = null;
     // What this push vouches for when git-annex 10.20261113 or later has left a special remote
     // unverified (#2675): nemar-s3 as the backend's S3 configuration for this dataset names it,
     // once upload credentials came with one, laid over the remotes NEMAR expects of any clone of
@@ -6125,15 +6129,27 @@ Examples:
               onPlan: (plan) => {
                 spinner.text = `Copying ${plan.pending} pending of ${plan.total} annexed file(s) to S3 (${remoteName}) in ${plan.copyBatchCount} batch(es)${plan.recorded > 0 ? `, then checking ${plan.recorded} already recorded` : ""}...`;
               },
+              onListing: (files, page) => {
+                spinner.text = `Listing the S3 remote to check the sizes of ${files} annexed file(s)${page > 0 ? ` (page ${page} read)` : ""}...`;
+              },
+              // The size check lists where the backend says this dataset's objects are, with
+              // the lease the copy holds: never the environment's AWS keys.
+              inventory: s3Inventory({
+                bucket: pushCreds.s3.bucket,
+                region: pushCreds.s3.region,
+                prefix: pushCreds.s3.prefix,
+                expectedPrefix: datasetObjectsPrefix(datasetIdForRenewal),
+              }),
             });
             if (!copied.success) {
               spinner.fail("S3 push failed");
               console.log(chalk.red(`  ${copied.error}`));
               if (copied.hint) console.log(chalk.yellow(`  ${copied.hint}`));
               s3PushFailed = true;
+              sizeCheckStopped = copied.kind ?? null;
             } else {
               spinner.succeed(
-                `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
+                `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}; ${copied.sizeChecked} size-checked against a listing of the remote${copied.unsized > 0 ? `, ${copied.unsized} could not be (${UNSIZED_REASON})` : ""}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
               );
             }
           } else {
@@ -6149,7 +6165,25 @@ Examples:
               console.log(chalk.red(`  ${s3Result.error}`));
               s3PushFailed = true;
             } else {
-              spinner.succeed(`Copied ${s3Result.filesCopied} file(s) to S3`);
+              // This path cannot say more than what git-annex reported: its presence check
+              // accepts an object of any length, and the listing that compares sizes is taken
+              // only with the upload credentials NEMAR's backend issues, never with AWS keys
+              // from the environment.
+              spinner.warn(
+                `git-annex reported ${s3Result.filesCopied} file(s) copied to S3 (${remoteName}); object sizes at the remote were NOT checked`,
+              );
+              // Say what happened, not a remedy that may not apply: a signed-in user whose
+              // credentials request failed does not need to sign in.
+              const why = !pushDatasetId
+                ? "no NEMAR dataset id could be read from the origin remote"
+                : isAuthenticated()
+                  ? "NEMAR's upload credentials could not be obtained (see above)"
+                  : "this shell has no NEMAR sign-in (run 'nemar auth login')";
+              console.log(
+                chalk.yellow(
+                  `  The size check lists the remote only with upload credentials from NEMAR, and this push used AWS credentials from the environment because ${why}. Run 'nemar dataset push' again once that is resolved to have the sizes checked.`,
+                ),
+              );
             }
           }
         }
@@ -6159,11 +6193,16 @@ Examples:
     }
 
     if (s3PushFailed) {
-      console.log(
-        chalk.yellow(
-          "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.",
-        ),
-      );
+      // After a size check that stopped the push, pushing git alone is not offered: the
+      // git-annex branch already records these copies as present at the remote, and publishing
+      // it would tell every clone that objects are there which the check did not confirm.
+      const footer =
+        sizeCheckStopped === "size_check_failed"
+          ? "  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records these objects as present at the remote, which is what the size check just found untrue. What can be done about each file is in the lines above."
+          : sizeCheckStopped === "unverifiable"
+            ? "  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records copies whose sizes at the remote were not checked. Re-run 'nemar dataset push'; it copies only what the remote lacks and takes the listing again."
+            : "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.";
+      console.log(chalk.yellow(footer));
       process.exit(1);
     }
 

@@ -755,6 +755,25 @@ function markerCredentials(
 }
 
 /**
+ * The URL a bucket's requests go to, with no trailing slash: the test stand-in path-style when
+ * `testEndpoint` is set (a trailing slash dropped), else AWS's virtual host
+ * (`<bucket>.s3.<region>.amazonaws.com`), or path-style for a name with a dot, which a virtual
+ * host's certificate does not cover. Pure.
+ */
+export function bucketBaseUrl(args: {
+  bucket: string;
+  region: string;
+  testEndpoint?: string;
+}): string {
+  const { bucket, region, testEndpoint } = args;
+  return testEndpoint
+    ? `${testEndpoint.replace(/\/+$/, "")}/${encodeURIComponent(bucket)}`
+    : bucket.includes(".")
+      ? `https://s3.${region}.amazonaws.com/${encodeURIComponent(bucket)}`
+      : `https://${bucket}.s3.${region}.amazonaws.com`;
+}
+
+/**
  * Where the annex-uuid marker of `prefix` in `bucket` is read: its key, the listing that tells
  * whether it is there, and the object itself. The bucket is the test stand-in path-style when
  * `testEndpoint` is set (a trailing slash dropped), else AWS's virtual host
@@ -769,13 +788,8 @@ export function bucketMarkerUrls(args: {
   region: string;
   testEndpoint?: string;
 }): { key: string; list: string; object: string } {
-  const { bucket, region, testEndpoint } = args;
   const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
-  const bucketUrl = testEndpoint
-    ? `${testEndpoint.replace(/\/+$/, "")}/${encodeURIComponent(bucket)}`
-    : bucket.includes(".")
-      ? `https://s3.${region}.amazonaws.com/${encodeURIComponent(bucket)}`
-      : `https://${bucket}.s3.${region}.amazonaws.com`;
+  const bucketUrl = bucketBaseUrl(args);
   const query = new URLSearchParams({ "list-type": "2", prefix: key, "max-keys": "1" });
   return {
     key,
@@ -785,7 +799,7 @@ export function bucketMarkerUrls(args: {
 }
 
 /** XML text as S3 escapes it, back to the characters. */
-function xmlText(s: string): string {
+export function xmlText(s: string): string {
   return s
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -799,14 +813,16 @@ function xmlText(s: string): string {
  * (no answer within `timeoutMs`, a network failure, a redirect, a status other than 2xx with S3's
  * error code when it sent one, or a body over the cap). A redirect is never followed, so the signed
  * headers go to no other host; it is answered at once, naming its status and, when S3 says so, the
- * bucket's region. Never retried and never throws.
+ * bucket's region. Never retried and never throws. A failure that had an HTTP answer carries its
+ * `status`; one without (no answer, a network failure) carries none, which is how a caller tells
+ * an answer from the lack of one.
  */
-async function signedGet(
+export async function signedGet(
   client: AwsClient,
   url: string,
   maxBytes: number,
   timeoutMs: number,
-): Promise<{ status: number; body: string } | { error: string }> {
+): Promise<{ status: number; body: string } | { error: string; status?: number }> {
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     const res = await fetch(await client.sign(url, { method: "GET", signal, redirect: "manual" }));
@@ -815,6 +831,7 @@ async function signedGet(
       const region = res.headers.get("x-amz-bucket-region");
       return {
         error: `HTTP ${res.status}, a redirect, not followed${region ? ` (the bucket is in ${region})` : ""}`,
+        status: res.status,
       };
     }
     const reader = res.body?.getReader();
@@ -835,9 +852,9 @@ async function signedGet(
     const body = new TextDecoder().decode(Buffer.concat(chunks));
     if (!res.ok) {
       const code = /<Code>([^<]{1,100})<\/Code>/.exec(body)?.[1];
-      return { error: `HTTP ${res.status}${code ? ` ${code}` : ""}` };
+      return { error: `HTTP ${res.status}${code ? ` ${code}` : ""}`, status: res.status };
     }
-    if (over) return { error: `the answer is larger than ${maxBytes} bytes` };
+    if (over) return { error: `the answer is larger than ${maxBytes} bytes`, status: res.status };
     return { status: res.status, body };
   } catch (err) {
     if (signal.aborted) return { error: `no answer within ${timeoutMs} ms` };

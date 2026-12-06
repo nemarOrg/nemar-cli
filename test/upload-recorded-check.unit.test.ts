@@ -37,6 +37,7 @@ import {
 import { ok } from "../src/lib/upload/types";
 import {
   chmodTreeWritable,
+  directoryInventory,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -93,6 +94,7 @@ const step = (
     absolutePath: dir,
     remote: REMOTE,
     remoteIdentity: `directory:${dir}:${REMOTE}`,
+    inventory: directoryInventory(dir, REMOTE),
     addTargets,
     dataFiles: addTargets,
     jobs: 2,
@@ -261,7 +263,11 @@ describe("what the step prints about files the remote lost", () => {
         addTargets: targets,
         dataFiles: targets,
         jobs: 2,
-        openRemote: async () => ok({ remoteIdentity: `directory:${dir}:${REMOTE}` }),
+        openRemote: async () =>
+          ok({
+            remoteIdentity: `directory:${dir}:${REMOTE}`,
+            inventory: directoryInventory(dir, REMOTE),
+          }),
       }),
     );
   };
@@ -406,7 +412,11 @@ describe("a recent passed check is not repeated", () => {
       addTargets: targets,
       dataFiles: targets,
       jobs: 2,
-      openRemote: async () => ok({ remoteIdentity: directoryIdentity(store) }),
+      openRemote: async () =>
+        ok({
+          remoteIdentity: directoryIdentity(store),
+          inventory: directoryInventory(dir, REMOTE),
+        }),
     });
     expect(first.status).toBe("ok");
     const keys = await listAnnexedKeys(dir);
@@ -431,7 +441,8 @@ describe("a recent passed check is not repeated", () => {
         addTargets: targets,
         dataFiles: r.targets,
         jobs: 2,
-        openRemote: async () => ok({ remoteIdentity }),
+        openRemote: async () =>
+          ok({ remoteIdentity, inventory: directoryInventory(r.dir, REMOTE) }),
       }),
     );
 

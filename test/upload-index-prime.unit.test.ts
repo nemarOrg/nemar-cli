@@ -54,6 +54,7 @@ import {
 } from "../src/lib/upload/transfer";
 import { type DatasetInfo, ok } from "../src/lib/upload/types";
 import {
+  directoryInventory,
   initDirectoryRemote,
   makeScratch,
   meterFilterProcess,
@@ -121,7 +122,10 @@ function directoryRemote(dir: string): OpenRemote {
     if (!(await annexRemoteExists(dir, S3_REMOTE_NAME))) {
       await initDirectoryRemote(scratch.root, dir, S3_REMOTE_NAME);
     }
-    return ok({ remoteIdentity: `directory:${dir}:${S3_REMOTE_NAME}` });
+    return ok({
+      remoteIdentity: `directory:${dir}:${S3_REMOTE_NAME}`,
+      inventory: directoryInventory(dir, S3_REMOTE_NAME),
+    });
   };
 }
 
