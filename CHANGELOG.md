@@ -38,9 +38,18 @@ A claim is bounded by the registration, so a GPU registration of 13312 MB is nev
   Still refused, as before: a mirror whose recovery has not run or ran read-only, a key recovery did not reach or whose copy or probe failed, a report that could not be read, a missing object that prepare uploaded from its clone, and every dataset that is not an OpenNeuro mirror.
   The retry engine reads such a mirror as complete while the keys missing from the bucket are exactly the gap its finalize recorded and the report covers (the reclassify sweep, the retry lanes, the blocklist re-check and `POST /admin/imports/:id/verify`), so a mirror published with a gap is not re-dispatched; a gap that has grown is reclassified as before, and `data_complete` still says what is missing.
   The recovery itself is stricter about what it calls `unrecoverable`: a key is `failed` whenever a source this run could read was not copied (a destination that refuses the write answers `AccessDenied` exactly as an unreadable source does), every candidate source is asked, not the pin alone, and an unpinned object above 5 GB that the source holds is never counted as missing at the source.
-  Known limit, recorded in ADR 0164 and awaiting the owner's ruling (#2900): a mirror missing an unpinned key above 5 GB cannot pass the gate, because that key can be neither copied with proof nor recorded as absent at the source.
+  The limit this left, a mirror missing an unpinned key above 5 GB that could be neither copied with proof nor recorded as absent at the source, is closed by the next entry (#2900).
   An upstream re-pull keeps the full gate (ADR 0111).
   The gate's refusal no longer cites ADR 0064's 90%, which it never enforced: its bar is every key.
+- **Content recovery copies a missing key above 5 GB from an unpinned source, and proves it (#2900, ADR 0164's note of 2026-12-05).**
+  Such a key was reported `unrecoverable` and left out of the recovery report, so its mirror could never pass the import tree gate; the owner ruled on 2026-12-05 that the copy is to be fixed.
+  Now `nemar admin rework annex content-recovery <on id> --apply` copies it inside S3 by parts: it starts only from a version its own signed HEAD answered for, and every part names that version id and carries its ETag as a condition, so the object assembled is one version of the source or the copy fails.
+  Once the bucket reports the key's declared size, the copy is read back from `s3://nemar` in 256 MiB ranges through a temporary file on the operator's host, the bytes are counted, and their SHA-256 or MD5 must be the key's own (`verification: "streamed-hash"`); an object of another size or hash is deleted and the key is `failed`.
+  A failed copy aborts its multipart upload, and a rerun first aborts any upload an earlier run left open for the key, then starts from the first part.
+  A key above 5 GB now follows the verdict rule of every other key (`unrecoverable` only when the signed and the anonymous HEAD of every candidate are refused), with one difference: no multipart copy is started from a source that did not answer the signed HEAD.
+  `sourceHoldsUnproven` remains for one case, an unpinned object above 5 GB whose key carries no SHA-256 or MD5, which could only be taken on its size.
+  A copy from a pinned source is proven as before, and no download-and-upload fallback was added.
+  Before the first production use the owner runs one multipart canary under object lock on a scratch prefix of `nm099999` (the command is in the pull request).
 
 ### Fixed
 
