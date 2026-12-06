@@ -89,12 +89,14 @@ Only the `s3:ListBucket` grant differs between them.
 Save this as `canary-with.sh` in the same scratch directory.
 It mints a 15-minute federation token under one policy and runs the canary as that session.
 The credentials go from one command's output into the next command's environment: no pipe, no here-document, nothing echoed.
-The canary is started with an environment built from nothing but the session, so nothing else the wrapping command carries reaches it.
+The canary is started with an environment emptied of everything but `PATH`, `HOME` and the session, so nothing else the wrapping command carries reaches it.
 No step here, and no way of reading a failure, may print the minted credentials: if the mint fails, read the `aws` command's own error line, which names no secret, and never run the mint by hand without the `--query` and the capture.
 
 ```bash
 #!/usr/bin/env bash
-# Usage: canary-with.sh <policy file> <label> <bucket> [--execute]
+# Usage: bash canary-with.sh <policy file> <label> <bucket> [--execute]
+# Needs bash (`compgen` and the word splitting below are bash's); from zsh, run it as `bash canary-with.sh ...`.
+[ -n "${BASH_VERSION:-}" ] || { echo "Run this with bash."; exit 1; }
 set -euo pipefail
 set +x
 policy="$1" label="$2" bucket="$3" execute="${4:-}"
@@ -109,13 +111,20 @@ fi
 # shellcheck disable=SC2086
 set -- $creds
 [ "$#" -eq 3 ] || { echo "The mint returned $# fields, expected 3."; exit 1; }
-env -i PATH="$PATH" HOME="$HOME" \
-  AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" AWS_SESSION_TOKEN="$3" \
-  bun run scripts/sts-policy-canary.ts --bucket "$bucket" --region us-east-2 \
-  --prefix nm099999/objects --label "$label" $execute
+# A subshell that empties its environment and exports the session there: the three values are
+# shell variables and positional parameters only, never an argument of any external command
+# (an argument is readable in `ps`).
+(
+  for v in $(compgen -e); do case "$v" in PATH|HOME) ;; *) unset "$v" 2>/dev/null || true ;; esac; done
+  export AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" AWS_SESSION_TOKEN="$3"
+  exec bun run scripts/sts-policy-canary.ts --bucket "$bucket" --region us-east-2 \
+    --prefix nm099999/objects --label "$label" $execute
+)
 ```
 
-Run it with `bash`, from the root of the checkout.
+Run it with `bash`, from the root of the checkout: it needs bash and is not sourced.
+From zsh, the macOS default, that is `bash /path/to/scratch/canary-with.sh ...`, as every command below is written.
+The session values exist only as shell variables inside the script: the mint's output is captured, split by the shell itself and exported in a subshell, so none of them is ever an argument of an external command, and `ps` cannot show one.
 
 ## 3. Rehearse with a dummy value first
 
@@ -127,7 +136,7 @@ MINT_REHEARSAL=1 bash /path/to/scratch/canary-with.sh /path/to/scratch/policy-1-
 ```
 
 Expected: a first line naming the bucket, `Session credentials: present, a temporary key.`, then `Dry run` and 25 numbered probes.
-The words `rehearsal-secret-not-real` and `rehearsal-token-not-real` must appear nowhere in the output.
+The words `rehearsal-secret-not-real` and `rehearsal-token-not-real` must appear nowhere in the output, and in no line of `ps -axww -o args` taken while it runs.
 If either does, stop: the plumbing prints credentials, and the real run must not happen until it does not.
 
 ## 4. Run each policy
