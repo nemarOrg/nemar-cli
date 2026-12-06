@@ -18,7 +18,7 @@
 
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import Conf from "conf";
 import { z } from "zod";
 import type { GapFieldsStayOptional } from "../../shared/contract/profile-gaps.js";
@@ -271,9 +271,9 @@ interface StoreSchema {
 function migrateConfigPath(targetDir: string): void {
   const newConfigFile = join(targetDir, "config.json");
   for (const oldPath of oldLocationConfigFiles(targetDir)) {
-    // A file that does not parse is not copied: it would only become a broken file at the new
+    // A file the store cannot use is not copied: it would only become a broken file at the new
     // path. It is reported under its own path, and both locations stay as they are.
-    assertOldLocationFileParses(oldPath);
+    assertOldLocationFileUsable(oldPath);
     try {
       mkdirSync(targetDir, { recursive: true });
       copyFileSync(oldPath, newConfigFile);
@@ -312,20 +312,16 @@ function oldLocationConfigFiles(targetDir: string): string[] {
   return oldPaths.filter((oldPath) => existsSync(oldPath));
 }
 
-/** Throw {@link ConfigCorruptError}, naming `oldPath`, when that file's text is not JSON. */
-function assertOldLocationFileParses(oldPath: string): void {
-  let text: string;
-  try {
-    text = readFileSync(oldPath, "utf8");
-  } catch {
-    // Not readable: the copy fails next and says so, as before.
-    return;
-  }
-  try {
-    JSON.parse(text);
-  } catch (err) {
-    throw new ConfigCorruptError(oldPath, err);
-  }
+/**
+ * Throw {@link ConfigCorruptError}, naming `oldPath`, when that file cannot be used, by the
+ * store's full rule ({@link openStore}): a file that is valid JSON and still unusable (`[]`, a
+ * field of the wrong type) would otherwise be copied, be refused at the new path, and be copied
+ * again once the user moved the new file aside as told. Every old location is named
+ * config.json, so opening its directory opens that file; `oldPath` exists (the caller's list
+ * holds existing files only), and opening an existing file writes nothing.
+ */
+function assertOldLocationFileUsable(oldPath: string): void {
+  openStore(dirname(oldPath));
 }
 
 /** Why a config file cannot be used; each has its own first sentence in {@link ConfigCorruptError}. */
@@ -381,8 +377,8 @@ export class ConfigCorruptError extends Error {
  * - JSON that is not an object (`[]`, `null`, a string, a number);
  * - a field whose type the store's schema refuses;
  * - a file that exists and cannot be read (no permission, a directory at the path).
- * And, where the store would first copy a file from the old location: an old-location file that
- * is not JSON, which {@link migrateConfigPath} refuses to copy.
+ * And, where the store would first copy a file from the old location: the same four cases in
+ * that old-location file, named under its own path, which {@link migrateConfigPath} refuses to copy.
  *
  * What it leaves to the store: nothing about the file's content. What it does not do is what the
  * store does AFTER opening: it creates no directory (it returns before opening when the file is
@@ -392,7 +388,7 @@ export function assertConfigFileUsable(): void {
   const dir = getConfigDir();
   if (!existsSync(join(dir, "config.json"))) {
     const oldPath = oldLocationConfigFiles(dir)[0];
-    if (oldPath) assertOldLocationFileParses(oldPath);
+    if (oldPath) assertOldLocationFileUsable(oldPath);
     return;
   }
   openStore(dir);

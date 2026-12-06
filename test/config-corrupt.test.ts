@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -358,6 +359,38 @@ describe("a config.json the store cannot use, whatever is wrong with it", () => 
     expect(readdirSync(oldDir)).toEqual(["config.json"]);
     expect(existsSync(join(home, ".config", "nemar", "config.json"))).toBe(false);
   }, 90_000);
+
+  for (const [name, content, sentence] of [
+    ["an array", "[]", NOT_OBJECT],
+    [
+      "a field of the wrong type",
+      '{"apiKey": 5}',
+      "The NEMAR config file holds a field of the wrong type (apiKey must be string): ",
+    ],
+  ]) {
+    test(`an old-location file that is JSON and unusable (${name}) is refused, not copied, and the printed recovery ends it`, async () => {
+      const oldDir = join(home, ".config", "nemar-nodejs");
+      const oldPath = join(oldDir, "config.json");
+      mkdirSync(oldDir, { recursive: true });
+      writeFileSync(oldPath, content);
+      const env = { NEMAR_CONFIG_DIR: undefined };
+      for (const args of [
+        ["dataset", "status", "nm099900"],
+        ["auth", "status"],
+      ]) {
+        expectRefused(await run(args, { env }), sentence, oldPath);
+      }
+      expect(readFileSync(oldPath, "utf8")).toBe(content);
+      expect(readdirSync(oldDir)).toEqual(["config.json"]);
+      expect(existsSync(join(home, ".config", "nemar"))).toBe(false);
+      // The recovery the message prints: mv "<path>" "<path>.bak". Nothing is copied back.
+      renameSync(oldPath, `${oldPath}.bak`);
+      const after = await run(["auth", "status"], { env });
+      expect(after.code).toBe(0);
+      expect(after.stdout + after.stderr).not.toContain("The NEMAR config file");
+      expect(readFileSync(`${oldPath}.bak`, "utf8")).toBe(content);
+    }, 90_000);
+  }
 
   test("an old-location file that parses is still copied to the new location", async () => {
     const oldDir = join(home, ".config", "nemar-nodejs");
