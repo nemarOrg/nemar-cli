@@ -80,7 +80,7 @@ import {
   resubmissionNoteFileUnreadable,
   resubmissionPrompt,
 } from "../../shared/resubmission-note.js";
-import { isAnswered } from "../lib/admin-command.js";
+import { failMessage, isAnswered, isBoundedDatasetId } from "../lib/admin-command.js";
 import { addCi } from "../lib/api/admin.js";
 import { getCurrentUser } from "../lib/api/auth.js";
 import { requestDownloadCredentials, requestUploadCredentials } from "../lib/api/data.js";
@@ -108,7 +108,7 @@ import {
   resolveSourceId,
   searchDatasets,
 } from "../lib/api/datasets.js";
-import { ApiError, errorDetail } from "../lib/api/errors.js";
+import { ApiError, errorDetail, isRouteNotFound } from "../lib/api/errors.js";
 import {
   getPublishStatus,
   requestPublication,
@@ -189,7 +189,6 @@ import {
   saveDataset,
 } from "../lib/git-annex/clone-push.js";
 import {
-  acceptDatasetInvitation,
   acceptGitHubInvitation,
   configureGitHubRemote,
   listDatasetInvitations,
@@ -354,6 +353,7 @@ import {
   initializeAnnexDataset,
 } from "../lib/upload/transfer.js";
 import { requireUserDatasetArgs } from "../lib/user-dataset-args.js";
+import { isUsernameArg } from "../lib/username-arg.js";
 import { isMirror, refuseMirrorMajor } from "../lib/version-policy.js";
 import { version as cliVersion } from "../lib/version.js";
 
@@ -4392,29 +4392,44 @@ function collaboratorHandleCell(collab: Collaborator): string {
 }
 
 /**
- * What GitHub shows for a collaborator, as the declared label for the stored state. A NULL state
- * is "not checked yet", never "has access" or "absent"; a collaborator with no handle has nothing
- * on GitHub to check.
+ * What GitHub shows for a collaborator, as the declared label for the stored state. A stored state
+ * is what GitHub said and is printed whatever the profile holds now. A NULL state is "not checked
+ * yet", never "has access" or "absent", unless the profile has no handle, in which case there is
+ * nothing on GitHub to check. A state word this CLI does not know is printed as the server sent it.
  */
 function collaboratorGithubLabel(collab: Collaborator): string {
-  if (!collab.github_username) return accountCopy("collaborator.github.no_handle");
-  switch (collab.github_state) {
+  const state: string | null = collab.github_state ?? null;
+  switch (state) {
     case "accepted":
       return accountCopy("collaborator.github.accepted");
     case "pending":
       // The stored time is SQLite's (`YYYY-MM-DD HH:MM:SS`, UTC); the day is its first ten
-      // characters, which is how the invite route fills the same placeholder.
-      return fillCopy(
-        accountCopy("collaborator.github.pending"),
-        collab.github_invited_at ? { date: collab.github_invited_at.slice(0, 10) } : {},
-      );
+      // characters, which is how the invite route fills the same placeholder. With no stored
+      // time the undated label is printed: a placeholder is never left unfilled.
+      return collab.github_invited_at
+        ? fillCopy(accountCopy("collaborator.github.pending"), {
+            date: collab.github_invited_at.slice(0, 10),
+          })
+        : accountCopy("collaborator.github.pending_undated");
     case "expired":
       return accountCopy("collaborator.github.expired");
     case "absent":
       return accountCopy("collaborator.github.absent");
+    case null:
+      return collab.github_username
+        ? accountCopy("collaborator.github.unchecked")
+        : accountCopy("collaborator.github.no_handle");
     default:
-      return accountCopy("collaborator.github.unchecked");
+      return state;
   }
+}
+
+/** The widest a name column grows; a longer value is cut so it cannot shift its row. */
+const COLLABORATOR_NAME_COLUMN_MAX = 40;
+
+/** `value` in exactly `width` columns: padded, or cut with an ellipsis when it is longer. */
+function fitColumn(value: string, width: number): string {
+  return value.length > width ? `${value.slice(0, width - 1)}…` : value.padEnd(width);
 }
 
 // List collaborators command
@@ -4460,10 +4475,22 @@ Examples:
         return;
       }
 
+      // The two name columns are as wide as their longest value, up to a cap.
+      const columnWidth = (label: string, values: string[]): number =>
+        Math.min(
+          COLLABORATOR_NAME_COLUMN_MAX,
+          Math.max(label.length, ...values.map((v) => v.length)),
+        );
+      const userWidth = columnWidth(
+        "Username",
+        result.collaborators.map((c) => c.username),
+      );
+      const handleWidth = columnWidth("GitHub", result.collaborators.map(collaboratorHandleCell));
+
       // Table header
       const header = [
-        "Username".padEnd(16),
-        "GitHub".padEnd(24),
+        "Username".padEnd(userWidth),
+        "GitHub".padEnd(handleWidth),
         "Access".padEnd(10),
         "Granted".padEnd(12),
         "On GitHub",
@@ -4475,8 +4502,8 @@ Examples:
         const grantedDate = new Date(collab.granted_at).toLocaleDateString();
         const accessType = collab.access_type === "invited" ? "invited" : "requested";
         const row = [
-          collab.username.padEnd(16),
-          collaboratorHandleCell(collab).padEnd(24),
+          fitColumn(collab.username, userWidth),
+          fitColumn(collaboratorHandleCell(collab), handleWidth),
           accessType.padEnd(10),
           grantedDate.padEnd(12),
           collaboratorGithubLabel(collab),
@@ -4532,22 +4559,26 @@ Examples:
     if (!args) return;
     const { username, datasetId } = args;
 
+    // The username becomes a path step of the request, so it is checked before anything is sent.
+    if (!isUsernameArg(username)) {
+      failMessage(`"${username}" is not a username.`, { answered: true });
+      return;
+    }
+
     // Asked only at a terminal: with none there is nobody to ask, and a removal nobody confirmed
     // is refused instead of assumed.
     let confirmed = options.yes === true;
     if (!confirmed) {
       if (process.stdin.isTTY !== true) {
-        console.error(
-          chalk.red(`Not removing ${username} from ${datasetId}: no terminal to confirm at.`),
-        );
-        console.error("Pass --yes to remove without a prompt.");
+        console.error(chalk.red(accountCopy("cli.collaborator.not_removed")));
+        console.error("There is no terminal to confirm at; pass --yes to remove without a prompt.");
         markReportedExit();
         process.exit(1);
       }
       confirmed = (await confirm(`Remove ${username} from ${datasetId}?`, {})) === "confirmed";
     }
     if (!confirmed) {
-      console.log(chalk.dim("Cancelled; nothing was removed."));
+      console.log(chalk.dim(`Canceled. ${accountCopy("cli.collaborator.not_removed")}`));
       return;
     }
 
@@ -4558,10 +4589,12 @@ Examples:
       spinner.succeed(accountCopy("cli.collaborator.removed"));
     } catch (error) {
       if (error instanceof ApiError) {
-        // The route's not-found answers put a word in `error` and the sentence in `message`.
+        // The route's refusals put a word in `error` and the sentence in `message`, so the
+        // sentence is printed whenever there is one. A backend without the route is the one
+        // exception: the client has already worded that, and its `message` only names the route.
         const sentence = (error.rawBody as { message?: unknown } | undefined)?.message;
         spinner.fail(
-          error.statusCode === 404 && typeof sentence === "string" ? sentence : error.message,
+          !isRouteNotFound(error) && typeof sentence === "string" ? sentence : error.message,
         );
         if (isAnswered(error)) markReportedExit();
       } else {
@@ -4588,7 +4621,7 @@ Description:
 
   An expired invitation is listed but cannot be accepted. It uses your own
   GitHub credentials (GH_TOKEN, or the account gh is signed in as) and
-  sends nothing to NEMAR.
+  sends no GitHub credential or invitation to NEMAR.
 
 Requirements:
   - GitHub CLI signed in as your account (gh auth login), or GH_TOKEN
@@ -4599,18 +4632,49 @@ Examples:
   $ nemar dataset invitations --accept --dataset nm000104`,
   )
   .action(async (options: { accept?: boolean; dataset?: string }) => {
-    const only = options.dataset?.trim().toLowerCase();
+    // A `--dataset` that is given must name a dataset: an empty or mistyped value is refused
+    // before anything is asked of GitHub, never read as "every invitation".
+    let only: string | undefined;
+    if (options.dataset !== undefined) {
+      only = options.dataset.trim().toLowerCase();
+      if (!isBoundedDatasetId(only)) {
+        failMessage(`--dataset: "${options.dataset}" is not a dataset id (like nm000104).`, {
+          answered: true,
+        });
+        return;
+      }
+    }
+
     const listed = await listDatasetInvitations();
     if (!listed.ok) {
       console.error(chalk.red(listed.error));
+      // What to do about a refusal that is about the token. GitHub documents the classic scopes
+      // for repository invitations (`repo:invite`, or `repo`); a 403 can also be a rate limit, so
+      // the scope is offered as the thing to check, not as the cause.
+      if (listed.status === 401) {
+        console.error(
+          "GitHub rejected the token. Sign in again with 'gh auth login', or set GH_TOKEN to a valid token.",
+        );
+      } else if (listed.status === 403) {
+        console.error(
+          "Check that the token can read your repository invitations: a classic token needs the 'repo:invite' or 'repo' scope ('gh auth status' shows the scopes).",
+        );
+      }
+      // A missing token, a refusal and an unreachable GitHub are answers, not faults to report.
+      if (listed.kind !== "unreadable") markReportedExit();
       process.exit(1);
     }
-    const invitations = only
-      ? listed.invitations.filter((inv) => inv.datasetId.toLowerCase() === only)
-      : listed.invitations;
+    const invitations =
+      only === undefined
+        ? listed.invitations
+        : listed.invitations.filter((inv) => inv.datasetId.toLowerCase() === only);
 
     if (invitations.length === 0) {
-      console.log(accountCopy("cli.collaborator.invitations.none"));
+      console.log(
+        only === undefined
+          ? accountCopy("cli.collaborator.invitations.none")
+          : fillCopy(accountCopy("cli.collaborator.invitations.none_for_dataset"), { id: only }),
+      );
       return;
     }
 
@@ -4622,7 +4686,7 @@ Examples:
       if (inv.expired) {
         cells.push(accountCopy("cli.collaborator.invitations.expired"));
       } else if (options.accept) {
-        const result = await acceptDatasetInvitation(inv.id);
+        const result = await listed.accept(inv.id);
         if (result.accepted) {
           cells.push(accountCopy("cli.collaborator.invitations.accepted"));
         } else {
