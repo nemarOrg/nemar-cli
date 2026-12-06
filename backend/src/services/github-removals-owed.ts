@@ -19,8 +19,9 @@
  * 3. Whatever is not closed stays owed, and {@link performOwedGithubRemovals} finishes it later.
  *
  * A record closes in exactly three ways: its work was done and GitHub answered; it was SUPERSEDED
- * (the person holds a grant on the repository again, or the account stands approved again, so
- * nothing is owed and GitHub is not asked); or a terminal rule applies (the repository is gone, or
+ * (the same GitHub identity holds a grant on the repository again, or the account stands approved
+ * again on a repository it owns, so nothing is owed and GitHub is not asked); or a terminal rule
+ * applies (GitHub answers 404 for a repository that no dataset names any more, or
  * the record names no repository). Never by an attestation, with one exception that is not in
  * this file: a record marked `needs_person_at`, which nothing retries, may be closed by an owner's
  * statement that a person did the work (routes/admin/github-removals.ts). Closing a record nulls
@@ -101,11 +102,13 @@ export const OWNER_REMOVAL_LIMITS = { requests: 16, deadlineMs: 12_000, pool: 1 
  * GitHub, or this many days owed. The later run is meant for a daily job, so 14 passes are two
  * weeks of it: twice the 7 days after which GitHub expires an invitation (an expired invitation
  * can no longer be accepted, so the urgent half of the work has lapsed by itself), and longer than
- * a GitHub incident. 30 days covers a record that passes never reach. Such a record is marked
+ * a GitHub incident. A record older than 30 days is marked after 3 such passes: age alone never
+ * marks one, because a record no pass has reached (nothing schedules the run yet, and a budget or
+ * a rate limit can keep a pass from it) has not been tried at all. Such a record is marked
  * `needs_person_at`, keeps what a person needs to finish it (the repository, the GitHub id, the
  * invitation id), loses the login when an id remains, and is not picked up again.
  */
-export const OWED_NEEDS_PERSON = { attempts: 14, days: 30 };
+export const OWED_NEEDS_PERSON = { attempts: 14, days: 30, attemptsWhenOld: 3 };
 
 /** What a record of each kind is expected to spend; it starts only with this much left. */
 function reserveFor(work: RepoAccessWork, hasGithubId: boolean): number {
@@ -123,7 +126,12 @@ const REPO_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const CLOSE_SET_SQL = `done_at = datetime('now'), github_login = NULL, github_user_id = NULL,
        github_invitation_id = NULL, last_attempt_at = datetime('now')`;
 
-/** No second open record for the same person and repository: the open one already owes the work. */
+/**
+ * No second open record for the same person and repository: the open one already owes the work.
+ * The inserts are also `INSERT OR IGNORE`, and need to be: nothing makes `datasets.github_repo`
+ * unique, so one statement can select two grants that name one repository, and the second would
+ * break the one-open-record index and fail the batch that ends the NEMAR-side grant with it.
+ */
 const NO_OPEN_RECORD_SQL = `NOT EXISTS (
   SELECT 1 FROM github_removals_owed o
    WHERE o.user_id = ? AND o.repo = ${REPO_NAME_SQL} AND o.done_at IS NULL)`;
@@ -156,8 +164,9 @@ function grantRowSql(column: string, one: boolean): string {
  * An open record that is still there when the same grant ends again is REWRITTEN to what this
  * removal needs, never left as it was: it may be an old `collaborator` record from a revoke, and
  * the grant made since may be an open invitation. It becomes `resolve` (a full read, whatever the
- * columns say), takes the row's current GitHub id, invitation id and login, and is picked up
- * again. Runs BEFORE the insert, which then finds the open record and adds no second one.
+ * columns say), takes the row's current GitHub id, invitation id and login, and starts over: its
+ * attempts, its age and its `needs_person_at` are reset, so it gets a full run like a new record.
+ * Runs BEFORE the insert, which then finds the open record and adds no second one.
  */
 function refreshOpenRecord(
   db: D1Database,
@@ -172,6 +181,7 @@ function refreshOpenRecord(
     .prepare(
       `UPDATE github_removals_owed
           SET work = 'resolve', source = ?, reason = NULL, needs_person_at = NULL,
+              attempts = 0, created_at = datetime('now'),
               github_login = COALESCE(?, ${grantRowSql("dc.github_login", one)}, github_login),
               github_user_id = COALESCE(${grantRowSql("dc.github_user_id", one)}, github_user_id),
               github_invitation_id =
@@ -197,7 +207,7 @@ export function owedStatementsForAccount(
 ): D1PreparedStatement[] {
   const grants = db
     .prepare(
-      `INSERT INTO github_removals_owed
+      `INSERT OR IGNORE INTO github_removals_owed
          (dataset_id, repo, user_id, github_login, github_user_id, github_invitation_id, work, source)
        SELECT d.dataset_id, ${REPO_NAME_SQL}, dc.user_id, COALESCE(?, dc.github_login),
               dc.github_user_id, dc.github_invitation_id, ${WORK_FROM_ROW_SQL}, ?
@@ -211,7 +221,7 @@ export function owedStatementsForAccount(
   if (login === null) return statements;
   const owned = db
     .prepare(
-      `INSERT INTO github_removals_owed (dataset_id, repo, user_id, github_login, work, source)
+      `INSERT OR IGNORE INTO github_removals_owed (dataset_id, repo, user_id, github_login, work, source)
        SELECT d.dataset_id, ${REPO_NAME_SQL}, ?, ?, 'collaborator', ?
          FROM datasets d
         WHERE d.owner_user_id = ? AND d.github_repo IS NOT NULL AND d.github_repo != ''
@@ -234,7 +244,7 @@ export function owedStatementsForGrant(
 ): D1PreparedStatement[] {
   const insert = db
     .prepare(
-      `INSERT INTO github_removals_owed
+      `INSERT OR IGNORE INTO github_removals_owed
          (dataset_id, repo, user_id, github_login, github_user_id, github_invitation_id, work, source)
        SELECT d.dataset_id, ${REPO_NAME_SQL}, dc.user_id, COALESCE(?, dc.github_login),
               dc.github_user_id, dc.github_invitation_id, 'resolve', 'owner_removal'
@@ -249,10 +259,29 @@ export function owedStatementsForGrant(
 }
 
 /**
- * A grant was just recorded for this person on this dataset: whatever removal was still owed there
- * is superseded, and closes without a GitHub request. For the batch that records the grant
- * (`ensureCollaboratorGrant`); it does nothing unless the grant row is there when it runs. The
- * person is the account, or the GitHub id the grant was confirmed for, or that login.
+ * Whether an open record and a grant are about the SAME GITHUB IDENTITY, as a SQL CASE over
+ * `github_removals_owed`. `grantId`, `grantLogin` and `grantUser` are SQL for the grant's side.
+ *
+ * - Both have a GitHub id: the ids are equal, and nothing else counts. The same NEMAR account
+ *   with another GitHub account is another identity: its old account's invitation is still owed.
+ * - Otherwise the record's login is the grant's login.
+ * - The NEMAR account alone only when the record has neither an id nor a login.
+ */
+function sameIdentitySql(grantId: string, grantLogin: string, grantUser: string): string {
+  return `CASE
+    WHEN github_removals_owed.github_user_id IS NOT NULL AND ${grantId} IS NOT NULL
+      THEN github_removals_owed.github_user_id = ${grantId}
+    WHEN github_removals_owed.github_login IS NOT NULL
+      THEN github_removals_owed.github_login = ${grantLogin} COLLATE NOCASE
+    ELSE github_removals_owed.github_user_id IS NULL AND github_removals_owed.user_id = ${grantUser}
+  END`;
+}
+
+/**
+ * A grant was just recorded for a GitHub identity on this dataset: a removal still owed there for
+ * the same identity (see {@link sameIdentitySql}) is superseded, and closes without a GitHub
+ * request. For the batch that records the grant (`ensureCollaboratorGrant`); it does nothing
+ * unless the grant row is there when it runs.
  */
 export function supersedeOnGrantStatement(
   db: D1Database,
@@ -264,50 +293,67 @@ export function supersedeOnGrantStatement(
     login: string | null;
   },
 ): D1PreparedStatement {
+  // Numbered parameters: the grant's id and account are each named twice.
   return db
     .prepare(
       `UPDATE github_removals_owed
           SET ${CLOSE_SET_SQL}, done_by_kind = 'superseded', reason = NULL
-        WHERE done_at IS NULL AND dataset_id = ?
-          AND (user_id = ?
-               OR (github_user_id IS NOT NULL AND github_user_id = ?)
-               OR (github_login IS NOT NULL AND github_login = ? COLLATE NOCASE))
-          AND EXISTS (SELECT 1 FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?)`,
+        WHERE done_at IS NULL AND dataset_id = ?1
+          AND ${sameIdentitySql("?2", "?3", "?4")}
+          AND EXISTS (SELECT 1 FROM dataset_collaborators WHERE dataset_id = ?5 AND user_id = ?4)`,
     )
-    .bind(
-      grant.datasetId,
-      grant.userId,
-      grant.githubUserId,
-      grant.login,
-      grant.datasetPk,
-      grant.userId,
-    );
+    .bind(grant.datasetId, grant.githubUserId, grant.login, grant.userId, grant.datasetPk);
 }
+
+/**
+ * The profile handle of the GRANTEE of a `dataset_collaborators` row aliased `dc` (a collaborator,
+ * never the dataset's owner), when the account is not deleted. Compared with a record's login and
+ * never selected out: no response, log line or row carries it. It is the grant's GitHub identity
+ * only for a row GitHub was never read for, which has no recorded login of its own.
+ */
+const GRANTEE_HANDLE_SQL =
+  "(SELECT grantee.github_username FROM users grantee WHERE grantee.id = dc.user_id AND grantee.deleted_at IS NULL)";
 
 /**
  * True of an open record whose removal is no longer owed, in SQL over `github_removals_owed`:
  *
- * - a live grant stands on its dataset for the same account, the same GitHub id, or an undeleted
- *   account whose handle is the record's login; or
- * - it came from a revoke or a delete and the account stands approved and undeleted again (a
- *   re-approval, or a delete whose tombstone failed and whose records could not be withdrawn).
+ * - a live grant stands on its dataset for the same GitHub identity (see {@link sameIdentitySql};
+ *   the grant's identity is what GitHub confirmed for the row, or the handle of its undeleted
+ *   account when the row was never checked); or
+ * - it came from a revoke or a delete, the account stands approved and undeleted again (a
+ *   re-approval, or a delete whose tombstone failed and whose records could not be withdrawn), AND
+ *   the repository is one the account OWNS. Only for those: an owner's push is restored by the
+ *   approval itself, while a collaborator grant the revoke deleted is not, so its invitation is
+ *   still owed after a re-approval.
  *
  * Working such a record would take away access somebody rightly holds.
  */
 const SUPERSEDED_SQL = `(
   EXISTS (SELECT 1 FROM dataset_collaborators dc
             JOIN datasets d ON dc.dataset_id = d.id
-            LEFT JOIN users u ON u.id = dc.user_id
            WHERE d.dataset_id = github_removals_owed.dataset_id
-             AND (dc.user_id = github_removals_owed.user_id
-                  OR (github_removals_owed.github_user_id IS NOT NULL
-                      AND dc.github_user_id = github_removals_owed.github_user_id)
-                  OR (github_removals_owed.github_login IS NOT NULL AND u.deleted_at IS NULL
-                      AND u.github_username = github_removals_owed.github_login COLLATE NOCASE)))
+             AND ${sameIdentitySql(
+               "dc.github_user_id",
+               `COALESCE(dc.github_login, ${GRANTEE_HANDLE_SQL})`,
+               "dc.user_id",
+             )})
   OR (source IN ('revoke', 'delete')
       AND EXISTS (SELECT 1 FROM users u
                    WHERE u.id = github_removals_owed.user_id
-                     AND u.status = 'approved' AND u.deleted_at IS NULL)))`;
+                     AND u.status = 'approved' AND u.deleted_at IS NULL)
+      AND EXISTS (SELECT 1 FROM datasets d
+                   WHERE d.dataset_id = github_removals_owed.dataset_id
+                     AND d.owner_user_id = github_removals_owed.user_id)))`;
+
+/**
+ * True when no dataset names the record's repository any more, in SQL over `github_removals_owed`.
+ * GitHub's 404 for a repository is not proof that it is gone: an installation token gets the same
+ * answer for a repository it cannot see, and a change to the installation's repository selection
+ * would then close records in bulk, identifiers nulled, for good. A record closes as
+ * `repository_gone` only when NEMAR agrees.
+ */
+const NO_DATASET_NAMES_REPO_SQL = `NOT EXISTS (
+  SELECT 1 FROM datasets d WHERE ${REPO_NAME_SQL} = github_removals_owed.repo)`;
 
 /** An account's open records, oldest first. */
 export async function openOwedRemovals(
@@ -484,6 +530,8 @@ export async function settleOwedRemovals(
   let rateLimited = false;
   const queue = [...workable];
   const unreached: OwedRemovalRecord[] = [];
+  /** Records GitHub was asked about in this pass and that are still owed. */
+  const asked: OwedRemovalRecord[] = [];
 
   const worker = async (): Promise<void> => {
     while (true) {
@@ -518,8 +566,39 @@ export async function settleOwedRemovals(
       }
       remaining += reserve - end.requests;
 
+      // GitHub says the repository is gone. Believed only when no dataset names it any more.
+      let gone = false;
+      if (end.outcome === "repository_gone") {
+        try {
+          const closed = await db
+            .prepare(
+              `UPDATE github_removals_owed
+                  SET ${CLOSE_SET_SQL}, done_by_kind = 'repository_gone', reason = NULL,
+                      attempts = attempts + 1
+                WHERE id = ? AND done_at IS NULL AND ${NO_DATASET_NAMES_REPO_SQL}`,
+            )
+            .bind(record.id)
+            .run();
+          gone = (closed.meta.changes ?? 0) > 0;
+        } catch (e) {
+          console.error(`${TAG} record ${record.id} (${record.repo}) not closed: ${errText(e)}`);
+        }
+        if (gone) {
+          result.done++;
+          result.repositoryGone++;
+          continue;
+        }
+        end = {
+          outcome: "unavailable",
+          requests: end.requests,
+          detail: "GitHub answers 404 for a repository a dataset still names",
+          rateLimited: false,
+        };
+      }
+
       if (end.outcome === "unavailable") {
         if (end.rateLimited) rateLimited = true;
+        asked.push(record);
         console.error(`${TAG} record ${record.id} (${record.repo}) still owed: ${end.detail}`);
         result.owed.push({ repo: record.repo, reason: "unavailable" });
         try {
@@ -537,8 +616,7 @@ export async function settleOwedRemovals(
         }
         continue;
       }
-      const closedBy: OwedRemovalClosedBy =
-        end.outcome === "repository_gone" ? "repository_gone" : opts.by;
+      const closedBy: OwedRemovalClosedBy = opts.by;
       try {
         await db
           .prepare(
@@ -550,8 +628,7 @@ export async function settleOwedRemovals(
           .run();
         result.done++;
         if (end.outcome === "ended") result.ended++;
-        else if (end.outcome === "nothing") result.nothing++;
-        else result.repositoryGone++;
+        else result.nothing++;
       } catch (e) {
         // The GitHub work is done and the record does not say so: it stays open and is repeated.
         console.error(`${TAG} record ${record.id} (${record.repo}) not closed: ${errText(e)}`);
@@ -567,10 +644,12 @@ export async function settleOwedRemovals(
   await leaveOwed(unreached, "budget");
 
   // Owed for long enough: stop repeating, keep what a person needs, drop the login when an id is
-  // left to finish the work by (see OWED_NEEDS_PERSON).
+  // left to finish the work by (see OWED_NEEDS_PERSON). Only for records this pass ASKED GitHub
+  // about: one the budget, the deadline or a rate limit kept it from reaching has not been tried,
+  // however old it is, and marking it would mean nothing ever tries it.
   await inChunks(
     db,
-    workable,
+    asked,
     (ids) =>
       `UPDATE github_removals_owed
           SET needs_person_at = datetime('now'),
@@ -578,7 +657,8 @@ export async function settleOwedRemovals(
                                   THEN NULL ELSE github_login END
         WHERE done_at IS NULL AND needs_person_at IS NULL AND id IN (${ids})
           AND (attempts >= ${OWED_NEEDS_PERSON.attempts}
-               OR created_at < datetime('now', '-${OWED_NEEDS_PERSON.days} days'))`,
+               OR (attempts >= ${OWED_NEEDS_PERSON.attemptsWhenOld}
+                   AND created_at < datetime('now', '-${OWED_NEEDS_PERSON.days} days')))`,
     "the long-owed check",
   ).catch(() => {});
   return result;

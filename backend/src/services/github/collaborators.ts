@@ -790,8 +790,9 @@ export type RepoAccessWork = "collaborator" | "invitation_by_id" | "invitation_b
  * What ending the access came to. `requests` counts what was spent.
  *
  * - `ended` / `nothing`: every request was answered, and what was asked to go is gone.
- * - `repository_gone`: GitHub answered 404 for the repository itself. Its collaborators and its
- *   invitations went with it.
+ * - `repository_gone`: GitHub answered 404 for the repository itself. That is GitHub's answer and
+ *   not yet a fact: a token gets the same for a repository it cannot see, so the caller closes a
+ *   record on it only when no dataset names the repository any more.
  * - `unavailable`: a request was not answered or was refused, or a read was not complete. Nothing
  *   is known about what remains. `rateLimited` says GitHub refused for its rate limit, which the
  *   next request would meet too.
@@ -869,7 +870,7 @@ async function readObject(
  * registered by a stranger, so a DELETE of the handle could miss the person and remove someone
  * else. The account is read by id (`GET /user/ID`) and the collaborator removed under the login
  * GitHub answers; if that read is unavailable the collaborator work is not done, and a 404 there
- * means the account no longer exists, which settles it. An invitation is deleted only by an id
+ * proves nothing by itself: the repository's lists are read instead and matched by the id. An invitation is deleted only by an id
  * that came from a complete read matched to the person: the one recorded on the grant (safe to
  * send blind: an invitation id names one invitation on this repository), or one this call listed.
  *
@@ -932,7 +933,8 @@ export async function endRepoAccess(
     who.githubUserId !== null ? entry.id === who.githubUserId : entry.login.toLowerCase() === lower;
   const canMatch = who.githubUserId !== null || lower !== null;
 
-  if (work === "resolve") {
+  /** Read both lists to the last page and remove what is theirs. */
+  const resolveByLists = async (): Promise<void> => {
     // One after the other, not together: a pool of callers each holding two connections would pass
     // the six simultaneous outgoing connections a Worker invocation is documented to have (not
     // measured here).
@@ -960,6 +962,12 @@ export async function endRepoAccess(
       noteList(invitations);
       if (who.invitationId !== null) await dropInvitation(who.invitationId);
     }
+  };
+
+  /** True when the lists were read instead, which also covers the invitations. */
+  let resolved = false;
+  if (work === "resolve") {
+    await resolveByLists();
   } else {
     if (who.githubUserId !== null) {
       requests += 2;
@@ -975,14 +983,21 @@ export async function endRepoAccess(
           // GitHub just named this login, so the 404 is not about the account.
           repoMayBeGone = true;
         }
+      } else {
+        // GitHub answers 404 for the id. That alone settles nothing (a 404 is also what a token
+        // gets for something it may not see): the repository's own lists decide, matched by the
+        // recorded id, and only a complete read that does not show the account settles it.
+        await resolveByLists();
+        resolved = true;
       }
-      // not_found: the GitHub account is gone, and its collaborator entry with it.
     } else if (handle) {
       // No such login, or no such repository: only the second leaves anything to learn.
       if ((await dropCollaborator(handle)) === 404) repoMayBeGone = true;
     }
 
-    if (work === "invitation_by_id" && who.invitationId !== null) {
+    if (resolved) {
+      // The lists were read, and the invitations with them.
+    } else if (work === "invitation_by_id" && who.invitationId !== null) {
       await dropInvitation(who.invitationId);
     } else if (work !== "collaborator" && canMatch) {
       requests += 2;
