@@ -1,0 +1,86 @@
+name: Sign deploy tag
+
+# Signs `deploy/vX.Y.Z`, the tag the processing host deploys from, after auto-tag.yml has
+# created the release tag `vX.Y.Z` (ADR 0166, which amends ADR 0154; the owner's steps are in
+# .rules/release-and-repull.md).
+#
+# Nothing here takes effect until the owner has done two things by hand: stored the CI signing
+# key as the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment (with its public
+# half in the repository variable `DEPLOY_SIGNING_PUBKEY`), and listed that public key in the
+# host's anchor. Without the secret the job ends green with a notice; without the anchor line
+# the host refuses the tag as an unknown signer and stays where it is.
+#
+# Why a workflow of its own, started by auto-tag's completion:
+#   - `workflow_run` always runs this file and the script from the default branch, at ref
+#     `main`, so the environment can be restricted to `main`. A workflow started by the tag
+#     push would run the file at the tagged commit, on a ref the environment could only
+#     match by a tag pattern any writer can push.
+#   - It is not a job of auto-tag.yml because scripts/ci/release-deploy-plan.sh reads that
+#     workflow's conclusion to time the production deploy: a refused signature, or a run held
+#     for an environment reviewer, would push the deploy onto its slow path.
+#
+# The tag name is computed by scripts/ci/sign-deploy-tag.sh from package.json on main; no
+# input of this workflow names a tag or a version.
+
+on:
+  workflow_run:
+    workflows: ["Auto Tag and Release"]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+# One signer at a time. A release makes two auto-tag runs (the merge, then the bot's strip
+# commit, whose job is skipped); if both start this workflow, the second finds the tag on
+# origin and signs nothing.
+concurrency:
+  group: sign-deploy-tag
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    # No run history yet; 10 is the floor.
+    timeout-minutes: 10
+    # The signing key is this environment's secret and nothing else's. The owner restricts the
+    # environment to `main` and may add a required reviewer.
+    environment: deploy-signing
+    permissions:
+      # Pushing the one tag. GITHUB_TOKEN's push starts no other workflow.
+      contents: write
+    steps:
+      - name: Checkout main with its history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          # The script proves the release commit is on main, which needs the history.
+          fetch-depth: 0
+
+      - name: Write the signing key to a private file
+        # The only step that is handed the secret. It reaches the script as a 0600 file under
+        # RUNNER_TEMP, never as an argument, an output or a later step's environment.
+        env:
+          DEPLOY_SIGNING_KEY: ${{ secrets.DEPLOY_SIGNING_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/deploy-signing-key"
+          rm -f "$key"
+          if [ -n "$DEPLOY_SIGNING_KEY" ]; then
+            printf '%s\n' "$DEPLOY_SIGNING_KEY" > "$key"
+            chmod 600 "$key"
+          fi
+
+      - name: Sign, verify and push the deploy tag
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          DEPLOY_SIGNING_PUBKEY: ${{ vars.DEPLOY_SIGNING_PUBKEY }}
+        run: SIGNING_KEY_FILE="$RUNNER_TEMP/deploy-signing-key" scripts/ci/sign-deploy-tag.sh
+
+      - name: Remove the signing key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/deploy-signing-key"
