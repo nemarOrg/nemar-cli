@@ -175,6 +175,9 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // registered before `GET /users/:username`, like the duplicate report (pinned below).
   "GET /users/iam-cleanup": 1,
   "POST /users/iam-cleanup/:id/resolve": 2,
+  // #2196: the GitHub removals still owed after a grant ended. Its own first segment, so no
+  // username pattern can match it and no name is reserved for it.
+  "GET /github-removals": 1,
   // ADR 0096: one account's details and an admin edit of it, keyed by id because
   // a web/ORCID account has no username. The PATCH is a single handler on
   // purpose: owner-only applies to three of its eight fields, so the
@@ -464,7 +467,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(298);
+    expect(adminRoutes.routes.length).toBe(299);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware
