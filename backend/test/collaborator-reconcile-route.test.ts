@@ -693,6 +693,31 @@ describe("the bounds of one call", () => {
   }, 20_000);
 });
 
+describe("the deadline inside one dataset", () => {
+  test("no renewal is started after it: the grants left are reported as not reached", async () => {
+    const dataset = addDataset();
+    const others = [1, 2].map((n) => {
+      github.addUser(`c2r-other${n}-`, 930_100 + n);
+      return addUser(`c2r-other${n}`, `c2r-other${n}-`);
+    });
+    for (const userId of [personId, ...others])
+      grant(dataset, userId, { state: "absent", checkedAt: OLD });
+    // The dataset's read and the owners read end at about 300 ms, inside the 400 ms; the first
+    // renewal starts then and outlasts the deadline, so the second is never started.
+    github.delayMs = 150;
+
+    const { status, body } = await reconcile(
+      { dataset_id: dataset, apply: true, reinvite: true },
+      { on: boundedApp({ maxRenewals: 50, deadlineMs: 400 }) },
+    );
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ stopped: "deadline", renewals_attempted: 1, remaining: 1 });
+    expect(puts()).toHaveLength(1);
+    expect((body.grants ?? []).filter((g) => g.outcome === "not_reached")).toHaveLength(2);
+  }, 20_000);
+});
+
 describe("a renewal is only for an approved account", () => {
   for (const status of ["pending", "revoked", "verified"]) {
     test(`status ${status}: reported, nothing sent, no permission written`, async () => {
