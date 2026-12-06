@@ -24,6 +24,7 @@ import { join } from "node:path";
 import {
   type KeyRecoveryOutcome,
   type PinnedSource,
+  type RecoveryLimits,
   type RecoveryPlanEntry,
   type UpstreamObjectVersion,
   listUpstreamObjectVersions,
@@ -276,6 +277,8 @@ export interface ContentRecoveryOptions {
   concurrency?: number;
   /** Credentials for the copy; the ambient environment by default. */
   env?: Record<string, string>;
+  /** The sizes that decide how a large object is copied and proven; for a test, megabytes. */
+  limits?: RecoveryLimits;
   onKey?: (outcome: KeyRecoveryOutcome, done: number, total: number) => void;
 }
 
@@ -403,6 +406,7 @@ export async function recoverDatasetContent(
           destKey: `${prefix}${entry.key}`,
           apply: options.apply === true,
           env: options.env,
+          limits: options.limits,
         });
         options.onKey?.(outcome, ++done, targets.length);
         return outcome;

@@ -21,9 +21,11 @@ export { keySetDigest };
 
 /**
  * Is this key one the SOURCE cannot give: reported `unrecoverable`, and not for a limit of ours?
- * An unpinned object above 5 GB is `unrecoverable` to the recovery although the source holds it
- * (`sourceHoldsUnproven`); ADR 0164 lists a mirror for what is "incomplete upstream, not on our
- * side", so such a key is left out and can never be part of a gap a report covers.
+ * Since #2900 a key above 5 GB is copied by parts and proven like any other, so the one key still
+ * marked `sourceHoldsUnproven` is an unpinned object above 5 GB whose key carries no SHA-256 or MD5
+ * to hash the copy against: `unrecoverable` to the recovery although the source holds it. ADR 0164
+ * lists a mirror for what is "incomplete upstream, not on our side", so such a key is left out and
+ * can never be part of a gap a report covers.
  */
 function isAbsentAtSource(k: KeyRecoveryOutcome): boolean {
   return k.action === "unrecoverable" && k.sourceHoldsUnproven !== true;

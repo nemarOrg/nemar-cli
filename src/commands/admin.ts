@@ -6714,19 +6714,27 @@ How a copy is proven:
   S3 computes the SHA-256 of what it wrote and it is compared to the key's own
   hash before anything else happens. A copy that does not match is DELETED, not
   left in the bucket looking like content. Above CopyObject's 5 GB limit a copy
-  is multipart and cannot be checksummed that way, so there an unpinned source is
-  refused rather than trusted.
+  is multipart: every part is held to one version of the source (its version id
+  and its ETag), and S3 hashes nothing of the whole that a key can be compared
+  with. From a pinned source the copy is matched to the source's CRC64. From any
+  other source it is read back from the bucket, one 256 MiB range at a time
+  through a temporary file on this machine, and hashed with the key's own
+  SHA-256 or MD5; a copy that does not match is deleted. An earlier run's
+  unfinished upload for the key is aborted first, and a failed copy aborts its
+  own.
 
   Before any of that, the source is asked its length and refused if it does not
   match the key's. A pin is an index, not a promise: on004624's names an object
   32 KiB longer than its key. Below 5 GB this only saves a copy the checksum
-  would refuse anyway; above it there is no checksum behind it, so it is the
-  guard. A source that does not answer is not refused -- not finding out is not
-  evidence -- and the copy decides instead.
+  would refuse anyway; above it the parts are cut from the key's length, so it
+  is the guard. A source that does not answer is not refused -- not finding out
+  is not evidence -- and below 5 GB the copy decides instead; above it no copy
+  is started from a source that did not answer, and the key is reported failed.
 
 Credentials:
-  the copy is server-side, so no dataset bytes pass through this machine, but it
-  needs to read the SOURCE bucket. The API's upload credentials cannot: they are
+  the copy is server-side, so no dataset bytes pass through this machine (except
+  the read-back of an unpinned copy above 5 GB, from s3://nemar), but it needs to
+  read the SOURCE bucket. The API's upload credentials cannot: they are
   scoped to one dataset prefix in s3://nemar. This uses the ambient AWS
   environment (AWS_PROFILE, AWS_ACCESS_KEY_ID, ...) for the copy, and API-minted
   credentials only to list what the bucket already holds.
@@ -6738,8 +6746,9 @@ What an applied run records (ADR 0164):
   a mirror with missing keys only when the keys the bucket lacks are exactly that
   set; a key this run did not reach (--limit) or whose copy failed is not in it,
   so run again until nothing fails. Neither is an object above 5 GB that the
-  source holds and this command cannot prove (no pin): the source has it, so it
-  is never counted as missing at the source. The report is bound to the tree it
+  source holds and this command cannot prove (no pin, and a key with no SHA-256
+  or MD5 to hash a copy against): the source has it, so it is never counted as
+  missing at the source. The report is bound to the tree it
   measured, so a report of an earlier snapshot does not cover a later one. A
   read-only run records nothing, and no other dataset has a report: every deposit
   that is not a mirror needs every key. The report is your recorded statement of
