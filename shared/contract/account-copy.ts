@@ -579,6 +579,54 @@ export const ACCOUNT_COPY = {
   "mail.recall.why":
     "Recalls cannot be turned off: they tell you to stop using, delete or replace something NEMAR distributed or issued, because continuing to use it can cause harm.",
 
+  // -------------------------------------------------------------------------
+  // What GitHub says about a collaborator (#2196). A grant is the dataset
+  // owner's decision and lives in NEMAR; these name what GitHub confirmed about
+  // the repository invitation behind it, one phrase per state, shown beside the
+  // collaborator's row. `unchecked` is its own state: GitHub not having been
+  // read yet is neither "accepted" nor "absent".
+  // -------------------------------------------------------------------------
+  "collaborator.github.accepted": "Accepted on GitHub",
+  "collaborator.github.pending": "Invited on GitHub on {date}; not accepted yet",
+  "collaborator.github.expired": "The GitHub invitation expired; invite again to send a new one",
+  "collaborator.github.absent":
+    "GitHub shows no invitation and no access; invite again or remove this collaborator",
+  "collaborator.github.unchecked": "Not checked against GitHub yet",
+  "collaborator.github.no_handle":
+    "This person has not linked a GitHub account, so there is nothing to invite on GitHub",
+  // What an invite (or a repeated invite) did, one sentence per outcome. Each
+  // says whether anything was sent, because GitHub mails the invitee and the
+  // owner needs to know whether that happened.
+  "collaborator.invite.sent": "GitHub sent this collaborator an invitation.",
+  "collaborator.invite.resent":
+    "The earlier GitHub invitation had expired or was missing, so a new one was sent.",
+  "collaborator.invite.still_pending":
+    "An invitation sent on {date} is still open on GitHub; nothing new was sent.",
+  "collaborator.invite.already_accepted":
+    "This collaborator has already accepted on GitHub; nothing was sent.",
+  "collaborator.invite.github_refused":
+    "GitHub did not accept the invitation, so nothing was recorded. Try again later.",
+  "collaborator.invite.handle_not_found":
+    "GitHub knows no account by the username on this person’s profile. Ask them to update their GitHub username in Settings.",
+
+  // -------------------------------------------------------------------------
+  // Recovering an existing account by the ORCID iD it lists (#2691). `{label}`
+  // is the MASKED form of the account's address, as the route returns it; no
+  // sentence here ever carries a full address. The support address is written
+  // out (rule 1) and `backend/test/identity-refusals-route.test.ts` asserts it is the one the
+  // backend's mail names.
+  // -------------------------------------------------------------------------
+  "claim.offer":
+    "This ORCID iD is listed on an existing NEMAR account. We can send a code to that account’s address, {label}, to finish linking it.",
+  "claim.code_sent": "We sent a code to {label}. Enter it to finish linking your ORCID iD.",
+  "claim.completed": "Your ORCID iD is now linked to this account. Sign in with ORCID from now on.",
+  "claim.expired":
+    "This request expired or the account changed. Sign in with ORCID again to start over.",
+  "claim.unavailable":
+    "This account cannot be recovered here. Write to support@nemar.org from the account’s address and an administrator will help.",
+  "claim.ambiguous":
+    "More than one NEMAR account lists this ORCID iD. Write to support@nemar.org and an administrator will help.",
+
   // ===========================================================================
   // CLI-ONLY (`cli.` prefix). The website has no surface for these and its
   // drift test reports them as a note rather than as missing copy.
@@ -639,6 +687,13 @@ export const ACCOUNT_COPY = {
   // by the CLI hints and by the backend's admin-facing skip messages, so it is one sentence.
   "cli.admin.owner_name_missing.fix":
     "An ORCID-linked owner makes the name public on their ORCID record and signs in again; an owner with no verified ORCID link types it into Settings on nemar.org.",
+  // The terminal's shortcut past the recovery code (#2691): a machine that still holds a key for
+  // the existing account can link the iD directly. The website has no terminal to send anyone to.
+  "cli.claim.key_holder_hint":
+    "On a machine where this account still has an API key, run `nemar auth profile orcid link`.",
+  // Printed where the CLI shows a person's own pending GitHub invitations (#2196).
+  "cli.collaborator.accept_hint":
+    "Run `nemar dataset invitations --accept` to accept pending invitations.",
 } as const;
 
 export type AccountCopyKey = keyof typeof ACCOUNT_COPY;
