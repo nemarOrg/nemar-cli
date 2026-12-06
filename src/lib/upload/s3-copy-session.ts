@@ -102,10 +102,11 @@ export function leaseFromResponse(
 
 /**
  * A length of time in hours and minutes, to the nearest minute ("2 h", "15 min", "1 h 30 min");
- * under a minute, in seconds ("45 s"). Spoken from the lease itself, so a Worker that issues
+ * under a minute, in seconds ("45 s", "under 1 s"). Spoken from the lease itself, so a Worker that issues
  * another length is reported as it is.
  */
 export function describeLeaseLength(ms: number): string {
+  if (ms > 0 && ms < 1_000) return "under 1 s";
   if (ms < 59_500) return `${Math.max(0, Math.round(ms / 1000))} s`;
   const minutes = Math.round(ms / 60_000);
   const hours = Math.floor(minutes / 60);
