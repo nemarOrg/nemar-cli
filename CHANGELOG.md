@@ -30,6 +30,9 @@ A claim is bounded by the registration, so a GPU registration of 13312 MB is nev
 
 ### Fixed
 
+- **Two flaky cases of the derivative store's suite are traced to the suite's own S3 stand-in (#2797, #2892).**
+  Under bun the stand-in reads a bucket through Miniflare's proxy, and on a loaded machine that read has been reset (`ECONNRESET`); the stand-in answered a 500, which the store rightly took for a refused copy and left for its next pass.
+  The stand-in now reads an object again when the failure is the test infrastructure's and logs the cause of any 500 no test injected, and the 1,500-file case judges its pass count against the turns its passes report lost. Test-only.
 - **An OpenNeuro copy that upstream refuses is quarantined as `upstream_inaccessible` and retried, instead of being rolled back (#2641, ADR 0158 amendment of 2026-12-05).**
   The copy phase prints the `[openneuro-upstream-inaccessible]` marker only when every failed object of a shard was refused (an anonymous HTTP 403, or a 404 after a signed 403); a 5xx, a timeout or a destination `AccessDenied` gets the plain failure line and the ordinary retry path.
   A refused copy is left to the daily retry engine, never the fast first retry, and a finalize finding of a later attempt replaces an earlier attempt's marker.
