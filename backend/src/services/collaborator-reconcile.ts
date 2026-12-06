@@ -69,12 +69,14 @@ export const RECONCILE_MAX_DATASETS = 100;
  */
 export const RECONCILE_MAX_GITHUB_PAGES = 250;
 /**
- * Collaborator rows one daily run checks at most. Each stamped row is one D1 statement of its
+ * Collaborator rows one daily run stamps at most. Each stamped row is one D1 statement of its
  * dataset's batch, so a run is 4 statements (the selects) plus at most this many, plus the
  * heartbeat's upsert: under the 800 statements a tick may reach before the daily check reports it
  * (D1_TICK_STATEMENT_THRESHOLD in services/heartbeat-check.ts), with room for the other daily jobs.
- * The run stops before a dataset whose rows would pass it; a single dataset with more rows than
- * this is still done, alone, so it cannot block the queue.
+ * Only rows actually stamped count: a dataset that could not be read wrote nothing. The run stops
+ * before a dataset whose rows, all stamped, would pass the bound. The one exception is a dataset
+ * reached with nothing stamped yet: it is done whatever its size (a dataset with more rows than
+ * this would otherwise never be done), and then the bound is that dataset's own row count.
  */
 export const RECONCILE_MAX_ROWS = 300;
 /** Both lists of one repository, each read to the page cap. */
@@ -469,7 +471,7 @@ export async function runCollaboratorReconcile(
   const work = await loadGrantRows(db, chosen);
   const session = await openReconcileSession(env, RUN_DEADLINE_MS);
   const maxRows = Math.min(options.maxRows ?? RECONCILE_MAX_ROWS, RECONCILE_MAX_ROWS);
-  let rowsChecked = 0;
+  let rowsStamped = 0;
   let unavailableInARow = 0;
   for (const { target, rows } of work) {
     if (session.deadline.aborted) {
@@ -484,11 +486,13 @@ export async function runCollaboratorReconcile(
       run.stopped = "github_down";
       break;
     }
-    if (rowsChecked > 0 && rowsChecked + rows.length > maxRows) {
+    // Against what this run has WRITTEN so far. An unreadable dataset, or rows left undetermined,
+    // wrote nothing and so cost nothing: a standing set of unreadable repositories at the head of
+    // the queue cannot use up the night's rows.
+    if (rowsStamped > 0 && rowsStamped + rows.length > maxRows) {
       run.stopped = "row_budget";
       break;
     }
-    rowsChecked += rows.length;
     const result = await reconcileGrantRows(db, session, target, rows, { apply: true });
     run.datasets++;
     if (!result.available) {
@@ -498,6 +502,7 @@ export async function runCollaboratorReconcile(
       continue;
     }
     unavailableInARow = 0;
+    rowsStamped += result.stamped;
     run.stray_invitations += result.strayInvitations;
     for (const finding of result.findings) {
       if (finding.state) run.states[finding.state]++;
@@ -513,7 +518,9 @@ export async function runCollaboratorReconcile(
     `absent=${run.states.absent} accepted_without_push=${run.accepted_without_push} ` +
     `undetermined=${run.undetermined} stray_invitations=${run.stray_invitations} ` +
     `github_requests=${run.github_requests} waiting=${work.length - run.datasets} stopped=${run.stopped}`;
-  if (run.unavailable > 0 || run.stopped !== "done") console.error(line);
+  // An unreadable repository, a bound, or rows left undetermined (the organization's owners could
+  // not be read, which no other line of the run shows) go where someone reading errors sees them.
+  if (run.unavailable > 0 || run.undetermined > 0 || run.stopped !== "done") console.error(line);
   else console.log(line);
 
   if (run.datasets > 0 && run.unavailable === run.datasets) {

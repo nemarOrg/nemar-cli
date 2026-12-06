@@ -609,6 +609,55 @@ describe("the daily sweep in production", () => {
     expect(row(second, people[0] as number).github_state).toBe("absent");
   });
 
+  test("an unreadable dataset spends none of the row budget: the readable ones behind it are done", async () => {
+    const { runCollaboratorReconcile } = await import("../src/services/collaborator-reconcile");
+    const person = addUser("c2-person", "c2-person-");
+    const unreadable = addDataset();
+    const first = addDataset();
+    const second = addDataset();
+    // The unreadable one is the oldest check, so it is at the head of the queue every night.
+    grant(unreadable, person, { state: "pending", checkedAt: "2026-10-01 00:00:00" });
+    grant(first, person, { state: "pending", checkedAt: "2026-11-01 00:00:00" });
+    grant(second, person, { state: "pending", checkedAt: "2026-11-02 00:00:00" });
+    github.onRequest = (r) => {
+      github.garble.invitations = r.path.includes(`/${unreadable}/`);
+    };
+
+    const result = await runCollaboratorReconcile(env("production"), { maxRows: 2 });
+
+    expect(result).toMatchObject({ status: "ok", datasets: 3, unavailable: 1, stopped: "done" });
+    expect(row(first, person).github_state).toBe("absent");
+    expect(row(second, person).github_state).toBe("absent");
+    expect(row(unreadable, person).github_checked_at).toBe("2026-10-01 00:00:00");
+  });
+
+  test("rows left undetermined put the run's line at error level", async () => {
+    const person = addUser("c2-person", "c2-person-");
+    const dataset = addDataset();
+    grant(dataset, person);
+    const errors: string[] = [];
+    const logs: string[] = [];
+    console.error = (...args: unknown[]) => void errors.push(args.join(" "));
+    console.log = (...args: unknown[]) => void logs.push(args.join(" "));
+    try {
+      await sweep();
+      github.listStatus.owners = 502;
+      db.query(
+        "UPDATE dataset_collaborators SET github_state = NULL, github_checked_at = NULL",
+      ).run();
+      await sweep();
+    } finally {
+      console.error = () => {};
+      console.log = () => {};
+    }
+    const summary = (lines: string[]) => lines.filter((l) => /\bdatasets=1\b/.test(l));
+    // The clean run's line is routine; the run whose owners read failed is not.
+    expect(summary(logs)).toHaveLength(1);
+    expect(summary(logs)[0]).toMatch(/undetermined=0\b/);
+    expect(summary(errors)).toHaveLength(1);
+    expect(summary(errors)[0]).toMatch(/undetermined=1\b/);
+  });
+
   test("a collaborator on the repository without push is stamped accepted, and counted apart", async () => {
     const person = addUser("c2-person", "c2-person-");
     github.addUser("c2-person-", 910_320);
