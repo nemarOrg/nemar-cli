@@ -718,10 +718,14 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     const worker = new Hono();
     worker.route("/admin", adminRoutes);
     let key = ADMIN_KEY;
-    const read = async <T>(path: string): Promise<T> => {
+    const read = async <T>(path: string, body?: unknown): Promise<T> => {
       const res = await worker.request(
         path,
-        { headers: { Authorization: `Bearer ${key}` } },
+        {
+          method: body === undefined ? "GET" : "POST",
+          headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        },
         { DB: realD1(db), ENVIRONMENT: "test" } as never,
         { waitUntil() {}, passThroughOnException() {} } as never,
       );
@@ -729,7 +733,7 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
       return (await res.json()) as T;
     };
     const readers: InFlightReaders = {
-      imports: (status) => read(`/admin/imports?status=${status}`),
+      imports: (id) => read(`/admin/imports?dataset=${id}`),
       repulls: (q) => read(`/admin/repulls?dataset=${q.dataset}&open=1`),
     };
     const attempt = (apply: boolean): Promise<DatasetRecoveryOutcome> =>
@@ -768,6 +772,56 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     db.run("UPDATE import_jobs SET status = 'quarantined' WHERE dataset_id = ?", [ID]);
     expect(await datasetWorkInFlight(ID, readers)).toBeNull();
     expect(await datasetWorkInFlight("on099967", readers)).toContain("in flight (copying)");
+
+    // A retried run: the claim left the job `failed` with its old failure, the dispatch stamped a
+    // new attempt, and the workflow posts no `preparing`.
+    const job = (set: string) => db.run(`UPDATE import_jobs SET ${set} WHERE dataset_id = ?`, [ID]);
+    job(
+      "status = 'failed', completed_at = datetime('now', '-2 hours'), attempt_started_at = datetime('now', '-5 minutes')",
+    );
+    expectRefused(
+      await attempt(true),
+      `refused: an import of ${ID} is failed, but its attempt started less than six hours ago`,
+    );
+    // One shard failed and recovery quarantined the job; the other shards still copy.
+    job(
+      "status = 'quarantined', completed_at = datetime('now'), attempt_started_at = datetime('now', '-1 hours')",
+    );
+    expectRefused(
+      await attempt(true),
+      `refused: an import of ${ID} is quarantined, but its attempt started less than six hours ago`,
+    );
+    // Past the stuck sweep's horizon no run of that attempt is alive; a job that completed is
+    // not held by its attempt's age either.
+    job("attempt_started_at = datetime('now', '-7 hours')");
+    expect(await datasetWorkInFlight(ID, readers)).toBeNull();
+    job("status = 'complete', attempt_started_at = datetime('now', '-5 minutes')");
+    expect(await datasetWorkInFlight(ID, readers)).toBeNull();
+
+    // A dispatch that has not called back: the lease the operator's CLI and the engine write.
+    job("status = 'failed', attempt_started_at = datetime('now', '-7 hours')");
+    await read("/admin/imports/dispatch-lease", { source_ids: [`ds${ID.slice(2)}`] });
+    expectRefused(
+      await attempt(true),
+      `refused: an import of ${ID} was dispatched and has not called back (failed, under a dispatch lease)`,
+    );
+    // The run's first callback ends the lease, as it does for the retry lanes.
+    job(
+      "workflow_run_url = 'https://example.org/run/1', updated_at = datetime('now', '+1 minutes')",
+    );
+    expect(await datasetWorkInFlight(ID, readers)).toBeNull();
+    // A backend that predates the two fields cannot say, so the run refuses.
+    const older: InFlightReaders = {
+      ...readers,
+      imports: async (id) => ({
+        imports: (await readers.imports(id)).imports.map((j) => ({
+          dataset_id: j.dataset_id,
+          status: j.status,
+        })),
+      }),
+    };
+    expect(await datasetWorkInFlight(ID, older)).toContain("it predates release 0.10.72");
+    job("status = 'quarantined', attempt_started_at = NULL");
 
     // A re-pull whose copy is not recorded yet.
     db.run(

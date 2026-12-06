@@ -892,6 +892,12 @@ export interface ImportJobRow {
   blocklist_reason: string | null;
   maintainer_notified_at: string | null;
   integrity_checked_at: string | null;
+  /** 1 while the job's source id is under a dispatch lease: a run is queued and has not called
+   *  back (ADR 0158). Absent from a backend that predates release 0.10.72. */
+  dispatch_leased?: number;
+  /** 1 while the job's attempt started less than the stuck sweep's six hours ago, whatever the
+   *  status says. Absent from a backend that predates release 0.10.72. */
+  attempt_open?: number;
 }
 
 export interface ImportStatusResponse {
@@ -910,9 +916,11 @@ export interface ImportStatusResponse {
 export async function getImportStatus(
   status?: string,
   blocklisted?: boolean,
+  dataset?: string,
 ): Promise<ImportStatusResponse> {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
+  if (dataset) params.set("dataset", dataset);
   if (blocklisted !== undefined) params.set("blocklisted", blocklisted ? "1" : "0");
   const q = params.toString();
   return request<ImportStatusResponse>(`/admin/imports${q ? `?${q}` : ""}`, {}, true);

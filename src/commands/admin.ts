@@ -6735,9 +6735,13 @@ How a copy is proven:
   The lock stops only another recovery. An import copy or an upstream re-pull of
   the same dataset may hold a multipart upload open for the same key, so a run
   with --apply first asks the server and refuses a dataset whose import job is
-  preparing, copying or finalizing, or whose re-pull has not recorded its copy
-  (planned or prepared). Nothing is cloned or copied for it; run again when that
-  work has ended. A read that fails refuses as well.
+  preparing, copying or finalizing; is under a dispatch lease (a run was
+  dispatched and has not called back); or is failed, quarantined or incomplete
+  with an attempt that started less than six hours ago (a retried run, or a run
+  with one failed shard, may still be copying). It also refuses a dataset whose
+  re-pull has not recorded its copy (planned or prepared). Nothing is cloned or
+  copied for it; run again when that work has ended. A read that fails, or a
+  server that predates release 0.10.72, refuses as well.
 
   A pinned source above 5 GB that carries no checksum, under a key with no
   SHA-256 or MD5, is still copied on its size and its pin alone. Such keys are
