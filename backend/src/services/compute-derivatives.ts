@@ -43,7 +43,14 @@
  *    `DERIVATIVE_STORE_D1_CEILING` D1 statements, counted beside the bounds), so a large product is stored in
  *    hours.
  *    The progress is in D1: `copied` is the copy cursor of a row, a decided stamp leaves the candidate set,
- *    and the rows take turns (`last_attempt_at`), a row of a current recipe version before any other.
+ *    and the rows are finished oldest first, a row of a current recipe version before any other and a refused
+ *    row last (`COPYING_ROWS_SQL`).
+ *  - A REFUSED COPY IS THE ENDPOINT'S OR THE OBJECT'S (ADR 0148 decision 9, amended 2026-12-05). A refusal
+ *    that may be the endpoint's or the key pair's (no HTTP status, 401, 403, 408, 429, 500 and above, a target
+ *    the binding cannot see, a throw) stops the pass, counts no turn and never fails a row; the row says since
+ *    when and by what (`retry_since`, `retry_cause`). Any other status is the object's own: it counts a turn,
+ *    and the row ends `copy_failed` only after `DERIVATIVE_MAX_ATTEMPTS` turns over `DERIVATIVE_RETRY_HOURS`
+ *    hours with another row stored since. A failed row's objects stand `DERIVATIVE_FAILED_HOLD_DAYS` day.
  *  - A BRIEFLY UNAVAILABLE D1 IS A RETRY-LATER. A throw that `classifyD1Error` names (an export, a reset, an
  *    overload) stops the pass where it is and is counted `later`: no failed turn is counted against a row, no
  *    further stamp or row is started, and one warning line says where (`d1_unavailable`).
@@ -123,6 +130,7 @@ import {
   objectKeyProblem,
 } from "./compute-s3.js";
 import { readDoc, readRecordedSpec } from "./compute-verify.js";
+import { BEAT_SKIPPED } from "./heartbeat.js";
 import { isExactProduction } from "./repull-switches.js";
 
 // --- Words and bounds ---------------------------------------------------------------------------------------
@@ -142,8 +150,21 @@ export const DERIVATIVE_MAX_OBJECTS = 150;
 /** The keys one call deletes at most (one R2 delete call takes up to 1,000), whatever `maxObjects` is. */
 export const DERIVATIVE_DELETE_KEYS_PER_CALL = 1000;
 
-/** The turns in a row a copying row may make no progress before it ends `failed` with `copy_failed`. */
+/**
+ * The turns in a row an object's own refusal may cost a copying row before it can end `failed` with
+ * `copy_failed`. The count alone never fails a row: a turn is a minute on the storing pass, so the row must
+ * also have been refused for `DERIVATIVE_RETRY_HOURS` hours while another row was stored (`FAIL_COPY_SQL`).
+ */
 export const DERIVATIVE_MAX_ATTEMPTS = 5;
+
+/** How long, in hours, a row must have been refused before `copy_failed` can end it. */
+export const DERIVATIVE_RETRY_HOURS = 24;
+
+/**
+ * How long, in days, a failed row's objects stand before the daily pass deletes them (`CLEAN_ROWS_SQL`), so a
+ * row that was failed wrongly can be recovered inside the hold.
+ */
+export const DERIVATIVE_FAILED_HOLD_DAYS = 1;
 
 /** The succeeded stamps one call examines at most (about seven reads each, at the worst). */
 export const DERIVATIVE_STAMPS_PER_CALL = 20;
@@ -252,8 +273,8 @@ function longestCheckpointList(): number {
  *     read, then the insert and the read of the row that holds its key, and at the dearest (no holder) the
  *     dataset read and the skip;
  *   a copying row, 11: its turn and its manifest (3), and its end at the dearest, the description (the record
- *     2, the version 1, the put 1), the store 1, a late object dropped (2) and, when that throws, the failed
- *     turn's note (a failure is 4: the statement, and a listing, a delete and a count of its own key);
+ *     2, the version 1, the put 1), the store 1, a late object dropped (2) and, when that throws, the
+ *     refusal's note (a failure is 1, its statement: the pass deletes nothing; an object's own refusal is 2);
  *   an object, 4: the source's head, the copy, the target's head and the count;
  *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 2 each.
  * And the read of the backlog, 1.
@@ -281,7 +302,7 @@ export function derivativeStoreWorstCase(bounds: DerivativeStoreBounds = STORE_B
  * quality summary; the scan of pending `stored` rows (1) and a row, its counts and a batch of two (3).
  * The store's own pass: the three scans; a stamp, 5 (the insert, the holder read, and the restore's batch of
  * three, which is longer than the dataset read and the skip); a copying row, 5 (its turn, the version read, the
- * store, the late-object read and a failed turn's note); an object's count (1); a stored checkpoint resolved,
+ * store, the late-object read and a refusal's note); an object's count (1); a stored checkpoint resolved,
  * its counts and a batch of two (3). And the read of the backlog, 1.
  */
 export function derivativeStoreWorstCaseD1(bounds: DerivativeStoreBounds = STORE_BOUNDS): number {
@@ -408,6 +429,13 @@ export interface DerivativeRow {
   bytes: number;
   attempts: number;
   last_attempt_at: string | null;
+  /**
+   * When the current run of refused copies began (migration 0187); null for a row that is not being refused. A
+   * copied object and a restored key set it back to null.
+   */
+  retry_since: string | null;
+  /** The fixed word of the last refusal (`RetryCause`); null with `retry_since`. */
+  retry_cause: string | null;
   ended_at: string | null;
   created_at: string;
   stored_at: string | null;
@@ -428,7 +456,8 @@ export interface DerivativeRow {
 
 export const DERIVATIVE_COLUMNS = `key, dataset_id, version, recipe, recipe_version, engine, input, profile,
   input_digest, serving_index, quality_plugins, image_digest, job_id, stamp_id, state, retention, failure, copied, object_count, bytes,
-  attempts, last_attempt_at, ended_at, created_at, stored_at, superseded_at, expires_at, doi, parent_key, unread_stores`;
+  attempts, last_attempt_at, retry_since, retry_cause, ended_at, created_at, stored_at, superseded_at, expires_at, doi,
+  parent_key, unread_stores`;
 
 // --- Availability -------------------------------------------------------------------------------------------
 
@@ -969,8 +998,8 @@ export const RESTORE_WAITING_SQL = `SELECT COUNT(*) AS stamps,
 const restoreKeySql = (eligible: string): string => `UPDATE compute_derivatives
    SET job_id = ?2, stamp_id = ?3, image_digest = ?4, object_count = ?5, bytes = ?6, quality_plugins = ?7,
        checkpoint_map = ?8, parent_key = ?9, state = 'copying', failure = NULL, copied = 0, attempts = 0,
-       last_attempt_at = NULL, ended_at = NULL, created_at = datetime('now'), stored_at = NULL,
-       superseded_at = NULL, expires_at = NULL
+       last_attempt_at = NULL, retry_since = NULL, retry_cause = NULL, ended_at = NULL,
+       created_at = datetime('now'), stored_at = NULL, superseded_at = NULL, expires_at = NULL
  WHERE key = ?1 AND stamp_id = ?10 AND state IN ('failed', 'expired') AND retention = 'canary'
    AND copied = 0 AND doi IS NULL
    AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = compute_derivatives.dataset_id AND ${eligible})`;
@@ -1037,14 +1066,19 @@ export const EXPIRE_DUE_SQL = `UPDATE compute_derivatives
 
 /**
  * Rows that are failed or expired and may still have objects under their prefix, oldest first. `?1` the most.
- * `settled` is 1 once a day has passed since the row ended: only then may an empty listing set `copied` to 0,
- * because a copy that was in flight when the row ended (a copy times out after 30 seconds) can land an object
- * after the first empty listing.
+ * An expired row is cleaned at once; a FAILED row's objects stand `DERIVATIVE_FAILED_HOLD_DAYS` day after it
+ * ended, so a wrong failure can be recovered inside the hold (a row with no end date, from before the column,
+ * is not held). `settled` is 1 once a day has passed since the row ended: only then may an empty listing set
+ * `copied` to 0, because a copy that was in flight when the row ended (a copy times out after 30 seconds) can
+ * land an object after the first empty listing.
  */
 export const CLEAN_ROWS_SQL = `SELECT key, copied,
        (ended_at IS NULL OR ended_at <= datetime('now', '-1 days')) AS settled
   FROM compute_derivatives
- WHERE state IN ('failed', 'expired') AND copied > 0 ORDER BY created_at ASC, key ASC LIMIT ?1`;
+ WHERE state IN ('failed', 'expired') AND copied > 0
+   AND (state = 'expired' OR ended_at IS NULL
+        OR ended_at <= datetime('now', '-${DERIVATIVE_FAILED_HOLD_DAYS} days'))
+ ORDER BY created_at ASC, key ASC LIMIT ?1`;
 
 /**
  * The recipe and recipe version pairs the registry holds now, as `COPYING_ROWS_SQL` binds them after its limit:
@@ -1063,15 +1097,17 @@ const currentFirstSql = (pairs: number): string =>
       ).join(" OR ")} THEN 0 ELSE 1 END`;
 
 /**
- * Rows still copying that nothing has dated (a dated row is expiring, not copying). The rows of the registry's
- * current recipe versions come first, then every other row (a version the registry has moved past waits behind
- * the ones a child recipe can start from); within each group the row that was worked on longest ago first (a row
- * never worked on first), so rows take turns. `?1` the most, then `currentRecipePairs()`.
+ * Rows still copying that nothing has dated (a dated row is expiring, not copying), in the order they are
+ * finished: a row that is not being refused before one that is (`retry_since`), then the rows of the registry's
+ * current recipe versions before every other (a version the registry has moved past waits behind the ones a
+ * child recipe can start from, and gets a turn only when no current row uses up the pass), then the OLDEST row
+ * first, so derivatives become stored one after another and not all at the end of a backlog. Refused rows
+ * take turns among themselves, the one tried longest ago first. `?1` the most, then `currentRecipePairs()`.
  */
 export const COPYING_ROWS_SQL = `SELECT ${DERIVATIVE_COLUMNS} FROM compute_derivatives
  WHERE state = 'copying' AND expires_at IS NULL
- ORDER BY ${currentFirstSql(COMPUTE_RECIPES.length)},
-          last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1`;
+ ORDER BY retry_since IS NOT NULL, ${currentFirstSql(COMPUTE_RECIPES.length)},
+          CASE WHEN retry_since IS NULL THEN created_at ELSE last_attempt_at END, key LIMIT ?1`;
 
 /**
  * What the storing pass still has to copy: the copying rows nothing has dated, the objects they lack, and the age
@@ -1086,19 +1122,47 @@ export const STORE_BACKLOG_SQL = `SELECT COUNT(*) AS pending_rows,
 export const TOUCH_ROW_SQL = `UPDATE compute_derivatives SET last_attempt_at = datetime('now')
  WHERE key = ?1 AND state = 'copying'`;
 
-/** A turn that made no progress for a reason that may pass (a read or a copy that could not be done). `?1` key. */
-export const NOTE_FAILED_TURN_SQL = `UPDATE compute_derivatives SET attempts = attempts + 1
+/**
+ * A refusal that may be the endpoint's or the key pair's: the row says since when it has been refused and by
+ * what, and NO turn is counted against it. `?1` key, `?2` the cause's word.
+ */
+export const NOTE_ENDPOINT_REFUSAL_SQL = `UPDATE compute_derivatives
+   SET retry_since = COALESCE(retry_since, datetime('now')), retry_cause = ?2
  WHERE key = ?1 AND state = 'copying'`;
+
+/**
+ * A refusal that is the object's own: one more turn, dated from now when it is the first of its run (the count
+ * stays inside the column's bound). `?1` key, `?2` the cause's word.
+ */
+export const NOTE_OBJECT_REFUSAL_SQL = `UPDATE compute_derivatives
+   SET retry_since = CASE WHEN attempts = 0 OR retry_since IS NULL THEN datetime('now') ELSE retry_since END,
+       attempts = MIN(attempts + 1, 1000), retry_cause = ?2
+ WHERE key = ?1 AND state = 'copying'`;
+
+/**
+ * End a copying row `failed` with `copy_failed`, on an object's own refusal and only when all three hold: this
+ * is at least its `DERIVATIVE_MAX_ATTEMPTS`th turn in a row, it has been refused for `DERIVATIVE_RETRY_HOURS`
+ * hours, and another row was stored since the refusals began (proof that the store works, so the fault is this
+ * row's). Its objects are cleaned after the hold. `?1` key.
+ */
+export const FAIL_COPY_SQL = `UPDATE compute_derivatives
+   SET state = 'failed', failure = 'copy_failed', copied = object_count, ended_at = datetime('now')
+ WHERE key = ?1 AND state = 'copying'
+   AND attempts + 1 >= ${DERIVATIVE_MAX_ATTEMPTS}
+   AND retry_since IS NOT NULL AND retry_since <= datetime('now', '-${DERIVATIVE_RETRY_HOURS} hours')
+   AND EXISTS (SELECT 1 FROM compute_derivatives o
+                WHERE o.key <> compute_derivatives.key AND o.stored_at > compute_derivatives.retry_since)`;
 
 /**
  * Count one more file copied: only the caller that holds the count, so two syncs cannot both advance it, and
  * never on a row that has been dated (a deletion's dating, or an expiry, ends the copy). Progress sets the
- * failed turns back to 0.
+ * failed turns back to 0 and ends the run of refusals.
  */
-export const ADVANCE_COPIED_SQL = `UPDATE compute_derivatives SET copied = copied + 1, attempts = 0
+export const ADVANCE_COPIED_SQL = `UPDATE compute_derivatives
+   SET copied = copied + 1, attempts = 0, retry_since = NULL, retry_cause = NULL
  WHERE key = ?1 AND state = 'copying' AND copied = ?2 AND expires_at IS NULL`;
 
-/** End a copying row `failed` with a word; its objects are cleaned afterwards. `?1` key, `?2` word. */
+/** End a copying row `failed` with a word; its objects are cleaned after the hold. `?1` key, `?2` word. */
 export const FAIL_ROW_SQL = `UPDATE compute_derivatives
    SET state = 'failed', failure = ?2, copied = object_count, ended_at = datetime('now')
  WHERE key = ?1 AND state = 'copying'`;
@@ -1270,6 +1334,8 @@ interface PassEnd {
   deadline: boolean;
   /** The transient cause D1 refused a statement with, which stopped the pass; null when none did. */
   d1: D1Cause | null;
+  /** The refusal of the endpoint (or a throw) that stopped the copying; null when none did. */
+  s3: RetryCause | null;
 }
 
 /** The catches of a pass, one fixed word each for the `d1_unavailable` line. */
@@ -1557,7 +1623,11 @@ async function keyNewStamps(
   }
 }
 
-/** End a copying row `failed` with a word and clean what it had copied, within what is left of the budget. */
+/**
+ * End a copying row `failed` with a word. Its own objects are not deleted here: they stand
+ * `DERIVATIVE_FAILED_HOLD_DAYS` day (`CLEAN_ROWS_SQL`). The daily pass and an administrator's sync go on to clean
+ * the rows that are due, within what is left of the budget; the storing pass deletes nothing.
+ */
 async function failRow(
   stores: Stores,
   db: D1Database,
@@ -1573,37 +1643,68 @@ async function failRow(
       `[compute-derivatives] derivative_failed key=${row.key.slice(0, 12)} dataset=${row.dataset_id} word=${word}`,
     );
   }
-  // The tick cleans only the row it just ended (one listing and delete, no scan of the other ended rows); the
-  // daily pass cleans whatever is left, this row included, on its own budget.
-  if (budgets.cleanup === "own") {
-    if (budgets.deletes.left > 0) {
-      await cleanRow(stores, db, { key: row.key, settled: 0 }, budgets.deletes, counts);
-    }
-    return;
-  }
+  if (budgets.cleanup === "own") return;
   await cleanRows(stores, db, budgets.deletes, counts);
 }
 
 /**
- * A turn that made no progress for a reason that may pass (a copy the interface refused, a target the binding
- * does not see): counted `later`, and the row stays `copying` to be tried again, until it has failed
- * `DERIVATIVE_MAX_ATTEMPTS` turns in a row, when it ends `failed` with `copy_failed` and is no longer a copying
- * row for good. `attempts` is the count as it stands after this call's own progress.
+ * Why a copy is being tried again, one fixed word: the copy could not be sent or answered no status
+ * (`network`), the interface refused it (`http_<status>`), the binding cannot see what the interface accepted
+ * (`target_missing`), or the row's handling threw (`threw`).
  */
-async function failedTurn(
+export type RetryCause = "network" | "threw" | "target_missing" | `http_${number}`;
+
+/**
+ * The word of a refused copy that may be the ENDPOINT'S or the key pair's, and null for one that is the
+ * object's own. No status (the copy was not sent, timed out, or answered an error in a 2xx body), 401 and 403
+ * (a rotated key pair refuses every row), 408, 429 and every status from 500 are the endpoint's.
+ */
+export const endpointCause = (status: number | undefined): RetryCause | null => {
+  if (status === undefined) return "network";
+  return status === 401 || status === 403 || status === 408 || status === 429 || status >= 500
+    ? `http_${status}`
+    : null;
+};
+
+/**
+ * A refusal that may be the endpoint's: counted `later`, the pass's copying stops (`end.s3`), and the row
+ * stays `copying` with no turn counted, however long the endpoint refuses. It never fails a row.
+ */
+async function endpointRefused(
+  db: D1Database,
+  row: DerivativeRow,
+  cause: RetryCause,
+  counts: DerivativeSyncCounts,
+  end: PassEnd,
+): Promise<void> {
+  counts.later++;
+  end.s3 = cause;
+  await db.prepare(NOTE_ENDPOINT_REFUSAL_SQL).bind(row.key, cause).run();
+}
+
+/**
+ * A refusal that is the object's own (any other status): counted `later`, one more turn, and the pass goes on
+ * to the next row. The row ends `failed` with `copy_failed` only by `FAIL_COPY_SQL`'s three conditions.
+ */
+async function objectRefused(
   stores: Stores,
   db: D1Database,
   row: DerivativeRow,
-  attempts: number,
+  cause: RetryCause,
   budgets: Budgets,
   counts: DerivativeSyncCounts,
 ): Promise<void> {
   counts.later++;
-  if (attempts + 1 >= DERIVATIVE_MAX_ATTEMPTS) {
-    await failRow(stores, db, row, "copy_failed", budgets, counts);
+  const ended = await db.prepare(FAIL_COPY_SQL).bind(row.key).run();
+  if ((ended.meta?.changes ?? 0) === 0) {
+    await db.prepare(NOTE_OBJECT_REFUSAL_SQL).bind(row.key, cause).run();
     return;
   }
-  await db.prepare(NOTE_FAILED_TURN_SQL).bind(row.key).run();
+  counts.failed++;
+  console.warn(
+    `[compute-derivatives] derivative_failed key=${row.key.slice(0, 12)} dataset=${row.dataset_id} word=copy_failed`,
+  );
+  if (budgets.cleanup === "all") await cleanRows(stores, db, budgets.deletes, counts);
 }
 
 /**
@@ -1710,7 +1811,7 @@ async function copyRow(
   counts: DerivativeSyncCounts,
   end: PassEnd,
 ): Promise<void> {
-  // The row's turn: rows are worked on by the longest wait, so ten that cannot be copied starve nothing.
+  // The row's turn: refused rows are worked on by the longest wait.
   await db.prepare(TOUCH_ROW_SQL).bind(row.key).run();
   const product = await readProductFiles(stores.results, row.job_id);
   if (product.kind !== "ok") return failRow(stores, db, row, "source_missing", budgets, counts);
@@ -1719,7 +1820,6 @@ async function copyRow(
     return failRow(stores, db, row, "copy_mismatch", budgets, counts);
   }
   let copied = row.copied;
-  let attempts = row.attempts;
   while (copied < files.length && budgets.copies.left > 0) {
     if (past(budgets.objectDeadline)) {
       end.deadline = true;
@@ -1741,23 +1841,26 @@ async function copyRow(
         { bucket: "derivatives", key: targetKey },
       );
     } catch (err) {
-      if (!(err instanceof ComputeS3Error)) throw err;
+      // Any other throw, a signing error among them, is the row's catch's (`threw`).
+      if (!(err instanceof ComputeS3Error) || err.code !== "copy_failed") throw err;
       // The code and the HTTP status of the refusal: the message holds no key and no secret.
       console.error(
         `[compute-derivatives] copy_failed key=${row.key.slice(0, 12)} code=${err.code}${
           err.status === undefined ? "" : ` status=${err.status}`
         }`,
       );
-      return failedTurn(stores, db, row, attempts, budgets, counts);
+      const cause = endpointCause(err.status);
+      if (cause !== null) return endpointRefused(db, row, cause, counts, end);
+      return objectRefused(stores, db, row, `http_${err.status as number}`, budgets, counts);
     }
     budgets.copies.left--;
     const target = await stores.derivatives.head(targetKey);
     if (!target) {
       // A copy the interface accepted that the binding cannot see: the binding and the bucket name do not
-      // name one bucket, or the store is slow to show it. That is not a bad copy, so the row is not failed
-      // for it (a failed row is final for its key): it waits and is tried again.
+      // name one bucket, or the store is slow to show it. That is the endpoint's, not a bad copy: the row is
+      // never failed for it, and the pass stops.
       console.error(`[compute-derivatives] target_missing key=${row.key.slice(0, 12)}`);
-      return failedTurn(stores, db, row, attempts, budgets, counts);
+      return endpointRefused(db, row, "target_missing", counts, end);
     }
     if (target.size !== source.size || target.etag !== source.etag) {
       return failRow(stores, db, row, "copy_mismatch", budgets, counts);
@@ -1770,7 +1873,6 @@ async function copyRow(
       return;
     }
     copied++;
-    attempts = 0;
     counts.copied++;
   }
   if (copied < files.length) return;
@@ -1813,6 +1915,8 @@ export interface DerivativePass {
   deadline: boolean;
   /** The transient cause D1 refused a statement with, which stopped the pass; null when none did. */
   d1: D1Cause | null;
+  /** The endpoint's refusal (or a throw) that stopped the copying, by its word; null when none did. */
+  s3: RetryCause | null;
 }
 
 /** A requested bound as a whole number from 1 to `most`, the default when none was asked for. */
@@ -1847,7 +1951,7 @@ export async function runDerivativePass(
   options: DerivativeSyncOptions = {},
 ): Promise<DerivativePass> {
   const stores = storesOf(env);
-  const end: PassEnd = { deadline: false, d1: null };
+  const end: PassEnd = { deadline: false, d1: null, s3: null };
   if (stores === null) return { result: { available: false }, ...end };
   const budgets: Budgets = {
     copies: {
@@ -1939,8 +2043,9 @@ export async function runDerivativePass(
   }
   if (end.d1 !== null) return ended();
 
-  // 3. Rows copy, a current recipe version's first and then the row that waited longest, with what is left of
-  //    the copy budget and of the time.
+  // 3. Rows copy, oldest first (a current recipe version's before any other, a refused row last), with what is
+  //    left of the copy budget and of the time. A refusal that may be the endpoint's ends the copying: no
+  //    further row is worked on in this pass.
   try {
     const rows = (
       await db
@@ -1964,13 +2069,19 @@ export async function runDerivativePass(
           `[compute-derivatives] row_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
         );
         counts.errored++;
-        // A turn that threw is a turn without progress: it counts toward the row's tries.
+        // A throw may be the endpoint's (a bucket that could not be read): no turn is counted, the row says
+        // since when, and the copying stops.
+        if (end.s3 === null) {
+          counts.later++;
+          end.s3 = "threw";
+        }
         await db
-          .prepare(NOTE_FAILED_TURN_SQL)
-          .bind(row.key)
+          .prepare(NOTE_ENDPOINT_REFUSAL_SQL)
+          .bind(row.key, end.s3)
           .run()
           .catch(() => undefined);
       }
+      if (end.s3 !== null) break;
     }
   } catch (err) {
     if (stoppedByD1(err, "copy_scan", counts, end)) return ended();
@@ -2018,6 +2129,8 @@ export interface DerivativeStorePass {
   deadline: boolean;
   /** The transient cause D1 stopped the pass with, or null. */
   d1: D1Cause | null;
+  /** The endpoint's refusal (or a throw) that stopped the copying, by its word, or null. */
+  s3: RetryCause | null;
 }
 
 /**
@@ -2032,14 +2145,15 @@ export interface DerivativeStorePass {
  *     after `DERIVATIVE_STORE_STAMP_DEADLINE_MS`; at most `DERIVATIVE_STORE_ROWS` copying rows and
  *     `DERIVATIVE_STORE_MAX_OBJECTS` objects, none started after `DERIVATIVE_STORE_OBJECT_DEADLINE_MS`. No
  *     expiry, no cleanup of ended rows and no checkpoint-map fill, which stay the daily pass's; a row it ends
- *     `failed` has one batch of its own objects deleted and nothing else;
+ *     `failed` keeps its objects for the daily pass to delete after the hold;
  *  3. one read of what is left to copy, and a warning when the oldest pending row is older than
- *     `DERIVATIVE_BACKLOG_WARN_MINUTES`.
+ *     `DERIVATIVE_BACKLOG_WARN_MINUTES`. A pass the endpoint stopped (`s3`) still reads it.
  * Production only: it answers null outside exact production before anything is read (the branch places it in the
  * production guard too), and null where the store is dark. Everywhere else it resolves with what it found, an
- * idle pass and a pass D1 stopped included, so its heartbeat says the pass ran; what it met is in its line. A
- * statement refused every minute stalls the store without failing a row: the line's `d1` and the backlog warning
- * say so. `startedAt` is when the pass began, for its two deadlines.
+ * idle pass and a stopped pass included; what it met is in its line. A pass D1 stopped returns before the
+ * backlog read, so it never emits `store_backlog`: its line's `d1` says so, and `runDerivativeStoreJob` leaves
+ * the job's ledger row as it was, so a store stalled for 91 minutes reads `late`. `startedAt` is when the pass
+ * began, for its two deadlines.
  */
 export async function runComputeDerivativesStoreCron(
   env: Bindings,
@@ -2057,6 +2171,7 @@ export async function runComputeDerivativesStoreCron(
     oldest_minutes: null,
     deadline: false,
     d1: null,
+    s3: null,
   };
   const finish = (): DerivativeStorePass => {
     pass.elapsed_ms = Math.max(0, Date.now() - startedAt);
@@ -2086,6 +2201,7 @@ export async function runComputeDerivativesStoreCron(
   pass.counts = counts;
   pass.deadline = ran.deadline;
   pass.d1 = ran.d1;
+  pass.s3 = ran.s3;
   if (pass.d1 !== null) return finish();
 
   try {
@@ -2109,6 +2225,33 @@ export async function runComputeDerivativesStoreCron(
     }
   }
   return finish();
+}
+
+/**
+ * A pass that had work and made no progress: nothing copied, stored or failed, and either a stop (D1's or the
+ * endpoint's) or a row still pending.
+ */
+export const derivativeStoreStalled = (pass: DerivativeStorePass): boolean =>
+  pass.counts.copied + pass.counts.stored + pass.counts.failed === 0 &&
+  (pass.d1 !== null || pass.s3 !== null || (pass.pending_rows ?? 0) > 0);
+
+/**
+ * The storing pass as `scheduled()` runs it under its heartbeat (ADR 0161, amended 2026-12-05): the pass, its
+ * one log line, and `BEAT_SKIPPED` for a stalled pass (`derivativeStoreStalled`), which leaves the job's ledger
+ * row as it was. So after 91 minutes of passes with work and no progress (the job's minute and its grace) the
+ * daily check reads the job `late` on its tracking issue. A stall is never reported `failed`: one D1 refusal at
+ * the moment of the check would open the issue. An idle pass and a pass that made progress report `ok`.
+ */
+export async function runDerivativeStoreJob(
+  env: Bindings,
+  startedAt: number = Date.now(),
+): Promise<DerivativeStorePass | typeof BEAT_SKIPPED | null> {
+  const pass = await runComputeDerivativesStoreCron(env, startedAt);
+  if (pass === null) return null;
+  const log = derivativesLogLine(pass, "store");
+  if (log?.level === "error") console.error(log.line);
+  else if (log) console.log(log.line);
+  return derivativeStoreStalled(pass) ? BEAT_SKIPPED : pass;
 }
 
 const unkeyableOf = (counts: DerivativeSyncCounts): number =>
@@ -2141,8 +2284,9 @@ const countsLine = (
  * The one log line of a pass: which pass (`store` or `daily`) and counts, never a key or a path. The daily pass
  * writes it only when something happened. The storing pass writes it when it did anything or a row is still
  * pending (so a backlog shows its rate every minute), and adds how long it took, the stamps the sync ended, what
- * is left (`unknown` when the backlog was not read), whether a deadline ended it and the cause D1 stopped it
- * with (`none` otherwise); its `errored` includes the stamp sync's faults.
+ * is left (`unknown` when the backlog was not read), whether a deadline ended it, the cause D1 stopped it with
+ * and the word of the endpoint's refusal that stopped its copying (`none` otherwise); its `errored` includes the
+ * stamp sync's faults.
  */
 export function derivativesLogLine(
   result: DerivativeSyncResult,
@@ -2164,14 +2308,15 @@ export function derivativesLogLine(
       result.synced +
       (result.pending_rows ?? 0) +
       (result.deadline ? 1 : 0) +
-      (result.d1 === null ? 0 : 1);
+      (result.d1 === null ? 0 : 1) +
+      (result.s3 === null ? 0 : 1);
     if (active === 0) return null;
     return {
       level: errored > 0 ? "error" : "log",
       line:
         `${countsLine("store", result.counts, errored)} elapsed_ms=${result.elapsed_ms} synced=${result.synced} ` +
         `pending_rows=${result.pending_rows ?? "unknown"} pending_objects=${result.pending_objects ?? "unknown"} ` +
-        `deadline=${result.deadline ? 1 : 0} d1=${result.d1 ?? "none"}`,
+        `deadline=${result.deadline ? 1 : 0} d1=${result.d1 ?? "none"} s3=${result.s3 ?? "none"}`,
     };
   }
   if (!result.available || activityOf(result) === 0) return null;
