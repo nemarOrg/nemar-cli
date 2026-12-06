@@ -200,6 +200,7 @@ describe("the copy table's own rules", () => {
     const expected: Record<string, string[]> = {
       "collaborator.github.accepted": [],
       "collaborator.github.pending": ["date"],
+      "collaborator.github.pending_undated": [],
       "collaborator.github.expired": [],
       "collaborator.github.absent": [],
       "collaborator.github.unchecked": [],
@@ -228,10 +229,12 @@ describe("the copy table's own rules", () => {
       "cli.collaborator.accept_hint": [],
       "cli.collaborator.invitee_hint": [],
       "cli.collaborator.invitations.none": [],
+      "cli.collaborator.invitations.none_for_dataset": ["id"],
       "cli.collaborator.invitations.expired": [],
       "cli.collaborator.invitations.accepted": [],
       "cli.collaborator.invitations.accept_failed": [],
       "cli.collaborator.removed": [],
+      "cli.collaborator.not_removed": [],
     };
     const table: Record<string, string> = ACCOUNT_COPY;
     const found: Record<string, string[] | "MISSING"> = {};
