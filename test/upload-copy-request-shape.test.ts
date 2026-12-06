@@ -446,10 +446,15 @@ describe(`recorded files are judged by the listing alone, on git-annex ${VERSION
     expect(run.text).toContain(
       "1 of the missing files has no content in this repository, so it cannot be uploaded from here.",
     );
-    // The verdict says once that the content is not here (the withdrawal line), and the fetch
-    // line says what to do about it; the line about the listing does not say it again.
+    // The verdict says once, in either phrasing, that the content is not here: the fetch line,
+    // which also says what to do. The withdrawal line and the listing line do not say it again.
     const verdict = run.text.slice(run.text.indexOf("S3 upload incomplete"));
-    expect(verdict.split("content is not in this repository").length - 1).toBe(1);
+    const saidNotHere = (phrase: string) => verdict.split(phrase).length - 1;
+    expect(
+      saidNotHere("content is not in this repository") +
+        saidNotHere("no content in this repository"),
+    ).toBe(1);
+    expect(verdict).toContain("1 file withdrawn from the location log was not sent.");
     expect(run.text).toContain("Get the content from another copy of the dataset");
     expect(run.text).not.toContain("fsck");
     expect(requests.filter((e) => e.op === "PutObject")).toEqual([]);

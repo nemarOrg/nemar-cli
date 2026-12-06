@@ -581,9 +581,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     const run = requestsOfRun("wrong size, no content here", before, requestCounts(id, key));
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toContain("S3 upload incomplete: 1 of 2 annexed data files");
-    expect(second.text).toContain(
-      "1 file withdrawn from the location log was not sent, because its content is not in this repository.",
-    );
+    expect(second.text).toContain("1 file withdrawn from the location log was not sent.");
     expect(second.text).toContain("no content in this repository");
     expect(second.text).toContain(`git annex get -- '${path}'`);
     // The withdrawal stays: the log no longer claims the short object.
@@ -661,9 +659,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
         "2 files recorded at the remote at another size or not there were withdrawn from the location log and sent again in this run.",
       );
       expect(second.text).not.toContain("not sent before the run stopped");
-      expect(second.text).toContain(
-        "1 file withdrawn from the location log was not sent, because its content is not in this repository.",
-      );
+      expect(second.text).toContain("1 file withdrawn from the location log was not sent.");
       expect(second.text).toContain(`\`git annex get -- '${b}'\`, then re-run.`);
       expect(second.text).not.toContain("Nothing was retracted");
       expect(run).toMatchObject({ HeadObject: 0, PutObject: 1 });
@@ -895,9 +891,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     const runB = requestsOfRun("mixed, b (no content here)", beforeB, requestCounts(id, keyB));
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toContain("S3 upload incomplete: 1 of 3 annexed data files");
-    expect(second.text).toContain(
-      "1 file withdrawn from the location log was not sent, because its content is not in this repository.",
-    );
+    expect(second.text).toContain("1 file withdrawn from the location log was not sent.");
     expect(runA).toMatchObject({ HeadObject: 0, PutObject: 1 });
     expect(runB.PutObject).toBe(0);
     expect(standin.current(BUCKET, keyA)?.data.length).toBe(4096);

@@ -1022,8 +1022,9 @@ export function changedNothing(changes: LogChanges): boolean {
 /**
  * What a run that did not end `ok` changed in the location log, one sentence each: the files
  * withdrawn and sent again, those withdrawn and not sent because their content is not here (with
- * the `git annex get` that fetches them, unless `getHint` is false because the caller already
- * prints it), those withdrawn and not yet sent, and those recorded from a listing without sending.
+ * the `git annex get` that fetches them; when `getHint` is false the caller prints its own line
+ * saying they have no content here and how to fetch them, so this one says only that they were
+ * not sent), those withdrawn and not yet sent, and those recorded from a listing without sending.
  * Empty when nothing changed. Pure; exported for the push and for unit tests.
  */
 export function describeLogChanges(
@@ -1047,12 +1048,10 @@ export function describeLogChanges(
   const noContent = changes.noContent.length;
   if (noContent > 0) {
     const command = fetchCommand(changes.noContent);
-    const fetch =
-      options.getHint === false
-        ? ""
-        : `: fetch ${noContent === 1 ? "it" : "them"} with \`${command}\`, then re-run`;
     lines.push(
-      `${files(noContent)} withdrawn from the location log ${wasWere(noContent)} not sent, because ${noContent === 1 ? "its" : "their"} content is not in this repository${fetch}.`,
+      options.getHint === false
+        ? `${files(noContent)} withdrawn from the location log ${wasWere(noContent)} not sent.`
+        : `${files(noContent)} withdrawn from the location log ${wasWere(noContent)} not sent, because ${noContent === 1 ? "its" : "their"} content is not in this repository: fetch ${noContent === 1 ? "it" : "them"} with \`${command}\`, then re-run.`,
     );
   }
   const unsent = changes.withdrawn - changes.sentAgain - noContent;
@@ -1109,9 +1108,9 @@ export function describeLogAfterUnverified(changes: LogChanges, remote: string):
 
 /**
  * What an incomplete run says of the files it calls lost at the remote (`lostAtRemote`): a
- * complete listing did not show them at the size their annex key declares. That their content is
- * not here is said once, by the line that gives the command to fetch it. Pure; exported for the
- * push and for unit tests.
+ * complete listing did not show them at the size their annex key declares. It says nothing of their
+ * content: the line after it says they have no content in this repository and gives the command
+ * to fetch it. Pure; exported for the push and for unit tests.
  */
 export function describeLostAtRemote(lost: number, remote = "the S3 remote"): string {
   return `The listing of ${remote} does not show ${lost === 1 ? "1 of the missing files at the size its annex key declares" : `${lost.toLocaleString("en-US")} of the missing files at the size their annex keys declare`}.`;
