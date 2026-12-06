@@ -22,11 +22,13 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
+  COPY_OBJECT_LIMIT,
   type KeyRecoveryOutcome,
   type PinnedSource,
   type RecoveryLimits,
   type RecoveryPlanEntry,
   type UpstreamObjectVersion,
+  acquireRecoveryLock,
   listUpstreamObjectVersions,
   parseRemoteLog,
   parseRmet,
@@ -395,6 +397,14 @@ export async function recoverDatasetContent(
     const targets = options.limit ? planned.slice(0, options.limit) : planned;
 
     const prefix = await destinationPrefix(datasetPath, datasetId, options.remoteName);
+    // A copy above the single-copy limit aborts the uploads left open for its key before it
+    // starts, so two applied recoveries of one dataset would abort each other's work. The second
+    // refuses here, before anything is copied (#2900); a run with no such copy takes no lock.
+    const copyLimit = options.limits?.copyObjectLimit ?? COPY_OBJECT_LIMIT;
+    const lock =
+      options.apply === true && targets.some((entry) => entry.source && entry.size > copyLimit)
+        ? await acquireRecoveryLock({ bucket: "nemar", datasetId, env: options.env })
+        : null;
     let done = 0;
     const outcomes = await mapWithConcurrency(
       targets,
@@ -411,7 +421,9 @@ export async function recoverDatasetContent(
         options.onKey?.(outcome, ++done, targets.length);
         return outcome;
       },
-    );
+    ).finally(async () => {
+      await lock?.release();
+    });
     return { ...tally(datasetId, planned, outcomes), tree };
   } catch (error) {
     // Anything thrown in here -- a failed pin read, an upstream listing that

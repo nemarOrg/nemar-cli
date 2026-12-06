@@ -6,28 +6,37 @@
  * from a local bare origin, and every S3 call the real `aws` against the S3 stand-in, which holds
  * both buckets. The limits are injected so the multipart path runs on megabytes: a copy is
  * multipart above 8 MiB, its parts are 5 MiB (S3's minimum, which the stand-in enforces), and the
- * read-back hashes 4 MiB at a time. The production defaults are asserted, not exercised.
+ * source is hashed 4 MiB at a time. The production defaults are asserted, not exercised.
  *
- * The two keys of the tree, both above the limit, unpinned, and missing from the destination:
- *  - `big`: the source serves it. Recovered by a multipart copy held to one version, and proven by
- *    reading the copy back and hashing it against the key's own SHA-256.
+ * The property every test holds the recovery to: an object is never current under the real key
+ * before its content is proven. So each failure is checked on the key's VERSIONS at the
+ * destination (not only its current object), on the open multipart uploads, and on the lock.
+ *
+ * The three keys of the tree, all above the limit, unpinned, and missing from the destination:
+ *  - `big` (SHA256E) and `md5big` (MD5E): the source serves them. The source version is read and
+ *    hashed against the key before anything is copied, and the multipart copy is completed under
+ *    the CRC64NVME of the bytes that were hashed.
  *  - `refused`: the source refuses the signed HEAD and the anonymous one: `unrecoverable`, the
  *    same rule as for a key of any size, and the report covers it.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { which } from "bun";
+import { spawn, which } from "bun";
 import type { ContentRecoveryReport } from "../shared/content-recovery-report";
 import {
   COPY_OBJECT_LIMIT,
   HASH_RANGE_SIZE,
   MULTIPART_PART_SIZE,
+  RANGE_READ_ATTEMPTS,
   type RecoveryLimits,
+  planKeyRecovery,
+  recoverKey,
 } from "../src/lib/content-recovery";
 import { keySetDigest, recoveryReportBody } from "../src/lib/content-recovery-report";
+import { Crc64Nvme } from "../src/lib/crc64nvme";
 import {
   type DatasetRecoveryOutcome,
   recoverDatasetContent,
@@ -43,16 +52,23 @@ import { type S3Standin, type Snapshot, startS3Standin } from "./scrub/helpers/s
 const ID = "on099968";
 const UPSTREAM = "openneuro.org";
 const DEST_PREFIX = `${ID}/objects/`;
+const LOCK_KEY = `${ID}/staging/content-recovery.lock`;
 const REGION = "us-east-2";
 const MIB = 1024 ** 2;
 const LIMITS: RecoveryLimits = {
   copyObjectLimit: 8 * MIB,
   partSize: 5 * MIB,
   hashRangeSize: 4 * MIB,
+  rangeRetryPauseMs: 20,
 };
-const NAMES = ["big", "refused"] as const;
+// Recovery works smallest first, so `md5big` is the key in flight when a run is killed early.
+const NAMES = ["md5big", "refused", "big"] as const;
 type Name = (typeof NAMES)[number];
-const SIZES: Record<Name, number> = { big: 11 * MIB + 123, refused: 9 * MIB + 7 };
+const SIZES: Record<Name, number> = {
+  md5big: 9 * MIB + 3,
+  refused: 9 * MIB + 7,
+  big: 11 * MIB + 123,
+};
 const SIGNED = "ASIATESTDUMMY000002";
 
 const awsInstalled = toolOrFail("aws", which("aws") !== null);
@@ -78,10 +94,11 @@ async function ok(cmd: string[], cwd: string): Promise<string> {
   return r.stdout;
 }
 
-test("the production limits: one copy up to 5 GiB, 1 GiB parts, 256 MiB read back at a time", () => {
+test("the production limits: one copy up to 5 GiB, 1 GiB parts, 256 MiB hashed at a time, three reads of a range", () => {
   expect(COPY_OBJECT_LIMIT).toBe(5 * 1024 ** 3);
   expect(MULTIPART_PART_SIZE).toBe(1024 ** 3);
   expect(HASH_RANGE_SIZE).toBe(256 * 1024 ** 2);
+  expect(RANGE_READ_ATTEMPTS).toBe(3);
 });
 
 describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", () => {
@@ -94,7 +111,8 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
   let clean: Snapshot;
   let runs = 0;
   let saved: Array<readonly [string, string | undefined]> = [];
-  const bytes = (name: Name) => content(SIZES[name], NAMES.indexOf(name) + 11);
+  const data = {} as Record<Name, Buffer>;
+  const bytes = (name: Name) => data[name];
   const sourceKey = (name: Name) => `ds${ID.slice(2)}/sub-01/eeg/${name}.edf`;
   const destKey = (name: Name) => `${DEST_PREFIX}${keys[name]}`;
 
@@ -124,35 +142,41 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     saved = Object.keys(awsEnv).map((k) => [k, process.env[k]] as const);
     Object.assign(process.env, awsEnv);
 
+    for (const name of NAMES) data[name] = content(SIZES[name], NAMES.indexOf(name) + 11);
     const work = join(scratch.root, "work");
     mkdirSync(join(work, "sub-01", "eeg"), { recursive: true });
     await ok(["git", "init", "-q", "-b", "main"], work);
     await ok(["git", "annex", "init", "-q", "import"], work);
-    for (const name of NAMES) writeFileSync(join(work, `sub-01/eeg/${name}.edf`), bytes(name));
-    await ok(
-      [
-        "git",
-        "-c",
-        "annex.backend=SHA256E",
-        "-c",
-        "annex.largefiles=anything",
-        "annex",
-        "add",
-        "-q",
-        ".",
-      ],
-      work,
-    );
+    const backend = (name: Name) => (name === "md5big" ? "MD5E" : "SHA256E");
+    for (const name of NAMES) {
+      const path = `sub-01/eeg/${name}.edf`;
+      writeFileSync(join(work, path), bytes(name));
+      await ok(
+        [
+          "git",
+          "-c",
+          `annex.backend=${backend(name)}`,
+          "-c",
+          "annex.largefiles=anything",
+          "annex",
+          "add",
+          "-q",
+          path,
+        ],
+        work,
+      );
+    }
     await ok(["git", "commit", "-qm", "imported"], work);
     const byPath = await listAnnexedKeys(work);
     keys = Object.fromEntries(
       NAMES.map((name) => [name, byPath.get(`sub-01/eeg/${name}.edf`) as string]),
     ) as Record<Name, string>;
     for (const name of NAMES) {
+      const algorithm = name === "md5big" ? "md5" : "sha256";
       expect(keys[name]).toBe(
-        `SHA256E-s${SIZES[name]}--${createHash("sha256").update(bytes(name)).digest("hex")}.edf`,
+        `${backend(name)}-s${SIZES[name]}--${createHash(algorithm).update(bytes(name)).digest("hex")}.edf`,
       );
-      // Both are above the injected limit, so neither can be one CopyObject.
+      // All are above the injected limit, so none can be one CopyObject.
       expect(SIZES[name]).toBeGreaterThan(LIMITS.copyObjectLimit as number);
     }
     treeKeys = new Set(Object.values(keys));
@@ -160,8 +184,9 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     await ok(["git", "init", "-q", "--bare", "-b", "main", origin], scratch.root);
     await ok(["git", "push", "-q", origin, "main", "git-annex"], work);
 
-    for (const name of NAMES)
+    for (const name of NAMES) {
       stand.putObject(UPSTREAM, sourceKey(name), new Uint8Array(bytes(name)));
+    }
     clean = stand.snapshot();
   }, 120_000);
 
@@ -175,14 +200,19 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     scratch?.cleanup();
   });
 
+  /** The faults every state has: `refused` answers 403 to every HEAD of it, signed or not. */
+  function baseFaults(): void {
+    stand.clearFaults();
+    stand.inject("HeadObject", { code: "AccessDenied", status: 403, key: sourceKey("refused") });
+  }
   /** The state every test starts from: the source as imported, nothing at the destination. */
   function reset(): number {
+    stand.releaseHolds();
     stand.restore(clean);
-    stand.clearFaults();
+    baseFaults();
     stand.setCopySourceVersionMode("honor");
     stand.setIgnoreIfMatch(false);
-    // `refused`: the source answers 403 to every HEAD of it, signed or not.
-    stand.inject("HeadObject", { code: "AccessDenied", status: 403, key: sourceKey("refused") });
+    stand.setIgnoreCompletionConditions(false);
     return stand.log.length;
   }
   const destination = () => listExistingObjects("nemar", DEST_PREFIX, REGION);
@@ -209,16 +239,31 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     treeGate(
       treeKeys,
       await destination(),
-      { bucket: "nemar", datasetId: ID, manifestItems: 2 },
+      { bucket: "nemar", datasetId: ID, manifestItems: 3 },
       report,
     );
   const since = (mark: number, op: string, key: string) =>
     stand.log.slice(mark).filter((e) => e.op === op && e.key === key);
-  /** Nothing of `big` is at the destination: no version, no delete marker, no open upload. */
-  const expectNothingLanded = (mark: number) => {
-    expect(since(mark, "CompleteMultipartUpload", destKey("big"))).toEqual([]);
-    expect(stand.versions("nemar", destKey("big"))).toEqual([]);
+  const crcOf = (name: Name) => new Crc64Nvme().update(bytes(name)).base64();
+  /** Not one version of the key at the destination (no object, no delete marker), no open upload. */
+  const expectNothingLanded = (name: Name) => {
+    expect(stand.versions("nemar", destKey(name))).toEqual([]);
     expect(stand.openUploads()).toBe(0);
+  };
+  /** The key's one version at the destination holds exactly the key's bytes. */
+  const expectLanded = (name: Name) => {
+    const versions = stand.versions("nemar", destKey(name));
+    expect(versions).toHaveLength(1);
+    expect(versions[0]?.deleteMarker).toBe(false);
+    expect(Buffer.from(versions[0]?.data ?? new Uint8Array()).equals(bytes(name))).toBe(true);
+  };
+  const expectLockReleased = () => expect(stand.versions("nemar", LOCK_KEY)).toEqual([]);
+  /** Replace the source object outright with `replacement`, as its only version. */
+  const replaceSource = (name: Name, replacement: Uint8Array) => {
+    for (const v of stand.versions(UPSTREAM, sourceKey(name))) {
+      stand.dropVersion(UPSTREAM, sourceKey(name), v.versionId);
+    }
+    stand.putObject(UPSTREAM, sourceKey(name), replacement);
   };
 
   test("a part that answers 5xx is `failed` with the upload aborted, and a rerun recovers the key and passes the gate", async () => {
@@ -233,15 +278,22 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     expect(failed.detail).toMatch(/^upload-part-copy \d+ failed: .*\(InternalError\)/);
     expect(failed.sourceHoldsUnproven).toBeUndefined();
     expect(since(mark, "AbortMultipartUpload", destKey("big")).map((e) => e.status)).toEqual([204]);
-    expectNothingLanded(mark);
+    expect(since(mark, "CompleteMultipartUpload", destKey("big"))).toEqual([]);
+    expectNothingLanded("big");
+    expectLockReleased();
+    // The MD5E key beside it was recovered in the same run, proven by its own MD5.
+    expect(of(first, "md5big")).toMatchObject({
+      action: "recovered",
+      origin: "version-match",
+      verification: "streamed-hash",
+    });
+    expectLanded("md5big");
     // A failed key is not in the report's set, so the mirror does not pass.
-    const refusedGate = await gate(reportOf(first));
-    expect(refusedGate.ok).toBe(false);
+    expect((await gate(reportOf(first))).ok).toBe(false);
 
     // The rerun, with what a killed run would have left: an open upload for this key, and one for
     // another key that merely starts with this one's name, which is not this run's to abort.
-    stand.clearFaults();
-    stand.inject("HeadObject", { code: "AccessDenied", status: 403, key: sourceKey("refused") });
+    baseFaults();
     for (const key of [destKey("big"), `${destKey("big")}.other`]) {
       const res = await fetch(`${stand.url}/nemar/${key}?uploads`, { method: "POST" });
       expect(res.status).toBe(200);
@@ -256,18 +308,32 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
       origin: "version-match",
       verification: "streamed-hash",
     });
-    // The bytes the bucket holds are the key's.
-    const landed = stand.current("nemar", destKey("big"));
-    expect(landed?.data.length).toBe(SIZES.big);
-    expect(
-      createHash("sha256")
-        .update(landed?.data ?? new Uint8Array())
-        .digest("hex"),
-    ).toBe(createHash("sha256").update(bytes("big")).digest("hex"));
+    expectLanded("big");
     // The stale upload was aborted before the copy, and only that one.
     expect(stand.openUploads()).toBe(1);
-    // Every part named the source's version and was held to its ETag.
+    expectLockReleased();
+
+    // The source version was read before anything was created at the destination: signed, by
+    // version id, conditional on its ETag, in ranges, and never from the destination.
     const source = stand.current(UPSTREAM, sourceKey("big"));
+    const reads = since(rerun, "GetObject", sourceKey("big"));
+    expect(reads.map((r) => r.range)).toEqual([
+      `bytes=0-${4 * MIB - 1}`,
+      `bytes=${4 * MIB}-${8 * MIB - 1}`,
+      `bytes=${8 * MIB}-${SIZES.big - 1}`,
+    ]);
+    for (const read of reads) {
+      expect(read.keyId).toBe(SIGNED);
+      expect(read.versionId).toBe(source?.versionId);
+      expect(read.ifMatch).toBe(source?.etag);
+    }
+    const lastRead = stand.log.lastIndexOf(reads[2] as (typeof reads)[number]);
+    const created = stand.log.findIndex(
+      (e, i) => i >= rerun && e.op === "CreateMultipartUpload" && e.key === destKey("big"),
+    );
+    expect(created).toBeGreaterThan(lastRead);
+    expect(since(rerun, "GetObject", destKey("big"))).toEqual([]);
+    // Every part named the source's version and was held to its ETag.
     const parts = since(rerun, "UploadPartCopy", destKey("big"));
     expect(parts.map((p) => p.partNumber).sort()).toEqual([1, 2, 3]);
     for (const part of parts) {
@@ -275,14 +341,15 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
       expect(part.ifMatch).toBe(source?.etag);
       expect(part.copySource).toContain(`versionId=${source?.versionId}`);
     }
-    // The copy was read back in ranges, from the version that was assembled, and counted.
-    const reads = since(rerun, "GetObject", destKey("big"));
-    expect(reads.map((r) => r.range)).toEqual([
-      `bytes=0-${4 * MIB - 1}`,
-      `bytes=${4 * MIB}-${8 * MIB - 1}`,
-      `bytes=${8 * MIB}-${SIZES.big - 1}`,
+    // The completion carried the CRC64NVME of the bytes that were hashed, and the key's size.
+    expect(since(rerun, "CompleteMultipartUpload", destKey("big"))).toMatchObject([
+      { status: 200, expectedCrc64: crcOf("big"), expectedSize: String(SIZES.big) },
     ]);
-    expect(new Set(reads.map((r) => r.versionId))).toEqual(new Set([landed?.versionId]));
+    // The destination was read back as the version the completion made, not as "current".
+    const landed = stand.current("nemar", destKey("big"));
+    expect(since(rerun, "HeadObject", destKey("big")).map((e) => e.versionId)).toEqual([
+      landed?.versionId,
+    ]);
 
     // `refused` follows the rule of any key: the signed HEAD and the anonymous one both refused,
     // and no copy was started from a source that would not answer.
@@ -295,6 +362,7 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
         (e) => `${e.keyId === SIGNED ? "signed" : "anonymous"} ${e.status}`,
       ),
     ).toEqual(["signed 403", "anonymous 403"]);
+    expect(since(mark, "GetObject", sourceKey("refused"))).toEqual([]);
     expect(since(mark, "CreateMultipartUpload", destKey("refused"))).toEqual([]);
 
     // The report covers exactly the key the source refuses, and the mirror passes the gate.
@@ -305,52 +373,57 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
       unrecoverable: 1,
       failed: 0,
       unrecoverable_digest: keySetDigest([keys.refused]),
-      tree_keys: 2,
+      tree_keys: 3,
     });
     const passed = await gate(report);
     if (!passed.ok) throw new Error(passed.message);
     expect([...passed.unbacked]).toEqual([keys.refused]);
-    expect(passed.available).toBe(0.5);
+    expect(passed.available).toBeCloseTo(2 / 3, 10);
   }, 300_000);
 
-  test("a source that changes between parts fails the copy, and leaves no object and no open upload", async () => {
+  test("a source that changes between parts fails the copy, and leaves no version and no open upload", async () => {
     const mark = reset();
-    // An endpoint on which the version id does not hold the source still (it reads whatever is
-    // current, and says it read the version asked for): only the ETag condition can.
+    // An endpoint on which the version id does not hold the source still for a copy (it copies
+    // whatever is current, and says it copied the version asked for): only the ETag condition can.
     stand.setCopySourceVersionMode("lie");
     stand.beforeOp(
       "UploadPartCopy",
       () => {
-        stand.putObject(UPSTREAM, sourceKey("big"), new Uint8Array(content(SIZES.big, 99)));
+        stand.putObject(UPSTREAM, sourceKey("md5big"), new Uint8Array(content(SIZES.md5big, 99)));
       },
       stand.opCount("UploadPartCopy") + 2,
     );
 
     const outcome = await recover();
     expect(outcome.error).toBeUndefined();
-    const big = of(outcome, "big");
-    expect(big.action).toBe("failed");
-    expect(big.detail).toContain("PreconditionFailed");
-    expect(since(mark, "UploadPartCopy", destKey("big")).map((p) => p.status)).toContain(412);
-    expect(since(mark, "AbortMultipartUpload", destKey("big")).map((e) => e.status)).toEqual([204]);
-    expectNothingLanded(mark);
+    const key = of(outcome, "md5big");
+    expect(key.action).toBe("failed");
+    expect(key.detail).toContain("PreconditionFailed");
+    expect(since(mark, "UploadPartCopy", destKey("md5big")).map((p) => p.status)).toContain(412);
+    expect(since(mark, "AbortMultipartUpload", destKey("md5big")).map((e) => e.status)).toEqual([
+      204,
+    ]);
+    expect(since(mark, "CompleteMultipartUpload", destKey("md5big"))).toEqual([]);
+    expectNothingLanded("md5big");
+    expectLockReleased();
     expect(recoveryReportBody(outcome, true)).toMatchObject({ unrecoverable: 1, failed: 1 });
   }, 240_000);
 
-  test("an assembled object shorter than the key is `failed` on its size and removed, without being read back", async () => {
+  test("parts that assemble to another size are refused at completion by S3, and nothing becomes an object", async () => {
     const mark = reset();
     // A source that answers every part 200 and serves less than it was asked for: the endpoint
-    // honors neither the version id nor the ETag condition, and the object now there is short.
+    // honors neither the version id nor the ETag condition of a copy, and the object now there
+    // is short. The bytes hashed beforehand were the right ones.
     stand.setCopySourceVersionMode("lie");
     stand.setIgnoreIfMatch(true);
-    const short = SIZES.big - MIB / 2;
+    const short = SIZES.md5big - MIB / 2;
     stand.beforeOp(
       "UploadPartCopy",
       () => {
         stand.putObject(
           UPSTREAM,
-          sourceKey("big"),
-          new Uint8Array(bytes("big").subarray(0, short)),
+          sourceKey("md5big"),
+          new Uint8Array(bytes("md5big").subarray(0, short)),
         );
       },
       stand.opCount("UploadPartCopy") + 1,
@@ -358,43 +431,347 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
 
     const outcome = await recover();
     expect(outcome.error).toBeUndefined();
-    const big = of(outcome, "big");
-    expect(big.action).toBe("failed");
-    expect(big.detail).toContain(
-      `refused by size: the object is ${short} bytes, the key says ${SIZES.big}`,
-    );
-    expect(big.detail).toContain("the object was deleted");
-    expect(big.leftInBucket).toBe(false);
-    expect(since(mark, "UploadPartCopy", destKey("big")).map((p) => p.status)).toEqual([
-      200, 200, 200,
+    const key = of(outcome, "md5big");
+    expect(key.action).toBe("failed");
+    expect(key.detail).toMatch(/^complete-multipart-upload failed: .*\(InvalidRequest\)/);
+    expect(since(mark, "UploadPartCopy", destKey("md5big")).map((p) => p.status)).toEqual([
+      200, 200,
     ]);
-    // Removed: the key has no current object, and the gate's listing does not see one.
-    expect(stand.current("nemar", destKey("big"))).toBeUndefined();
-    expect((await destination()).has(keys.big)).toBe(false);
-    expect(stand.openUploads()).toBe(0);
-    // The size settled it: nothing was downloaded to hash.
-    expect(since(mark, "GetObject", destKey("big"))).toEqual([]);
+    expect(since(mark, "CompleteMultipartUpload", destKey("md5big"))).toMatchObject([
+      { status: 400, expectedSize: String(SIZES.md5big) },
+    ]);
+    expect(since(mark, "AbortMultipartUpload", destKey("md5big")).map((e) => e.status)).toEqual([
+      204,
+    ]);
+    expectNothingLanded("md5big");
+    expect((await destination()).has(keys.md5big)).toBe(false);
     expect((await gate(reportOf(outcome))).ok).toBe(false);
   }, 240_000);
 
-  test("an object of the key's size holding other bytes is `failed` on its hash and removed", async () => {
+  test("a source of the key's size holding other bytes is `failed` on its hash, and nothing is copied", async () => {
     const mark = reset();
     // What the source holds at the key's path is the right length and is not the key's content
     // (the only version there, or two of one size would be an ambiguity and never copied).
-    for (const v of stand.versions(UPSTREAM, sourceKey("big"))) {
-      stand.dropVersion(UPSTREAM, sourceKey("big"), v.versionId);
-    }
-    stand.putObject(UPSTREAM, sourceKey("big"), new Uint8Array(content(SIZES.big, 99)));
+    replaceSource("md5big", new Uint8Array(content(SIZES.md5big, 99)));
 
     const outcome = await recover();
     expect(outcome.error).toBeUndefined();
-    const big = of(outcome, "big");
-    expect(big.action).toBe("failed");
-    expect(big.detail).toContain("refused by streamed-hash: the copy read back hashes to");
-    expect(big.detail).toContain("the object was deleted");
-    expect(since(mark, "GetObject", destKey("big"))).toHaveLength(3);
-    expect(stand.current("nemar", destKey("big"))).toBeUndefined();
-    expect(stand.openUploads()).toBe(0);
+    const key = of(outcome, "md5big");
+    expect(key.action).toBe("failed");
+    expect(key.detail).toContain("refused by streamed-hash: the source version hashes to");
+    expect(key.detail).toContain("nothing was copied");
+    expect(since(mark, "GetObject", sourceKey("md5big"))).toHaveLength(3);
+    expect(since(mark, "CreateMultipartUpload", destKey("md5big"))).toEqual([]);
+    expectNothingLanded("md5big");
     expect((await gate(reportOf(outcome))).ok).toBe(false);
+  }, 240_000);
+
+  test("parts that assemble to other bytes than were hashed are refused at completion by S3", async () => {
+    const mark = reset();
+    // The bytes hashed were the key's. Then the endpoint copies its parts from an object of the
+    // same size and other bytes (it honors neither the version id nor the ETag condition).
+    stand.setCopySourceVersionMode("lie");
+    stand.setIgnoreIfMatch(true);
+    stand.beforeOp(
+      "UploadPartCopy",
+      () => {
+        stand.putObject(UPSTREAM, sourceKey("md5big"), new Uint8Array(content(SIZES.md5big, 99)));
+      },
+      stand.opCount("UploadPartCopy") + 1,
+    );
+
+    const outcome = await recover();
+    const key = of(outcome, "md5big");
+    expect(key.action).toBe("failed");
+    expect(key.detail).toMatch(/^complete-multipart-upload failed: .*\(BadDigest\)/);
+    expect(since(mark, "CompleteMultipartUpload", destKey("md5big"))).toMatchObject([
+      { status: 400, expectedCrc64: crcOf("md5big") },
+    ]);
+    expectNothingLanded("md5big");
+  }, 240_000);
+
+  test("on an endpoint that ignores the completion's conditions, the wrong object is deleted by its version, or reported left behind", async () => {
+    // The same wrong assembly, on an endpoint that completes it anyway. The recovery's own
+    // comparison of the CRC64 the completion reports is then the only thing between the object
+    // and the gate, and what it removes is the version it wrote, not a delete marker over it.
+    const arm = () => {
+      const mark = reset();
+      stand.setCopySourceVersionMode("lie");
+      stand.setIgnoreIfMatch(true);
+      stand.setIgnoreCompletionConditions(true);
+      stand.beforeOp(
+        "UploadPartCopy",
+        () => {
+          stand.putObject(UPSTREAM, sourceKey("md5big"), new Uint8Array(content(SIZES.md5big, 99)));
+        },
+        stand.opCount("UploadPartCopy") + 1,
+      );
+      return mark;
+    };
+
+    let mark = arm();
+    const removed = of(await recover(), "md5big");
+    expect(removed.action).toBe("failed");
+    expect(removed.detail).toContain("refused by streamed-hash: the copy's full-object CRC64 is");
+    expect(removed.detail).toContain("the object was deleted");
+    expect(removed.leftInBucket).toBe(false);
+    const deletes = since(mark, "DeleteObject", destKey("md5big"));
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]?.versionId).toMatch(/^standin-v/);
+    expect(deletes[0]?.bypass).toBe(false);
+    expectNothingLanded("md5big");
+
+    // The bucket refuses the delete, as an object lock does: said loudly, never as "deleted".
+    mark = arm();
+    stand.inject("DeleteObject", { code: "AccessDenied", status: 403, key: destKey("md5big") });
+    const left = of(await recover(), "md5big");
+    expect(left.action).toBe("failed");
+    expect(left.leftInBucket).toBe(true);
+    expect(left.detail).toContain("LEFT IN THE BUCKET");
+    expect(left.detail).toContain("AccessDenied");
+    expect(stand.versions("nemar", destKey("md5big"))).toHaveLength(1);
+    expect(since(mark, "DeleteObject", destKey("md5big")).map((e) => e.status)).toEqual([403]);
+  }, 300_000);
+
+  test("a source that answers HEAD and refuses the read of its bytes is `failed`, never unrecoverable, and nothing is copied", async () => {
+    const mark = reset();
+    stand.inject("GetObject", { code: "AccessDenied", status: 403, key: sourceKey("md5big") });
+
+    const outcome = await recover();
+    const key = of(outcome, "md5big");
+    expect(key.action).toBe("failed");
+    expect(key.detail).toContain("a source this run could read was not copied");
+    expect(key.detail).toContain("its bytes could not be read to prove the copy");
+    // A refusal is an answer: asked once, not three times.
+    expect(since(mark, "GetObject", sourceKey("md5big")).map((e) => e.status)).toEqual([403]);
+    expect(since(mark, "CreateMultipartUpload", destKey("md5big"))).toEqual([]);
+    expectNothingLanded("md5big");
+    expect(recoveryReportBody(outcome, true)).toMatchObject({
+      unrecoverable: 1,
+      unrecoverable_digest: keySetDigest([keys.refused]),
+    });
+  }, 240_000);
+
+  test("a range whose read fails is asked for again, and the key is recovered", async () => {
+    const mark = reset();
+    // Five failures exhaust the first attempt's own retries of a 5xx; the second attempt of the
+    // range is then answered.
+    stand.inject("GetObject", {
+      code: "InternalError",
+      status: 500,
+      key: sourceKey("md5big"),
+      times: 5,
+    });
+
+    const outcome = await recover();
+    expect(of(outcome, "md5big")).toMatchObject({
+      action: "recovered",
+      verification: "streamed-hash",
+    });
+    const reads = since(mark, "GetObject", sourceKey("md5big"));
+    expect(reads.filter((r) => r.status === 500)).toHaveLength(5);
+    expect(reads.filter((r) => r.status === 206)).toHaveLength(3);
+    expectLanded("md5big");
+  }, 300_000);
+
+  test("a denied listing of multipart uploads does not stop the copy, and a create whose answer is lost is cleared by the rerun", async () => {
+    reset();
+    stand.inject("ListMultipartUploads", { code: "AccessDenied", status: 403 });
+    // The upload is created and the answer never arrives: this run cannot abort what it was
+    // never told the id of.
+    stand.inject("CreateMultipartUpload", {
+      code: "InternalError",
+      status: 500,
+      key: destKey("md5big"),
+      applied: true,
+      times: 1,
+    });
+    const first = await recover();
+    // The create is retried as a 5xx, so this run itself goes on to recover the key.
+    expect(of(first, "md5big").action).toBe("recovered");
+    expect(of(first, "big").action).toBe("recovered");
+    expectLanded("md5big");
+    expectLanded("big");
+    // The upload whose id was lost is still open: the listing was denied, so nothing cleared it.
+    expect(stand.openUploads()).toBe(1);
+
+    // Once the listing is allowed, the next copy of that key clears it.
+    reset();
+    const res = await fetch(`${stand.url}/nemar/${destKey("md5big")}?uploads`, { method: "POST" });
+    expect(res.status).toBe(200);
+    const second = await recover();
+    expect(of(second, "md5big").action).toBe("recovered");
+    expect(stand.openUploads()).toBe(0);
+  }, 300_000);
+
+  test("two recoveries of one dataset at once: one holds the lock and recovers, the other refuses and copies nothing", async () => {
+    const mark = reset();
+    // Held long enough for the two runs to overlap whichever reaches the bucket first.
+    stand.holdNext("UploadPartCopy", 3_000, 1);
+    const both = await Promise.all([recover(), recover()]);
+    const refused = both.filter((o) => o.error !== undefined);
+    const ran = both.filter((o) => o.error === undefined);
+    expect(refused).toHaveLength(1);
+    expect(ran).toHaveLength(1);
+    expect(refused[0]?.error).toContain(`another content recovery of ${ID} holds`);
+    expect(refused[0]?.error).toContain(`aws s3api delete-object --bucket nemar --key ${LOCK_KEY}`);
+    // The refused run recorded nothing: it is not a measurement, and no report is made of it.
+    expect(refused[0]?.measured).toBe(false);
+    expect(recoveryReportBody(refused[0] as DatasetRecoveryOutcome, true)).toBeNull();
+    const winner = ran[0] as DatasetRecoveryOutcome;
+    expect(of(winner, "md5big").action).toBe("recovered");
+    expect(of(winner, "big").action).toBe("recovered");
+    // One upload per key, so the refused run created none and aborted none.
+    expect(since(mark, "CreateMultipartUpload", destKey("md5big"))).toHaveLength(1);
+    expect(since(mark, "CreateMultipartUpload", destKey("big"))).toHaveLength(1);
+    expect(stand.log.slice(mark).filter((e) => e.op === "AbortMultipartUpload")).toEqual([]);
+    expectLanded("md5big");
+    expectLanded("big");
+    expectLockReleased();
+
+    // A lock left by a run that was killed outright refuses the next run until it is removed.
+    reset();
+    stand.putObject("nemar", LOCK_KEY, new Uint8Array(0));
+    const blocked = await recover();
+    expect(blocked.error).toContain("another content recovery");
+    expect(stand.log.filter((e) => e.op === "CreateMultipartUpload")).toEqual([]);
+    expect(stand.versions("nemar", LOCK_KEY)).toHaveLength(1);
+  }, 300_000);
+
+  test("a run killed at any stage leaves no version of the key, no open upload, no lock and no temporary file, and a rerun recovers it", async () => {
+    const stages = ["hashing the source", "copying a part", "completing"] as const;
+    for (const stage of stages) {
+      const mark = reset();
+      let reached: () => boolean;
+      if (stage === "hashing the source") {
+        stand.stallBodyNext({ keyPrefix: sourceKey("md5big"), bytes: 1000, ms: 4_000 });
+        reached = () => since(mark, "GetObject", sourceKey("md5big")).length > 0;
+      } else {
+        stand.holdNext(
+          stage === "copying a part" ? "UploadPartCopy" : "CompleteMultipartUpload",
+          60_000,
+          1,
+        );
+        reached = () => stand.holding() > 0;
+      }
+      const tmp = join(scratch.root, `tmp-${stages.indexOf(stage)}`);
+      mkdirSync(tmp, { recursive: true });
+      const child = spawn(
+        [
+          process.execPath,
+          "run",
+          join(import.meta.dir, "helpers", "content-recovery-child.ts"),
+          JSON.stringify({
+            id: ID,
+            origin,
+            workRoot: join(scratch.root, `recovery-work-${++runs}`),
+            region: REGION,
+            limits: LIMITS,
+          }),
+        ],
+        { env: { ...process.env, TMPDIR: tmp }, stdout: "pipe", stderr: "pipe" },
+      );
+      const deadline = Date.now() + 60_000;
+      while (!reached()) {
+        if (Date.now() > deadline || child.exitCode !== null) {
+          child.kill("SIGKILL");
+          throw new Error(
+            `the run never reached "${stage}": ${await new Response(child.stderr).text()}`,
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      child.kill("SIGTERM");
+      expect(await child.exited).toBe(143);
+      // The calls that were in flight when the run died are let go; they find the upload aborted.
+      stand.releaseHolds();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      for (const name of NAMES) expect(stand.versions("nemar", destKey(name))).toEqual([]);
+      expect(stand.openUploads()).toBe(0);
+      expectLockReleased();
+      expect(readdirSync(tmp).filter((f) => f.startsWith("nemar-recovery-hash-"))).toEqual([]);
+      if (stage !== "hashing the source") {
+        expect(since(mark, "AbortMultipartUpload", destKey("md5big")).map((e) => e.status)).toEqual(
+          [204],
+        );
+      }
+
+      const rerun = await recover();
+      expect(rerun.error).toBeUndefined();
+      expect(of(rerun, "md5big").action).toBe("recovered");
+      expect(of(rerun, "big").action).toBe("recovered");
+      expectLanded("md5big");
+      expectLanded("big");
+      expect(stand.openUploads()).toBe(0);
+    }
+  }, 600_000);
+
+  test("a key with two candidates: the pin unanswered (5xx) and the other refused is `failed`; a pin that answers is recovered and proven the same way", async () => {
+    const mark = reset();
+    const alt = `ds${ID.slice(2)}/sub-01/eeg/big-moved.edf`;
+    const altVersion = stand.putObject(UPSTREAM, alt, new Uint8Array(bytes("big")));
+    const pinned = stand.current(UPSTREAM, sourceKey("big"));
+    const entry = planKeyRecovery({
+      key: keys.big,
+      paths: ["sub-01/eeg/big-moved.edf"],
+      pins: [
+        {
+          bucket: UPSTREAM,
+          object: sourceKey("big"),
+          version: pinned?.versionId as string,
+          remoteName: "s3-PUBLIC",
+        },
+      ],
+      upstream: {
+        bucket: UPSTREAM,
+        prefix: `ds${ID.slice(2)}/`,
+        index: new Map([
+          [
+            alt,
+            [
+              {
+                object: alt,
+                version: altVersion,
+                size: SIZES.big,
+                etag: (stand.current(UPSTREAM, alt)?.etag ?? "").replace(/"/g, ""),
+              },
+            ],
+          ],
+        ]),
+      },
+    });
+    expect(entry.source?.origin).toBe("pinned");
+    expect(entry.alternatives?.map((a) => a.origin)).toEqual(["version-match"]);
+    const attempt = () =>
+      recoverKey({
+        entry,
+        destBucket: "nemar",
+        destKey: destKey("big"),
+        apply: true,
+        limits: LIMITS,
+      });
+
+    // The pin's signed HEAD answers 5xx; the alternative is refused to everyone.
+    stand.inject("HeadObject", { code: "InternalError", status: 500, key: sourceKey("big") });
+    stand.inject("HeadObject", { code: "AccessDenied", status: 403, key: alt });
+    const unanswered = await attempt();
+    expect(unanswered.action).toBe("failed");
+    expect(unanswered.detail).toContain("could not be probed");
+    expect(since(mark, "CreateMultipartUpload", destKey("big"))).toEqual([]);
+    expect(since(mark, "GetObject", sourceKey("big"))).toEqual([]);
+    expectNothingLanded("big");
+
+    // With the pin answering, the copy is made from it and proven by the key's own hash, since
+    // the pinned object carries no CRC64 of its own.
+    baseFaults();
+    const recovered = await attempt();
+    expect(recovered).toMatchObject({
+      action: "recovered",
+      origin: "pinned",
+      verification: "streamed-hash",
+    });
+    expectLanded("big");
+    expect(since(mark, "GetObject", alt)).toEqual([]);
   }, 240_000);
 });

@@ -6714,14 +6714,20 @@ How a copy is proven:
   S3 computes the SHA-256 of what it wrote and it is compared to the key's own
   hash before anything else happens. A copy that does not match is DELETED, not
   left in the bucket looking like content. Above CopyObject's 5 GB limit a copy
-  is multipart: every part is held to one version of the source (its version id
-  and its ETag), and S3 hashes nothing of the whole that a key can be compared
-  with. From a pinned source the copy is matched to the source's CRC64. From any
-  other source it is read back from the bucket, one 256 MiB range at a time
-  through a temporary file on this machine, and hashed with the key's own
-  SHA-256 or MD5; a copy that does not match is deleted. An earlier run's
-  unfinished upload for the key is aborted first, and a failed copy aborts its
-  own.
+  is multipart, and it is proven BEFORE it is completed, so nothing is ever an
+  object under the key that has not been proven. From a pinned source that
+  carries a CRC64 of its own, that CRC64 is the proof. From any other source the
+  source version is read first, one 256 MiB range at a time through a temporary
+  file on this machine, hashed with the key's own SHA-256 or MD5 and refused if
+  it differs; the CRC64 of those same bytes is then the condition. Every part is
+  held to one version of the source (its version id and its ETag), and the
+  completion carries the key's size and that CRC64, so S3 itself refuses to
+  assemble anything else. An earlier run's unfinished upload for the key is
+  aborted first, a failed copy aborts its own, and Ctrl-C or SIGTERM aborts the
+  upload and removes the temporary file. An applied run with such a copy holds
+  s3://nemar/<id>/staging/content-recovery.lock while it runs, and a second run
+  of the same dataset refuses; a run killed outright leaves the lock, and the
+  refusal names the command that removes it.
 
   Before any of that, the source is asked its length and refused if it does not
   match the key's. A pin is an index, not a promise: on004624's names an object
@@ -6732,9 +6738,9 @@ How a copy is proven:
   is started from a source that did not answer, and the key is reported failed.
 
 Credentials:
-  the copy is server-side, so no dataset bytes pass through this machine (except
-  the read-back of an unpinned copy above 5 GB, from s3://nemar), but it needs to
-  read the SOURCE bucket. The API's upload credentials cannot: they are
+  the copy is server-side, so no dataset bytes are uploaded from this machine
+  (an unpinned source above 5 GB is downloaded once, to be hashed), but it needs
+  to read the SOURCE bucket. The API's upload credentials cannot: they are
   scoped to one dataset prefix in s3://nemar. This uses the ambient AWS
   environment (AWS_PROFILE, AWS_ACCESS_KEY_ID, ...) for the copy, and API-minted
   credentials only to list what the bucket already holds.
