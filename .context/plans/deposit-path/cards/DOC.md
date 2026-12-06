@@ -7,7 +7,7 @@ Needs: read access to `nemarOrg/docs` (private); if you cannot read it, say so i
 Depends: D1, D2, P1, P2, A1, C1, U1, L1, S1
 Hot files: `CHANGELOG.md` (the "Unreleased" section only)
 Branch: docs/g4a-deposit-path (in `nemarOrg/docs`), and chore/g4a-changelog (in this repository)
-Worktree: /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/g4a-doc (create: `git -C /Users/yahya/Documents/git/nemar/nemar-cli fetch origin && git -C /Users/yahya/Documents/git/nemar/nemar-cli worktree add /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/g4a-doc -b chore/g4a-changelog origin/EPIC_BRANCH`)
+Worktree: /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/g4a-doc (create: `git -C /Users/yahya/Documents/git/nemar/nemar-cli fetch origin && git -C /Users/yahya/Documents/git/nemar/nemar-cli worktree add /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/g4a-doc -b chore/g4a-changelog origin/feature/issue-2911-epic-g4a-deposit-path`)
 Plan: `plan.md` section 6 item 10; program rule 18 (other repositories: open the pull request, never merge it)
 Problem class: P8 (documentation as a hand-kept copy)
 
@@ -42,7 +42,7 @@ One pull request (PR) in `nemarOrg/docs` and one changelog entry in this reposit
 
 - `gh pr view --repo nemarOrg/docs` on the new PR shows it open, unmerged, with the description above.
 - `git grep -n "bun update -g" -- .` in the documentation checkout prints nothing.
-- In this repository: `bun test test/docs-links.unit.test.ts` passes, and `git diff --stat origin/EPIC_BRANCH` shows only `CHANGELOG.md`.
+- In this repository: `bun test test/docs-links.unit.test.ts` passes, and `git diff --stat origin/feature/issue-2911-epic-g4a-deposit-path` shows only `CHANGELOG.md`.
 
 ## Gates
 

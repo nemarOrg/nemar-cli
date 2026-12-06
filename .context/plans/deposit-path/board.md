@@ -15,7 +15,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|
 | Plan | plan.md |
 | Repo | nemarOrg/nemar-cli |
-| Integration branch | EPIC_BRANCH (named when the epic issue exists; form feature/issue-N-epic-g4a-deposit-path) |
+| Integration branch | feature/issue-2911-epic-g4a-deposit-path (named when the epic issue exists; form feature/issue-N-epic-g4a-deposit-path) |
 | Manager id | g4a-deposit-path (not started) |
 | State | paused |
 | Cadence | 30m with workers running, 60m waiting on people |

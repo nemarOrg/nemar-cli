@@ -7,7 +7,7 @@ Needs: the lead for the merge; the `dev` merge window from the program board
 Depends: every merged card of the epic; S2 and S3 only if the owner's answers arrived in time (plan section 3)
 Hot files: none of its own; it merges `dev`, so it reads every hot file the epic touched
 Branch: chore/g4a-dev-merge-gate
-Worktree: /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/g4a-gate (create: `git -C /Users/yahya/Documents/git/nemar/nemar-cli fetch origin && git -C /Users/yahya/Documents/git/nemar/nemar-cli worktree add /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/g4a-gate -b chore/g4a-dev-merge-gate origin/EPIC_BRANCH`)
+Worktree: /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/g4a-gate (create: `git -C /Users/yahya/Documents/git/nemar/nemar-cli fetch origin && git -C /Users/yahya/Documents/git/nemar/nemar-cli worktree add /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/g4a-gate -b chore/g4a-dev-merge-gate origin/feature/issue-2911-epic-g4a-deposit-path`)
 Plan: `plan.md` section 6 (the twelve checks) and section 7; program rules 13, 15, 16 and 17
 
 ## Goal

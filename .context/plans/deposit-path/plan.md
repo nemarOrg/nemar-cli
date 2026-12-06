@@ -9,7 +9,7 @@ State lives on `board.md`; history in `board-log.md`; cards in `cards/` (preambl
 ## 0. How the manager uses this plan
 
 - One epic, opened with `/project:epic-dev` under milestone 0.10.77.
-  The cards write the epic branch as `EPIC_BRANCH`; the manager replaces it in each card when the epic issue exists (the form is `feature/issue-N-epic-g4a-deposit-path`).
+  The cards write the epic branch as `feature/issue-2911-epic-g4a-deposit-path`; the manager replaces it in each card when the epic issue exists (the form is `feature/issue-N-epic-g4a-deposit-path`).
 - Merge authority: the manager squash-merges a phase pull request (PR) into the epic branch after its `project:pr-review-toolkit` review converged (at most two rounds) and `gh pr checks` exits 0 on the final head.
   The epic-to-`dev` merge and the release belong to the lead.
 - Security first (program rule 19): D1, D2, S0, S1, S2 and S3 touch data integrity, the location log or credentials.

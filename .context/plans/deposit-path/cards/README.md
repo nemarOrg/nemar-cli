@@ -7,7 +7,7 @@ The manager is `g4a-deposit-path`; it reviews and merges, you never merge.
 
 - One card, one branch, one pull request (PR), in the worktree the card names; use absolute paths in every command.
   Create the worktree only under `/Users/yahya/Documents/git/nemar/nemar-cli-worktrees/` with the command on the card; never edit the primary checkout `/Users/yahya/Documents/git/nemar/nemar-cli`.
-  `EPIC_BRANCH` in a card is the epic branch; the manager has replaced it before you read the card, and if it is still there, stop and ask.
+  `feature/issue-2911-epic-g4a-deposit-path` in a card is the epic branch; the manager has replaced it before you read the card, and if it is still there, stop and ask.
 - A fresh worktree needs `bun install` at its root and in `backend/` before any gate (a bare `bunx` there pulls the wrong Biome).
 - Read `AGENTS.md` (hard rules), `.rules/testing.md` and the card's Context files in the worktree before editing.
   Read `research/remeasure-2026-12-05.md` in this pack: it holds what was measured, and your card cites it.
