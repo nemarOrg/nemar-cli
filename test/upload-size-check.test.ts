@@ -288,11 +288,18 @@ const OBJECT_OPS = [
   "CompleteMultipartUpload",
 ] as const;
 
-/** What the stand-in was asked about one object, and how often the dataset's prefix was listed. */
+/**
+ * What the stand-in was asked about one object, and how often the dataset's prefix was listed:
+ * every HEAD, and the PUTs and multipart steps that were answered with success.
+ */
 function requestCounts(id: string, key: string): Record<string, number> {
   const counts: Record<string, number> = { ListObjectsV2: inventoryCalls(id).length };
   for (const op of OBJECT_OPS) {
-    counts[op] = standin.calls(op).filter((c) => c.key === key && c.status < 300).length;
+    // A HEAD of any answer counts: one answered 404 is still the presence check `--fast` skips.
+    // The others count only when they took effect, so a refused PUT is not a sent object.
+    counts[op] = standin
+      .calls(op)
+      .filter((c) => c.key === key && (op === "HeadObject" || c.status < 300)).length;
   }
   return counts;
 }
