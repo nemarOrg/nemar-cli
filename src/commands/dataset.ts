@@ -349,6 +349,7 @@ import {
   createOrResumeDataset,
   formatReconcile,
   initializeAnnexDataset,
+  uploadCredentialsReceivedLine,
 } from "../lib/upload/transfer.js";
 import { requireUserDatasetArgs } from "../lib/user-dataset-args.js";
 import { isMirror, refuseMirrorMajor } from "../lib/version-policy.js";
@@ -6028,7 +6029,7 @@ Examples:
           spinner = ora("Requesting upload credentials...").start();
           try {
             pushCreds = await requestUploadCredentials(pushDatasetId);
-            spinner.succeed("Upload credentials received");
+            spinner.succeed(uploadCredentialsReceivedLine(pushCreds.credentials.expiration));
           } catch (credError) {
             // The backend returns 403 when the user is authenticated but is not
             // a NEMAR collaborator on this dataset. Detect that and call
