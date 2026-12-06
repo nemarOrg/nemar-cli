@@ -178,6 +178,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "importDataset",
     "importIssueTriage",
     "importWeeklySummary",
+    "listIamCleanup",
     "listKeysFor",
     "listMailBlocklist",
     "listMailQueues",
@@ -192,6 +193,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "publishZarrCatalog",
     "putMailAvailability",
     "putMailQueue",
+    "reconcileCollaborators",
     "recordDispatchLease",
     "recordingStatsSweep",
     "recordingStatsSweepReset",
@@ -202,6 +204,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "replyToMailTicket",
     "reprocessMail",
     "resetTestDataset",
+    "resolveIamCleanup",
     "restoreDataset",
     "retryImport",
     "revalidateDataset",
@@ -346,6 +349,9 @@ const INTERNAL_WIRING = ["request", "setTransientRetrySleepForTests"];
  * protection every other symbol has.
  */
 const POST_SPLIT_ADDITIONS = [
+  "reconcileCollaborators", // #2196: POST /admin/collaborators/reconcile (`admin users collaborations`)
+  "listIamCleanup", // #1267: GET /admin/users/iam-cleanup (`admin users iam-cleanup`)
+  "resolveIamCleanup", // #1267: POST /admin/users/iam-cleanup/:id/resolve (owner only)
   "removeCollaborator", // #2196: DELETE /datasets/:id/collaborators/:username (`dataset uninvite`)
   "recordDispatchLease", // epic #2713, ADR 0158: POST /admin/imports/dispatch-lease
   "restorePublication", // epic #2182 card B5: POST /admin/publish/:id/restore (ADR 0139)
