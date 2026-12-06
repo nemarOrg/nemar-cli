@@ -6,6 +6,10 @@
  * verbatim.
  */
 
+import type {
+  CollaboratorInviteResponse,
+  CollaboratorListItem,
+} from "../../../shared/contract/collaborators.js";
 import {
   type DatasetFacetsEnvelope,
   datasetFacetsEnvelopeSchema,
@@ -771,11 +775,11 @@ export async function denyAccessRequest(
   );
 }
 
-export interface InviteCollaboratorResponse {
-  message: string;
-  dataset_id: string;
-  invitee: string;
-}
+/**
+ * What `POST /datasets/:id/invite` answers with a 200: the contract's body (the outcome in `code`,
+ * its sentence in `message`, what GitHub showed in `github_state`) and the invitee's label.
+ */
+export type InviteCollaboratorResponse = CollaboratorInviteResponse & { invitee?: string };
 
 /**
  * Invite a user as collaborator to a dataset (owner/admin only)
@@ -794,18 +798,15 @@ export async function inviteCollaborator(
   );
 }
 
-export interface Collaborator {
-  username: string;
-  github_username: string;
-  access_type: "requested" | "invited";
-  granted_at: string;
-  granted_by_username: string | null;
-}
+/** One collaborator row, with the GitHub columns as the server stored them. */
+export type Collaborator = CollaboratorListItem;
 
 export interface ListCollaboratorsResponse {
   dataset_id: string;
   collaborators: Collaborator[];
   count: number;
+  /** True when GitHub could not be read for this listing, so the states are the stored ones. */
+  github_state_stale?: boolean;
 }
 
 /**
@@ -813,6 +814,20 @@ export interface ListCollaboratorsResponse {
  */
 export async function listCollaborators(datasetId: string): Promise<ListCollaboratorsResponse> {
   return request<ListCollaboratorsResponse>(`/datasets/${datasetId}/collaborators`, {}, true);
+}
+
+/**
+ * Remove a collaborator from a dataset (owner/admin only). The route answers 204 with no body,
+ * so the success is read as text; a refusal is still the JSON `ApiError`.
+ */
+export async function removeCollaborator(datasetId: string, username: string): Promise<void> {
+  await request<{ text: string }>(
+    `/datasets/${datasetId}/collaborators/${encodeURIComponent(username)}`,
+    { method: "DELETE" },
+    true,
+    undefined,
+    "text",
+  );
 }
 
 // ============================================================================
