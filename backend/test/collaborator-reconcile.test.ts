@@ -26,6 +26,7 @@ import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { accountCopy } from "../../shared/contract/account-copy";
+import { collaboratorListResponseSchema } from "../../shared/contract/collaborators";
 import worker from "../src/index";
 import { datasetRoutes } from "../src/routes/datasets";
 import { reconcileCollaborators } from "../src/services/github/collaborators";
@@ -523,7 +524,7 @@ describe("the daily sweep in production", () => {
     expect(row(dataset, plain).github_state).toBe("absent");
   });
 
-  test("the owners list unreadable: a row with no recorded account is not stamped absent", async () => {
+  test("the owners list unreadable: no row is stamped absent, with or without a recorded account", async () => {
     const maybeOwner = addUser("c2-orgowner", "c2-orgowner-");
     const known = addUser("c2-person", "c2-person-");
     const present = addUser("c2-present", "c2-present-");
@@ -535,19 +536,77 @@ describe("the daily sweep in production", () => {
     github.addCollaborator(dataset, "c2-present-");
     github.listStatus.owners = 502;
     const before = row(dataset, maybeOwner);
+    const knownBefore = row(dataset, known);
 
     const result = await sweep();
 
     // It may be an owner's row, and nothing read says otherwise: every column as it was.
     expect(row(dataset, maybeOwner)).toEqual(before);
-    // An account that was once seen on the repository by id is not there: that much was read.
-    expect(row(dataset, known).github_state).toBe("absent");
+    // The same for a recorded account: it can have become an owner since, and `absent` here would
+    // be a verdict that a failed read contributed to.
+    expect(row(dataset, known)).toEqual(knownBefore);
+    // What the two lists DID show is stamped.
     expect(row(dataset, present).github_state).toBe("accepted");
-    expect(result).toMatchObject({ status: "ok", undetermined: 1, unavailable: 0 });
+    expect(result).toMatchObject({ status: "ok", undetermined: 2, unavailable: 0 });
     // Asked once for the run, not once per row or per dataset.
     expect(github.requests.filter((r) => r.path.startsWith("/orgs/")).length).toBeLessThanOrEqual(
       2,
     );
+  });
+
+  test("an owner is recognized whatever the case of the handle on the profile and of GitHub's login", async () => {
+    const byHandle = addUser("c2-orgowner", "c2-OrgOwner-");
+    const byId = addUser("c2-orgowner2", "c2-orgowner2-");
+    github.addUser("C2-orgowner-", 910_340);
+    github.addUser("C2-OrgOwner2-", 910_341);
+    github.addOrgOwner("C2-orgowner-");
+    github.addOrgOwner("C2-OrgOwner2-");
+    const dataset = addDataset();
+    grant(dataset, byHandle);
+    // Once a direct collaborator, recorded by id, an owner since.
+    grant(dataset, byId, { state: "accepted", userId: 910_341, login: "c2-orgowner2-" });
+
+    await sweep();
+
+    expect(row(dataset, byHandle).github_state).toBe("accepted");
+    expect(row(dataset, byId)).toMatchObject({ github_state: "accepted", github_user_id: 910_341 });
+  });
+
+  test("an invitations list that answers 403 (no permission to list them): nothing stamped, the run fails", async () => {
+    const person = addUser("c2-person", "c2-person-");
+    github.addUser("c2-person-", 910_350);
+    const sets = [addDataset(), addDataset()];
+    for (const dataset of sets) {
+      grant(dataset, person, { state: "pending", checkedAt: "2026-11-01 00:00:00" });
+      // On the repository, and still not stamped: half a read is no read.
+      github.addCollaborator(dataset, "c2-person-");
+    }
+    github.listStatus.invitations = 403;
+    const before = sets.map((dataset) => row(dataset, person));
+
+    await expect(sweep()).rejects.toThrow("could not be read");
+
+    expect(sets.map((dataset) => row(dataset, person))).toEqual(before);
+  });
+
+  test("a run stops before the dataset whose rows would pass the row budget", async () => {
+    const { runCollaboratorReconcile } = await import("../src/services/collaborator-reconcile");
+    const people = [0, 1, 2].map((n) => addUser(`c2-p${n}`, `c2-p${n}-`));
+    const first = addDataset();
+    const second = addDataset();
+    for (const userId of people)
+      grant(first, userId, { state: "pending", checkedAt: "2026-11-01 00:00:00" });
+    for (const userId of people)
+      grant(second, userId, { state: "pending", checkedAt: "2026-11-02 00:00:00" });
+
+    const result = await runCollaboratorReconcile(env("production"), { maxRows: 4 });
+
+    expect(result).toMatchObject({ status: "ok", datasets: 1, stopped: "row_budget" });
+    expect(grantReads(second)).toEqual([]);
+    // A dataset with more rows than the whole budget is still done, alone: it cannot block the queue.
+    const alone = await runCollaboratorReconcile(env("production"), { maxRows: 2 });
+    expect(alone).toMatchObject({ datasets: 1, stopped: "row_budget" });
+    expect(row(second, people[0] as number).github_state).toBe("absent");
   });
 
   test("a collaborator on the repository without push is stamped accepted, and counted apart", async () => {
@@ -782,36 +841,89 @@ describe("GET /datasets/:id/collaborators refreshes what it shows", () => {
 });
 
 describe("the listing while GitHub is down", () => {
-  test("a second listing within the retry window asks GitHub nothing and is still marked stale", async () => {
-    const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+  let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
+  let dataset: string;
+  let person: number;
+
+  beforeEach(async () => {
+    app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
     app.route("/datasets", datasetRoutes);
     db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
       ownerId,
       await hashApiKey(OWNER_KEY),
       OWNER_KEY.slice(0, 8),
     );
-    const person = addUser("c2-person", "c2-person-");
-    const dataset = addDataset();
+    person = addUser("c2-person", "c2-person-");
+    dataset = addDataset();
     grant(dataset, person, { state: "pending", checkedAt: "2026-11-01 00:00:00" });
-    github.listStatus.collaborators = 500;
-    const list = async () => {
-      const res = await app.request(
-        `/datasets/${dataset}/collaborators`,
-        { headers: { "X-CLI-Version": CLI_VERSION, Authorization: `Bearer ${OWNER_KEY}` } },
-        env("test"),
-      );
-      return (await res.json()) as { github_state_stale: boolean; github_state_note?: string };
-    };
+  });
 
+  async function list(bindings: Bindings = env("test")) {
+    const res = await app.request(
+      `/datasets/${dataset}/collaborators`,
+      { headers: { "X-CLI-Version": CLI_VERSION, Authorization: `Bearer ${OWNER_KEY}` } },
+      bindings,
+    );
+    expect(res.status).toBe(200);
+    // As a client reads it: through the contract.
+    return collaboratorListResponseSchema.parse(await res.json());
+  }
+
+  /** Two listings in a row: both stale, the note shown, and the second asks GitHub nothing. */
+  async function staleAndThenQuiet(): Promise<void> {
     const first = await list();
     const asked = github.requests.length;
     const second = await list();
 
     expect(asked).toBeGreaterThan(0);
     expect(github.requests.length).toBe(asked);
+    for (const body of [first, second]) {
+      expect(body.github_state_stale).toBe(true);
+      expect(body.github_state_note).toBe(accountCopy("collaborator.github.stale_note"));
+      expect(body.collaborators[0]).toMatchObject({
+        github_state: "pending",
+        github_checked_at: "2026-11-01 00:00:00",
+      });
+    }
+  }
+
+  test("a list answering 500: stale, and a second listing within the retry window asks nothing", async () => {
+    github.listStatus.collaborators = 500;
+    await staleAndThenQuiet();
+  });
+
+  test("the invitations list answering 403: the same", async () => {
+    github.addUser("c2-person-", 910_400);
+    github.addCollaborator(dataset, "c2-person-");
+    github.listStatus.invitations = 403;
+    await staleAndThenQuiet();
+  });
+
+  test("the owners list answering 502: the row is not refreshed, so the listing is stale and waits", async () => {
+    // Both repository lists are readable and show nobody, so the row's state hangs on the owners.
+    github.listStatus.owners = 502;
+    await staleAndThenQuiet();
+  });
+
+  test("a token that cannot be minted: stale, and the same wait before the next try", async () => {
+    const noToken = { ...env("test"), GITHUB_ADMIN_PAT: undefined } as unknown as Bindings;
+
+    const first = await list(noToken);
+    // The token works again; the window armed by the failure still holds.
+    const second = await list();
+
     expect(first.github_state_stale).toBe(true);
     expect(second.github_state_stale).toBe(true);
-    expect(second.github_state_note).toBe(accountCopy("collaborator.github.stale_note"));
+    expect(github.requests).toEqual([]);
+  });
+
+  test("a backend from before the field existed is read as not stale", () => {
+    const old = collaboratorListResponseSchema.parse({
+      dataset_id: dataset,
+      collaborators: [],
+      count: 0,
+    });
+    expect(old.github_state_stale).toBe(false);
   });
 });
 
@@ -868,6 +980,20 @@ describe("the repository reconcile no longer undoes a refused handle (#2928)", (
     expect(github.writes()).toEqual([]);
     expect(result).toMatchObject({ added: [], removed: [] });
     expect(github.collaborators(dataset).map((c) => c.id)).toEqual([920_010, 920_000]);
+  });
+
+  test("a recorded account whose GitHub login has capital letters is kept: no PUT, no DELETE", async () => {
+    const person = addUser("c2-person", "c2-person-");
+    github.addUser("C2-Person-", 920_070);
+    const dataset = addDataset();
+    grant(dataset, person, { state: "accepted", userId: 920_070, login: "C2-Person-" });
+    github.addCollaborator(dataset, "C2-Person-");
+
+    const result = await reconcile(dataset);
+
+    expect(github.writes()).toEqual([]);
+    expect(result).toMatchObject({ added: [], promoted: [], removed: [] });
+    expect(github.collaborators(dataset).map((c) => c.login)).toContain("C2-Person-");
   });
 
   test("a grant with no recorded account is still added by its handle, as before", async () => {

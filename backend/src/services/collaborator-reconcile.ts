@@ -24,9 +24,10 @@
  *
  * ORGANIZATION OWNERS. An owner has access through the organization and is in neither list, so the
  * two lists alone would show an owner's grant as `absent`. A row that would be stamped `absent` is
- * therefore checked against the organization's owners first: an owner is stamped `accepted`. When
- * that third list cannot be read, a row with no recorded account id is left as it is for the rest
- * of the session, because it may be an owner's.
+ * therefore checked against the organization's owners first (by the recorded account id when the
+ * row has one, by handle otherwise): an owner is stamped `accepted`. When that third list cannot be
+ * read, NO row is stamped `absent` for the rest of the session, with or without a recorded id: the
+ * row is left as it is, because `absent` would be a verdict that a failed read contributed to.
  *
  * Logs carry counts and dataset ids. Never a login, an account id, a token or an address.
  */
@@ -62,9 +63,20 @@ export const RECONCILE_MAX_DATASETS = 100;
  *
  * D1: two candidate selects, the rows of the chosen datasets in chunks of 50 (two selects for 100
  * datasets), and one batch per dataset that had something to stamp: 104 queries at most, of the
- * 1,000 D1 queries (D1_QUERIES_PER_INVOCATION in lib/invocation-budget.ts) the tick shares.
+ * 1,000 D1 queries (D1_QUERIES_PER_INVOCATION in lib/invocation-budget.ts) the tick shares. In
+ * statements, which the heartbeat ledger also counts: the 4 selects and one per stamped row, at
+ * most `RECONCILE_MAX_ROWS`.
  */
 export const RECONCILE_MAX_GITHUB_PAGES = 250;
+/**
+ * Collaborator rows one daily run checks at most. Each stamped row is one D1 statement of its
+ * dataset's batch, so a run is 4 statements (the selects) plus at most this many, plus the
+ * heartbeat's upsert: under the 800 statements a tick may reach before the daily check reports it
+ * (D1_TICK_STATEMENT_THRESHOLD in services/heartbeat-check.ts), with room for the other daily jobs.
+ * The run stops before a dataset whose rows would pass it; a single dataset with more rows than
+ * this is still done, alone, so it cannot block the queue.
+ */
+export const RECONCILE_MAX_ROWS = 300;
 /** Both lists of one repository, each read to the page cap. */
 const DATASET_WORST_CASE_PAGES = 2 * GRANT_LIST_MAX_PAGES;
 /** The daily run stops starting datasets after this long. Each request has its own 2.5 s bound. */
@@ -82,6 +94,8 @@ export interface GrantRow {
   handle: string | null;
   /** The account id GitHub showed when the grant was last confirmed. */
   githubUserId: number | null;
+  /** `users.status`. The reads do not look at it; a renewal is only for an `approved` account. */
+  status: string;
 }
 
 /** One dataset and where its repository is. */
@@ -206,16 +220,18 @@ export async function reconcileGrantRows(
     if (seen.state === "absent") {
       const owners = await ownersOf(session);
       if (owners === "unavailable" || owners === undefined) {
-        if (row.githubUserId === null) {
-          findings.push({
-            ...base,
-            state: null,
-            undetermined: "owners_unavailable",
-            withoutPush: false,
-          });
-          continue;
-        }
-      } else if (
+        // `absent` needs all three lists. With the owners unread it would be a verdict an error
+        // contributed to, for a row with a recorded account id as much as for one without: an
+        // account that was a collaborator can have become an owner since.
+        findings.push({
+          ...base,
+          state: null,
+          undetermined: "owners_unavailable",
+          withoutPush: false,
+        });
+        continue;
+      }
+      if (
         row.githubUserId !== null
           ? owners.ids.has(row.githubUserId)
           : owners.logins.has(row.handle.toLowerCase())
@@ -265,10 +281,11 @@ interface GrantRowRecord {
   username: string;
   handle: string | null;
   github_user_id: number | null;
+  status: string;
 }
 
 const GRANT_ROWS_SQL = `SELECT d.id AS pk, d.dataset_id, d.github_repo, o.github_username AS owner_handle,
-        dc.user_id, u.username, u.github_username AS handle, dc.github_user_id
+        dc.user_id, u.username, u.github_username AS handle, dc.github_user_id, u.status
    FROM dataset_collaborators dc
    JOIN datasets d ON d.id = dc.dataset_id
    JOIN users u ON u.id = dc.user_id AND u.deleted_at IS NULL
@@ -300,6 +317,7 @@ function group(
       username: r.username,
       handle: r.handle,
       githubUserId: r.github_user_id,
+      status: r.status,
     });
   }
   return out;
@@ -379,7 +397,7 @@ export type CollaboratorReconcileRun =
       /** Pages asked of GitHub. */
       github_requests: number;
       /** Why the run ended: every candidate done, or a bound. */
-      stopped: "done" | "request_budget" | "deadline" | "github_down";
+      stopped: "done" | "request_budget" | "row_budget" | "deadline" | "github_down";
     };
 
 /**
@@ -395,8 +413,8 @@ export type CollaboratorReconcileRun =
  * at most half of a run goes to never-checked datasets while checked ones are waiting. The same
  * unreadable repository is still retried every night, and the log line counts it.
  *
- * Bounds: {@link RECONCILE_MAX_DATASETS} datasets, {@link RECONCILE_MAX_GITHUB_PAGES} pages, a
- * deadline, and a stop when GitHub is plainly down. A run that ends on a bound resolves with what
+ * Bounds: {@link RECONCILE_MAX_DATASETS} datasets, {@link RECONCILE_MAX_GITHUB_PAGES} pages,
+ * {@link RECONCILE_MAX_ROWS} rows, a deadline, and a stop when GitHub is plainly down. A run that ends on a bound resolves with what
  * it did; each dataset's stamp is one batch, so nothing is half-written, and the rest are the
  * oldest tomorrow.
  *
@@ -407,7 +425,7 @@ export type CollaboratorReconcileRun =
 export async function runCollaboratorReconcile(
   env: Bindings,
   /** For tests of the bounds. `scheduled()` passes none. */
-  options: { maxDatasets?: number; maxGithubRequests?: number } = {},
+  options: { maxDatasets?: number; maxGithubRequests?: number; maxRows?: number } = {},
 ): Promise<CollaboratorReconcileRun> {
   if (!isExactProduction(env)) return { status: "skipped" };
   const db = env.DB;
@@ -450,6 +468,8 @@ export async function runCollaboratorReconcile(
 
   const work = await loadGrantRows(db, chosen);
   const session = await openReconcileSession(env, RUN_DEADLINE_MS);
+  const maxRows = Math.min(options.maxRows ?? RECONCILE_MAX_ROWS, RECONCILE_MAX_ROWS);
+  let rowsChecked = 0;
   let unavailableInARow = 0;
   for (const { target, rows } of work) {
     if (session.deadline.aborted) {
@@ -464,6 +484,11 @@ export async function runCollaboratorReconcile(
       run.stopped = "github_down";
       break;
     }
+    if (rowsChecked > 0 && rowsChecked + rows.length > maxRows) {
+      run.stopped = "row_budget";
+      break;
+    }
+    rowsChecked += rows.length;
     const result = await reconcileGrantRows(db, session, target, rows, { apply: true });
     run.datasets++;
     if (!result.available) {
@@ -522,27 +547,42 @@ export async function refreshGrantsForListing(
   datasetPk: number,
 ): Promise<{ stale: boolean }> {
   const db = env.DB;
+  let key: string | undefined;
+  const wait = () => {
+    if (key === undefined) return;
+    if (listingRetryAt.size >= LISTING_GUARD_MAX) listingRetryAt.clear();
+    listingRetryAt.set(key, Date.now() + LISTING_RETRY_AFTER_MS);
+  };
   try {
     const [entry] = await loadGrantRows(db, [datasetPk]);
     if (!entry) return { stale: false };
-    const key = entry.target.datasetId;
+    key = entry.target.datasetId;
     const retryAt = listingRetryAt.get(key);
     if (retryAt !== undefined && Date.now() < retryAt) return { stale: true };
 
     const session = await openReconcileSession(env, LISTING_REFRESH_DEADLINE_MS);
     const result = await reconcileGrantRows(db, session, entry.target, entry.rows, { apply: true });
-    if (result.available) {
-      listingRetryAt.delete(key);
-      return { stale: false };
+    if (!result.available) {
+      console.error(
+        `${TAG} listing ${key}: GitHub unavailable, stored states served (${result.detail})`,
+      );
+      wait();
+      return { stale: true };
     }
-    console.error(
-      `${TAG} listing ${key}: GitHub unavailable, stored states served (${result.detail})`,
-    );
-    if (listingRetryAt.size >= LISTING_GUARD_MAX) listingRetryAt.clear();
-    listingRetryAt.set(key, Date.now() + LISTING_RETRY_AFTER_MS);
-    return { stale: true };
+    // A row left undetermined (the organization's owners could not be read) was not refreshed:
+    // what is served for it is the stored value, so the listing is stale and is not re-read on
+    // every request.
+    if (result.findings.some((f) => f.undetermined === "owners_unavailable")) {
+      wait();
+      return { stale: true };
+    }
+    listingRetryAt.delete(key);
+    return { stale: false };
   } catch (e) {
+    // A token that could not be minted, a deadline, a database error: the same answer, and the
+    // same wait before this dataset is tried again.
     console.error(`${TAG} listing refresh failed, stored states served: ${errText(e)}`);
+    wait();
     return { stale: true };
   }
 }

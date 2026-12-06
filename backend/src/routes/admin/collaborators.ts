@@ -24,15 +24,24 @@
  * pending access request that no longer exists. The renewal's own audit row names the
  * administrator, who is the one acting.
  *
+ * A renewal is only for an `approved` account. A grant of an account in any other status is
+ * reported as `account_not_active` and nothing is sent for it: the record of a renewal also writes
+ * an upload permission, which such an account must not be given back.
+ *
  * BOUNDS. One deadline of {@link RECONCILE_CALL_DEADLINE_MS} over the call and at most
- * COLLABORATOR_RECONCILE_MAX_RENEWALS renewals; past either, or at the first renewal GitHub could
- * not be asked about (`github_unavailable`), the call stops and reports `remaining`, and the same
- * call again continues (stamped datasets sort last). GitHub requests: 2 pages a dataset read when
- * each list fits one page, one read of the organization's owners per call, and 6 for a renewal
- * (ensure's two reads, the delete or the lookup, the PUT, two reads), so a renewed grant costs 8
- * with its dataset's read. The most: 100 datasets and 50 renewals are 200 + 1 + 300 = 501
- * requests, of the 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts) of
- * one invocation.
+ * COLLABORATOR_RECONCILE_MAX_RENEWALS renewal ATTEMPTS: every call of `ensureCollaboratorGrant`
+ * counts, whatever it came to, because an attempt can send the PUT and still end as a refusal.
+ * Past either bound, or at the first renewal GitHub could not be asked about
+ * (`github_unavailable`), the call stops and reports `remaining`, and the same call again
+ * continues (stamped datasets sort last). The deadline is checked before each dataset and each
+ * renewal; a renewal already started runs to the end of its own 12 s deadline.
+ *
+ * GitHub requests, with each list on one page: 2 for a dataset's read, 1 for the organization's
+ * owners per call, and 6 for a renewal (ensure's two reads of both lists, the delete or the
+ * lookup, the PUT), so a renewed grant costs 8 with its dataset's read. The most, 100 datasets and
+ * 50 attempts: 200 + 1 + 300 = 501. Every read may be retried once by the transport (a write never
+ * is): 400 + 2 + 50 x 11 = 952 at the very most, of the 10,000 subrequests
+ * (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts) of one invocation.
  *
  * ENVIRONMENTS. The datasets organization is shared with development, whose database holds real
  * people's rows. Outside exact production `dataset_id` is required (one named dataset, never an
@@ -70,7 +79,22 @@ export const RECONCILE_CALL_DEADLINE_MS = 60_000;
 
 const TAG = "[collaborator-reconcile]";
 
-export function registerCollaboratorAdminRoutes(admin: AdminRouter): void {
+/**
+ * The bounds of one call. A request cannot set them: the router registers the route with the
+ * defaults, and only a test registers it with others.
+ */
+export interface ReconcileCallBounds {
+  maxRenewals: number;
+  deadlineMs: number;
+}
+
+export function registerCollaboratorAdminRoutes(
+  admin: AdminRouter,
+  bounds: ReconcileCallBounds = {
+    maxRenewals: COLLABORATOR_RECONCILE_MAX_RENEWALS,
+    deadlineMs: RECONCILE_CALL_DEADLINE_MS,
+  },
+): void {
   admin.post(
     "/collaborators/reconcile",
     zValidator("json", collaboratorReconcileRequestSchema),
@@ -153,6 +177,7 @@ export function registerCollaboratorAdminRoutes(admin: AdminRouter): void {
           number
         >,
         renewed: 0,
+        renewals_attempted: 0,
         would_renew: 0,
         remaining: 0,
         stopped: null,
@@ -166,149 +191,164 @@ export function registerCollaboratorAdminRoutes(admin: AdminRouter): void {
       let session: ReconcileSession | null = null;
       const stamped: string[] = [];
 
-      for (const { target: dataset, rows } of work) {
-        if (response.stopped) break;
-        const mine = rows.filter((row) => !target || row.userId === target.id);
-        const entry = (
-          row: (typeof rows)[number],
-          githubState: CollaboratorGithubState | null,
-          outcome: CollaboratorReconcileGrant["outcome"],
-        ): CollaboratorReconcileGrant => ({
-          dataset_id: dataset.datasetId,
-          username: row.username,
-          github_state: githubState,
-          outcome,
-        });
+      let failed = false;
+      try {
+        for (const { target: dataset, rows } of work) {
+          if (response.stopped) break;
+          const mine = rows.filter((row) => !target || row.userId === target.id);
+          const entry = (
+            row: (typeof rows)[number],
+            githubState: CollaboratorGithubState | null,
+            outcome: CollaboratorReconcileGrant["outcome"],
+          ): CollaboratorReconcileGrant => ({
+            dataset_id: dataset.datasetId,
+            username: row.username,
+            github_state: githubState,
+            outcome,
+          });
 
-        // Nobody here that GitHub could be asked about: say so, and ask nothing.
-        if (!mine.some((row) => row.handle?.trim())) {
-          for (const row of mine) response.grants.push(entry(row, null, "no_handle"));
-          done++;
-          continue;
-        }
-
-        if (session?.deadline.aborted) {
-          response.stopped = "deadline";
-          break;
-        }
-        try {
-          session ??= await openReconcileSession(c.env, RECONCILE_CALL_DEADLINE_MS);
-        } catch (e) {
-          console.error(`${TAG} admin: no GitHub token: ${errText(e)}`);
-          response.stopped = "github_unavailable";
-          break;
-        }
-
-        const result = await reconcileGrantRows(db, session, dataset, rows, { apply });
-        if (!result.available) {
-          console.error(`${TAG} admin: ${dataset.datasetId} unavailable (${result.detail})`);
-          response.unavailable.push(dataset.datasetId);
-          for (const row of mine) response.grants.push(entry(row, null, "github_unavailable"));
-          done++;
-          continue;
-        }
-        if (apply) stamped.push(dataset.datasetId);
-        response.stray_invitations += result.strayInvitations;
-
-        let withoutPush = false;
-        let finished = true;
-        for (const row of mine) {
-          const finding = result.findings.find((f) => f.userId === row.userId);
-          if (!finding || finding.state === null) {
-            response.grants.push(
-              entry(
-                row,
-                null,
-                finding?.undetermined === "no_handle" ? "no_handle" : "undetermined",
-              ),
-            );
+          // Nobody here that GitHub could be asked about: say so, and ask nothing.
+          if (!mine.some((row) => row.handle?.trim())) {
+            for (const row of mine) response.grants.push(entry(row, null, "no_handle"));
+            done++;
             continue;
           }
-          response.states[finding.state] = (response.states[finding.state] ?? 0) + 1;
-          withoutPush ||= finding.withoutPush;
-          const dead = finding.state === "expired" || finding.state === "absent";
-          if (!reinvite || !dead || !row.handle) {
-            response.grants.push(entry(row, finding.state, apply ? "stamped" : "read"));
-            continue;
-          }
-          if (!apply) {
-            response.would_renew++;
-            response.grants.push(entry(row, finding.state, "would_renew"));
-            continue;
-          }
-          if (response.stopped) {
-            response.grants.push(entry(row, finding.state, "not_reached"));
-            finished = false;
-            continue;
-          }
-          if (response.renewed >= COLLABORATOR_RECONCILE_MAX_RENEWALS) {
-            response.stopped = "renewal_cap";
-          } else if (session.deadline.aborted) {
+
+          if (session?.deadline.aborted) {
             response.stopped = "deadline";
+            break;
           }
-          if (response.stopped) {
-            response.grants.push(entry(row, finding.state, "not_reached"));
-            finished = false;
-            continue;
+          try {
+            session ??= await openReconcileSession(c.env, bounds.deadlineMs);
+          } catch (e) {
+            console.error(`${TAG} admin: no GitHub token: ${errText(e)}`);
+            response.stopped = "github_unavailable";
+            break;
           }
 
-          // The one write to GitHub in this file: the owner's invite, run by an administrator.
-          try {
-            const answer = await ensureCollaboratorGrant(c.env, db, {
-              repoName: dataset.repo,
-              datasetPk: dataset.pk,
-              datasetId: dataset.datasetId,
-              granteeUserId: row.userId,
-              granteeGithubUsername: row.handle,
-              grantedBy: actor.id,
-              accessType: "invited",
-            });
-            if (answer.code === "sent" || answer.code === "resent") response.renewed++;
-            response.grants.push(entry(row, answer.githubState ?? finding.state, answer.code));
-            if (answer.code === "github_unavailable") {
-              response.stopped = "github_unavailable";
+          const result = await reconcileGrantRows(db, session, dataset, rows, { apply });
+          if (!result.available) {
+            console.error(`${TAG} admin: ${dataset.datasetId} unavailable (${result.detail})`);
+            response.unavailable.push(dataset.datasetId);
+            for (const row of mine) response.grants.push(entry(row, null, "github_unavailable"));
+            done++;
+            continue;
+          }
+          if (apply) stamped.push(dataset.datasetId);
+          response.stray_invitations += result.strayInvitations;
+
+          let withoutPush = false;
+          let finished = true;
+          for (const row of mine) {
+            const finding = result.findings.find((f) => f.userId === row.userId);
+            if (!finding || finding.state === null) {
+              response.grants.push(
+                entry(
+                  row,
+                  null,
+                  finding?.undetermined === "no_handle" ? "no_handle" : "undetermined",
+                ),
+              );
+              continue;
+            }
+            response.states[finding.state] = (response.states[finding.state] ?? 0) + 1;
+            withoutPush ||= finding.withoutPush;
+            const dead = finding.state === "expired" || finding.state === "absent";
+            if (!reinvite || !dead || !row.handle) {
+              response.grants.push(entry(row, finding.state, apply ? "stamped" : "read"));
+              continue;
+            }
+            if (row.status !== "approved") {
+              response.grants.push(entry(row, finding.state, "account_not_active"));
+              continue;
+            }
+            if (!apply) {
+              response.would_renew++;
+              response.grants.push(entry(row, finding.state, "would_renew"));
+              continue;
+            }
+            if (response.stopped) {
+              response.grants.push(entry(row, finding.state, "not_reached"));
+              finished = false;
+              continue;
+            }
+            if (response.renewals_attempted >= bounds.maxRenewals) {
+              response.stopped = "renewal_cap";
+            } else if (session.deadline.aborted) {
+              response.stopped = "deadline";
+            }
+            if (response.stopped) {
+              response.grants.push(entry(row, finding.state, "not_reached"));
+              finished = false;
+              continue;
+            }
+
+            // The one write to GitHub in this file: the owner's invite, run by an administrator.
+            response.renewals_attempted++;
+            try {
+              const answer = await ensureCollaboratorGrant(c.env, db, {
+                repoName: dataset.repo,
+                datasetPk: dataset.pk,
+                datasetId: dataset.datasetId,
+                granteeUserId: row.userId,
+                granteeGithubUsername: row.handle,
+                grantedBy: actor.id,
+                accessType: "invited",
+              });
+              if (answer.code === "sent" || answer.code === "resent") response.renewed++;
+              response.grants.push(entry(row, answer.githubState ?? finding.state, answer.code));
+              if (answer.code === "github_unavailable") {
+                response.stopped = "github_unavailable";
+                finished = false;
+              }
+            } catch (e) {
+              if (!(e instanceof GrantRecordError)) throw e;
+              response.grants.push(entry(row, finding.state, "record_failed"));
+              response.stopped = "record_failed";
               finished = false;
             }
-          } catch (e) {
-            if (!(e instanceof GrantRecordError)) throw e;
-            response.grants.push(entry(row, finding.state, "record_failed"));
-            response.stopped = "record_failed";
-            finished = false;
           }
+          if (withoutPush) {
+            response.accepted_without_push.count++;
+            response.accepted_without_push.dataset_ids.push(dataset.datasetId);
+          }
+          if (finished) done++;
         }
-        if (withoutPush) {
-          response.accepted_without_push.count++;
-          response.accepted_without_push.dataset_ids.push(dataset.datasetId);
-        }
-        if (finished) done++;
-      }
-      response.remaining = matching.length - done;
-
-      if (apply) {
-        try {
-          await db
-            .prepare(
-              "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (?, 'collaborators_reconciled', 'collaborators', ?, ?)",
-            )
-            .bind(
-              actor.id,
-              body.dataset_id ?? `user:${target?.id ?? ""}`,
-              JSON.stringify({
-                target_user_id: target?.id ?? null,
-                reinvite,
-                dataset_ids: stamped,
-                unavailable: response.unavailable,
-                states: response.states,
-                renewed: response.renewed,
-                remaining: response.remaining,
-                stopped: response.stopped,
-                accepted_without_push: response.accepted_without_push.count,
-                stray_invitations: response.stray_invitations,
-              }),
-            )
-            .run();
-        } catch (e) {
-          console.error(`${TAG} admin: audit log write failed: ${errText(e)}`);
+      } catch (e) {
+        failed = true;
+        throw e;
+      } finally {
+        response.remaining = matching.length - done;
+        // In a `finally`: a call that throws after earlier datasets were stamped or renewed still
+        // leaves the record of what it did, and that it ended in an error.
+        if (apply) {
+          try {
+            await db
+              .prepare(
+                "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (?, 'collaborators_reconciled', 'collaborators', ?, ?)",
+              )
+              .bind(
+                actor.id,
+                body.dataset_id ?? `user:${target?.id ?? ""}`,
+                JSON.stringify({
+                  target_user_id: target?.id ?? null,
+                  reinvite,
+                  dataset_ids: stamped,
+                  unavailable: response.unavailable,
+                  states: response.states,
+                  renewed: response.renewed,
+                  renewals_attempted: response.renewals_attempted,
+                  remaining: response.remaining,
+                  stopped: response.stopped,
+                  accepted_without_push: response.accepted_without_push.count,
+                  stray_invitations: response.stray_invitations,
+                  ended_in_error: failed,
+                }),
+              )
+              .run();
+          } catch (e) {
+            console.error(`${TAG} admin: audit log write failed: ${errText(e)}`);
+          }
         }
       }
 

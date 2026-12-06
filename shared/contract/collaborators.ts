@@ -128,7 +128,11 @@ export const collaboratorListItemSchema = z.object({
   access_type: z.string(),
   granted_at: z.string(),
   granted_by_username: z.string().nullable(),
-  /** NULL: never checked against GitHub. */
+  /**
+   * NULL: never checked against GitHub. Since the listing checks a row before serving it, a NULL
+   * in a listing that is not stale means the person has no GitHub handle on their profile (there
+   * is nothing to check); in a stale one it can also be a row GitHub could not be read for yet.
+   */
   github_state: collaboratorGithubStateSchema.nullable(),
   github_checked_at: z.string().nullable(),
   github_invitation_id: z.number().int().nullable(),
@@ -143,10 +147,12 @@ export const collaboratorListResponseSchema = z.object({
   collaborators: z.array(collaboratorListItemSchema),
   count: z.number().int(),
   /**
-   * True when GitHub could not be read for this listing: the `github_*` fields are the stored
-   * ones, from the last check that completed. The list itself is never refused over GitHub.
+   * True when GitHub could not be read for this listing, in whole or for some of its rows: the
+   * `github_*` fields are then the stored ones, from the last check that completed. The list
+   * itself is never refused over GitHub. Optional, read as false: a backend from before the field
+   * existed does not send it.
    */
-  github_state_stale: z.boolean(),
+  github_state_stale: z.boolean().optional().default(false),
   /** The sentence for a stale listing (`collaborator.github.stale_note`); absent otherwise. */
   github_state_note: z.string().optional(),
 });
@@ -159,7 +165,7 @@ export type CollaboratorListResponse = z.infer<typeof collaboratorListResponseSc
 /** The most datasets one reconcile call reads, and the number it reads when none is given. */
 export const COLLABORATOR_RECONCILE_MAX_LIMIT = 100;
 export const COLLABORATOR_RECONCILE_DEFAULT_LIMIT = 50;
-/** The most invitations one call renews: each one makes GitHub mail a person. */
+/** The most renewals one call attempts: each one can make GitHub mail a person. */
 export const COLLABORATOR_RECONCILE_MAX_RENEWALS = 50;
 
 /**
@@ -186,7 +192,9 @@ export type CollaboratorReconcileRequest = z.infer<typeof collaboratorReconcileR
  * What happened to one grant: `read` (a dry run saw it), `stamped`, `would_renew` (a dry run with
  * `reinvite`), `no_handle` (the person has no GitHub handle, so nothing was asked),
  * `undetermined` (the grant may be an organization owner's and the owners could not be read),
- * `not_reached` (the call stopped before this grant's renewal), `record_failed` (GitHub confirmed
+ * `not_reached` (the call stopped before this grant's renewal), `account_not_active` (a renewal
+ * was asked for and the account is not `approved`: nothing is sent and no permission is written
+ * for it), `record_failed` (GitHub confirmed
  * a renewal and the database write failed; the same call again records it), or the invite code a
  * renewal answered with (`resent`, `github_unavailable`, `github_handle_changed`, ...).
  */
@@ -198,6 +206,7 @@ export const COLLABORATOR_RECONCILE_OUTCOMES = [
   "undetermined",
   "not_reached",
   "record_failed",
+  "account_not_active",
   ...COLLABORATOR_INVITE_CODES,
 ] as const;
 export type CollaboratorReconcileOutcome = (typeof COLLABORATOR_RECONCILE_OUTCOMES)[number];
@@ -221,6 +230,12 @@ export const collaboratorReconcileResponseSchema = z.object({
   states: z.record(collaboratorGithubStateSchema, z.number().int()),
   /** Invitations sent by this call. Zero without `apply` and `reinvite`. */
   renewed: z.number().int(),
+  /**
+   * Renewals this call attempted, whatever each came to. This is what the cap of
+   * COLLABORATOR_RECONCILE_MAX_RENEWALS counts, because an attempt can send GitHub a request that
+   * mails a person and still end as a refusal.
+   */
+  renewals_attempted: z.number().int(),
   /** Grants a dry run with `reinvite` found `expired` or `absent`. */
   would_renew: z.number().int(),
   /** Matching datasets this call did not finish: past the limit, or after it stopped. */

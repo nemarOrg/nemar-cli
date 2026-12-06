@@ -20,11 +20,16 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { adminMiddleware, authMiddleware } from "../src/middleware/auth";
 import { adminRoutes } from "../src/routes/admin";
+import {
+  type ReconcileCallBounds,
+  registerCollaboratorAdminRoutes,
+} from "../src/routes/admin/collaborators";
 import { isDevOwnedDatasetId } from "../src/services/datasetId";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
-import { freshDb, realD1 } from "./helpers/d1";
+import { freshDb, realD1, wrapD1 } from "./helpers/d1";
 import { nextTestDatasetId } from "./helpers/fixture-ids";
 import {
   type CollaboratorStandIn,
@@ -154,6 +159,7 @@ interface Answer {
   unavailable?: string[];
   accepted_without_push?: { count: number; dataset_ids: string[] };
   renewed?: number;
+  renewals_attempted?: number;
   would_renew?: number;
   remaining?: number;
   stray_invitations?: number;
@@ -161,9 +167,15 @@ interface Answer {
 
 async function reconcile(
   body: Record<string, unknown>,
-  opts: { environment?: string; key?: string } = {},
+  opts: {
+    environment?: string;
+    key?: string;
+    /** An app of the test's own, registered with other bounds. */
+    on?: Hono<{ Bindings: Bindings; Variables: Variables }>;
+    d1?: D1Database;
+  } = {},
 ): Promise<{ status: number; body: Answer; text: string }> {
-  const res = await app.request(
+  const res = await (opts.on ?? app).request(
     "/admin/collaborators/reconcile",
     {
       method: "POST",
@@ -175,13 +187,19 @@ async function reconcile(
       body: JSON.stringify(body),
     },
     {
-      DB: realD1(db),
+      DB: opts.d1 ?? realD1(db),
       ENVIRONMENT: opts.environment ?? "production",
       GITHUB_ADMIN_PAT: PAT,
     } as Bindings,
   );
   const text = await res.text();
-  return { status: res.status, body: JSON.parse(text) as Answer, text };
+  let parsed: Answer = {};
+  try {
+    parsed = JSON.parse(text) as Answer;
+  } catch {
+    // A 500 from a handler that threw is not JSON.
+  }
+  return { status: res.status, body: parsed, text };
 }
 
 beforeEach(async () => {
@@ -586,5 +604,153 @@ describe("with apply and reinvite", () => {
     expect(status).toBe(200);
     expect(body.renewed).toBe(0);
     expect(github.requests).toEqual([]);
+  });
+});
+
+/**
+ * The route with bounds of the test's choosing. No request can set them: the admin router
+ * registers the route with its defaults, and this is the only other registration.
+ */
+function boundedApp(
+  bounds: ReconcileCallBounds,
+): Hono<{ Bindings: Bindings; Variables: Variables }> {
+  const bounded = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+  const admin = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+  admin.use("*", authMiddleware);
+  admin.use("*", adminMiddleware);
+  registerCollaboratorAdminRoutes(admin, bounds);
+  bounded.route("/admin", admin);
+  return bounded;
+}
+
+/** `count` datasets on each of which the person's grant is dead, the oldest check first. */
+function deadGrants(count: number): string[] {
+  const sets: string[] = [];
+  for (let n = 0; n < count; n++) {
+    const dataset = addDataset();
+    sets.push(dataset);
+    grant(dataset, personId, { state: "absent", checkedAt: `2026-11-0${n + 1} 00:00:00` });
+  }
+  return sets;
+}
+
+describe("the bounds of one call", () => {
+  test("the renewal cap: it stops, says so, and reports what it did not reach", async () => {
+    const sets = deadGrants(4);
+
+    const { status, body } = await reconcile(
+      { username: "c2r-person", apply: true, reinvite: true },
+      { on: boundedApp({ maxRenewals: 2, deadlineMs: 60_000 }) },
+    );
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ renewed: 2, renewals_attempted: 2, stopped: "renewal_cap" });
+    expect(body.remaining).toBe(2);
+    expect(puts()).toHaveLength(2);
+    expect((body.grants ?? []).find((g) => g.dataset_id === sets[2])).toMatchObject({
+      outcome: "not_reached",
+    });
+    expect(github.requests.some((r) => r.path.includes(`/${sets[3]}/`))).toBe(false);
+    // The same call again goes on from there.
+    const again = await reconcile(
+      { username: "c2r-person", apply: true, reinvite: true },
+      { on: boundedApp({ maxRenewals: 2, deadlineMs: 60_000 }) },
+    );
+    expect(again.body).toMatchObject({ renewed: 2, remaining: 0, stopped: null });
+  });
+
+  test("the cap counts attempts: a renewal that sends its PUT and is refused still counts", async () => {
+    deadGrants(4);
+    // Every PUT is refused, and leaves nothing: four attempts would be four requests to invite.
+    github.put = { kind: "refuse", status: 422 };
+
+    const { body } = await reconcile(
+      { username: "c2r-person", apply: true, reinvite: true },
+      { on: boundedApp({ maxRenewals: 2, deadlineMs: 60_000 }) },
+    );
+
+    expect(body).toMatchObject({ renewed: 0, renewals_attempted: 2, stopped: "renewal_cap" });
+    expect(puts()).toHaveLength(2);
+    expect(body.remaining).toBe(2);
+  });
+
+  test("the deadline: no dataset is started after it, and the rest are reported as remaining", async () => {
+    const sets = deadGrants(4);
+    // Each request takes 150 ms, so the first dataset's read and renewal outlast the 400 ms.
+    github.delayMs = 150;
+
+    const { status, body } = await reconcile(
+      { username: "c2r-person", apply: true, reinvite: true },
+      { on: boundedApp({ maxRenewals: 50, deadlineMs: 400 }) },
+    );
+
+    expect(status).toBe(200);
+    expect(body.stopped).toBe("deadline");
+    expect(body.remaining).toBeGreaterThan(0);
+    expect((body.renewals_attempted ?? 0) + (body.remaining ?? 0)).toBeGreaterThanOrEqual(4);
+    expect(puts().length).toBeLessThan(4);
+    expect(github.requests.some((r) => r.path.includes(`/${sets[3]}/`))).toBe(false);
+  }, 20_000);
+});
+
+describe("a renewal is only for an approved account", () => {
+  for (const status of ["pending", "revoked", "verified"]) {
+    test(`status ${status}: reported, nothing sent, no permission written`, async () => {
+      const dataset = addDataset();
+      grant(dataset, personId, { state: "absent", checkedAt: OLD });
+      db.query("UPDATE users SET status = ?, email_verified = ? WHERE id = ?").run(
+        status,
+        status === "pending" ? 0 : 1,
+        personId,
+      );
+      db.query("DELETE FROM user_s3_permissions WHERE user_id = ?").run(personId);
+
+      const dry = await reconcile({ dataset_id: dataset, reinvite: true });
+      const applied = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+
+      expect(dry.body.would_renew).toBe(0);
+      expect(applied.body).toMatchObject({ renewed: 0, renewals_attempted: 0 });
+      expect(applied.body.grants).toMatchObject([
+        { dataset_id: dataset, github_state: "absent", outcome: "account_not_active" },
+      ]);
+      expect(github.writes()).toEqual([]);
+      expect(
+        db.query("SELECT COUNT(*) AS n FROM user_s3_permissions WHERE user_id = ?").get(personId),
+      ).toEqual({ n: 0 });
+    });
+  }
+});
+
+describe("the audit row of a call that throws", () => {
+  test("what was done before the error is recorded, with the error", async () => {
+    const sets = deadGrants(2);
+    // The second dataset's stamp fails in the database, after the first was stamped and renewed.
+    // (A renewal's own record is a batch too; it holds an INSERT, so it is not counted here.)
+    let stamps = 0;
+    const failing = wrapD1(
+      realD1(db),
+      () => {},
+      (statements) => {
+        if (statements.every((s) => s.sql.includes("SET github_state")) && ++stamps === 2) {
+          throw new Error("D1_ERROR: stand-in failure of the second stamp");
+        }
+      },
+    );
+
+    const { status } = await reconcile(
+      { username: "c2r-person", apply: true, reinvite: true },
+      { d1: failing },
+    );
+
+    expect(status).toBe(500);
+    const rows = audits();
+    expect(rows).toHaveLength(1);
+    const details = JSON.parse(rows[0]?.details ?? "{}") as Record<string, unknown>;
+    expect(details).toMatchObject({
+      ended_in_error: true,
+      renewed: 1,
+      dataset_ids: [sets[0]],
+      remaining: 1,
+    });
   });
 });

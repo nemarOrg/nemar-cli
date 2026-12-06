@@ -1044,6 +1044,45 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
     expect(WRANGLER.env?.dev?.triggers?.crons).toEqual(["0 4 * * *"]);
   });
 
+  test("the service imports only readers, the stamp statement and its own plumbing", () => {
+    // An allowlist, not a list of forbidden names: a writer exported under a new name, or a new
+    // module with one, fails here until someone adds it to this list on purpose.
+    const ALLOWED: Record<string, string[]> = {
+      "../../../shared/contract/collaborators.js": ["CollaboratorGithubState"],
+      "../types/bindings": ["Bindings"],
+      "./collaborator-grants": [
+        "GrantGithubSeen",
+        "isGrantAccount",
+        "matchGrant",
+        "readRepoGrantLists",
+        "stampStatement",
+      ],
+      "./github-auth": ["getDatasetsTokenWithRefresher"],
+      "./github/collaborators": ["GRANT_LIST_MAX_PAGES", "GrantAuth", "readOrgOwners"],
+      "./github/shared": ["errText"],
+      "./repull-switches": ["isExactProduction"],
+    };
+    const source = readFileSync(join(SERVICES_DIR, "collaborator-reconcile.ts"), "utf8");
+    const imports = [...source.matchAll(/^import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+"([^"]+)";/gm)];
+    // Every import statement of the file is one this pattern reads (no default, namespace or
+    // side-effect import, and no dynamic one).
+    expect(imports.length).toBe(source.match(/^import\b/gm)?.length ?? -1);
+    expect(source).not.toMatch(/\bimport\(|\brequire\(/);
+    const seen: Record<string, string[]> = {};
+    for (const [, names, from] of imports) {
+      seen[from as string] = (names as string)
+        .split(",")
+        .map((n) => n.trim().replace(/^type\s+/, ""))
+        .filter(Boolean)
+        .sort();
+    }
+    expect(seen).toEqual(
+      Object.fromEntries(Object.entries(ALLOWED).map(([from, names]) => [from, [...names].sort()])),
+    );
+    // And it makes no request of its own: every one goes through an imported reader.
+    expect(codeLines(source.split("\n")).join("\n")).not.toMatch(/\bfetch\s*\(/);
+  });
+
   test("the service sends GitHub no write and no mail, and touches no upload permission", () => {
     const code = serviceFileCodeLinesDefining(NAME)?.join("\n") ?? "";
     expect(code).not.toBe("");
