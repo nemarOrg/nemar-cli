@@ -310,7 +310,8 @@ async function readBackAnnexBranchPush(
     error: `${what} failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`,
   });
   for (const ref of [local, tracking]) {
-    // Exit 1 is "no such ref"; anything else that is not 0 is a ref git cannot read.
+    // Exit 1 is "no such ref, or one whose file git cannot parse"; either way nothing confirms
+    // the push. Any other exit that is not 0 (a ref naming a missing object, say) is an error.
     const exists = await runCommand(["git", "show-ref", "--verify", "--quiet", ref], {
       cwd: path,
     });
@@ -357,11 +358,18 @@ export async function pushMetadata(
       );
       console.log();
       console.log(chalk.yellow("Re-run the same command to resume from this step."));
+      console.log(
+        chalk.yellow(
+          "If this repeats, run `git update-ref -d refs/remotes/origin/git-annex` in the dataset directory and re-run.",
+        ),
+      );
       return FAIL;
     }
     if (readBack.state === "not-pushed") {
       console.log(
-        chalk.yellow("  The git-annex branch was not pushed by an earlier run; pushing it now."),
+        chalk.yellow(
+          "  The git-annex branch here has changes that are not on GitHub; pushing it now.",
+        ),
       );
       clearStepCompleted(progress, "github_push");
     }

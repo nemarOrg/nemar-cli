@@ -40,7 +40,7 @@ afterAll(() => scratch.cleanup());
 const DATASET_ID = "nm099901";
 const DATA_FILE = "sub-01/eeg/sub-01_task-rest_eeg.edf";
 const BEFORE_PUSH: UploadStep[] = ["tracking", "s3_upload", "metadata_write", "dataset_save"];
-const EARLIER_RUN_LINE = "was not pushed by an earlier run";
+const NOT_ON_GITHUB_LINE = "has changes that are not on GitHub";
 const BY_HAND_LINE = "Do not push the git-annex branch by hand";
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -126,12 +126,13 @@ async function depositBeforePush(name: string, options: { adjusted?: boolean } =
   const store = await initDirectoryRemote(root, repo, "nemar-s3");
   await git(repo, "annex", "copy", "--to", "nemar-s3", DATA_FILE);
   const uuid = await git(repo, "config", "--get", "remote.nemar-s3.annex-uuid");
+  const key = await git(repo, "annex", "lookupkey", DATA_FILE);
   await git(repo, "remote", "add", "origin", bare);
 
   const progress = initUploadProgress(repo, DATASET_ID, [{ path: DATA_FILE, size: 20_000 }]);
   for (const step of BEFORE_PUSH) markStepCompleted(progress, step);
   writeUploadProgress(repo, progress);
-  return { root, bare, repo, store, uuid };
+  return { root, bare, repo, store, uuid, key };
 }
 
 /** The progress file as the next invocation of the upload would read it. */
@@ -159,13 +160,49 @@ async function runPushStep(
   }
 }
 
-/** Whether a fresh clone of `bare` knows the recording is at the special remote `uuid`. */
-async function cloneKnowsWhereTheDataIs(root: string, bare: string, uuid: string) {
+/**
+ * Whether a fresh clone of `bare` knows the recording is at the special remote `uuid`: the
+ * clone must hold the file's key (the pointer on main), and git-annex's own answer is parsed.
+ */
+async function cloneKnowsWhereTheDataIs(root: string, bare: string, uuid: string, key: string) {
   counter += 1;
   const clone = join(root, `clone-${counter}`);
   await git(root, "clone", "-q", bare, clone);
+  // The pointer main carries (a link target or a pointer file) names the key either way.
+  expect(await git(clone, "cat-file", "-p", `HEAD:${DATA_FILE}`)).toContain(key);
   const whereis = await run(["git", "annex", "whereis", "--json", DATA_FILE], clone);
-  return whereis.stdout.includes(uuid);
+  const lines = whereis.stdout.split("\n").filter((l) => l.trim() !== "");
+  // A clone with no git-annex branch has nothing to answer from: no line, and a failing exit.
+  if (lines.length === 0) {
+    expect(whereis.exitCode).not.toBe(0);
+    return false;
+  }
+  expect(lines.length).toBe(1);
+  const answer = JSON.parse(lines[0] as string) as {
+    key: string;
+    success: boolean;
+    whereis: { uuid: string }[];
+  };
+  expect(answer.key).toBe(key);
+  const known = answer.whereis.some((w) => w.uuid === uuid);
+  // git-annex exits 0 exactly when it knows a location for the file.
+  expect(whereis.exitCode === 0).toBe(known);
+  expect(answer.success).toBe(known);
+  return known;
+}
+
+/** The annexed paths whose content is not recorded at `nemar-s3`: what a re-run's copy consults. */
+async function notRecordedAtRemote(repo: string): Promise<string> {
+  return git(repo, "annex", "find", "--not", "--in", "nemar-s3");
+}
+
+/** Move the local git-annex branch past what origin holds, as any git-annex command may. */
+async function advanceLocalAnnexBranch(repo: string): Promise<string> {
+  const before = await refOf(repo, "refs/heads/git-annex");
+  await git(repo, "annex", "describe", "here", "moved after the push");
+  const after = await refOf(repo, "refs/heads/git-annex");
+  if (after === null || after === before) throw new Error("the git-annex branch did not move");
+  return after;
 }
 
 describe.each([
@@ -173,7 +210,9 @@ describe.each([
   { layout: "an adjusted branch (git annex adjust --unlock)", adjusted: true },
 ])(`origin refuses only the git-annex branch, $layout, git-annex ${VERSION}`, ({ adjusted }) => {
   test("the step fails unstamped with main on origin, and the re-run pushes the branch and sends no file", async () => {
-    const { root, bare, repo, store, uuid } = await depositBeforePush("refused", { adjusted });
+    const { root, bare, repo, store, uuid, key } = await depositBeforePush("refused", {
+      adjusted,
+    });
     refuseAnnexBranch(bare);
 
     const refused = await runPushStep(repo, progressOnDisk(repo));
@@ -189,7 +228,9 @@ describe.each([
     expect(refused.printed).toContain("nothing is copied again");
     expect(refused.printed).toContain(BY_HAND_LINE);
     // What the stamp used to hide: a clone has the pointer and no way to find the object.
-    expect(await cloneKnowsWhereTheDataIs(root, bare, uuid)).toBe(false);
+    expect(await cloneKnowsWhereTheDataIs(root, bare, uuid, key)).toBe(false);
+    // The re-run's copy step asks the local location log, which already has every file there.
+    expect(await notRecordedAtRemote(repo)).toBe("");
 
     // The same repository, re-run once origin takes the branch.
     acceptEverything(bare);
@@ -206,14 +247,14 @@ describe.each([
     );
     expect(await refOf(bare, "refs/heads/main")).toBe(await refOf(repo, "HEAD"));
     expect(storeListing(store)).toEqual(sentBefore);
-    expect(await cloneKnowsWhereTheDataIs(root, bare, uuid)).toBe(true);
+    expect(await cloneKnowsWhereTheDataIs(root, bare, uuid, key)).toBe(true);
     expect(rerun.printed).not.toContain(BY_HAND_LINE);
   });
 });
 
 describe(`a recorded github_push stamp is read back before it is trusted, git-annex ${VERSION}`, () => {
   test("stamped by an older CLI while origin has no git-annex branch: the push runs", async () => {
-    const { root, bare, repo, uuid } = await depositBeforePush("old-stamp");
+    const { root, bare, repo, uuid, key } = await depositBeforePush("old-stamp");
     // What the older CLI left: main pushed, the git-annex branch refused, the step stamped.
     await git(repo, "push", "-q", "origin", "main");
     const stamped = progressOnDisk(repo);
@@ -224,12 +265,12 @@ describe(`a recorded github_push stamp is read back before it is trusted, git-an
     const resumed = await runPushStep(repo, progressOnDisk(repo));
 
     expect(resumed.status).toBe("ok");
-    expect(resumed.printed).toContain(EARLIER_RUN_LINE);
+    expect(resumed.printed).toContain(NOT_ON_GITHUB_LINE);
     expect(await refOf(bare, "refs/heads/git-annex")).toBe(
       await refOf(repo, "refs/heads/git-annex"),
     );
     expect(progressOnDisk(repo).completed_steps).toContain("github_push");
-    expect(await cloneKnowsWhereTheDataIs(root, bare, uuid)).toBe(true);
+    expect(await cloneKnowsWhereTheDataIs(root, bare, uuid, key)).toBe(true);
   });
 
   test("stamped by an older CLI and origin still refuses: the stamp is cleared on disk", async () => {
@@ -243,7 +284,7 @@ describe(`a recorded github_push stamp is read back before it is trusted, git-an
     const resumed = await runPushStep(repo, progressOnDisk(repo));
 
     expect(resumed.status).toBe("fail");
-    expect(resumed.printed).toContain(EARLIER_RUN_LINE);
+    expect(resumed.printed).toContain(NOT_ON_GITHUB_LINE);
     expect(resumed.printed).toContain(BY_HAND_LINE);
     expect(progressOnDisk(repo).completed_steps).toEqual(BEFORE_PUSH);
     expect(await refOf(bare, "refs/heads/git-annex")).toBeNull();
@@ -268,7 +309,7 @@ describe(`a recorded github_push stamp is read back before it is trusted, git-an
 
     expect(resumed.status).toBe("ok");
     expect(resumed.printed).toContain("GitHub push already completed");
-    expect(resumed.printed).not.toContain(EARLIER_RUN_LINE);
+    expect(resumed.printed).not.toContain(NOT_ON_GITHUB_LINE);
     expect(progressOnDisk(repo).completed_steps).toContain("github_push");
   });
 
@@ -287,5 +328,52 @@ describe(`a recorded github_push stamp is read back before it is trusted, git-an
     expect(resumed.printed).toContain("git show-ref refs/remotes/origin/git-annex failed");
     expect(resumed.printed).not.toContain("GitHub push already completed");
     expect(await refOf(bare, "refs/heads/git-annex")).toBeNull();
+
+    // The remedy the message names clears the condition: the next run pushes.
+    const remedy = /run `(git update-ref -d refs\/remotes\/origin\/git-annex)`/.exec(
+      resumed.printed,
+    )?.[1];
+    expect(remedy).toBeDefined();
+    await git(repo, ...(remedy as string).split(" ").slice(1));
+    const afterRemedy = await runPushStep(repo, progressOnDisk(repo));
+    expect(afterRemedy.status).toBe("ok");
+    expect(await refOf(bare, "refs/heads/git-annex")).toBe(
+      await refOf(repo, "refs/heads/git-annex"),
+    );
+    expect(progressOnDisk(repo).completed_steps).toContain("github_push");
+  });
+
+  test("the local git-annex branch moved after a stamped push: the new tip is pushed", async () => {
+    const { bare, repo } = await depositBeforePush("moved");
+    expect((await runPushStep(repo, progressOnDisk(repo))).status).toBe("ok");
+    expect(progressOnDisk(repo).completed_steps).toContain("github_push");
+    const pushedTip = await refOf(bare, "refs/heads/git-annex");
+    // Both refs exist; only containment says origin is behind.
+    const newTip = await advanceLocalAnnexBranch(repo);
+    expect(await refOf(repo, "refs/remotes/origin/git-annex")).toBe(pushedTip);
+
+    const resumed = await runPushStep(repo, progressOnDisk(repo));
+
+    expect(resumed.status).toBe("ok");
+    expect(resumed.printed).toContain(NOT_ON_GITHUB_LINE);
+    expect(await refOf(bare, "refs/heads/git-annex")).toBe(newTip);
+    expect(progressOnDisk(repo).completed_steps).toEqual([...BEFORE_PUSH, "github_push"]);
+  });
+
+  test("the local git-annex branch moved and origin refuses it: the stamp is cleared and the step fails", async () => {
+    const { bare, repo } = await depositBeforePush("moved-refused");
+    expect((await runPushStep(repo, progressOnDisk(repo))).status).toBe("ok");
+    const pushedTip = await refOf(bare, "refs/heads/git-annex");
+    const newTip = await advanceLocalAnnexBranch(repo);
+    refuseAnnexBranch(bare);
+
+    const resumed = await runPushStep(repo, progressOnDisk(repo));
+
+    expect(resumed.status).toBe("fail");
+    expect(resumed.printed).toContain(NOT_ON_GITHUB_LINE);
+    expect(resumed.printed).toContain(BY_HAND_LINE);
+    expect(progressOnDisk(repo).completed_steps).toEqual(BEFORE_PUSH);
+    expect(await refOf(bare, "refs/heads/git-annex")).toBe(pushedTip);
+    expect(pushedTip).not.toBe(newTip);
   });
 });
