@@ -2110,8 +2110,9 @@ const workerHandlers = recordHandlerFailures({
       // shared, and the dev database holds records about real people), and it refuses outside
       // exact production on its own. At most 50 records, 300 GitHub requests, 105 D1 queries and
       // 25 seconds a run (the arithmetic is on OWED_WORK_DEFAULTS), on this tick's shared
-      // allowances. It logs its own line of counts; it rejects, and so beats `failed`, when every
-      // record it asked GitHub about was unavailable (the records stay owed). Its own `.catch`, so
+      // allowances. It logs its own line of counts; it rejects, and so beats `failed`, when it had
+      // records to work and finished none for a reason other than its own budget (GitHub down, no
+      // token; the records stay owed). Its own `.catch`, so
       // a failure here touches no other job.
       ctx.waitUntil(
         beat("github-removals-owed", () => performOwedGithubRemovals(env)).catch((err) =>

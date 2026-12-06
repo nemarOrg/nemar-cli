@@ -690,15 +690,20 @@ export async function settleOwedRemovals(
 export const OWED_WORK_DEFAULTS = { records: 50, requests: 300, deadlineMs: 25_000, pool: 4 };
 
 /**
- * GitHub answered for none of the records a run asked about. Counts only: no repository, no login
+ * A run had records to work and finished none, for a reason other than its own budget. Counts only: no repository, no login
  * and no id of a person is in the message or on the error.
  */
 export class OwedRemovalsUnavailableError extends Error {
   constructor(
     readonly examined: number,
+    /** Records GitHub was asked about; 0 when the run could not even start asking. */
     readonly asked: number,
+    /** Records left owed as unavailable. */
+    readonly unavailable: number,
   ) {
-    super(`GitHub removed nothing: all ${asked} record(s) asked about were unavailable`);
+    super(
+      `GitHub removed nothing: ${unavailable} of ${examined} record(s) unavailable, ${asked} asked about`,
+    );
     this.name = "OwedRemovalsUnavailableError";
   }
 }
@@ -719,10 +724,11 @@ export type OwedWorkRun = SettleResult & { examined: number; skipped: boolean };
  * It resolves with what it did when it finished at least one record it asked about, had nothing
  * to do, or stopped only on its own budget.
  *
- * @throws OwedRemovalsUnavailableError when at least one record was asked about and every one
- *   asked about came back unavailable (GitHub down, a rate limit from the first request, a lost
- *   installation permission), after those records were written, so the heartbeat ledger records a
- *   failure. Also rejects when the database cannot be read.
+ * @throws OwedRemovalsUnavailableError when there were records to work, none finished, and at least
+ *   one was left unavailable (GitHub down, a rate limit from the first request, a lost installation
+ *   permission, a token that could not be minted, a superseded check that could not run), after
+ *   those records were written, so the heartbeat ledger records a failure. Also rejects when the
+ *   database cannot be read.
  */
 export async function performOwedGithubRemovals(
   env: Bindings,
@@ -768,12 +774,15 @@ export async function performOwedGithubRemovals(
   console.log(
     `${TAG} examined ${records.length}, done ${settled.done} (ended ${settled.ended}, nothing ${settled.nothing}, repository gone ${settled.repositoryGone}), superseded ${settled.superseded}, still owed ${settled.owed.length}`,
   );
-  // GitHub was asked and answered for nothing: it is down, rate-limiting from the first request,
-  // or the installation lost its permission. The records are already written (attempts counted,
-  // `last_attempt_at` stamped, all still owed), so nothing is lost by rejecting, and the rejection
-  // is what makes the heartbeat ledger record a failure.
-  if (settled.asked > 0 && settled.done === 0) {
-    throw new OwedRemovalsUnavailableError(records.length, settled.asked);
+  // There were records to work, none finished, and not merely because the run's own budget ran
+  // out: GitHub is down, rate-limiting from the first request, or the installation lost its
+  // permission, or the token could not be minted at all, or the superseded check could not run. A
+  // nightly job that cannot authenticate or reach GitHub must not read as healthy. The records
+  // are already written (`last_attempt_at` stamped, all still owed), so nothing is lost by
+  // rejecting, and the rejection is what makes the heartbeat ledger record a failure.
+  const unavailable = settled.owed.filter((o) => o.reason === "unavailable").length;
+  if (settled.done === 0 && unavailable > 0) {
+    throw new OwedRemovalsUnavailableError(records.length, settled.asked, unavailable);
   }
   return { ...settled, examined: records.length, skipped: false };
 }
