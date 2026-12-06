@@ -404,7 +404,7 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(prCreates(), r.log).toHaveLength(prsBefore);
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain("The upload credentials could not be obtained.");
-    expect(r.log).toContain("Nothing was changed in this clone");
+    expect(r.log).toContain("No commit was made, and nothing was sent to S3 or pushed to GitHub.");
     expect(r.log).toContain("run 'nemar dataset update' again");
     expect(s3Traffic()).toBe(trafficBefore);
     expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
@@ -457,7 +457,7 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(r.log).toContain("nemar-s3 could not be set up, so the data files have no remote.");
     // This stop, not the later guard for a clone with no usable remote.
     expect(r.log).not.toContain("no usable S3 remote");
-    expect(r.log).toContain("Nothing was changed in this clone");
+    expect(r.log).toContain("No commit was made, and nothing was sent to S3 or pushed to GitHub.");
     expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
     expect(cachedCredentials(out)).toEqual([]);

@@ -4043,15 +4043,16 @@ Examples:
         return;
       }
 
-      // Everything that can stop the update before it changes this clone is asked here, before
-      // the branch, the version bump and the commit: the upload credentials, the data remote and
-      // NEMAR's vouching for it. A stop here leaves the clone as it was, so running
-      // `nemar dataset update` again is the way to try again.
+      // Everything that can stop the update before it commits is asked here, before the branch,
+      // the version bump and the commit: the upload credentials, the data remote and NEMAR's
+      // vouching for it. A stop here makes no commit and sends or pushes nothing (setting up the
+      // remote may have recorded it locally), so running `nemar dataset update` again is the way
+      // to try again.
       const stopBeforeChange = (reason: string): never => {
         console.log(chalk.yellow(reason));
         console.log(
           chalk.yellow(
-            "  Nothing was changed in this clone, and nothing was sent to S3 or pushed to GitHub. Once the cause above is fixed, run 'nemar dataset update' again with the same title and description.",
+            "  No commit was made, and nothing was sent to S3 or pushed to GitHub. Once the cause above is fixed, run 'nemar dataset update' again with the same title and description.",
           ),
         );
         process.exit(1);
@@ -4082,7 +4083,7 @@ Examples:
             s3Spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
             // A refusal (403) is the backend's answer to a contributor without write access, who
             // opens the pull request without sending data. Anything else (a 5xx, no answer) is a
-            // failure to get an answer, and the update stops before it changes anything.
+            // failure to get an answer, and the update stops before it commits.
             if (credError instanceof ApiError && credError.statusCode === 403) {
               console.log(
                 chalk.yellow(
