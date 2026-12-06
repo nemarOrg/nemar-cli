@@ -52,6 +52,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_IMPORT_CRON } from "../src/services/auto-import";
+import { DERIVATIVE_STORE_CRON } from "../src/services/compute-derivatives";
 import { HELD_IMPORT_SWEEP_CRON } from "../src/services/import-release";
 import { MESH_SYNC_CRON } from "../src/services/mesh/cron";
 
@@ -213,11 +214,12 @@ const SWEEP_WIRING: Record<
   // private bucket, so it is production-only, absent from DEV_CRON_ALLOWLIST and self-fenced to exact
   // production; with the bucket unbound it does nothing, and it reads no switch.
   runComputeDerivativesCron: "prod-only",
-  // Card C2 of the floor-then-ICA plan (#2584, ADR 0148 decision 9): the derivative store's storing tick, a
-  // smaller keying-and-copy pass every 30 minutes so a large product is stored in hours. It copies into and
-  // deletes from the same private bucket, so it rides the 30-minute tick's production guard, is absent from
-  // DEV_CRON_ALLOWLIST and is self-fenced to exact production.
-  runComputeDerivativesTickCron: "tick-prod-only",
+  // ADR 0148 decision 9, as amended: the derivative store's storing pass, a stamp sync and a keying-and-copy
+  // pass in an invocation of their own every minute (production's "* * * * *"), off the 30-minute tick, whose
+  // D1 allowance other jobs share. It copies into and deletes from the same private bucket, so it is
+  // production-only there and absent from DEV_CRON_ALLOWLIST; it also refuses outside exact production on its
+  // own.
+  runComputeDerivativesStoreCron: "own-cron-prod-only",
   sweepBlockedBidsValidationRequests: "all-envs",
   // The MeSH mirror's sync: its download and parse run in an invocation of their own
   // (production's "20 5 * * *"), not in the daily or 30-minute tick, whose subrequest budgets
@@ -273,12 +275,14 @@ const SWEEP_WIRING: Record<
 const OWN_CRON_BRANCH: Record<string, string> = {
   runMeshSyncCron: "MESH_SYNC_CRON",
   sweepHeldImports: "HELD_IMPORT_SWEEP_CRON",
+  runComputeDerivativesStoreCron: "DERIVATIVE_STORE_CRON",
 };
 
 /** Each own-cron constant's value, imported from its module, for the trigger tests below. */
 const OWN_CRON_VALUE: Record<string, string> = {
   MESH_SYNC_CRON,
   HELD_IMPORT_SWEEP_CRON,
+  DERIVATIVE_STORE_CRON,
 };
 
 /** The committed triggers: production's `[triggers]` and staging's `[env.dev.triggers]`. */
