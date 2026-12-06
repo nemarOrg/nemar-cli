@@ -2238,6 +2238,7 @@ export function dataVerifiedPayload(
       ? {
           data_keys_missing: verified.missing.count,
           data_missing_digest: verified.missing.digest,
+          data_tree_digest: verified.missing.treeDigest,
         }
       : {}),
   };
@@ -2252,7 +2253,8 @@ export function dataVerifiedPayload(
 export interface DataVerified {
   commit: string;
   keys: number;
-  missing?: MissingKeySet;
+  /** The missing keys, and the digest of the whole tree's key set the check read. */
+  missing?: MissingKeySet & { treeDigest: string };
 }
 
 /** The availability a check found, in words: the share, the counts, and the 0% sentence. */
@@ -2590,7 +2592,14 @@ export async function finalizeImport(
     dataVerified = {
       commit: await headCommit(datasetPath),
       keys: backedKeys.length,
-      ...(gate.unbacked.length > 0 ? { missing: missingKeySetOf(gate.unbacked) } : {}),
+      ...(gate.unbacked.length > 0
+        ? {
+            missing: {
+              ...missingKeySetOf(gate.unbacked),
+              treeDigest: missingKeySetOf(treeKeys).digest,
+            },
+          }
+        : {}),
     };
   }
 

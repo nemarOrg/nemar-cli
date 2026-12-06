@@ -5,7 +5,6 @@
  * (`recoveryCovers`), and says why only an applied run is recorded.
  */
 
-import { createHash } from "node:crypto";
 import {
   type ContentRecoveryReport,
   type ContentRecoveryReportBody,
@@ -14,16 +13,20 @@ import {
 } from "../../shared/content-recovery-report.js";
 import { request } from "./api/client.js";
 import { isRouteNotFound } from "./api/errors.js";
+import type { KeyRecoveryOutcome } from "./content-recovery.js";
 import type { DatasetRecoveryOutcome } from "./fleet-content-recovery.js";
+import { keySetDigest } from "./key-set-digest.js";
+
+export { keySetDigest };
 
 /**
- * The digest of a set of annex keys: SHA-256 over the distinct keys, sorted by code unit, each
- * followed by a newline. An annex key holds no newline, so two different sets never share a text.
+ * Is this key one the SOURCE cannot give: reported `unrecoverable`, and not for a limit of ours?
+ * An unpinned object above 5 GB is `unrecoverable` to the recovery although the source holds it
+ * (`sourceHoldsUnproven`); ADR 0164 lists a mirror for what is "incomplete upstream, not on our
+ * side", so such a key is left out and can never be part of a gap a report covers.
  */
-export function keySetDigest(keys: Iterable<string>): string {
-  const hash = createHash("sha256");
-  for (const key of [...new Set(keys)].sort()) hash.update(`${key}\n`);
-  return hash.digest("hex");
+function isAbsentAtSource(k: KeyRecoveryOutcome): boolean {
+  return k.action === "unrecoverable" && k.sourceHoldsUnproven !== true;
 }
 
 /**
@@ -31,23 +34,28 @@ export function keySetDigest(keys: Iterable<string>): string {
  *  - a read-only run (no `--apply`), whose probe cannot tell a refusal from a failed read;
  *  - a dataset that could not be examined (`measured: false`): its zeros are not a measurement;
  *  - a dataset that is not an OpenNeuro mirror, which keeps the full gate.
- * The digest is of the keys the run reported `unrecoverable`, and of no other: a key whose copy
- * or probe `failed` is not a verdict about the source, so it is counted and left out of the set.
+ * The digest is of the keys the run reported `unrecoverable` from the source, and of no other: a
+ * key whose copy or probe `failed` is not a verdict about the source, so it is counted and left
+ * out of the set, and so is a key the source holds that the recovery could not prove.
  */
 export function recoveryReportBody(
   outcome: DatasetRecoveryOutcome,
   applied: boolean,
 ): ContentRecoveryReportBody | null {
   if (!applied || !outcome.measured || !isOpenNeuroMirrorId(outcome.datasetId)) return null;
-  const unrecoverable = outcome.keys.filter((k) => k.action === "unrecoverable").map((k) => k.key);
+  // Without the tree it measured, a report is bound to nothing and is not recorded.
+  if (!outcome.tree) return null;
+  const absent = outcome.keys.filter(isAbsentAtSource);
   return {
     applied: true,
     missing: outcome.missing,
     recovered: outcome.recovered,
-    unrecoverable: outcome.unrecoverable,
+    unrecoverable: absent.length,
     failed: outcome.failed,
-    unrecoverable_bytes: outcome.unrecoverableBytes,
-    unrecoverable_digest: keySetDigest(unrecoverable),
+    unrecoverable_bytes: absent.reduce((total, k) => total + k.size, 0),
+    unrecoverable_digest: keySetDigest(absent.map((k) => k.key)),
+    tree_keys: outcome.tree.count,
+    tree_digest: outcome.tree.digest,
   };
 }
 
@@ -108,7 +116,7 @@ export async function recordRecoveryReports(
       const report = await post(outcome.datasetId, body);
       recorded.push(outcome.datasetId);
       log(
-        `Recorded the recovery report of ${outcome.datasetId} (${report.reported_at} UTC): ${body.unrecoverable} key(s) unrecoverable from the source, ${body.recovered} recovered, ${body.failed} failed. An import's finalize registers this mirror with exactly those ${body.unrecoverable} key(s) missing (ADR 0164).`,
+        `Recorded the recovery report of ${outcome.datasetId} (${report.reported_at} UTC): ${body.unrecoverable} key(s) unrecoverable from the source, ${body.recovered} recovered, ${body.failed} failed${outcome.unrecoverable > body.unrecoverable ? `, ${outcome.unrecoverable - body.unrecoverable} held by the source and not provable here (not counted as missing at the source)` : ""}. An import's finalize registers this mirror with exactly those ${body.unrecoverable} key(s) missing (ADR 0164).`,
       );
     } catch (err) {
       failed.push(outcome.datasetId);

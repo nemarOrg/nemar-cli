@@ -775,23 +775,39 @@ describe("the approval's data gate", () => {
       "SHA256E-s200--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.edf",
       "SHA256E-s300--cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.edf",
     ];
+    /** The whole tree's keys: three the bucket backs (`seed` records 3 present) and `MISSING`. */
+    const TREE = [
+      ...MISSING,
+      "SHA256E-s1--1111111111111111111111111111111111111111111111111111111111111111.edf",
+      "SHA256E-s2--2222222222222222222222222222222222222222222222222222222222222222.edf",
+      "SHA256E-s3--3333333333333333333333333333333333333333333333333333333333333333.edf",
+    ];
     /** Finalize recorded its check with `MISSING` not backed: 3 keys present, 2 missing. */
     function partial(dataset = DATASET): void {
       db.run(
-        "UPDATE import_jobs SET data_keys_missing = ?, data_missing_digest = ? WHERE dataset_id = ?",
-        [MISSING.length, keySetDigest(MISSING), dataset],
+        "UPDATE import_jobs SET data_keys_missing = ?, data_missing_digest = ?, data_tree_digest = ? WHERE dataset_id = ?",
+        [MISSING.length, keySetDigest(MISSING), keySetDigest(TREE), dataset],
       );
     }
     /** An applied recovery run's report for `dataset`, of the keys it found unrecoverable. */
-    function recovered(unrecoverable: string[], dataset = DATASET): void {
+    function recovered(unrecoverable: string[], dataset = DATASET, tree = TREE): void {
       db.run(
         `INSERT INTO content_recovery_reports (dataset_id, missing, recovered, unrecoverable, failed,
-                                               unrecoverable_bytes, unrecoverable_digest)
-         VALUES (?, ?, 0, ?, 0, 500, ?)
+                                               unrecoverable_bytes, unrecoverable_digest,
+                                               tree_keys, tree_digest)
+         VALUES (?, ?, 0, ?, 0, 500, ?, ?, ?)
          ON CONFLICT(dataset_id) DO UPDATE SET
            unrecoverable = excluded.unrecoverable,
-           unrecoverable_digest = excluded.unrecoverable_digest`,
-        [dataset, unrecoverable.length, unrecoverable.length, keySetDigest(unrecoverable)],
+           unrecoverable_digest = excluded.unrecoverable_digest,
+           tree_keys = excluded.tree_keys, tree_digest = excluded.tree_digest`,
+        [
+          dataset,
+          unrecoverable.length,
+          unrecoverable.length,
+          keySetDigest(unrecoverable),
+          tree.length,
+          keySetDigest(tree),
+        ],
       );
     }
     const approve = (dataset = DATASET) =>
@@ -834,6 +850,16 @@ describe("the approval's data gate", () => {
       recovered([MISSING[0] as string]);
       await expectRefused(await approve(), id);
       recovered([MISSING[0] as string, "SHA256E-s9--dddd.edf"]);
+      await expectRefused(await approve(), id);
+    });
+
+    test("a mirror whose report is of another tree is refused: an earlier snapshot's recovery", async () => {
+      const id = seed();
+      partial();
+      // The same missing keys, in a tree of the same size that named another key.
+      recovered(MISSING, DATASET, [...TREE.slice(0, 4), "SHA256E-s9--eeee.edf"]);
+      await expectRefused(await approve(), id);
+      recovered(MISSING, DATASET, TREE.slice(0, 4));
       await expectRefused(await approve(), id);
     });
 

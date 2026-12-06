@@ -10,6 +10,12 @@
  * (`recoveryCovers`, shared/content-recovery-report.ts). One row per dataset; each applied run
  * replaces the last, and writes an audit row.
  *
+ * A report is an administrator's recorded statement of what a recovery run found, audited under
+ * their account, and NOT proof that the run happened: the server cannot re-run a recovery, and it
+ * checks only the shape, that the dataset is a mirror, and (at the gate) that the reported set and
+ * tree are the ones finalize finds. What keeps a wrong statement from publishing whole content as
+ * missing is that the rule is equality with the bucket's own gap, not the report alone.
+ *
  * Only a mirror has one: a dataset whose id is in the `on` band AND whose `source` is
  * `openneuro` (ADR 0164). Every other dataset keeps the full gate, so a report for one is
  * refused (`not_mirror`) and never stored.
@@ -70,14 +76,15 @@ export function registerImportRecoveryReportRoutes(admin: AdminRouter): void {
       c.env.DB.prepare(
         `INSERT INTO content_recovery_reports
            (dataset_id, reported_at, reported_by, missing, recovered, unrecoverable, failed,
-            unrecoverable_bytes, unrecoverable_digest)
-         VALUES (?, datetime('now'), ?, ?, ?, ?, ?, ?, ?)
+            unrecoverable_bytes, unrecoverable_digest, tree_keys, tree_digest)
+         VALUES (?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(dataset_id) DO UPDATE SET
            reported_at = excluded.reported_at, reported_by = excluded.reported_by,
            missing = excluded.missing, recovered = excluded.recovered,
            unrecoverable = excluded.unrecoverable, failed = excluded.failed,
            unrecoverable_bytes = excluded.unrecoverable_bytes,
-           unrecoverable_digest = excluded.unrecoverable_digest`,
+           unrecoverable_digest = excluded.unrecoverable_digest,
+           tree_keys = excluded.tree_keys, tree_digest = excluded.tree_digest`,
       ).bind(
         datasetId,
         admin.id,
@@ -87,6 +94,8 @@ export function registerImportRecoveryReportRoutes(admin: AdminRouter): void {
         body.failed,
         body.unrecoverable_bytes,
         body.unrecoverable_digest,
+        body.tree_keys,
+        body.tree_digest,
       ),
       auditLogStatement(c.env.DB, {
         userId: admin.id,
@@ -100,6 +109,8 @@ export function registerImportRecoveryReportRoutes(admin: AdminRouter): void {
           failed: body.failed,
           unrecoverable_bytes: body.unrecoverable_bytes,
           unrecoverable_digest: body.unrecoverable_digest,
+          tree_keys: body.tree_keys,
+          tree_digest: body.tree_digest,
         }),
       }),
     ]);

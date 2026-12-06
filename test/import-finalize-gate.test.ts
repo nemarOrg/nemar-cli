@@ -232,6 +232,9 @@ describe.skipIf(!awsInstalled)("the finalize publish gate", () => {
       failed: 0,
       unrecoverable_bytes: 500,
       unrecoverable_digest: keySetDigest(unrecoverable),
+      // The tree the run measured: this one, unless a case says otherwise.
+      tree_keys: treeKeys.size,
+      tree_digest: keySetDigest(treeKeys),
     });
     const at = (datasetId: string) => ({ bucket: BUCKET, datasetId, manifestItems: 3 });
 
@@ -289,10 +292,28 @@ describe.skipIf(!awsInstalled)("the finalize publish gate", () => {
         const gate = treeGate(treeKeys, existing, at(ID), reportOf(ID, reported));
         expect(gate.ok, JSON.stringify(reported)).toBe(false);
         expect(gate.message).toContain(
-          `reported ${reported.length} key(s) unrecoverable, which is not this set of 2`,
+          `reported ${reported.length} key(s) unrecoverable in a tree of 4, which is not this set of 2 in this tree of 4`,
         );
         expect(gate.message).toStartWith(DATA_AVAILABILITY_MARKER);
       }
+    }, 60_000);
+
+    test("a report of another tree is refused: an earlier snapshot's recovery does not cover this one", async () => {
+      const existing = await gapped();
+      const covering = reportOf(ID, [keys.b, keys.c]);
+      // The same missing keys, reported when the tree named one key fewer, or another key.
+      const earlier = [...treeKeys].filter((k) => k !== URL_KEY);
+      for (const tree of [earlier, [...earlier, "SHA256E-s9--replaced.edf"]]) {
+        const gate = treeGate(treeKeys, existing, at(ID), {
+          ...covering,
+          tree_keys: tree.length,
+          tree_digest: keySetDigest(tree),
+        });
+        expect(gate.ok, String(tree.length)).toBe(false);
+        expect(gate.message).toContain(`in a tree of ${tree.length}, which is not this set of 2`);
+      }
+      // The control: the same report with this tree passes.
+      expect(treeGate(treeKeys, existing, at(ID), covering).ok).toBe(true);
     }, 60_000);
 
     test("a mirror with no key present passes at 0% and says no data is available from the source", async () => {

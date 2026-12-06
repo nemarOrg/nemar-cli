@@ -267,6 +267,8 @@ describe.skipIf(!awsInstalled)("finalizeImport and a mirror's gap after content 
   function outcomeOf(
     fx: Fixture,
     keys: Array<{ key: string; size: number; action: "unrecoverable" | "failed" | "recovered" }>,
+    /** The tree the run measured, when it is not this fixture's. */
+    tree?: { count: number; digest: string },
   ): DatasetRecoveryOutcome {
     const count = (action: string) => keys.filter((k) => k.action === action).length;
     const bytes = (action: string) =>
@@ -282,6 +284,7 @@ describe.skipIf(!awsInstalled)("finalizeImport and a mirror's gap after content 
       unrecoverable: count("unrecoverable"),
       unrecoverableBytes: bytes("unrecoverable"),
       failed: count("failed"),
+      tree: tree ?? { count: 2, digest: keySetDigest([fx.first, fx.second]) },
       keys: keys.map((k) => ({
         ...k,
         ...(k.action === "failed" ? { detail: "the source could not be probed (timed out)" } : {}),
@@ -354,13 +357,14 @@ describe.skipIf(!awsInstalled)("finalizeImport and a mirror's gap after content 
   const job = (id: string) =>
     db
       .query(
-        "SELECT data_verified_commit, data_verified_keys, data_keys_missing, data_missing_digest FROM import_jobs WHERE dataset_id = ?",
+        "SELECT data_verified_commit, data_verified_keys, data_keys_missing, data_missing_digest, data_tree_digest FROM import_jobs WHERE dataset_id = ?",
       )
       .get(id) as {
       data_verified_commit: string | null;
       data_verified_keys: number | null;
       data_keys_missing: number | null;
       data_missing_digest: string | null;
+      data_tree_digest: string | null;
     };
 
   /** The keys origin's git-annex branch records present at `nemar-s3`. */
@@ -423,6 +427,7 @@ describe.skipIf(!awsInstalled)("finalizeImport and a mirror's gap after content 
     expect(row.data_verified_keys).toBe(1);
     expect(row.data_keys_missing).toBe(1);
     expect(row.data_missing_digest).toBe(keySetDigest([fx.second]));
+    expect(row.data_tree_digest).toBe(keySetDigest([fx.first, fx.second]));
     // And the approval's data gate, reading that row, does not refuse the mirror.
     expect(await importDataUnverified(realD1(db), fx.id)).toBe(false);
   }, 240_000);
@@ -467,9 +472,37 @@ describe.skipIf(!awsInstalled)("finalizeImport and a mirror's gap after content 
     const run = await finalize(fx, [item(fx, fx.first), item(fx, fx.second)]);
     expect(run.code, run.all).toBe(1);
     expect(run.all).toContain(`${DATA_AVAILABILITY_MARKER} 0.0% of data keys available.`);
-    expect(run.all).toContain("reported 1 key(s) unrecoverable, which is not this set of 2");
+    expect(run.all).toContain(
+      "reported 1 key(s) unrecoverable in a tree of 2, which is not this set of 2 in this tree of 2",
+    );
     expect(await annexHead(fx)).toBe(before);
     expect(job(fx.id).data_verified_commit).toBeNull();
+  }, 240_000);
+
+  test("a recovery of an earlier snapshot's tree does not cover this one", async () => {
+    const fx = await mirror("on099987", ["first"]);
+    const before = await annexHead(fx);
+    // The same key reported unrecoverable, when the tree named another key beside it.
+    const earlier = [
+      fx.second,
+      "SHA256E-s150--0000000000000000000000000000000000000000000000000000000000000000.edf",
+    ];
+    expect(
+      await recordReport(
+        outcomeOf(fx, [{ key: fx.second, size: 250, action: "unrecoverable" }], {
+          count: 2,
+          digest: keySetDigest(earlier),
+        }),
+      ),
+    ).toBe(200);
+    const run = await finalize(fx, [item(fx, fx.first)]);
+    await expectRefused(
+      fx,
+      run,
+      before,
+      `${DATA_AVAILABILITY_MARKER} 50.0% of data keys available.`,
+    );
+    expect(run.all).toContain("in a tree of 2, which is not this set of 1 in this tree of 2");
   }, 240_000);
 
   test("a report that cannot be read lets nothing through, and the refusal keeps the gate's line", async () => {

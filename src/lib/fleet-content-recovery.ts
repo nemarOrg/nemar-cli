@@ -40,6 +40,7 @@ import {
 } from "./fleet-key-registration.js";
 import { runCommand } from "./git-annex/run-command.js";
 import { listAnnexedKeys } from "./git-annex/transfer.js";
+import { keySetDigest } from "./key-set-digest.js";
 import { isKeyPresentAtDeclaredSize } from "./s3-server-copy.js";
 
 const DATASET_ID_RE = /^[a-z]{2}[0-9]{6}$/;
@@ -248,6 +249,12 @@ export interface DatasetRecoveryOutcome {
   unrecoverableBytes: number;
   failed: number;
   keys: KeyRecoveryOutcome[];
+  /**
+   * The tree that was measured: how many distinct annexed keys it names and the digest of that
+   * set (`keySetDigest`). A recovery report is bound to it (ADR 0164), so it is set only on a
+   * measured outcome.
+   */
+  tree?: { count: number; digest: string };
   error?: string;
 }
 
@@ -349,7 +356,8 @@ export async function recoverDatasetContent(
     const missingKeys = [...keyPaths.keys()].filter(
       (key) => !isKeyPresentAtDeclaredSize(key, held),
     );
-    if (missingKeys.length === 0) return tally(datasetId, [], []);
+    const tree = { count: keyPaths.size, digest: keySetDigest(keyPaths.keys()) };
+    if (missingKeys.length === 0) return { ...tally(datasetId, [], []), tree };
 
     const pins = await readPinnedSources(datasetPath, missingKeys);
     // Always list upstream for an imported dataset, even when every key has a
@@ -400,7 +408,7 @@ export async function recoverDatasetContent(
         return outcome;
       },
     );
-    return tally(datasetId, planned, outcomes);
+    return { ...tally(datasetId, planned, outcomes), tree };
   } catch (error) {
     // Anything thrown in here -- a failed pin read, an upstream listing that
     // refused, a truncated cat-file -- means the dataset was not measured. Its

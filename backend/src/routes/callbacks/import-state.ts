@@ -54,6 +54,8 @@ export interface ImportStateBody {
    */
   data_keys_missing?: number;
   data_missing_digest?: string;
+  /** Digest of the whole tree's annexed key set the check read: a report covers one tree. */
+  data_tree_digest?: string;
 }
 
 /** A full commit id, lower-case hex, as git and GitHub name it. */
@@ -106,8 +108,9 @@ export function validateImportStateBody(body: unknown): string | null {
   }
   const hasMissing = b.data_keys_missing !== undefined;
   const hasDigest = b.data_missing_digest !== undefined;
-  if (hasMissing !== hasDigest) {
-    return "data_keys_missing and data_missing_digest are sent together";
+  const hasTree = b.data_tree_digest !== undefined;
+  if (hasMissing !== hasDigest || hasMissing !== hasTree) {
+    return "data_keys_missing, data_missing_digest and data_tree_digest are sent together";
   }
   if (hasMissing && !hasCommit) {
     return "data_keys_missing is sent only with the data check (data_verified_commit)";
@@ -125,6 +128,12 @@ export function validateImportStateBody(body: unknown): string | null {
     (typeof b.data_missing_digest !== "string" || !KEY_SET_DIGEST_RE.test(b.data_missing_digest))
   ) {
     return "data_missing_digest must be a SHA-256 in lower-case hex";
+  }
+  if (
+    hasTree &&
+    (typeof b.data_tree_digest !== "string" || !KEY_SET_DIGEST_RE.test(b.data_tree_digest))
+  ) {
+    return "data_tree_digest must be a SHA-256 in lower-case hex";
   }
   return null;
 }
@@ -177,16 +186,23 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
     if (
       status !== "preparing" &&
       body.data_keys_missing !== undefined &&
-      body.data_missing_digest !== undefined
+      body.data_missing_digest !== undefined &&
+      body.data_tree_digest !== undefined &&
+      body.data_verified_keys !== undefined
     ) {
       let allowed: boolean;
       try {
         allowed =
           body.source === "openneuro" &&
-          (await partialDataCheckAllowed(c.env.DB, body.dataset_id, {
-            count: body.data_keys_missing,
-            digest: body.data_missing_digest,
-          }));
+          (await partialDataCheckAllowed(
+            c.env.DB,
+            body.dataset_id,
+            { count: body.data_keys_missing, digest: body.data_missing_digest },
+            {
+              count: body.data_verified_keys + body.data_keys_missing,
+              digest: body.data_tree_digest,
+            },
+          ));
       } catch (err) {
         console.error(`[import-state] recovery-report read failed for ${body.dataset_id}:`, err);
         return c.json({ error: "Failed to record import state" }, 500);
@@ -194,7 +210,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
       if (!allowed) {
         return c.json(
           {
-            error: `The data check of ${body.dataset_id} names ${body.data_keys_missing} missing key(s) that no content-recovery report on record covers. Only an OpenNeuro mirror may register with missing keys, and only the keys an applied recovery run reported unrecoverable (ADR 0164): run nemar admin rework annex content-recovery ${body.dataset_id} --apply, then finalize again.`,
+            error: `The data check of ${body.dataset_id} names ${body.data_keys_missing} missing key(s) that no content-recovery report on record covers. Only an OpenNeuro mirror may register with missing keys, and only the keys an applied recovery run of the same tree reported unrecoverable (ADR 0164): run nemar admin rework annex content-recovery ${body.dataset_id} --apply, then finalize again.`,
             code: DATA_UNVERIFIED,
           },
           409,
@@ -308,7 +324,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
           `UPDATE import_jobs
               SET data_verified_at = datetime('now'), data_verified_commit = ?,
                   data_verified_keys = ?, data_keys_missing = ?, data_missing_digest = ?,
-                  updated_at = datetime('now')
+                  data_tree_digest = ?, updated_at = datetime('now')
             WHERE dataset_id = ? AND status != 'rolled_back'`,
         )
           .bind(
@@ -316,6 +332,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
             body.data_verified_keys,
             body.data_keys_missing ?? null,
             body.data_missing_digest ?? null,
+            body.data_tree_digest ?? null,
             body.dataset_id,
           )
           .run();

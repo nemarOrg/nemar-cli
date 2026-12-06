@@ -108,9 +108,10 @@ export type TreeGate =
     }
   | { ok: false; unbacked: string[]; available: number; message: string };
 
-/** The availability a tree check found, as finalize reports it: what is missing, by count and set. */
-export function missingKeySetOf(unbacked: readonly string[]): MissingKeySet {
-  return { count: unbacked.length, digest: keySetDigest(unbacked) };
+/** A set of annex keys by count and digest: the missing keys of a check, or the whole tree's. */
+export function missingKeySetOf(keys: Iterable<string>): MissingKeySet {
+  const distinct = new Set(keys);
+  return { count: distinct.size, digest: keySetDigest(distinct) };
 }
 
 /**
@@ -140,9 +141,10 @@ export function missingKeySetOf(unbacked: readonly string[]): MissingKeySet {
  * available, 0% included, once content recovery has been attempted and has reported what it
  * cannot get. That is decided from the record, never from an error text: the keys the bucket
  * cannot back must be EXACTLY the set an applied recovery run reported unrecoverable
- * (`recoveryCovers`). A mirror with no report, a report of another set (a key recovery never
- * reached, one whose copy failed, one that went missing since), and every dataset that is not a
- * mirror, are refused as before. A passed gap is returned in `unbacked`: the caller registers only
+ * (`recoveryCovers`), in a run that measured a tree of exactly these keys. A mirror with no
+ * report, a report of another set (a key recovery never reached, one whose copy failed, one that
+ * went missing since), a report of another tree (an earlier snapshot's), and every dataset that is
+ * not a mirror, are refused as before. A passed gap is returned in `unbacked`: the caller registers only
  * the keys that have an object and records the availability.
  *
  * `existing` is the listing of `s3://<bucket>/<datasetId>/objects/`; `manifestItems` is how many
@@ -177,7 +179,7 @@ export function treeGate(
     const available = dataAvailability({ annexed: [...treeKeys], missingContent: unbacked });
     const percent = `${(available * 100).toFixed(1)}%`;
     const mirror = isOpenNeuroMirrorId(at.datasetId);
-    if (mirror && recoveryCovers(recovery, missingKeySetOf(unbacked))) {
+    if (mirror && recoveryCovers(recovery, missingKeySetOf(unbacked), missingKeySetOf(treeKeys))) {
       const present = treeKeys.size - unbacked.length;
       return {
         ok: true,
@@ -199,7 +201,7 @@ export function treeGate(
     const mirrorRule = !mirror
       ? "Every annexed key must have an object before a dataset registers."
       : recovery
-        ? `The content recovery recorded on ${recovery.reported_at} UTC reported ${recovery.unrecoverable} key(s) unrecoverable, which is not this set of ${unbacked.length}: an OpenNeuro mirror registers with missing keys only when they are exactly the keys an applied recovery run reported unrecoverable (ADR 0164).`
+        ? `The content recovery recorded on ${recovery.reported_at} UTC reported ${recovery.unrecoverable} key(s) unrecoverable in a tree of ${recovery.tree_keys}, which is not this set of ${unbacked.length} in this tree of ${treeKeys.size}: an OpenNeuro mirror registers with missing keys only when they are exactly the keys an applied recovery run of this tree reported unrecoverable (ADR 0164).`
         : "No content recovery is recorded for it: an OpenNeuro mirror registers with missing keys only after an applied recovery run has reported them unrecoverable (ADR 0164).";
     return {
       ok: false,
