@@ -1906,11 +1906,12 @@ export async function copyAnnexedToRemote(args: {
     listing = first;
   }
 
-  // Keys this run asked git-annex to send: the once-per-run bound.
+  // Keys this run asked git-annex to send: the once-per-run bound. Paths are resolved with keys
+  // read after the copy, so a path annexed while the run went on is bound like any other.
   const sentKeys = new Set<string>();
-  const noteSent = (paths: Iterable<string>) => {
+  const noteSent = (paths: Iterable<string>, keys: ReadonlyMap<string, string>) => {
     for (const path of paths) {
-      const key = keysNow.get(path);
+      const key = keys.get(path);
       if (key !== undefined) sentKeys.add(key);
     }
   };
@@ -2014,10 +2015,12 @@ export async function copyAnnexedToRemote(args: {
       jobs: args.jobs,
       credentialSession,
     });
-    noteSent(copy.attemptedPaths);
     if (!copy.success) {
       return { status: "copy_failed", error: copy.error ?? "Failed to copy to remote" };
     }
+    const keysAfterCopy = await readKeys();
+    if ("outcome" in keysAfterCopy) return keysAfterCopy.outcome;
+    noteSent(copy.attemptedPaths, keysAfterCopy.keys);
     attempted += pending.length;
     confirmed += copy.filesCopied;
     sent += copy.filesSent;
@@ -2039,7 +2042,7 @@ export async function copyAnnexedToRemote(args: {
       }
       resentNow = check.filesSent;
       resent += check.filesSent;
-      noteSent(check.sentPaths);
+      noteSent(check.sentPaths, keysAfterCopy.keys);
       recordedOutput = check.output;
 
       if (recordedNoLocal.length > 0) {

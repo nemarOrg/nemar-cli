@@ -571,6 +571,58 @@ describe("copyAnnexedToRemote: every annexed file must be recorded at the remote
     expect(await listAnnexedPaths(dir, REMOTE)).toEqual(new Set(["a.edf", "b.edf"]));
   });
 
+  test("a file annexed while the run goes on is sent at most once, like any other", async () => {
+    // The file is annexed after the keys were first read and before the location log is
+    // reconciled, so it is pending and sent. The store then shortens its object before every
+    // later listing; the once-per-key bound must cover it, so it is sent once and the run fails.
+    // RUNAWAY stops the shortening, so a missing bound ends in a second send, not a hang.
+    const { dir, store, targets } = await dataset("annexed-meanwhile", {
+      "a.edf": 3_000,
+      "b.edf": 3_000,
+    });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    expect((await step(dir, targets)).status).toBe("ok");
+    const list = directoryInventory(dir, REMOTE);
+    const RUNAWAY = 5;
+    let listings = 0;
+    let sendsSeen = 0;
+    const outcome = await copyAnnexedToRemote({
+      absolutePath: dir,
+      remote: REMOTE,
+      addTargets: [],
+      dataFiles: targets,
+      jobs: 2,
+      inventory: async (...args) => {
+        listings += 1;
+        if (listings === 1) {
+          writeFile(dir, "late.edf", 3_000);
+          expect((await gitAnnexAdd(dir, ["late.edf"])).success).toBe(true);
+        } else if (listings <= RUNAWAY) {
+          const key = (await run(["git", "annex", "lookupkey", "late.edf"], dir)).stdout.trim();
+          chmodTreeWritable(store);
+          for (const entry of readdirSync(store, { withFileTypes: true, recursive: true })) {
+            if (!entry.isFile() || entry.name !== key) continue;
+            const path = join(entry.parentPath, entry.name);
+            if (readFileSync(path).length === 3_000) sendsSeen += 1;
+            writeFileSync(path, "short");
+          }
+        }
+        return list(...args);
+      },
+    });
+    expect(sendsSeen).toBe(1);
+    expect(outcome).toMatchObject({ status: "size_check_failed" });
+    if (outcome.status !== "size_check_failed") throw new Error("unreachable");
+    expect(outcome.wrongSize.map((f) => f.path)).toEqual(["late.edf"]);
+  });
+
   test("a file whose content is not in this repository is called what it is, not retried forever", async () => {
     // Guards `notLocal`. `git annex copy` skips, silently and with exit 0, a path whose
     // content was dropped or never fetched, so the step ends "incomplete" and the old
