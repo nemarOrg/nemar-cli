@@ -53,8 +53,14 @@ import {
 } from "../../services/email";
 import { applyEmailVerification } from "../../services/email-verification";
 import { isNonProductionEnv } from "../../services/environment";
-import { removeCollaborator } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
+import {
+  ACCOUNT_REMOVAL_LIMITS,
+  type SettleResult,
+  openOwedRemovals,
+  owedStatementsForAccount,
+  settleOwedRemovals,
+} from "../../services/github-removals-owed";
 import { emailFieldSchema, normalizeGithubHandle, normalizeOrcid } from "../../services/identity";
 import { loadEmailPreferences, saveEmailPreferences } from "../../services/mail-preferences";
 import { oidcEndStatements } from "../../services/oidc-cascade";
@@ -359,6 +365,29 @@ const REVOCABLE_USER_COLUMNS =
   "id, username, email, github_username, status, role, aws_iam_username, aws_access_key_id_encrypted";
 
 /**
+ * The GitHub half of ending an account, after the NEMAR-side rows are gone: do the work of the
+ * account's open `github_removals_owed` records under the bounds an administrator can wait for.
+ * Never throws: a failure to read the records leaves all of them owed, which is what they are for.
+ */
+async function endGithubAccess(
+  env: Bindings,
+  db: D1Database,
+  userId: number,
+  label: string,
+): Promise<SettleResult> {
+  try {
+    const owed = await openOwedRemovals(db, userId);
+    return await settleOwedRemovals(env, db, owed, {
+      limits: ACCOUNT_REMOVAL_LIMITS,
+      by: "request",
+    });
+  } catch (error) {
+    console.error(`GitHub removals for ${label} not attempted (they stay owed):`, error);
+    return { done: 0, owed: [] };
+  }
+}
+
+/**
  * Shared revocation for POST /admin/revoke/:username and
  * POST /admin/revoke/by-id/:id. Callers have already 404'd on a missing row;
  * everything else — the self-revoke guard, the already-revoked 409, the
@@ -581,48 +610,28 @@ async function finalizeRevocation(
   // fail this revocation, and a partner that fails leaves the account revoked (the tick retries).
   deferLogoutDelivery(c.env, user.id, backgroundOf(c));
 
-  // Remove from every dataset repo they touch: collaborator grants
-  // (dataset_collaborators) UNION repos they own (datasets.owner_user_id).
-  // Owner-owned repos were previously never removed (epic #713 gap).
-  const collaborations = await db
-    .prepare(
-      `SELECT d.github_repo FROM dataset_collaborators dc JOIN datasets d ON dc.dataset_id = d.id WHERE dc.user_id = ?
-       UNION
-       SELECT github_repo FROM datasets WHERE owner_user_id = ?`,
-    )
-    .bind(user.id, user.id)
-    .all<{ github_repo: string | null }>();
+  // What the account holds on datasets ends next, NEMAR-side first: the collaborator rows and the
+  // upload permissions are deleted in one batch, together with one `github_removals_owed` record
+  // per repository the account touches (its collaborator grants, and the repositories it owns).
+  // GitHub is asked only after that commits. The order is load-bearing: the GitHub loop is the
+  // slow, fallible part (hundreds of repositories, a subrequest ceiling, a client that may hang
+  // up), and it must never be what keeps NEMAR-side access. What it does not finish is on the
+  // record and is finished later (services/github-removals-owed.ts).
+  //
+  // Outside the cascade batch above, as before: a failure here answers 500 with the account
+  // already `revoked` (#2929 is that residual; this narrows it to the one batch below).
+  await db.batch([
+    // First: they read the rows the next statement deletes.
+    ...owedStatementsForAccount(db, user.id, user.github_username, "revoke"),
+    db.prepare("DELETE FROM dataset_collaborators WHERE user_id = ?").bind(user.id),
+    db.prepare("DELETE FROM user_s3_permissions WHERE user_id = ?").bind(user.id),
+  ]);
 
-  let reposRemoved = 0;
-  const failedRemovals: string[] = [];
-  // A web/ORCID account can hold no GitHub collaboration at all -- the handle
-  // IS the grant -- so with no handle there is nothing to call GitHub about,
-  // and calling it with an empty login would DELETE a nonsense URL.
-  const githubHandle = user.github_username;
-  if (githubHandle) {
-    for (const collab of collaborations.results || []) {
-      if (collab.github_repo) {
-        // Extract repo name with defensive check
-        const parts = collab.github_repo.split("/");
-        if (parts.length !== 2 || !parts[1]) {
-          console.error(`Invalid github_repo format: ${collab.github_repo}`);
-          failedRemovals.push(collab.github_repo);
-          continue;
-        }
-        const repoName = parts[1];
-        try {
-          await removeCollaborator(repoName, githubHandle, await getDatasetsToken(c.env));
-          reposRemoved++;
-        } catch (error) {
-          console.error(`Failed to remove from ${collab.github_repo}:`, error);
-          failedRemovals.push(collab.github_repo);
-        }
-      }
-    }
-  }
-
-  // Clear their collaborator records
-  await db.prepare("DELETE FROM dataset_collaborators WHERE user_id = ?").bind(user.id).run();
+  // The GitHub work: remove the collaborator and cancel every invitation (an open invitation is a
+  // grant not yet used). Bounded, and it never fails a revocation. A web/ORCID account with no
+  // handle and no recorded GitHub id wrote no record, so GitHub is not asked at all.
+  const github = await endGithubAccess(c.env, db, user.id, label);
+  const reposRemoved = github.done;
 
   // Send revocation email
   let emailSent = false;
@@ -642,9 +651,6 @@ async function finalizeRevocation(
     console.error("Failed to send revocation email:", error);
   }
 
-  // Clear S3 permissions
-  await db.prepare("DELETE FROM user_s3_permissions WHERE user_id = ?").bind(user.id).run();
-
   // Audit log (non-blocking). By this point tokens, IAM credentials, GitHub
   // collaborations, S3 permissions, `status` and `service_access` have all
   // already been changed and cannot be rolled back — a throwing audit insert
@@ -663,7 +669,7 @@ async function finalizeRevocation(
       details: JSON.stringify({
         revoked_by: adminUser.username,
         repos_removed: reposRemoved,
-        failed_removals: failedRemovals,
+        owed: github.owed,
         email_sent: emailSent,
         iam_revoked: iamRevoked,
         iam_cleanup_reason: iam.kind === "pending" ? iam.reason : undefined,
@@ -722,7 +728,7 @@ async function finalizeRevocation(
           ? "Most IAM resources cleaned up. Review steps for any remaining items."
           : "User can still upload/download S3 data until manual cleanup completes",
         repos_removed: reposRemoved,
-        failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
+        owed: github.owed.length > 0 ? github.owed : undefined,
         email_sent: emailSent,
         iam_revoked: iamRevoked,
       },
@@ -739,7 +745,7 @@ async function finalizeRevocation(
       status: "revoked",
     },
     repos_removed: reposRemoved,
-    failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
+    owed: github.owed.length > 0 ? github.owed : undefined,
     email_sent: emailSent,
     iam_revoked: iamRevoked,
   });
@@ -1762,38 +1768,46 @@ export function registerUsersRoutes(admin: AdminRouter): void {
       }
     }
 
-    // Best-effort GitHub collaborator removal (mirrors revoke). Uses the captured
-    // github_username because masking nulls it below.
-    let reposRemoved = 0;
-    const failedRemovals: string[] = [];
-    if (originalGithub) {
-      // Non-fatal: if the lookup itself fails (D1 hiccup) skip GitHub cleanup. The
-      // batch below still clears the dataset_collaborators rows, and the tombstone
-      // must not be blocked by a best-effort step.
-      let collaborations: { results: { github_repo: string | null }[] | null } = { results: [] };
+    // The GitHub work this delete leaves is recorded BEFORE the tombstone, for the reason the IAM
+    // record is: the tombstone's batch deletes the collaborator rows and masks the handle, so a
+    // record written after it would have nothing to read. One `github_removals_owed` record per
+    // repository the account touches, with the handle captured above. If the records cannot be
+    // written the delete stops here with the row intact, and a retry is clean (an open record is
+    // never written twice). The tombstone's own batch is not touched, and stays this route's
+    // first batch: the statements run one by one, and a failure withdraws what the first wrote.
+    const withdrawOwedRecords = async () => {
+      // The account still stands with its grants, so nothing is owed yet: withdraw the records
+      // this call wrote and nothing has worked on. Best-effort; one left behind only removes
+      // GitHub access early, and the retry of this delete writes none twice.
       try {
-        collaborations = await db
+        await db
           .prepare(
-            `SELECT d.github_repo FROM dataset_collaborators dc JOIN datasets d ON dc.dataset_id = d.id WHERE dc.user_id = ?
-           UNION
-           SELECT github_repo FROM datasets WHERE owner_user_id = ?`,
+            "DELETE FROM github_removals_owed WHERE user_id = ? AND source = 'delete' AND done_at IS NULL AND attempts = 0",
           )
-          .bind(id, id)
-          .all<{ github_repo: string | null }>();
-      } catch (error) {
-        console.error(`[delete-user] collaborations lookup failed for id=${id}:`, error);
+          .bind(id)
+          .run();
+      } catch (cleanupError) {
+        console.error(
+          `[delete-user] owed GitHub records not withdrawn for id=${id}:`,
+          cleanupError,
+        );
       }
-      for (const collab of collaborations.results || []) {
-        const repoName = collab.github_repo?.split("/")[1];
-        if (!repoName) continue;
-        try {
-          await removeCollaborator(repoName, originalGithub, await getDatasetsToken(c.env));
-          reposRemoved++;
-        } catch (error) {
-          console.error(`[delete-user] failed to remove from ${collab.github_repo}:`, error);
-          if (collab.github_repo) failedRemovals.push(collab.github_repo);
-        }
+    };
+    try {
+      for (const statement of owedStatementsForAccount(db, id, originalGithub, "delete")) {
+        await statement.run();
       }
+    } catch (error) {
+      console.error(`[delete-user] GitHub removal records not written for id=${id}:`, error);
+      await withdrawOwedRecords();
+      return c.json(
+        {
+          error:
+            "The GitHub removals this delete owes could not be recorded; user was NOT deleted. Retry or contact an operator.",
+          detail: errorMessage(error),
+        },
+        500,
+      );
     }
 
     // PII mask + tombstone + credential revocation: one transaction, shared with the scheduled
@@ -1807,6 +1821,7 @@ export function registerUsersRoutes(admin: AdminRouter): void {
       ({ tokensRevoked, sessionsRevoked } = await tombstoneUserCascade(db, id, originalEmail));
     } catch (error) {
       console.error(`[delete-user] tombstone batch failed for id=${id}:`, error);
+      await withdrawOwedRecords();
       return c.json(
         {
           error:
@@ -1820,6 +1835,12 @@ export function registerUsersRoutes(admin: AdminRouter): void {
     // The clients that registered a logout address were queued inside the tombstone's batch; the first
     // attempt is made after the response, and the tick retries what it leaves.
     deferLogoutDelivery(c.env, id, backgroundOf(c));
+
+    // The NEMAR-side grants are gone with the tombstone; now GitHub (mirrors revoke): remove the
+    // collaborator and cancel every invitation, bounded, never failing the delete. What is not
+    // finished stays on the record.
+    const github = await endGithubAccess(c.env, db, id, `id=${id}`);
+    const reposRemoved = github.done;
 
     // Audit log (audit_log.user_id has no cascade, so the row survives). resource_id
     // is the non-PII integer id and details carries NO original username/email —
@@ -1839,6 +1860,8 @@ export function registerUsersRoutes(admin: AdminRouter): void {
           tokens_revoked: tokensRevoked,
           sessions_revoked: sessionsRevoked,
           repos_removed: reposRemoved,
+          // Repository names and reasons only: never a login.
+          owed: github.owed,
           masked: true,
         }),
       }).run();
@@ -1858,7 +1881,7 @@ export function registerUsersRoutes(admin: AdminRouter): void {
         collaborators_cleared: true,
         s3_perms_cleared: true,
         github_repos_removed: reposRemoved,
-        failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
+        owed: github.owed.length > 0 ? github.owed : undefined,
         iam_warning: iamWarning ?? undefined,
         iam_cleanup_pending_id: iamPendingId ?? undefined,
         iam_cleanup_note: iamCleanupNote ?? undefined,
