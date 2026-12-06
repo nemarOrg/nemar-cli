@@ -10,7 +10,7 @@
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
-import { recoveryCovers } from "../../shared/content-recovery-report";
+import { keySetDigestWeb, recoveryCovers } from "../../shared/content-recovery-report";
 import { keySetDigest, recoveryReportBody } from "../../src/lib/content-recovery-report";
 import type { DatasetRecoveryOutcome } from "../../src/lib/fleet-content-recovery";
 import { dataVerifiedPayload } from "../../src/lib/import-openneuro";
@@ -18,6 +18,12 @@ import { adminRoutes } from "../src/routes/admin";
 import { RECOVERY_REPORT_AUDIT_ACTION } from "../src/routes/admin/import-recovery-report";
 import { validateImportStateBody } from "../src/routes/callbacks/import-state";
 import webhooks from "../src/routes/webhooks";
+import { computeVersionIntegrity } from "../src/services/import-integrity";
+import {
+  decideRetryAction,
+  judgedIntegrity,
+  reclassifyCompleteRows,
+} from "../src/services/import-retry";
 import { hashApiKey } from "../src/services/token";
 import { validateImportStateBodyAtDev } from "./fixtures/import-state-dev/validator";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -33,6 +39,9 @@ const KEYS = [
   "SHA256E-s200--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.edf",
   "SHA256E-s300--cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.edf",
 ] as const;
+
+/** The tree every case measures: the three keys. */
+const TREE = { count: KEYS.length, digest: keySetDigest(KEYS) };
 
 let db: Database;
 let app: Hono;
@@ -86,6 +95,7 @@ function outcome(
     unrecoverable: n("unrecoverable"),
     unrecoverableBytes: 100 * n("unrecoverable"),
     failed: n("failed"),
+    tree: TREE,
     keys: verdicts.map(([key, action]) => ({ key, size: 100, action })),
   };
 }
@@ -113,13 +123,13 @@ const stored = (id: string) =>
     unknown
   > | null;
 
-/** Finalize's data check for `id`: `present` keys proven, and the keys of `missing` not backed. */
-const check = (id: string, present: number, missing: readonly string[]) =>
+/** Finalize's data check for `id` over the three-key tree: the keys of `missing` not backed. */
+const check = (id: string, missing: readonly string[], treeDigest = TREE.digest) =>
   dataVerifiedPayload(`ds${id.slice(2)}`, id, {
     commit: COMMIT,
-    keys: present,
+    keys: KEYS.length - missing.length,
     ...(missing.length > 0
-      ? { missing: { count: missing.length, digest: keySetDigest(missing) } }
+      ? { missing: { count: missing.length, digest: keySetDigest(missing), treeDigest } }
       : {}),
   });
 
@@ -138,7 +148,7 @@ const postState = (body: unknown) =>
 const job = (id: string) =>
   db
     .query(
-      "SELECT status, data_verified_commit, data_verified_keys, data_keys_missing, data_missing_digest FROM import_jobs WHERE dataset_id = ?",
+      "SELECT status, data_verified_commit, data_verified_keys, data_keys_missing, data_missing_digest, data_tree_digest FROM import_jobs WHERE dataset_id = ?",
     )
     .get(id) as Record<string, unknown>;
 
@@ -168,11 +178,39 @@ describe("the body an applied recovery run records", () => {
       failed: 1,
       unrecoverable_bytes: 100,
       unrecoverable_digest: keySetDigest([KEYS[0]]),
+      tree_keys: 3,
+      tree_digest: TREE.digest,
     });
     // The set is a set: order and repeats do not change it, another key does.
     expect(keySetDigest([KEYS[1], KEYS[0], KEYS[0]])).toBe(keySetDigest([KEYS[0], KEYS[1]]));
     expect(keySetDigest([KEYS[0]])).not.toBe(keySetDigest([KEYS[1]]));
     expect(keySetDigest([])).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test("the Worker's digest of a set is the CLI's", async () => {
+    for (const set of [[], [KEYS[0]], [KEYS[2], KEYS[0], KEYS[0], KEYS[1]]]) {
+      expect(await keySetDigestWeb(set)).toBe(keySetDigest(set));
+    }
+  });
+
+  test("a key the source holds that recovery could not prove is not in the set, or its count", () => {
+    // An unpinned object above 5 GB: `unrecoverable` to the recovery, present at the source.
+    const big = outcome(MIRROR, [
+      [KEYS[0], "unrecoverable"],
+      [KEYS[1], "unrecoverable"],
+    ]);
+    (big.keys[1] as { sourceHoldsUnproven?: boolean }).sourceHoldsUnproven = true;
+    expect(recoveryReportBody(big, true)).toMatchObject({
+      missing: 2,
+      unrecoverable: 1,
+      unrecoverable_bytes: 100,
+      unrecoverable_digest: keySetDigest([KEYS[0]]),
+    });
+  });
+
+  test("an outcome that does not say which tree it measured records nothing", () => {
+    const { tree: _tree, ...untied } = o;
+    expect(recoveryReportBody(untied, true)).toBeNull();
   });
 
   test("a read-only run, an unmeasured dataset and a dataset that is not a mirror record nothing", () => {
@@ -246,6 +284,8 @@ describe("the recovery-report routes", () => {
       { ...good, unrecoverable: -1 },
       { ...good, missing: 0 },
       { ...good, failed: "0" },
+      { ...good, tree_digest: "ABC" },
+      { ...good, tree_keys: 0 },
     ]) {
       const res = await report(MIRROR, "POST", ADMIN_KEY, bad);
       expect(res.status, JSON.stringify(bad)).toBe(400);
@@ -264,15 +304,20 @@ describe("the recovery-report routes", () => {
 
 describe("finalize's data check with keys missing, through the import-state callback", () => {
   test("the body passes the validator as dev had it, and the current one checks the two fields", () => {
-    const body = check(MIRROR, 5, [KEYS[0]]);
+    const body = check(MIRROR, [KEYS[0]]);
     expect(validateImportStateBodyAtDev(body)).toBeNull();
     expect(validateImportStateBody(body)).toBeNull();
     // A full check's body is what it was before the fields existed.
-    expect(Object.keys(check(MIRROR, 5, []))).not.toContain("data_keys_missing");
+    expect(Object.keys(check(MIRROR, []))).toEqual(Object.keys(check(MIRROR, [])).slice(0, 7));
+    expect(Object.keys(check(MIRROR, []))).not.toContain("data_keys_missing");
     const { data_missing_digest: _d, ...countOnly } = body;
-    expect(validateImportStateBody(countOnly)).toBe(
-      "data_keys_missing and data_missing_digest are sent together",
-    );
+    const { data_tree_digest: _t, ...noTree } = body;
+    for (const partial of [countOnly, noTree]) {
+      expect(validateImportStateBody(partial)).toBe(
+        "data_keys_missing, data_missing_digest and data_tree_digest are sent together",
+      );
+    }
+    expect(validateImportStateBody({ ...body, data_tree_digest: "xyz" })).toContain("SHA-256");
     expect(validateImportStateBody({ ...body, data_keys_missing: 0 })).toContain(
       "positive integer",
     );
@@ -288,7 +333,7 @@ describe("finalize's data check with keys missing, through the import-state call
         [KEYS[1], "unrecoverable"],
       ]),
     );
-    const res = await postState(check(MIRROR, 1, [KEYS[1], KEYS[0]]));
+    const res = await postState(check(MIRROR, [KEYS[1], KEYS[0]]));
     expect(res.status).toBe(200);
     expect(job(MIRROR)).toEqual({
       status: "finalizing",
@@ -296,7 +341,25 @@ describe("finalize's data check with keys missing, through the import-state call
       data_verified_keys: 1,
       data_keys_missing: 2,
       data_missing_digest: keySetDigest([KEYS[0], KEYS[1]]),
+      data_tree_digest: TREE.digest,
     });
+  });
+
+  test("a report of another tree is refused: an earlier snapshot's recovery", async () => {
+    await record(
+      outcome(MIRROR, [
+        [KEYS[0], "unrecoverable"],
+        [KEYS[1], "unrecoverable"],
+      ]),
+    );
+    // The same missing keys; the tree finalize read names another third key.
+    const other = keySetDigest([KEYS[0], KEYS[1], "SHA256E-s9--other.edf"]);
+    expect((await postState(check(MIRROR, [KEYS[0], KEYS[1]], other))).status).toBe(409);
+    expect(job(MIRROR).data_verified_commit).toBeNull();
+    // And a tree of another size: one more key present than the report's tree held.
+    const bigger = { ...check(MIRROR, [KEYS[0], KEYS[1]]), data_verified_keys: 2 };
+    expect((await postState(bigger)).status).toBe(409);
+    expect((await postState(check(MIRROR, [KEYS[0], KEYS[1]]))).status).toBe(200);
   });
 
   test("0 of N present is recorded as such", async () => {
@@ -306,12 +369,12 @@ describe("finalize's data check with keys missing, through the import-state call
         KEYS.map((k) => [k, "unrecoverable"]),
       ),
     );
-    expect((await postState(check(MIRROR, 0, KEYS))).status).toBe(200);
+    expect((await postState(check(MIRROR, KEYS))).status).toBe(200);
     expect(job(MIRROR)).toMatchObject({ data_verified_keys: 0, data_keys_missing: 3 });
   });
 
   test("a mirror whose recovery has not run is refused, and nothing of the post is recorded", async () => {
-    const res = await postState({ ...check(MIRROR, 1, [KEYS[0]]), status: "complete" });
+    const res = await postState({ ...check(MIRROR, [KEYS[0]]), status: "complete" });
     expect(res.status).toBe(409);
     const body = (await res.json()) as { code: string; error: string };
     expect(body.code).toBe("data_unverified");
@@ -322,6 +385,7 @@ describe("finalize's data check with keys missing, through the import-state call
       data_verified_keys: null,
       data_keys_missing: null,
       data_missing_digest: null,
+      data_tree_digest: null,
     });
   });
 
@@ -333,12 +397,12 @@ describe("finalize's data check with keys missing, through the import-state call
         [KEYS[1], "failed"],
       ]),
     );
-    expect((await postState(check(MIRROR, 1, [KEYS[0], KEYS[1]]))).status).toBe(409);
+    expect((await postState(check(MIRROR, [KEYS[0], KEYS[1]]))).status).toBe(409);
     // The same count, another key.
-    expect((await postState(check(MIRROR, 2, [KEYS[2]]))).status).toBe(409);
+    expect((await postState(check(MIRROR, [KEYS[2]]))).status).toBe(409);
     expect(job(MIRROR).data_verified_commit).toBeNull();
     // The reported key alone is covered.
-    expect((await postState(check(MIRROR, 2, [KEYS[0]]))).status).toBe(200);
+    expect((await postState(check(MIRROR, [KEYS[0]]))).status).toBe(200);
   });
 
   test("a dataset that is not a mirror is refused even with a report row for it", async () => {
@@ -348,51 +412,238 @@ describe("finalize's data check with keys missing, through the import-state call
       // No route records such a row; written here to show the callback does not lean on that.
       db.run(
         `INSERT INTO content_recovery_reports (dataset_id, missing, recovered, unrecoverable, failed,
-                                               unrecoverable_bytes, unrecoverable_digest)
-         VALUES (?, 1, 0, 1, 0, 100, ?)`,
-        [id, keySetDigest([KEYS[0]])],
+                                               unrecoverable_bytes, unrecoverable_digest,
+                                               tree_keys, tree_digest)
+         VALUES (?, 1, 0, 1, 0, 100, ?, 3, ?)`,
+        [id, keySetDigest([KEYS[0]]), TREE.digest],
       );
-      const res = await postState(check(id, 1, [KEYS[0]]));
+      const res = await postState(check(id, [KEYS[0]]));
       expect(res.status, id).toBe(409);
       expect(job(id).data_verified_commit, id).toBeNull();
       // The control: the same dataset's full check is recorded as before.
-      expect((await postState(check(id, 2, []))).status, id).toBe(200);
-      expect(job(id), id).toMatchObject({ data_verified_keys: 2, data_keys_missing: null });
+      expect((await postState(check(id, []))).status, id).toBe(200);
+      expect(job(id), id).toMatchObject({ data_verified_keys: 3, data_keys_missing: null });
     }
   });
 
   test("a later full check replaces a partial one, and a new attempt clears it", async () => {
     await record(outcome(MIRROR, [[KEYS[0], "unrecoverable"]]));
-    await postState(check(MIRROR, 2, [KEYS[0]]));
+    await postState(check(MIRROR, [KEYS[0]]));
     expect(job(MIRROR).data_keys_missing).toBe(1);
-    await postState(check(MIRROR, 3, []));
+    await postState(check(MIRROR, []));
     expect(job(MIRROR)).toMatchObject({
       data_verified_keys: 3,
       data_keys_missing: null,
       data_missing_digest: null,
+      data_tree_digest: null,
     });
-    await postState(check(MIRROR, 2, [KEYS[0]]));
-    await postState({ ...check(MIRROR, 2, [KEYS[0]]), status: "preparing", stage: "prepare" });
+    await postState(check(MIRROR, [KEYS[0]]));
+    expect(job(MIRROR).data_tree_digest).toBe(TREE.digest);
+    await postState({ ...check(MIRROR, [KEYS[0]]), status: "preparing", stage: "prepare" });
     expect(job(MIRROR)).toEqual({
       status: "preparing",
       data_verified_commit: null,
       data_verified_keys: null,
       data_keys_missing: null,
       data_missing_digest: null,
+      data_tree_digest: null,
     });
   });
 });
 
 describe("the one rule that reads a report", () => {
-  const r = { unrecoverable: 2, unrecoverable_digest: keySetDigest([KEYS[0], KEYS[1]]) };
-  test("covers the same set, and nothing else", () => {
-    expect(recoveryCovers(r, { count: 2, digest: keySetDigest([KEYS[1], KEYS[0]]) })).toBe(true);
-    expect(recoveryCovers(null, { count: 2, digest: r.unrecoverable_digest })).toBe(false);
-    expect(recoveryCovers(undefined, { count: 2, digest: r.unrecoverable_digest })).toBe(false);
-    expect(recoveryCovers(r, { count: 1, digest: r.unrecoverable_digest })).toBe(false);
-    expect(recoveryCovers(r, { count: 2, digest: keySetDigest([KEYS[0], KEYS[2]]) })).toBe(false);
+  const r = {
+    unrecoverable: 2,
+    unrecoverable_digest: keySetDigest([KEYS[0], KEYS[1]]),
+    tree_keys: TREE.count,
+    tree_digest: TREE.digest,
+  };
+  const two = { count: 2, digest: r.unrecoverable_digest };
+  test("covers the same set in the same tree, and nothing else", () => {
+    expect(recoveryCovers(r, { count: 2, digest: keySetDigest([KEYS[1], KEYS[0]]) }, TREE)).toBe(
+      true,
+    );
+    expect(recoveryCovers(null, two, TREE)).toBe(false);
+    expect(recoveryCovers(undefined, two, TREE)).toBe(false);
+    expect(recoveryCovers(r, { count: 1, digest: r.unrecoverable_digest }, TREE)).toBe(false);
+    expect(recoveryCovers(r, { count: 2, digest: keySetDigest([KEYS[0], KEYS[2]]) }, TREE)).toBe(
+      false,
+    );
+    // Another tree: the same size with another key, and another size with the same digest.
+    const otherTree = keySetDigest([KEYS[0], KEYS[1], "SHA256E-s9--other.edf"]);
+    expect(recoveryCovers(r, two, { count: 3, digest: otherTree })).toBe(false);
+    expect(recoveryCovers(r, two, { count: 4, digest: TREE.digest })).toBe(false);
     // Nothing missing is never "covered": a full check needs no report.
-    const none = { unrecoverable: 0, unrecoverable_digest: keySetDigest([]) };
-    expect(recoveryCovers(none, { count: 0, digest: keySetDigest([]) })).toBe(false);
+    const none = { ...r, unrecoverable: 0, unrecoverable_digest: keySetDigest([]) };
+    expect(recoveryCovers(none, { count: 0, digest: keySetDigest([]) }, TREE)).toBe(false);
+  });
+});
+
+describe("migration 0186's checks", () => {
+  const insert = (over: Record<string, unknown>) => {
+    const row = {
+      dataset_id: "on000650",
+      missing: 1,
+      recovered: 0,
+      unrecoverable: 1,
+      failed: 0,
+      unrecoverable_bytes: 100,
+      unrecoverable_digest: keySetDigest([KEYS[0]]),
+      tree_keys: 3,
+      tree_digest: TREE.digest,
+      ...over,
+    };
+    const cols = Object.keys(row);
+    db.query(
+      `INSERT INTO content_recovery_reports (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+    ).run(...(Object.values(row) as Array<string | number>));
+  };
+  test("a negative count and a digest that is not 64 lower-case hex digits are refused", () => {
+    for (const bad of [
+      { missing: -1 },
+      { recovered: -1 },
+      { unrecoverable: -1 },
+      { failed: -1 },
+      { unrecoverable_bytes: -1 },
+      { tree_keys: -1 },
+      { unrecoverable_digest: "abc" },
+      { unrecoverable_digest: TREE.digest.toUpperCase() },
+      { unrecoverable_digest: `${TREE.digest.slice(0, 63)}g` },
+      { tree_digest: "" },
+      { tree_digest: `${TREE.digest}0` },
+    ]) {
+      expect(() => insert(bad), JSON.stringify(bad)).toThrow(/CHECK constraint failed/);
+    }
+    // The control: the row itself is accepted.
+    insert({});
+    expect(stored("on000650")?.unrecoverable).toBe(1);
+  });
+});
+
+/**
+ * The retry engine's reading of a gap (ADR 0164), through `reclassifyCompleteRows`, the sweep's
+ * own entry, in production's environment. The bucket read is fenced to AWS in production, so the
+ * sweep is given its integrity read as a dependency: the module's own comparison
+ * (`computeVersionIntegrity`) over a manifest and a listing held here.
+ */
+describe("a published mirror with a gap and the reclassify sweep", () => {
+  const prod = () => ({ DB: realD1(db), ENVIRONMENT: "production" }) as never;
+  const manifestOf = (keys: readonly string[]) => ({
+    version: "1.0.0",
+    files: Object.fromEntries(
+      keys.map((key, i) => [`sub-0${i}/eeg/rec.edf`, { key, size: 100 * (i + 1) }]),
+    ),
+  });
+  /** The bucket holds `present` (at their declared sizes) of the three keys the manifest names. */
+  const bucket =
+    (present: readonly string[]) => async (): Promise<ReturnType<typeof computeVersionIntegrity>> =>
+      computeVersionIntegrity(
+        manifestOf(KEYS),
+        new Map(
+          present.map((key) => [key, 100 * (KEYS.indexOf(key as (typeof KEYS)[number]) + 1)]),
+        ),
+      );
+  /** The job as a finished import leaves it: complete, never integrity-checked. */
+  function completed(id: string): void {
+    db.run(
+      "UPDATE import_jobs SET status = 'complete', completed_at = datetime('now'), integrity_checked_at = NULL WHERE dataset_id = ?",
+      [id],
+    );
+  }
+  const state = (id: string) =>
+    db
+      .query(
+        "SELECT status, integrity_checked_at IS NOT NULL AS checked FROM import_jobs WHERE dataset_id = ?",
+      )
+      .get(id) as { status: string; checked: number };
+
+  test("a mirror whose missing keys are its recorded, covered gap is left complete", async () => {
+    await record(outcome(MIRROR, [[KEYS[2], "unrecoverable"]]));
+    expect((await postState(check(MIRROR, [KEYS[2]]))).status).toBe(200);
+    completed(MIRROR);
+    const result = await reclassifyCompleteRows(prod(), 10, { verify: bucket([KEYS[0], KEYS[1]]) });
+    expect(result).toEqual({ checked: 1, reclassified: 0 });
+    expect(state(MIRROR)).toEqual({ status: "complete", checked: 1 });
+    // The catalog still says the data is not all there.
+    const d = db.query("SELECT data_complete FROM datasets WHERE dataset_id = ?").get(MIRROR) as {
+      data_complete: number | null;
+    };
+    expect(d.data_complete).toBe(0);
+  });
+
+  test("a mirror whose gap grew is reclassified: a key that was present is now missing", async () => {
+    await record(outcome(MIRROR, [[KEYS[2], "unrecoverable"]]));
+    await postState(check(MIRROR, [KEYS[2]]));
+    completed(MIRROR);
+    const result = await reclassifyCompleteRows(prod(), 10, { verify: bucket([KEYS[0]]) });
+    expect(result).toEqual({ checked: 1, reclassified: 1 });
+    expect(state(MIRROR).status).toBe("incomplete");
+  });
+
+  test("a mirror with a gap and no covering record is reclassified: no check, no report, a replaced report", async () => {
+    // A full check on record, and a key gone since.
+    await postState(check(MIRROR, []));
+    completed(MIRROR);
+    expect(
+      (await reclassifyCompleteRows(prod(), 10, { verify: bucket([KEYS[0], KEYS[1]]) }))
+        .reclassified,
+    ).toBe(1);
+    // A gap on record whose report a later run replaced with another set.
+    seedDataset("on000603", "openneuro");
+    await record(outcome("on000603", [[KEYS[2], "unrecoverable"]]));
+    await postState(check("on000603", [KEYS[2]]));
+    await record(outcome("on000603", [[KEYS[1], "unrecoverable"]]));
+    completed("on000603");
+    db.run("UPDATE import_jobs SET integrity_checked_at = datetime('now') WHERE dataset_id = ?", [
+      MIRROR,
+    ]);
+    const second = await reclassifyCompleteRows(prod(), 10, { verify: bucket([KEYS[0], KEYS[1]]) });
+    expect(second.reclassified).toBe(1);
+    expect(state("on000603").status).toBe("incomplete");
+  });
+
+  test("a dataset that is not a mirror is reclassified with the same gap, the same record and the same report", async () => {
+    seedDataset(DEPOSIT, null);
+    for (const id of [DEPOSIT]) {
+      db.run(
+        `INSERT INTO content_recovery_reports (dataset_id, missing, recovered, unrecoverable, failed,
+                                               unrecoverable_bytes, unrecoverable_digest,
+                                               tree_keys, tree_digest)
+         VALUES (?, 1, 0, 1, 0, 300, ?, 3, ?)`,
+        [id, keySetDigest([KEYS[2]]), TREE.digest],
+      );
+      db.run(
+        `UPDATE import_jobs SET data_verified_commit = ?, data_verified_keys = 2, data_keys_missing = 1,
+                                data_missing_digest = ?, data_tree_digest = ? WHERE dataset_id = ?`,
+        [COMMIT, keySetDigest([KEYS[2]]), TREE.digest, id],
+      );
+      completed(id);
+    }
+    db.run("UPDATE import_jobs SET integrity_checked_at = datetime('now') WHERE dataset_id = ?", [
+      MIRROR,
+    ]);
+    const result = await reclassifyCompleteRows(prod(), 10, { verify: bucket([KEYS[0], KEYS[1]]) });
+    expect(result).toEqual({ checked: 1, reclassified: 1 });
+    expect(state(DEPOSIT).status).toBe("incomplete");
+  });
+
+  test("the retry lanes and the forced verify decide on the same judged reading", async () => {
+    await record(outcome(MIRROR, [[KEYS[2], "unrecoverable"]]));
+    await postState(check(MIRROR, [KEYS[2]]));
+    const covered = await bucket([KEYS[0], KEYS[1]])();
+    const grown = await bucket([KEYS[0]])();
+    expect(await judgedIntegrity(realD1(db), MIRROR, covered)).toEqual({ complete: true });
+    expect(await judgedIntegrity(realD1(db), MIRROR, grown)).toEqual({ complete: false });
+    const decide = (verified: { complete: boolean }) =>
+      decideRetryAction({
+        now: Date.now(),
+        verified,
+        firstIncompleteAtMs: Date.now(),
+        lastError: null,
+        recoveryAttempts: 0,
+        hasSourceId: true,
+      }).action;
+    expect(decide(await judgedIntegrity(realD1(db), MIRROR, covered))).toBe("recover");
+    expect(decide(await judgedIntegrity(realD1(db), MIRROR, grown))).toBe("dispatch");
   });
 });
