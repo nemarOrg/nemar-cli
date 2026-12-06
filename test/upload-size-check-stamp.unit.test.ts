@@ -248,6 +248,30 @@ describe("the upload lists the remote unless a fresh stamp covers the same files
     });
   });
 
+  test("the same count and paths with another annex key is listed again", async () => {
+    // A collaborator can replace one recorded key with another without changing the count or
+    // the paths: only the keys in the fingerprint tell the two sets apart. The new key is sent
+    // and recorded here, so nothing is pending and a stamp of paths alone would spare the listing.
+    const r = await stampedDataset("same-count-other-key", HOUR);
+    const keyOf = async (path: string) =>
+      (await run(["git", "annex", "lookupkey", "--", path], r.dir)).stdout.trim();
+    const before = await keyOf("c.edf");
+    writeFile(r.dir, "c.edf", "c.edf:".padEnd(3_000, "y"));
+    expect((await trackDataFiles(r.dir, ["c.edf"])).success).toBe(true);
+    expect(await keyOf("c.edf")).not.toBe(before);
+    expect(
+      (await run(["git", "annex", "copy", "--to", REMOTE, "--", "c.edf"], r.dir)).exitCode,
+    ).toBe(0);
+    // The record of the copy goes from the journal into the git-annex branch.
+    expect((await run(["git", "annex", "merge"], r.dir)).exitCode).toBe(0);
+    expect(
+      (await run(["git", "annex", "find", "--not", "--in", REMOTE], r.dir)).stdout.trim(),
+    ).toBe("");
+    const { outcome, listings } = await step(r.dir, r.progress, r.targets, r.identity);
+    expect(listings).toBeGreaterThan(0);
+    expect(outcome).toMatchObject({ status: "ok", attempted: 0, sizeCheck: { state: "listed" } });
+  });
+
   test("the same remote reconfigured to another target is listed again", async () => {
     const r = await stampedDataset("target-changes", HOUR);
     const newStore = join(scratch.root, "target-changes-second-store");
