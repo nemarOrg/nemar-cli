@@ -915,10 +915,11 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture(scope="session")
 def deploy_keys(tmp_path_factory) -> dict[str, Path]:
-    """One key the anchor trusts and one it does not, made once per session."""
+    """One key the anchor trusts, one it does not, and a second signer (the release
+    workflow's key) that a test adds to the anchor itself; made once per session."""
     keys = tmp_path_factory.mktemp("deploy-keys")
     out = {}
-    for name in ("trusted", "unknown"):
+    for name in ("trusted", "unknown", "ci"):
         subprocess.run(
             ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(keys / name)],
             check=True,
@@ -2874,6 +2875,72 @@ def test_a_signed_newer_deploy_tag_deploys(deploy) -> None:
     assert deploy.record("deploy/v1.1.0").split()[2] == new
     # The install ran after the checkout, on the verified commit's pins.
     assert "# a reviewed change" in deploy.uv_log.read_text()
+
+
+def test_a_second_signer_listed_in_the_anchor_deploys_and_an_unlisted_one_does_not(
+    deploy,
+) -> None:
+    """The anchor may list more than one signer (ADR "The release workflow signs the
+    processing host's deploy tag": the owner's key and the release workflow's). A tag
+    signed by either listed key deploys; listing a second key trusts no third one."""
+    ci_pub = deploy.keys["ci"].with_suffix(".pub").read_text().strip()
+    by_ci = commit_marker(deploy.upstream, "# signed by the release workflow")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", by_ci, deploy.keys["ci"])
+
+    # Not listed yet: the second key is a stranger's, and the host stays where it is.
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == deploy.first
+    named = [ln for ln in _error_lines(proc) if "deploy/v1.1.0" in ln]
+    assert len(named) == 1 and "rejected: unknown signer" in named[0], proc.stderr
+
+    with deploy.trust_file.open("a") as anchor:
+        anchor.write(f"# the release workflow's key\nnemar-cli-ci {ci_pub}\n")
+    out = deploy.run(args=["--verify-deploy"]).stdout
+    assert "signers: 2" in out
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == by_ci
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
+
+    # The owner's key still signs (a rollback, or a release CI did not sign)...
+    by_owner = commit_marker(deploy.upstream, "# signed by the owner")
+    sign_tag(deploy.upstream, "deploy/v1.2.0", by_owner, deploy.keys["trusted"])
+    # ...and a key in neither line is refused under the two-signer anchor.
+    attack = commit_marker(deploy.upstream)
+    sign_tag(deploy.upstream, "deploy/v2.0.0", attack, deploy.keys["unknown"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == by_owner
+    assert not clone_has(deploy.clone, MARKER)
+    named = [ln for ln in _error_lines(proc) if "deploy/v2.0.0" in ln]
+    assert len(named) == 1 and "rejected: unknown signer" in named[0], proc.stderr
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.2.0")
+
+
+def test_removing_a_signer_from_the_anchor_stops_a_host_deployed_on_its_tag(deploy) -> None:
+    """Revocation is the owner's, on the host: the deployed tag is judged again on
+    every run, so a host on a tag whose signer left the anchor refuses to convert
+    until a higher tag signed by a listed key exists."""
+    owner_line = deploy.trust_file.read_text()
+    ci_pub = deploy.keys["ci"].with_suffix(".pub").read_text().strip()
+    deploy.trust_file.write_text(owner_line + f"nemar-cli-ci {ci_pub}\n")
+    by_ci = commit_marker(deploy.upstream, "# signed by the release workflow")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", by_ci, deploy.keys["ci"])
+    assert deploy.run().returncode == 0
+    assert deploy.head() == by_ci
+
+    deploy.trust_file.write_text(owner_line)
+    calls = list(deploy.qpy_calls())
+    proc = deploy.run(extra_env={"QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 77, proc.stdout + proc.stderr
+    assert deploy.qpy_calls() == calls  # the queue is untouched
+
+    by_owner = commit_marker(deploy.upstream, "# signed by the owner")
+    sign_tag(deploy.upstream, "deploy/v1.2.0", by_owner, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == by_owner
 
 
 def test_a_merged_commit_without_a_signed_tag_never_reaches_the_host(deploy) -> None:
