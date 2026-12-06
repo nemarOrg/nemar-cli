@@ -2459,15 +2459,15 @@ export async function finalizeImport(
     // The dataset's recorded content-recovery report (ADR 0164), read only when something is
     // missing. With one on record, a manifest gap is not decided here: the tree gate below says
     // whether the missing keys are exactly the ones recovery reported unrecoverable, and
-    // `manifestGapCovered` then holds every missing item to that set. Without one, or when an item
-    // prepare uploaded from its clone is missing, finalize stops here as it always did.
+    // `manifestGapCovered` then holds every missing item to that set (and refuses an item prepare
+    // uploaded from its clone). Without a report, finalize stops here as it always did.
     let recovery: ContentRecoveryReport | null = null;
     let recoveryRead = false;
     let recoveryUnread = "";
     if (verified.message !== null) {
       ({ report: recovery, unread: recoveryUnread } = await readRecoveryReport(nemarId));
       recoveryRead = true;
-      if (recovery === null || verified.missingLocal > 0) {
+      if (recovery === null) {
         verifySpinner.fail(`${verified.message}${recoveryUnread}`);
         process.exit(1);
       }
