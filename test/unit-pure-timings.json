@@ -1242,8 +1242,8 @@
     "backend/test/admin-heartbeats.test.ts": 483,
     "backend/test/credential-probe.test.ts": 472,
     "backend/test/import-recovery-report.test.ts": 900,
-    "test/content-recovery-verdict.test.ts": 7500,
-    "test/content-recovery-large-object.test.ts": 300000,
+    "test/content-recovery-verdict.test.ts": 24000,
+    "test/content-recovery-large-object.test.ts": 376000,
     "test/crc64nvme.unit.test.ts": 30
   },
   "version": 1
