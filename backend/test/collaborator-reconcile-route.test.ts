@@ -1,0 +1,590 @@
+/**
+ * `POST /admin/collaborators/reconcile`: an administrator re-reads, and on command repairs, one
+ * account's or one dataset's collaborator grants (#2196; ADR "A collaborator grant records what
+ * GitHub confirmed").
+ *
+ * The route reads by default and writes only what it was told to: nothing without `apply`, the
+ * GitHub columns with `apply`, and an invitation only with `apply` and `reinvite` together, for a
+ * grant GitHub shows as `expired` or `absent`. An invitation makes GitHub mail a person, so every
+ * case here counts the PUTs the stand-in received.
+ *
+ * Real engine: every migration on bun:sqlite behind realD1, real Hono dispatch through the admin
+ * router and `authMiddleware` with real hashed tokens, and the stateful GitHub stand-in on
+ * 127.0.0.1 (helpers/github-collaborators-standin.ts) reached through `NEMAR_GITHUB_API_URL`.
+ * Repositories are fixture dataset ids and every login ends in a hyphen, which GitHub issues to
+ * nobody.
+ *
+ * CI TIER: unit-pure. bun:sqlite in memory and a loopback stand-in; nothing is spawned.
+ */
+
+import type { Database } from "bun:sqlite";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { Hono } from "hono";
+import { adminRoutes } from "../src/routes/admin";
+import { isDevOwnedDatasetId } from "../src/services/datasetId";
+import { hashApiKey } from "../src/services/token";
+import type { Bindings, Variables } from "../src/types/bindings";
+import { freshDb, realD1 } from "./helpers/d1";
+import { nextTestDatasetId } from "./helpers/fixture-ids";
+import {
+  type CollaboratorStandIn,
+  startCollaboratorStandIn,
+} from "./helpers/github-collaborators-standin";
+
+const PAT = "collab-reconcile-route-token";
+const ADMIN_KEY = "collabroute-admin-key-0123456789abcdef012345678";
+const MEMBER_KEY = "collabroute-member-key-0123456789abcdef01234567";
+const CLI_VERSION = "0.10.70";
+const PERSON_LOGIN = "c2r-person-";
+const PERSON_GITHUB_ID = 930_001;
+const OLD = "2026-11-01 00:00:00";
+
+let github: CollaboratorStandIn;
+let db: Database;
+let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
+let adminId: number;
+let ownerId: number;
+let personId: number;
+const original = { error: console.error, warn: console.warn, log: console.log };
+
+beforeAll(() => {
+  github = startCollaboratorStandIn(PAT);
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = github.url;
+  console.error = () => {};
+  console.warn = () => {};
+  console.log = () => {};
+});
+
+afterAll(() => {
+  Object.assign(console, original);
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
+  github.stop();
+});
+
+function addUser(username: string, githubLogin: string | null, role = "member"): number {
+  db.query(
+    `INSERT INTO users (username, email, password_hash, github_username, status, role, email_verified, service_access, sandbox_completed)
+     VALUES (?, ?, 'x', ?, 'approved', ?, 1, 1, 1)`,
+  ).run(username, `${username}@nemar.test`, githubLogin, role);
+  const row = db
+    .query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?")
+    .get(username);
+  if (!row) throw new Error(`seed: ${username} insert failed`);
+  return row.id;
+}
+
+function addDataset(): string {
+  const id = nextTestDatasetId();
+  db.query(
+    `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, visibility, status)
+     VALUES (?, 'Reconcile Route Fixture', ?, ?, 0, 'private', 'active')`,
+  ).run(id, ownerId, `nemarDatasets/${id}`);
+  return id;
+}
+
+function grant(
+  dataset: string,
+  userId: number,
+  stamp: { state?: string; checkedAt?: string; userId?: number; accessType?: string } = {},
+): void {
+  db.query(
+    `INSERT INTO dataset_collaborators
+       (dataset_id, user_id, granted_by, access_type, granted_at,
+        github_state, github_checked_at, github_user_id)
+     SELECT id, ?, ?, ?, '2026-09-01 10:00:00', ?, ?, ? FROM datasets WHERE dataset_id = ?`,
+  ).run(
+    userId,
+    ownerId,
+    stamp.accessType ?? "invited",
+    stamp.state ?? null,
+    stamp.checkedAt ?? null,
+    stamp.userId ?? null,
+    dataset,
+  );
+  db.query(
+    "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, 'read_write', ?)",
+  ).run(userId, dataset, ownerId);
+}
+
+/** Every GitHub column of every grant: what a dry run may not change. */
+function columns(): unknown[] {
+  return db
+    .query(
+      `SELECT dataset_id, user_id, granted_by, access_type, granted_at, github_state,
+              github_checked_at, github_invitation_id, github_invited_at, github_user_id, github_login
+         FROM dataset_collaborators ORDER BY 1, 2`,
+    )
+    .all();
+}
+
+function stateOf(dataset: string, userId = personId): string | null {
+  return (
+    db
+      .query<{ s: string | null }, [string, number]>(
+        `SELECT dc.github_state AS s FROM dataset_collaborators dc
+           JOIN datasets d ON d.id = dc.dataset_id WHERE d.dataset_id = ? AND dc.user_id = ?`,
+      )
+      .get(dataset, userId)?.s ?? null
+  );
+}
+
+function audits(): Array<{ user_id: number; details: string }> {
+  return db
+    .query<{ user_id: number; details: string }, []>(
+      "SELECT user_id, details FROM audit_log WHERE action = 'collaborators_reconciled'",
+    )
+    .all();
+}
+
+const puts = () => github.writes().filter((r) => r.method === "PUT");
+
+interface Outcome {
+  dataset_id: string;
+  username: string;
+  github_state: string | null;
+  outcome: string;
+}
+
+interface Answer {
+  error?: string;
+  apply?: boolean;
+  reinvite?: boolean;
+  grants?: Outcome[];
+  stopped?: string | null;
+  unavailable?: string[];
+  accepted_without_push?: { count: number; dataset_ids: string[] };
+  renewed?: number;
+  would_renew?: number;
+  remaining?: number;
+  stray_invitations?: number;
+}
+
+async function reconcile(
+  body: Record<string, unknown>,
+  opts: { environment?: string; key?: string } = {},
+): Promise<{ status: number; body: Answer; text: string }> {
+  const res = await app.request(
+    "/admin/collaborators/reconcile",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "X-CLI-Version": CLI_VERSION,
+        Authorization: `Bearer ${opts.key ?? ADMIN_KEY}`,
+      },
+      body: JSON.stringify(body),
+    },
+    {
+      DB: realD1(db),
+      ENVIRONMENT: opts.environment ?? "production",
+      GITHUB_ADMIN_PAT: PAT,
+    } as Bindings,
+  );
+  const text = await res.text();
+  return { status: res.status, body: JSON.parse(text) as Answer, text };
+}
+
+beforeEach(async () => {
+  github.reset();
+  github.addUser(PERSON_LOGIN, PERSON_GITHUB_ID);
+  db = freshDb();
+  app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+  app.route("/admin", adminRoutes);
+  adminId = addUser("c2r-admin", null, "admin");
+  ownerId = addUser("c2r-owner", "c2r-owner-");
+  personId = addUser("c2r-person", PERSON_LOGIN);
+  const memberId = addUser("c2r-member", null);
+  for (const [userId, key] of [
+    [adminId, ADMIN_KEY],
+    [memberId, MEMBER_KEY],
+  ] as const) {
+    db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
+      userId,
+      await hashApiKey(key),
+      key.slice(0, 8),
+    );
+  }
+});
+
+/**
+ * Four datasets for one person, one in each state GitHub can show: an accepted collaborator, an
+ * open invitation, an expired one, and nothing at all. Every row is stored as `pending`.
+ */
+function fourStates(): { accepted: string; pending: string; expired: string; absent: string } {
+  const sets = {
+    accepted: addDataset(),
+    pending: addDataset(),
+    expired: addDataset(),
+    absent: addDataset(),
+  };
+  for (const dataset of Object.values(sets)) {
+    grant(dataset, personId, { state: "pending", checkedAt: OLD, userId: PERSON_GITHUB_ID });
+  }
+  github.addCollaborator(sets.accepted, PERSON_LOGIN);
+  github.addInvitation(sets.pending, PERSON_LOGIN);
+  github.addInvitation(sets.expired, PERSON_LOGIN, { expired: true });
+  return sets;
+}
+
+describe("who may call it, and with what", () => {
+  test("a member is refused", async () => {
+    const { status } = await reconcile({ username: "c2r-person" }, { key: MEMBER_KEY });
+    expect(status).toBe(403);
+    expect(github.requests).toEqual([]);
+  });
+
+  test("neither a username nor a dataset: 400, because there is no 'everything'", async () => {
+    for (const body of [{}, { apply: true }, { reinvite: true, apply: true, limit: 100 }]) {
+      const { status } = await reconcile(body);
+      expect(status).toBe(400);
+    }
+    expect(github.requests).toEqual([]);
+  });
+
+  test("outside production a dataset is required: a username alone is 400", async () => {
+    fourStates();
+    for (const environment of ["development", "staging", "test"]) {
+      const { status } = await reconcile({ username: "c2r-person" }, { environment });
+      expect(status).toBe(400);
+    }
+    expect(github.requests).toEqual([]);
+  });
+
+  test("outside production a named dataset is read", async () => {
+    const sets = fourStates();
+    const { status, body } = await reconcile(
+      { dataset_id: sets.accepted },
+      { environment: "staging" },
+    );
+    expect(status).toBe(200);
+    expect(body.grants).toMatchObject([{ dataset_id: sets.accepted, github_state: "accepted" }]);
+  });
+
+  test("a limit outside 1 to 100 is refused", async () => {
+    for (const limit of [0, 101, -1, 1.5]) {
+      const { status } = await reconcile({ username: "c2r-person", limit });
+      expect(status).toBe(400);
+    }
+  });
+
+  test("an unknown username or dataset is 404", async () => {
+    expect((await reconcile({ username: "c2r-nobody" })).status).toBe(404);
+    expect((await reconcile({ dataset_id: "nm099900" })).status).toBe(404);
+  });
+});
+
+describe("an invitation never leaves a non-production environment for a repository it does not own", () => {
+  // The datasets organization is shared with production, and the development database holds real
+  // people's rows: a renewal on staging would make GitHub mail a real person.
+  for (const environment of ["development", "staging", "test", ""]) {
+    test(`ENVIRONMENT=${JSON.stringify(environment)}: apply with reinvite on a production-range dataset is refused`, async () => {
+      const dataset = addDataset();
+      grant(dataset, personId, { state: "absent", checkedAt: OLD });
+      const before = columns();
+
+      const { status } = await reconcile(
+        { dataset_id: dataset, apply: true, reinvite: true },
+        { environment },
+      );
+
+      expect(status).toBe(400);
+      expect(github.requests).toEqual([]);
+      expect(columns()).toEqual(before);
+      expect(audits()).toEqual([]);
+    });
+  }
+
+  test("a dry run with reinvite and a plain apply are allowed there, and send nothing", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId, { state: "pending", checkedAt: OLD });
+
+    const dry = await reconcile(
+      { dataset_id: dataset, reinvite: true },
+      { environment: "staging" },
+    );
+    const stamp = await reconcile({ dataset_id: dataset, apply: true }, { environment: "staging" });
+
+    expect(dry.status).toBe(200);
+    expect(dry.body.would_renew).toBe(1);
+    expect(stamp.status).toBe(200);
+    expect(stateOf(dataset)).toBe("absent");
+    expect(github.writes()).toEqual([]);
+  });
+
+  test("on a dataset the environment owns, the renewal goes out", async () => {
+    // The development sandbox partition, which the development Worker owns.
+    const dataset = "xx090042";
+    expect(isDevOwnedDatasetId(dataset)).toBe(true);
+    db.query(
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, visibility, status)
+       VALUES (?, 'Dev-owned Fixture', ?, ?, 0, 'private', 'active')`,
+    ).run(dataset, ownerId, `nemarDatasets/${dataset}`);
+    grant(dataset, personId, { state: "absent", checkedAt: OLD });
+
+    const { status, body } = await reconcile(
+      { dataset_id: dataset, apply: true, reinvite: true },
+      { environment: "staging" },
+    );
+
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(1);
+    expect(puts()).toHaveLength(1);
+  });
+});
+
+describe("a dry run (no apply)", () => {
+  test("reports the state of each matching grant and changes no column and no audit row", async () => {
+    const sets = fourStates();
+    const before = columns();
+
+    const { status, body } = await reconcile({ username: "c2r-person" });
+
+    expect(status).toBe(200);
+    expect(body.apply).toBe(false);
+    const seen = Object.fromEntries((body.grants ?? []).map((d) => [d.dataset_id, d.github_state]));
+    expect(seen).toEqual({
+      [sets.accepted]: "accepted",
+      [sets.pending]: "pending",
+      [sets.expired]: "expired",
+      [sets.absent]: "absent",
+    });
+    expect(columns()).toEqual(before);
+    expect(audits()).toEqual([]);
+    expect(github.writes()).toEqual([]);
+  });
+
+  test("reinvite without apply says what would be renewed and sends nothing", async () => {
+    const sets = fourStates();
+    const before = columns();
+    const invitationsBefore = github.invitations(sets.expired).map((i) => i.id);
+
+    const { status, body } = await reconcile({ username: "c2r-person", reinvite: true });
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ apply: false, reinvite: true, renewed: 0, would_renew: 2 });
+    expect(github.writes()).toEqual([]);
+    expect(github.invitations(sets.expired).map((i) => i.id)).toEqual(invitationsBefore);
+    expect(github.invitations(sets.absent)).toEqual([]);
+    expect(columns()).toEqual(before);
+    expect(audits()).toEqual([]);
+  });
+
+  test("an unreadable repository is reported as unavailable, never as absent", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId, { state: "pending", checkedAt: OLD });
+    github.listStatus.invitations = 500;
+
+    const { status, body } = await reconcile({ dataset_id: dataset });
+
+    expect(status).toBe(200);
+    expect(body.grants).toMatchObject([{ dataset_id: dataset, outcome: "github_unavailable" }]);
+    expect(body.grants?.[0]?.github_state ?? null).toBeNull();
+  });
+});
+
+describe("with apply", () => {
+  test("stamps the states, sends nothing, and writes one audit row with counts and no login", async () => {
+    const sets = fourStates();
+
+    const { status, body, text } = await reconcile({ username: "c2r-person", apply: true });
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ apply: true, renewed: 0 });
+    expect(stateOf(sets.accepted)).toBe("accepted");
+    expect(stateOf(sets.pending)).toBe("pending");
+    expect(stateOf(sets.expired)).toBe("expired");
+    expect(stateOf(sets.absent)).toBe("absent");
+    expect(github.writes()).toEqual([]);
+
+    const rows = audits();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.user_id).toBe(adminId);
+    const details = JSON.parse(rows[0]?.details ?? "{}") as { dataset_ids?: string[] };
+    expect([...(details.dataset_ids ?? [])].sort()).toEqual(Object.values(sets).sort());
+    expect(rows[0]?.details).not.toContain(PERSON_LOGIN);
+    expect(rows[0]?.details).not.toContain("@");
+    // Nor does the answer carry an address.
+    expect(text).not.toContain("@nemar.test");
+  });
+
+  test("an unreadable repository is not stamped, and the others are", async () => {
+    const readable = addDataset();
+    const unreadable = addDataset();
+    grant(readable, personId, { state: "pending", checkedAt: OLD });
+    grant(unreadable, personId, { state: "pending", checkedAt: OLD });
+    github.onRequest = (r) => {
+      github.garble.collaborators = r.path.includes(`/${unreadable}/`);
+    };
+    const before = columns().filter(
+      (c) => (c as { github_checked_at: string }).github_checked_at === OLD,
+    );
+    expect(before).toHaveLength(2);
+
+    const { body } = await reconcile({ username: "c2r-person", apply: true });
+
+    expect(stateOf(readable)).toBe("absent");
+    expect(stateOf(unreadable)).toBe("pending");
+    expect((body.grants ?? []).find((d) => d.dataset_id === unreadable)).toMatchObject({
+      outcome: "github_unavailable",
+    });
+  });
+
+  test("a collaborator without push is reported by count and dataset, and reinvite leaves it alone", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId);
+    github.addCollaborator(dataset, PERSON_LOGIN, "read");
+
+    const { body, text } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+
+    expect(stateOf(dataset)).toBe("accepted");
+    expect(body.accepted_without_push).toEqual({ count: 1, dataset_ids: [dataset] });
+    expect(body.renewed).toBe(0);
+    expect(github.writes()).toEqual([]);
+    expect(text).not.toContain(PERSON_LOGIN);
+  });
+
+  test("a dataset alone covers every grant of that dataset", async () => {
+    const other = addUser("c2r-other", "c2r-other-");
+    github.addUser("c2r-other-", 930_002);
+    const dataset = addDataset();
+    grant(dataset, personId);
+    grant(dataset, other);
+    github.addCollaborator(dataset, PERSON_LOGIN);
+
+    await reconcile({ dataset_id: dataset, apply: true });
+
+    expect(stateOf(dataset, personId)).toBe("accepted");
+    expect(stateOf(dataset, other)).toBe("absent");
+  });
+});
+
+describe("with apply and reinvite", () => {
+  test("only the expired and the absent grants are renewed", async () => {
+    const sets = fourStates();
+    const pendingBefore = github.invitations(sets.pending).map((i) => i.id);
+
+    const { status, body } = await reconcile({
+      username: "c2r-person",
+      apply: true,
+      reinvite: true,
+    });
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ apply: true, reinvite: true, renewed: 2, remaining: 0 });
+    expect(
+      puts()
+        .map((r) => r.path.split("/")[3])
+        .sort(),
+    ).toEqual([sets.expired, sets.absent].sort());
+    expect(stateOf(sets.expired)).toBe("pending");
+    expect(stateOf(sets.absent)).toBe("pending");
+    expect(stateOf(sets.accepted)).toBe("accepted");
+    expect(github.invitations(sets.pending).map((i) => i.id)).toEqual(pendingBefore);
+    // A renewal keeps the owner's record: who granted, when, and how.
+    const kept = columns() as Array<{ granted_by: number; granted_at: string }>;
+    for (const c of kept) {
+      expect(c).toMatchObject({ granted_by: ownerId, granted_at: "2026-09-01 10:00:00" });
+    }
+    expect(audits()).toHaveLength(1);
+  });
+
+  test("a grant that began as an approved request is renewed too", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId, { state: "absent", checkedAt: OLD, accessType: "requested" });
+
+    const { body } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+
+    expect(body.renewed).toBe(1);
+    expect(stateOf(dataset)).toBe("pending");
+    expect((columns() as Array<{ access_type: string }>).map((c) => c.access_type)).toEqual([
+      "requested",
+    ]);
+  });
+
+  test("the limit counts datasets: two of four are read, and the rest are reported as remaining", async () => {
+    const sets: string[] = [];
+    for (let n = 0; n < 4; n++) {
+      const dataset = addDataset();
+      sets.push(dataset);
+      grant(dataset, personId, { state: "absent", checkedAt: `2026-11-0${n + 1} 00:00:00` });
+    }
+
+    const { body } = await reconcile({
+      username: "c2r-person",
+      apply: true,
+      reinvite: true,
+      limit: 2,
+    });
+
+    expect(body).toMatchObject({ renewed: 2, remaining: 2 });
+    expect(puts()).toHaveLength(2);
+    // Oldest check first.
+    expect(puts().map((r) => r.path.split("/")[3])).toEqual([sets[0], sets[1]]);
+    expect(github.requests.some((r) => r.path.includes(`/${sets[2]}/`))).toBe(false);
+    expect(github.requests.some((r) => r.path.includes(`/${sets[3]}/`))).toBe(false);
+  });
+
+  test("it stops at the first unavailable answer and says how many remain", async () => {
+    const sets: string[] = [];
+    for (let n = 0; n < 3; n++) {
+      const dataset = addDataset();
+      sets.push(dataset);
+      grant(dataset, personId, { state: "absent", checkedAt: `2026-11-0${n + 1} 00:00:00` });
+    }
+    // The second dataset's PUT is answered 503 and leaves nothing behind.
+    github.onRequest = (r) => {
+      if (r.method === "PUT") {
+        github.put = r.path.includes(`/${sets[1]}/`)
+          ? { kind: "refuse", status: 503 }
+          : { kind: "real" };
+      }
+    };
+
+    const { status, body } = await reconcile({
+      username: "c2r-person",
+      apply: true,
+      reinvite: true,
+    });
+
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(1);
+    expect(body.remaining).toBeGreaterThan(0);
+    expect(puts().map((r) => r.path.split("/")[3])).toEqual([sets[0], sets[1]]);
+    expect(github.requests.some((r) => r.path.includes(`/${sets[2]}/`))).toBe(false);
+    expect((body.grants ?? []).find((d) => d.dataset_id === sets[1])).toMatchObject({
+      outcome: "github_unavailable",
+    });
+  });
+
+  test("a handle that now belongs to another account is refused for that grant, and the run goes on", async () => {
+    const taken = addDataset();
+    const plain = addDataset();
+    // Confirmed for an account that is nowhere on the repository; the handle is another account's.
+    grant(taken, personId, { state: "pending", checkedAt: OLD, userId: 930_999 });
+    grant(plain, personId, { state: "pending", checkedAt: "2026-11-02 00:00:00" });
+
+    const { body } = await reconcile({ username: "c2r-person", apply: true, reinvite: true });
+
+    expect(body.renewed).toBe(1);
+    expect((body.grants ?? []).find((d) => d.dataset_id === taken)).toMatchObject({
+      outcome: "github_handle_changed",
+    });
+    expect(puts().map((r) => r.path.split("/")[3])).toEqual([plain]);
+  });
+
+  test("a person with no GitHub handle has nothing to renew", async () => {
+    const noHandle = addUser("c2r-nohandle", null);
+    const dataset = addDataset();
+    grant(dataset, noHandle);
+
+    const { status, body } = await reconcile({
+      username: "c2r-nohandle",
+      apply: true,
+      reinvite: true,
+    });
+
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(0);
+    expect(github.requests).toEqual([]);
+  });
+});
