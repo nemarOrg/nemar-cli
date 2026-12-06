@@ -1059,7 +1059,9 @@ jobs:
       # repinned. The b5 registry pull request sets this back to `ref: dev` and removes this PINNED
       # block when it merges with the released image. While pinned, the observation, queue and recipe
       # comparisons do not see later nemar-process `dev` changes; a change there to a file listed
-      # below needs this pin moved.
+      # below needs this pin moved. Once nemarOrg/nemar-process#175 has merged, any later pin includes
+      # 1.0.0-b5 and fails the recipe drift test, so a cross-repository schema or queue change must
+      # land in nemar-process before that merge or wait for the b5 registry pull request.
       - name: Check out nemar-process's observation schema and fixtures
         uses: actions/checkout@v4
         with:
