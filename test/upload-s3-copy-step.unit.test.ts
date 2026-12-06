@@ -43,6 +43,7 @@ import {
 import {
   annexedSet,
   chmodTreeWritable,
+  directoryInventory,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -90,6 +91,7 @@ const step = (
   copyAnnexedToRemote({
     absolutePath: dir,
     remote: REMOTE,
+    inventory: directoryInventory(dir, REMOTE),
     addTargets,
     dataFiles,
     jobs: 2,

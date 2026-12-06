@@ -640,26 +640,58 @@ describe(`upload finalize and the sandbox push, on git-annex ${VERSION}`, () => 
       await sh(out, ["git", "add", "CHANGES"]);
       await sh(out, ["git", "commit", "-q", "-m", "change"]);
       const before = await mainOf(bare);
-      // Resumed after the S3 step and the save: step 9 does not open the remote here.
-      const steps = await withAccount(() =>
-        runDataSteps({
-          absolutePath: out,
-          options: { jobs: "2" },
-          dataFiles: [],
-          filesToUpload: [],
-          uploadProgress: progress(id, ["tracking", "s3_upload", "dataset_save"]),
-          datasetInfo: localInfo(id, "elsewhere"),
-          coAuthorEnrichment: undefined,
-          author: undefined,
-        }),
+      const stored = objectsAt("elsewhere", `${id}/objects/`).length;
+      const inNemar = objectsAt("nemar", `${id}/objects/`).length;
+      // Resumed after the S3 step and the save. The `s3_upload` stamp is not taken on its own
+      // word (#1934): step 9 opens the remote the BACKEND names to check sizes, and that is
+      // where the recorded bucket is refused now, before anything is listed, copied or saved.
+      const lines: string[] = [];
+      const log = console.log;
+      const write = process.stderr.write.bind(process.stderr);
+      console.log = (...args: unknown[]) => {
+        lines.push(args.join(" "));
+      };
+      process.stderr.write = ((chunk: string | Uint8Array) => {
+        lines.push(String(chunk));
+        return true;
+      }) as typeof process.stderr.write;
+      const resumed = progress(id, ["tracking", "s3_upload", "dataset_save"]);
+      let steps: Awaited<ReturnType<typeof runDataSteps>>;
+      try {
+        steps = await withAccount(() =>
+          runDataSteps(
+            {
+              absolutePath: out,
+              options: { jobs: "2" },
+              dataFiles: [],
+              filesToUpload: [],
+              uploadProgress: resumed,
+              datasetInfo: localInfo(id, "elsewhere"),
+              coAuthorEnrichment: undefined,
+              author: undefined,
+            },
+            { testEndpoint: standin.url },
+          ),
+        );
+      } finally {
+        console.log = log;
+        process.stderr.write = write;
+      }
+      const text = lines.join("\n");
+      // The data step is where it stops, with the refusal the push used to give: the remote is
+      // named, left unverified and not vouched for. `runDataSteps` failing is what keeps the
+      // command from reaching pushMetadata, so no metadata is pushed.
+      expect(steps.status, text).toBe("fail");
+      expect(text).toContain(
+        "git-annex has not verified the special remote nemar-s3 (automatic), and NEMAR did not vouch for it",
       );
-      expect(steps.status).toBe("ok");
-      if (steps.status !== "ok") return;
-      expect(steps.value.expectedRemotes).toEqual({});
-      const step = await inEnv(() =>
-        pushMetadata(out, steps.value.progress, steps.value.expectedRemotes),
-      );
-      expect(step.status).toBe("fail");
+      expect(text).toContain("git remote remove nemar-s3");
+      expect(text).not.toContain("size-checked");
+      expect(standin.calls("ListObjectsV2").filter((c) => c.key === `${id}/objects/`)).toEqual([]);
+      expect(resumed.completed_steps).not.toContain("github_push");
+      // Nothing was written to either bucket.
+      expect(objectsAt("elsewhere", `${id}/objects/`).length).toBe(stored);
+      expect(objectsAt("nemar", `${id}/objects/`).length).toBe(inNemar);
       expect(await config(out, "remote.nemar-s3.annex-verified")).toBe("automatic");
       expect(await mainOf(bare)).toBe(before);
     },

@@ -337,6 +337,7 @@ import {
   validateBidsStep,
   verifyGhCli,
 } from "../lib/upload/preflight.js";
+import { datasetObjectsPrefix, s3Inventory } from "../lib/upload/remote-inventory.js";
 import { leaseFromResponse, renewRetryLine } from "../lib/upload/s3-copy-session.js";
 import {
   DEFAULT_UPLOAD_ANNEX_JOBS,
@@ -6124,6 +6125,14 @@ Examples:
               onPlan: (plan) => {
                 spinner.text = `Copying ${plan.pending} pending of ${plan.total} annexed file(s) to S3 (${remoteName}) in ${plan.copyBatchCount} batch(es)${plan.recorded > 0 ? `, then checking ${plan.recorded} already recorded` : ""}...`;
               },
+              // The size check lists where the backend says this dataset's objects are, with
+              // the lease the copy holds: never the environment's AWS keys.
+              inventory: s3Inventory({
+                bucket: pushCreds.s3.bucket,
+                region: pushCreds.s3.region,
+                prefix: pushCreds.s3.prefix,
+                expectedPrefix: datasetObjectsPrefix(datasetIdForRenewal),
+              }),
             });
             if (!copied.success) {
               spinner.fail("S3 push failed");
@@ -6132,7 +6141,7 @@ Examples:
               s3PushFailed = true;
             } else {
               spinner.succeed(
-                `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
+                `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}; ${copied.sizeChecked} size-checked against a listing of the remote${copied.unsized > 0 ? `, ${copied.unsized} could not be (the annex key declares no size)` : ""}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
               );
             }
           } else {
@@ -6148,7 +6157,18 @@ Examples:
               console.log(chalk.red(`  ${s3Result.error}`));
               s3PushFailed = true;
             } else {
-              spinner.succeed(`Copied ${s3Result.filesCopied} file(s) to S3`);
+              // This path cannot say more than what git-annex reported: its presence check
+              // accepts an object of any length, and the listing that compares sizes is taken
+              // only with the upload credentials NEMAR's backend issues, never with AWS keys
+              // from the environment.
+              spinner.warn(
+                `git-annex reported ${s3Result.filesCopied} file(s) copied to S3 (${remoteName}); object sizes at the remote were NOT checked`,
+              );
+              console.log(
+                chalk.yellow(
+                  "  The size check needs upload credentials from NEMAR, and this push used AWS credentials from the environment. Sign in ('nemar auth login') and run 'nemar dataset push' again to have the sizes checked.",
+                ),
+              );
             }
           }
         }

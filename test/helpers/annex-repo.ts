@@ -26,6 +26,7 @@ import { dirname, join } from "node:path";
 import type { SkipContentCheckEntry } from "../../src/lib/git-annex/clone-push";
 import { configureLargefiles, gitAnnexAdd, initDataset } from "../../src/lib/git-annex/init";
 import { runCommand } from "../../src/lib/git-annex/run-command";
+import type { ListInventory, RemoteInventory } from "../../src/lib/upload/remote-inventory";
 
 /** Run a command and return its output; a thin alias so tests read like shell. */
 export async function run(
@@ -135,6 +136,39 @@ export async function initDirectoryRemote(
   );
   if (init.exitCode !== 0) throw new Error(`initremote failed: ${init.stderr}`);
   return storeDir;
+}
+
+/**
+ * The inventory of a `directory` special remote: every object file in its store, by name, with
+ * its size on disk, which is what a listing of an S3 prefix gives for the S3 remote. The store is
+ * looked up from the repository's own git config (`remote.<name>.annex-directory`) at each call, so a caller needs only the
+ * repository and the remote's name; a store that cannot be found or read is `unavailable`, as an
+ * unreadable listing is. `calls` counts the listings taken.
+ */
+export function directoryInventory(repo: string, name: string): ListInventory & { calls: number } {
+  const list = async (): Promise<RemoteInventory> => {
+    list.calls += 1;
+    const configured = await run(
+      ["git", "config", "--get", `remote.${name}.annex-directory`],
+      repo,
+    );
+    const store = configured.exitCode === 0 ? configured.stdout.trim() : "";
+    if (!store || !existsSync(store)) {
+      return { status: "unavailable", reason: `the store of ${name} could not be found` };
+    }
+    const sizes = new Map<string, number>();
+    try {
+      for (const entry of readdirSync(store, { withFileTypes: true, recursive: true })) {
+        if (!entry.isFile()) continue;
+        sizes.set(entry.name, statSync(join(entry.parentPath, entry.name)).size);
+      }
+    } catch (error) {
+      return { status: "unavailable", reason: String(error) };
+    }
+    return { status: "listed", sizes, pages: 1 };
+  };
+  list.calls = 0;
+  return list;
 }
 
 /** Paths git-annex considers annexed in the working tree (present or not). */

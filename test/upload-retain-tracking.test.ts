@@ -29,6 +29,7 @@ import {
 } from "../src/lib/upload/transfer";
 import { type DatasetInfo, ok } from "../src/lib/upload/types";
 import {
+  directoryInventory,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -59,7 +60,10 @@ function directoryRemote(dir: string): OpenRemote {
   return async () => {
     const has = await run(["git", "config", "--get", `remote.${S3_REMOTE_NAME}.annex-uuid`], dir);
     if (has.exitCode !== 0) await initDirectoryRemote(scratch.root, dir, S3_REMOTE_NAME);
-    return ok({ remoteIdentity: `directory:${dir}:${S3_REMOTE_NAME}` });
+    return ok({
+      remoteIdentity: `directory:${dir}:${S3_REMOTE_NAME}`,
+      inventory: directoryInventory(dir, S3_REMOTE_NAME),
+    });
   };
 }
 

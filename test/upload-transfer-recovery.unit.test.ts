@@ -26,6 +26,7 @@ import {
 import { FAIL, ok } from "../src/lib/upload/types";
 import {
   annexedSet,
+  directoryInventory,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -99,7 +100,10 @@ const transfer = (
   targets: Target[],
   progress = initUploadProgress(dir, "nm000996", targets),
   openRemote: Parameters<typeof transferAnnexedData>[0]["openRemote"] = async () =>
-    ok({ remoteIdentity: `directory:${dir}:${REMOTE}` }),
+    ok({
+      remoteIdentity: `directory:${dir}:${REMOTE}`,
+      inventory: directoryInventory(dir, REMOTE),
+    }),
 ) =>
   captured(() =>
     transferAnnexedData({
@@ -211,7 +215,11 @@ describe("local annex workers stay separate from S3 copy workers", () => {
     try {
       const { value } = await captured(() =>
         uploadDataToS3(dir, { jobs: "2", annexJobs: "8" }, targets, targets, null, INFO, {
-          openRemote: async () => ok({ remoteIdentity: `directory:${dir}:${REMOTE}` }),
+          openRemote: async () =>
+            ok({
+              remoteIdentity: `directory:${dir}:${REMOTE}`,
+              inventory: directoryInventory(dir, REMOTE),
+            }),
         }),
       );
       status = value.status;
@@ -243,7 +251,10 @@ describe("local annex workers stay separate from S3 copy workers", () => {
         uploadDataToS3(dir, { jobs: "2", annexJobs: "8" }, targets, targets, null, INFO, {
           openRemote: async () => {
             rmSync(join(dir, ".gitattributes"));
-            return ok({ remoteIdentity: `directory:${dir}:${REMOTE}` });
+            return ok({
+              remoteIdentity: `directory:${dir}:${REMOTE}`,
+              inventory: directoryInventory(dir, REMOTE),
+            });
           },
         }),
       );
@@ -317,7 +328,10 @@ describe("the remote's configuration", () => {
         uploadDataToS3(dir, { jobs: "2" }, [], [], null, INFO, {
           openRemote: async () => {
             opened = true;
-            return ok({ remoteIdentity: `directory:${dir}:${REMOTE}` });
+            return ok({
+              remoteIdentity: `directory:${dir}:${REMOTE}`,
+              inventory: directoryInventory(dir, REMOTE),
+            });
           },
         }),
       );
@@ -356,7 +370,10 @@ describe("the remote's configuration", () => {
       uploadDataToS3(dir, { jobs: "2" }, files, [], progress, INFO, {
         openRemote: async () => {
           const store = await initDirectoryRemote(scratch.root, dir, REMOTE);
-          return ok({ remoteIdentity: `directory:${store}` });
+          return ok({
+            remoteIdentity: `directory:${store}`,
+            inventory: directoryInventory(dir, REMOTE),
+          });
         },
       }),
     );
@@ -531,7 +548,7 @@ describe("credentials from an earlier run", () => {
     let presentWhenOpened: string[] = ["not opened"];
     const { value } = await transfer(dir, targets, undefined, async () => {
       presentWhenOpened = existsSync(credsDir) ? readdirSync(credsDir) : [];
-      return ok({});
+      return ok({ inventory: directoryInventory(dir, REMOTE) });
     });
 
     expect(value.status).toBe("ok");

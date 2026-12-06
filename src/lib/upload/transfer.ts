@@ -12,6 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import chalk from "chalk";
 import ora, { type Ora } from "ora";
+import { annexKeyFieldSize } from "../../../shared/annex-key.js";
 import type { UploaderPreflight } from "../../../shared/identifier-screen-report.js";
 import { requestUploadCredentials } from "../api/data.js";
 import {
@@ -70,13 +71,21 @@ import {
   hasFileListChanged,
   initUploadProgress,
   isRecordedCheckFresh,
+  isSizeCheckFresh,
   isStepCompleted,
   markFileUploaded,
   markRecordedChecked,
+  markSizeChecked,
   markStepCompleted,
   writeUploadProgress,
 } from "../upload-progress.js";
 import { describeInactivityDuration, persistSpinnerWarning } from "./inactivity.js";
+import {
+  type ListInventory,
+  type WrongSizeFile,
+  checkSizes,
+  s3Inventory,
+} from "./remote-inventory.js";
 import {
   type CredentialLease,
   DEFAULT_MAX_REFRESHES,
@@ -569,6 +578,40 @@ export async function listAnnexedPaths(
 }
 
 /**
+ * Every annexed working-tree path with its key, whether or not the content is here, for the
+ * size check. NUL-separated on both sides for the reason `listAnnexedPaths` is: a file name
+ * may contain a newline, and a line-split list would lose that file's key, which the size
+ * check must then treat as a file it could not check. The separator is written `\000`:
+ * git-annex's format reads an octal escape as that byte and prints `\0` as a literal zero
+ * (measured on 10.20261113). Throws when git-annex cannot be read or its answer does not
+ * pair up, which is also what a git-annex that read the escape differently would produce.
+ */
+export async function listAnnexedPathKeys(absolutePath: string): Promise<Map<string, string>> {
+  const { stdout, stderr, exitCode } = await runCommand(
+    ["git", "annex", "find", "--include", "*", "--format=${key}\\000${file}\\000"],
+    { cwd: absolutePath },
+  );
+  if (exitCode !== 0) {
+    throw new Error(commandFailure("git annex find", stderr, exitCode));
+  }
+  const fields = stdout.split("\0");
+  // A trailing NUL leaves one empty field at the end.
+  if (fields.pop() !== "" || fields.length % 2 !== 0) {
+    throw new Error("git annex find gave keys and paths that do not pair up");
+  }
+  const keys = new Map<string, string>();
+  for (let i = 0; i < fields.length; i += 2) {
+    const key = fields[i] as string;
+    const path = fields[i + 1] as string;
+    if (key === "" || path === "") {
+      throw new Error("git annex find gave an empty key or path");
+    }
+    keys.set(path, key);
+  }
+  return keys;
+}
+
+/**
  * Annexed working-tree files the location log does NOT record at `remote`: the
  * complement of `listAnnexedPaths(path, remote)` within `listAnnexedPaths(path)`,
  * in one walk. When `paths` is supplied, the literal pathspecs scope the answer
@@ -909,8 +952,25 @@ export type S3CopyOutcome =
       remoteConfirmed: boolean;
       /** Fingerprint of the target and annexed path/key set, or null if keys/identity are unavailable. */
       recordedCheckFingerprint: string | null;
+      /** What the comparison of every annexed key with one listing of the remote found. */
+      sizeCheck: SizeCheckSummary;
+      /**
+       * Fingerprint of the target and the path/key set the size check covered, or null when
+       * there is no target identity to bind a stamp to.
+       */
+      sizeCheckFingerprint: string | null;
       annexedPaths: Set<string>;
       smallNotAnnexed: SmallNotAnnexed;
+    }
+  | {
+      /**
+       * A complete listing of the remote does not show every annexed key at the size it
+       * declares. Two verdicts, kept apart: an object at another size, and no object at all.
+       */
+      status: "size_check_failed";
+      total: number;
+      wrongSize: WrongSizeFile[];
+      notAtRemote: Array<{ path: string; key: string }>;
     }
   | { status: "unreadable"; error: string }
   | { status: "blocked"; blocking: Array<{ path: string; size: number }> }
@@ -933,6 +993,36 @@ export type S3CopyOutcome =
        */
       lostAtRemote: string[];
     };
+
+/** The size check of one run, for the success line and the stamp. */
+export interface SizeCheckSummary {
+  /** `listed`: the remote was listed in this run. `fresh`: a recent listing covered the same set. */
+  state: "listed" | "fresh" | "nothing_annexed";
+  /** Files whose object is at the remote at the size the key declares. */
+  checked: number;
+  /** Files whose key declares no size: listed at the remote, size not checkable. */
+  unsized: number;
+  /** Pages of the listing that were read. */
+  pages: number;
+  /** Annexed files the check covered: the count a stamp is bound to. */
+  files: number;
+}
+
+/**
+ * The size check's part of a success line. Pure; exported for unit tests.
+ */
+export function formatSizeCheck(check: SizeCheckSummary): string {
+  if (check.state === "nothing_annexed") return "";
+  if (check.state === "fresh") {
+    return `sizes at the remote not listed again, because these files and their annex keys passed the size check at this destination within the last ${RECORDED_CHECK_VALID_TEXT}`;
+  }
+  const files = (n: number) => (n === 1 ? "1 file" : `${n.toLocaleString()} files`);
+  const unsized =
+    check.unsized > 0
+      ? `, ${files(check.unsized)} could not be (the annex key declares no size)`
+      : "";
+  return `${files(check.checked)} size-checked against a listing of the remote${unsized}`;
+}
 
 interface PendingCopyOutcome {
   success: boolean;
@@ -1344,6 +1434,13 @@ async function copyPendingInBatches(args: {
  *     targets: an annexed file left behind by an earlier interrupted run, or annexed
  *     since the plan was made, is as missing from S3 as one added today. This walk of
  *     the log runs whether or not step 4 did.
+ *  6. Compare EVERY annexed key with one complete listing of the remote (`inventory`), by the
+ *     one size rule (`isKeyPresentAtDeclaredSize`), unless `skipSizeCheck` says a listing
+ *     covered the same files, keys and destination recently. Steps 3 and 4 cannot see size:
+ *     git-annex's presence check is one HEAD per key and accepts any 200, so an object
+ *     shorter or longer than its key passes them (#1934). A listing that could not be read
+ *     in full is `unverifiable`, never a verdict about any file; expired credentials are
+ *     renewed once and the listing asked again.
  *
  * The caller owns the spinner, the credentials and the words; `onPlan` fires once,
  * after step 2 and before the copy, so the progress line can say how much is left.
@@ -1372,6 +1469,16 @@ export async function copyAnnexedToRemote(args: {
    * identity, the key walk and stamp reuse are both skipped.
    */
   skipRecordedCheck?: (recordedCount: number, fingerprint: string) => boolean;
+  /**
+   * How the remote's content is listed for the size check. Required: every way of opening a
+   * remote decides how its content is listed, and there is no run without the check.
+   */
+  inventory: ListInventory;
+  /**
+   * Whether a recent size check covers this count and target/path/key fingerprint (see
+   * `isSizeCheckFresh`), so the remote is not listed again.
+   */
+  skipSizeCheck?: (count: number, fingerprint: string) => boolean;
   onPlan?: (plan: S3CopyPlan) => void | Promise<void>;
 }): Promise<S3CopyOutcome> {
   const { absolutePath, remote, addTargets } = args;
@@ -1587,6 +1694,77 @@ export async function copyAnnexedToRemote(args: {
     };
   }
 
+  // Only now is size looked at: the log says every file is at the remote, and git-annex's
+  // checks above accept an object of any length. The keys are read again (a file can have
+  // been annexed since the plan), and a key that cannot be read is not a file that passed.
+  let keysNow: Map<string, string>;
+  try {
+    keysNow = await listAnnexedPathKeys(absolutePath);
+  } catch (keyError) {
+    return {
+      status: "unverifiable",
+      error: `the annex keys could not be read, so no object's size was checked (${errorDetail(keyError)})`,
+    };
+  }
+  const keyless = [...annexedBefore].find((path) => !keysNow.has(path));
+  if (keyless !== undefined) {
+    return {
+      status: "unverifiable",
+      error: `no annex key could be read for ${displayName(keyless)}, so its size at the remote was not checked`,
+    };
+  }
+  const sizeCheckFingerprint = args.remoteIdentity
+    ? fingerprintAnnexedFiles(keysNow, args.remoteIdentity)
+    : null;
+  let sizeCheck: SizeCheckSummary = {
+    state: "nothing_annexed",
+    checked: 0,
+    unsized: 0,
+    pages: 0,
+    files: keysNow.size,
+  };
+  if (keysNow.size > 0) {
+    const fresh =
+      sizeCheckFingerprint !== null &&
+      args.skipSizeCheck?.(keysNow.size, sizeCheckFingerprint) === true;
+    if (fresh) {
+      sizeCheck = { ...sizeCheck, state: "fresh" };
+    } else {
+      let inventory = await args.inventory(currentUploadCredentials(credentialSession));
+      if (inventory.status === "unavailable" && inventory.expired) {
+        const renewalError = await renewUploadCredentials(
+          credentialSession,
+          "expired before the size check",
+          "size check",
+        );
+        if (renewalError) return { status: "unverifiable", error: renewalError };
+        inventory = await args.inventory(currentUploadCredentials(credentialSession));
+      }
+      if (inventory.status === "unavailable") {
+        return {
+          status: "unverifiable",
+          error: `the listing of the remote could not be read in full, so no object's size was checked (${inventory.reason})`,
+        };
+      }
+      const found = checkSizes(keysNow, inventory.sizes);
+      if (found.wrongSize.length > 0 || found.notAtRemote.length > 0) {
+        return {
+          status: "size_check_failed",
+          total: keysNow.size,
+          wrongSize: found.wrongSize,
+          notAtRemote: found.notAtRemote,
+        };
+      }
+      sizeCheck = {
+        state: "listed",
+        checked: found.checked,
+        unsized: found.unsized,
+        pages: inventory.pages,
+        files: keysNow.size,
+      };
+    }
+  }
+
   return {
     status: "ok",
     total: annexedBefore.size,
@@ -1600,9 +1778,52 @@ export async function copyAnnexedToRemote(args: {
     recordedOutput,
     remoteConfirmed: !skipCheck && copy.output === "understood" && recordedOutput === "understood",
     recordedCheckFingerprint: checkedFingerprint,
+    sizeCheck,
+    sizeCheckFingerprint,
     annexedPaths: annexedBefore,
     smallNotAnnexed,
   };
+}
+
+/**
+ * The lines that name the files a size check failed, up to `limit` of each verdict: a wrong size
+ * with both sizes, and an object that is not at the remote. Pure; exported for unit tests.
+ */
+export function describeSizeCheckFailure(
+  failure: { wrongSize: WrongSizeFile[]; notAtRemote: Array<{ path: string }> },
+  limit = 5,
+): string[] {
+  const lines: string[] = [];
+  for (const file of failure.wrongSize.slice(0, limit)) {
+    lines.push(
+      `    ${displayName(file.path)}: ${file.found} bytes at the remote, ${file.declared} bytes declared by its annex key`,
+    );
+  }
+  if (failure.wrongSize.length > limit) {
+    lines.push(`    ... and ${failure.wrongSize.length - limit} more at another size`);
+  }
+  for (const file of failure.notAtRemote.slice(0, limit)) {
+    lines.push(
+      `    ${displayName(file.path)}: not at the remote, though the location log records it there`,
+    );
+  }
+  if (failure.notAtRemote.length > limit) {
+    lines.push(`    ... and ${failure.notAtRemote.length - limit} more not at the remote`);
+  }
+  return lines;
+}
+
+/** The one-line count of a failed size check, for the upload and the push alike. */
+export function sizeCheckFailureHeadline(failure: {
+  total: number;
+  wrongSize: unknown[];
+  notAtRemote: unknown[];
+}): string {
+  const bad = failure.wrongSize.length + failure.notAtRemote.length;
+  const parts: string[] = [];
+  if (failure.wrongSize.length > 0) parts.push(`${failure.wrongSize.length} at another size`);
+  if (failure.notAtRemote.length > 0) parts.push(`${failure.notAtRemote.length} not there at all`);
+  return `${bad} of ${failure.total} annexed data files are not at the S3 remote at the size their annex key declares (${parts.join(", ")})`;
 }
 
 /** What {@link recoverBlockedTracking} managed to do. */
@@ -1742,14 +1963,14 @@ export function describeBlockedTracking(
 export interface S3StepState {
   progress: UploadProgress;
   /**
-   * Every annexed path step 9 listed before it copied, or null when it did not copy
-   * (nothing to upload, or already complete). Optional input to the save step.
+   * Every annexed path step 9 listed before it copied, or null when the dataset has no
+   * annexed file. Optional input to the save step.
    */
   annexedPaths: Set<string> | null;
   /**
    * What the push after this step vouches for (#2675): the `nemar-s3` this invocation configured,
-   * from the backend's credentials response, or `{}` when step 9 did not open the remote here (the
-   * push then expects only NEMAR's pinned defaults). Never built from `.nemar/config.json`, which
+   * from the backend's credentials response, or `{}` when step 9 did not open the remote here (a
+   * dataset with no annexed file; the push then expects only NEMAR's pinned defaults). Never built from `.nemar/config.json`, which
    * a resumed upload reads and its user can edit.
    */
   expectedRemotes: ExpectedRemotes;
@@ -1811,6 +2032,12 @@ export interface OpenedRemote {
   remoteIdentity?: string;
   /** The remote as the backend named it, for the push to vouch for (see {@link S3StepState}). */
   expectedRemotes?: ExpectedRemotes;
+  /**
+   * How this remote's content is listed for the size check (#1934). Required, so every way of
+   * opening a remote decides it: the production remote lists the backend's bucket, region and
+   * prefix with the current lease; a test's directory remote lists its store directory.
+   */
+  inventory: ListInventory;
 }
 
 export type OpenRemote = () => Promise<Step<OpenedRemote>>;
@@ -1877,6 +2104,16 @@ function openS3Remote(
         creds.s3,
         awsCredentialEnv(toS3Credentials(creds.credentials)),
       ),
+      // Listed where the BACKEND says the dataset's objects are, with the lease current at the
+      // time: never the local config, the environment's AWS keys or an endpoint of its own. A
+      // backend prefix that is not the one the remote was just configured for is refused.
+      inventory: s3Inventory({
+        bucket: creds.s3.bucket,
+        region: creds.s3.region,
+        prefix: creds.s3.prefix,
+        expectedPrefix: config.prefix,
+        ...(testEndpoint ? { testEndpoint } : {}),
+      }),
     });
   };
 }
@@ -2008,6 +2245,9 @@ export async function transferAnnexedData(args: {
       },
       skipRecordedCheck: (recordedCount: number, fingerprint: string) =>
         isRecordedCheckFresh(progress, recordedCount, fingerprint),
+      inventory: opened.value.inventory,
+      skipSizeCheck: (count: number, fingerprint: string) =>
+        isSizeCheckFresh(progress, count, fingerprint),
       onPlan: (plan: S3CopyPlan) => {
         const { inGit, leftOut } = plan.smallNotAnnexed;
         if (inGit.length > 0) {
@@ -2073,6 +2313,7 @@ export async function transferAnnexedData(args: {
     outcome.status === "ok" ||
     outcome.status === "copy_failed" ||
     outcome.status === "incomplete" ||
+    outcome.status === "size_check_failed" ||
     outcome.status === "unverifiable";
   if (retracked > 0 && blockedCheckRan) {
     // The recovery cleared the tracking stamp; the add that followed it is what completed
@@ -2106,8 +2347,22 @@ export async function transferAnnexedData(args: {
       console.log(chalk.yellow("Re-run the same command to resume uploading."));
       return FAIL;
     case "unverifiable":
-      fail(`Could not confirm the S3 upload is recorded: ${outcome.error}`);
-      console.log(chalk.yellow("Re-run the same command to retry."));
+      fail(`Could not verify the S3 upload: ${outcome.error}`);
+      console.log(
+        chalk.yellow(
+          "Nothing was marked uploaded, and nothing recorded about the remote was changed. Re-run the same command to retry.",
+        ),
+      );
+      return FAIL;
+    case "size_check_failed":
+      fail(`S3 upload failed the size check: ${sizeCheckFailureHeadline(outcome)}`);
+      for (const line of describeSizeCheckFailure(outcome)) console.log(chalk.red(line));
+      console.log(chalk.yellow("Nothing was marked uploaded."));
+      console.log(
+        chalk.yellow(
+          "These objects have to be sent again, and this version of the CLI cannot do it: re-running the command will report the same files.",
+        ),
+      );
       return FAIL;
     case "incomplete": {
       fail(
@@ -2171,8 +2426,14 @@ export async function transferAnnexedData(args: {
   if (outcome.remoteConfirmed && outcome.recordedCheckFingerprint !== null) {
     markRecordedChecked(progress, outcome.total, outcome.recordedCheckFingerprint);
   }
+  // The size-check stamp is written only for a listing read in THIS run: a run that relied on
+  // a fresh stamp leaves that stamp's time alone, so it cannot be renewed without a listing.
+  if (outcome.sizeCheck.state === "listed" && outcome.sizeCheckFingerprint !== null) {
+    markSizeChecked(progress, outcome.sizeCheck.files, outcome.sizeCheckFingerprint);
+  }
   writeUploadProgress(absolutePath, progress);
-  const summary = formatUploadSummary(outcome.total, outcome.attempted, outcome.confirmed, {
+  const sizeLine = formatSizeCheck(outcome.sizeCheck);
+  const copySummary = formatUploadSummary(outcome.total, outcome.attempted, outcome.confirmed, {
     sent: outcome.sent,
     resent: outcome.resent,
     recordedNoLocal: outcome.recordedNoLocal,
@@ -2180,6 +2441,7 @@ export async function transferAnnexedData(args: {
     output: outcome.output,
     recordedOutput: outcome.recordedOutput,
   });
+  const summary = sizeLine ? `${copySummary}; ${sizeLine}` : copySummary;
   // A summary that says something is unknown is a warning, not a success line.
   const uncertain = outcome.output !== "understood" || outcome.recordedOutput !== "understood";
   if (spinner) {
@@ -2190,10 +2452,14 @@ export async function transferAnnexedData(args: {
 }
 
 /**
- * Step 9: Upload data files to S3 via the git-annex S3 special remote,
- * gated by the persisted "s3_upload" step. Returns the (possibly newly
- * initialized) progress so the finalize steps share one instance, and the annexed
- * paths it listed (see {@link S3StepState}).
+ * Step 9: Upload data files to S3 via the git-annex S3 special remote, and
+ * confirm every annexed key is there at the size it declares (#1934). The
+ * persisted "s3_upload" step means "size-checked" and is never taken on its own
+ * word: a dataset with any annexed file opens the remote on every run, and only
+ * a fresh size-check stamp for the same destination, files and keys spares the
+ * listing. Returns the (possibly newly initialized) progress so the finalize
+ * steps share one instance, and the annexed paths it listed (see
+ * {@link S3StepState}).
  *
  * git-annex tracking (#884) is its own persisted "tracking" step, adds only
  * the files that need it (not the whole tree), and runs BEFORE the
@@ -2293,9 +2559,12 @@ export async function uploadDataToS3(
   // copy). Asking costs one walk of the log.
   let notAtRemote: string[];
   let remoteConfigured: boolean;
+  // Whether the dataset has any annexed file at all: one is enough for the size check to run.
+  let hasAnnexed: boolean;
   try {
     remoteConfigured = await specialRemoteConfigured(absolutePath, S3_REMOTE_NAME);
     notAtRemote = await listPendingAtRemote(absolutePath, S3_REMOTE_NAME);
+    hasAnnexed = notAtRemote.length > 0 || (await listAnnexedPaths(absolutePath)).size > 0;
   } catch (listError) {
     console.log(chalk.red(`Could not read the annex location log: ${errorDetail(listError)}`));
     console.log(chalk.yellow("Re-run the same command to retry."));
@@ -2348,7 +2617,13 @@ export async function uploadDataToS3(
     );
   }
 
-  if (!isStepCompleted(progress, "s3_upload")) {
+  // The `s3_upload` stamp means "size-checked", and it is never taken on its own word (#1934):
+  // whenever the dataset has an annexed file the remote is opened, once, and the copy decision
+  // runs. With nothing pending, a fresh recorded-check stamp and a fresh size-check stamp for
+  // the same destination, files and keys, that decision asks the remote nothing more; a stamp
+  // without them (every progress file an older CLI wrote) is checked again and the remote
+  // listed. "No data files" is said only of a dataset with no annexed file.
+  if (needsCopy || hasAnnexed) {
     if (needsCopy) {
       // Track data files with git-annex before anything else: the add can
       // take hours on multi-TB datasets, so it must not eat into the 2h STS
@@ -2411,43 +2686,54 @@ export async function uploadDataToS3(
       } else if (addTargets.length > 0) {
         console.log(chalk.dim("  Data files already tracked by git-annex (skipping)"));
       }
-
-      const transferred = await transferAnnexedData({
-        absolutePath,
-        progress,
-        addTargets,
-        dataFiles,
-        jobs: Number.parseInt(options.jobs, 10),
-        annexJobs,
-        openRemote: deps.openRemote ?? openS3Remote(absolutePath, datasetInfo, deps.testEndpoint),
-      });
-      if (transferred.status === "fail") return FAIL;
-      annexedPaths = transferred.value.annexedPaths;
-      expectedRemotes = transferred.value.expectedRemotes;
-    } else {
-      console.log(chalk.dim("No data files to upload to S3"));
+    } else if (isStepCompleted(progress, "s3_upload")) {
+      console.log(
+        chalk.dim("  S3 upload recorded as complete; confirming the size check at the remote"),
+      );
     }
 
-    markStepCompleted(progress, "s3_upload");
-    writeUploadProgress(absolutePath, progress);
+    const transferred = await transferAnnexedData({
+      absolutePath,
+      progress,
+      addTargets,
+      dataFiles,
+      jobs: Number.parseInt(options.jobs, 10),
+      annexJobs,
+      openRemote: deps.openRemote ?? openS3Remote(absolutePath, datasetInfo, deps.testEndpoint),
+    });
+    if (transferred.status === "fail") {
+      // A stamp an earlier run left does not outlive a run that could not confirm it.
+      if (isStepCompleted(progress, "s3_upload")) {
+        clearStepCompleted(progress, "s3_upload");
+        writeUploadProgress(absolutePath, progress);
+      }
+      return FAIL;
+    }
+    annexedPaths = transferred.value.annexedPaths;
+    expectedRemotes = transferred.value.expectedRemotes;
   } else {
-    console.log(chalk.dim("  S3 upload already completed (skipping)"));
+    console.log(chalk.dim("No data files to upload to S3"));
   }
+
+  markStepCompleted(progress, "s3_upload");
+  writeUploadProgress(absolutePath, progress);
 
   return ok({ progress, annexedPaths, expectedRemotes });
 }
 
-/** The byte size a git-annex key carries (`<BACKEND>-s<size>-...`), or undefined (e.g. URL keys). */
-export function annexKeySize(key: string): number | undefined {
-  const m = /^[A-Za-z0-9]+-s(\d+)(?:-|$)/.exec(key);
-  if (!m) return undefined;
-  const n = Number(m[1]);
-  return Number.isSafeInteger(n) ? n : undefined;
-}
-
 /** What {@link copyAnnexedForPush} did. */
 export type PushCopyResult =
-  | { success: true; total: number; attempted: number; filesCopied: number; renewals: number }
+  | {
+      success: true;
+      total: number;
+      attempted: number;
+      filesCopied: number;
+      renewals: number;
+      /** Files whose object a listing of the remote showed at the size the key declares. */
+      sizeChecked: number;
+      /** Files whose key declares no size: listed at the remote, size not checkable. */
+      unsized: number;
+    }
   | { success: false; error: string; hint?: string };
 
 /**
@@ -2457,7 +2743,8 @@ export type PushCopyResult =
  * paths go out in bounded batches with the upload's lease (renewed through the same
  * `POST /datasets/:id/upload-credentials`, at most `DEFAULT_MAX_REFRESHES` times), the files
  * already recorded at the remote are asked about once, and the result is accepted only when
- * every annexed file is recorded there (`copyAnnexedToRemote`, unchanged).
+ * every annexed file is recorded there and one listing of the remote (`inventory`) shows each
+ * key at the size it declares (`copyAnnexedToRemote`, unchanged).
  *
  * Sizes for batching come from the annex keys, so no file is read. Cached credentials are
  * cleared before and after. Nothing here touches validation, the identifier preflight,
@@ -2475,6 +2762,8 @@ export async function copyAnnexedForPush(args: {
   onPlan?: (plan: S3CopyPlan) => void;
   /** Smaller batch cap, so a test can watch a renewal between two batches. */
   batchMaxFiles?: number;
+  /** How the remote is listed for the size check; a push has no stamp, so it lists every time. */
+  inventory: ListInventory;
 }): Promise<PushCopyResult> {
   let keys: Map<string, string>;
   try {
@@ -2484,8 +2773,8 @@ export async function copyAnnexedForPush(args: {
   }
   const dataFiles: Array<{ path: string; size: number }> = [];
   for (const [path, key] of keys) {
-    const size = annexKeySize(key);
-    if (size !== undefined) dataFiles.push({ path, size });
+    const size = annexKeyFieldSize(key);
+    if (size !== null) dataFiles.push({ path, size });
   }
   let renewals = 0;
   await clearAnnexCredentials(args.absolutePath);
@@ -2507,6 +2796,7 @@ export async function copyAnnexedForPush(args: {
       },
       onRenewRetry: args.onRenewRetry,
       onPlan: args.onPlan,
+      inventory: args.inventory,
     });
   } finally {
     await clearAnnexCredentials(args.absolutePath);
@@ -2519,6 +2809,20 @@ export async function copyAnnexedForPush(args: {
         attempted: outcome.attempted,
         filesCopied: outcome.confirmed,
         renewals,
+        sizeChecked: outcome.sizeCheck.checked,
+        unsized: outcome.sizeCheck.unsized,
+      };
+    case "size_check_failed":
+      return {
+        success: false,
+        error: `${sizeCheckFailureHeadline(outcome)}:\n${describeSizeCheckFailure(outcome).join("\n")}`,
+        hint: "These objects have to be sent again, and this version of the CLI cannot do it: re-running the command will report the same files.",
+      };
+    case "unverifiable":
+      return {
+        success: false,
+        error: `Could not verify the copy: ${outcome.error}`,
+        hint: "Nothing recorded about the remote was changed. Re-run the same command to retry.",
       };
     case "incomplete": {
       const shown = previewPaths(outcome.missing).join("\n");

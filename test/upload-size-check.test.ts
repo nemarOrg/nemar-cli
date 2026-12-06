@@ -46,6 +46,9 @@ const DUMMY_AWS = {
   AWS_SECRET_ACCESS_KEY: "dummySecretAccessKeyForSizeCheck",
 };
 
+/** Datasets whose upload-credentials request the backend stand-in answers 500. */
+const NO_UPLOAD_CREDENTIALS = new Set<string>();
+
 const scratch = makeScratch("upload-size-check");
 let standin: S3Standin;
 let cli: IsolatedCli;
@@ -68,6 +71,8 @@ function apiAnswer(req: RecordedRequest): Response {
     });
   }
   if (req.method === "POST" && rest === "/upload-credentials") {
+    // A backend that cannot issue credentials: the push falls back to the environment's.
+    if (NO_UPLOAD_CREDENTIALS.has(id)) return Response.json({ error: "down" }, { status: 500 });
     return Response.json({
       credentials: {
         access_key_id: DUMMY_AWS.AWS_ACCESS_KEY_ID,
@@ -93,10 +98,10 @@ async function sh(cwd: string, args: string[]): Promise<string> {
 }
 
 /** The real CLI, in `cwd`. */
-async function nemar(cwd: string, args: string[]) {
+async function nemar(cwd: string, args: string[], extra: Record<string, string> = {}) {
   const p = spawn(["bun", "run", cli.entry, ...args], {
     cwd,
-    env: cli.env(env) as Record<string, string>,
+    env: cli.env({ ...env, ...extra }) as Record<string, string>,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -350,14 +355,21 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
       const { dir } = await newDataset(id);
       const dataFiles = writeData(dir, { "sub-01/eeg/a.edf": 4096 });
       standin.inject("ListObjectsV2", { ...fault, key: `${id}/objects/` });
+      const refusedBefore = standin
+        .calls("ListObjectsV2")
+        .filter((c) => c.status === fault.status).length;
       try {
         const run = await upload(dir, id, dataFiles, dataFiles, null);
         expect(run.status, run.text).toBe("fail");
         expect(run.text).toMatch(/could not verify/i);
         expect(run.text).toContain(String(fault.status));
         // Not a verdict about the data: no file is called missing or wrong.
-        expect(run.text).not.toMatch(/wrong size|not there/i);
-        expect(inventoryCalls(id).length).toBeGreaterThan(0);
+        expect(run.text).not.toMatch(/another size|not at the remote|not there/i);
+        // A 403 says the same thing however often it is asked; a 500 can pass, so it is tried
+        // three times before the listing is given up.
+        const refused = standin.calls("ListObjectsV2").filter((c) => c.status === fault.status);
+        expect(refused.length - refusedBefore).toBe(fault.status === 403 ? 1 : 3);
+        expect(run.text).toContain("Nothing was marked uploaded");
         expect(stamped(dir)).toBe(false);
         expect(readUploadProgress(dir)?.files["sub-01/eeg/a.edf"]?.status).not.toBe("uploaded");
         // The location log is left alone: the copy it recorded is not retracted.
@@ -369,6 +381,21 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
       }
     }, 180_000);
   }
+
+  test("a key recorded at the remote whose content is not in this repository is checked like any other", async () => {
+    const id = "nm099949";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
+    const key = await objectKey(dir, id, path);
+    await sh(dir, ["git", "annex", "drop", "--force", "--", path]);
+    expect(await sh(dir, ["git", "annex", "find", "--not", "--in", "here"])).toBe(path);
+    standin.putObject(BUCKET, key, new Uint8Array(1000));
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    expect(second.status, second.text).toBe("fail");
+    expect(second.text).toContain(`${path}: 1000 bytes at the remote, 4096 bytes declared`);
+    expect(stamped(dir)).toBe(false);
+  }, 180_000);
 
   test("a progress file stamped by an older CLI is checked again", async () => {
     const id = "nm099944";
@@ -442,10 +469,26 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
       const r = await nemar(dir, ["dataset", "push"]);
       expect(r.code, r.log).toBe(1);
       expect(r.log).toMatch(/could not verify/i);
-      expect(r.log).not.toMatch(/wrong size|not there/i);
+      expect(r.log).not.toMatch(/another size|not at the remote|not there/i);
       expect(await mainOf(bare)).toBe(before);
     } finally {
       standin.clearFaults();
     }
+  }, 240_000);
+
+  test("with AWS keys from the environment the push says sizes were not checked, and lists nothing", async () => {
+    const id = "nm099948";
+    const { dir, bare } = await pushable(id);
+    NO_UPLOAD_CREDENTIALS.add(id);
+    const listedBefore = inventoryCalls(id).length;
+    const r = await nemar(dir, ["dataset", "push"], DUMMY_AWS);
+    expect(r.code, r.log).toBe(0);
+    expect(r.log).toContain("Falling back to environment credentials");
+    expect(r.log).toContain("object sizes at the remote were NOT checked");
+    expect(r.log).toContain("AWS credentials from the environment");
+    expect(r.log).not.toContain("size-checked");
+    // No listing is taken with the environment's keys.
+    expect(inventoryCalls(id).length).toBe(listedBefore);
+    expect(await mainOf(bare)).toBe(await mainOf(dir));
   }, 240_000);
 });
