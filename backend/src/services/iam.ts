@@ -21,6 +21,15 @@ interface IamConfig {
   region: string;
 }
 
+// NEMAR_IAM_API_URL is a test-only override that points at a local stand-in, the
+// same pattern as NEMAR_GITHUB_API_URL in `services/github/shared.ts`. Stored on
+// globalThis because the Workers runtime has no `process.env`; read at call time
+// so a test helper can install the override after the module has loaded.
+function IAM_API(): string {
+  const override = (globalThis as { NEMAR_IAM_API_URL?: string }).NEMAR_IAM_API_URL;
+  return override ?? "https://iam.amazonaws.com";
+}
+
 /**
  * Create an AWS client for IAM operations
  * Note: IAM is a global service and always uses us-east-1 for signing
@@ -51,7 +60,7 @@ export async function deleteAccessKey(
     Version: "2010-05-08",
   });
 
-  const response = await aws.fetch(`https://iam.amazonaws.com/?${params.toString()}`, {
+  const response = await aws.fetch(`${IAM_API()}/?${params.toString()}`, {
     method: "POST",
   });
 
@@ -81,7 +90,7 @@ export async function deleteUserPolicy(
     Version: "2010-05-08",
   });
 
-  const response = await aws.fetch(`https://iam.amazonaws.com/?${params.toString()}`, {
+  const response = await aws.fetch(`${IAM_API()}/?${params.toString()}`, {
     method: "POST",
   });
 
@@ -106,7 +115,7 @@ export async function deleteIamUser(config: IamConfig, iamUsername: string): Pro
     Version: "2010-05-08",
   });
 
-  const response = await aws.fetch(`https://iam.amazonaws.com/?${params.toString()}`, {
+  const response = await aws.fetch(`${IAM_API()}/?${params.toString()}`, {
     method: "POST",
   });
 
@@ -131,7 +140,7 @@ export async function listAccessKeys(config: IamConfig, iamUsername: string): Pr
     Version: "2010-05-08",
   });
 
-  const response = await aws.fetch(`https://iam.amazonaws.com/?${params.toString()}`, {
+  const response = await aws.fetch(`${IAM_API()}/?${params.toString()}`, {
     method: "POST",
   });
 
