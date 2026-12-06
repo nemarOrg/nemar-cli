@@ -113,8 +113,10 @@ An open invitation is a grant that has not been used yet, and ends with it.
 - **The delete route's writes are not one batch.**
   Its records are written before the tombstone, whose batch is shared and not changed, and are withdrawn if the tombstone fails.
   A record that survives a failed withdrawal is closed as superseded while the grant row it was written from stands.
-- **Nothing schedules the owed work yet.**
-  `performOwedGithubRemovals` exists and is called by nothing until the production-only daily job is wired; until then an owed record is finished only by a later removal of the same grant.
+- **The owed work runs daily, in production only.**
+  The daily job `github-removals-owed` calls `performOwedGithubRemovals`: at most 50 records, 300 GitHub requests, 105 D1 queries and 25 seconds a run, the records looked at longest ago first.
+  It refuses outside exact production before any database or network use, because its requests are GitHub writes on an organization that production and staging share.
+  It is the one scheduled job in this decision that writes to GitHub; the readers above write only the `github_*` columns.
 
 Residuals of this amendment:
 
