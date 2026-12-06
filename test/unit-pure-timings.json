@@ -854,6 +854,8 @@
     "test/data-route.unit.test.ts": 80,
     "test/data-summary-route.test.ts": 23,
     "test/datacite.test.ts": 22,
+    "test/dataset-collaborators-cli.test.ts": 2400,
+    "test/dataset-invitations-cli.test.ts": 1500,
     "test/dataset-landing-url.test.ts": 1,
     "test/dataset-lookup-failure.unit.test.ts": 95,
     "test/dataset-metadata-columns.test.ts": 6,
