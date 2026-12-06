@@ -27,6 +27,7 @@
     "test/scrub/s3/delete-batch.test.ts": 42478,
     "test/scrub/s3/delete-preconditions.test.ts": 306376,
     "test/scrub/s3/delete.test.ts": 214819,
+    "test/scrub/s3/fif.test.ts": 58000,
     "test/scrub/s3/lib.test.ts": 122,
     "test/scrub/s3/listing.test.ts": 38590,
     "test/scrub/s3/pipeline.test.ts": 59344,

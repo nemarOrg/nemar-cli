@@ -19,6 +19,7 @@ import { auditLogStatement } from "../../db/audit-log";
 import { SYSTEM_USER_ID } from "../../lib/constants";
 import { stampDatasetIntegrity } from "../../services/dataset-metadata-columns";
 import { datasetIdListParam } from "../../services/dataset-search";
+import { isValidDatasetId } from "../../services/datasetId";
 import { deleteDatasetCascade } from "../../services/deletion";
 import { type GitHubRepo, createRepository, deleteRepository } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
@@ -26,8 +27,11 @@ import type { DatasetVersionIntegrityResult } from "../../services/import-integr
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "../../services/import-integrity";
 import { ATTEMPT_START_SET_SQL, IMPORT_STATUSES } from "../../services/import-recovery";
 import {
+  ATTEMPT_IN_PROGRESS_MS,
   DISPATCH_LEASE_MS,
   MANUAL_IMPORT_DISPATCH_ACTION,
+  judgedIntegrity,
+  leasedSourceIdsSql,
   recoverRow,
 } from "../../services/import-retry";
 import { backfillSnapshotTimes, computePublishMetrics } from "../../services/publish-metrics";
@@ -354,21 +358,42 @@ export function registerImportRoutes(admin: AdminRouter): void {
     }
   });
 
-  /** GET /admin/imports[?status=][?blocklisted=1] - list import_jobs with
+  /** GET /admin/imports[?status=][?blocklisted=1][?dataset=] - list import_jobs with
    *  by-status counts. `blocklisted` filters to (or excludes) retry-engine
-   *  blocklisted rows (#969); combinable with `status`. */
+   *  blocklisted rows (#969); `dataset` keeps one dataset's row; all combinable.
+   *
+   *  Two computed fields say whether a run of the job may be writing now, whatever its status
+   *  (the content recovery reads them before an applied run): `dispatch_leased` is 1 while the
+   *  job's source id is under a dispatch lease (ADR 0158, `leasedSourceIdsSql`: a run is queued
+   *  and has not called back), and `attempt_open` is 1 while the job's attempt started less than
+   *  the stuck sweep's horizon ago (`ATTEMPT_IN_PROGRESS_MS`). The second is wider than the retry
+   *  lanes' "attempt started after its failure": a run whose first shard failed has a failure
+   *  newer than its attempt while its other shards still copy. */
   admin.get("/imports", async (c) => {
     const db = c.env.DB;
     const status = c.req.query("status");
     const blocklistedParam = c.req.query("blocklisted");
+    const dataset = c.req.query("dataset");
+    if (dataset !== undefined && !isValidDatasetId(dataset)) {
+      return c.json({ error: "`dataset` must be a dataset id" }, 400);
+    }
     let query = `SELECT dataset_id, source, source_id, stage, status, last_error,
                       workflow_run_url, created_at, updated_at, completed_at,
                       recovery_attempts, first_incomplete_at, next_retry_at,
                       blocklisted, blocklist_reason, maintainer_notified_at,
-                      integrity_checked_at
+                      integrity_checked_at, attempt_started_at,
+                      CASE WHEN source_id IN (${leasedSourceIdsSql("datetime('now')")})
+                           THEN 1 ELSE 0 END AS dispatch_leased,
+                      CASE WHEN attempt_started_at IS NOT NULL
+                                AND attempt_started_at > datetime('now', '-${ATTEMPT_IN_PROGRESS_MS / 3_600_000} hours')
+                           THEN 1 ELSE 0 END AS attempt_open
                FROM import_jobs`;
     const conditions: string[] = [];
     const params: (string | number)[] = [];
+    if (dataset !== undefined) {
+      conditions.push("dataset_id = ?");
+      params.push(dataset);
+    }
     if (status) {
       conditions.push("status = ?");
       params.push(status);
@@ -560,7 +585,10 @@ export function registerImportRoutes(admin: AdminRouter): void {
 
     const verified = await verifyDatasetVersionS3(c.env, datasetId);
 
-    if (verified.complete) {
+    // A mirror's covered gap is read as complete here too (ADR 0164, `judgedIntegrity`); the
+    // response and the stamp below still carry the honest per-key result.
+    const judged = await judgedIntegrity(c.env.DB, datasetId, verified);
+    if (judged.complete) {
       await recoverRow(c.env.DB, datasetId);
     } else if (job.status === "complete") {
       await c.env.DB.prepare(

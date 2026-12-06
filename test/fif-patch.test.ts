@@ -1,0 +1,373 @@
+/**
+ * The FIF header scrub (`shared/scrub/fif-patch.ts`, ADR 0159): a FIF recording's names, a `his_id`
+ * read as a name and a birthday finer than the year are replaced in place, size for size, on R1's
+ * real fixtures and on edited copies (`test/fixtures/fif/README.md`, which also says how the split
+ * fixtures and the oracle files under `scrub/` were made).
+ *
+ * What MNE-Python reads from a patched file is the committed output of `scripts/dev/fif-oracle.py
+ * --data-checksum` over the bytes this patcher writes (`scrub/<file>.patched.json`), beside the same
+ * over the original (`scrub/<file>.original.json`): the test first shows that the patcher still
+ * writes exactly those bytes (`file_sha256`), then compares the two readings.
+ *
+ * CI TIER: unit-pure. Offline.
+ */
+
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { bufferSource } from "../shared/identifier-readers";
+import { FIF_READER, julianToIso } from "../shared/readers/fif";
+import {
+  type PatchRange,
+  applyPatchRanges,
+  complementEqual,
+  firstOfYearJulian,
+  planFifPatch,
+  proveFifPatch,
+  replacementString,
+} from "../shared/scrub/fif-patch";
+
+const DIR = join(import.meta.dir, "fixtures", "fif");
+const load = (name: string) => new Uint8Array(readFileSync(join(DIR, name)));
+const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+
+const EDITED = "sub-A0523_edited_meg.fif";
+const ANONYMIZED = "sub-A0523_edited-anonymized_meg.fif";
+const RAW = "sub-01_task-audiovisual_run-01_meg.fif";
+const SPLIT_REAL = "sub-A0523_ses-02_task-lexicaldecision_split-02_meg.fif";
+const ICA = "sub-003_ses-01_task-AversiveLearningReplay_proc-ICA.fif.gz";
+const EDITED_GZ = "sub-003_edited-gzip-header_proc-ICA.fif.gz";
+const SPLIT1 = "sub-A0523_task-edited_split-01_meg.fif";
+const SPLIT2 = "sub-A0523_task-edited_split-02_meg.fif";
+
+/** The path each file is scrubbed at: its BIDS subject label is what a name becomes. */
+const at = (name: string) => {
+  const label = /^sub-([A-Za-z0-9]+)/.exec(name)?.[1] as string;
+  return `sub-${label}/meg/${name}`;
+};
+
+interface OracleReading {
+  file_sha256: string;
+  data_tags_sha256?: string;
+  data_sha256?: string;
+  description: string | null;
+  experimenter: string | null;
+  meas_date: [number, number] | null;
+  subject_info: Record<string, string | number> | null;
+  [field: string]: unknown;
+}
+const reading = (name: string, which: "original" | "patched"): OracleReading =>
+  JSON.parse(readFileSync(join(DIR, "scrub", `${name}.${which}.json`), "utf8")) as OracleReading;
+
+/** Every tag header of a plain FIF file, by position, following `next` as the reader does. */
+function tagHeaders(bytes: Uint8Array): Map<number, string> {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out = new Map<number, string>();
+  let pos = 0;
+  while (pos + 16 <= bytes.length && !out.has(pos)) {
+    const size = v.getInt32(pos + 8);
+    const next = v.getInt32(pos + 12);
+    out.set(pos, Buffer.from(bytes.subarray(pos, pos + 16)).toString("hex"));
+    if (size < 0) break;
+    if (next === 0) pos = pos + 16 + size;
+    else if (next > 0) pos = next;
+    else break;
+  }
+  return out;
+}
+
+const spans = (ranges: readonly PatchRange[]) =>
+  ranges.map((r) => ({ offset: r.offset, length: r.bytes.length }));
+
+/** Patch a file as the scrub does and check every property the card names. */
+async function patchAndProve(name: string, bytes = load(name)) {
+  const path = at(name);
+  const plan = await planFifPatch(bufferSource(bytes), path);
+  expect(plan.incomplete).toBeUndefined();
+  expect(plan.refused).toBeUndefined();
+  const patched = applyPatchRanges(bytes, plan.ranges);
+  // Size, every tag header (kind, type, size and next) and every byte outside the ranges.
+  expect(patched.length).toBe(bytes.length);
+  expect([...tagHeaders(patched)]).toEqual([...tagHeaders(bytes)]);
+  expect(complementEqual(bytes, patched, spans(plan.ranges))).toBe(true);
+  // Each range is exactly a tag's data: the tag header before it says that size.
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (const r of plan.ranges) expect(v.getInt32(r.offset - 16 + 8)).toBe(r.bytes.length);
+  // The reader finds no identifier afterwards, and the proof agrees.
+  const after = await FIF_READER.scan(bufferSource(patched), path, FIF_READER.limits);
+  expect(after.coverage).toBe("complete");
+  expect(after.findings.filter((f) => f.severity === "identifier")).toEqual([]);
+  expect(
+    await proveFifPatch(bufferSource(bytes), bufferSource(patched), path, plan.ranges),
+  ).toEqual({ ok: true });
+  return { plan, patched };
+}
+
+describe("FIF patch on the real fixtures and edited copies", () => {
+  test("the edited copy: three names and the birthday replaced, his_id as a code left", async () => {
+    const { plan, patched } = await patchAndProve(EDITED);
+    expect(plan.fields).toEqual(["birthday", "first_name", "last_name", "middle_name"]);
+    expect(sha256(patched)).toBe(reading(EDITED, "patched").file_sha256);
+  });
+
+  test("a his_id that reads as a name is replaced too", async () => {
+    // The edited copy's `his_id` (`Marlow87`, a code) rewritten in place to letters only.
+    const bytes = load(EDITED);
+    const from = Buffer.from(bytes).indexOf(Buffer.from("Marlow87", "latin1"));
+    expect(from).toBeGreaterThan(0);
+    bytes.set(Buffer.from("Marlowee", "latin1"), from);
+    const { plan, patched } = await patchAndProve(EDITED, bytes);
+    expect(plan.fields).toContain("his_id");
+    expect(Buffer.from(patched.subarray(from, from + 8)).toString("latin1")).toBe("A0523\0\0\0");
+  });
+
+  test("both parts of a split recording are patched on their own, the same way", async () => {
+    for (const name of [SPLIT1, SPLIT2]) {
+      const { plan, patched } = await patchAndProve(name);
+      expect(plan.fields).toEqual(["birthday", "first_name", "his_id", "last_name", "middle_name"]);
+      expect(sha256(patched)).toBe(reading(name, "patched").file_sha256);
+    }
+  });
+
+  test("files with nothing to replace are left whole: MNE-anonymized, no subject block, a code", async () => {
+    for (const name of [ANONYMIZED, RAW, SPLIT_REAL, ICA, EDITED_GZ]) {
+      const plan = await planFifPatch(bufferSource(load(name)), at(name));
+      expect(plan.incomplete, name).toBeUndefined();
+      expect(plan.refused, name).toBeUndefined();
+      expect(plan.ranges, name).toEqual([]);
+    }
+    // The anonymized copy carries a full (shifted) birthday, which its marks exempt.
+    const anon = await FIF_READER.scan(bufferSource(load(ANONYMIZED)), at(ANONYMIZED), {
+      ...FIF_READER.limits,
+    });
+    expect(anon.findings.filter((f) => f.severity === "identifier")).toEqual([]);
+  });
+
+  test("a .fif.gz that needs a scrub is refused with a named reason, never skipped", async () => {
+    const gz = gzipSync(load(EDITED));
+    const plan = await planFifPatch(bufferSource(gz), at(EDITED));
+    expect(plan.refused).toBe("fif-gzip");
+    expect(plan.tags.length).toBeGreaterThan(0);
+    expect(plan.ranges).toEqual([]);
+  });
+});
+
+describe("what MNE-Python reads from the patched files (oracle, committed)", () => {
+  for (const name of [EDITED, SPLIT1, SPLIT2]) {
+    test(`${name}: data unchanged, only the replaced subject fields differ`, () => {
+      const was = reading(name, "original");
+      const now = reading(name, "patched");
+      expect(now.file_sha256).not.toBe(was.file_sha256);
+      expect(now.data_tags_sha256).toBe(was.data_tags_sha256 as string);
+      expect(now.data_sha256).toBe(was.data_sha256 as string);
+      // Every other field MNE-Python reads is what it was.
+      for (const field of Object.keys(was)) {
+        if (field === "file_sha256" || field === "subject_info") continue;
+        expect(now[field], field).toEqual(was[field]);
+      }
+      const before = was.subject_info as Record<string, string | number>;
+      const after = now.subject_info as Record<string, string | number>;
+      for (const kept of ["id", "sex", "hand", "weight", "height"]) {
+        expect(after[kept], kept).toEqual(before[kept]);
+      }
+      // The year of the birthday is kept, its month and day are gone.
+      expect(String(after.birthday)).toBe(`${String(before.birthday).slice(0, 4)}-01-01`);
+      expect(after.birthday_julian).toBe(firstOfYearJulian(before.birthday_julian as number));
+      // Each name holds the subject label, cut or NUL-padded to the tag's own length.
+      for (const field of ["first_name", "middle_name", "last_name"]) {
+        const value = String(after[field]);
+        expect(value.length, field).toBe(String(before[field]).length);
+        expect("A0523".startsWith(value.replace(/\0+$/, "")), field).toBe(true);
+      }
+    });
+  }
+});
+
+describe("applying a patch", () => {
+  test("returns a copy and leaves the original, a Buffer included, as it was", () => {
+    const original = Buffer.from("0123456789", "latin1");
+    const out = applyPatchRanges(original, [{ offset: 2, bytes: Uint8Array.from([0, 0]) }]);
+    expect(Buffer.from(out).toString("latin1")).toBe("01\u0000\u0000456789");
+    expect(original.toString("latin1")).toBe("0123456789");
+  });
+});
+
+describe("the replacement bytes", () => {
+  test("1 January of the same year, in the reader's calendar", () => {
+    for (const iso of ["1987-06-14", "2000-12-31", "1900-03-01", "2024-02-29"]) {
+      const julian = Math.round(Date.parse(`${iso}T00:00:00Z`) / 86_400_000) + 2440588;
+      expect(julianToIso(firstOfYearJulian(julian))).toBe(`${iso.slice(0, 4)}-01-01`);
+    }
+  });
+
+  test("the label cut or padded with NUL bytes; NUL bytes alone when it would still read as a name", () => {
+    const text = (b: Uint8Array) => Buffer.from(b).toString("latin1");
+    expect(text(replacementString("last_name", 8, "sub-A0523/meg/x.fif"))).toBe("A0523\0\0\0");
+    expect(text(replacementString("last_name", 3, "sub-A0523/meg/x.fif"))).toBe("A05");
+    // `em` (an all-letter label cut short) reads as a name: NUL bytes instead.
+    expect(text(replacementString("last_name", 2, "sub-emptyroom/meg/x.fif"))).toBe("\0\0");
+    expect(text(replacementString("his_id", 9, "sub-emptyroom/meg/x.fif"))).toBe("emptyroom");
+    // No label in the path, or one outside ISO 8859-1.
+    expect(text(replacementString("first_name", 4, "derivatives/x.fif"))).toBe("\0\0\0\0");
+    expect(text(replacementString("first_name", 4, "sub-王二/x.fif"))).toBe("\0\0\0\0");
+  });
+});
+
+/** A FIF file built tag by tag (`test/readers-fif.test.ts` builds its own the same way). */
+function tag(kind: number, type: number, data: Uint8Array) {
+  const out = new Uint8Array(16 + data.length);
+  const v = new DataView(out.buffer);
+  v.setInt32(0, kind);
+  v.setUint32(4, type);
+  v.setInt32(8, data.length);
+  v.setInt32(12, 0);
+  out.set(data, 16);
+  return out;
+}
+const int32 = (...values: number[]) => {
+  const out = new Uint8Array(4 * values.length);
+  values.forEach((x, i) => new DataView(out.buffer).setInt32(4 * i, x));
+  return out;
+};
+const latin1 = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+const fifFile = (...subject: Uint8Array[]) =>
+  new Uint8Array(
+    Buffer.concat([
+      tag(100, 31, int32(1, 0, 0, 0, 0)),
+      tag(104, 3, int32(100)),
+      tag(104, 3, int32(101)),
+      tag(104, 3, int32(106)),
+      ...subject,
+      tag(105, 3, int32(106)),
+      tag(105, 3, int32(101)),
+      tag(105, 3, int32(100)),
+    ]),
+  );
+
+/** A tag header at an absolute position, with its own `next`. */
+const header = (kind: number, type: number, size: number, next: number) => {
+  const out = new Uint8Array(16);
+  const v = new DataView(out.buffer);
+  v.setInt32(0, kind);
+  v.setUint32(4, type);
+  v.setInt32(8, size);
+  v.setInt32(12, next);
+  return out;
+};
+
+/**
+ * Two hostile subject blocks, each a last name whose `next` points into its own data, where a
+ * second tag's header sits. The subject tags start at byte 96 of {@link fifFile}'s layout.
+ * `overlap`: the second tag is a first name whose data lies inside the first's (not a second last name, which the reader would read as a duplicated person tag).
+ * `coversHeader`: the second is a sex tag, so the first name's data covers its header.
+ */
+const HOSTILE = (() => {
+  const P = 96;
+  const join = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
+  const overlap = join(
+    header(403, 10, 32, P + 16),
+    header(401, 10, 8, P + 48),
+    latin1("Marlowxx"),
+    latin1("zzzzzzzz"),
+  );
+  const coversHeader = join(
+    header(403, 10, 32, P + 16),
+    header(405, 3, 4, P + 48),
+    int32(2),
+    latin1("Marlowzzzzzz"),
+  );
+  return { overlap: fifFile(overlap), coversHeader: fifFile(coversHeader) };
+})();
+
+describe("built files", () => {
+  test("a duplicated name tag is a person field the reader cannot vouch for: never patched", async () => {
+    // The header keeps the last copy (a placeholder) while the first still holds the name; the
+    // reader (card S3) calls the read `person-field-unread`, and every caller refuses an
+    // incomplete plan, so nothing is written. Each copy is still located and judged on its own.
+    const bytes = fifFile(tag(403, 10, latin1("Marlow")), tag(403, 10, latin1("xxx")));
+    const plan = await planFifPatch(bufferSource(bytes), "sub-07/meg/sub-07_meg.fif");
+    expect(plan.incomplete).toBe("person-field-unread");
+    expect(plan.tags).toHaveLength(1);
+  });
+
+  test("a birthday tag that is not a Julian day is refused, never guessed", async () => {
+    const bytes = fifFile(tag(404, 4, int32(2446961)));
+    const plan = await planFifPatch(bufferSource(bytes), "sub-07/meg/x.fif");
+    expect(plan.refused).toBe("fif-birthday-not-julian");
+    expect(plan.ranges).toEqual([]);
+  });
+
+  test("a FIF named .fif.gz is refused by its name, even without the gzip magic", async () => {
+    const bytes = fifFile(tag(403, 10, latin1("Marlow")));
+    expect((await planFifPatch(bufferSource(bytes), "sub-07/meg/x.fif")).refused).toBeUndefined();
+    const named = await planFifPatch(bufferSource(bytes), "sub-07/meg/x.FIF.GZ");
+    expect(named.refused).toBe("fif-gzip");
+    expect(named.ranges).toEqual([]);
+  });
+
+  test("overlapping identifier tags (a hostile next chain) are refused", async () => {
+    const plan = await planFifPatch(bufferSource(HOSTILE.overlap), "sub-07/meg/x.fif");
+    expect(plan.incomplete).toBeUndefined();
+    expect(plan.tags.length).toBe(2);
+    expect(plan.refused).toBe("fif-tag-overlap");
+    expect(plan.ranges).toEqual([]);
+  });
+
+  test("a range that would overwrite another tag's header is refused", async () => {
+    const plan = await planFifPatch(bufferSource(HOSTILE.coversHeader), "sub-07/meg/x.fif");
+    expect(plan.tags.length).toBe(1);
+    expect(plan.refused).toBe("fif-range-covers-tag-header");
+    expect(plan.ranges).toEqual([]);
+  });
+});
+
+describe("the proofs catch a patch that is wrong", () => {
+  test("a patch one byte wider than its tag fails the complement test and the proof", async () => {
+    const bytes = load(EDITED);
+    const path = at(EDITED);
+    const plan = await planFifPatch(bufferSource(bytes), path);
+    const first = plan.ranges[0] as PatchRange;
+    // The same replacement and one more byte: it runs into the next tag's header.
+    const wide = { offset: first.offset, bytes: new Uint8Array([...first.bytes, 0xff]) };
+    const ranges = [wide, ...plan.ranges.slice(1)];
+    const patched = applyPatchRanges(bytes, ranges);
+    expect(complementEqual(bytes, patched, spans(plan.ranges))).toBe(false);
+    const proof = await proveFifPatch(bufferSource(bytes), bufferSource(patched), path, ranges);
+    expect(proof.ok).toBe(false);
+  });
+
+  test("ranges that are not the identifier tags, or bytes that are not the patch, fail the proof", async () => {
+    const bytes = load(EDITED);
+    const path = at(EDITED);
+    const plan = await planFifPatch(bufferSource(bytes), path);
+    const fewer = plan.ranges.slice(1);
+    const half = applyPatchRanges(bytes, fewer);
+    const proof = await proveFifPatch(bufferSource(bytes), bufferSource(half), path, fewer);
+    expect(proof).toEqual({ ok: false, reasons: ["after-identifier", "ranges-not-the-tags"] });
+    const patched = applyPatchRanges(bytes, plan.ranges);
+    const claimed = plan.ranges.map((r) => ({ offset: r.offset, bytes: r.bytes.map(() => 0x41) }));
+    const differs = await proveFifPatch(bufferSource(bytes), bufferSource(patched), path, claimed);
+    expect(differs).toEqual({ ok: false, reasons: ["range-bytes-differ"] });
+  });
+});
+
+describe("the read's time bound", () => {
+  test("a read that does not finish in time is incomplete (time), with nothing found", async () => {
+    const bytes = load(EDITED);
+    // The first page comes back; every later read hangs, as a stalled host does.
+    let reads = 0;
+    const hanging = {
+      size: bytes.length,
+      read: (offset: number, length: number) =>
+        reads++ === 0
+          ? Promise.resolve(bytes.slice(offset, offset + length))
+          : new Promise<Uint8Array>(() => undefined),
+    };
+    const plan = await planFifPatch(hanging, at(EDITED), 50);
+    expect(plan).toEqual({ incomplete: "time", tags: [], ranges: [], fields: [] });
+    // The same file with no hang reads to the end.
+    expect((await planFifPatch(bufferSource(bytes), at(EDITED), 50)).incomplete).toBeUndefined();
+  });
+});

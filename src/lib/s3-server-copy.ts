@@ -20,6 +20,7 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { annexKeyDeclaredSize, isKeyPresentAtDeclaredSize } from "../../shared/annex-key.js";
+import { SIGNED_READ_REFUSAL } from "../../shared/upstream-refusal.js";
 import { runCommand } from "./git-annex/run-command.js";
 
 // Re-exported from shared/annex-key.ts so existing importers keep their path.
@@ -85,6 +86,11 @@ export function dataAvailability(state: {
  * that were not already withdrawn sat under this threshold in the morning and were whole
  * by the afternoon, and six more came off the withdrawn list the same day, so a verdict
  * read from a stale column would have tombstoned content that exists.
+ *
+ * Not for an OpenNeuro mirror (ADR 0164, which partially supersedes ADR 0064 for mirrors): a
+ * mirror stays listed whatever share of its data keys is available, 0% included, with the share
+ * shown, so this threshold decides nothing for an `on` dataset. It is also not the import tree
+ * gate's bar, which is every key (`treeGate` in `import-finalize-gate.ts`).
  */
 export const MIN_DATA_AVAILABILITY = 0.9;
 
@@ -262,9 +268,19 @@ export async function curlStreamCopy(
   sourceUrl: string,
   destUri: string,
   region: string,
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{
+  success: boolean;
+  error?: string;
+  /** The anonymous upstream read answered HTTP 403. */
+  upstreamDenied?: boolean;
+  /** The last HTTP status curl saw on the anonymous upstream read, set whenever curl failed
+   *  after an HTTP answer. It can be 200 when curl fails mid-body; a timeout or a connection
+   *  error before any answer has none. */
+  upstreamStatus?: number;
+}> {
   const declaredSize = annexKeyDeclaredSize(destUri);
   if (declaredSize !== null && declaredSize > MAX_FALLBACK_BUFFER_BYTES) {
+    // Refused before curl runs, so upstream was never asked and `upstreamDenied` stays unset.
     return {
       success: false,
       error: `declared size ${declaredSize} bytes exceeds the ${MAX_FALLBACK_BUFFER_BYTES}-byte runner-buffered-fallback limit; needs large-disk/manual copy`,
@@ -273,11 +289,23 @@ export async function curlStreamCopy(
   const dir = mkdtempSync(join(tmpdir(), "nemar-curl-"));
   const tempFile = join(dir, "blob");
   try {
-    const curlResult = await runCommand(["curl", "-sfL", "-o", tempFile, sourceUrl], {});
+    // -S prints the HTTP status on stderr (instead of silent exit 22) while -s
+    // suppresses the progress bar; -w %{http_code} gives the exact status code
+    // on stdout independent of curl wording. Only the unauthenticated upstream
+    // download sets upstreamDenied and upstreamStatus, never the authenticated
+    // destination upload. curl reports 000 when no HTTP answer arrived.
+    const curlResult = await runCommand(
+      ["curl", "-sfSL", "-w", "%{http_code}", "-o", tempFile, sourceUrl],
+      {},
+    );
     if (curlResult.exitCode !== 0) {
+      const code = curlResult.stdout.trim();
+      const status = /^[1-5]\d\d$/.test(code) ? Number(code) : undefined;
       return {
         success: false,
         error: curlResult.stderr.trim() || `curl exit ${curlResult.exitCode}`,
+        ...(status === 403 ? { upstreamDenied: true } : {}),
+        ...(status !== undefined ? { upstreamStatus: status } : {}),
       };
     }
     const actualSize = existsSync(tempFile) ? statSync(tempFile).size : 0;
@@ -321,6 +349,23 @@ export function isAccessDeniedError(stderr: string): boolean {
 }
 
 /**
+ * True when one object's copy failed because OpenNeuro refuses it (ADR 0158, amendment of
+ * 2026-12-05), from the two reads `batchServerSideCopy` made: the anonymous read answered 403, or
+ * it answered 404 after the signed read was refused at HeadObject with 403. Either way the object
+ * cannot be had from upstream. A 5xx, a timeout or a connection error on the anonymous read is
+ * not a refusal, whatever the signed read said: it may clear on its own, so it takes the ordinary
+ * retry path. The Worker reads the same rule from the error text (`isUpstreamObjectRefusal`
+ * in shared/upstream-refusal.ts).
+ */
+export function isUpstreamRefusal(
+  signedError: string,
+  anonymous: { upstreamDenied?: boolean; upstreamStatus?: number },
+): boolean {
+  if (anonymous.upstreamDenied) return true;
+  return anonymous.upstreamStatus === 404 && signedError.includes(SIGNED_READ_REFUSAL);
+}
+
+/**
  * Copy items in parallel batches, server-side first with bounded retry, then a
  * one-shot curl fallback per object. Collects failures and returns them (never
  * exits the process mid-stream — the caller decides). `fellBack` counts objects
@@ -332,21 +377,29 @@ export async function batchServerSideCopy(
   concurrency: number,
   onProgress?: (done: number, total: number, key: string) => void,
   attempts = 3,
-): Promise<{ copied: number; fellBack: number; failed: Array<{ key: string; error: string }> }> {
+): Promise<{
+  copied: number;
+  fellBack: number;
+  failed: Array<{ key: string; error: string; upstreamDenied?: boolean }>;
+}> {
   let copied = 0;
   let fellBack = 0;
-  const failed: Array<{ key: string; error: string }> = [];
+  const failed: Array<{ key: string; error: string; upstreamDenied?: boolean }> = [];
   // Bounds concurrent curl-fallback downloads independent of `concurrency`
   // (which governs the server-side-copy path, safe to run wide -- see
   // CURL_FALLBACK_CONCURRENCY's doc comment).
   const fallbackLimiter = createSemaphore(CURL_FALLBACK_CONCURRENCY);
 
-  const copyOne = async (item: CopyItem): Promise<"ok" | "fallback"> => {
+  type CopyOutcome =
+    | { outcome: "ok" | "fallback" }
+    | { outcome: "failed"; error: string; upstreamDenied?: boolean };
+
+  const copyOne = async (item: CopyItem): Promise<CopyOutcome> => {
     let lastError = "no S3 source";
     if (item.source) {
       for (let attempt = 1; attempt <= attempts; attempt++) {
         const r = await serverSideS3Copy(item.source, item.destUri, destRegion);
-        if (r.success) return "ok";
+        if (r.success) return { outcome: "ok" };
         lastError = r.error ?? "unknown server-side copy error";
         // AccessDenied on the source is deterministic (the CI identity can't
         // GetObject on the OpenNeuro bucket; #822) -- don't burn the remaining
@@ -362,13 +415,17 @@ export async function batchServerSideCopy(
       await fallbackLimiter.acquire();
       try {
         const fb = await curlStreamCopy(item.httpUrl, item.destUri, destRegion);
-        if (fb.success) return item.source ? "fallback" : "ok";
-        throw new Error(`server-side failed (${lastError}); fallback failed (${fb.error})`);
+        if (fb.success) return { outcome: item.source ? "fallback" : "ok" };
+        return {
+          outcome: "failed",
+          error: `server-side failed (${lastError}); fallback failed (${fb.error})`,
+          ...(isUpstreamRefusal(lastError, fb) ? { upstreamDenied: true } : {}),
+        };
       } finally {
         fallbackLimiter.release();
       }
     }
-    throw new Error(lastError);
+    return { outcome: "failed", error: lastError };
   };
 
   for (let i = 0; i < items.length; i += concurrency) {
@@ -377,8 +434,16 @@ export async function batchServerSideCopy(
     for (let j = 0; j < results.length; j++) {
       const r = results[j];
       if (r.status === "fulfilled") {
-        copied++;
-        if (r.value === "fallback") fellBack++;
+        if (r.value.outcome === "failed") {
+          failed.push({
+            key: batch[j].key,
+            error: r.value.error,
+            ...(r.value.upstreamDenied ? { upstreamDenied: true } : {}),
+          });
+        } else {
+          copied++;
+          if (r.value.outcome === "fallback") fellBack++;
+        }
       } else {
         failed.push({
           key: batch[j].key,

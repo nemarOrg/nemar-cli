@@ -82,3 +82,14 @@ Tightening it further would refuse oversized pinned content that nothing suggest
 
 A key on the purge list is never recovered, pinned or copied from upstream, even when a `.log.rmet` pin names it ([ADR 0085](0085-a-privacy-correction-scrubs-every-version-in-place.md)).
 **Not built in Phase 2 of #1610:** there is no purge list yet, and recovery does not read one ([ADR 0085](0085-a-privacy-correction-scrubs-every-version-in-place.md), "Build status").
+
+## Amendment 2026-12-05 (nemarOrg/nemar-cli#2900): an unpinned key above 5 GB is copied once its content is proven
+
+The decision above says that above CopyObject's 5 GB limit only a pinned source is accepted, and that an unpinned oversized key is reported unrecoverable.
+That is no longer the rule, by the owner's ruling of 2026-12-05.
+The text above is kept as written; where the two differ, this amendment governs.
+
+An unpinned source above 5 GB is now read by ranged, signed GETs and hashed with the key's own SHA-256 or MD5 before anything is copied, and the multipart copy is completed only on the CRC-64/NVME of the bytes that were hashed, so nothing becomes an object under the real key before its content is proven.
+The rule of this ADR is unchanged: a copy is pinned or proven, and an unproven copy is never kept.
+One case still reports the key unrecoverable to us: an unpinned object above 5 GB whose key carries no SHA-256 or MD5.
+The ruling, what was built and what is left are recorded in [ADR 0164](0164-an-openneuro-mirror-stays-listed-and-shows-what-is-missing.md), "Note of 2026-12-05", and the implementation is nemarOrg/nemar-cli#2901.

@@ -25,6 +25,7 @@ import { registerIdentifierSweepAdminRoutes } from "./identifier-sweep";
 import { registerImportCoverageRoutes } from "./import-coverage";
 import { registerImportHeldRoutes } from "./import-held";
 import { registerImportIssueTriageRoutes } from "./import-issue-triage";
+import { registerImportRecoveryReportRoutes } from "./import-recovery-report";
 import { registerImportWeeklyRoutes } from "./import-weekly";
 import { registerImportRoutes } from "./imports";
 import { registerLicenseLineageRoutes } from "./license-lineage";
@@ -96,6 +97,7 @@ registerImportIssueTriageRoutes(adminRoutes);
 registerImportCoverageRoutes(adminRoutes);
 // The held OpenNeuro mirror imports and their causes (ADR 0157).
 registerImportHeldRoutes(adminRoutes);
+registerImportRecoveryReportRoutes(adminRoutes);
 registerImportWeeklyRoutes(adminRoutes);
 registerExemplarRoutes(adminRoutes);
 registerNoticeRoutes(adminRoutes);

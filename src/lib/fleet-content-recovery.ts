@@ -22,10 +22,15 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
+  COPY_OBJECT_LIMIT,
   type KeyRecoveryOutcome,
   type PinnedSource,
+  type RecoveryLimits,
+  type RecoveryLockLeft,
   type RecoveryPlanEntry,
   type UpstreamObjectVersion,
+  acquireRecoveryLock,
+  isSizeOnlyRecovery,
   listUpstreamObjectVersions,
   parseRemoteLog,
   parseRmet,
@@ -40,6 +45,7 @@ import {
 } from "./fleet-key-registration.js";
 import { runCommand } from "./git-annex/run-command.js";
 import { listAnnexedKeys } from "./git-annex/transfer.js";
+import { keySetDigest } from "./key-set-digest.js";
 import { isKeyPresentAtDeclaredSize } from "./s3-server-copy.js";
 
 const DATASET_ID_RE = /^[a-z]{2}[0-9]{6}$/;
@@ -244,10 +250,24 @@ export interface DatasetRecoveryOutcome {
   missingBytes: number;
   recovered: number;
   recoveredBytes: number;
+  /**
+   * How many of `recovered` rest on the key's size and a git-annex pin alone (`size-and-pin`):
+   * no hash and no checksum was compared. Counted apart so a reader can tell them from verified
+   * copies.
+   */
+  recoveredSizeOnly: number;
   unrecoverable: number;
   unrecoverableBytes: number;
   failed: number;
   keys: KeyRecoveryOutcome[];
+  /** Set when this run could not remove its own recovery lock: the next run refuses until it is. */
+  lockLeft?: RecoveryLockLeft;
+  /**
+   * The tree that was measured: how many distinct annexed keys it names and the digest of that
+   * set (`keySetDigest`). A recovery report is bound to it (ADR 0164), so it is set only on a
+   * measured outcome.
+   */
+  tree?: { count: number; digest: string };
   error?: string;
 }
 
@@ -269,6 +289,15 @@ export interface ContentRecoveryOptions {
   concurrency?: number;
   /** Credentials for the copy; the ambient environment by default. */
   env?: Record<string, string>;
+  /** The sizes that decide how a large object is copied and proven; for a test, megabytes. */
+  limits?: RecoveryLimits;
+  /**
+   * Asked once per dataset before an applied run reads or copies anything: why the run must not
+   * start, or null. The command passes `datasetWorkInFlight` (an import or a re-pull of the
+   * dataset is in flight), because a large copy aborts every multipart upload open for its key
+   * and such an upload may be theirs. A read-only run is never asked.
+   */
+  inFlight?: (datasetId: string) => Promise<string | null>;
   onKey?: (outcome: KeyRecoveryOutcome, done: number, total: number) => void;
 }
 
@@ -302,6 +331,7 @@ function tally(
     missingBytes: missing.reduce((total, entry) => total + entry.size, 0),
     recovered,
     recoveredBytes: sum((k) => k.action === "recovered"),
+    recoveredSizeOnly: keys.filter(isSizeOnlyRecovery).length,
     unrecoverable,
     unrecoverableBytes: sum((k) => k.action === "unrecoverable"),
     failed,
@@ -329,6 +359,10 @@ export async function recoverDatasetContent(
       error: `"${datasetId}" is not a dataset id, and it would become a directory this deletes`,
     };
   }
+  if (options.apply === true && options.inFlight) {
+    const busy = await options.inFlight(datasetId);
+    if (busy !== null) return { ...unmeasured, error: `refused: ${busy}` };
+  }
   const datasetPath = join(options.workRoot, datasetId);
   rmSync(datasetPath, { recursive: true, force: true });
   const url = options.originUrl ?? `https://github.com/nemarDatasets/${datasetId}.git`;
@@ -349,7 +383,8 @@ export async function recoverDatasetContent(
     const missingKeys = [...keyPaths.keys()].filter(
       (key) => !isKeyPresentAtDeclaredSize(key, held),
     );
-    if (missingKeys.length === 0) return tally(datasetId, [], []);
+    const tree = { count: keyPaths.size, digest: keySetDigest(keyPaths.keys()) };
+    if (missingKeys.length === 0) return { ...tally(datasetId, [], []), tree };
 
     const pins = await readPinnedSources(datasetPath, missingKeys);
     // Always list upstream for an imported dataset, even when every key has a
@@ -384,6 +419,15 @@ export async function recoverDatasetContent(
     const targets = options.limit ? planned.slice(0, options.limit) : planned;
 
     const prefix = await destinationPrefix(datasetPath, datasetId, options.remoteName);
+    // A copy above the single-copy limit aborts the uploads left open for its key before it
+    // starts, so two applied recoveries of one dataset would abort each other's work. The second
+    // refuses here, before anything is copied (#2900); a run with no such copy takes no lock.
+    const copyLimit = options.limits?.copyObjectLimit ?? COPY_OBJECT_LIMIT;
+    const lock =
+      options.apply === true && targets.some((entry) => entry.source && entry.size > copyLimit)
+        ? await acquireRecoveryLock({ bucket: "nemar", datasetId, env: options.env })
+        : null;
+    let lockLeft: RecoveryLockLeft | undefined;
     let done = 0;
     const outcomes = await mapWithConcurrency(
       targets,
@@ -395,12 +439,15 @@ export async function recoverDatasetContent(
           destKey: `${prefix}${entry.key}`,
           apply: options.apply === true,
           env: options.env,
+          limits: options.limits,
         });
         options.onKey?.(outcome, ++done, targets.length);
         return outcome;
       },
-    );
-    return tally(datasetId, planned, outcomes);
+    ).finally(async () => {
+      lockLeft = (await lock?.release()) ?? undefined;
+    });
+    return { ...tally(datasetId, planned, outcomes), tree, ...(lockLeft ? { lockLeft } : {}) };
   } catch (error) {
     // Anything thrown in here -- a failed pin read, an upstream listing that
     // refused, a truncated cat-file -- means the dataset was not measured. Its

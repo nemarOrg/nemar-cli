@@ -642,8 +642,8 @@ export async function overlay(input: OverlayInput): Promise<OverlayResult> {
   for (const p of examined) {
     if (p === DESCRIPTION_PATH || readmePaths.has(p)) continue;
     const s = sides.get(p) as { base: Side; theirs: Side; ours: Side };
-    const eBase: EditName | null = explainEdit(p, s.base, s.ours, ctxBase);
-    const eTheirs: EditName | null = explainEdit(p, s.theirs, s.ours, ctxTheirs);
+    const eBase: EditName | null = await explainEdit(p, s.base, s.ours, ctxBase);
+    const eTheirs: EditName | null = await explainEdit(p, s.theirs, s.ours, ctxTheirs);
     const generated = eBase === "participants-generated" || eTheirs === "participants-generated";
     const licensed = eBase === "license-generated" || eTheirs === "license-generated";
     // Where upstream ships no participants.tsv (or no LICENSE) at either tag, the generated one

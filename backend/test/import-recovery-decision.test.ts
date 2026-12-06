@@ -15,6 +15,7 @@ import {
   type ImportGuardState,
   OPENNEURO_UPSTREAM_MARKER,
   UPSTREAM_OBJECT_REFUSAL,
+  UPSTREAM_OBJECT_REFUSAL_TEXTS,
   classifyQuarantineCause,
   classifyRecovery,
   decideImportRecovery,
@@ -423,6 +424,66 @@ describe("isUpstreamObjectRefusal", () => {
     expect(isUpstreamObjectRefusal("[copy 1/8] 1 of 9 files failed K1: no S3 source")).toBe(false);
     expect(isUpstreamObjectRefusal(`prepare failed: K1: ${UPSTREAM_OBJECT_REFUSAL}`)).toBe(false);
     expect(isUpstreamObjectRefusal(null)).toBe(false);
+  });
+});
+
+describe("isUpstreamObjectRefusal reads the legacy text and the texts that name the status", () => {
+  // CLIs before nemar-cli #2641 ran `curl -sf` and wrote "curl exit 22" for any HTTP error; from
+  // nemar-cli #2641 on `curl -sfS` names the status. test/curl-stream-copy.unit.test.ts pins these texts to
+  // what the real curl prints.
+  const SIGNED =
+    "server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden)";
+  const fallback = (text: string) => `${SIGNED}; fallback failed (${text})`;
+  const LEGACY = fallback("curl exit 22");
+  const ANON_403 = fallback("curl: (22) The requested URL returned error: 403");
+  const ANON_404 = fallback("curl: (22) The requested URL returned error: 404");
+  const line = (...objects: string[]) =>
+    `[copy 2/8] ${objects.length} of 12 files failed ${objects.map((o, i) => `SHA256E-s${i}--k.edf: ${o}`).join(" ")}`;
+
+  test("the declared texts are exactly the legacy one, the 403 one and the 404 one", () => {
+    expect(UPSTREAM_OBJECT_REFUSAL).toBe(LEGACY);
+    expect([...UPSTREAM_OBJECT_REFUSAL_TEXTS]).toEqual([LEGACY, ANON_403, ANON_404]);
+  });
+
+  test("each text alone, and a line that mixes them, is a refusal", () => {
+    expect(isUpstreamObjectRefusal(line(LEGACY))).toBe(true);
+    expect(isUpstreamObjectRefusal(line(ANON_403))).toBe(true);
+    expect(isUpstreamObjectRefusal(line(ANON_404))).toBe(true);
+    expect(isUpstreamObjectRefusal(line(ANON_403, ANON_404, LEGACY))).toBe(true);
+  });
+
+  test("a 5xx, a timeout or a connection error on the anonymous read is not, alone or among refusals", () => {
+    const notRefusals = [
+      fallback("curl: (22) The requested URL returned error: 503"),
+      fallback("curl: (22) The requested URL returned error: 500"),
+      fallback("curl: (28) Operation timed out after 300000 milliseconds with 0 bytes received"),
+      fallback("curl: (7) Failed to connect to s3.amazonaws.com port 443 after 12 ms"),
+      // Another status that only shares its first digits with a refusal.
+      fallback("curl: (22) The requested URL returned error: 4040"),
+      fallback("curl: (22) The requested URL returned error: 401"),
+    ];
+    for (const text of notRefusals) {
+      expect(isUpstreamObjectRefusal(line(text))).toBe(false);
+      expect(isUpstreamObjectRefusal(line(ANON_403, text))).toBe(false);
+      expect(isUpstreamObjectRefusal(line(text, ANON_404))).toBe(false);
+    }
+  });
+
+  test("the reporter's 600-character cut inside a new-text object still counts, after a whole one", () => {
+    const cut = line(ANON_403, ANON_404).slice(0, -20);
+    expect(cut.endsWith("returned error: 404)")).toBe(false);
+    expect(isUpstreamObjectRefusal(cut)).toBe(true);
+    // A cut object alone proves nothing: at least one whole refusal is required.
+    expect(isUpstreamObjectRefusal(line(ANON_403).slice(0, -20))).toBe(false);
+  });
+
+  test("classifyQuarantineCause sends the new texts to the refused-copy cause and a 503 to a person", () => {
+    const cause = (lastError: string) => classifyQuarantineCause({ stage: "copy", lastError });
+    expect(cause(line(ANON_403))).toBe("upstream_object_refused");
+    expect(cause(line(ANON_404))).toBe("upstream_object_refused");
+    expect(cause(line(fallback("curl: (22) The requested URL returned error: 503")))).toBe(
+      "listed",
+    );
   });
 });
 

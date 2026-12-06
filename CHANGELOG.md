@@ -13,6 +13,103 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## 0.10.72 - 2026-12-06
+
+**Deploy note.**
+One migration, `0186_content_recovery_reports.sql` (a new `content_recovery_reports` table and three nullable `import_jobs` columns; no backfill), applied before the Worker deploys; it is the only migration on `dev` that `main` lacks.
+No new or removed binding, secret, var or cron trigger, and no image or recipe version move: `COMPUTE_RUNTIME_IMAGE` stays as it is.
+The CLI and the Worker may ship in either order: a CLI that finds no recovery-report route reads it as "no report" and refuses as before, and `content-recovery --apply` refuses every dataset that has an import job until the Worker answers the two in-flight fields.
+Right after auto-tag creates `v0.10.72`, the owner signs and pushes `deploy/v0.10.72` and confirms it with `hallu-zarr.sh --verify-deploy`.
+One operator step, required before the next `nemar-ica` dispatch in each environment: register the GPU runners again with a memory of at least 16384 MB.
+A claim is bounded by the registration, so a GPU registration of 13312 MB is never offered a 16384 MB job, which then waits unclaimed; a job dispatched before the deploy keeps its 13312 MB.
+Imports scrub FIF headers from the npm publish of 0.10.72 on, because the import workflow installs the latest CLI; updating is required for anyone running OpenNeuro imports, content recovery or the correction stages, and the hash host needs this release's `hash_stage.py`.
+Before the first large-object recovery the owner runs the #2900 canary (the command is in #2901), and before the first FIF `--execute`, canary C12 on `nm099999` (`.context/scrub-runbook.md`, "FIF recordings").
+After the deploy, the heartbeat ledger shows `heartbeat-check` ok and credential rows on the first half-hour tick at or after 12:00 UTC (#2895, #2160).
+
+### Changed
+
+- **A FIF recording's identifying subject values are replaced in place, by the import and by the correction tools (#2799, ADR 0159; part of #2713).**
+  The import's scrub-before-copy (ADR 0089) now reads every FIF recording upstream by ranged reads.
+  A first, middle or last name, or a `his_id`, that reads as a name becomes the BIDS subject label, cut or NUL-padded to the tag's size (NUL bytes alone when the path gives no label or the cut label would itself read as a name); a birthday finer than the year becomes 1 January of its year, outside files MNE-Python anonymized.
+  The replacement is size for size, with no tag size or pointer changed, and it is proven with the FIF reader before the file is uploaded under its new key.
+  A file that cannot be patched in place refuses the import as `scrub-unverified`: a `.fif.gz` that holds an identifier, a non-Julian birthday, overlapping tags, or a read that stopped before the measurement info closed.
+  A FIF header that upstream does not serve refuses it as `header-unreadable`, before anything of that run is pushed, so a first import leaves no tree in the repository for content recovery to read.
+  The ADR 0085 correction stages plan, hash, assemble and verify FIF keys; `patches.json` is version 2 (byte ranges per key, no original byte), and a version 1 file still loads.
+  An upstream re-pull scrubs FIF deltas with the same patch, so corrected keys are kept.
+  FIF measurement dates are not changed.
+  The three corrections (on007523, on004078, on007353) are the owner's, one at a time, after canary C12.
+- **`nemar-ica` asks for 16384 MB, not 13312 (ADR 0147, amendment of 2026-12-05; nemarOrg/nemar-process#170).**
+  The recipe now takes how many recordings it fits at once from the job's memory limit, at `ceil(1.25 * (1521 + 88 * channel_samples / 2^20))` MiB a fit plus 256 MiB for the job.
+  The canary dataset's largest recording (8,654,250 channel-samples) is 2810 MiB a fit, so five at once need 14306 MiB: 13312 gave a width of 4, about 980 minutes against the recipe's 840, and 16384 keeps the width at 5 with 2078 MiB to spare.
+  `memoryMb` is a job-specification value, so no recipe version, image, fixture or derivative key changes; cores (6), minutes (840) and `nemar-floor` are unchanged.
+  The memory is recipe-wide, so it is also what a Tapis job of `nemar-ica` would ask for, at the same charge; Tapis stays off.
+- **An OpenNeuro mirror passes the import tree gate after content recovery, and its availability is recorded (#2868, ADR 0164).**
+  Finalize refused to register an import with a single annexed key missing from the bucket, so a mirror that is incomplete at its source was never listed.
+  Now `nemar admin rework annex content-recovery <on id> --apply` records its report on the server (`POST /admin/imports/:id/recovery-report`, migration 0186): the counts, a digest of the set of keys it found unrecoverable from the source, and a digest of the whole tree's key set it measured.
+  The report is an administrator's recorded statement, audited, not proof that the run happened.
+  Finalize lets a mirror through only when the keys the bucket cannot back are exactly that set, in a tree of exactly those keys (so a report of an earlier snapshot never covers a later import); it registers the keys that have an object and never the missing ones, and reports the availability with its data check (`import_jobs.data_keys_missing`, beside `data_verified_keys`), 0% included ("no data is available from the source").
+  The import-state callback and the approval's `data_unverified` gate apply the same rule, so a check with keys missing stands only for a mirror whose report covers them.
+  Still refused, as before: a mirror whose recovery has not run or ran read-only, a key recovery did not reach or whose copy or probe failed, a report that could not be read, a missing object that prepare uploaded from its clone, and every dataset that is not an OpenNeuro mirror.
+  The retry engine reads such a mirror as complete while the keys missing from the bucket are exactly the gap its finalize recorded and the report covers (the reclassify sweep, the retry lanes, the blocklist re-check and `POST /admin/imports/:id/verify`), so a mirror published with a gap is not re-dispatched; a gap that has grown is reclassified as before, and `data_complete` still says what is missing.
+  The recovery itself is stricter about what it calls `unrecoverable`: a key is `failed` whenever a source this run could read was not copied (a destination that refuses the write answers `AccessDenied` exactly as an unreadable source does), every candidate source is asked, not the pin alone, and an unpinned object above 5 GB that the source holds is never counted as missing at the source.
+  The limit this left, a mirror missing an unpinned key above 5 GB that could be neither copied with proof nor recorded as absent at the source, is closed by the next entry (#2900).
+  A mirror quarantined because OpenNeuro refused its objects reaches `complete` on the finalize of its next import run, once the recovery report covers its gap, and the server then releases it as any held mirror (see "Fixed" below); no approval by hand is needed.
+  One limit stands, awaiting the owner's ruling: a mirror whose refused objects include a recording whose header the import must read (FIF, EDF or BDF) stops at prepare as `header-unreadable` (#2799, ADR 0089), before anything of that run is pushed; on a first import there is then no tree for content recovery to read.
+  "0% included" does not cover such a mirror: it is not listed.
+  An upstream re-pull keeps the full gate (ADR 0111).
+  The gate's refusal no longer cites ADR 0064's 90%, which it never enforced: its bar is every key.
+- **Content recovery copies a missing key above 5 GB from an unpinned source, and proves it before it exists (#2900, ADR 0164's note of 2026-12-05).**
+  Such a key was reported `unrecoverable` and left out of the recovery report, so its mirror could never pass the import tree gate; the owner ruled on 2026-12-05 that the copy is to be fixed.
+  Now `nemar admin rework annex content-recovery <on id> --apply` first reads the source version by ranged, signed GETs (256 MiB at a time through a temporary file on the operator's host, the version id and ETag on every range, the bytes counted, a failed range asked for up to three times) and hashes it with the key's own SHA-256 or MD5 and with CRC-64/NVME; a source of another size or hash is `failed` and nothing is copied.
+  The copy itself stays inside S3, by parts: it starts only from a version its own signed HEAD answered for, every part names that version id and carries its ETag as a condition, and the completion carries the key's size and the CRC-64/NVME of the bytes that were hashed, so S3 refuses to assemble anything else (`verification: "streamed-hash"`).
+  No object is current under the key before that: a failed copy aborts its multipart upload, SIGINT or SIGTERM aborts it and removes the temporary file, and a rerun first aborts any upload an earlier run left open for the key.
+  Because an upload open for the key may also be a running import's or re-pull's, an applied run refuses a dataset whose import or re-pull is in flight (see "Fixed" below).
+  An applied run with such a copy takes `s3://nemar/staging/content-recovery-locks/<id>.lock` (outside the dataset's prefix, so it is not anonymously readable, not counted as dataset content and not removed by an import's staging cleanup) and prints its run id; a second run of the same dataset refuses, naming the holder's host, process, run id and age, how to tell a stale lock, and the command that removes it. A lock the run could not remove is named, with its version id, at the end of the run.
+  A key above 5 GB now follows the verdict rule of every other key (`unrecoverable` only when the signed and the anonymous HEAD of every candidate are refused), with one difference: no multipart copy is started from a source that did not answer the signed HEAD, and a source that answers the HEAD and refuses the read of its bytes is `failed`.
+  An object that fails verification is deleted by its version id (a delete without one only hid it behind a delete marker), and a delete the bucket refuses is reported as left in the bucket; the read-back HEAD names the version the copy wrote.
+  `sourceHoldsUnproven` remains for one case, an unpinned object above 5 GB whose key carries no SHA-256 or MD5, which could only be taken on its size.
+  A pinned source that carries a full-object CRC64 is completed under that CRC64 without being downloaded, and no download-and-upload fallback was added.
+  A key recovered on its size and a pin alone (a pinned source with no checksum, under a key with no SHA-256 or MD5) is counted apart: `recoveredSizeOnly` in the run's outcome, "on size and pin" in the printed summary, and `recovered_size_only` in the report body, which the server checks and records in the report's audit entry (the stored row is unchanged, so there is no migration); when the pin's CRC64 could not be read at all, such a key is `failed`.
+  Before the first production use the owner runs one multipart canary under object lock on a scratch prefix of `nm099999` (the command is in #2901).
+
+### Fixed
+
+- **A mirror quarantined for an upstream refusal completes when its finalize does (release seam of #2891 and #2897; ADR 0164's note of 2026-12-05).**
+  A copy that OpenNeuro refuses quarantines the job as `upstream_inaccessible`, and the import-state callback never wrote over a quarantine.
+  So after an applied content recovery, a finalize that passed the tree gate with its gap covered could not leave the job `complete`: the server's release answered `job-not-complete`, and the retry engine dispatched the import again for its whole window.
+  The callback now accepts `complete` over `quarantined` in exactly one case: the dataset is an OpenNeuro mirror, the job's error carries the upstream marker, and finalize's data check of this attempt found nothing missing or has its gap covered by the recovery report, read when the `complete` post arrives.
+  The check is the one finalize recorded (it is posted as `finalizing`, which is recorded over a quarantine), or one the `complete` post carries.
+  Every other `complete` over a quarantine is refused as before, as is any status over `rolled_back` or `complete`; the transition is an `import_refusal_quarantine_lifted` audit row, and `last_error` is kept.
+  The audit row is written in one batch with the status, so a lift never exists without it.
+  Two cases stay quarantined, fail-closed.
+  A finalize run by hand posts no `complete`, so its job stays quarantined until the workflow's next run of the import; an administrator's approval is not blocked meanwhile.
+  A finalize that answers `already-published` (the dataset is public) posts no data check, so once a retry dispatch has cleared the recorded check, that mirror's `complete` finds none and its quarantine is not lifted.
+- **An applied content recovery refuses a dataset whose import or re-pull is in flight (release seam of #2900).**
+  A copy above 5 GB aborts every multipart upload open for its key before it starts, and the recovery lock stops only another recovery, so a recovery could abort the upload of an import copy shard or a re-pull running at the same time.
+  `nemar admin rework annex content-recovery <id> --apply` now asks the server first (`GET /admin/imports?dataset=<id>`, `GET /admin/repulls?dataset=<id>&open=1`); for a refused dataset nothing is cloned or copied, no report is recorded, and the run exits 1.
+  It refuses when the import job is `preparing`, `copying` or `finalizing`; when the job is under a dispatch lease (a run was dispatched and has not called back); when the job is `failed`, `quarantined` or `incomplete` and its attempt started less than six hours ago; and when a re-pull is `planned` or `prepared`.
+  The third case is there because the status alone does not say a run ended: a retried run reads `failed` through its prepare (the workflow posts no `preparing`), and after one copy shard fails the job is `failed` or `quarantined` while the other shards still copy.
+  Its cost is a wait: a recovery of a job that failed for good is refused until six hours after its attempt started, the stuck-import sweep's horizon.
+  `GET /admin/imports` takes a `dataset` filter and answers two new fields per job, `dispatch_leased` and `attempt_open`; a Worker that does not answer them is a refusal, so `--apply` needs this release's Worker.
+  A read that fails refuses as well, and a read-only run is not asked.
+  Not covered: an import or re-pull that starts after the read, a dataset with no import job yet, a run still copying more than six hours after its attempt started while its job reads `failed`, and whatever a re-pull writes after `copied`.
+- **The daily heartbeat check runs in production (#2895, ADR 0161).**
+  Its first production run, on 2026-12-05, failed in a second with `TypeError` and filed no issue: the check and the Worker credential probe asked `fetch` for `redirect: "error"`, which Bun accepts and workerd refuses before any request leaves.
+  Every read was reported as "could not read" and the tracking issue list rejected the whole check, so no request reached GitHub.
+  Those calls, and the Neurobagel gather's read of an annexed participants file, now use `redirect: "manual"`: a redirect is still never followed, and a 3xx is a failed read.
+  The `[heartbeat-check] tick failed:` log line now carries the error's message (one line, 200 characters, token-shaped text redacted); the ledger's `last_error` stays the class name.
+  A test runs the check in workerd on a first-run ledger, and a guard fails any Worker source that asks for `redirect: "error"`.
+
+- **A flaky case of the derivative store's suite is traced to the suite's own S3 stand-in (#2797; the same single 500 is behind #2892, whose cause is not confirmed and which stays open).**
+  Under bun the stand-in reads a bucket through Miniflare's proxy, and on a loaded machine that read has been reset (`ECONNRESET`); the stand-in answered a 500, which the store rightly took for a refused copy and left for its next pass.
+  The stand-in now reads an object again, after a pause, when the failure is the test infrastructure's and logs the cause of any 500 no test injected, and the 1,500-file case judges its pass count against the turns its passes report lost. Test-only.
+
+- **An OpenNeuro copy that upstream refuses is quarantined as `upstream_inaccessible` and retried, instead of being rolled back (#2641, ADR 0158 amendment of 2026-12-05).**
+  The copy phase prints the `[openneuro-upstream-inaccessible]` marker only when every failed object of a shard was refused (an anonymous HTTP 403, or a 404 after a signed 403); a 5xx, a timeout or a destination `AccessDenied` gets the plain failure line and the ordinary retry path.
+  A refused copy is left to the daily retry engine, never the fast first retry, and a finalize finding of a later attempt replaces an earlier attempt's marker.
+- **`bun run migrations:d1-check` keeps its catalog query in the run's own temporary directory (#2860).**
+  Two runs from different checkouts shared one file under the system temporary directory, and one could read or delete the other's query; the directory is removed when the run ends, on a failure too. A development gate only.
+
 ## 0.10.71 - 2026-12-05
 
 **Deploy note.**

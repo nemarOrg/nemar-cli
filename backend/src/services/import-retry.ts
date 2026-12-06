@@ -27,6 +27,7 @@
  */
 
 import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
+import { UPSTREAM_REFUSAL_PHRASE } from "../../../shared/upstream-refusal.js";
 import { auditLogStatement } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
 import {
@@ -46,12 +47,14 @@ import {
   type ImportFailureIssueDeps,
   fileImportFailureIssueIfNeeded,
 } from "./import-failure-issue.js";
+import { mirrorGapCovered } from "./import-gap.js";
 import type { DatasetVersionIntegrityResult } from "./import-integrity.js";
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "./import-integrity.js";
 import {
   ATTEMPT_START_SET_SQL,
   NOT_FOUND_UPSTREAM_NOTE_SQL,
   OPENNEURO_UPSTREAM_MARKER,
+  attemptStartedAfterFailureSql,
   classifyQuarantineCause,
   notFoundUpstreamNote,
   quarantineNote,
@@ -264,9 +267,10 @@ export const MANUAL_IMPORT_DISPATCH_ACTION = "manual_import_dispatch";
  *  lease the reservation took. Written by the tick and by the retry engine alike. */
 export const AUTO_IMPORT_DISPATCH_REFUSED_ACTION = "auto_import_dispatch_refused";
 
-/** The words that mark a copy OpenNeuro refused (see {@link UPSTREAM_OBJECT_REFUSAL_NOTE}); no `%`
- *  or `_`, so LIKE reads them literally. */
-export const UPSTREAM_REFUSAL_PHRASE = "OpenNeuro refuses these objects";
+/** The words that mark a copy OpenNeuro refused: in {@link UPSTREAM_OBJECT_REFUSAL_NOTE}, and in
+ *  the marker line the CLI's copy phase prints. Defined once in `shared/upstream-refusal.ts`, which
+ *  the CLI imports too. */
+export { UPSTREAM_REFUSAL_PHRASE };
 
 /** How long an auto-import dispatch leases its dataset (ADR 0158): the longest a run is expected
  *  to wait in GitHub's queue before its first callback. */
@@ -324,8 +328,7 @@ function retryLaneWhere(now: string): string {
      AND (status != 'quarantined'
           OR last_error LIKE '%${OPENNEURO_UPSTREAM_MARKER}%'
           OR last_error LIKE '%${OPENNEURO_MIRROR_LAG_MARKER}%')
-     AND NOT (attempt_started_at IS NOT NULL
-              AND attempt_started_at > COALESCE(completed_at, updated_at)
+     AND NOT (${attemptStartedAfterFailureSql()}
               AND attempt_started_at > datetime(${now}, '-${ATTEMPT_IN_PROGRESS_MS / 3_600_000} hours'))
      AND source_id NOT IN (${leasedSourceIdsSql(now)})`;
 }
@@ -364,8 +367,10 @@ export const FAST_FIRST_RETRY_DELAY_MS = 30 * 60 * 1000;
  * (`?3`, as SQLite text; `completed_at` is the failure's own time, which the quarantine-recovery
  * pass leaves alone). `incomplete` is left to the daily engine, which reads the bucket before it
  * re-sends anything: those jobs reached `complete` once. A copy OpenNeuro refused is left to the
- * daily engine too: only OpenNeuro can change that, so it is not retried fast. Later retries keep
- * the daily engine. Parameters: `?1` now, `?2` the limit, `?3` the delay's cut-off.
+ * daily engine too: only OpenNeuro can change that, so it is not retried fast. Such a job carries
+ * the refusal phrase either from the quarantine-recovery pass or straight from the CLI's own
+ * marker line. Later retries keep the daily engine. Parameters: `?1` now, `?2` the limit, `?3` the
+ * delay's cut-off.
  */
 export const FAST_FIRST_RETRY_QUERY = `
   SELECT dataset_id, source_id, recovery_attempts, first_incomplete_at, last_error
@@ -474,6 +479,23 @@ function nowSqlite(ms: number): string {
     .replace(/\.\d+Z$/, "");
 }
 
+/**
+ * An integrity read as the retry engine judges it: `complete` when the bucket holds every key, and
+ * also when the dataset is an OpenNeuro mirror whose missing keys are exactly its recorded,
+ * report-covered gap (`mirrorGapCovered`, ADR 0164). Every lane that would otherwise read a gap as
+ * an incomplete import asks here: the reclassify sweep, the retry candidates, the blocklist
+ * re-check, and the forced verify route. Throws when the gap could not be read; the caller then
+ * decides nothing.
+ */
+export async function judgedIntegrity(
+  db: D1Database,
+  datasetId: string,
+  verified: { complete: boolean; missingKeys: readonly string[] },
+): Promise<{ complete: boolean }> {
+  if (verified.complete) return { complete: true };
+  return { complete: await mirrorGapCovered(db, datasetId, verified.missingKeys) };
+}
+
 async function writeAudit(
   db: D1Database,
   action: string,
@@ -508,6 +530,8 @@ async function writeAudit(
 export async function reclassifyCompleteRows(
   env: Bindings,
   batchSize: number = RECLASSIFY_BATCH,
+  /** The integrity read: the bucket's, or, in a test, the same comparison over a listing it holds. */
+  deps: { verify?: typeof verifyDatasetVersionS3 } = {},
 ): Promise<{ checked: number; reclassified: number }> {
   if (isNonProductionEnv(env)) {
     console.log("[import-retry] reclassifyCompleteRows skipped (non-production)");
@@ -532,7 +556,7 @@ export async function reclassifyCompleteRows(
   for (const row of rows) {
     let verified: DatasetVersionIntegrityResult;
     try {
-      verified = await verifyDatasetVersionS3(env, row.dataset_id);
+      verified = await (deps.verify ?? verifyDatasetVersionS3)(env, row.dataset_id);
     } catch (err) {
       console.error(
         `[import-retry] reclassify verify failed for ${row.dataset_id}:`,
@@ -559,7 +583,21 @@ export async function reclassifyCompleteRows(
       continue;
     }
 
-    if (verified.complete) {
+    // A mirror whose missing keys are exactly the gap its finalize recorded, covered by its
+    // recovery report, is as complete as its source allows (ADR 0164): left `complete`, or the
+    // retry engine would re-dispatch a published mirror forever. The stamp above still says what
+    // is missing. A read that fails decides nothing: the row is tried again next tick.
+    let judged: { complete: boolean };
+    try {
+      judged = await judgedIntegrity(env.DB, row.dataset_id, verified);
+    } catch (err) {
+      console.error(
+        `[import-retry] reclassify gap read failed for ${row.dataset_id}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      continue;
+    }
+    if (judged.complete) {
       await env.DB.prepare(
         "UPDATE import_jobs SET integrity_checked_at = datetime('now') WHERE dataset_id = ?",
       )
@@ -913,6 +951,9 @@ export const QUARANTINE_RECOVERY_BATCH = 25;
  * the same way is listed for a person rather than retried in a loop. The read keeps only the texts
  * a cause can act on (a marker job stays in its lane, a specific error is a person's), so rows the
  * pass leaves alone never fill its bound; {@link classifyQuarantineCause} decides each row it gets.
+ * A refused copy is read by the signed half of its object text (HeadObject 403), which the legacy
+ * text (`curl exit 22`, CLIs before nemar-cli #2641) and the texts that name the anonymous status
+ * share; `isUpstreamObjectRefusal` then tells a refusal from a 5xx.
  */
 export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `
   SELECT dataset_id, source_id, stage, last_error
@@ -1184,7 +1225,18 @@ export async function sweepImportRetries(env: Bindings): Promise<void> {
       );
       continue;
     }
-    inputs.push(retryCandidateInput(row, verified, now));
+    // Decided on the judged reading (ADR 0164): a mirror's covered gap is `recover`, not a dispatch.
+    let judged: { complete: boolean };
+    try {
+      judged = await judgedIntegrity(env.DB, row.dataset_id, verified);
+    } catch (err) {
+      console.error(
+        `[import-retry] gap read failed for ${row.dataset_id}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      continue;
+    }
+    inputs.push(retryCandidateInput(row, judged, now));
   }
 
   const { recovered, blocklisted, dispatched, newlyBlocklisted } = await runDailyRetryTick(
@@ -1232,7 +1284,17 @@ export async function sweepImportRetries(env: Bindings): Promise<void> {
       );
       continue;
     }
-    if (verified.complete) {
+    let judged: { complete: boolean };
+    try {
+      judged = await judgedIntegrity(env.DB, row.dataset_id, verified);
+    } catch (err) {
+      console.error(
+        `[import-retry] blocklist recheck gap read failed for ${row.dataset_id}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      continue;
+    }
+    if (judged.complete) {
       await recoverRow(env.DB, row.dataset_id);
       blocklistRecovered++;
       continue;

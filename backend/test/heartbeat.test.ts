@@ -28,6 +28,7 @@ import {
   type ScheduledTickRunRow,
   UPSERT_HEARTBEAT_SQL,
   beat,
+  errorDetail,
   errorWord,
   heartbeatHandlers,
   ledgerTime,
@@ -527,6 +528,66 @@ describe("errorWord and ledgerTime", () => {
       },
     };
     expect(errorWord(hostile)).toBe("non-error");
+  });
+
+  test("errorDetail adds the message for a log line: one line, cut, credentials redacted", () => {
+    expect(errorDetail(new TypeError("Invalid redirect value"))).toBe(
+      "TypeError: Invalid redirect value",
+    );
+    expect(errorDetail(new Error("first\n  second\tthird "))).toBe("Error: first second third");
+    const long = errorDetail(new Error("m".repeat(500)));
+    expect(long).toBe(`Error: ${"m".repeat(200)}`);
+    // One case per credential shape; the text around each comes through.
+    const detail = (message: string) => errorDetail(new Error(message));
+    expect(detail("sent Authorization: Bearer abc.def-123 to it")).toBe(
+      "Error: sent Authorization: Bearer [redacted] to it",
+    );
+    expect(detail("header Basic dXNlcjpwYXNz refused")).toBe(
+      "Error: header Basic [redacted] refused",
+    );
+    expect(detail("header token 0123456789abcdef0123 refused")).toBe(
+      "Error: header token [redacted] refused",
+    );
+    expect(detail("got ghp_abcDEF123 and ghs_zz9")).toBe("Error: got [redacted] and [redacted]");
+    expect(detail("got github_pat_11AA_bb here")).toBe("Error: got [redacted] here");
+    expect(detail("key x_ghp_abcDEF123 here")).toBe("Error: key x_[redacted] here");
+    expect(detail("jwt eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxIn0.c2lnbmF0dXJl here")).toBe(
+      "Error: jwt [redacted] here",
+    );
+    expect(detail("fetch https://user:secret@host.example/path failed")).toBe(
+      "Error: fetch https://[redacted]@host.example/path failed",
+    );
+    for (const name of [
+      "X-Amz-Signature",
+      "X-Amz-Credential",
+      "X-Amz-Security-Token",
+      "sig",
+      "signature",
+      "token",
+      "access_token",
+    ]) {
+      expect(detail(`GET https://host.example/o?a=1&${name}=s3cr3t%2Fvalue&b=2 failed`)).toBe(
+        `Error: GET https://host.example/o?a=1&${name}=[redacted]&b=2 failed`,
+      );
+    }
+    // A plain message is unchanged, the word "token" in prose included.
+    const plain =
+      'Invalid redirect value, must be one of "follow" or "manual"; the token response was empty (HTTP 502) at https://api.github.com/repos/o/r/issues?state=open&per_page=100';
+    expect(detail(plain)).toBe(`Error: ${plain}`);
+    // A credential cut by the length limit is still redacted: redaction runs before the cut.
+    expect(errorDetail(new Error(`${"m".repeat(195)} ghp_${"s".repeat(40)}`))).not.toContain(
+      "ghp_",
+    );
+    expect(errorDetail(new Error(""))).toBe("Error");
+    expect(errorDetail("a thrown string")).toBe("non-error");
+    expect(errorDetail({ name: "Odd", message: 7 })).toBe("Odd");
+    const hostile = {
+      name: "Hostile",
+      get message(): string {
+        throw new Error("getter");
+      },
+    };
+    expect(errorDetail(hostile)).toBe("Hostile");
   });
 
   test("ledgerTime is the form datetime() writes", () => {

@@ -6714,22 +6714,69 @@ How a copy is proven:
   S3 computes the SHA-256 of what it wrote and it is compared to the key's own
   hash before anything else happens. A copy that does not match is DELETED, not
   left in the bucket looking like content. Above CopyObject's 5 GB limit a copy
-  is multipart and cannot be checksummed that way, so there an unpinned source is
-  refused rather than trusted.
+  is multipart, and it is proven BEFORE it is completed, so nothing is ever an
+  object under the key that has not been proven. From a pinned source that
+  carries a CRC64 of its own, that CRC64 is the proof. From any other source the
+  source version is read first, one 256 MiB range at a time through a temporary
+  file on this machine, hashed with the key's own SHA-256 or MD5 and refused if
+  it differs; the CRC64 of those same bytes is then the condition. Every part is
+  held to one version of the source (its version id and its ETag), and the
+  completion carries the key's size and that CRC64, so S3 itself refuses to
+  assemble anything else. An earlier run's unfinished upload for the key is
+  aborted first, a failed copy aborts its own, and Ctrl-C or SIGTERM aborts the
+  upload and removes the temporary file. An applied run with such a copy holds
+  s3://nemar/staging/content-recovery-locks/<id>.lock while it runs (outside
+  the dataset's prefix, where an anonymous reader cannot see it and no cleanup
+  removes it), prints its run id when it takes it, and a second run of the same
+  dataset refuses, naming the holder's host, process, run id and age. A run
+  killed outright leaves the lock; the refusal says how to tell and gives the
+  command that removes it. A lock this run could not remove is named at the end.
+
+  The lock stops only another recovery. An import copy or an upstream re-pull of
+  the same dataset may hold a multipart upload open for the same key, so a run
+  with --apply first asks the server and refuses a dataset whose import job is
+  preparing, copying or finalizing; is under a dispatch lease (a run was
+  dispatched and has not called back); or is failed, quarantined or incomplete
+  with an attempt that started less than six hours ago (a retried run, or a run
+  with one failed shard, may still be copying). It also refuses a dataset whose
+  re-pull has not recorded its copy (planned or prepared). Nothing is cloned or
+  copied for it; run again when that work has ended. A read that fails, or a
+  server that predates release 0.10.72, refuses as well.
+
+  A pinned source above 5 GB that carries no checksum, under a key with no
+  SHA-256 or MD5, is still copied on its size and its pin alone. Such keys are
+  counted apart ("on size and pin") in the summary and in the recorded report.
 
   Before any of that, the source is asked its length and refused if it does not
   match the key's. A pin is an index, not a promise: on004624's names an object
   32 KiB longer than its key. Below 5 GB this only saves a copy the checksum
-  would refuse anyway; above it there is no checksum behind it, so it is the
-  guard. A source that does not answer is not refused -- not finding out is not
-  evidence -- and the copy decides instead.
+  would refuse anyway; above it the parts are cut from the key's length, so it
+  is the guard. A source that does not answer is not refused -- not finding out
+  is not evidence -- and below 5 GB the copy decides instead; above it no copy
+  is started from a source that did not answer, and the key is reported failed.
 
 Credentials:
-  the copy is server-side, so no dataset bytes pass through this machine, but it
-  needs to read the SOURCE bucket. The API's upload credentials cannot: they are
+  the copy is server-side, so no dataset bytes are uploaded from this machine
+  (an unpinned source above 5 GB is downloaded once, to be hashed), but it needs
+  to read the SOURCE bucket. The API's upload credentials cannot: they are
   scoped to one dataset prefix in s3://nemar. This uses the ambient AWS
   environment (AWS_PROFILE, AWS_ACCESS_KEY_ID, ...) for the copy, and API-minted
   credentials only to list what the bucket already holds.
+
+What an applied run records (ADR 0164):
+  for an OpenNeuro mirror (an "on" id), a run with --apply records its report on
+  the server: how many keys were missing, recovered, unrecoverable and failed,
+  and a digest of the set it found unrecoverable. An import's finalize registers
+  a mirror with missing keys only when the keys the bucket lacks are exactly that
+  set; a key this run did not reach (--limit) or whose copy failed is not in it,
+  so run again until nothing fails. Neither is an object above 5 GB that the
+  source holds and this command cannot prove (no pin, and a key with no SHA-256
+  or MD5 to hash a copy against): the source has it, so it is never counted as
+  missing at the source. The report is bound to the tree it
+  measured, so a report of an earlier snapshot does not cover a later one. A
+  read-only run records nothing, and no other dataset has a report: every deposit
+  that is not a mirror needs every key. The report is your recorded statement of
+  what this run found, audited under your account.
 
 Registering what it recovers:
   this writes no location log. Run \`nemar admin rework annex key-registration <id>
@@ -6786,8 +6833,16 @@ Examples:
     mkdirSync(workRoot, { recursive: true });
     console.log();
     const leftInBucket: Array<{ datasetId: string; key: string }> = [];
+    // Keys recovered on their size and a pin alone, with no hash or checksum compared, and
+    // recovery locks a run could not remove: both are said again at the end, apart from the rest.
+    let sizeOnly = 0;
+    const locksLeft: Array<{ datasetId: string; detail: string; remove: string }> = [];
+    const { datasetWorkInFlight } = await import("../lib/content-recovery-in-flight.js");
     const sweep = await sweepContentRecovery(targets, bucketObjectSource(), {
       workRoot,
+      // An applied run refuses a dataset whose import or re-pull is in flight: a large copy
+      // aborts the multipart uploads open for its key, and those may be theirs.
+      inFlight: datasetWorkInFlight,
       apply: Boolean(options.apply),
       limit,
       concurrency: Number(options.concurrency) || 8,
@@ -6807,12 +6862,24 @@ Examples:
         }
         // `failed` was missing from this line entirely, so a dataset where every
         // key failed printed "N missing, 0 recovered, 0 unrecoverable".
+        sizeOnly += outcome.recoveredSizeOnly;
+        if (outcome.lockLeft) {
+          locksLeft.push({
+            datasetId: outcome.datasetId,
+            detail: outcome.lockLeft.detail,
+            remove: outcome.lockLeft.remove,
+          });
+        }
         const detail = outcome.error
           ? outcome.error
           : !outcome.measured
             ? "not measured"
             : `${outcome.missing} missing (${gib(outcome.missingBytes)}), ` +
-              `${outcome.recovered} recovered (${gib(outcome.recoveredBytes)}), ` +
+              `${outcome.recovered} recovered (${gib(outcome.recoveredBytes)}${
+                outcome.recoveredSizeOnly > 0
+                  ? `; ${outcome.recoveredSizeOnly} of them on size and pin alone, not verified by a hash or checksum`
+                  : ""
+              }), ` +
               `${outcome.unrecoverable} unrecoverable (${gib(outcome.unrecoverableBytes)}), ` +
               `${outcome.failed} failed`;
         console.log(`${chalk.dim(`[${done}/${total}]`)} ${label} ${chalk.dim(detail)}`);
@@ -6827,6 +6894,24 @@ Examples:
       `  ${"keys recovered".padEnd(20)} ${sweep.recoveredKeys} ` +
         `(${(sweep.recoveredBytes / 1024 ** 3).toFixed(1)} GiB)`,
     );
+    if (sizeOnly > 0) {
+      console.log(
+        chalk.yellow(
+          `  ${"on size and pin".padEnd(20)} ${sizeOnly} of the recovered key(s): a pinned source with no checksum, and a key with no SHA-256 or MD5, so no content was compared`,
+        ),
+      );
+    }
+    if (locksLeft.length > 0) {
+      console.log(
+        chalk.red(
+          `\n  ${locksLeft.length} recovery lock(s) could NOT be removed. The next recovery of each dataset refuses until its lock is removed:`,
+        ),
+      );
+      for (const left of locksLeft) {
+        console.log(chalk.red(`    ${left.datasetId}  (${left.detail})`));
+        console.log(chalk.red(`      ${left.remove}`));
+      }
+    }
     if (leftInBucket.length > 0) {
       // Loud, and with the command to fix it. These objects carry a real key's
       // name at its declared size, so the next `key-registration --apply` would
@@ -6854,7 +6939,11 @@ Examples:
       console.log(chalk.dim(`\n  Report written to ${options.json}`));
     }
     if (!options.apply) {
-      console.log(chalk.dim("\nRead-only: nothing was copied. Add --apply to recover."));
+      console.log(
+        chalk.dim(
+          "\nRead-only: nothing was copied, and no recovery report was recorded. Add --apply to recover.",
+        ),
+      );
     } else if (sweep.recoveredKeys > 0) {
       console.log(
         chalk.dim(
@@ -6862,6 +6951,15 @@ Examples:
             "`nemar admin rework annex key-registration <id> --apply` to record them.",
         ),
       );
+    }
+    if (options.apply) {
+      // The recorded fact the import tree gate reads (ADR 0164): what this run could not get.
+      const { recordRecoveryReports } = await import("../lib/content-recovery-report.js");
+      console.log();
+      const reports = await recordRecoveryReports(sweep.outcomes, true, (line) =>
+        console.log(`  ${line}`),
+      );
+      if (reports.failed.length > 0) process.exitCode = 1;
     }
     if (sweep.tally.failed > 0) process.exitCode = 1;
   });

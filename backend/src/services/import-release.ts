@@ -70,6 +70,7 @@ import {
   isActiveAdmin,
   stampHeldCause,
 } from "./import-auto-ack";
+import { partialDataCheckAllowed, readJobCheck } from "./import-gap";
 import { type ReviewGateResult, evaluateApprovalReviewGate } from "./publication-review-gate";
 import { evaluateBlockedBidsValidation } from "./publication-sweep";
 import { errorMessage } from "./repo-metadata";
@@ -78,6 +79,15 @@ import { githubRead, isObject } from "./upstream-repull-github";
 
 /** An OpenNeuro mirror's id. Only these are ever released by the server. */
 export { MIRROR_ID_RE };
+
+// The mirror's recovery report and recorded gap (ADR 0164) live in `import-gap.ts`, which loads no
+// re-pull or GitHub module so the retry engine can read them; re-exported for this module's callers.
+export {
+  isMirrorDataset,
+  mirrorGapCovered,
+  partialDataCheckAllowed,
+  readRecoveryReport,
+} from "./import-gap";
 
 /** What started a release attempt; recorded on its audit row. */
 export type ReleaseTrigger = "screen-callback" | "acknowledgment" | "sweep" | "redispatch";
@@ -155,23 +165,28 @@ export type ReleaseOutcome =
 export const DATA_UNVERIFIED = "data_unverified";
 
 export const DATA_UNVERIFIED_MESSAGE =
-  "The data of this OpenNeuro import was not verified: its finalize did not report the check that every annexed key of the tree has an object of its declared size in the bucket. Run the import's finalize again (nemar admin import openneuro <ds id> --phase finalize), which checks the bucket and reports it.";
+  "The data of this import was not verified: its finalize did not report the check that every annexed key of the tree has an object of its declared size in the bucket, or it reported keys missing that no content-recovery report on record covers (ADR 0164: only an OpenNeuro mirror, and only for the keys an applied recovery run reported unrecoverable). Run the import's finalize again (nemar admin import openneuro <ds id> --phase finalize), which checks the bucket and reports it; for missing keys, run nemar admin rework annex content-recovery <on id> --apply first.";
 
 /**
- * Does the approval refuse this dataset as `data_unverified`? Only an `on` dataset whose import
- * job's current attempt began after migration 0181 (it carries `attempt_started_at`, which no row
- * had before) and has no recorded tree check. A job older than that keeps the manual approval it
- * has today; a dataset with no import job is not an import.
+ * Does the approval refuse this dataset as `data_unverified`?
+ *
+ * A job whose recorded tree check found keys missing (`data_keys_missing`, ADR 0164) is refused
+ * unless {@link partialDataCheckAllowed} says the gap is a mirror's, reported by content recovery;
+ * this is asked for every dataset, so a deposit that is not a mirror never passes with a gap.
+ *
+ * Otherwise: only an `on` dataset whose import job's current attempt began after migration 0181
+ * (it carries `attempt_started_at`, which no row had before) and has no recorded tree check. A job
+ * older than that keeps the manual approval it has today; a dataset with no import job is not an
+ * import.
  */
 export async function importDataUnverified(db: D1Database, datasetId: string): Promise<boolean> {
+  const check = await readJobCheck(db, datasetId);
+  if (check === null) return false;
+  if (check.gap) {
+    return !(await partialDataCheckAllowed(db, datasetId, check.gap.missing, check.gap.tree));
+  }
   if (!MIRROR_ID_RE.test(datasetId)) return false;
-  const job = await db
-    .prepare(
-      "SELECT attempt_started_at, data_verified_commit FROM import_jobs WHERE dataset_id = ?",
-    )
-    .bind(datasetId)
-    .first<{ attempt_started_at: string | null; data_verified_commit: string | null }>();
-  return job !== null && job.attempt_started_at !== null && job.data_verified_commit === null;
+  return check.attemptStartedAt !== null && check.verifiedCommit === null;
 }
 
 /**

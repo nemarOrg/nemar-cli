@@ -30,6 +30,11 @@
  * environment, the way `exemplar-clone` does, and says so in the command's help.
  */
 
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import { Crc64Nvme } from "./crc64nvme.js";
 import { mapWithConcurrency } from "./fleet-key-registration.js";
 import { runCommand } from "./git-annex/run-command.js";
 import { annexKeyDeclaredSize } from "./s3-server-copy.js";
@@ -52,6 +57,10 @@ const SOURCE_UNREADABLE =
  */
 const OBJECT_ABSENT = /\((?:404|NoSuchKey|NotFound)\)/i;
 
+/** A source that answered a read of its bytes with a refusal: not there, not allowed, or changed. */
+const SOURCE_READ_REFUSED =
+  /\((?:403|404|412|AccessDenied|Forbidden|NoSuchKey|NotFound|NoSuchVersion|InvalidArgument|PreconditionFailed)\)/i;
+
 /**
  * Upstream answering about the object, rather than the question failing.
  *
@@ -70,7 +79,87 @@ const UPSTREAM_REFUSAL =
 export const COPY_OBJECT_LIMIT = 5 * 1024 ** 3;
 
 /** Part size for the multipart path. 10,000 parts caps a copy at ~10 TiB. */
-const MULTIPART_PART_SIZE = 1024 ** 3;
+export const MULTIPART_PART_SIZE = 1024 ** 3;
+
+/**
+ * How much of a source object is on this host's disk at once while it is hashed (#2900).
+ *
+ * A multipart copy is proven BEFORE it is completed: the source version is read by ranged, signed
+ * GETs, each range downloaded to a temporary file, counted, fed to the key's own hash and to a
+ * CRC-64/NVME, and deleted before the next one starts. So the disk holds one range per key in
+ * flight (eight keys by default, 2 GiB) and the memory one read buffer, whatever the object's
+ * size.
+ */
+export const HASH_RANGE_SIZE = 256 * 1024 ** 2;
+
+/** How many times one range of the source is asked for before the read is given up. */
+export const RANGE_READ_ATTEMPTS = 3;
+
+/** The pause before a range is asked for again, multiplied by the attempt number. */
+const RANGE_RETRY_PAUSE_MS = 5_000;
+
+/**
+ * The three sizes that decide how a large object is copied and proven, injectable so a test runs
+ * the multipart path on megabytes. Production passes none and gets the constants above; S3 itself
+ * refuses a non-final part under 5 MiB, so a smaller `partSize` only ever fails.
+ */
+export interface RecoveryLimits {
+  /** Above this a copy is multipart. Default {@link COPY_OBJECT_LIMIT}. */
+  copyObjectLimit?: number;
+  /** Default {@link MULTIPART_PART_SIZE}. */
+  partSize?: number;
+  /** Default {@link HASH_RANGE_SIZE}. */
+  hashRangeSize?: number;
+  /** The pause before a failed range read is repeated. Default 5 seconds. */
+  rangeRetryPauseMs?: number;
+}
+
+// ---------------------------------------------------------------------------
+// What an interrupted run must not leave behind (#2900): an open multipart upload, a temporary
+// file of source bytes, the dataset's recovery lock. Each is registered while it exists, and
+// SIGINT or SIGTERM runs them all before the process exits. The handlers are installed only
+// while something is registered, so a command that never copies a large object keeps the
+// process's default signal behavior.
+// ---------------------------------------------------------------------------
+
+type InterruptCleanup = () => Promise<void> | void;
+const interruptCleanups = new Set<InterruptCleanup>();
+let interrupted = false;
+
+async function cleanUpAndExit(code: number): Promise<void> {
+  // Bun can deliver one SIGINT twice; the cleanups run once.
+  if (interrupted) return;
+  interrupted = true;
+  // In rounds, until nothing is registered: a call that was already in flight when the signal
+  // arrived can register its upload while the first round runs, and a single snapshot would exit
+  // with that upload open. Nothing NEW starts once `interrupted` is set (`multipartCopy` refuses
+  // to create an upload), so the rounds end. What this cannot reach is a create whose `aws`
+  // process outlives this one; the next run's abort of stale uploads for the key covers that.
+  while (interruptCleanups.size > 0) {
+    const round = [...interruptCleanups];
+    for (const cleanup of round) interruptCleanups.delete(cleanup);
+    await Promise.allSettled(round.map(async (cleanup) => cleanup()));
+  }
+  process.exit(code);
+}
+const onSigint = () => void cleanUpAndExit(130);
+const onSigterm = () => void cleanUpAndExit(143);
+
+/** Register something to undo if the process is interrupted; call the result once it is undone. */
+export function onInterrupt(cleanup: InterruptCleanup): () => void {
+  if (interruptCleanups.size === 0) {
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+  }
+  interruptCleanups.add(cleanup);
+  return () => {
+    interruptCleanups.delete(cleanup);
+    if (interruptCleanups.size === 0) {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+    }
+  };
+}
 
 /**
  * Parts of one object copied at once.
@@ -514,7 +603,24 @@ function upstreamRefusalReason(
     : "no upstream object of this key's size at any of its paths";
 }
 
-export type VerificationMethod = "checksum" | "etag" | "crc64-of-source" | "size-and-pin";
+export type VerificationMethod =
+  | "checksum"
+  | "etag"
+  | "streamed-hash"
+  | "crc64-of-source"
+  | "size-and-pin";
+
+/**
+ * The algorithm and digest a key's content must hash to, or null when the key carries none this
+ * module can compute (a backend outside the SHA-256 and MD5 families, or a malformed hash).
+ */
+export function keyContentHash(key: string): { algorithm: "sha256" | "md5"; hex: string } | null {
+  const facts = parseAnnexKey(key);
+  if (!facts?.hashHex) return null;
+  if (facts.backend.startsWith("SHA256")) return { algorithm: "sha256", hex: facts.hashHex };
+  if (facts.backend.startsWith("MD5")) return { algorithm: "md5", hex: facts.hashHex };
+  return null;
+}
 
 /**
  * How a verification refused, which is wider than the methods that can PASS.
@@ -558,9 +664,13 @@ export function pinsContentToKey(origin: RecoveryOrigin): boolean {
  * S3 computes the SHA-256 of a `CopyObject` when asked, so a copy from a source
  * nothing pins is still provable: the destination either hashes to the key or it
  * does not. The multipart path cannot do that -- a multipart object's checksum
- * is over the parts, not the content -- so above 5 GB the copy is proven by
- * matching the source's full-object CRC64 instead, and only for a pinned
- * source: an unpinned oversized key is refused rather than trusted on size.
+ * is over the parts, not the content -- so above 5 GB a copy from a source
+ * nothing pins is proven by `streamedHash`: the source version was read and
+ * hashed with the key's own algorithm before the copy was completed, and the
+ * copy's full-object CRC64 is the CRC64 of those same bytes (#2900). A pinned
+ * one is proven by matching the source's full-object CRC64. An unpinned copy
+ * with neither a checksum nor a streamed hash is refused as size-only, never
+ * trusted on size.
  *
  * Every argument is required, including the ones that are legitimately `null`.
  * They used to be optional, and an absent `size` skipped the size comparison
@@ -578,6 +688,12 @@ export function verifyCopy(opts: {
   crc64: string | null;
   /** Full-object CRC64 the source carries, for the same object. */
   sourceCrc64: string | null;
+  /**
+   * The source version read and hashed with the key's own algorithm: the digest, the number of
+   * bytes hashed, and the CRC-64/NVME of those same bytes (base64), which is what ties the hash
+   * to the copy. Null when the source was not read.
+   */
+  streamedHash: { hex: string; bytes: number; crc64: string } | null;
 }): VerificationVerdict {
   const facts = parseAnnexKey(opts.key);
   if (!facts) return { ok: false, method: "unparseable-key", detail: "unparseable key" };
@@ -621,6 +737,42 @@ export function verifyCopy(opts: {
       method: "size",
       detail: `the object is ${opts.size} bytes, the key says ${facts.size}`,
     };
+  }
+  // The source version read and hashed against the key's own hash: the strongest evidence there
+  // is, so it is judged before the pin is asked, and a mismatch refuses a pinned copy too. The
+  // bytes hashed are counted as well: a hash of fewer bytes than the key declares is not this
+  // object's. And the hash is of the SOURCE, so it says something about the copy only through
+  // the CRC64 computed in the same pass: the copy must carry exactly that one.
+  if (opts.streamedHash) {
+    const want = keyContentHash(opts.key);
+    if (!want) {
+      return {
+        ok: false,
+        method: "streamed-hash",
+        detail: "the key carries no hash to compare the copy's with",
+      };
+    }
+    if (opts.streamedHash.bytes !== facts.size) {
+      return {
+        ok: false,
+        method: "streamed-hash",
+        detail: `${opts.streamedHash.bytes} bytes were read back and hashed, the key says ${facts.size}`,
+      };
+    }
+    if (opts.streamedHash.hex !== want.hex) {
+      return {
+        ok: false,
+        method: "streamed-hash",
+        detail: `the source version hashes to ${opts.streamedHash.hex}, the key says ${want.hex}`,
+      };
+    }
+    return opts.crc64 !== null && opts.crc64 === opts.streamedHash.crc64
+      ? { ok: true, method: "streamed-hash" }
+      : {
+          ok: false,
+          method: "streamed-hash",
+          detail: `the copy's full-object CRC64 is ${opts.crc64 ?? "not reported"}, the bytes that were hashed have ${opts.streamedHash.crc64}`,
+        };
   }
   // Only a pin licenses evidence weaker than a hash, and this refusal has to
   // come BEFORE the CRC64 branch: a CRC64 match against a source we merely
@@ -723,18 +875,29 @@ export interface CopyResult {
   checksumSha256: string | null;
   etag: string | null;
   multipart: boolean;
+  /** The version the bucket gave the copy, or null when its answer named none. */
+  versionId: string | null;
+  /** The full-object CRC64 the completion reported; the single copy never has one. */
+  crc64: string | null;
 }
 
 /**
  * Copy one object inside S3, asking for a SHA-256 when the size allows it.
+ *
+ * `ifMatch` is the source version's ETag. The multipart path requires it and refuses to start
+ * without one; the single copy does not use it, because S3 hashes what one CopyObject wrote.
+ * `expectedCrc64` is the multipart path's condition on the completion: see `multipartCopy`.
  */
 export async function copyObjectServerSide(opts: {
   source: RecoverySource;
   destBucket: string;
   destKey: string;
   env?: Record<string, string>;
+  ifMatch?: string | null;
+  expectedCrc64?: string | null;
+  limits?: RecoveryLimits;
 }): Promise<CopyResult> {
-  if (opts.source.size > COPY_OBJECT_LIMIT) {
+  if (opts.source.size > (opts.limits?.copyObjectLimit ?? COPY_OBJECT_LIMIT)) {
     return { ...(await multipartCopy(opts)), multipart: true };
   }
   const { stdout, stderr, exitCode, timedOut } = await aws(
@@ -775,6 +938,7 @@ export async function copyObjectServerSide(opts: {
   }
   const body = JSON.parse(stdout || "{}") as {
     CopyObjectResult?: { ChecksumSHA256?: string; ETag?: string };
+    VersionId?: string;
   };
   return {
     checksumSha256: body.CopyObjectResult?.ChecksumSHA256 ?? null,
@@ -782,6 +946,8 @@ export async function copyObjectServerSide(opts: {
     // has to remember to strip.
     etag: body.CopyObjectResult?.ETag?.replace(/"/g, "") ?? null,
     multipart: false,
+    versionId: body.VersionId ?? null,
+    crc64: null,
   };
 }
 
@@ -805,13 +971,119 @@ export function multipartRanges(
   return ranges;
 }
 
-/** The >5 GB path: one `upload-part-copy` per gigabyte, then complete. */
+/**
+ * Abort every multipart upload left open for exactly this key, so a copy starts clean (#2900).
+ *
+ * A failed copy aborts its own upload, but a run that was killed never reached that line, and its
+ * parts stay billed and invisible. A rerun does not resume them: parts copied under another run's
+ * pin are not evidence for this one, so the leftovers are aborted and the copy starts from part 1.
+ * Two recoveries of one dataset at the same time would abort each other's uploads here, which is
+ * why an applied run with a multipart copy to make holds the dataset's recovery lock
+ * (`acquireRecoveryLock`) and a second one refuses.
+ * An upload open for the key may also be a running import copy's or a re-pull's, which the lock
+ * does not stop: an applied run refuses to start while either is in flight
+ * (`datasetWorkInFlight` in `content-recovery-in-flight.ts`).
+ *
+ * A listing that fails is reported and does not stop the copy: a stale upload cannot change the
+ * object a new upload assembles, it only costs storage.
+ */
+async function abortStaleUploads(opts: {
+  destBucket: string;
+  destKey: string;
+  env?: Record<string, string>;
+}): Promise<void> {
+  const listed = await aws(
+    [
+      "s3api",
+      "list-multipart-uploads",
+      "--bucket",
+      opts.destBucket,
+      "--prefix",
+      opts.destKey,
+      "--output",
+      "json",
+    ],
+    opts.env,
+  );
+  let uploads: Array<{ Key?: string; UploadId?: string }> = [];
+  let problem: string | null = null;
+  if (listed.exitCode !== 0) {
+    problem = listed.stderr.trim().slice(0, 300) || `exit ${listed.exitCode}`;
+  } else {
+    try {
+      uploads =
+        (JSON.parse(listed.stdout || "{}") as { Uploads?: typeof uploads } | null)?.Uploads ?? [];
+    } catch {
+      problem = "the answer could not be read as JSON";
+    }
+  }
+  for (const upload of uploads) {
+    // The listing is by PREFIX: a longer key that starts with this one is another object's.
+    if (upload.Key !== opts.destKey || !upload.UploadId) continue;
+    const aborted = await aws(
+      [
+        "s3api",
+        "abort-multipart-upload",
+        "--bucket",
+        opts.destBucket,
+        "--key",
+        opts.destKey,
+        "--upload-id",
+        upload.UploadId,
+      ],
+      opts.env,
+    );
+    if (aborted.exitCode !== 0) {
+      problem = `upload ${upload.UploadId} could not be aborted: ${aborted.stderr.trim().slice(0, 200)}`;
+    }
+  }
+  if (problem) {
+    console.warn(
+      `[content-recovery] could not clear earlier multipart uploads for ${opts.destBucket}/${opts.destKey} (${problem}); any left open is billable storage, see aws s3api list-multipart-uploads`,
+    );
+  }
+}
+
+/**
+ * The >5 GB path: one `upload-part-copy` per gigabyte, then complete.
+ *
+ * Every part names the source's version id AND carries `x-amz-copy-source-if-match` with that
+ * version's ETag, so the object assembled is one version of the source or the copy fails: a
+ * version id alone does not hold on a source whose version is `null` (an unversioned or suspended
+ * bucket), where the object can be replaced between two parts.
+ *
+ * The completion is conditional, so nothing becomes an object under the key unless S3 itself
+ * agrees with what was proven beforehand: it carries the key's declared size
+ * (`x-amz-mp-object-size`) and, when the caller has one, the full-object CRC64NVME the assembled
+ * bytes must have. S3 refuses a completion that does not match and the upload is aborted.
+ *
+ * While the upload is open it is registered with `onInterrupt`, so SIGINT or SIGTERM aborts it.
+ */
 async function multipartCopy(opts: {
   source: RecoverySource;
   destBucket: string;
   destKey: string;
   env?: Record<string, string>;
-}): Promise<{ checksumSha256: null; etag: string | null }> {
+  ifMatch?: string | null;
+  expectedCrc64?: string | null;
+  limits?: RecoveryLimits;
+}): Promise<{
+  checksumSha256: null;
+  etag: string | null;
+  versionId: string | null;
+  crc64: string | null;
+}> {
+  const pinnedEtag = opts.ifMatch?.replace(/"/g, "");
+  if (!pinnedEtag) {
+    throw new Error(
+      "multipart copy not started: the source version's ETag is unknown, so its parts could not be held to one version",
+    );
+  }
+  // Once the process is shutting down no upload is created: the cleanup that would abort it may
+  // already have run.
+  if (interrupted) throw new Error("multipart copy not started: the run was interrupted");
+  await abortStaleUploads(opts);
+  if (interrupted) throw new Error("multipart copy not started: the run was interrupted");
   const created = await aws(
     [
       "s3api",
@@ -848,7 +1120,24 @@ async function multipartCopy(opts: {
   // an oversized object copies at about 6 MiB/s, hours for a single key, while
   // eight single-part copies of ordinary keys sustain 30 MiB/s. The
   // ordering that matters is in the completed parts list, not in the requests.
-  const ranges = multipartRanges(opts.source.size, MULTIPART_PART_SIZE);
+  const ranges = multipartRanges(opts.source.size, opts.limits?.partSize ?? MULTIPART_PART_SIZE);
+  const abortUpload = () =>
+    aws(
+      [
+        "s3api",
+        "abort-multipart-upload",
+        "--bucket",
+        opts.destBucket,
+        "--key",
+        opts.destKey,
+        "--upload-id",
+        uploadId,
+      ],
+      opts.env,
+    );
+  const settled = onInterrupt(async () => {
+    await abortUpload();
+  });
   try {
     const parts = await mapWithConcurrency(ranges, MULTIPART_CONCURRENCY, async (range) => {
       const copied = await aws(
@@ -867,6 +1156,9 @@ async function multipartCopy(opts: {
           copySourceArgument(opts.source),
           "--copy-source-range",
           `bytes=${range.offset}-${range.end}`,
+          // Quoted, the form S3 returns an ETag in and the one the re-pull's canary measured.
+          "--copy-source-if-match",
+          `"${pinnedEtag}"`,
           "--output",
           "json",
         ],
@@ -894,6 +1186,11 @@ async function multipartCopy(opts: {
         uploadId,
         "--multipart-upload",
         JSON.stringify({ Parts: parts }),
+        "--mpu-object-size",
+        String(opts.source.size),
+        ...(opts.expectedCrc64
+          ? ["--checksum-crc64-nvme", opts.expectedCrc64, "--checksum-type", "FULL_OBJECT"]
+          : []),
         "--output",
         "json",
       ],
@@ -904,8 +1201,19 @@ async function multipartCopy(opts: {
         `complete-multipart-upload failed: ${completed.stderr.trim() || `exit ${completed.exitCode}`}`,
       );
     }
-    const body = JSON.parse(completed.stdout || "{}") as { ETag?: string };
-    return { checksumSha256: null, etag: body.ETag ?? null };
+    const body = JSON.parse(completed.stdout || "{}") as {
+      ETag?: string;
+      VersionId?: string;
+      ChecksumCRC64NVME?: string;
+      ChecksumType?: string;
+    };
+    settled();
+    return {
+      checksumSha256: null,
+      etag: body.ETag ?? null,
+      versionId: body.VersionId ?? null,
+      crc64: body.ChecksumType === "FULL_OBJECT" ? (body.ChecksumCRC64NVME ?? null) : null,
+    };
   } catch (error) {
     // An abandoned multipart upload is billable storage nobody can see: 103 of
     // them across this bucket held 5.24 TiB before anyone looked. Abort it on
@@ -915,19 +1223,11 @@ async function multipartCopy(opts: {
     // waits for its siblings before rejecting, precisely so this abort cannot
     // race a part still being written. A part that landed after the abort would
     // resurrect the upload, and nothing would ever complete or clear it.
-    const aborted = await aws(
-      [
-        "s3api",
-        "abort-multipart-upload",
-        "--bucket",
-        opts.destBucket,
-        "--key",
-        opts.destKey,
-        "--upload-id",
-        uploadId,
-      ],
-      opts.env,
-    ).catch(() => ({ exitCode: 1, stderr: "abort-multipart-upload could not be invoked" }));
+    const aborted = await abortUpload().catch(() => ({
+      exitCode: 1,
+      stderr: "abort-multipart-upload could not be invoked",
+    }));
+    settled();
     // Never silently: an abort that failed is the billable-storage leak this
     // block exists to prevent, and the operator needs the upload id to clear it.
     if (aborted.exitCode !== 0) {
@@ -943,6 +1243,265 @@ async function multipartCopy(opts: {
     }
     throw error;
   }
+}
+
+/**
+ * Read one version of a source object and hash it, before anything is copied from it (#2900).
+ *
+ * This is what proves a multipart copy from a source nothing pins to the key: S3 offers no
+ * SHA-256 of a whole multipart object, so the bytes are read here, hashed with the key's own
+ * algorithm, and checksummed with CRC-64/NVME in the same pass. The hash says whether these
+ * bytes are the key's; the CRC is then the condition the completion carries, so S3 refuses to
+ * assemble an object out of any other bytes.
+ *
+ * Every range is a signed `get-object` that names the version id and is conditional on the
+ * version's ETag, written to a temporary file. A range is counted, not believed: one that is not
+ * exactly the length asked for is a failed read, whatever status it came with. A failed read is
+ * asked for again, up to {@link RANGE_READ_ATTEMPTS} times with a pause that grows, on top of the
+ * retries every `aws` call here gets for a throttle or a 5xx, so a transient failure costs one
+ * range and not the object. A refusal (403, 404, 412) is an answer and is not repeated.
+ *
+ * The directory is created inside the `try`, removed in its `finally`, and registered with
+ * `onInterrupt` in between, so neither a throw nor a signal leaves source bytes on the disk.
+ */
+export async function streamedSourceDigest(opts: {
+  source: { bucket: string; object: string; version: string };
+  /** The version's ETag, unquoted; every range is conditional on it. */
+  etag: string;
+  size: number;
+  algorithm: "sha256" | "md5";
+  limits?: RecoveryLimits;
+  env?: Record<string, string>;
+}): Promise<
+  | { hex: string; crc64: string; bytes: number; failed: null }
+  | { failed: string; refusedBySource: boolean }
+> {
+  let dir: string | null = null;
+  let settled: (() => void) | null = null;
+  try {
+    const hash = createHash(opts.algorithm);
+    const crc = new Crc64Nvme();
+    let bytes = 0;
+    const made = mkdtempSync(join(tmpdir(), "nemar-recovery-hash-"));
+    dir = made;
+    settled = onInterrupt(() => rmSync(made, { recursive: true, force: true }));
+    const pause = opts.limits?.rangeRetryPauseMs ?? RANGE_RETRY_PAUSE_MS;
+    for (const range of multipartRanges(opts.size, opts.limits?.hashRangeSize ?? HASH_RANGE_SIZE)) {
+      const file = join(made, `range-${range.part}`);
+      const want = range.end - range.offset + 1;
+      const span = `bytes ${range.offset}-${range.end}`;
+      let problem: string | null = null;
+      for (let attempt = 1; attempt <= RANGE_READ_ATTEMPTS; attempt++) {
+        if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, pause * (attempt - 1)));
+        rmSync(file, { force: true });
+        const got = await aws(
+          [
+            "s3api",
+            "get-object",
+            "--bucket",
+            opts.source.bucket,
+            "--key",
+            opts.source.object,
+            "--version-id",
+            opts.source.version,
+            "--if-match",
+            `"${opts.etag.replace(/"/g, "")}"`,
+            "--range",
+            `bytes=${range.offset}-${range.end}`,
+            "--output",
+            "json",
+            file,
+          ],
+          opts.env,
+        );
+        if (got.exitCode !== 0) {
+          problem = got.timedOut ? "timed out" : got.stderr.trim().slice(0, 300);
+          if (SOURCE_READ_REFUSED.test(got.stderr)) {
+            return {
+              failed: `the source refused the signed read of ${span}: ${problem}`,
+              refusedBySource: true,
+            };
+          }
+          continue;
+        }
+        const have = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+        if (have !== want) {
+          problem = `${have} bytes arrived, not ${want}`;
+          continue;
+        }
+        problem = null;
+        break;
+      }
+      if (problem !== null) {
+        return {
+          failed: `reading ${span} of the source failed ${RANGE_READ_ATTEMPTS} times: ${problem}`,
+          refusedBySource: false,
+        };
+      }
+      for await (const chunk of createReadStream(file)) {
+        hash.update(chunk as Buffer);
+        crc.update(chunk as Buffer);
+      }
+      bytes += want;
+      rmSync(file, { force: true });
+    }
+    return { hex: hash.digest("hex"), crc64: crc.base64(), bytes, failed: null };
+  } catch (error) {
+    return {
+      failed: error instanceof Error ? error.message : String(error),
+      refusedBySource: false,
+    };
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    settled?.();
+  }
+}
+
+/**
+ * Where a dataset's recovery lock lives: `staging/content-recovery-locks/<id>.lock`, in the
+ * bucket's top-level `staging/` area and NOT under the dataset's own prefix.
+ *
+ * Why there. The bucket is public by default (`backend/src/services/bucket-policy.ts`): every
+ * object under a public dataset's prefix is anonymously readable, and the one prefix the policy
+ * always withholds besides the private datasets is top-level `staging/*`. So no key under
+ * `<id>/` keeps a lock's host name from an anonymous reader, and this one does. Nothing counts
+ * it as dataset content, because every reader of a dataset enumerates under `<id>/`: the import
+ * tree gate and this recovery list `<id>/objects/` (`listExistingObjects`), and the manifest
+ * builder and the public listing read the dataset's own tree and prefixes. No cleanup removes
+ * it: the import's recursive removal of `<id>/staging/` (`cleanupStaging`) is under the dataset,
+ * and the two sweeps of top-level `staging/` name `staging/pr-<n>/` and `staging/<id>/<branch>/`
+ * only (`backend/src/services/github/workflows.ts`).
+ */
+export function recoveryLockKey(datasetId: string): string {
+  return `staging/content-recovery-locks/${datasetId}.lock`;
+}
+
+/** What a run that could not remove its own lock leaves for the operator. */
+export interface RecoveryLockLeft {
+  key: string;
+  versionId: string | null;
+  detail: string;
+  /** The command that removes it. */
+  remove: string;
+}
+
+function lockRemovalCommand(bucket: string, key: string, versionId: string | null): string {
+  return `aws s3api delete-object --bucket ${bucket} --key ${key}${versionId ? ` --version-id ${versionId}` : ""}`;
+}
+
+/**
+ * A dataset's recovery lock: one object, written only if it does not exist (#2900).
+ *
+ * A copy above 5 GB first aborts the multipart uploads left open for its key, so two recoveries
+ * of one dataset at once would abort each other's work. The second one refuses instead: it finds
+ * the lock and stops before it copies anything. The lock is taken only by an applied run that
+ * has a multipart copy to make, is deleted by its version id when the run ends, and is
+ * registered with `onInterrupt`. It records who holds it (host, process id, a random run id that
+ * the run prints when it takes the lock, and the start time), and the refusal prints those with
+ * the lock's age, how to tell a live run from a dead one, and the command that removes it. A run
+ * that is killed outright leaves it. A release the bucket refuses is returned by `release`, for
+ * the caller to say at the end of the run.
+ */
+export async function acquireRecoveryLock(opts: {
+  bucket: string;
+  datasetId: string;
+  env?: Record<string, string>;
+}): Promise<{ runId: string; release: () => Promise<RecoveryLockLeft | null> }> {
+  const key = recoveryLockKey(opts.datasetId);
+  const where = `s3://${opts.bucket}/${key}`;
+  const runId = randomUUID();
+  const host = hostname().replace(/[^A-Za-z0-9.-]/g, "_");
+  const put = await aws(
+    [
+      "s3api",
+      "put-object",
+      "--bucket",
+      opts.bucket,
+      "--key",
+      key,
+      "--content-length",
+      "0",
+      "--if-none-match",
+      "*",
+      "--metadata",
+      `host=${host},pid=${process.pid},run=${runId},started=${new Date().toISOString()}`,
+      "--output",
+      "json",
+    ],
+    opts.env,
+  );
+  if (put.exitCode !== 0) {
+    if (/\((?:PreconditionFailed|412|ConditionalRequestConflict|409)\)/.test(put.stderr)) {
+      const head = await aws(
+        ["s3api", "head-object", "--bucket", opts.bucket, "--key", key, "--output", "json"],
+        opts.env,
+      );
+      let holder = "its holder could not be read";
+      let heldVersion: string | null = null;
+      try {
+        const body = JSON.parse(head.stdout || "{}") as {
+          LastModified?: string;
+          VersionId?: string;
+          Metadata?: Record<string, string>;
+        };
+        if (head.exitCode === 0) {
+          heldVersion = body.VersionId ?? null;
+          const meta = body.Metadata ?? {};
+          const taken = Date.parse(meta.started ?? body.LastModified ?? "");
+          const age = Number.isNaN(taken)
+            ? "an unknown time"
+            : `${Math.max(0, Math.round((Date.now() - taken) / 60_000))} minute(s)`;
+          holder = `held for ${age} by process ${meta.pid ?? "unknown"} on host ${meta.host ?? "unknown"}, run ${meta.run ?? "unknown"}`;
+        }
+      } catch {
+        // The lock is held either way; who holds it is only for the reader.
+      }
+      throw new Error(
+        `another content recovery of ${opts.datasetId} holds ${where} (${holder}), so this one copied nothing. It is live if that process is still running on that host (a live run printed the same run id when it took the lock); it is stale if the process is gone, which a run killed outright leaves behind. Only if it is stale, remove it with: ${lockRemovalCommand(opts.bucket, key, heldVersion)}`,
+      );
+    }
+    throw new Error(
+      `could not take the recovery lock ${where}, so nothing was copied: ${put.timedOut ? "timed out" : put.stderr.trim().slice(0, 300) || `exit ${put.exitCode}`}`,
+    );
+  }
+  let versionId: string | null = null;
+  try {
+    versionId = (JSON.parse(put.stdout || "{}") as { VersionId?: string }).VersionId ?? null;
+  } catch {
+    versionId = null;
+  }
+  console.warn(
+    `[content-recovery] ${opts.datasetId}: holding ${where} as run ${runId} (process ${process.pid} on ${host})`,
+  );
+  let outcome: RecoveryLockLeft | null | undefined;
+  const release = async (): Promise<RecoveryLockLeft | null> => {
+    if (outcome !== undefined) return outcome;
+    outcome = null;
+    const removed = await deleteObject({ bucket: opts.bucket, key, versionId, env: opts.env });
+    if (!removed.deleted) {
+      outcome = {
+        key,
+        versionId,
+        detail: removed.detail ?? "the bucket refused the delete",
+        remove: lockRemovalCommand(opts.bucket, key, versionId),
+      };
+      console.warn(
+        `[content-recovery] could NOT remove the recovery lock ${where} (${outcome.detail}); the next recovery of ${opts.datasetId} will refuse until it is removed with: ${outcome.remove}`,
+      );
+    }
+    return outcome;
+  };
+  const settled = onInterrupt(async () => {
+    await release();
+  });
+  return {
+    runId,
+    release: async () => {
+      const left = await release();
+      settled();
+      return left;
+    },
+  };
 }
 
 /** An object's facts, or why the bucket could not be asked for them. */
@@ -974,6 +1533,8 @@ export interface HeadObjectAnswer {
 export async function headObject(opts: {
   bucket: string;
   key: string;
+  /** Ask for this version and no other; without it the answer is for whatever is current. */
+  versionId?: string | null;
   env?: Record<string, string>;
 }): Promise<HeadObjectAnswer> {
   const { stdout, stderr, exitCode, timedOut } = await aws(
@@ -986,6 +1547,7 @@ export async function headObject(opts: {
       opts.key,
       "--checksum-mode",
       "ENABLED",
+      ...(opts.versionId ? ["--version-id", opts.versionId] : []),
       "--output",
       "json",
     ],
@@ -1071,6 +1633,8 @@ export async function isUpstreamObjectReadable(
    * key's declared size and must not read a missing answer as a contradiction.
    */
   size: number | null;
+  /** The source version's ETag, unquoted, or null when the answer carried none. */
+  etag: string | null;
   detail: string | null;
 }> {
   const args = ["s3api", "head-object", "--bucket", source.bucket, "--key", source.object];
@@ -1087,6 +1651,7 @@ export async function isUpstreamObjectReadable(
       readable: true,
       refusedByUpstream: false,
       size: parseContentLength(stdout),
+      etag: parseEtag(stdout),
       detail: null,
     };
   }
@@ -1095,6 +1660,7 @@ export async function isUpstreamObjectReadable(
     readable: false,
     refusedByUpstream: UPSTREAM_REFUSAL.test(stderr),
     size: null,
+    etag: null,
     detail,
   };
 }
@@ -1110,6 +1676,16 @@ function parseContentLength(stdout: string): number | null {
   try {
     const body = JSON.parse(stdout || "{}") as { ContentLength?: number };
     return typeof body.ContentLength === "number" ? body.ContentLength : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The `ETag` of a HEAD answer, unquoted, or null. Never throws, for the same reason. */
+function parseEtag(stdout: string): string | null {
+  try {
+    const etag = (JSON.parse(stdout || "{}") as { ETag?: unknown }).ETag;
+    return typeof etag === "string" && etag.length > 0 ? etag.replace(/"/g, "") : null;
   } catch {
     return null;
   }
@@ -1194,14 +1770,34 @@ export async function putEmptyObject(opts: {
   bucket: string;
   key: string;
   env?: Record<string, string>;
-}): Promise<{ written: boolean; detail: string | null }> {
-  const { stderr, exitCode, timedOut } = await aws(
-    ["s3api", "put-object", "--bucket", opts.bucket, "--key", opts.key, "--content-length", "0"],
+}): Promise<{ written: boolean; versionId: string | null; detail: string | null }> {
+  const { stdout, stderr, exitCode, timedOut } = await aws(
+    [
+      "s3api",
+      "put-object",
+      "--bucket",
+      opts.bucket,
+      "--key",
+      opts.key,
+      "--content-length",
+      "0",
+      "--output",
+      "json",
+    ],
     opts.env,
   );
-  if (exitCode === 0) return { written: true, detail: null };
+  if (exitCode === 0) {
+    let versionId: string | null = null;
+    try {
+      versionId = (JSON.parse(stdout || "{}") as { VersionId?: string }).VersionId ?? null;
+    } catch {
+      versionId = null;
+    }
+    return { written: true, versionId, detail: null };
+  }
   return {
     written: false,
+    versionId: null,
     detail: timedOut ? "timed out" : stderr.trim() || `exit ${exitCode}`,
   };
 }
@@ -1213,14 +1809,30 @@ export async function putEmptyObject(opts: {
  * the call that removes an object which FAILED verification, so a swallowed
  * refusal leaves a right-size, wrong-content object under a real key's name for
  * the next registration sweep to advertise (ADR 0063).
+ *
+ * BY VERSION ID whenever the write named one. On a versioned bucket a delete without a version
+ * id removes nothing: it adds a delete marker and the object stays, as a noncurrent version that
+ * is stored, billed and one `versionId` away from being read. A delete by version id removes the
+ * object itself, and where an object lock forbids that the bucket says so and the caller reports
+ * the object as left in the bucket. Only a write that named no version (an unversioned bucket,
+ * where a plain delete is a real one) is deleted without one.
  */
 export async function deleteObject(opts: {
   bucket: string;
   key: string;
+  versionId?: string | null;
   env?: Record<string, string>;
 }): Promise<{ deleted: boolean; detail: string | null }> {
   const { stderr, exitCode, timedOut } = await aws(
-    ["s3api", "delete-object", "--bucket", opts.bucket, "--key", opts.key],
+    [
+      "s3api",
+      "delete-object",
+      "--bucket",
+      opts.bucket,
+      "--key",
+      opts.key,
+      ...(opts.versionId ? ["--version-id", opts.versionId] : []),
+    ],
     opts.env,
   );
   if (exitCode === 0) return { deleted: true, detail: null };
@@ -1231,6 +1843,15 @@ export async function deleteObject(opts: {
 }
 
 export type RecoveryAction = "recovered" | "would-recover" | "unrecoverable" | "failed";
+
+/**
+ * A key recovered on its size and its pin alone: no hash and no checksum was compared. The one
+ * rule a run's tally, its printed summary and its recovery report count such keys by, so a reader
+ * can tell them from verified copies.
+ */
+export function isSizeOnlyRecovery(k: Pick<KeyRecoveryOutcome, "action" | "verification">) {
+  return k.action === "recovered" && k.verification === "size-and-pin";
+}
 
 export interface KeyRecoveryOutcome {
   key: string;
@@ -1244,6 +1865,18 @@ export interface KeyRecoveryOutcome {
   /** How a recovered copy was PROVEN. Only ever set on `recovered`. */
   verification?: VerificationMethod | "empty";
   detail?: string;
+  /**
+   * Set on an `unrecoverable` key when the source holds an object that may be this key's content
+   * and this module will not take it. One case is left since #2900: an unpinned object above
+   * CopyObject's 5 GB limit whose key carries no hash this module can compute (a backend outside
+   * the SHA-256 and MD5 families). Its copy would be multipart, S3 would hash nothing of it, and
+   * reading it back gives nothing to compare with, so it could only ever be taken on its size.
+   * That is a limit of ours, not the source lacking the content, so such a key is never part of
+   * the set a recovery report says is unrecoverable from the source (ADR 0164: "Some of those
+   * datasets are incomplete upstream, not on our side"). Every other key above 5 GB is copied by
+   * parts and proven like any other key.
+   */
+  sourceHoldsUnproven?: boolean;
   /**
    * An object that failed verification and could not be deleted.
    *
@@ -1268,8 +1901,11 @@ export async function recoverKey(opts: {
   destKey: string;
   apply: boolean;
   env?: Record<string, string>;
+  /** Sizes for a test; production passes none. */
+  limits?: RecoveryLimits;
 }): Promise<KeyRecoveryOutcome> {
   const { entry } = opts;
+  const copyLimit = opts.limits?.copyObjectLimit ?? COPY_OBJECT_LIMIT;
   if (entry.empty) {
     if (!opts.apply) {
       return { key: entry.key, size: 0, action: "would-recover", origin: "empty" };
@@ -1290,7 +1926,12 @@ export async function recoverKey(opts: {
     }
     // Read back, for the same reason every other path does: the question a later
     // registration sweep asks is what the BUCKET holds, not what a write claimed.
-    const head = await headObject({ bucket: opts.destBucket, key: opts.destKey, env: opts.env });
+    const head = await headObject({
+      bucket: opts.destBucket,
+      key: opts.destKey,
+      versionId: written.versionId,
+      env: opts.env,
+    });
     // A positive zero, so "the bucket carried no length" cannot pass as "empty".
     // Zero is the passing value on this path alone, which is why `size` is
     // tri-state: `?? 0` here would have read silence as proof.
@@ -1306,6 +1947,7 @@ export async function recoverKey(opts: {
       const removed = await deleteObject({
         bucket: opts.destBucket,
         key: opts.destKey,
+        versionId: written.versionId,
         env: opts.env,
       });
       return {
@@ -1329,15 +1971,26 @@ export async function recoverKey(opts: {
     return { key: entry.key, size: entry.size, action: "unrecoverable", detail: entry.reason };
   }
   const origin = entry.source.origin;
+  // A copy above the limit is multipart, and S3 hashes nothing of a multipart object that can be
+  // compared with a key. From a pinned source that is settled by the pin; from any other it is
+  // settled by reading the copy back and hashing it with the key's own algorithm (#2900).
+  const multipart = entry.size > copyLimit;
+  const contentHash = keyContentHash(entry.key);
   // PER CANDIDATE, not once for `entry.source`. The alternatives are tried when
   // the pin is refused, and an alternative is `version-match` by construction,
   // so judging the oversized rule on the primary's origin let an unpinned
   // oversized object be copied in whenever a pinned primary happened to 403.
+  // What is left of the rule: an unpinned multipart copy of a key with no hash to read it back
+  // against could only be taken on its size, so it is not started.
   const oversized = (candidate: RecoverySource) =>
-    entry.size > COPY_OBJECT_LIMIT && !pinsContentToKey(candidate.origin);
+    multipart && !pinsContentToKey(candidate.origin) && contentHash === null;
   const OVERSIZED_DETAIL =
-    "above CopyObject's 5 GB limit; a multipart copy cannot carry the key's SHA-256, " +
-    "and matching the source's CRC64 would only prove we faithfully copied a guess";
+    "above CopyObject's 5 GB limit, from a source nothing pins to this key, and the key carries " +
+    "no SHA-256 or MD5 to hash the copy against: it could only be taken on its size";
+  // Any candidate set aside as oversized is an object the source holds: whatever else is found,
+  // an `unrecoverable` verdict for this key is not "the source does not have it".
+  const sourceHoldsUnproven = [entry.source, ...(entry.alternatives ?? [])].some(oversized);
+  const unproven = sourceHoldsUnproven ? { sourceHoldsUnproven: true as const } : {};
   if (oversized(entry.source) && (entry.alternatives ?? []).every(oversized)) {
     return {
       key: entry.key,
@@ -1345,6 +1998,7 @@ export async function recoverKey(opts: {
       action: "unrecoverable",
       origin,
       detail: OVERSIZED_DETAIL,
+      ...unproven,
     };
   }
   if (!opts.apply) {
@@ -1378,6 +2032,7 @@ export async function recoverKey(opts: {
         action: "unrecoverable",
         origin,
         detail: probeRefusals.join("; "),
+        ...unproven,
       };
     }
     return {
@@ -1386,6 +2041,7 @@ export async function recoverKey(opts: {
       action: "unrecoverable",
       origin,
       detail: "every recorded source for this key is unreadable",
+      ...unproven,
     };
   }
 
@@ -1404,6 +2060,21 @@ export async function recoverKey(opts: {
   // not `failed`, which paints the dataset red and exits 1 for an operator to
   // retry something that cannot change.
   const sizeRefusals: string[] = [];
+  // What each candidate's source said, as FACTS about the source and never read off a copy's error
+  // code: CopyObject answers `AccessDenied` for a destination that refuses the write (the wrong
+  // ambient credentials, an object lock) exactly as it does for a source it may not read, so the
+  // code alone cannot say whose fault a failed copy is (ADR 0164, #2868).
+  //  - `signedRefused`: the signed HEAD of the source itself answered 403 or 404. Only such a
+  //    candidate can count toward `unrecoverable`, below.
+  //  - `readableUncopied`: this run's own signed HEAD of the source succeeded at the key's length,
+  //    and the copy still did not land. The source serves it to us, so the fault is the
+  //    destination's or the transfer's; it is never in `signedRefused`, so the key is `failed`,
+  //    and this list only says why.
+  const readableUncopied: string[] = [];
+  const signedRefused = new Set<RecoverySource>();
+  /** A signed HEAD that failed without an answer about the object (a timeout, no connection). */
+  const signedUnanswered = new Map<RecoverySource, string | null>();
+  const sizeRefused = new Set<RecoverySource>();
   for (const source of candidates) {
     // Ask the source's length before copying it. Below 5 GB this only saves a
     // copy the checksum would refuse anyway; above it, it is the guard, because
@@ -1419,7 +2090,108 @@ export async function recoverKey(opts: {
       if (wrongSize) {
         refusals.push(wrongSize);
         sizeRefusals.push(wrongSize);
+        sizeRefused.add(source);
         continue;
+      }
+    } else if (probe.refusedByUpstream) {
+      signedRefused.add(source);
+    } else {
+      signedUnanswered.set(source, probe.detail);
+    }
+    // A multipart copy is many reads of the source, so it starts only from a version this run's
+    // own signed HEAD just answered for. A refused or unanswered HEAD is already recorded above,
+    // and the verdict below is drawn from it exactly as for any other key: nothing is copied from
+    // a source that would not say what it holds.
+    if (multipart && !probe.readable) {
+      refusals.push(
+        `the source did not answer a signed HEAD (${probe.detail ?? "no answer"}), so no multipart copy was started from it`,
+      );
+      continue;
+    }
+    // PROVEN BEFORE IT EXISTS (#2900). A multipart copy becomes the current object under the real
+    // key the moment it is completed, and a run killed after that would leave it there for the
+    // gate to count. So what the assembled object must be is settled first, and the completion
+    // carries it as a condition S3 enforces:
+    //  - a source nothing pins to the key (and a pin whose object has no CRC64 of its own) is read
+    //    here and hashed with the key's own algorithm; the CRC64 of those same bytes is the
+    //    condition;
+    //  - a pinned source that carries a full-object CRC64 gives that as the condition.
+    // A pinned source with neither is the one copy left that is completed on its size alone, and
+    // it is reported `size-and-pin`, as before.
+    const pinEtag = source.origin === "version-match" ? source.etag : probe.etag;
+    if (multipart && !pinEtag) {
+      return {
+        key: entry.key,
+        size: entry.size,
+        action: "failed",
+        origin: source.origin,
+        detail:
+          "the source's signed HEAD named no ETag, so its parts could not be held to one version and no multipart copy was started",
+      };
+    }
+    let streamedHash: { hex: string; bytes: number; crc64: string } | null = null;
+    let knownSourceCrc64: { crc64: string | null; failed: string | null } | null = null;
+    let expectedCrc64: string | null = null;
+    if (multipart) {
+      if (pinsContentToKey(source.origin)) {
+        knownSourceCrc64 = await upstreamObjectCrc64(source, opts.env);
+        expectedCrc64 = knownSourceCrc64.crc64;
+        // The pin's CRC64 was asked for and the question FAILED (a timeout, a 5xx), and the key
+        // has no hash to read the source against. "The source carries none" is what licenses a
+        // copy on size and pin; "we did not find out" is not, so nothing is copied and a rerun
+        // asks again.
+        if (knownSourceCrc64.failed && !contentHash) {
+          return {
+            key: entry.key,
+            size: entry.size,
+            action: "failed",
+            origin: source.origin,
+            detail: `could not read the pinned source's CRC64 (${knownSourceCrc64.failed}), and the key carries no SHA-256 or MD5 to prove a copy by, so none was made`,
+          };
+        }
+      }
+      if (expectedCrc64 === null && contentHash) {
+        const hashed = await streamedSourceDigest({
+          source,
+          etag: pinEtag ?? "",
+          size: entry.size,
+          algorithm: contentHash.algorithm,
+          limits: opts.limits,
+          env: opts.env,
+        });
+        if (hashed.failed !== null) {
+          // The source answered this run's signed HEAD and then did not give its bytes. Whether
+          // it refused the read or the read failed, nothing was proven and nothing was copied,
+          // and the key is `failed`: `readableUncopied` keeps it out of `unrecoverable` below.
+          const message = `the source answered a signed HEAD, and its bytes could not be read to prove the copy, so none was made: ${hashed.failed}`;
+          refusals.push(message);
+          readableUncopied.push(message);
+          if (hashed.refusedBySource) continue;
+          return {
+            key: entry.key,
+            size: entry.size,
+            action: "failed",
+            origin: source.origin,
+            detail: message,
+          };
+        }
+        const wrong =
+          hashed.bytes !== entry.size
+            ? `${hashed.bytes} bytes of the source were read, the key says ${entry.size}`
+            : hashed.hex !== contentHash.hex
+              ? `the source version hashes to ${hashed.hex}, the key says ${contentHash.hex}`
+              : null;
+        if (wrong) {
+          return {
+            key: entry.key,
+            size: entry.size,
+            action: "failed",
+            origin: source.origin,
+            detail: `refused by streamed-hash: ${wrong}; nothing was copied`,
+          };
+        }
+        streamedHash = { hex: hashed.hex, bytes: hashed.bytes, crc64: hashed.crc64 };
+        expectedCrc64 = hashed.crc64;
       }
     }
     let copied: CopyResult;
@@ -1429,10 +2201,19 @@ export async function recoverKey(opts: {
         destBucket: opts.destBucket,
         destKey: opts.destKey,
         env: opts.env,
+        // The ETag every part is held to. For a discovered source it is the one the candidate was
+        // admitted on (the listing's), so an object replaced since the listing fails the copy;
+        // for a pin it is the one the pinned version answered with a moment ago.
+        ifMatch: pinEtag,
+        expectedCrc64,
+        limits: opts.limits,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       refusals.push(message);
+      // The source answered our signed HEAD a moment ago, so this is not the source refusing:
+      // remembered, and the next candidate is still tried in case it lands.
+      if (probe.readable) readableUncopied.push(message);
       // Unreadable source: try the next candidate rather than ending here.
       if (SOURCE_UNREADABLE.test(message)) continue;
       return {
@@ -1444,15 +2225,57 @@ export async function recoverKey(opts: {
       };
     }
 
-    // Ask the bucket rather than the copy's own answer: a multipart copy reports
-    // nothing useful, and this is the same question a later sweep will ask.
-    const head = await headObject({ bucket: opts.destBucket, key: opts.destKey, env: opts.env });
+    /** Remove what this copy wrote, by its version id, and say how that went. */
+    const refuseCopy = async (why: string): Promise<KeyRecoveryOutcome> => {
+      const removed = await deleteObject({
+        bucket: opts.destBucket,
+        key: opts.destKey,
+        versionId: copied.versionId,
+        env: opts.env,
+      });
+      return {
+        key: entry.key,
+        size: entry.size,
+        action: "failed",
+        // The refusing check belongs in the detail, not in `verification`, which
+        // now means "and this is how it was proven". A JSON reader used to see
+        // `verification: "checksum"` on a key that FAILED its checksum.
+        detail: [
+          why,
+          removed.deleted
+            ? "the object was deleted"
+            : `the object was LEFT IN THE BUCKET (delete failed: ${removed.detail})`,
+        ].join("; "),
+        origin: source.origin,
+        leftInBucket: !removed.deleted,
+      };
+    };
+
+    // A completed multipart copy is read only as the version the completion named. Without one,
+    // a HEAD would answer for whatever is current at the key by then, which may be another
+    // writer's object, so that is a refusal and not a read. (A single CopyObject is proven from
+    // its own answer, the SHA-256 or ETag S3 computed of what it wrote; its HEAD names the
+    // version too whenever the copy's answer did.)
+    if (copied.multipart && !copied.versionId) {
+      return refuseCopy(
+        "refused by unmeasured: the completed copy named no version id, so it could not be read as this run's object",
+      );
+    }
+    // Ask the bucket rather than the copy's own answer: this is the same question a later sweep
+    // will ask, put about exactly the version this run wrote.
+    const head = await headObject({
+      bucket: opts.destBucket,
+      key: opts.destKey,
+      versionId: copied.versionId,
+      env: opts.env,
+    });
     const sha = copied.checksumSha256 ?? head.object?.checksumSha256 ?? null;
+    const copyCrc64 = copied.crc64 ?? head.object?.crc64 ?? null;
     // One extra HEAD, and only where it buys something: with no SHA-256 to
     // compare, matching the source's full-object CRC64 is the difference
     // between proving the copy is those bytes and merely counting them.
     const sourceCrc64 =
-      !sha && head.object?.crc64 ? await upstreamObjectCrc64(source, opts.env) : null;
+      knownSourceCrc64 ?? (!sha && copyCrc64 ? await upstreamObjectCrc64(source, opts.env) : null);
     // A CRC64 the source was supposed to have and did not answer for is a
     // DOWNGRADE, not a neutral absence: it silently turns an oversized copy's
     // proof back into the size-only verdict this module refuses to rely on.
@@ -1467,8 +2290,9 @@ export async function recoverKey(opts: {
       // null, never undefined: `verifyCopy` refuses an unknown size rather than
       // skipping the comparison, so a failed read-back cannot pass as verified.
       size: head.object?.size ?? null,
-      crc64: head.object?.crc64 ?? null,
+      crc64: copyCrc64,
       sourceCrc64: sourceCrc64?.crc64 ?? null,
+      streamedHash,
     });
     if (verdict.ok) {
       return {
@@ -1479,27 +2303,7 @@ export async function recoverKey(opts: {
         verification: verdict.method,
       };
     }
-    const removed = await deleteObject({
-      bucket: opts.destBucket,
-      key: opts.destKey,
-      env: opts.env,
-    });
-    return {
-      key: entry.key,
-      size: entry.size,
-      action: "failed",
-      // The refusing check belongs in the detail, not in `verification`, which
-      // now means "and this is how it was proven". A JSON reader used to see
-      // `verification: "checksum"` on a key that FAILED its checksum.
-      detail: [
-        `refused by ${verdict.method}: ${verdict.detail}`,
-        removed.deleted
-          ? "the object was deleted"
-          : `the object was LEFT IN THE BUCKET (delete failed: ${removed.detail})`,
-      ].join("; "),
-      origin: source.origin,
-      leftInBucket: !removed.deleted,
-    };
+    return refuseCopy(`refused by ${verdict.method}: ${verdict.detail}`);
   }
 
   // Every candidate contradicted the key's own length. That is settled, and it
@@ -1512,33 +2316,50 @@ export async function recoverKey(opts: {
       action: "unrecoverable",
       origin,
       detail: sizeRefusals.join("; "),
+      ...unproven,
     };
   }
 
-  // Every candidate refused. Ask the source anonymously: if it will not serve
-  // the object to ANYONE, this key is not a failure to retry, it is content
-  // upstream holds and does not publish, and a re-run gets the same answer
-  // forever. A probe that merely FAILED says nothing of the kind, so only an
-  // actual refusal earns `unrecoverable`: filing a network blip as a verdict
-  // about OpenNeuro is the unmeasured `upstream_403` mistake ADR 0064 corrects.
-  const probe = await isUpstreamObjectReadable(entry.source, opts.env);
+  // Every candidate refused. `unrecoverable` is earned per candidate, by EVERY one that was not
+  // ruled out by its length, and from two answers about the source itself: this run's signed HEAD
+  // of it was refused (403 or 404), and an anonymous HEAD of it is refused too, so it will not
+  // serve the object to anyone. A re-run then gets the same answer forever. A probe that merely
+  // FAILED (a timeout, a throttle, a 5xx) says nothing of the kind, and neither does a candidate
+  // the anonymous probe can read: filing either as a verdict about OpenNeuro is the unmeasured
+  // `upstream_403` mistake ADR 0064 corrects. The pin alone is not asked for all of them: a dead
+  // pin beside a readable alternative is a key we failed to copy.
   const detail = refusals[refusals.length - 1] ?? "no candidate source could be copied";
-  if (probe.refusedByUpstream) {
+  let refusedDetail: string | null = null;
+  for (const candidate of candidates) {
+    if (sizeRefused.has(candidate)) continue;
+    const anonymous = signedRefused.has(candidate)
+      ? await isUpstreamObjectReadable(candidate, opts.env)
+      : null;
+    if (anonymous?.refusedByUpstream) {
+      refusedDetail ??= anonymous.detail;
+      continue;
+    }
     return {
       key: entry.key,
       size: entry.size,
-      action: "unrecoverable",
-      origin: entry.source.origin,
-      detail: `upstream will not serve any recorded source for this key (${probe.detail}): ${detail.slice(0, 160)}`,
+      action: "failed",
+      origin: candidate.origin,
+      detail:
+        anonymous === null
+          ? readableUncopied.length > 0
+            ? `a source this run could read was not copied, so the fault is not the source's (the destination refused the write, or the transfer failed): ${(readableUncopied[readableUncopied.length - 1] ?? "").slice(0, 200)}`
+            : `the source could not be probed (${signedUnanswered.get(candidate) ?? "no answer"}), so whether upstream serves it is unknown: ${detail.slice(0, 160)}`
+          : anonymous.readable
+            ? `upstream serves a recorded source for this key to an anonymous reader, and the copy did not land: ${detail.slice(0, 160)}`
+            : `the source could not be probed (${anonymous.detail}), so whether upstream serves it is unknown: ${detail.slice(0, 160)}`,
     };
   }
   return {
     key: entry.key,
     size: entry.size,
-    action: "failed",
+    action: "unrecoverable",
     origin: entry.source.origin,
-    detail: probe.readable
-      ? detail
-      : `the source could not be probed (${probe.detail}), so whether upstream serves it is unknown: ${detail.slice(0, 160)}`,
+    detail: `upstream will not serve any recorded source for this key (${refusedDetail}): ${detail.slice(0, 160)}`,
+    ...unproven,
   };
 }

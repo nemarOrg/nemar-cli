@@ -17,9 +17,13 @@ import {
   IMPORT_DATA_UNAVAILABLE_MARKER_FOR_CLASSIFY,
   classifyImportFailure,
 } from "../backend/src/services/import-failure-cause";
+import type { ContentRecoveryReport } from "../shared/content-recovery-report";
+import { keySetDigest } from "../src/lib/content-recovery-report";
 import { listAnnexedKeys } from "../src/lib/git-annex/transfer";
 import {
   DATA_AVAILABILITY_MARKER,
+  manifestGapCovered,
+  missingKeySetOf,
   registerTreeKeys,
   treeGate,
   verifyManifestObjects,
@@ -172,14 +176,16 @@ describe.skipIf(!awsInstalled)("the finalize publish gate", () => {
         "[nemar-data-unavailable] 50.0% of data keys available.",
         `2 of 4 annexed key(s) in the tree have no object in s3://nemar/${ID}/objects/`,
         `(e.g. ${gate.unbacked.slice(0, 3).join(", ")}).`,
-        "That is 50.0% of its data available, below the 90% a listed dataset must reach (ADR 0064).",
         "The manifest accounted for 2.",
         "Refusing to register: those keys would be advertised as NEMAR content that no clone can fetch.",
+        "No content recovery is recorded for it: an OpenNeuro mirror registers with missing keys only after an applied recovery run has reported them unrecoverable (ADR 0164).",
         "Re-run the copy phase, or prepare if the content exists only in a clone.",
         "If the copy phase cannot get them, check whether OpenNeuro still serves them before assuming a NEMAR bug:",
-        `\`nemar admin rework annex content-recovery ${ID}\` reports, per key, whether any recorded source is readable.`,
+        `\`nemar admin rework annex content-recovery ${ID} --apply\` copies what any recorded source still serves, and records, per key, what none does.`,
       ].join(" "),
     );
+    // The line names no percentage as a bar: the gate's bar is every key, not ADR 0064's 90% (#2868).
+    expect(gate.message).not.toContain("90%");
     expect(classifyImportFailure({ stage: "finalize", lastError: gate.message }).cause).toBe(
       "data_unavailable",
     );
@@ -197,11 +203,149 @@ describe.skipIf(!awsInstalled)("the finalize publish gate", () => {
     });
     expect(gate).toEqual({
       ok: true,
+      unbacked: [],
+      available: 1,
       unsized: [URL_KEY],
       message:
         "Every one of 4 annexed key(s) has an object; 1 declare no size and were checked by name only",
     });
   }, 60_000);
+
+  describe("a mirror's gap after content recovery (ADR 0164)", () => {
+    const NOT_A_MIRROR = "nm099999";
+    /** The bucket as a copy left it: `a` and the URL key present, `b` truncated, `c` absent. */
+    async function gapped(): Promise<Map<string, number>> {
+      put(keys.a, 100);
+      put(keys.b, 10);
+      put(URL_KEY, 7);
+      // An earlier test backed `c`; here it is gone, as a current listing shows it.
+      standin.putDeleteMarker(BUCKET, `${PREFIX}${keys.c}`);
+      return await listing();
+    }
+    /** The record an applied recovery run leaves when it reports `unrecoverable` exactly. */
+    const reportOf = (datasetId: string, unrecoverable: string[]): ContentRecoveryReport => ({
+      dataset_id: datasetId,
+      reported_at: "2026-12-05 10:00:00",
+      missing: unrecoverable.length,
+      recovered: 0,
+      unrecoverable: unrecoverable.length,
+      failed: 0,
+      unrecoverable_bytes: 500,
+      unrecoverable_digest: keySetDigest(unrecoverable),
+      // The tree the run measured: this one, unless a case says otherwise.
+      tree_keys: treeKeys.size,
+      tree_digest: keySetDigest(treeKeys),
+    });
+    const at = (datasetId: string) => ({ bucket: BUCKET, datasetId, manifestItems: 3 });
+
+    test("a mirror whose missing keys are exactly the reported ones passes, and they are returned unregistered", async () => {
+      const existing = await gapped();
+      const gate = treeGate(treeKeys, existing, at(ID), reportOf(ID, [keys.c, keys.b]));
+      if (!gate.ok) throw new Error(gate.message);
+      expect([...gate.unbacked].sort()).toEqual([keys.b, keys.c].sort());
+      expect(gate.available).toBe(0.5);
+      expect(gate.unsized).toEqual([URL_KEY]);
+      expect(gate.message).toBe(
+        `50.0% of data keys available: 2 of 4 annexed key(s) have no object in s3://nemar/${ID}/objects/, and the content recovery recorded on 2026-12-05 10:00:00 UTC reported exactly those unrecoverable from the source (ADR 0164). Registering the 2 key(s) that have an object; the missing ones are not registered. 1 declare no size and were checked by name only.`,
+      );
+      expect(missingKeySetOf(gate.unbacked)).toEqual({
+        count: 2,
+        digest: keySetDigest([keys.b, keys.c]),
+      });
+    }, 60_000);
+
+    test("a dataset that is not a mirror is refused with the same gap and the same report", async () => {
+      const existing = await gapped();
+      const gate = treeGate(
+        treeKeys,
+        existing,
+        at(NOT_A_MIRROR),
+        reportOf(NOT_A_MIRROR, [keys.b, keys.c]),
+      );
+      expect(gate.ok).toBe(false);
+      expect(gate.message).toStartWith(`${DATA_AVAILABILITY_MARKER} 50.0% of data keys available.`);
+      expect(gate.message).toContain(
+        "Every annexed key must have an object before a dataset registers.",
+      );
+    }, 60_000);
+
+    test("a mirror whose recovery has not run is refused: no report, null and undefined alike", async () => {
+      const existing = await gapped();
+      for (const none of [undefined, null]) {
+        const gate = treeGate(treeKeys, existing, at(ID), none);
+        expect(gate.ok).toBe(false);
+        expect(gate.message).toContain("No content recovery is recorded for it");
+      }
+    }, 60_000);
+
+    test("a report of another set is refused: a key recovery never reached, a failed one, a longer list", async () => {
+      const existing = await gapped();
+      for (const reported of [
+        // `c` was not reached (--limit), or its copy failed: it is not in the unrecoverable set.
+        [keys.b],
+        // Another key in its place: the same count, another set.
+        [keys.b, keys.a],
+        // More than is missing now: something came back, and the report is of another state.
+        [keys.a, keys.b, keys.c],
+        [],
+      ]) {
+        const gate = treeGate(treeKeys, existing, at(ID), reportOf(ID, reported));
+        expect(gate.ok, JSON.stringify(reported)).toBe(false);
+        expect(gate.message).toContain(
+          `reported ${reported.length} key(s) unrecoverable in a tree of 4, which is not this set of 2 in this tree of 4`,
+        );
+        expect(gate.message).toStartWith(DATA_AVAILABILITY_MARKER);
+      }
+    }, 60_000);
+
+    test("a report of another tree is refused: an earlier snapshot's recovery does not cover this one", async () => {
+      const existing = await gapped();
+      const covering = reportOf(ID, [keys.b, keys.c]);
+      // The same missing keys, reported when the tree named one key fewer, or another key.
+      const earlier = [...treeKeys].filter((k) => k !== URL_KEY);
+      for (const tree of [earlier, [...earlier, "SHA256E-s9--replaced.edf"]]) {
+        const gate = treeGate(treeKeys, existing, at(ID), {
+          ...covering,
+          tree_keys: tree.length,
+          tree_digest: keySetDigest(tree),
+        });
+        expect(gate.ok, String(tree.length)).toBe(false);
+        expect(gate.message).toContain(`in a tree of ${tree.length}, which is not this set of 2`);
+      }
+      // The control: the same report with this tree passes.
+      expect(treeGate(treeKeys, existing, at(ID), covering).ok).toBe(true);
+    }, 60_000);
+
+    test("a mirror with no key present passes at 0% and says no data is available from the source", async () => {
+      const empty = new Map<string, number>();
+      const all = [...treeKeys];
+      const gate = treeGate(treeKeys, empty, at(ID), reportOf(ID, all));
+      if (!gate.ok) throw new Error(gate.message);
+      expect(gate.available).toBe(0);
+      expect(gate.unbacked).toHaveLength(4);
+      expect(gate.message).toContain("0.0% of data keys available: 4 of 4 annexed key(s)");
+      expect(gate.message).toContain("No data is available from the source: no key is registered");
+    });
+
+    test("a missing manifest item is covered only by the gate's own gap, and never one prepare uploaded", async () => {
+      const existing = await gapped();
+      const passed = treeGate(treeKeys, existing, at(ID), reportOf(ID, [keys.b, keys.c]));
+      const refused = treeGate(treeKeys, existing, at(ID), null);
+      const upstream = verifyManifestObjects([item(keys.a), item(keys.b), item(keys.c)], existing);
+      expect(manifestGapCovered(upstream, passed)).toBe(true);
+      expect(manifestGapCovered(upstream, refused)).toBe(false);
+      // An item prepare uploaded from its clone was never upstream's to refuse (#1159).
+      const local = verifyManifestObjects([item(keys.b), item(keys.c, "local")], existing);
+      expect(manifestGapCovered(local, passed)).toBe(false);
+      // A missing item that is no key of the gap: the copy's own shortfall.
+      const stray = verifyManifestObjects([item(keys.b), item("MD5E-s9--strayitem.edf")], existing);
+      expect(manifestGapCovered(stray, passed)).toBe(false);
+      // Nothing missing is covered whatever the gate said.
+      expect(manifestGapCovered(verifyManifestObjects([item(keys.a)], existing), refused)).toBe(
+        true,
+      );
+    }, 60_000);
+  });
 
   test("registration is proven from the location log, and a key it will not record refuses", async () => {
     const registered = await registerTreeKeys(repo, [...treeKeys], uuid);

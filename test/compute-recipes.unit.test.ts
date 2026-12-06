@@ -275,17 +275,18 @@ describe("the registry's tuple is the image's (portable compute card Q1z)", () =
     expect(engine).not.toMatch(/\b(cuda|gpu)\b/i);
   });
 
-  test("nemar-ica asks for one GPU as a ceiling and 13312 MB (MUTATION: gpus 0; memoryMb removed)", () => {
+  test("nemar-ica asks for one GPU as a ceiling and 16384 MB (MUTATION: gpus 0; memoryMb removed)", () => {
     const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
-    expect([ica.gpus, ica.memoryMb]).toEqual([1, 13312]);
+    expect([ica.gpus, ica.memoryMb]).toEqual([1, 16384]);
   });
 
-  test("minutes and memoryMb are card SZ's measurement of 2026-11: one job over the canary's 240 recordings with a 1.5 margin (MUTATION: memoryMb one step off)", () => {
+  test("minutes is card SZ's measurement of 2026-11 and nemar-ica's memoryMb holds five fits at once by the recipe's own estimate (MUTATION: memoryMb one step off)", () => {
     const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
     const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
-    // The floor: need 124 minutes, under the 360 kept. nemar-ica: need 786 minutes, to 840; P = 8240 MiB, to 13312.
+    // The floor: need 124 minutes, under the 360 kept. nemar-ica: need 786 minutes, to 840; five fits of
+    // H = ceil(1.25 * (1521 + 88 * 8654250 / 2^20)) = 2810 MiB plus 256 need 14306, so 16384 (ADR 0147, amendment 2026-12-05).
     expect([floor.minutes, floor.memoryMb]).toEqual([360, 16384]);
-    expect([ica.minutes, ica.memoryMb]).toEqual([840, 13312]);
+    expect([ica.minutes, ica.memoryMb]).toEqual([840, 16384]);
   });
 });
 

@@ -403,11 +403,11 @@ describe("the recipe registry", () => {
     expect(r?.memoryMb).toBeLessThanOrEqual(QUEUE_MAX_MEMORY_MB.shared);
   });
 
-  test("nemar-ica reads BIDS on Tapis and Zarr on a runner, sized at 6 cores and 13312 MB with one GPU (MUTATION: leave runner out of nemar-ica; cores back to 10)", () => {
+  test("nemar-ica reads BIDS on Tapis and Zarr on a runner, sized at 6 cores and 16384 MB with one GPU (MUTATION: leave runner out of nemar-ica; cores back to 10)", () => {
     const r = findRecipe("nemar-ica");
     expect([...(r?.inputs ?? [])]).toEqual(["bids", "zarr"]);
     expect([...(r?.executors ?? [])]).toEqual(["tapis", "runner"]);
-    expect([r?.cores, r?.memoryMb, r?.gpus]).toEqual([6, 13312, 1]);
+    expect([r?.cores, r?.memoryMb, r?.gpus]).toEqual([6, 16384, 1]);
     expect(r?.memoryMb).toBeLessThanOrEqual(
       QUEUE_MAX_MEMORY_MB[r?.partition as keyof typeof QUEUE_MAX_MEMORY_MB],
     );

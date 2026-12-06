@@ -236,6 +236,35 @@ export interface FifRead {
    * (the later value replaces the earlier), each `person-field-unread`.
    */
   cut: Set<string>;
+  /**
+   * Every subject-block tag the identifier rules read (the names, `his_id` and the birthday), each
+   * occurrence with the byte range of its data, in walk order. A duplicated tag is here twice,
+   * though the header keeps the last (as MNE-Python does), so a scrub sees every copy
+   * ({@link locateFifIdentifiers}). Offsets are positions in the FIF bytes: in the file itself for
+   * a plain file, in the inflated stream for a `.fif.gz`.
+   */
+  located: FifLocatedTag[];
+  /**
+   * The position of every tag header the walk read (each 16 bytes), the file id's included, in
+   * walk order: a scrub refuses a range that would overwrite one (`shared/scrub/fif-patch.ts`).
+   */
+  tagPositions: number[];
+}
+
+/** One subject-block tag the identifier rules read, where its data lies, and what it holds. */
+export interface FifLocatedTag {
+  /** The index of its subject block in {@link FifHeader.subjects}. */
+  subject: number;
+  /** `FIFF_SUBJ_*` tag kind. */
+  kind: number;
+  /** The tag's data type. */
+  type: number;
+  /** Byte position of the tag's data (after its 16-byte header). */
+  offset: number;
+  /** The tag's data size in bytes. */
+  size: number;
+  /** A string tag's text, or a birthday's Julian day number (null when the tag is not one). */
+  value: string | number | null;
 }
 
 /**
@@ -553,6 +582,8 @@ export async function readFif(
   bounds: Readonly<FifBounds> = FIF_BOUNDS,
 ): Promise<FifRead> {
   const cut = new Set<string>();
+  const located: FifLocatedTag[] = [];
+  const tagPositions: number[] = [];
   const state = {
     tags: 0,
     measInfoClosed: false,
@@ -570,7 +601,7 @@ export async function readFif(
     // the walk ever read on.
     const stoppedEarly = incomplete === "limit" && !state.measInfoClosed;
     const reason = cut.size > 0 || stoppedEarly ? "person-field-unread" : incomplete;
-    const base = { header, cut, ...state };
+    const base = { header, cut, located, tagPositions, ...state };
     return reason === undefined ? base : { ...base, incomplete: reason };
   };
   try {
@@ -585,7 +616,7 @@ export async function readFif(
     } else {
       bytes = directBytes(src);
     }
-    await walkTags(bytes, header, cut, state, bounds);
+    await walkTags(bytes, header, cut, state, bounds, located, tagPositions);
     return finish();
   } catch (e) {
     if (e instanceof FifProblem) return finish(e.reason);
@@ -603,6 +634,8 @@ async function walkTags(
   cut: Set<string>,
   state: { tags: number; measInfoClosed: boolean; dataBeforeMeasInfo: boolean; jumped: boolean },
   bounds: Readonly<FifBounds>,
+  located: FifLocatedTag[],
+  tagPositions: number[],
 ): Promise<void> {
   const tagAt = async (pos: number): Promise<TagHeader | null> => {
     const b = await bytes.read(pos, TAG_HEADER_BYTES);
@@ -629,6 +662,7 @@ async function walkTags(
   }
   header.fileId = idOf(await dataAt(0, ID_STRUCT_BYTES));
   state.tags = 1;
+  tagPositions.push(0);
 
   const stack: number[] = [];
   const ids = {
@@ -641,6 +675,7 @@ async function walkTags(
   while (pos !== null) {
     const tag = await tagAt(pos);
     if (tag === null) break;
+    tagPositions.push(pos);
     if (++state.tags > bounds.maxTags) throw new FifProblem("limit");
     if (tag.size < 0) throw new FifProblem("corrupt");
     const top = stack[stack.length - 1];
@@ -708,7 +743,17 @@ async function walkTags(
             await measInfoTag(tag, header, cut, ints, text);
           }
         } else if (top === FIFFB.SUBJECT && subject !== null) {
-          await subjectTag(tag, subject, cut, ints, text, () => dataAt(pos as number, tag.size));
+          const at = { subject: header.subjects.length - 1, offset: pos + TAG_HEADER_BYTES };
+          await subjectTag(
+            tag,
+            subject,
+            cut,
+            ints,
+            text,
+            () => dataAt(pos as number, tag.size),
+            (v) =>
+              located.push({ ...at, kind: tag.kind, type: tag.type, size: tag.size, value: v }),
+          );
         } else if (FIFF_DATA_KINDS.has(tag.kind) && !stack.includes(FIFFB.MEAS_INFO)) {
           // Recorded data outside the measurement info (not an HPI epoch inside it) before the
           // measurement info has closed: the walk reads past signal to reach it.
@@ -793,6 +838,7 @@ async function subjectTag(
   ints: () => Promise<number[]>,
   text: (field: string | null) => Promise<string | undefined>,
   raw: () => Promise<Uint8Array>,
+  locate: (value: string | number | null) => void,
 ): Promise<void> {
   const key = SUBJECT_STRINGS[tag.kind];
   if (key !== undefined) {
@@ -800,7 +846,10 @@ async function subjectTag(
     // A string given twice in one block: the later replaces the earlier, which no rule reads.
     if (field !== null && subject[key] !== undefined) cut.add(field);
     const t = await text(field);
-    if (t !== undefined) (subject as Record<string, unknown>)[key] = t;
+    if (t !== undefined) {
+      (subject as Record<string, unknown>)[key] = t;
+      if (key !== "comment") locate(t);
+    }
     return;
   }
   switch (tag.kind) {
@@ -812,6 +861,7 @@ async function subjectTag(
           ? view(await raw()).getInt32(0)
           : null;
       subject.birthday = julian;
+      locate(julian);
       return;
     }
     case FIFF.SUBJ_ID:
@@ -1033,37 +1083,27 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
   if (header.gzip?.comment) out.push(...freeText(header.gzip.comment, "gzip.fcomment", cut));
 
   const anonymized = hasMneAnonymizeMarks(header);
-  const measured = header.measDate && stampToIso(header.measDate[0], header.measDate[1]);
-  const latest = measured ?? new Date().toISOString().slice(0, 10);
+  const latest = latestBirthday(header);
+  const experimenter = header.experimenter && ruleText(header.experimenter);
   for (const s of header.subjects) {
     for (const key of ["firstName", "middleName", "lastName"] as const) {
       const field = SUBJECT_FIELD[key] as string;
       const value = s[key];
       if (value === undefined) continue;
-      const capped = capText(ruleText(value));
-      if (capped.cut) cut.add(field);
-      const reading = readFifName(
-        capped.text,
-        path,
-        header.experimenter && ruleText(header.experimenter),
-      );
-      if (reading !== "none") {
-        const severity = reading === "name" ? "identifier" : "review";
-        add("fif-subject-name", severity, field, capped.text);
-      }
+      const read = nameRule(value, path, experimenter);
+      if (read.cut) cut.add(field);
+      if (read.severity !== null) add("fif-subject-name", read.severity, field, read.text);
     }
     if (s.hisId !== undefined) {
-      const capped = capText(ruleText(s.hisId));
-      if (capped.cut) cut.add(SUBJECT_FIELD.hisId as string);
-      const reading = readFifHisId(capped.text, path);
-      if (reading !== "none") {
-        const severity = reading === "name" ? "identifier" : "review";
-        add("fif-subject-id", severity, SUBJECT_FIELD.hisId as string, capped.text.trim());
+      const read = hisIdRule(s.hisId, path);
+      if (read.cut) cut.add(SUBJECT_FIELD.hisId as string);
+      if (read.severity !== null) {
+        add("fif-subject-id", read.severity, SUBJECT_FIELD.hisId as string, read.text.trim());
       }
     }
     // A birthday in a file MNE-Python anonymized was shifted with the measurement date: the
     // owner's ruling of 2026-12-03 is that it does not fire ({@link hasMneAnonymizeMarks}).
-    if (s.birthday !== undefined && !anonymized && readBirthday(s.birthday, latest) === "day") {
+    if (s.birthday !== undefined && birthdayFires(s.birthday, anonymized, latest)) {
       const iso = s.birthday === null ? null : julianToIso(s.birthday);
       add("fif-birthday", "identifier", "fif.subject.birthday", iso ?? "?");
     }
@@ -1084,6 +1124,90 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
     if (dayPrecise(iso)) add("fif-meas-date", "review", field, iso);
   }
   return foldFindings(out);
+}
+
+/** What a name or `his_id` rule says of one value: the severity it fires at, if any. */
+interface FieldRule {
+  /** The text the rule read: references decoded, cut to the text rules' bound. */
+  text: string;
+  cut: boolean;
+  severity: "identifier" | "review" | null;
+}
+
+/** The name rule on one first, middle or last name ({@link readFifName}). */
+function nameRule(value: string, path: string, experimenter: string | null): FieldRule {
+  const capped = capText(ruleText(value));
+  const reading = readFifName(capped.text, path, experimenter);
+  const severity = reading === "none" ? null : reading === "name" ? "identifier" : "review";
+  return { ...capped, severity };
+}
+
+/** The `his_id` rule on one value ({@link readFifHisId}). */
+function hisIdRule(value: string, path: string): FieldRule {
+  const capped = capText(ruleText(value));
+  const reading = readFifHisId(capped.text, path);
+  const severity = reading === "none" ? null : reading === "name" ? "identifier" : "review";
+  return { ...capped, severity };
+}
+
+/** The latest date a birthday can be: the measurement date, else today. */
+function latestBirthday(header: FifHeader): string {
+  const measured = header.measDate && stampToIso(header.measDate[0], header.measDate[1]);
+  return measured ?? new Date().toISOString().slice(0, 10);
+}
+
+/** Whether a birthday fires `fif-birthday`: finer than the year, in a file MNE did not anonymize. */
+function birthdayFires(julian: number | null, anonymized: boolean, latest: string): boolean {
+  return !anonymized && readBirthday(julian, latest) === "day";
+}
+
+/** The subject fields a scrub replaces, by tag kind. */
+export const FIF_SCRUBBED_FIELDS = {
+  [FIFF.SUBJ_FIRST_NAME]: "first_name",
+  [FIFF.SUBJ_MIDDLE_NAME]: "middle_name",
+  [FIFF.SUBJ_LAST_NAME]: "last_name",
+  [FIFF.SUBJ_HIS_ID]: "his_id",
+  [FIFF.SUBJ_BIRTH_DAY]: "birthday",
+} as const;
+
+export type FifScrubbedField = (typeof FIF_SCRUBBED_FIELDS)[keyof typeof FIF_SCRUBBED_FIELDS];
+
+/** A located tag whose value fires an identifier finding, and so must be replaced. */
+export interface FifIdentifierTag extends FifLocatedTag {
+  field: FifScrubbedField;
+}
+
+/**
+ * Every located subject tag ({@link FifRead.located}) whose value the rules call an IDENTIFIER, by
+ * the same rule functions {@link scanFifHeader} applies to the header: a first, middle or last name
+ * that reads as a name, a `his_id` that reads as a name, and a birthday finer than the year in a
+ * file without MNE-Python's anonymize marks. Each occurrence is judged on its own value, so a
+ * duplicated tag whose earlier copy holds a name is found although the header keeps the last.
+ * Review-severity values (an experimenter's own name, a free-text `his_id`) are not identifiers
+ * and are not returned.
+ */
+export function locateFifIdentifiers(read: FifRead, path: string): FifIdentifierTag[] {
+  const { header } = read;
+  const anonymized = hasMneAnonymizeMarks(header);
+  const latest = latestBirthday(header);
+  const experimenter = header.experimenter && ruleText(header.experimenter);
+  const out: FifIdentifierTag[] = [];
+  for (const t of read.located) {
+    const field = FIF_SCRUBBED_FIELDS[t.kind as keyof typeof FIF_SCRUBBED_FIELDS];
+    if (field === undefined) continue;
+    let fires: boolean;
+    if (field === "birthday") {
+      fires = typeof t.value !== "string" && birthdayFires(t.value, anonymized, latest);
+    } else if (typeof t.value !== "string") {
+      fires = false;
+    } else if (field === "his_id") {
+      fires = hisIdRule(t.value, path).severity === "identifier";
+    } else {
+      fires = nameRule(t.value, path, experimenter).severity === "identifier";
+    }
+    if (fires) out.push({ ...t, field });
+  }
+  return out;
 }
 
 export const FIF_READER: FormatReader = {

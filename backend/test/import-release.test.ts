@@ -23,11 +23,17 @@ import {
 import type { Server } from "bun";
 import { Hono } from "hono";
 import { APPROVAL_DISPATCH_TOKEN_HEADER } from "../../shared/contract/publication";
+import { OPENNEURO_MIRROR_LAG_MARKER } from "../../shared/import-markers";
+import { keySetDigest } from "../../src/lib/content-recovery-report";
+import { IMPORT_SCRUB_MARKER } from "../../src/lib/import-markers";
+import { dataVerifiedPayload } from "../../src/lib/import-openneuro";
 import { IMPORTER_HOLD_REASONS } from "../../src/lib/import-publication";
 import { adminRoutes } from "../src/routes/admin";
+import { REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION } from "../src/routes/callbacks/import-state";
 import webhooks from "../src/routes/webhooks";
 import { signIdentifierScreenCallbackToken } from "../src/services/github";
 import { sweepIdentifierScreens } from "../src/services/identifier-screen";
+import { OPENNEURO_UPSTREAM_MARKER } from "../src/services/import-recovery";
 import {
   CI_RECHECK_LIMIT,
   IMPORTER_HOLD_PREFIX,
@@ -36,6 +42,7 @@ import {
   RESCREEN_FAILED_AUDIT_ACTION,
   RESCREEN_MAX_FAILED_STARTS,
   dataCoversHead,
+  importDataUnverified,
   recheckCiPendingMirrors,
   redispatchLapsedRun,
   releaseHeldImport,
@@ -766,6 +773,373 @@ describe("the approval's data gate", () => {
     // Past the data gate: marked, then stopped at ci_check by the stand-in.
     expect(res.status).not.toBe(409);
     expect(request(id).approved_by).toBe(importerId);
+  });
+
+  describe("a check that found keys missing (ADR 0164)", () => {
+    const MISSING = [
+      "SHA256E-s200--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.edf",
+      "SHA256E-s300--cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.edf",
+    ];
+    /** The whole tree's keys: three the bucket backs (`seed` records 3 present) and `MISSING`. */
+    const TREE = [
+      ...MISSING,
+      "SHA256E-s1--1111111111111111111111111111111111111111111111111111111111111111.edf",
+      "SHA256E-s2--2222222222222222222222222222222222222222222222222222222222222222.edf",
+      "SHA256E-s3--3333333333333333333333333333333333333333333333333333333333333333.edf",
+    ];
+    /** Finalize recorded its check with `MISSING` not backed: 3 keys present, 2 missing. */
+    function partial(dataset = DATASET): void {
+      db.run(
+        "UPDATE import_jobs SET data_keys_missing = ?, data_missing_digest = ?, data_tree_digest = ? WHERE dataset_id = ?",
+        [MISSING.length, keySetDigest(MISSING), keySetDigest(TREE), dataset],
+      );
+    }
+    /** An applied recovery run's report for `dataset`, of the keys it found unrecoverable. */
+    function recovered(unrecoverable: string[], dataset = DATASET, tree = TREE): void {
+      db.run(
+        `INSERT INTO content_recovery_reports (dataset_id, missing, recovered, unrecoverable, failed,
+                                               unrecoverable_bytes, unrecoverable_digest,
+                                               tree_keys, tree_digest)
+         VALUES (?, ?, 0, ?, 0, 500, ?, ?, ?)
+         ON CONFLICT(dataset_id) DO UPDATE SET
+           unrecoverable = excluded.unrecoverable,
+           unrecoverable_digest = excluded.unrecoverable_digest,
+           tree_keys = excluded.tree_keys, tree_digest = excluded.tree_digest`,
+        [
+          dataset,
+          unrecoverable.length,
+          unrecoverable.length,
+          keySetDigest(unrecoverable),
+          tree.length,
+          keySetDigest(tree),
+        ],
+      );
+    }
+    const approve = (dataset = DATASET) =>
+      app.request(
+        `/admin/publish/${dataset}/approve`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${IMPORTER_KEY}`, "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        },
+        env(),
+      );
+    async function expectRefused(res: Response, id: number): Promise<void> {
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { code: string }).code).toBe("data_unverified");
+      expect(request(id).status).toBe("requested");
+      expect(request(id).approved_by).toBeNull();
+    }
+
+    test("a mirror whose recovery reported exactly those keys is not refused as data_unverified", async () => {
+      const id = seed();
+      partial();
+      recovered([...MISSING].reverse());
+      const res = await approve();
+      // Past the data gate: marked, then stopped at ci_check by the stand-in.
+      expect(res.status).not.toBe(409);
+      expect(request(id).approved_by).toBe(importerId);
+      expect(await importDataUnverified(realD1(db), DATASET)).toBe(false);
+    });
+
+    test("a mirror with no recovery on record is refused", async () => {
+      const id = seed();
+      partial();
+      await expectRefused(await approve(), id);
+    });
+
+    test("a mirror whose report is of another set is refused: a later run replaced it", async () => {
+      const id = seed();
+      partial();
+      recovered([MISSING[0] as string]);
+      await expectRefused(await approve(), id);
+      recovered([MISSING[0] as string, "SHA256E-s9--dddd.edf"]);
+      await expectRefused(await approve(), id);
+    });
+
+    test("a mirror whose report is of another tree is refused: an earlier snapshot's recovery", async () => {
+      const id = seed();
+      partial();
+      // The same missing keys, in a tree of the same size that named another key.
+      recovered(MISSING, DATASET, [...TREE.slice(0, 4), "SHA256E-s9--eeee.edf"]);
+      await expectRefused(await approve(), id);
+      recovered(MISSING, DATASET, TREE.slice(0, 4));
+      await expectRefused(await approve(), id);
+    });
+
+    test("a dataset that is not a mirror is refused with the same gap and the same report", async () => {
+      // By its id (a deposit band), and by its source (an `on` id that is not an OpenNeuro import).
+      const deposit = seed({ dataset: "nm000501" });
+      partial("nm000501");
+      recovered(MISSING, "nm000501");
+      await expectRefused(await approve("nm000501"), deposit);
+
+      const other = seed({ dataset: "on000502" });
+      db.run("UPDATE datasets SET source = NULL WHERE dataset_id = 'on000502'");
+      partial("on000502");
+      recovered(MISSING, "on000502");
+      await expectRefused(await approve("on000502"), other);
+
+      // The control: without the gap, neither is refused by the data gate.
+      db.run("UPDATE import_jobs SET data_keys_missing = NULL, data_missing_digest = NULL");
+      expect(await importDataUnverified(realD1(db), "nm000501")).toBe(false);
+      expect(await importDataUnverified(realD1(db), "on000502")).toBe(false);
+    });
+
+    describe("a mirror quarantined because OpenNeuro refused its objects (#2897)", () => {
+      const WEBHOOK_TOKEN = "import-release-webhook-token";
+      const REFUSED = `${OPENNEURO_UPSTREAM_MARKER} [copy 1/2] 2 of 5 files failed (OpenNeuro refuses these objects: sub-01/eeg/a.edf, sub-02/eeg/b.edf)`;
+
+      /** The job as recovery leaves a refused copy: quarantined, the marker kept, no check yet. */
+      function quarantined(lastError: string | null = REFUSED, dataset = DATASET): number {
+        const id = seed({ dataset, jobStatus: "quarantined", verified: null });
+        db.run(
+          "UPDATE import_jobs SET last_error = ?, data_verified_at = NULL, data_verified_keys = NULL, completed_at = datetime('now', '-10 minutes') WHERE dataset_id = ?",
+          [lastError, dataset],
+        );
+        return id;
+      }
+      const postState = (body: unknown) => {
+        envOverrides = { NEMAR_WEBHOOK_TOKEN: WEBHOOK_TOKEN };
+        return app.request(
+          "/webhooks/import-state",
+          {
+            method: "POST",
+            headers: { "X-Webhook-Token": WEBHOOK_TOKEN, "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
+          env(),
+          { waitUntil() {}, passThroughOnException() {} } as never,
+        );
+      };
+      /** Finalize's own report of its check (`finalizing`), with `missing` not backed. */
+      const postCheck = (missing: string[], dataset = DATASET) =>
+        postState(
+          dataVerifiedPayload(`ds${dataset.slice(2)}`, dataset, {
+            commit: SCREENED_HEAD,
+            keys: TREE.length - MISSING.length,
+            ...(missing.length > 0
+              ? {
+                  missing: {
+                    count: missing.length,
+                    digest: keySetDigest(missing),
+                    treeDigest: keySetDigest(TREE),
+                  },
+                }
+              : {}),
+          }),
+        );
+      /** The workflow's "Mark import complete" post: no check in it. */
+      const postComplete = (dataset = DATASET) =>
+        postState({
+          dataset_id: dataset,
+          source: "openneuro",
+          source_id: `ds${dataset.slice(2)}`,
+          stage: "finalize",
+          status: "complete",
+          workflow_run_url: "https://github.com/nemarDatasets/.github/actions/runs/1",
+        });
+      const jobStatus = (dataset = DATASET) =>
+        (
+          db.query("SELECT status FROM import_jobs WHERE dataset_id = ?").get(dataset) as {
+            status: string;
+          }
+        ).status;
+      const lifts = () =>
+        db
+          .query("SELECT resource_id, user_id, details FROM audit_log WHERE action = ?")
+          .all(REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION) as {
+          resource_id: string;
+          user_id: number | null;
+          details: string;
+        }[];
+      /** The post is answered as every refused regression is, and the job is where it was. */
+      async function expectStillQuarantined(dataset = DATASET): Promise<void> {
+        expect((await postComplete(dataset)).status).toBe(200);
+        expect(jobStatus(dataset)).toBe("quarantined");
+        expect(lifts()).toEqual([]);
+        expect(await releaseHeldImport(env(), dataset, "sweep")).toBe("job-not-complete");
+        expect(dispatches).toEqual([]);
+      }
+
+      test("a covered check and finalize's complete leave it complete, and the release takes it", async () => {
+        const id = quarantined();
+        recovered(MISSING);
+        expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("job-not-complete");
+        // Finalize reports its check as `finalizing`: recorded, and the quarantine stands.
+        expect((await postCheck(MISSING)).status).toBe(200);
+        expect(jobStatus()).toBe("quarantined");
+        expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("job-not-complete");
+
+        expect((await postComplete()).status).toBe(200);
+        expect(jobStatus()).toBe("complete");
+        const audit = lifts();
+        expect(audit).toHaveLength(1);
+        expect(audit[0]?.resource_id).toBe(DATASET);
+        expect(audit[0]?.user_id).toBeNull();
+        expect(JSON.parse(audit[0]?.details ?? "{}")).toMatchObject({
+          from: "quarantined",
+          to: "complete",
+          cause: "upstream_inaccessible",
+        });
+        // What the run said is still readable (ADR 0051).
+        const row = db
+          .query("SELECT last_error, data_keys_missing FROM import_jobs WHERE dataset_id = ?")
+          .get(DATASET) as { last_error: string; data_keys_missing: number };
+        expect(row.last_error).toBe(REFUSED);
+        expect(row.data_keys_missing).toBe(MISSING.length);
+
+        expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("released");
+        expect(approvals()).toHaveLength(1);
+        expect(approvals()[0]?.client_payload).toMatchObject({
+          dataset_id: DATASET,
+          request_id: id,
+        });
+        // A second complete post writes no second audit row.
+        expect((await postComplete()).status).toBe(200);
+        expect(lifts()).toHaveLength(1);
+      });
+
+      test("a full check lifts it with no report, and so does a complete that carries its check", async () => {
+        quarantined();
+        expect((await postCheck([])).status).toBe(200);
+        expect((await postComplete()).status).toBe(200);
+        expect(jobStatus()).toBe("complete");
+        expect(lifts()).toHaveLength(1);
+
+        quarantined(REFUSED, "on000503");
+        recovered(MISSING, "on000503");
+        const carried = {
+          ...dataVerifiedPayload("ds000503", "on000503", {
+            commit: SCREENED_HEAD,
+            keys: TREE.length - MISSING.length,
+            missing: {
+              count: MISSING.length,
+              digest: keySetDigest(MISSING),
+              treeDigest: keySetDigest(TREE),
+            },
+          }),
+          status: "complete",
+        };
+        expect((await postState(carried)).status).toBe(200);
+        expect(jobStatus("on000503")).toBe("complete");
+        expect(lifts()).toHaveLength(2);
+      });
+
+      test("no check at all leaves it quarantined", async () => {
+        quarantined();
+        recovered(MISSING);
+        await expectStillQuarantined();
+      });
+
+      test("a gap with no report leaves it quarantined: the check is refused, and a recorded one does not stand", async () => {
+        quarantined();
+        const res = await postCheck(MISSING);
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { code: string }).code).toBe("data_unverified");
+        await expectStillQuarantined();
+        // The same gap on the row itself, with no report behind it.
+        db.run("UPDATE import_jobs SET data_verified_commit = ?, data_verified_keys = 3", [
+          SCREENED_HEAD,
+        ]);
+        partial();
+        await expectStillQuarantined();
+      });
+
+      test("a report that no longer covers the recorded gap leaves it quarantined", async () => {
+        quarantined();
+        recovered(MISSING);
+        expect((await postCheck(MISSING)).status).toBe(200);
+        // A later run replaced the report: another set, then another tree.
+        recovered([MISSING[0] as string]);
+        await expectStillQuarantined();
+        recovered(MISSING, DATASET, [...TREE.slice(0, 4), "SHA256E-s9--eeee.edf"]);
+        await expectStillQuarantined();
+        // The control: the covering report again, and the same post lifts it.
+        recovered(MISSING);
+        expect((await postComplete()).status).toBe(200);
+        expect(jobStatus()).toBe("complete");
+      });
+
+      test("a dataset that is not a mirror stays quarantined, with a full check and with a covered gap", async () => {
+        // By its id (a deposit band), and by its source (an `on` id that is not an OpenNeuro import).
+        for (const dataset of ["nm000501", "on000502"]) {
+          quarantined(REFUSED, dataset);
+          db.run("UPDATE datasets SET source = NULL WHERE dataset_id = 'on000502'");
+          db.run(
+            "UPDATE import_jobs SET data_verified_commit = ?, data_verified_keys = 3 WHERE dataset_id = ?",
+            [SCREENED_HEAD, dataset],
+          );
+          expect((await postComplete(dataset)).status).toBe(200);
+          expect(jobStatus(dataset)).toBe("quarantined");
+          partial(dataset);
+          recovered(MISSING, dataset);
+          expect((await postComplete(dataset)).status).toBe(200);
+          expect(jobStatus(dataset)).toBe("quarantined");
+        }
+        expect(lifts()).toEqual([]);
+      });
+
+      test("any other quarantine cause stays quarantined with the same covered check", async () => {
+        const causes = [
+          "quarantined: reached_complete",
+          "quarantined: unambiguous_orphan",
+          "quarantined: awaiting_publication_unrecorded",
+          `${OPENNEURO_MIRROR_LAG_MARKER} the tag 1.0.1 is not on the mirror yet`,
+          "auto-rollback failed: D1 error",
+          "3 of 5 objects missing or wrong size at the destination",
+          null,
+        ];
+        quarantined();
+        recovered(MISSING);
+        for (const cause of causes) {
+          db.run("UPDATE import_jobs SET status = 'quarantined', last_error = ?", [cause]);
+          expect((await postCheck(MISSING)).status).toBe(200);
+          await expectStillQuarantined();
+        }
+        // The marker beside another cause, as the import scrub writes it when OpenNeuro does not
+        // serve a header: prepare refused, nothing was pushed, and no finalize recorded a check.
+        // And a mirror lag, the same way. With no check of this attempt, both stay quarantined.
+        for (const cause of [
+          `${OPENNEURO_UPSTREAM_MARKER} ${IMPORT_SCRUB_MARKER} refused: header-unreadable (3 header(s) could not be read). Nothing was pushed, and the copy phase did not run.`,
+          `${OPENNEURO_MIRROR_LAG_MARKER} the tag 1.0.1 is not on the mirror yet`,
+        ]) {
+          db.run(
+            "UPDATE import_jobs SET status = 'quarantined', last_error = ?, data_verified_at = NULL, data_verified_commit = NULL, data_verified_keys = NULL, data_keys_missing = NULL, data_missing_digest = NULL, data_tree_digest = NULL",
+            [cause],
+          );
+          await expectStillQuarantined();
+        }
+        // The control: the refusal's own text on the same row, with its check recorded again.
+        db.run("UPDATE import_jobs SET last_error = ?", [REFUSED]);
+        expect((await postCheck(MISSING)).status).toBe(200);
+        expect((await postComplete()).status).toBe(200);
+        expect(jobStatus()).toBe("complete");
+      });
+
+      test("a rolled-back job and any other status over a quarantine are refused as before", async () => {
+        quarantined();
+        recovered(MISSING);
+        expect((await postCheck(MISSING)).status).toBe(200);
+        // Only `complete` lifts: no other status moves a quarantined job.
+        for (const status of ["copying", "finalizing", "incomplete", "failed"]) {
+          const res = await postState({
+            dataset_id: DATASET,
+            source: "openneuro",
+            source_id: "ds000501",
+            stage: "finalize",
+            status,
+          });
+          expect(res.status).toBe(200);
+          expect(jobStatus()).toBe("quarantined");
+        }
+        db.run("UPDATE import_jobs SET status = 'rolled_back'");
+        expect((await postComplete()).status).toBe(200);
+        expect(jobStatus()).toBe("rolled_back");
+        expect(lifts()).toEqual([]);
+      });
+    });
   });
 });
 
