@@ -437,7 +437,27 @@ function refresher(auth: GrantAuth): (() => Promise<string>) | undefined {
  */
 export type ListRead<T> =
   | { complete: true; items: T[] }
-  | { complete: false; status: number | null; detail: string; tooLong?: true };
+  | {
+      complete: false;
+      status: number | null;
+      detail: string;
+      tooLong?: true;
+      /** GitHub refused this read for its rate limit (see {@link isRateLimitAnswer}). */
+      rateLimited?: true;
+    };
+
+/**
+ * True for an answer that is GitHub's rate limit speaking: a 403 or a 429 that carries
+ * `retry-after`, or whose `x-ratelimit-remaining` is 0. The next request would meet the same
+ * answer, so a caller working through many repositories stops instead of spending them.
+ */
+export function isRateLimitAnswer(response: Response): boolean {
+  if (response.status !== 403 && response.status !== 429) return false;
+  return (
+    response.headers.get("retry-after") !== null ||
+    response.headers.get("x-ratelimit-remaining") === "0"
+  );
+}
 
 /** A repository invitation, as `GET /repos/ORG/REPO/invitations` lists it. */
 export interface RepoInvitation {
@@ -495,6 +515,7 @@ async function readWholeList<Raw, T>(
         complete: false,
         status: response.status,
         detail: `${what} page ${page}: HTTP ${response.status}`,
+        ...(isRateLimitAnswer(response) ? { rateLimited: true as const } : {}),
       };
     }
     let items: unknown;
@@ -600,7 +621,7 @@ export function listRepoInvitations(
 
 /** What one write came to: the status GitHub answered, or that no answer arrived. */
 export type GrantWriteOutcome =
-  | { answered: true; status: number; body: string }
+  | { answered: true; status: number; body: string; rateLimited?: boolean }
   | { answered: false; detail: string };
 
 async function grantWrite(
@@ -620,7 +641,12 @@ async function grantWrite(
       signal: grantSignal(deadline),
     });
     const text = await response.text().catch(() => "");
-    return { answered: true, status: response.status, body: text.slice(0, 500) };
+    return {
+      answered: true,
+      status: response.status,
+      body: text.slice(0, 500),
+      ...(isRateLimitAnswer(response) ? { rateLimited: true } : {}),
+    };
   } catch (e) {
     return { answered: false, detail: errText(e) };
   }
@@ -733,40 +759,46 @@ export async function lookupGitHubUserId(
 
 /** Who the access belongs to. Every field may be missing; what is there decides what can be done. */
 export interface RepoAccessTarget {
-  /** The login to remove the collaborator under, when one is known. */
+  /**
+   * The profile's handle (or the login GitHub last showed). Used to remove the collaborator ONLY
+   * when no GitHub id is recorded: with an id, a handle may by now belong to someone else.
+   */
   login: string | null;
-  /** GitHub's numeric id for the grant. When set, a list entry is theirs by this id and only by it. */
+  /** GitHub's numeric id for the grant. When set, an account is theirs by this id and only by it. */
   githubUserId: number | null;
   /** The invitation recorded for the grant, from a complete read matched to the person. */
   invitationId: number | null;
 }
 
 /**
- * How much of GitHub is asked.
+ * How much of GitHub is asked. A read counts as two requests, because it is retried once; that
+ * count assumes a list fits one page (100 entries), which a dataset repository's lists do, and a
+ * longer list is charged what it took.
  *
- * - `collaborator`: DELETE the collaborator. One request.
- * - `invitation_by_id`: that, then DELETE the recorded invitation. Two requests.
- * - `invitation_by_list`: that, then list the invitations and DELETE the person's. A list counts
- *   as two requests (it is retried once), so four with one invitation found.
- * - `resolve`: read the direct collaborators and the invitations to the last page, find the person
- *   by id (by login without one), DELETE the collaborator under the login GITHUB showed (so a
- *   renamed account is reached) and every invitation of theirs, open or expired.
+ * - `collaborator`: remove the collaborator. One request by handle; three with a recorded id (the
+ *   account is read by id first, and removed under the login GitHub answers).
+ * - `invitation_by_id`: that, then DELETE the recorded invitation. One more request.
+ * - `invitation_by_list`: that, then list the invitations and DELETE the person's. Two more, and
+ *   one for each invitation found.
+ * - `resolve`: read the direct collaborators and then the invitations, each to the last page, find
+ *   the person by id (by login without one), DELETE the collaborator under the login GITHUB showed
+ *   and every invitation of theirs, open or expired. Four requests and one for each thing found.
  */
 export type RepoAccessWork = "collaborator" | "invitation_by_id" | "invitation_by_list" | "resolve";
 
 /**
- * What ending the access came to. `requests` counts what was spent, a list read as two.
+ * What ending the access came to. `requests` counts what was spent.
  *
  * - `ended` / `nothing`: every request was answered, and what was asked to go is gone.
- * - `unavailable`: a request was not answered or was refused, or a list was not read to its last
- *   page. Nothing is known about what remains.
- * - `unproven`: every request was answered, and the collaborator could not be removed under the
- *   known login although the grant has a GitHub id (a 404 for the login, or no login at all): the
- *   account may hold the access under another name. Only `resolve` settles it.
+ * - `repository_gone`: GitHub answered 404 for the repository itself. Its collaborators and its
+ *   invitations went with it.
+ * - `unavailable`: a request was not answered or was refused, or a read was not complete. Nothing
+ *   is known about what remains. `rateLimited` says GitHub refused for its rate limit, which the
+ *   next request would meet too.
  */
 export type RepoAccessEnd =
-  | { outcome: "ended" | "nothing"; requests: number }
-  | { outcome: "unavailable" | "unproven"; requests: number; detail: string };
+  | { outcome: "ended" | "nothing" | "repository_gone"; requests: number }
+  | { outcome: "unavailable"; requests: number; detail: string; rateLimited: boolean };
 
 /** A DELETE that was answered with 204 (done) or 404 (it was not there). Nothing else is success. */
 function deleteSettled(outcome: GrantWriteOutcome): outcome is GrantWriteOutcome & {
@@ -779,14 +811,70 @@ function describeWrite(what: string, outcome: GrantWriteOutcome): string {
   return outcome.answered ? `${what}: HTTP ${outcome.status}` : `${what}: ${outcome.detail}`;
 }
 
+/** One bounded read of a single object: its parsed body, that GitHub has none (404), or no answer. */
+type ObjectRead =
+  | { status: "found"; body: unknown }
+  | { status: "not_found" }
+  | { status: "unavailable"; detail: string; rateLimited: boolean };
+
+async function readObject(
+  what: string,
+  path: string,
+  auth: GrantAuth,
+  deadline: AbortSignal | undefined,
+): Promise<ObjectRead> {
+  let response: Response;
+  try {
+    response = await githubFetchWithRetry(
+      `${GITHUB_API()}${path}`,
+      { headers: ghHeaders(auth.token), signal: grantSignal(deadline) },
+      {
+        kind: "interactive",
+        maxAttempts: GRANT_READ_ATTEMPTS,
+        delayMs: GRANT_READ_RETRY_DELAY_MS,
+        maxThrottleMs: GRANT_READ_MAX_WAIT_MS,
+        refreshTokenOn401: refresher(auth),
+      },
+    );
+  } catch (e) {
+    return { status: "unavailable", detail: `${what}: ${errText(e)}`, rateLimited: false };
+  }
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => {});
+    return { status: "not_found" };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    return {
+      status: "unavailable",
+      detail: `${what}: HTTP ${response.status}`,
+      rateLimited: isRateLimitAnswer(response),
+    };
+  }
+  try {
+    return { status: "found", body: await response.json() };
+  } catch (e) {
+    return { status: "unavailable", detail: `${what}: ${errText(e)}`, rateLimited: false };
+  }
+}
+
 /**
  * End one person's GitHub access to one repository: the collaborator entry and their invitations.
  *
  * Never throws and never reads "GitHub could not be asked" as "nothing was there". Every request
- * is one bounded attempt under `deadline` (a DELETE answered 401 is sent once more with a fresh
- * token). An invitation is deleted only by an id that came from a complete read matched to the
- * person: the one recorded on the grant, or one this call just listed. No detail returned here
- * holds a login, a token or an address.
+ * is bounded and under `deadline` (a DELETE is one attempt, sent once more with a fresh token when
+ * answered 401; a read is retried once).
+ *
+ * WITH A RECORDED GITHUB ID NOTHING IS DELETED BY HANDLE. A handle can be renamed away and
+ * registered by a stranger, so a DELETE of the handle could miss the person and remove someone
+ * else. The account is read by id (`GET /user/ID`) and the collaborator removed under the login
+ * GitHub answers; if that read is unavailable the collaborator work is not done, and a 404 there
+ * means the account no longer exists, which settles it. An invitation is deleted only by an id
+ * that came from a complete read matched to the person: the one recorded on the grant (safe to
+ * send blind: an invitation id names one invitation on this repository), or one this call listed.
+ *
+ * Everything that can be asked is asked even after a step fails, so one unreadable list does not
+ * keep a known invitation open. No detail returned here holds a login, a token or an address.
  */
 export async function endRepoAccess(
   repo: string,
@@ -796,95 +884,131 @@ export async function endRepoAccess(
   deadline?: AbortSignal,
 ): Promise<RepoAccessEnd> {
   let requests = 0;
+  let rateLimited = false;
+  let ended = false;
+  /** A 404 that the repository's absence would explain; settled by one read of the repository. */
+  let repoMayBeGone = false;
+  const problems: string[] = [];
   const repoPath = `/repos/${ORG_NAME}/${encodeURIComponent(repo)}`;
+
   const send = async (path: string): Promise<GrantWriteOutcome> => {
     requests++;
-    const first = await grantWrite("DELETE", path, auth, undefined, deadline);
+    let outcome = await grantWrite("DELETE", path, auth, undefined, deadline);
     const refresh = refresher(auth);
-    if (!first.answered || first.status !== 401 || !refresh) return first;
-    try {
-      await refresh();
-    } catch (e) {
-      return { answered: false, detail: `token refresh: ${errText(e)}` };
+    if (outcome.answered && outcome.status === 401 && refresh) {
+      try {
+        await refresh();
+      } catch (e) {
+        return { answered: false, detail: `token refresh: ${errText(e)}` };
+      }
+      requests++;
+      outcome = await grantWrite("DELETE", path, auth, undefined, deadline);
     }
-    requests++;
-    return grantWrite("DELETE", path, auth, undefined, deadline);
+    if (outcome.answered && outcome.rateLimited) rateLimited = true;
+    return outcome;
+  };
+  /** DELETE and say whether it settled; a failure is noted and the caller goes on. */
+  const drop = async (what: string, path: string): Promise<number | null> => {
+    const outcome = await send(path);
+    if (!deleteSettled(outcome)) {
+      problems.push(describeWrite(what, outcome));
+      return null;
+    }
+    if (outcome.status === 204) ended = true;
+    return outcome.status;
   };
   const dropCollaborator = (login: string) =>
-    send(`${repoPath}/collaborators/${encodeURIComponent(login)}`);
-  const dropInvitation = (id: number) => send(`${repoPath}/invitations/${id}`);
-  const unavailable = (detail: string): RepoAccessEnd => ({
-    outcome: "unavailable",
-    requests,
-    detail,
-  });
+    drop("collaborator", `${repoPath}/collaborators/${encodeURIComponent(login)}`);
+  const dropInvitation = (id: number) => drop("invitation", `${repoPath}/invitations/${id}`);
+  const noteList = (list: Extract<ListRead<unknown>, { complete: false }>) => {
+    problems.push(list.detail);
+    if (list.status === 404) repoMayBeGone = true;
+    if (list.rateLimited) rateLimited = true;
+  };
 
-  const login = who.login !== null && GITHUB_LOGIN_CHARS_RE.test(who.login) ? who.login : null;
-  const lower = login?.toLowerCase() ?? null;
+  const handle = who.login !== null && GITHUB_LOGIN_CHARS_RE.test(who.login) ? who.login : null;
+  const lower = handle?.toLowerCase() ?? null;
   const isThem = (entry: { id: number; login: string }) =>
     who.githubUserId !== null ? entry.id === who.githubUserId : entry.login.toLowerCase() === lower;
   const canMatch = who.githubUserId !== null || lower !== null;
-  let ended = false;
 
   if (work === "resolve") {
-    requests += 4;
-    const [collaborators, invitations] = await Promise.all([
-      readDirectCollaborators(repo, auth, deadline),
-      listRepoInvitations(repo, auth, deadline),
-    ]);
-    if (!collaborators.complete || !invitations.complete) {
-      // Without a complete read nobody can be matched. What can still be asked blind is asked: a
-      // DELETE of the known login and of the recorded invitation removes nothing that should stay.
-      if (login) await dropCollaborator(login);
-      if (who.invitationId !== null) await dropInvitation(who.invitationId);
-      const details = [collaborators, invitations].flatMap((l) => (l.complete ? [] : [l.detail]));
-      return unavailable(details.join("; "));
-    }
-    const collaborator = canMatch ? collaborators.items.find(isThem) : undefined;
-    if (collaborator) {
-      const dropped = await dropCollaborator(collaborator.login);
-      if (!deleteSettled(dropped)) return unavailable(describeWrite("collaborator", dropped));
-      ended = true;
-    }
-    const theirs = invitations.items.filter((i) =>
-      canMatch ? isThem({ id: i.userId, login: i.login }) : i.id === who.invitationId,
-    );
-    for (const invitation of theirs) {
-      const dropped = await dropInvitation(invitation.id);
-      if (!deleteSettled(dropped)) return unavailable(describeWrite("invitation", dropped));
-      ended = true;
-    }
-    return { outcome: ended ? "ended" : "nothing", requests };
-  }
-
-  let unproven: string | null = null;
-  if (login) {
-    const dropped = await dropCollaborator(login);
-    if (!deleteSettled(dropped)) return unavailable(describeWrite("collaborator", dropped));
-    if (dropped.status === 204) ended = true;
-    // GitHub knows no such login (or no such repository). With a recorded id that is no proof the
-    // account is off the repository: it may have been renamed.
-    else if (who.githubUserId !== null) unproven = "collaborator: HTTP 404 for the known login";
-  } else if (who.githubUserId !== null) {
-    unproven = "collaborator: no login to remove under";
-  }
-
-  if (work === "invitation_by_id" && who.invitationId !== null) {
-    const dropped = await dropInvitation(who.invitationId);
-    if (!deleteSettled(dropped)) return unavailable(describeWrite("invitation", dropped));
-    if (dropped.status === 204) ended = true;
-  } else if (work !== "collaborator" && canMatch) {
+    // One after the other, not together: a pool of callers each holding two connections would pass
+    // the six simultaneous outgoing connections a Worker invocation is documented to have (not
+    // measured here).
+    requests += 2;
+    const collaborators = await readDirectCollaborators(repo, auth, deadline);
     requests += 2;
     const invitations = await listRepoInvitations(repo, auth, deadline);
-    if (!invitations.complete) return unavailable(invitations.detail);
-    for (const invitation of invitations.items) {
-      if (!isThem({ id: invitation.userId, login: invitation.login })) continue;
-      const dropped = await dropInvitation(invitation.id);
-      if (!deleteSettled(dropped)) return unavailable(describeWrite("invitation", dropped));
-      ended = true;
+    if (collaborators.complete) {
+      const collaborator = canMatch ? collaborators.items.find(isThem) : undefined;
+      if (collaborator) await dropCollaborator(collaborator.login);
+    } else {
+      noteList(collaborators);
+      // Nobody can be matched. Without a recorded id the handle is all there ever was, so it is
+      // asked blind, as before; with one it is not (see above).
+      if (who.githubUserId === null && handle) await dropCollaborator(handle);
+    }
+    if (invitations.complete) {
+      for (const invitation of invitations.items) {
+        const theirs = canMatch
+          ? isThem({ id: invitation.userId, login: invitation.login })
+          : invitation.id === who.invitationId;
+        if (theirs) await dropInvitation(invitation.id);
+      }
+    } else {
+      noteList(invitations);
+      if (who.invitationId !== null) await dropInvitation(who.invitationId);
+    }
+  } else {
+    if (who.githubUserId !== null) {
+      requests += 2;
+      const account = await readObject("account", `/user/${who.githubUserId}`, auth, deadline);
+      if (account.status === "unavailable") {
+        problems.push(account.detail);
+        rateLimited ||= account.rateLimited;
+      } else if (account.status === "found") {
+        const login = (account.body as { login?: unknown } | null)?.login;
+        if (typeof login !== "string" || !GITHUB_LOGIN_CHARS_RE.test(login)) {
+          problems.push("account: body without a login");
+        } else if ((await dropCollaborator(login)) === 404) {
+          // GitHub just named this login, so the 404 is not about the account.
+          repoMayBeGone = true;
+        }
+      }
+      // not_found: the GitHub account is gone, and its collaborator entry with it.
+    } else if (handle) {
+      // No such login, or no such repository: only the second leaves anything to learn.
+      if ((await dropCollaborator(handle)) === 404) repoMayBeGone = true;
+    }
+
+    if (work === "invitation_by_id" && who.invitationId !== null) {
+      await dropInvitation(who.invitationId);
+    } else if (work !== "collaborator" && canMatch) {
+      requests += 2;
+      const invitations = await listRepoInvitations(repo, auth, deadline);
+      if (!invitations.complete) noteList(invitations);
+      else {
+        for (const invitation of invitations.items) {
+          if (isThem({ id: invitation.userId, login: invitation.login })) {
+            await dropInvitation(invitation.id);
+          }
+        }
+      }
     }
   }
 
-  if (unproven) return { outcome: "unproven", requests, detail: unproven };
+  if (repoMayBeGone) {
+    requests += 2;
+    const repository = await readObject("repository", repoPath, auth, deadline);
+    if (repository.status === "not_found") return { outcome: "repository_gone", requests };
+    if (repository.status === "unavailable") {
+      problems.push(repository.detail);
+      rateLimited ||= repository.rateLimited;
+    }
+  }
+  if (problems.length > 0) {
+    return { outcome: "unavailable", requests, detail: problems.join("; "), rateLimited };
+  }
   return { outcome: ended ? "ended" : "nothing", requests };
 }

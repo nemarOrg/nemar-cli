@@ -11,13 +11,20 @@
  *
  * So the order is always:
  *
- * 1. In ONE batch with the deletes of the NEMAR-side rows, one `github_removals_owed` record per
- *    repository (the `owed*` statements below). Before any GitHub request.
- * 2. The GitHub work, bounded ({@link settleOwedRemovals}); each record is marked done as its work
+ * 1. Before any GitHub request, one `github_removals_owed` record per repository (the `owed*`
+ *    statements below), in one batch with the deletes of the NEMAR-side rows where the path owns
+ *    that batch.
+ * 2. The GitHub work, bounded ({@link settleOwedRemovals}); each record is closed as its work
  *    completes.
- * 3. Whatever is not done stays owed, and {@link performOwedGithubRemovals} finishes it later.
+ * 3. Whatever is not closed stays owed, and {@link performOwedGithubRemovals} finishes it later.
  *
- * Nothing here schedules that later run. A record is closed only by doing its work.
+ * A record closes in exactly three ways: its work was done and GitHub answered; it was SUPERSEDED
+ * (the person holds a grant on the repository again, or the account stands approved again, so
+ * nothing is owed and GitHub is not asked); or a terminal rule applies (the repository is gone, or
+ * the record names no repository). Never by an attestation. Closing a record nulls the login, the
+ * GitHub id and the invitation id in the same statement.
+ *
+ * Nothing here schedules the later run.
  */
 
 import type { Bindings } from "../types/bindings";
@@ -30,9 +37,15 @@ import {
 } from "./github/collaborators";
 
 export type OwedRemovalSource = "owner_removal" | "revoke" | "delete";
-export type OwedRemovalReason = "unavailable" | "budget" | "failed" | "unproven";
+export type OwedRemovalReason = "unavailable" | "budget" | "failed";
+export type OwedRemovalClosedBy =
+  | "request"
+  | "owed_work"
+  | "superseded"
+  | "repository_gone"
+  | "unusable";
 
-/** One record, as the work reads it. `github_login` is never returned by the admin listing. */
+/** One record, as the work reads it. The admin listing never returns `github_login`. */
 export interface OwedRemovalRecord {
   id: number;
   dataset_id: string | null;
@@ -53,36 +66,64 @@ const RECORD_COLUMNS =
 /**
  * The bounds of the GitHub work done inside a revoke or a delete, where an administrator waits.
  *
- * `requests` is logical GitHub requests, a list read counted as two because it is retried once. A
- * record starts only when what it can cost is still in the budget, and is charged what it spent.
- * The arithmetic against a Worker invocation's subrequest ceiling, which is the documented 1,000
- * for a paid plan and NOT a measurement of this Worker: 400 GitHub requests, at most one more per
- * DELETE that met a stale token (in practice one per call), one database write per record (at most
- * 400, if those count), and the calls the same invocation already makes (the IAM cleanup, the
- * token mint, the mail, the deferred logouts). That stays under 1,000 with room, where the 900 of
- * the first design did not once retries were counted.
+ * `requests` is logical GitHub requests, a read counted as two because it is retried once (which
+ * assumes a list fits one page; a longer one is charged what it took). A record starts only when
+ * what it can cost is still in the budget, and is charged what it spent. A grant never checked
+ * against GitHub costs 3 to 5, so one call finishes roughly 80 to 130 such repositories and leaves
+ * the rest owed.
+ *
+ * Against one invocation's allowances (lib/invocation-budget.ts): the GitHub requests, 400 and a
+ * few more for stale-token repeats, are far inside SUBREQUESTS_PER_INVOCATION. The allowance that
+ * binds is D1_QUERIES_PER_INVOCATION, and a D1 query is also a subrequest. This loop makes one D1
+ * write per record it works (at most 400, when every record costs a single request), and its
+ * bulk passes (the superseded check, the unreached records, the long-owed check) make one per 50
+ * records. For an account with 900 records that is about 400 + 3 x 18 = 454 D1 queries, beside
+ * the route's own statements (a few dozen, the cascade being one batch), so about half of the D1
+ * allowance. Computed from the code, not measured on a Worker.
  *
  * `deadlineMs` is one deadline over the whole loop: past it every request aborts and the records
- * not finished stay owed. `pool` is how many repositories are worked at once.
+ * not finished stay owed. `pool` is how many repositories are worked at once; each holds one
+ * connection at a time, inside the six simultaneous outgoing connections a Worker invocation is
+ * documented to have (not measured here).
+ *
+ * The loop also stops at the first answer that is GitHub's rate limit (a 403 or a 429 carrying
+ * `retry-after`, or with no requests remaining): the installation token is shared with publishing,
+ * imports and every sweep, so a request sent into a rate limit is wasted at best and is taken from
+ * them at worst. No figure of GitHub's rate limits is relied on here.
  *
  * An object so a test can lower a bound and restore it; nothing in production writes to it.
  */
 export const ACCOUNT_REMOVAL_LIMITS = { requests: 400, deadlineMs: 25_000, pool: 4 };
 
 /** The dataset owner's removal of one collaborator: one repository, the invite's own deadline. */
-export const OWNER_REMOVAL_LIMITS = { requests: 12, deadlineMs: 12_000, pool: 1 };
+export const OWNER_REMOVAL_LIMITS = { requests: 16, deadlineMs: 12_000, pool: 1 };
 
-/** The most a record of each kind is expected to spend; it starts only with this much left. */
-const RESERVE: Record<RepoAccessWork, number> = {
-  collaborator: 1,
-  invitation_by_id: 2,
-  invitation_by_list: 4,
-  resolve: 6,
-};
+/**
+ * When repeating the work is no longer expected to finish it: after this many passes that asked
+ * GitHub, or this many days owed. The later run is meant for a daily job, so 14 passes are two
+ * weeks of it: twice the 7 days after which GitHub expires an invitation (an expired invitation
+ * can no longer be accepted, so the urgent half of the work has lapsed by itself), and longer than
+ * a GitHub incident. 30 days covers a record that passes never reach. Such a record is marked
+ * `needs_person_at`, keeps what a person needs to finish it (the repository, the GitHub id, the
+ * invitation id), loses the login when an id remains, and is not picked up again.
+ */
+export const OWED_NEEDS_PERSON = { attempts: 14, days: 30 };
+
+/** What a record of each kind is expected to spend; it starts only with this much left. */
+function reserveFor(work: RepoAccessWork, hasGithubId: boolean): number {
+  if (work === "resolve") return 6;
+  const collaborator = hasGithubId ? 3 : 1;
+  if (work === "collaborator") return collaborator;
+  return collaborator + (work === "invitation_by_id" ? 1 : 3);
+}
 
 /** `nemarDatasets/nm000000` to `nm000000`, in SQL. A value without a slash is kept whole. */
 const REPO_NAME_SQL = "substr(d.github_repo, instr(d.github_repo, '/') + 1)";
 const REPO_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
+
+/** Closing a record, whatever closes it, takes the three GitHub identifiers with it. */
+const CLOSE_SET_SQL = `done_at = datetime('now'), github_login = NULL, github_user_id = NULL,
+       github_invitation_id = NULL, last_attempt_at = datetime('now')`;
 
 /** No second open record for the same person and repository: the open one already owes the work. */
 const NO_OPEN_RECORD_SQL = `NOT EXISTS (
@@ -91,7 +132,7 @@ const NO_OPEN_RECORD_SQL = `NOT EXISTS (
 
 /**
  * What a grant row owes, from what was recorded on it. An accepted grant has no invitation; a
- * pending or expired one with a recorded id is cancelled by that id; a row never checked (every
+ * pending or expired one with a recorded id is canceled by that id; a row never checked (every
  * row from before the state columns) or without an id needs the list.
  */
 const WORK_FROM_ROW_SQL = `CASE
@@ -106,10 +147,46 @@ const WORK_FROM_ROW_SQL = `CASE
 const ROW_NAMES_SOMEONE_SQL =
   "(? IS NOT NULL OR dc.github_user_id IS NOT NULL OR dc.github_invitation_id IS NOT NULL)";
 
+/** The grant row behind an open record: same account, same dataset. `one` narrows to one dataset. */
+function grantRowSql(column: string, one: boolean): string {
+  return `(SELECT ${column} FROM dataset_collaborators dc JOIN datasets d ON dc.dataset_id = d.id
+            WHERE dc.user_id = github_removals_owed.user_id
+              AND d.dataset_id = github_removals_owed.dataset_id${one ? " AND dc.dataset_id = ?" : ""})`;
+}
+
+/**
+ * An open record that is still there when the same grant ends again is REWRITTEN to what this
+ * removal needs, never left as it was: it may be an old `collaborator` record from a revoke, and
+ * the grant made since may be an open invitation. It becomes `resolve` (a full read, whatever the
+ * columns say), takes the row's current GitHub id, invitation id and login, and is picked up
+ * again. Runs BEFORE the insert, which then finds the open record and adds no second one.
+ */
+function refreshOpenRecord(
+  db: D1Database,
+  userId: number,
+  login: string | null,
+  source: OwedRemovalSource,
+  datasetRowId?: number,
+): D1PreparedStatement {
+  const one = datasetRowId !== undefined;
+  const row = one ? [datasetRowId] : [];
+  return db
+    .prepare(
+      `UPDATE github_removals_owed
+          SET work = 'resolve', source = ?, reason = NULL, needs_person_at = NULL,
+              github_login = COALESCE(?, ${grantRowSql("dc.github_login", one)}, github_login),
+              github_user_id = COALESCE(${grantRowSql("dc.github_user_id", one)}, github_user_id),
+              github_invitation_id =
+                COALESCE(${grantRowSql("dc.github_invitation_id", one)}, github_invitation_id)
+        WHERE user_id = ? AND done_at IS NULL AND ${grantRowSql("1", one)} IS NOT NULL`,
+    )
+    .bind(source, login, ...row, ...row, ...row, userId, ...row);
+}
+
 /**
  * The records for everything an account touches: one per collaborator grant, and one per
- * repository it owns (a collaborator DELETE and nothing else, as before). For the batch that
- * deletes the account's `dataset_collaborators` rows; they read those rows, so they go first.
+ * repository it owns (a collaborator removal and nothing else, as before). They read the
+ * `dataset_collaborators` rows, so they run before the statement that deletes them.
  *
  * `login` is the profile's handle. Without one a grant is still recorded when it carries a GitHub
  * id or an invitation id (under the login GitHub last showed), and an owned repository is not.
@@ -132,7 +209,8 @@ export function owedStatementsForAccount(
           AND ${NO_OPEN_RECORD_SQL}`,
     )
     .bind(login, source, userId, login, userId);
-  if (login === null) return [grants];
+  const statements = [refreshOpenRecord(db, userId, login, source), grants];
+  if (login === null) return statements;
   const owned = db
     .prepare(
       `INSERT INTO github_removals_owed (dataset_id, repo, user_id, github_login, work, source)
@@ -142,20 +220,21 @@ export function owedStatementsForAccount(
           AND ${NO_OPEN_RECORD_SQL}`,
     )
     .bind(userId, login, source, userId, userId);
-  return [grants, owned];
+  return [...statements, owned];
 }
 
 /**
- * The record for one grant the dataset owner is removing. Its work is `resolve`: one repository,
- * read fresh, whatever the row's columns say. For the batch that deletes the row.
+ * The record for one grant the dataset owner is removing, as two statements for the batch that
+ * deletes the row (they read it, so they go first). Its work is `resolve`: one repository, read
+ * fresh, whatever the row's columns say.
  */
-export function owedStatementForGrant(
+export function owedStatementsForGrant(
   db: D1Database,
   datasetRowId: number,
   userId: number,
   login: string | null,
-): D1PreparedStatement {
-  return db
+): D1PreparedStatement[] {
+  const insert = db
     .prepare(
       `INSERT INTO github_removals_owed
          (dataset_id, repo, user_id, github_login, github_user_id, github_invitation_id, work, source)
@@ -168,7 +247,69 @@ export function owedStatementForGrant(
           AND ${NO_OPEN_RECORD_SQL}`,
     )
     .bind(login, datasetRowId, userId, login, userId);
+  return [refreshOpenRecord(db, userId, login, "owner_removal", datasetRowId), insert];
 }
+
+/**
+ * A grant was just recorded for this person on this dataset: whatever removal was still owed there
+ * is superseded, and closes without a GitHub request. For the batch that records the grant
+ * (`ensureCollaboratorGrant`); it does nothing unless the grant row is there when it runs. The
+ * person is the account, or the GitHub id the grant was confirmed for, or that login.
+ */
+export function supersedeOnGrantStatement(
+  db: D1Database,
+  grant: {
+    datasetPk: number;
+    datasetId: string;
+    userId: number;
+    githubUserId: number | null;
+    login: string | null;
+  },
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE github_removals_owed
+          SET ${CLOSE_SET_SQL}, done_by_kind = 'superseded', reason = NULL
+        WHERE done_at IS NULL AND dataset_id = ?
+          AND (user_id = ?
+               OR (github_user_id IS NOT NULL AND github_user_id = ?)
+               OR (github_login IS NOT NULL AND github_login = ? COLLATE NOCASE))
+          AND EXISTS (SELECT 1 FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?)`,
+    )
+    .bind(
+      grant.datasetId,
+      grant.userId,
+      grant.githubUserId,
+      grant.login,
+      grant.datasetPk,
+      grant.userId,
+    );
+}
+
+/**
+ * True of an open record whose removal is no longer owed, in SQL over `github_removals_owed`:
+ *
+ * - a live grant stands on its dataset for the same account, the same GitHub id, or an undeleted
+ *   account whose handle is the record's login; or
+ * - it came from a revoke or a delete and the account stands approved and undeleted again (a
+ *   re-approval, or a delete whose tombstone failed and whose records could not be withdrawn).
+ *
+ * Working such a record would take away access somebody rightly holds.
+ */
+const SUPERSEDED_SQL = `(
+  EXISTS (SELECT 1 FROM dataset_collaborators dc
+            JOIN datasets d ON dc.dataset_id = d.id
+            LEFT JOIN users u ON u.id = dc.user_id
+           WHERE d.dataset_id = github_removals_owed.dataset_id
+             AND (dc.user_id = github_removals_owed.user_id
+                  OR (github_removals_owed.github_user_id IS NOT NULL
+                      AND dc.github_user_id = github_removals_owed.github_user_id)
+                  OR (github_removals_owed.github_login IS NOT NULL AND u.deleted_at IS NULL
+                      AND u.github_username = github_removals_owed.github_login COLLATE NOCASE)))
+  OR (source IN ('revoke', 'delete')
+      AND EXISTS (SELECT 1 FROM users u
+                   WHERE u.id = github_removals_owed.user_id
+                     AND u.status = 'approved' AND u.deleted_at IS NULL)))`;
 
 /** An account's open records, oldest first. */
 export async function openOwedRemovals(
@@ -186,16 +327,27 @@ export async function openOwedRemovals(
   return rows.results ?? [];
 }
 
-/** A repository that is still owed after a call, as responses and audit rows carry it. */
+/**
+ * A repository a call could not finish, as responses and audit rows carry it. `failed` is the one
+ * reason that is not owed any more: the record names no usable repository and was closed.
+ */
 export interface StillOwed {
   repo: string;
   reason: OwedRemovalReason;
 }
 
 export interface SettleResult {
-  /** Records whose GitHub work completed in this call. */
+  /** Records whose GitHub work completed in this call: `ended` + `nothing` + `repositoryGone`. */
   done: number;
-  /** What is still owed, by repository name. Never a login. */
+  /** Of those, GitHub removed something. */
+  ended: number;
+  /** Of those, there was nothing to remove. */
+  nothing: number;
+  /** Of those, the repository itself is gone. */
+  repositoryGone: number;
+  /** Records closed with no GitHub request because nothing is owed any more. */
+  superseded: number;
+  /** What this call could not finish, by repository name. Never a login. */
   owed: StillOwed[];
 }
 
@@ -205,26 +357,55 @@ export interface SettleOptions {
   by: "request" | "owed_work";
   /**
    * Work every record that names a GitHub id or an invitation as `resolve`, whatever it says: the
-   * later run has no person waiting, and a complete read settles a renamed account and a stale
-   * column alike.
+   * later run has no person waiting, and a complete read settles a stale column too (an
+   * `accepted` row whose person was invited again since).
    */
   resolveAll?: boolean;
 }
 
 const TAG = "[github-removals-owed]";
+const CHUNK = 50;
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Run `sql` (which ends in an `id IN (...)` it completes) over the records, 50 ids a statement. */
+async function inChunks<T>(
+  db: D1Database,
+  records: OwedRemovalRecord[],
+  sqlFor: (placeholders: string) => string,
+  what: string,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let at = 0; at < records.length; at += CHUNK) {
+    const chunk = records.slice(at, at + CHUNK);
+    try {
+      const rows = await db
+        .prepare(sqlFor(chunk.map(() => "?").join(",")))
+        .bind(...chunk.map((r) => r.id))
+        .all<T>();
+      out.push(...(rows.results ?? []));
+    } catch (e) {
+      console.error(`${TAG} ${what} failed for ${chunk.length} record(s): ${errText(e)}`);
+      throw e;
+    }
+  }
+  return out;
+}
+
 /**
  * Do the GitHub work of these records under one request budget and one deadline, `pool` at a time.
  *
- * Each record is written as it settles: done (with the login nulled, because it is kept only while
- * the work is owed), or still owed with the reason and an attempt counted. A record the budget or
- * the deadline did not reach gets `budget` and no attempt. Never throws: a database write that
- * fails leaves the record open, which is the safe direction (the work is repeated; every DELETE
- * here is safe to repeat).
+ * Before any request, in bulk: a record that names no usable repository is closed (`failed`,
+ * terminal), and a record that is superseded is closed. If the superseded check cannot run,
+ * NOTHING is worked: a removal that may no longer be owed is not sent.
+ *
+ * Each remaining record is written as it settles: closed (identifiers nulled), or still owed with
+ * the reason and an attempt counted. A record the budget, the deadline or a rate limit did not
+ * reach gets `budget`. Every record a pass looked at gets `last_attempt_at`. Never throws: a
+ * database write that fails leaves the record open, which is the safe direction (the work is
+ * repeated; every DELETE here is safe to repeat).
  */
 export async function settleOwedRemovals(
   env: Bindings,
@@ -232,58 +413,91 @@ export async function settleOwedRemovals(
   records: OwedRemovalRecord[],
   opts: SettleOptions,
 ): Promise<SettleResult> {
-  const result: SettleResult = { done: 0, owed: [] };
+  const result: SettleResult = {
+    done: 0,
+    ended: 0,
+    nothing: 0,
+    repositoryGone: 0,
+    superseded: 0,
+    owed: [],
+  };
   if (records.length === 0) return result;
 
-  const owe = async (record: OwedRemovalRecord, reason: OwedRemovalReason, attempted: boolean) => {
-    result.owed.push({ repo: record.repo, reason });
-    // `unproven` can only be settled by a read by id, so the record says so from now on.
-    const work: RepoAccessWork = reason === "unproven" ? "resolve" : record.work;
-    try {
-      await db
-        .prepare(
-          `UPDATE github_removals_owed
-              SET reason = ?, work = ?, attempts = attempts + ?,
-                  last_attempt_at = CASE WHEN ? = 1 THEN datetime('now') ELSE last_attempt_at END
-            WHERE id = ? AND done_at IS NULL`,
-        )
-        .bind(reason, work, attempted ? 1 : 0, attempted ? 1 : 0, record.id)
-        .run();
-    } catch (e) {
-      console.error(`${TAG} record ${record.id} (${record.repo}) not updated: ${errText(e)}`);
-    }
+  /** Records left owed without a GitHub request, by reason; written 50 to a statement. */
+  const leaveOwed = async (left: OwedRemovalRecord[], reason: OwedRemovalReason) => {
+    for (const record of left) result.owed.push({ repo: record.repo, reason });
+    await inChunks(
+      db,
+      left,
+      (ids) =>
+        `UPDATE github_removals_owed SET reason = '${reason}', last_attempt_at = datetime('now')
+          WHERE done_at IS NULL AND id IN (${ids})`,
+      `marking ${reason}`,
+    ).catch(() => {});
   };
+
+  // Terminal at once: no request can be built for this record, now or later.
+  const unusable = records.filter((r) => !REPO_NAME_RE.test(r.repo));
+  if (unusable.length > 0) {
+    console.error(`${TAG} ${unusable.length} record(s) name no usable repository; closed`);
+    for (const record of unusable) result.owed.push({ repo: record.repo, reason: "failed" });
+    await inChunks(
+      db,
+      unusable,
+      (ids) =>
+        `UPDATE github_removals_owed SET ${CLOSE_SET_SQL}, done_by_kind = 'unusable', reason = 'failed'
+          WHERE done_at IS NULL AND id IN (${ids})`,
+      "closing unusable records",
+    ).catch(() => {});
+  }
+  let workable = records.filter((r) => REPO_NAME_RE.test(r.repo));
+
+  try {
+    const closed = await inChunks<{ id: number }>(
+      db,
+      workable,
+      (ids) =>
+        `UPDATE github_removals_owed SET ${CLOSE_SET_SQL}, done_by_kind = 'superseded', reason = NULL
+          WHERE done_at IS NULL AND id IN (${ids}) AND ${SUPERSEDED_SQL}
+          RETURNING id`,
+      "the superseded check",
+    );
+    const superseded = new Set(closed.map((r) => r.id));
+    result.superseded = superseded.size;
+    workable = workable.filter((r) => !superseded.has(r.id));
+  } catch {
+    await leaveOwed(workable, "unavailable");
+    return result;
+  }
+  if (workable.length === 0) return result;
 
   let auth: GrantAuth;
   try {
     auth = await getDatasetsTokenWithRefresher(env);
   } catch (e) {
-    console.error(`${TAG} no GitHub token, ${records.length} record(s) stay owed: ${errText(e)}`);
-    for (const record of records) await owe(record, "unavailable", false);
+    console.error(`${TAG} no GitHub token, ${workable.length} record(s) stay owed: ${errText(e)}`);
+    await leaveOwed(workable, "unavailable");
     return result;
   }
 
   const deadline = AbortSignal.timeout(opts.limits.deadlineMs);
   let remaining = opts.limits.requests;
-  const queue = [...records];
-  /** Records the budget or the deadline did not reach; written together, after the loop. */
+  /** Set by the first answer that is GitHub's rate limit; nothing more is started after it. */
+  let rateLimited = false;
+  const queue = [...workable];
   const unreached: OwedRemovalRecord[] = [];
 
   const worker = async (): Promise<void> => {
     while (true) {
       const record = queue.shift();
       if (!record) return;
-      if (!REPO_NAME_RE.test(record.repo)) {
-        console.error(`${TAG} record ${record.id} names no usable repository`);
-        await owe(record, "failed", false);
-        continue;
-      }
+      const hasId = record.github_user_id !== null;
       const work: RepoAccessWork =
-        opts.resolveAll && (record.github_user_id !== null || record.github_invitation_id !== null)
+        opts.resolveAll && (hasId || record.github_invitation_id !== null)
           ? "resolve"
           : record.work;
-      const reserve = RESERVE[work];
-      if (deadline.aborted || remaining < reserve) {
+      const reserve = reserveFor(work, hasId);
+      if (rateLimited || deadline.aborted || remaining < reserve) {
         unreached.push(record);
         continue;
       }
@@ -302,64 +516,89 @@ export async function settleOwedRemovals(
           deadline,
         );
       } catch (e) {
-        end = { outcome: "unavailable", requests: reserve, detail: errText(e) };
+        end = { outcome: "unavailable", requests: reserve, detail: errText(e), rateLimited: false };
       }
       remaining += reserve - end.requests;
 
-      if (end.outcome === "unavailable" || end.outcome === "unproven") {
-        console.error(
-          `${TAG} record ${record.id} (${record.repo}) still owed, ${end.outcome}: ${end.detail}`,
-        );
-        await owe(record, end.outcome, true);
+      if (end.outcome === "unavailable") {
+        if (end.rateLimited) rateLimited = true;
+        console.error(`${TAG} record ${record.id} (${record.repo}) still owed: ${end.detail}`);
+        result.owed.push({ repo: record.repo, reason: "unavailable" });
+        try {
+          await db
+            .prepare(
+              `UPDATE github_removals_owed
+                  SET reason = 'unavailable', attempts = attempts + 1,
+                      last_attempt_at = datetime('now')
+                WHERE id = ? AND done_at IS NULL`,
+            )
+            .bind(record.id)
+            .run();
+        } catch (e) {
+          console.error(`${TAG} record ${record.id} (${record.repo}) not updated: ${errText(e)}`);
+        }
         continue;
       }
+      const closedBy: OwedRemovalClosedBy =
+        end.outcome === "repository_gone" ? "repository_gone" : opts.by;
       try {
         await db
           .prepare(
             `UPDATE github_removals_owed
-                SET done_at = datetime('now'), done_by_kind = ?, github_login = NULL, reason = NULL,
-                    attempts = attempts + 1, last_attempt_at = datetime('now')
+                SET ${CLOSE_SET_SQL}, done_by_kind = ?, reason = NULL, attempts = attempts + 1
               WHERE id = ? AND done_at IS NULL`,
           )
-          .bind(opts.by, record.id)
+          .bind(closedBy, record.id)
           .run();
         result.done++;
+        if (end.outcome === "ended") result.ended++;
+        else if (end.outcome === "nothing") result.nothing++;
+        else result.repositoryGone++;
       } catch (e) {
         // The GitHub work is done and the record does not say so: it stays open and is repeated.
-        console.error(`${TAG} record ${record.id} (${record.repo}) not marked done: ${errText(e)}`);
+        console.error(`${TAG} record ${record.id} (${record.repo}) not closed: ${errText(e)}`);
         result.owed.push({ repo: record.repo, reason: "unavailable" });
       }
     }
   };
 
   await Promise.all(Array.from({ length: Math.max(1, opts.limits.pool) }, () => worker()));
-
-  // One statement per 50 records, not one each: an account can leave hundreds unreached.
-  for (let at = 0; at < unreached.length; at += 50) {
-    const chunk = unreached.slice(at, at + 50);
-    for (const record of chunk) result.owed.push({ repo: record.repo, reason: "budget" });
-    try {
-      await db
-        .prepare(
-          `UPDATE github_removals_owed SET reason = 'budget'
-            WHERE done_at IS NULL AND id IN (${chunk.map(() => "?").join(",")})`,
-        )
-        .bind(...chunk.map((r) => r.id))
-        .run();
-    } catch (e) {
-      console.error(`${TAG} ${chunk.length} unreached record(s) not updated: ${errText(e)}`);
-    }
+  if (rateLimited) {
+    console.error(`${TAG} GitHub's rate limit answered; ${unreached.length} record(s) not started`);
   }
+  await leaveOwed(unreached, "budget");
+
+  // Owed for long enough: stop repeating, keep what a person needs, drop the login when an id is
+  // left to finish the work by (see OWED_NEEDS_PERSON).
+  await inChunks(
+    db,
+    workable,
+    (ids) =>
+      `UPDATE github_removals_owed
+          SET needs_person_at = datetime('now'),
+              github_login = CASE WHEN github_user_id IS NOT NULL OR github_invitation_id IS NOT NULL
+                                  THEN NULL ELSE github_login END
+        WHERE done_at IS NULL AND needs_person_at IS NULL AND id IN (${ids})
+          AND (attempts >= ${OWED_NEEDS_PERSON.attempts}
+               OR created_at < datetime('now', '-${OWED_NEEDS_PERSON.days} days'))`,
+    "the long-owed check",
+  ).catch(() => {});
   return result;
 }
 
-/** The bounds of one later run of the owed work, when the caller gives none. */
+/**
+ * The bounds of one later run of the owed work, when the caller gives none. A scheduled tick is
+ * ONE invocation shared by all its jobs (lib/invocation-budget.ts), so this is a share: at most
+ * 50 records, which is at most 50 D1 writes, one read and about 4 bulk statements, so under 60 of
+ * D1_QUERIES_PER_INVOCATION, and 300 GitHub requests. Computed from the code, not measured.
+ */
 export const OWED_WORK_DEFAULTS = { records: 50, requests: 300, deadlineMs: 25_000, pool: 4 };
 
 /**
- * Do the owed work of up to `records` open records, the ones tried longest ago first (never tried
- * before any). For a scheduled caller, in production only: every request here is a write against
- * the datasets organization, which production and staging share. This module schedules nothing.
+ * Do the owed work of up to `records` open records, the ones looked at longest ago first (never
+ * looked at before any). A record marked `needs_person_at` is not picked up. For a scheduled
+ * caller, in production only: every request here is a write against the datasets organization,
+ * which production and staging share. This module schedules nothing.
  */
 export async function performOwedGithubRemovals(
   env: Bindings,
@@ -368,7 +607,7 @@ export async function performOwedGithubRemovals(
   const limits = { ...OWED_WORK_DEFAULTS, ...bounds };
   const rows = await env.DB.prepare(
     `SELECT ${RECORD_COLUMNS} FROM github_removals_owed
-      WHERE done_at IS NULL
+      WHERE done_at IS NULL AND needs_person_at IS NULL
       ORDER BY last_attempt_at IS NOT NULL, last_attempt_at, id
       LIMIT ?`,
   )
@@ -385,4 +624,4 @@ export async function performOwedGithubRemovals(
 
 /** The columns the admin listing shows: everything but the login. */
 export const OWED_LISTING_COLUMNS =
-  "id, dataset_id, repo, user_id, github_user_id, github_invitation_id, work, source, reason, attempts, created_at, last_attempt_at, done_at, done_by_kind";
+  "id, dataset_id, repo, user_id, github_user_id, github_invitation_id, work, source, reason, attempts, created_at, last_attempt_at, needs_person_at, done_at, done_by_kind";
