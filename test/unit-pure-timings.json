@@ -1166,6 +1166,7 @@
     "test/standard-edits-description.test.ts": 3,
     "test/standard-edits-participants.test.ts": 36,
     "test/standard-edits-readme.test.ts": 140,
+    "test/sts-policy-canary.test.ts": 11200,
     "test/terminal-safe-text.unit.test.ts": 2,
     "test/test-import-check.unit.test.ts": 1294,
     "test/test-typecheck-ratchet.unit.test.ts": 39,
