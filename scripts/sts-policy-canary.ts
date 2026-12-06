@@ -19,7 +19,7 @@
  * cannot delete, so the last lines name what was left behind.
  *
  * An agent never runs this against a real bucket: the owner does, by the runbook
- * `.context/plans/deposit-path/research/sts-policy-canary-runbook.md`.
+ * `.context/sts-policy-canary-runbook.md`.
  */
 
 import {
@@ -104,6 +104,8 @@ export interface CanaryKeys {
   otherPrefix: string;
   ownPrefix: string;
   marker: string;
+  /** A key with a space in it, to see how a url-encoded listing writes the space. */
+  spaced: string;
 }
 
 export function canaryKeys(args: CanaryArgs): CanaryKeys {
@@ -118,6 +120,7 @@ export function canaryKeys(args: CanaryArgs): CanaryKeys {
     otherPrefix: `${args.otherDataset}/objects/`,
     ownPrefix: `${args.prefix}/`,
     marker: `${args.prefix}/annex-uuid`,
+    spaced: `${folder}with space`,
   };
 }
 
@@ -139,6 +142,9 @@ export function canaryProbes(args: CanaryArgs): string[] {
     "list, prefix= (an empty prefix parameter)",
     "HeadBucket",
     "CreateBucket (for the bucket that exists)",
+    `PUT ${k.spaced} (a key with a space)`,
+    `list, prefix=${k.ownPrefix}, encoding-type=url (the CLI's size check)`,
+    `list, prefix=${k.folder}, encoding-type=url (how the space is written)`,
     `git annex initremote, fileprefix=${k.folder}`,
     "git annex copy --fast --to (one small file)",
     "git annex get (the same file)",
@@ -200,13 +206,15 @@ export function sessionFrom(
 }
 
 type Answer =
-  | { kind: "status"; status: number; code?: string }
+  | { kind: "status"; status: number; code?: string; note?: string }
   | { kind: "exit"; exitCode: number; s3?: string }
   | { kind: "not-sent"; why: string }
   | { kind: "no-answer"; why: string };
 
 function answerText(a: Answer): string {
-  if (a.kind === "status") return `${a.status}${a.code ? ` ${a.code}` : ""}`;
+  if (a.kind === "status") {
+    return `${a.status}${a.code ? ` ${a.code}` : ""}${a.note ? `, ${a.note}` : ""}`;
+  }
   if (a.kind === "exit") return `exit ${a.exitCode}${a.s3 ? ` (S3 answered ${a.s3})` : ""}`;
   if (a.kind === "not-sent") return `not sent: ${a.why}`;
   return `no answer: ${a.why}`;
@@ -219,6 +227,8 @@ async function signed(
   client: AwsClient,
   url: string,
   init: { method: string; body?: Uint8Array | string; headers?: Record<string, string> },
+  /** Reads a 2xx body (its first 256 KiB) into a note for the line; it must return no key. */
+  noteOf?: (body: string) => string,
 ): Promise<Answer> {
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   try {
@@ -233,6 +243,10 @@ async function signed(
       };
     }
     if (res.ok) {
+      if (noteOf) {
+        const note = noteOf((await res.text()).slice(0, 256 * 1024));
+        return { kind: "status", status: res.status, note };
+      }
       await res.body?.cancel();
       return { kind: "status", status: res.status };
     }
@@ -347,6 +361,19 @@ export async function runCanary(
           method: "PUT",
           body: `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${args.region}</LocationConstraint></CreateBucketConfiguration>`,
         }),
+  );
+  if (ok(report(await signed(client, objectUrl(k.spaced), { method: "PUT", body })))) {
+    leftBehind.push(k.spaced);
+  }
+  const encoded = { "list-type": "2", "encoding-type": "url" };
+  report(await signed(client, listUrl({ ...encoded, prefix: k.ownPrefix }), { method: "GET" }));
+  report(
+    await signed(client, listUrl({ ...encoded, prefix: k.folder }), { method: "GET" }, (xml) => {
+      const keys = [...xml.matchAll(/<Key>([^<]*)<\/Key>/g)].map((m) => m[1] as string);
+      if (keys.some((key) => key.endsWith("with+space"))) return "the space is written as +";
+      if (keys.some((key) => key.endsWith("with%20space"))) return "the space is written as %20";
+      return "the key with a space is not in the listing";
+    }),
   );
 
   // ---- git-annex, in a scratch repository with an environment built from nothing ----

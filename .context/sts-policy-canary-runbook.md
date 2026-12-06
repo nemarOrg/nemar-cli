@@ -6,7 +6,7 @@ It answers what a stand-in cannot: what Amazon S3 answers to a session credentia
 The answers go into the table at the end and from there into ADR 0165 (`.context/decisions/0165-session-credentials-list-only-their-own-prefix.md`) before the questions of that record are answered.
 
 Time: about 20 minutes.
-Each run sends 14 signed requests and three git-annex commands, and leaves at most four small objects under `nm099999/objects/canary/<run>/`.
+Each run sends 17 signed requests and three git-annex commands, and leaves at most five small objects under `nm099999/objects/canary/<run>/`.
 
 ## What you need
 
@@ -116,7 +116,7 @@ This sends nothing and needs no credentials:
 MINT_REHEARSAL=1 bash /path/to/scratch/canary-with.sh /path/to/scratch/policy-1-today.json rehearsal BUCKET
 ```
 
-Expected: a first line naming the bucket, `Session credentials: present, a temporary key.`, then `Dry run` and 17 numbered probes.
+Expected: a first line naming the bucket, `Session credentials: present, a temporary key.`, then `Dry run` and 20 numbered probes.
 The words `rehearsal-secret-not-real` and `rehearsal-token-not-real` must appear nowhere in the output.
 If either does, stop: the plumbing prints credentials, and the real run must not happen until it does not.
 
@@ -171,11 +171,20 @@ One column per policy; copy the answer of each probe line.
 | 12 | list, an empty prefix parameter | | | | |
 | 13 | HeadBucket | | | | |
 | 14 | CreateBucket for the bucket that exists | | | | |
-| 15 | `git annex initremote` on a new prefix | | | | |
-| 16 | `git annex copy --fast --to` | | | | |
-| 17 | `git annex get` | | | | |
+| 15 | `PUT` a key with a space | | | | |
+| 16 | list, exactly `prefix=nm099999/objects/`, `encoding-type=url` (the CLI's size check) | | | | |
+| 17 | list, the run's folder, `encoding-type=url`: how the space of probe 15 is written (`+` or `%20`) | | | | |
+| 18 | `git annex initremote` on a new prefix | | | | |
+| 19 | `git annex copy --fast --to` | | | | |
+| 20 | `git annex get` | | | | |
 
-Under a policy where probe 15 fails, probes 16 and 17 are not sent: there is no remote.
+Two things in the CLI depend on a list that carries a prefix, and the policy that is chosen must answer both:
+the marker read lists `prefix=<id>/objects/annex-uuid` (probe 10),
+and the size check of the upload lists exactly `prefix=<id>/objects/`, paged, with `list-type=2` and `encoding-type=url` (probes 9 and 16).
+`<id>/objects/` is the string the session policy must allow; the size check exports it as a constant, and the policy change takes it from there.
+Probe 17 answers a question of the size check: whether Amazon's `encoding-type=url` listing writes a space as `+`, which decides how a listed key is decoded.
+
+Under a policy where probe 18 fails, probes 19 and 20 are not sent: there is no remote.
 What a copy and a download would do there follows from probes 1 and 5, because `test/annex-s3-request-shape.test.ts` pins that `copy --fast --to` sends one `PUT` and `get` one `GET`, and nothing else.
 
 ## 6. Afterwards

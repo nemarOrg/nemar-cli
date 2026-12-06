@@ -252,6 +252,10 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
       "list, prefix= (an empty prefix parameter): 200",
       "HeadBucket: 501",
       "CreateBucket (for the bucket that exists): 200",
+      `PUT ${FOLDER}with space (a key with a space): 200`,
+      `list, prefix=${PREFIX}/, encoding-type=url (the CLI's size check): 200`,
+      // The stand-in writes %20; whether Amazon writes + is the owner's run to show.
+      `list, prefix=${FOLDER}, encoding-type=url (how the space is written): 200, the space is written as %20`,
       `git annex initremote, fileprefix=${FOLDER}: exit 0`,
       "git annex copy --fast --to (one small file): exit 0",
       "git annex get (the same file): exit 0",
@@ -259,7 +263,7 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
 
     // Nothing outside the run's folder was written, and what was written is named.
     const keys = s3.keys(BUCKET, "");
-    expect(keys.length).toBe(3);
+    expect(keys.length).toBe(4);
     for (const key of keys) expect(key).toStartWith(FOLDER);
     const left = r.stdout
       .split("\n")
@@ -292,13 +296,13 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
     s3.inject("CreateBucket", { code: "BucketAlreadyOwnedByYou", status: 409 });
     const r = await canary(argv({}, "--execute"));
     expect(r.exitCode).toBe(0);
-    expect(probeLines(r.stdout).slice(13)).toEqual([
+    expect([...probeLines(r.stdout).slice(13, 14), ...probeLines(r.stdout).slice(17)]).toEqual([
       "CreateBucket (for the bucket that exists): 409 BucketAlreadyOwnedByYou",
       `git annex initremote, fileprefix=${FOLDER}: exit 1 (S3 answered 409 BucketAlreadyOwnedByYou)`,
       "git annex copy --fast --to (one small file): not sent: no remote: initremote did not succeed",
       "git annex get (the same file): not sent: no remote: initremote did not succeed",
     ]);
-    expect(s3.keys(BUCKET, "")).toEqual([`${FOLDER}present`]);
+    expect(s3.keys(BUCKET, "")).toEqual([`${FOLDER}present`, `${FOLDER}with space`]);
     for (const secret of Object.values(SESSION)) expect(r.all).not.toContain(secret);
   });
 
@@ -309,7 +313,7 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
     const r = await canary(argv({}, "--execute"));
     expect(r.exitCode).toBe(0);
     const why = "not sent: no earlier probe showed that the bucket exists";
-    expect(probeLines(r.stdout).slice(13, 15)).toEqual([
+    expect([probeLines(r.stdout)[13], probeLines(r.stdout)[17]]).toEqual([
       `CreateBucket (for the bucket that exists): ${why}`,
       `git annex initremote, fileprefix=${FOLDER}: ${why}`,
     ]);
@@ -323,7 +327,8 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
     expect(r.exitCode).toBe(0);
     const lines = probeLines(r.stdout);
     expect(lines[13]).toContain("not sent: CreateBucket on an existing bucket resets");
-    expect(lines[14]).toContain("not sent: CreateBucket on an existing bucket resets");
+    expect(lines[17]).toContain("not sent: CreateBucket on an existing bucket resets");
+    expect(lines).toHaveLength(20);
     expect(s3.calls("CreateBucket")).toEqual([]);
   });
 
