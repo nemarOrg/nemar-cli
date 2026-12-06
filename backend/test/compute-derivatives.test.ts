@@ -40,27 +40,38 @@ import {
   inputDigestV3,
 } from "../../shared/contract/derivatives";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../src/db/audit-log";
+import { countD1, guardD1 } from "../src/lib/d1-guard";
 import {
   ADVANCE_COPIED_SQL,
+  DERIVATIVE_BACKLOG_WARN_MINUTES,
+  DERIVATIVE_FAILED_HOLD_DAYS,
   DERIVATIVE_MAX_ATTEMPTS,
-  DERIVATIVE_TICK_MAX_OBJECTS,
-  DERIVATIVE_TICK_ROWS,
-  DERIVATIVE_TICK_STAMPS,
-  DERIVATIVE_TICK_SUBREQUEST_CEILING,
+  DERIVATIVE_RETRY_HOURS,
+  DERIVATIVE_STORE_D1_CEILING,
+  DERIVATIVE_STORE_MAX_OBJECTS,
+  DERIVATIVE_STORE_OBJECT_DEADLINE_MS,
+  DERIVATIVE_STORE_ROWS,
+  DERIVATIVE_STORE_STAMPS,
+  DERIVATIVE_STORE_STAMP_DEADLINE_MS,
+  DERIVATIVE_STORE_SUBREQUEST_CEILING,
+  DERIVATIVE_STORE_SYNC_STAMPS,
+  type DerivativeStorePass,
   INSERT_DERIVATIVE_SQL,
   PROMOTE_CATALOG_SQL,
   RESTORE_KEY_SQL,
   SKIP_STAMP_SQL,
   STORE_ROW_SQL,
   SUPERSEDE_CATALOG_SQL,
+  TOUCH_ROW_SQL,
   UNKEYABLE_WORDS,
-  derivativeTickWorstCase,
-  derivativeTickWorstCaseD1,
+  derivativeStoreStalled,
+  derivativeStoreWorstCase,
+  derivativeStoreWorstCaseD1,
   derivativesLogLine,
   partialGuardSql,
   promoteDerivative,
   runComputeDerivativesCron,
-  runComputeDerivativesTickCron,
+  runComputeDerivativesStoreCron,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
 import { readInputStores } from "../src/services/compute-input-stores";
@@ -80,6 +91,7 @@ import {
   presignPut,
 } from "../src/services/compute-s3";
 import { deleteDatasetCascade } from "../src/services/deletion";
+import { D1_TICK_STATEMENT_THRESHOLD } from "../src/services/heartbeat-check";
 import type { Bindings } from "../src/types/bindings";
 import {
   COMPUTE_KEYS,
@@ -368,6 +380,11 @@ interface ZarrJobOptions {
    * no `stores_file`.
    */
   storesFile?: "omit" | "tamper" | "unnamed" | "longer";
+  /**
+   * False leaves the stamp `dispatched` beside its finished job, as production has it until something runs the
+   * stamp sync: the storing pass's own case. Default true: the real sync reads the record here.
+   */
+  sync?: boolean;
 }
 
 interface Made {
@@ -498,6 +515,7 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
       .bind(await sha256Hex(bytes), r.jobId)
       .run();
   }
+  if (o.sync === false) return { id, jobId: r.jobId, stampId: r.stampId, version, files };
   const sync = await syncPipelineStamps(env);
   if (sync.succeeded !== 1) throw new Error(`the stamp did not succeed: ${JSON.stringify(sync)}`);
   // The stamp's own coverage check (card Q0b) stores a Zarr digest only when the record shows it whole, and
@@ -597,6 +615,11 @@ interface Der {
   bytes: number;
   attempts: number;
   last_attempt_at: string | null;
+  retry_since: string | null;
+  retry_cause: string | null;
+  created_at: string;
+  recipe: string;
+  recipe_version: string;
   ended_at: string | null;
   stored_at: string | null;
   superseded_at: string | null;
@@ -636,7 +659,10 @@ const sql = async (env: Bindings, text: string, ...binds: unknown[]) =>
     .bind(...binds)
     .run();
 
-const syncAll = async (env: Bindings, over: { maxObjects?: number; maxDeletes?: number } = {}) => {
+const syncAll = async (
+  env: Bindings,
+  over: { maxObjects?: number; maxDeletes?: number; maxRows?: number } = {},
+) => {
   const r = await syncDerivatives(env, over);
   if (!r.available) throw new Error("the store is dark");
   return r;
@@ -901,7 +927,7 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     expect(skip?.word).toBe("duplicate_key");
   });
 
-  test("a copy the bucket stored short ends the row failed with copy_mismatch and nothing is left under the key", async () => {
+  test("a copy the bucket stored short ends the row failed with copy_mismatch, and after its hold nothing is left under the key", async () => {
     const env = envOf();
     await zarrJob();
     // The second file in path order is the one stored short; the first was copied whole before it.
@@ -916,13 +942,15 @@ describe("a finished Zarr job becomes a stored derivative", () => {
       stored_at: null,
       expires_at: null,
     });
-    expect(await keysUnder(row.key)).toEqual([]);
-    expect(result.deleted).toBeGreaterThanOrEqual(2);
-    // A row that has just ended keeps its count for a day (a copy in flight could still land): it is listed
-    // again, found empty, and only then set to 0.
+    // A failed row's objects stand for a day: nothing is deleted by the sync that ended it.
+    expect((await keysUnder(row.key)).length).toBeGreaterThanOrEqual(2);
+    expect(result.deleted).toBe(0);
     expect(row.copied).toBeGreaterThan(0);
     expect(row.ended_at).not.toBeNull();
+    // A day on, they are deleted, and the next sync lists the prefix empty and sets the count to 0.
     await settle(env, row.key);
+    expect((await syncAll(env)).deleted).toBeGreaterThanOrEqual(2);
+    expect(await keysUnder(row.key)).toEqual([]);
     await syncAll(env);
     expect((await one(env)).copied).toBe(0);
     // A failed row is final for its key: it is never copied again.
@@ -943,7 +971,7 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     expect((await one(env)).state).toBe("stored");
   });
 
-  test("a source object that is gone ends the row failed with source_missing and cleans up", async () => {
+  test("a source object that is gone ends the row failed with source_missing at once, and it is cleaned after its hold", async () => {
     const env = envOf();
     const made = await zarrJob();
     await syncAll(env, { maxObjects: 2 });
@@ -955,6 +983,9 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     const result = await syncAll(env);
     expect(result).toMatchObject({ failed: 1, stored: 0 });
     expect(await one(env)).toMatchObject({ state: "failed", failure: "source_missing" });
+    expect(await keysUnder(row.key)).toHaveLength(2);
+    await settle(env, row.key);
+    expect(await syncAll(env)).toMatchObject({ deleted: 2 });
     expect(await keysUnder(row.key)).toEqual([]);
   });
 });
@@ -2439,10 +2470,12 @@ describe("a copy that cannot be trusted, and a copy that cannot be made", () => 
     expect(result).toMatchObject({ created: 1, failed: 1, stored: 0, errored: 0 });
     const row = await one(env);
     expect(row).toMatchObject({ state: "failed", failure: "copy_mismatch" });
+    await settle(env, row.key);
+    await syncAll(env);
     expect(await keysUnder(row.key)).toEqual([]);
   });
 
-  test("a copy the binding cannot see is not a bad copy: the row waits and the next sync, with the right bucket, finishes it (MUTATION: end the row copy_mismatch when the target is missing)", async () => {
+  test("a copy the binding cannot see is the endpoint's, not a bad copy: the row waits with no turn counted and the next sync, with the right bucket, finishes it (MUTATION: end the row copy_mismatch when the target is missing)", async () => {
     const env = envOf();
     await zarrJob();
     // The binding is one bucket and the name the signer copies into is another.
@@ -2453,69 +2486,52 @@ describe("a copy that cannot be trusted, and a copy that cannot be made", () => 
     });
     expect(result).toMatchObject({ created: 1, copied: 0, later: 1, failed: 0, stored: 0 });
     expect(lines.some((l) => l.includes("target_missing"))).toBe(true);
-    expect(await one(env)).toMatchObject({
+    const waiting = await one(env);
+    expect(waiting).toMatchObject({
       state: "copying",
       copied: 0,
       failure: null,
-      attempts: 1,
+      attempts: 0,
+      retry_cause: "target_missing",
     });
-    // Pointed at the right bucket, the row is copied whole.
+    expect(waiting.retry_since).not.toBeNull();
+    // Pointed at the right bucket, the row is copied whole, and its run of refusals is over.
     expect(await syncAll(env)).toMatchObject({ copied: 5, stored: 1 });
-    expect(await one(env)).toMatchObject({ state: "stored", attempts: 0 });
+    expect(await one(env)).toMatchObject({
+      state: "stored",
+      attempts: 0,
+      retry_since: null,
+      retry_cause: null,
+    });
   });
 
-  test("a row that makes no progress five turns in a row ends failed with copy_failed, and the refusal's status is logged (MUTATION: change the count of tries)", async () => {
+  test("a refused status is logged with its code, and never a key or a path", async () => {
     const env = envOf();
     await zarrJob();
-    standin.failWith({ op: "CopyObject", bucket: DERIVATIVES_BUCKET, status: 503, times: 50 });
-    const lines: string[] = [];
-    for (let turn = 1; turn <= 4; turn++) {
-      lines.push(...(await logged(async () => void (await syncAll(env)))));
-      expect(await one(env)).toMatchObject({ state: "copying", attempts: turn });
-    }
-    lines.push(...(await logged(async () => void (await syncAll(env)))));
-    expect(await one(env)).toMatchObject({ state: "failed", failure: "copy_failed" });
+    standin.failWith({ op: "CopyObject", bucket: DERIVATIVES_BUCKET, status: 503, times: 1 });
+    const lines = await logged(async () => void (await syncAll(env)));
     expect(lines.some((l) => l.includes("copy_failed") && l.includes("status=503"))).toBe(true);
     expect(lines.join("\n")).not.toMatch(/d\/[0-9a-f]{64}|jobs\//);
-    // A failed row is final for its key and is cleaned like any other.
-    expect(await keysUnder((await one(env)).key)).toEqual([]);
   });
 
-  test("a copy that goes through sets the failed turns back to 0 (MUTATION: leave attempts alone when a file is copied)", async () => {
+  test("a copy that goes through sets the failed turns back to 0 and ends the run of refusals (MUTATION: leave attempts alone when a file is copied)", async () => {
     const env = envOf();
     await zarrJob();
-    standin.failWith({ op: "CopyObject", bucket: DERIVATIVES_BUCKET, status: 500, times: 2 });
+    standin.failWith({ op: "CopyObject", bucket: DERIVATIVES_BUCKET, status: 404, times: 2 });
     await syncAll(env);
     await syncAll(env);
-    expect(await one(env)).toMatchObject({ state: "copying", attempts: 2 });
+    const refused = await one(env);
+    expect(refused).toMatchObject({ state: "copying", attempts: 2, retry_cause: "http_404" });
+    expect(refused.retry_since).not.toBeNull();
     const third = await syncAll(env, { maxObjects: 1 });
     expect(third).toMatchObject({ copied: 1 });
-    expect(await one(env)).toMatchObject({ copied: 1, attempts: 0 });
+    expect(await one(env)).toMatchObject({
+      copied: 1,
+      attempts: 0,
+      retry_since: null,
+      retry_cause: null,
+    });
   });
-
-  test("rows take turns: ten that cannot be copied do not starve an eleventh (MUTATION: order the copying rows by creation)", async () => {
-    const env = envOf();
-    for (let i = 0; i < 11; i++) await zarrJob();
-    // Every copy is refused once, and a sync works on ten rows: ten fail, one is never tried.
-    standin.failWith({ op: "CopyObject", bucket: DERIVATIVES_BUCKET, status: 500, times: 10 });
-    const first = await syncAll(env);
-    expect(first).toMatchObject({ created: 11, later: 10, stored: 0 });
-    const untried = await all(env, "last_attempt_at IS NULL");
-    expect(untried).toHaveLength(1);
-    // From now on the ten others are refused for good; the one that was never tried goes first and is stored.
-    for (const row of await all(env, "last_attempt_at IS NOT NULL")) {
-      standin.failWith({
-        op: "CopyObject",
-        bucket: DERIVATIVES_BUCKET,
-        keyIncludes: row.key,
-        status: 500,
-        times: 30,
-      });
-    }
-    const second = await syncAll(env);
-    expect(second.stored).toBe(1);
-    expect((await one(env, `key = '${(untried[0] as Der).key}'`)).state).toBe("stored");
-  }, 120_000);
 });
 
 describe("a request the stand-in's own bucket drops is not a refusal of the S3 interface (#2797)", () => {
@@ -3600,13 +3616,20 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
   });
 });
 
-// --- Card C2: the storing tick ----------------------------------------------------------------------------------------
+// --- The storing pass: an invocation of its own, every minute ---------------------------------------------------------
 
 /**
- * The env of a production tick whose D1 statements and batches, R2 calls and server-side copies are counted: the
- * subrequests the pass makes, measured on NEMAR's real code.
+ * The env of a production pass, measured on NEMAR's real code: its D1 statements and batches, R2 calls and
+ * server-side copies are counted as subrequests, and its D1 statements are counted by the real D1 guard, a batch
+ * at its length, as the heartbeat ledger records them.
  */
-function countedEnv(): { env: Bindings; count(): number; d1(): number } {
+function countedEnv(): {
+  env: Bindings;
+  count(): number;
+  d1(): number;
+  /** Run `work` in a counting scope of the D1 guard: its value and the statements it made. */
+  statements<T>(work: (env: Bindings) => Promise<T>): Promise<{ value: T; statements: number }>;
+} {
   const base = envOf({ ENVIRONMENT: "production" });
   let n = 0;
   let queries = 0;
@@ -3638,83 +3661,287 @@ function countedEnv(): { env: Bindings; count(): number; d1(): number } {
   };
   const env = {
     ...base,
-    DB: db,
+    DB: guardD1(db),
     COMPUTE_RESULTS: bucket(base.COMPUTE_RESULTS),
     COMPUTE_RECORDS: bucket(base.COMPUTE_RECORDS),
     COMPUTE_DERIVATIVES: bucket(base.COMPUTE_DERIVATIVES),
   } as Bindings;
   const copiesBefore = standin.log.length;
-  return { env, count: () => n + standin.log.slice(copiesBefore).length, d1: () => queries };
+  return {
+    env,
+    count: () => n + standin.log.slice(copiesBefore).length,
+    d1: () => queries,
+    statements: async (work) => {
+      const counted = await countD1(() => work(env));
+      return { value: counted.value, statements: counted.statements };
+    },
+  };
 }
 
-describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
+describe("the storing pass in its own invocation (ADR 0148 decision 9, as amended)", () => {
   const prod = () => envOf({ ENVIRONMENT: "production" });
 
-  test("the tick refuses anywhere but exact production and writes nothing there, runs there, and says which pass it was", async () => {
-    await zarrJob();
-    expect(await runComputeDerivativesTickCron(envOf({ ENVIRONMENT: "development" }))).toBeNull();
-    expect(await runComputeDerivativesTickCron(envOf({ ENVIRONMENT: "staging" }))).toBeNull();
+  /** One production pass; `startedAt` moves when it began, for its deadlines. */
+  const storePass = async (env: Bindings = prod(), startedAt?: number) => {
+    const r = await runComputeDerivativesStoreCron(env, startedAt);
+    expect(r).not.toBeNull();
+    return r as DerivativeStorePass;
+  };
+
+  const stampState = async (stampId: number) =>
+    (
+      await envOf()
+        .DB.prepare("SELECT state FROM compute_pipeline_stamps WHERE id = ?1")
+        .bind(stampId)
+        .first<{ state: string }>()
+    )?.state;
+
+  /** Two keyed rows still copying, never worked on, the first older than the second. */
+  const twoCopyingRows = async (): Promise<[Der, Der]> => {
+    const env = envOf();
+    const a = await zarrJob();
+    const b = await zarrJob();
+    await syncAll(env, { maxObjects: 1 });
+    const first = await one(env, `stamp_id = ${a.stampId}`);
+    const second = await one(env, `stamp_id = ${b.stampId}`);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET created_at = datetime('now', '-2 hours'), last_attempt_at = NULL WHERE key = ?1",
+      first.key,
+    );
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET created_at = datetime('now', '-1 hours'), last_attempt_at = NULL WHERE key = ?1",
+      second.key,
+    );
+    return [first, second];
+  };
+
+  /** A production env whose D1 refuses one row's turn (`TOUCH_ROW_SQL` of `key`) with `message`. */
+  const refusingTurn = (key: string, message: string): Bindings => {
+    const base = prod();
+    return {
+      ...base,
+      DB: wrapD1(base.DB, (text, binds) => {
+        if (text === TOUCH_ROW_SQL && binds[0] === key) throw new Error(message);
+      }),
+    } as Bindings;
+  };
+
+  test("outside exact production the pass answers null and writes nothing: the stamp stays open, no row, no copy (MUTATION: drop the production check)", async () => {
+    const made = await zarrJob({ sync: false });
+    expect(await runComputeDerivativesStoreCron(envOf({ ENVIRONMENT: "development" }))).toBeNull();
+    expect(await runComputeDerivativesStoreCron(envOf({ ENVIRONMENT: "staging" }))).toBeNull();
+    expect(await runComputeDerivativesStoreCron(envOf({ ENVIRONMENT: "test" }))).toBeNull();
+    expect(await stampState(made.stampId)).toBe("dispatched");
     expect(await all(envOf())).toHaveLength(0);
     expect(copiesMade()).toBe(0);
-    const ran = await runComputeDerivativesTickCron(prod());
-    expect(ran).toMatchObject({ available: true, created: 1, copied: 5, stored: 1 });
-    const line = derivativesLogLine(ran as NonNullable<typeof ran>, "tick")?.line;
-    expect(line).toContain("[compute-derivatives] pass=tick ");
-    expect(line).toContain("stored=1");
   });
 
-  test(`the tick's bounds cost at most ${DERIVATIVE_TICK_SUBREQUEST_CEILING} subrequests and 100 D1 queries by its own count (MUTATION: raise a bound)`, () => {
-    expect(derivativeTickWorstCase()).toBeLessThanOrEqual(DERIVATIVE_TICK_SUBREQUEST_CEILING);
-    expect(derivativeTickWorstCase()).toBe(280);
-    expect(derivativeTickWorstCaseD1()).toBeLessThanOrEqual(100);
-    expect({
-      stamps: DERIVATIVE_TICK_STAMPS,
-      rows: DERIVATIVE_TICK_ROWS,
-      objects: DERIVATIVE_TICK_MAX_OBJECTS,
-      ceiling: DERIVATIVE_TICK_SUBREQUEST_CEILING,
-    }).toEqual({ stamps: 2, rows: 3, objects: 50, ceiling: 300 });
+  test("with the store dark, production's pass answers null and leaves the stamp open", async () => {
+    const made = await zarrJob({ sync: false });
+    expect(
+      await runComputeDerivativesStoreCron(
+        envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES: undefined }),
+      ),
+    ).toBeNull();
+    expect(await stampState(made.stampId)).toBe("dispatched");
   });
 
-  // Six jobs and up to 20 measured ticks: 120 s, like this file's other multi-job cases, because the
-  // unit-pure shard runs Bun's 5 s default and this case once took 5,011 ms there (b604823a).
-  test(`a tick keys at most ${DERIVATIVE_TICK_STAMPS} stamps, works on ${DERIVATIVE_TICK_ROWS} rows and copies at most ${DERIVATIVE_TICK_MAX_OBJECTS} objects, and every tick, measured with a copy that fails among them, stays inside its counts (MUTATION: run the tick at the daily bounds)`, async () => {
-    for (let n = 0; n < 6; n++) await zarrJob({ extra: 30 });
-    const first = await runComputeDerivativesTickCron(prod());
-    expect(first).toMatchObject({
-      examined: DERIVATIVE_TICK_STAMPS,
-      created: DERIVATIVE_TICK_STAMPS,
-      copied: DERIVATIVE_TICK_MAX_OBJECTS,
+  test("one production pass moves a finished job's stamp from dispatched to succeeded, makes its derivative row and stores it, and says so in one line (MUTATION: drop the stamp sync)", async () => {
+    const made = await zarrJob({ sync: false });
+    expect(await stampState(made.stampId)).toBe("dispatched");
+    const pass = await storePass();
+    expect(await stampState(made.stampId)).toBe("succeeded");
+    expect(pass).toMatchObject({
+      synced: 1,
+      sync_errored: 0,
+      deadline: false,
+      d1: null,
+      pending_rows: 0,
+      pending_objects: 0,
+      oldest_minutes: null,
     });
-    expect(copiesMade()).toBe(DERIVATIVE_TICK_MAX_OBJECTS);
-    // The next copy of a first quality file is stored short: one row ends failed on a measured tick.
+    expect(pass.counts).toMatchObject({
+      examined: 1,
+      created: 1,
+      copied: 5,
+      stored: 1,
+      errored: 0,
+    });
+    expect(await one(envOf(), `stamp_id = ${made.stampId}`)).toMatchObject({ state: "stored" });
+    const log = derivativesLogLine(pass, "store");
+    expect(log?.level).toBe("log");
+    expect(log?.line).toMatch(
+      /^\[compute-derivatives\] pass=store examined=1 created=1 .* copied=5 stored=1 .* errored=0 elapsed_ms=\d+ synced=1 pending_rows=0 pending_objects=0 deadline=0 d1=none s3=none$/,
+    );
+    // An idle pass ran and resolves, and has nothing to say.
+    const idle = await storePass();
+    expect(idle).toMatchObject({ synced: 0, deadline: false, d1: null, pending_rows: 0 });
+    expect(derivativesLogLine(idle, "store")).toBeNull();
+  });
+
+  test(`the pass's bounds cost at most ${DERIVATIVE_STORE_SUBREQUEST_CEILING} subrequests and ${DERIVATIVE_STORE_D1_CEILING} D1 statements by its own count, and with the ledger's four stay under the ledger's threshold (MUTATION: raise a bound)`, () => {
+    expect({
+      syncStamps: DERIVATIVE_STORE_SYNC_STAMPS,
+      stamps: DERIVATIVE_STORE_STAMPS,
+      rows: DERIVATIVE_STORE_ROWS,
+      objects: DERIVATIVE_STORE_MAX_OBJECTS,
+      subrequests: DERIVATIVE_STORE_SUBREQUEST_CEILING,
+      d1: DERIVATIVE_STORE_D1_CEILING,
+    }).toEqual({ syncStamps: 10, stamps: 10, rows: 20, objects: 150, subrequests: 1500, d1: 650 });
+    expect(derivativeStoreWorstCase()).toBe(1247);
+    expect(derivativeStoreWorstCase()).toBeLessThanOrEqual(DERIVATIVE_STORE_SUBREQUEST_CEILING);
+    expect(derivativeStoreWorstCaseD1()).toBe(597);
+    expect(derivativeStoreWorstCaseD1()).toBeLessThanOrEqual(DERIVATIVE_STORE_D1_CEILING);
+    // The ledger's own four statements of an invocation: the start's batch of two, the job's upsert, the end.
+    expect(DERIVATIVE_STORE_D1_CEILING + 4).toBeLessThanOrEqual(D1_TICK_STATEMENT_THRESHOLD);
+    // A bound moves its count: neither function is a constant.
+    const more = {
+      syncStamps: DERIVATIVE_STORE_SYNC_STAMPS + 1,
+      stamps: DERIVATIVE_STORE_STAMPS + 1,
+      rows: DERIVATIVE_STORE_ROWS + 1,
+      objects: DERIVATIVE_STORE_MAX_OBJECTS + 1,
+    };
+    expect(derivativeStoreWorstCase(more)).toBe(1247 + 13 + 13 + 11 + 4 + 4);
+    expect(derivativeStoreWorstCaseD1(more)).toBe(597 + 8 + 5 + 5 + 1 + 6);
+  });
+
+  // Six jobs of 32 files, synced, keyed and copied by measured passes: 120 s, like this file's other multi-job
+  // cases.
+  test(`a measured pass that syncs six stamps, keys them and makes ${DERIVATIVE_STORE_MAX_OBJECTS} copies, one of them failing its row, stays inside both ceilings, its D1 counted in statements (MUTATION: let a pass copy past its object cap)`, async () => {
+    const made: Made[] = [];
+    for (let n = 0; n < 6; n++) made.push(await zarrJob({ extra: 30, sync: false }));
+    // One copy of a first quality file is stored short: its row ends failed on the measured pass.
     let shortened = false;
     lossy.truncate = (k) => {
       if (shortened || !k.endsWith("sub-01_qc.json")) return false;
       shortened = true;
       return true;
     };
-    let most = 0;
-    let mostD1 = 0;
-    let failedOnAMeasuredTick = false;
-    for (let tick = 0; tick < 20; tick++) {
-      const counted = countedEnv();
-      const r = await runComputeDerivativesTickCron(counted.env);
-      expect(r).not.toBeNull();
-      if (((r as NonNullable<typeof r>).failed ?? 0) > 0) failedOnAMeasuredTick = true;
-      most = Math.max(most, counted.count());
-      mostD1 = Math.max(mostD1, counted.d1());
+    const counted = countedEnv();
+    const first = await counted.statements((env) => storePass(env));
+    const pass = first.value;
+    expect(pass).toMatchObject({ synced: 6, sync_errored: 0, deadline: false, d1: null });
+    expect(pass.counts).toMatchObject({
+      examined: 6,
+      created: 6,
+      failed: 1,
+      copied: DERIVATIVE_STORE_MAX_OBJECTS - 1,
+      errored: 0,
+    });
+    // Every copy the pass may make was made, the short one among them.
+    expect(copiesMade()).toBe(DERIVATIVE_STORE_MAX_OBJECTS);
+    for (const m of made) expect(await stampState(m.stampId)).toBe("succeeded");
+    expect(pass.pending_rows).toBeGreaterThan(0);
+    expect(counted.count()).toBeGreaterThan(DERIVATIVE_STORE_MAX_OBJECTS * 4);
+    expect(counted.count()).toBeLessThanOrEqual(derivativeStoreWorstCase());
+    // A batch is counted at its length: the statements are more than the calls, and inside the count.
+    expect(first.statements).toBeGreaterThan(counted.d1());
+    expect(first.statements).toBeLessThanOrEqual(derivativeStoreWorstCaseD1());
+    // The passes that finish the rows stay inside the counts too.
+    let most = counted.count();
+    let mostStatements = first.statements;
+    for (let n = 0; n < 5; n++) {
       const rows = await all(envOf());
-      if (rows.length === 6 && rows.every((row) => row.state !== "copying")) break;
+      if (rows.every((row) => row.state !== "copying")) break;
+      const again = countedEnv();
+      const next = await again.statements((env) => storePass(env));
+      most = Math.max(most, again.count());
+      mostStatements = Math.max(mostStatements, next.statements);
     }
     const states = (await all(envOf())).map((row) => row.state).sort();
     expect(states).toEqual(["failed", "stored", "stored", "stored", "stored", "stored"]);
-    expect(failedOnAMeasuredTick).toBe(true);
-    expect(most).toBeGreaterThan(DERIVATIVE_TICK_MAX_OBJECTS * 4);
-    expect(most).toBeLessThanOrEqual(derivativeTickWorstCase());
-    expect(mostD1).toBeLessThanOrEqual(derivativeTickWorstCaseD1());
+    expect(most).toBeLessThanOrEqual(derivativeStoreWorstCase());
+    expect(mostStatements).toBeLessThanOrEqual(derivativeStoreWorstCaseD1());
   }, 120_000);
 
-  test("a tick leaves expiry and the cleanup of other ended rows to the daily pass (MUTATION: run the retention steps on the tick)", async () => {
+  test("no stamp is keyed after the stamp deadline: the pass reports the deadline and the next pass keys it (MUTATION: drop the stamp deadline's check)", async () => {
+    const made = await zarrJob();
+    const late = await storePass(prod(), Date.now() - DERIVATIVE_STORE_STAMP_DEADLINE_MS - 1_000);
+    expect(late).toMatchObject({ deadline: true, d1: null });
+    expect(late.counts).toMatchObject({ examined: 0, created: 0, copied: 0 });
+    expect(await all(envOf())).toHaveLength(0);
+    expect(derivativesLogLine(late, "store")?.line).toContain(" deadline=1 d1=none s3=none");
+    const next = await storePass();
+    expect(next).toMatchObject({ deadline: false });
+    expect(next.counts).toMatchObject({ examined: 1, created: 1, stored: 1 });
+    expect((await one(envOf(), `stamp_id = ${made.stampId}`)).state).toBe("stored");
+  });
+
+  test("a pass whose object deadline has passed copies 0 objects, gives no row its turn and reports the deadline; one that reaches it mid-row stops there; the next pass copies the rest (MUTATION: drop either check of the object deadline)", async () => {
+    const env = envOf();
+    await zarrJob();
+    await syncAll(env, { maxObjects: 1 });
+    const row = await one(env);
+    expect(row).toMatchObject({ state: "copying", copied: 1, object_count: 5 });
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET last_attempt_at = '2026-01-01 00:00:00' WHERE key = ?1",
+      row.key,
+    );
+    const copiesBefore = copiesMade();
+
+    // 1. The deadline passed before any row: nothing is copied and the row keeps its place in the order.
+    const late = await storePass(prod(), Date.now() - DERIVATIVE_STORE_OBJECT_DEADLINE_MS - 1_000);
+    expect(late).toMatchObject({ deadline: true, d1: null, pending_rows: 1, pending_objects: 4 });
+    expect(late.counts).toMatchObject({ copied: 0, stored: 0, later: 0, errored: 0 });
+    expect(copiesMade()).toBe(copiesBefore);
+    expect(await one(env)).toMatchObject({
+      state: "copying",
+      copied: 1,
+      attempts: 0,
+      last_attempt_at: "2026-01-01 00:00:00",
+    });
+    expect(derivativesLogLine(late, "store")?.line).toContain(
+      " pending_rows=1 pending_objects=4 deadline=1 d1=none s3=none",
+    );
+
+    // 2. The deadline is reached while the pass's first copy is in flight: that object is counted, no other starts.
+    const startedAt = Date.now() - DERIVATIVE_STORE_OBJECT_DEADLINE_MS + 4_000;
+    const deadline = startedAt + DERIVATIVE_STORE_OBJECT_DEADLINE_MS;
+    let held = false;
+    lossy.beforePut = async () => {
+      if (held) return;
+      held = true;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now()) + 50));
+    };
+    const mid = await storePass(prod(), startedAt);
+    expect(held).toBe(true);
+    expect(mid).toMatchObject({ deadline: true, pending_rows: 1, pending_objects: 3 });
+    expect(mid.counts).toMatchObject({ copied: 1, stored: 0, later: 0, errored: 0 });
+    expect(await one(env)).toMatchObject({ state: "copying", copied: 2, attempts: 0 });
+
+    // 3. A deadline is not a failure: the next pass goes on from the cursor.
+    const next = await storePass();
+    expect(next).toMatchObject({ deadline: false, pending_rows: 0 });
+    expect(next.counts).toMatchObject({ copied: 3, stored: 1 });
+    expect(await one(env)).toMatchObject({ state: "stored", copied: 5 });
+  }, 30_000);
+
+  test("with an older copying row of a version the registry moved past, a newer row of the current version and room for one row, the current version's row is copied first (MUTATION: drop the order's leading term)", async () => {
+    const env = envOf();
+    const [older, newer] = await twoCopyingRows();
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    expect(newer).toMatchObject({ recipe: "nemar-floor", recipe_version: floor.version });
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET recipe_version = '1.0.0-b3' WHERE key = ?1",
+      older.key,
+    );
+    const r = await syncDerivatives(env, { maxRows: 1 });
+    expect(r).toMatchObject({ available: true, stored: 1, errored: 0 });
+    expect(await one(env, `key = '${newer.key}'`)).toMatchObject({ state: "stored" });
+    expect(await one(env, `key = '${older.key}'`)).toMatchObject({
+      state: "copying",
+      last_attempt_at: null,
+    });
+    // Within one group the order is as before: the older row takes the next turn.
+    expect(await syncDerivatives(env, { maxRows: 1 })).toMatchObject({ stored: 1 });
+    expect(await one(env, `key = '${older.key}'`)).toMatchObject({ state: "stored" });
+  });
+
+  test("a pass leaves expiry and the cleanup of other ended rows to the daily pass (MUTATION: run the retention steps on the storing pass)", async () => {
     const env = envOf();
     await zarrJob();
     await syncAll(env);
@@ -3724,13 +3951,13 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
       "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
       row.key,
     );
-    expect(await runComputeDerivativesTickCron(prod())).toMatchObject({ expired: 0, deleted: 0 });
+    expect((await storePass()).counts).toMatchObject({ expired: 0, deleted: 0 });
     expect((await one(env)).state).toBe("stored");
     expect(await keysUnder(row.key)).toHaveLength(6);
     expect(await runComputeDerivativesCron(prod())).toMatchObject({ expired: 1, deleted: 6 });
   });
 
-  test("a row the tick ends failed has its own objects deleted and no other ended row's (MUTATION: clean every ended row from the tick)", async () => {
+  test("a row the pass ends failed keeps its objects, and the pass deletes no other ended row's either (MUTATION: clean every ended row from the storing pass)", async () => {
     const env = envOf();
     // An expired row whose objects are still there: the daily pass's to clean.
     await zarrJob();
@@ -3742,46 +3969,86 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
       old.key,
     );
     expect(await keysUnder(old.key)).toHaveLength(6);
-    // A new run whose copy goes short on the tick.
+    // A new run whose copy goes short on the pass.
     const made = await zarrJob();
     lossy.truncate = (k) => k.endsWith("sub-01_qc.json");
-    const r = await runComputeDerivativesTickCron(prod());
-    expect(r).toMatchObject({ failed: 1 });
+    expect((await storePass()).counts).toMatchObject({ failed: 1, deleted: 0 });
     const failed = await one(env, `stamp_id = ${made.stampId}`);
     expect(failed.state).toBe("failed");
-    expect(await keysUnder(failed.key)).toEqual([]);
+    expect((await keysUnder(failed.key)).length).toBeGreaterThanOrEqual(2);
     expect(await keysUnder(old.key)).toHaveLength(6);
   });
 
-  test(`a 1,500-file product is stored by the tick in ${Math.ceil(1500 / DERIVATIVE_TICK_MAX_OBJECTS)} passes, each within its bound, every object copied once`, async () => {
+  test("a pending row older than six hours is said at warning level by every pass, and a younger one is not (MUTATION: drop the backlog warning)", async () => {
+    const env = envOf();
+    await zarrJob();
+    await syncAll(env, { maxObjects: 1 });
+    const row = await one(env);
+    // Its copies are refused, so the row is still pending after the pass.
+    standin.failWith({ op: "CopyObject", bucket: DERIVATIVES_BUCKET, status: 500, times: 1 });
+    const young = await logged(async () => {
+      await storePass();
+    });
+    expect(young.some((l) => l.includes("store_backlog"))).toBe(false);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET created_at = datetime('now', '-7 hours') WHERE key = ?1",
+      row.key,
+    );
+    standin.failWith({ op: "CopyObject", bucket: DERIVATIVES_BUCKET, status: 500, times: 1 });
+    let pass: DerivativeStorePass | undefined;
+    const old = await logged(async () => {
+      pass = await storePass();
+    });
+    expect(pass).toMatchObject({ pending_rows: 1, pending_objects: 4 });
+    expect(pass?.oldest_minutes).toBeGreaterThanOrEqual(DERIVATIVE_BACKLOG_WARN_MINUTES + 59);
+    expect(old).toContain(
+      `[compute-derivatives] store_backlog rows=1 objects=4 oldest_minutes=${pass?.oldest_minutes}`,
+    );
+  });
+
+  test(`a 1,500-file product is stored in ${Math.ceil(1500 / DERIVATIVE_STORE_MAX_OBJECTS)} passes, each within its bounds, every object copied once`, async () => {
     const env = envOf();
     // The record and the table, and 1,498 more files: 1,500 in all.
     const made = await zarrJob({ extra: 1498 });
     const files = made.files.size;
     expect(files).toBe(1500);
-    const most = Math.ceil(files / DERIVATIVE_TICK_MAX_OBJECTS);
-    // HOW MANY PASSES, FROM THE CODE'S OWN BOUNDS (#2797). A pass copies `DERIVATIVE_TICK_MAX_OBJECTS` objects, or
-    // what is left, unless a copy is refused: then it stops where it is, counts the turn `later`, and the next
-    // pass goes on from the same object (`failedTurn`). So with no turn lost the passes are exactly `most`, and
-    // every lost turn adds at most one: `most <= passes <= most + lost`. This case injects no refusal, so `lost`
-    // is 0 unless the machine under the stand-in dropped a request, which has happened on a loaded runner; the
-    // pass count is then judged against the turns the passes themselves reported, never against a fixed number.
+    const most = Math.ceil(files / DERIVATIVE_STORE_MAX_OBJECTS);
+    expect(most).toBe(10);
+    // HOW MANY PASSES, FROM THE CODE'S OWN BOUNDS (#2797). A pass copies `DERIVATIVE_STORE_MAX_OBJECTS` objects, or
+    // what is left, unless a copy is refused or the object deadline is reached: then it stops where it is (a
+    // refusal counts the turn `later`, a deadline says `deadline`), and the next pass goes on from the same object.
+    // So with no turn lost the passes are exactly `most`, and every lost turn adds at most one:
+    // `most <= passes <= most + lost`. This case injects no refusal and its copies take milliseconds, so `lost` is
+    // 0 unless the machine under the stand-in dropped a request or stalled, which has happened on a loaded runner;
+    // the pass count is then judged against the turns the passes themselves reported, never a fixed number.
     // The loop's own limit is the most the code allows before the row is no longer copying: every object needs
     // at most `DERIVATIVE_MAX_ATTEMPTS` turns, the last of which ends the row `failed`.
+    // WITHIN ITS BOUNDS, MEASURED. A pass here works on one row and has no open stamp and no stamp to key, so
+    // its own count from those bounds is what it may spend: an object costs it four subrequests and one D1
+    // statement, and a fifth subrequest or a second statement for every object would pass that count.
+    const oneRow = { syncStamps: 0, stamps: 0, rows: 1, objects: DERIVATIVE_STORE_MAX_OBJECTS };
     let passes = 0;
     let lost = 0;
     let state = "copying";
     while (state === "copying" && passes < files * DERIVATIVE_MAX_ATTEMPTS) {
       passes++;
       const before = (await all(env))[0]?.copied ?? 0;
-      const r = await runComputeDerivativesTickCron(prod());
-      expect(r).not.toBeNull();
-      const pass = r as NonNullable<typeof r>;
-      expect(pass.errored).toBe(0);
-      expect(pass.copied).toBeLessThanOrEqual(DERIVATIVE_TICK_MAX_OBJECTS);
+      const counted = countedEnv();
+      const measured = await counted.statements((measuredEnv) => storePass(measuredEnv));
+      const pass = measured.value;
+      expect(pass.counts.errored).toBe(0);
+      expect(pass.d1).toBeNull();
+      expect(pass.counts.copied).toBeLessThanOrEqual(DERIVATIVE_STORE_MAX_OBJECTS);
+      // The first pass also keys the one stamp.
+      const bounds = passes === 1 ? { ...oneRow, stamps: 1 } : oneRow;
+      expect(counted.count()).toBeLessThanOrEqual(derivativeStoreWorstCase(bounds));
+      expect(measured.statements).toBeLessThanOrEqual(derivativeStoreWorstCaseD1(bounds));
       // A pass that lost no turn did all a pass may: a full pass, or the rest of the product.
-      if (pass.later === 0) {
-        expect(pass.copied).toBe(Math.min(DERIVATIVE_TICK_MAX_OBJECTS, files - before));
+      if (pass.counts.later === 0 && !pass.deadline) {
+        expect(pass.counts.copied).toBe(Math.min(DERIVATIVE_STORE_MAX_OBJECTS, files - before));
+        expect(counted.count()).toBeGreaterThan(pass.counts.copied * 4);
+        expect(measured.statements).toBeGreaterThan(pass.counts.copied);
       } else {
         lost++;
       }
@@ -3792,13 +4059,12 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     expect(passes).toBeLessThanOrEqual(most + lost);
     const row = await one(env);
     expect(row).toMatchObject({ state: "stored", copied: files, object_count: files });
-    // Every object's copy was answered once, and a lost turn is one copy the interface refused, sent again.
+    // Every object's copy was answered once, and a refused turn is one copy the interface refused, sent again.
     const copies = standin.log.filter(
       (q) => q.op === "CopyObject" && q.bucket === DERIVATIVES_BUCKET,
     );
     expect(copies.filter((q) => q.status === 200)).toHaveLength(files);
     expect(new Set(copies.filter((q) => q.status === 200).map((q) => q.key)).size).toBe(files);
-    expect(copiesMade()).toBe(files + lost);
     // A listing answers at most 1,000 keys a page.
     let under = 0;
     let cursor: string | undefined;
@@ -3809,6 +4075,512 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     } while (cursor);
     expect(under).toBe(1501);
   }, 240_000);
+
+  test("a briefly unavailable D1 stops the pass and counts no failed turn: the row at its last try stays copying, the next row is not touched, and the next pass copies (MUTATION: drop the classification)", async () => {
+    const env = envOf();
+    const [first, second] = await twoCopyingRows();
+    await sql(env, "UPDATE compute_derivatives SET attempts = 4 WHERE key = ?1", first.key);
+    let pass: DerivativeStorePass | undefined;
+    const lines = await logged(async () => {
+      pass = await storePass(
+        refusingTurn(first.key, "D1_ERROR: D1 DB is overloaded. Requests queued for too long."),
+      );
+    });
+    expect(pass).toMatchObject({ d1: "overloaded", deadline: false });
+    expect(pass?.counts).toMatchObject({ later: 1, errored: 0, failed: 0, copied: 0, stored: 0 });
+    expect(lines).toContain("[compute-derivatives] d1_unavailable cause=overloaded at=row");
+    expect(lines.some((l) => l.includes("row_failed"))).toBe(false);
+    expect(await one(env, `key = '${first.key}'`)).toMatchObject({
+      state: "copying",
+      attempts: 4,
+      copied: first.copied,
+    });
+    expect(await one(env, `key = '${second.key}'`)).toMatchObject({
+      state: "copying",
+      last_attempt_at: null,
+    });
+    const log = derivativesLogLine(pass as DerivativeStorePass, "store");
+    expect(log?.level).toBe("log");
+    expect(log?.line).toContain(" later=1 errored=0 ");
+    expect(log?.line).toContain(
+      " pending_rows=unknown pending_objects=unknown deadline=0 d1=overloaded s3=none",
+    );
+    // The next pass, on a sound binding, copies both: nothing was held against the first row.
+    const next = await storePass();
+    expect(next).toMatchObject({ d1: null });
+    expect(next.counts).toMatchObject({ stored: 2, failed: 0, errored: 0 });
+    expect(await one(env, `key = '${first.key}'`)).toMatchObject({ state: "stored", attempts: 0 });
+  });
+
+  test("the same refusal with a text D1 does not call transient is a throw: an error, no turn counted, and the copying stops (MUTATION: treat every throw as transient)", async () => {
+    const env = envOf();
+    const [first, second] = await twoCopyingRows();
+    await sql(env, "UPDATE compute_derivatives SET attempts = 4 WHERE key = ?1", first.key);
+    let pass: DerivativeStorePass | undefined;
+    const lines = await logged(async () => {
+      pass = await storePass(refusingTurn(first.key, "D1_ERROR: no such column: nope"));
+    });
+    expect(pass).toMatchObject({ d1: null, s3: "threw", pending_rows: 2 });
+    expect(pass?.counts).toMatchObject({ errored: 1, later: 1, stored: 0, failed: 0 });
+    expect(lines.some((l) => l.includes("d1_unavailable"))).toBe(false);
+    expect(lines.some((l) => l.includes("row_failed"))).toBe(true);
+    expect(await one(env, `key = '${first.key}'`)).toMatchObject({
+      state: "copying",
+      attempts: 4,
+      retry_cause: "threw",
+    });
+    expect(await one(env, `key = '${second.key}'`)).toMatchObject({
+      state: "copying",
+      last_attempt_at: null,
+    });
+    const log = derivativesLogLine(pass as DerivativeStorePass, "store");
+    expect(log?.level).toBe("error");
+    expect(log?.line).toContain(" d1=none s3=threw");
+  });
+
+  test("an administrator's sync and the daily pass get the same rule: a transient refusal is `later`, never a failed turn (MUTATION: drop the classification)", async () => {
+    const env = envOf();
+    const [first] = await twoCopyingRows();
+    await sql(env, "UPDATE compute_derivatives SET attempts = 4 WHERE key = ?1", first.key);
+    const refusing = {
+      ...env,
+      DB: wrapD1(env.DB, (text, binds) => {
+        if (text === TOUCH_ROW_SQL && binds[0] === first.key) {
+          throw new Error("D1_ERROR: Currently processing a long-running export.");
+        }
+      }),
+    } as Bindings;
+    const r = await call("POST", "/compute/derivatives/sync", "admin", {}, refusing);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ ok: true, later: 1, errored: 0, failed: 0, copied: 0 });
+    expect(await one(env, `key = '${first.key}'`)).toMatchObject({ state: "copying", attempts: 4 });
+    // The daily pass, through its own entry point, on the same refusing database.
+    const daily = await runComputeDerivativesCron({ ...refusing, ENVIRONMENT: "production" });
+    expect(daily).toMatchObject({ later: 1, errored: 0, failed: 0, copied: 0 });
+    expect(await one(env, `key = '${first.key}'`)).toMatchObject({ state: "copying", attempts: 4 });
+  });
+
+  test("an administrator's sync answers the keys it answered before, with no deadline and no d1 among them", async () => {
+    await zarrJob();
+    const r = await call("POST", "/compute/derivatives/sync", "admin", {});
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ ok: true, created: 1, copied: 5, stored: 1 });
+    const keys = [
+      "copied",
+      "created",
+      "deleted",
+      "derivative_unkeyable",
+      "duplicate",
+      "errored",
+      "examined",
+      "expired",
+      "failed",
+      "later",
+      "restored",
+      "stored",
+    ];
+    expect(Object.keys(r.body).sort()).toEqual(["ok", ...keys].sort());
+    expect(Object.keys(await syncAll(envOf())).sort()).toEqual(["available", ...keys].sort());
+    const audit = await envOf()
+      .DB.prepare(
+        "SELECT details FROM audit_log WHERE action = 'compute.derivatives.sync' ORDER BY id DESC LIMIT 1",
+      )
+      .first<{ details: string }>();
+    expect(Object.keys(JSON.parse(audit?.details ?? "{}")).sort()).toEqual(keys);
+  });
+
+  // --- A refused copy is the endpoint's or the object's (ADR 0148 decision 9, amended 2026-12-05) ------------------
+
+  /** A copy of `key`'s objects (or of every object) the interface refuses with `status`, `times` times. */
+  const refuse = (status: number, times: number, keyIncludes?: string) =>
+    standin.failWith({ op: "CopyObject", bucket: DERIVATIVES_BUCKET, keyIncludes, status, times });
+
+  /** Every object under every row's prefix. */
+  const objectsOf = async (rows: Der[]): Promise<number> => {
+    let n = 0;
+    for (const row of rows) n += (await keysUnder(row.key)).length;
+    return n;
+  };
+
+  test("six passes of 503 over 20 rows fail no row and delete nothing, through the storing pass and through an administrator's sync, though every row is at its last turn, past its 24 hours, with another row stored since (MUTATION: count an endpoint's refusal as a turn)", async () => {
+    const env = envOf();
+    for (let n = 0; n < 20; n++) await zarrJob();
+    // Each row copies some files and is refused one, once, with a status that is the object's own: a turn.
+    refuse(404, 20, "sub-03_qc.json");
+    expect(await syncAll(env, { maxObjects: 150, maxRows: 20 })).toMatchObject({
+      created: 20,
+      later: 20,
+      failed: 0,
+      stored: 0,
+    });
+    standin.clearFailures();
+    // Another row is stored, and then every condition of `copy_failed` but the refusal's kind is made true.
+    const other = await zarrJob();
+    expect(await syncAll(env, { maxRows: 1 })).toMatchObject({ created: 1, stored: 1 });
+    const stored = await one(env, `stamp_id = ${other.stampId}`);
+    expect(stored.state).toBe("stored");
+    await sql(
+      env,
+      `UPDATE compute_derivatives SET attempts = ${DERIVATIVE_MAX_ATTEMPTS - 1},
+         retry_since = datetime('now', '-${DERIVATIVE_RETRY_HOURS + 1} hours') WHERE state = 'copying'`,
+    );
+    const before = await all(env, "state = 'copying'");
+    expect(before).toHaveLength(20);
+    for (const row of before) expect(row.copied).toBeGreaterThan(0);
+    const objects = await objectsOf(before);
+    expect(objects).toBe(before.reduce((n, row) => n + row.copied, 0));
+
+    refuse(503, 5000);
+    for (let n = 0; n < 6; n++) {
+      const pass = await storePass();
+      expect(pass).toMatchObject({ s3: "http_503", d1: null, pending_rows: 20 });
+      expect(pass.counts).toMatchObject({ later: 1, failed: 0, deleted: 0, copied: 0, errored: 0 });
+    }
+    for (let n = 0; n < 6; n++) {
+      const r = await call("POST", "/compute/derivatives/sync", "admin", {});
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ ok: true, later: 1, failed: 0, deleted: 0, copied: 0 });
+    }
+    const after = await all(env, "state = 'copying'");
+    expect(
+      after.map((row) => ({ key: row.key, copied: row.copied, attempts: row.attempts })),
+    ).toEqual(before.map((row) => ({ key: row.key, copied: row.copied, attempts: row.attempts })));
+    expect(await all(env, "state = 'failed'")).toEqual([]);
+    expect(await objectsOf(after)).toBe(objects);
+    // Each pass stopped at its first row, which says by what it was refused.
+    expect(after.some((row) => row.retry_cause === "http_503")).toBe(true);
+  }, 120_000);
+
+  test("403, 429, 500, a copy that cannot be sent and a thrown error stop the pass with no turn counted; 404 counts a turn and the pass moves on to the next row (MUTATION: drop the status from the copy's error)", async () => {
+    const env = envOf();
+    const [first, second] = await twoCopyingRows();
+    const fresh = () =>
+      sql(
+        env,
+        "UPDATE compute_derivatives SET retry_since = NULL, retry_cause = NULL, last_attempt_at = NULL, attempts = 0",
+      );
+    const stopped = async (pass: DerivativeStorePass, cause: string, errored: number) => {
+      expect(pass).toMatchObject({ s3: cause, d1: null, pending_rows: 2 });
+      expect(pass.counts).toMatchObject({ later: 1, copied: 0, stored: 0, failed: 0, errored });
+      const refused = await one(env, `key = '${first.key}'`);
+      expect(refused).toMatchObject({ state: "copying", attempts: 0, retry_cause: cause });
+      expect(refused.retry_since).not.toBeNull();
+      // No further row was worked on.
+      expect(await one(env, `key = '${second.key}'`)).toMatchObject({
+        state: "copying",
+        copied: second.copied,
+        last_attempt_at: null,
+      });
+      expect(derivativesLogLine(pass, "store")?.line).toContain(` d1=none s3=${cause}`);
+      await fresh();
+    };
+    for (const status of [403, 429, 500]) {
+      refuse(status, 1);
+      await stopped(await storePass(), `http_${status}`, 0);
+    }
+    // A copy that cannot be sent has no status: the endpoint is not there.
+    const url = seams.NEMAR_COMPUTE_S3_URL;
+    seams.NEMAR_COMPUTE_S3_URL = "http://127.0.0.1:1";
+    try {
+      await stopped(await storePass(), "network", 0);
+    } finally {
+      seams.NEMAR_COMPUTE_S3_URL = url;
+    }
+    // A throw: the results binding cannot read the first row's source.
+    const base = prod();
+    const results = base.COMPUTE_RESULTS as R2Bucket;
+    const throwing = {
+      ...base,
+      COMPUTE_RESULTS: {
+        get: (k: string) => results.get(k),
+        list: (o?: Parameters<R2Bucket["list"]>[0]) => results.list(o),
+        head: async (k: string) => {
+          if (k.includes(first.job_id)) throw new Error("the bucket said no");
+          return results.head(k);
+        },
+      } as unknown as R2Bucket,
+    } as Bindings;
+    await stopped(await storePass(throwing), "threw", 1);
+
+    // 404 is the object's own: one turn against the first row, and the second row is copied and stored.
+    refuse(404, 1, first.key);
+    const moved = await storePass();
+    expect(moved).toMatchObject({ s3: null, d1: null, pending_rows: 1 });
+    expect(moved.counts).toMatchObject({
+      later: 1,
+      copied: 5 - second.copied,
+      stored: 1,
+      failed: 0,
+      errored: 0,
+    });
+    expect(await one(env, `key = '${first.key}'`)).toMatchObject({
+      state: "copying",
+      attempts: 1,
+      retry_cause: "http_404",
+    });
+    expect((await one(env, `key = '${second.key}'`)).state).toBe("stored");
+  }, 60_000);
+
+  test("copy_failed needs five turns, 24 hours of refusals, and another row stored since they began (MUTATION: delete each condition of FAIL_COPY_SQL in turn)", async () => {
+    const env = envOf();
+    const [first, second] = await twoCopyingRows();
+    const row = () => one(env, `key = '${first.key}'`);
+    // The row that will be refused has an object under its key: the older row is the one a pass works on.
+    await syncAll(env, { maxObjects: 1, maxRows: 1 });
+    const standing = (await row()).copied;
+    expect(standing).toBeGreaterThan(0);
+    refuse(404, 5000, first.key);
+    // Turn 1 dates the run of refusals; the other row is stored by the same pass, after it.
+    expect(await syncAll(env)).toMatchObject({ later: 1, stored: 1, failed: 0 });
+    expect((await one(env, `key = '${second.key}'`)).state).toBe("stored");
+    const since = (await row()).retry_since;
+    expect(since).not.toBeNull();
+    // Turns 2 to 5 and one more: the count alone never fails the row, and the date of the run does not move.
+    for (let turn = 2; turn <= DERIVATIVE_MAX_ATTEMPTS + 1; turn++) {
+      expect(await syncAll(env)).toMatchObject({ later: 1, failed: 0 });
+      expect(await row()).toMatchObject({ state: "copying", attempts: turn, retry_since: since });
+    }
+    const set = (attempts: number, hours: number, storedHours: number) =>
+      Promise.all([
+        sql(
+          env,
+          `UPDATE compute_derivatives SET attempts = ?2, retry_since = datetime('now', '-${hours} hours') WHERE key = ?1`,
+          first.key,
+          attempts,
+        ),
+        sql(
+          env,
+          `UPDATE compute_derivatives SET stored_at = datetime('now', '-${storedHours} hours') WHERE key = ?1`,
+          second.key,
+        ),
+      ]);
+    const last = DERIVATIVE_MAX_ATTEMPTS - 1;
+    // Five turns and another row stored since, but 23 hours: not yet.
+    await set(last, DERIVATIVE_RETRY_HOURS - 1, 1);
+    expect(await syncAll(env)).toMatchObject({ later: 1, failed: 0 });
+    expect((await row()).state).toBe("copying");
+    // Five turns and 25 hours, but no row stored since the refusals began: the store is not proven to work.
+    await set(last, DERIVATIVE_RETRY_HOURS + 1, DERIVATIVE_RETRY_HOURS + 2);
+    expect(await syncAll(env)).toMatchObject({ later: 1, failed: 0 });
+    expect((await row()).state).toBe("copying");
+    // 25 hours and a row stored since, but only its fourth turn.
+    await set(last - 1, DERIVATIVE_RETRY_HOURS + 1, 1);
+    expect(await syncAll(env)).toMatchObject({ later: 1, failed: 0 });
+    expect(await row()).toMatchObject({ state: "copying", attempts: last });
+    // All three: the row ends, and its objects stand.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET stored_at = datetime('now', '-1 hours') WHERE key = ?1",
+      second.key,
+    );
+    const ended = await syncAll(env);
+    expect(ended).toMatchObject({ later: 1, failed: 1, deleted: 0 });
+    expect(await row()).toMatchObject({ state: "failed", failure: "copy_failed" });
+    expect(await keysUnder(first.key)).toHaveLength(standing);
+  }, 60_000);
+
+  test(`a failed row's objects stand at 23 hours and are deleted at 25, by the daily pass (MUTATION: drop the hold from CLEAN_ROWS_SQL)`, async () => {
+    const env = envOf();
+    expect(DERIVATIVE_FAILED_HOLD_DAYS).toBe(1);
+    await zarrJob();
+    lossy.truncate = (k) => k.endsWith("sub-01_qc.json");
+    expect(await syncAll(env)).toMatchObject({ failed: 1, deleted: 0 });
+    lossy.truncate = () => false;
+    const row = await one(env);
+    expect(row.state).toBe("failed");
+    const standing = (await keysUnder(row.key)).length;
+    expect(standing).toBeGreaterThanOrEqual(2);
+    const aged = (hours: number) =>
+      sql(
+        env,
+        `UPDATE compute_derivatives SET ended_at = datetime('now', '-${hours} hours') WHERE key = ?1`,
+        row.key,
+      );
+    await aged(23);
+    expect(await runComputeDerivativesCron(prod())).toMatchObject({ deleted: 0 });
+    expect(await keysUnder(row.key)).toHaveLength(standing);
+    await aged(25);
+    expect(await runComputeDerivativesCron(prod())).toMatchObject({ deleted: standing });
+    expect(await keysUnder(row.key)).toEqual([]);
+    // An expired row is not held: its objects go at the pass that finds it.
+    const made = await zarrJob();
+    await syncAll(env);
+    const kept = await one(env, `stamp_id = ${made.stampId}`);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 minutes') WHERE key = ?1",
+      kept.key,
+    );
+    expect(await runComputeDerivativesCron(prod())).toMatchObject({ expired: 1, deleted: 6 });
+  });
+
+  test("the oldest row is finished first: it is stored before the next row gets an object (MUTATION: order the copying rows by their last turn)", async () => {
+    const env = envOf();
+    const [first, second] = await twoCopyingRows();
+    expect(first.object_count).toBe(5);
+    // Two passes, the first leaving the older row one object short: both go to it, which a rotation by last
+    // turn would not allow (the second pass would start the row that was never worked on).
+    await syncAll(env, { maxObjects: 4 - first.copied });
+    expect(await one(env, `key = '${first.key}'`)).toMatchObject({ state: "copying", copied: 4 });
+    await syncAll(env, { maxObjects: 1 });
+    expect(await one(env, `key = '${first.key}'`)).toMatchObject({ state: "stored", copied: 5 });
+    expect(await one(env, `key = '${second.key}'`)).toMatchObject({
+      state: "copying",
+      copied: second.copied,
+      last_attempt_at: null,
+    });
+  });
+
+  test("a refused row of a current recipe version is worked on after a healthy row of a version the registry moved past (MUTATION: swap the order's first two terms)", async () => {
+    const env = envOf();
+    const [older, newer] = await twoCopyingRows();
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    // The newer row is the healthy one, of a superseded version; the older, of the current version, is refused.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET recipe_version = '1.0.0-b3' WHERE key = ?1",
+      newer.key,
+    );
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET retry_since = datetime('now', '-1 hours'), retry_cause = 'http_503', last_attempt_at = datetime('now', '-1 hours') WHERE key = ?1",
+      older.key,
+    );
+    expect(await one(env, `key = '${older.key}'`)).toMatchObject({ recipe_version: floor.version });
+    expect(await syncDerivatives(env, { maxRows: 1 })).toMatchObject({ stored: 1, errored: 0 });
+    expect((await one(env, `key = '${newer.key}'`)).state).toBe("stored");
+    expect(await one(env, `key = '${older.key}'`)).toMatchObject({
+      state: "copying",
+      copied: older.copied,
+      retry_cause: "http_503",
+    });
+    // The refused row is not starved: with no healthy row left it is next.
+    expect(await syncDerivatives(env, { maxRows: 1 })).toMatchObject({ stored: 1 });
+    expect(await one(env, `key = '${older.key}'`)).toMatchObject({
+      state: "stored",
+      retry_since: null,
+    });
+  });
+
+  test("refused rows take turns: a row that stops every pass does not keep the next refused row from its turn (MUTATION: order refused rows by created_at)", async () => {
+    const env = envOf();
+    const [first, second] = await twoCopyingRows();
+    // Both rows are being refused, the older one tried longer ago.
+    for (const [row, hours] of [
+      [first, 3],
+      [second, 2],
+    ] as const) {
+      await sql(
+        env,
+        `UPDATE compute_derivatives SET retry_since = datetime('now', '-4 hours'), retry_cause = 'http_503',
+           last_attempt_at = datetime('now', '-${hours} hours') WHERE key = ?1`,
+        row.key,
+      );
+    }
+    const causes = async () => [
+      (await one(env, `key = '${first.key}'`)).retry_cause,
+      (await one(env, `key = '${second.key}'`)).retry_cause,
+    ];
+    /** One pass the endpoint stops at its first row with `status`, then a minute goes by, as between two ticks. */
+    const stoppedPass = async (status: number) => {
+      refuse(status, 1);
+      const pass = await storePass();
+      expect(pass).toMatchObject({ s3: `http_${status}`, d1: null, pending_rows: 2 });
+      expect(pass.counts).toMatchObject({ later: 1, copied: 0, stored: 0, failed: 0 });
+      standin.clearFailures();
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET last_attempt_at = datetime(last_attempt_at, '-1 minutes') WHERE state = 'copying'",
+      );
+    };
+    // The older row stops the pass: the cause it records says which row the pass worked on.
+    await stoppedPass(500);
+    expect(await causes()).toEqual(["http_500", "http_503"]);
+    // The next pass works on the second row, not on the one that just stopped a pass.
+    await stoppedPass(429);
+    expect(await causes()).toEqual(["http_500", "http_429"]);
+    // And the one after returns to the first.
+    await stoppedPass(408);
+    expect(await causes()).toEqual(["http_408", "http_429"]);
+    // No turn was counted and nothing was copied.
+    for (const row of [first, second]) {
+      expect(await one(env, `key = '${row.key}'`)).toMatchObject({
+        state: "copying",
+        attempts: 0,
+        copied: row.copied,
+      });
+    }
+  });
+
+  test("two passes that overlap on one row count each object once, leave the cursor right and delete nothing (MUTATION: advance the count whatever it was read as)", async () => {
+    const env = envOf();
+    // 1. The storing pass's first copy is held while a second call copies two objects of the same row and ends.
+    const made = await zarrJob();
+    let inner: Awaited<ReturnType<typeof syncAll>> | undefined;
+    lossy.beforePut = async () => {
+      lossy.beforePut = async () => {};
+      inner = await syncAll(env, { maxObjects: 2 });
+    };
+    const held = await storePass();
+    expect(inner).toMatchObject({ copied: 2, stored: 0, deleted: 0, errored: 0 });
+    // The held pass read the count as 0 and the row now says 2: its copy is not counted, and it stops.
+    expect(held.counts).toMatchObject({ copied: 0, stored: 0, deleted: 0, errored: 0, failed: 0 });
+    const row = await one(env, `stamp_id = ${made.stampId}`);
+    expect(row).toMatchObject({ state: "copying", copied: 2, object_count: 5, attempts: 0 });
+    expect(await keysUnder(row.key)).toHaveLength(2);
+    // Three copies were sent for two objects: the held one overwrote its own object and deleted none.
+    expect(copiesMade()).toBe(3);
+    const rest = await storePass();
+    expect(rest.counts).toMatchObject({ copied: 3, stored: 1, deleted: 0 });
+    expect(await one(env, `key = '${row.key}'`)).toMatchObject({ state: "stored", copied: 5 });
+    expect(await keysUnder(row.key)).toHaveLength(6);
+
+    // 2. Two whole storing passes on one row: the second runs to its end inside the first one's first copy.
+    const next = await zarrJob();
+    const before = copiesMade();
+    let second: DerivativeStorePass | undefined;
+    lossy.beforePut = async () => {
+      lossy.beforePut = async () => {};
+      second = await storePass();
+    };
+    const first = await storePass();
+    expect(second).toBeDefined();
+    const whole = second as unknown as DerivativeStorePass;
+    expect(whole.counts).toMatchObject({ copied: 5, stored: 1, deleted: 0, errored: 0, later: 0 });
+    expect(first.counts).toMatchObject({ copied: 0, stored: 0, deleted: 0, errored: 0, failed: 0 });
+    const both = await one(env, `stamp_id = ${next.stampId}`);
+    expect(both).toMatchObject({ state: "stored", copied: 5, object_count: 5, attempts: 0 });
+    // The five files and the description: the first pass's late copy overwrote its object and deleted none.
+    expect(await keysUnder(both.key)).toHaveLength(6);
+    expect(copiesMade() - before).toBe(6);
+  });
+
+  test("a stalled pass is one with work and no progress; an idle pass and a pass that copies are not (MUTATION: drop a term of derivativeStoreStalled)", async () => {
+    const env = envOf();
+    await zarrJob();
+    // Refused for a reason of the object's own: nothing stops the pass, and a row is still pending.
+    refuse(404, 1);
+    const pending = await storePass();
+    expect(pending).toMatchObject({ s3: null, d1: null, pending_rows: 1 });
+    expect(derivativeStoreStalled(pending)).toBe(true);
+    // Stopped by the endpoint.
+    refuse(503, 1);
+    const stopped = await storePass();
+    expect(stopped).toMatchObject({ s3: "http_503", pending_rows: 1 });
+    expect(derivativeStoreStalled({ ...stopped, pending_rows: 0 })).toBe(true);
+    // Stopped by D1: the backlog is not read.
+    const row = await one(env);
+    const refused = await storePass(
+      refusingTurn(row.key, "D1_ERROR: D1 DB is overloaded. Requests queued for too long."),
+    );
+    expect(refused).toMatchObject({ d1: "overloaded", pending_rows: null });
+    expect(derivativeStoreStalled(refused)).toBe(true);
+    // A pass that copies, and the idle pass after it.
+    const copying = await storePass();
+    expect(copying.counts).toMatchObject({ copied: 5, stored: 1 });
+    expect(derivativeStoreStalled(copying)).toBe(false);
+    expect(derivativeStoreStalled(await storePass())).toBe(false);
+  });
 });
 
 // --- Card C2b: a later run stores again a key whose row failed or expired ----------------------------------------------
@@ -3907,7 +4679,7 @@ describe("a key whose canary row failed or expired is stored again by a later ru
     expect((await skipOf(env, dup.stampId))?.held_by).toBe(later.stampId);
   });
 
-  test("a stamp held back by a cleanup that has taken more than three days is said by the daily pass, and the tick says nothing (MUTATION: drop the warning)", async () => {
+  test("a stamp held back by a cleanup that has taken more than three days is said by the daily pass, and the storing pass says nothing (MUTATION: drop the warning)", async () => {
     const env = envOf();
     const first = await zarrJob();
     await syncAll(env);
@@ -3932,17 +4704,17 @@ describe("a key whose canary row failed or expired is stored again by a later ru
         delete: (k: string | string[]) => derivatives.delete(k),
       } as unknown as R2Bucket,
     });
-    const tick = await logged(async () => {
-      await runComputeDerivativesTickCron({ ...failing, ENVIRONMENT: "production" } as Bindings);
+    const store = await logged(async () => {
+      await runComputeDerivativesStoreCron({ ...failing, ENVIRONMENT: "production" } as Bindings);
     });
-    expect(tick.some((l) => l.includes("restore_waiting"))).toBe(false);
+    expect(store.some((l) => l.includes("restore_waiting"))).toBe(false);
     const daily = await logged(async () => {
       await syncDerivatives(failing);
     });
     expect(daily).toContain("[compute-derivatives] restore_waiting stamps=1 oldest_days=4");
   });
 
-  test("stamps waiting on a cleanup do not fill the tick's window: a stamp behind them is keyed (MUTATION: drop the waiting term of the scan)", async () => {
+  test("stamps waiting on a cleanup do not fill a pass's window: a stamp behind them is keyed (MUTATION: drop the waiting term of the scan)", async () => {
     const env = envOf();
     const first = await zarrJob();
     await syncAll(env);
@@ -3957,7 +4729,7 @@ describe("a key whose canary row failed or expired is stored again by a later ru
     await sql(env, "UPDATE compute_derivatives SET copied = object_count WHERE key = ?1", row.key);
     await zarrJob({ id: first.id, rerun: true });
     const other = await zarrJob();
-    const r = await runComputeDerivativesTickCron(envOf({ ENVIRONMENT: "production" }));
+    const r = await syncDerivatives(env, { maxStamps: 2, retention: false });
     expect(r).toMatchObject({ examined: 1, created: 1, later: 0, restored: 0 });
     expect((await one(env, `stamp_id = ${other.stampId}`)).state).toBe("stored");
   });

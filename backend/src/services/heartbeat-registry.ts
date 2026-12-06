@@ -18,8 +18,8 @@
  * (`compute-tenant-live` and `compute-tenant-week`). Ids are `[a-z0-9-]`, at most 64 characters, unique.
  *
  * LATE AND GRACE. A job is late when `now - (last_ok_at ?? first_seen_at) > everyMinutes + graceMinutes`.
- * Grace is 90 minutes for a 30-minute job, 6 hours for a daily one, a day for a weekly one and two days
- * for a monthly one; a GitHub workflow or a host line gets the larger of 2 hours and a quarter of its
+ * Grace is 90 minutes for a job due every 30 minutes or more often (the derivative store's every-minute
+ * pass included), 6 hours for a daily one, a day for a weekly one and two days for a monthly one; a GitHub workflow or a host line gets the larger of 2 hours and a quarter of its
  * cadence. A monthly cadence is counted as 31 days, the longest month.
  *
  * ENVIRONMENTS. `all` for a job that also runs on the dev Worker's trigger (the daily jobs outside the
@@ -27,7 +27,7 @@
  */
 
 export type HeartbeatSource = "worker" | "github" | "host";
-export type WorkerTick = "30m" | "daily" | "mesh" | "import-release";
+export type WorkerTick = "30m" | "daily" | "mesh" | "import-release" | "derivative-store";
 
 /** What every entry carries. */
 interface EntryBase {
@@ -210,6 +210,19 @@ const ENTRIES: HeartbeatEntry[] = [
     environments: "production",
     wired: true,
   },
+  {
+    id: "tick-derivative-store",
+    source: "worker",
+    // The derivative store's storing pass, on its own trigger every minute, production's only.
+    crons: ["* * * * *"],
+    everyMinutes: 1,
+    graceMinutes: workerGrace(1),
+    environments: "production",
+    wired: true,
+  },
+
+  // `scheduled()`, the derivative store's trigger. `[compute-derivatives]` tags it and the daily sweep below.
+  worker("compute-derivatives-store", "derivative-store", "production", 1),
 
   // `scheduled()`, the MeSH mirror's trigger.
   worker("mesh-sync", "mesh"),
@@ -231,8 +244,6 @@ const ENTRIES: HeartbeatEntry[] = [
   worker("compute-cancel", "30m"),
   worker("compute-uploads", "30m"),
   worker("compute-runner-queue", "30m"),
-  // `[compute-derivatives]` tags the tick here and the daily sweep below.
-  worker("compute-derivatives-tick", "30m"),
   worker("access-report", "30m"),
   worker("compute-reaper", "30m"),
   // `[compute-tenant]` tags the live sweep here and the week sweep below.

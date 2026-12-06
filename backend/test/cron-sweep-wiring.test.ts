@@ -52,6 +52,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_IMPORT_CRON } from "../src/services/auto-import";
+import { DERIVATIVE_STORE_CRON } from "../src/services/compute-derivatives";
 import { HELD_IMPORT_SWEEP_CRON } from "../src/services/import-release";
 import { MESH_SYNC_CRON } from "../src/services/mesh/cron";
 
@@ -213,11 +214,13 @@ const SWEEP_WIRING: Record<
   // private bucket, so it is production-only, absent from DEV_CRON_ALLOWLIST and self-fenced to exact
   // production; with the bucket unbound it does nothing, and it reads no switch.
   runComputeDerivativesCron: "prod-only",
-  // Card C2 of the floor-then-ICA plan (#2584, ADR 0148 decision 9): the derivative store's storing tick, a
-  // smaller keying-and-copy pass every 30 minutes so a large product is stored in hours. It copies into and
-  // deletes from the same private bucket, so it rides the 30-minute tick's production guard, is absent from
-  // DEV_CRON_ALLOWLIST and is self-fenced to exact production.
-  runComputeDerivativesTickCron: "tick-prod-only",
+  // ADR 0148 decision 9, as amended: the derivative store's storing pass, a stamp sync and a keying-and-copy
+  // pass in an invocation of their own every minute (production's "* * * * *"), off the 30-minute tick, whose
+  // D1 allowance other jobs share. It copies into and deletes from the same private bucket, so it is
+  // production-only there and absent from DEV_CRON_ALLOWLIST; it also refuses outside exact production on its
+  // own. `scheduled()` calls it through `runDerivativeStoreJob` (OWN_CRON_DRIVER), which adds its log line and
+  // what a stalled pass reports to the heartbeat ledger.
+  runComputeDerivativesStoreCron: "own-cron-prod-only",
   sweepBlockedBidsValidationRequests: "all-envs",
   // The MeSH mirror's sync: its download and parse run in an invocation of their own
   // (production's "20 5 * * *"), not in the daily or 30-minute tick, whose subrequest budgets
@@ -273,12 +276,23 @@ const SWEEP_WIRING: Record<
 const OWN_CRON_BRANCH: Record<string, string> = {
   runMeshSyncCron: "MESH_SYNC_CRON",
   sweepHeldImports: "HELD_IMPORT_SWEEP_CRON",
+  runComputeDerivativesStoreCron: "DERIVATIVE_STORE_CRON",
+};
+
+/**
+ * For an `own-cron-prod-only` job that `scheduled()` does not call by its own name: the same-module function it
+ * calls instead, which runs the job. The placement checks below are made on that name, the job itself must not
+ * be called from `index.ts` at all, and the driver's own file must call the job exactly once.
+ */
+const OWN_CRON_DRIVER: Record<string, string> = {
+  runComputeDerivativesStoreCron: "runDerivativeStoreJob",
 };
 
 /** Each own-cron constant's value, imported from its module, for the trigger tests below. */
 const OWN_CRON_VALUE: Record<string, string> = {
   MESH_SYNC_CRON,
   HELD_IMPORT_SWEEP_CRON,
+  DERIVATIVE_STORE_CRON,
 };
 
 /** The committed triggers: production's `[triggers]` and staging's `[env.dev.triggers]`. */
@@ -475,6 +489,19 @@ function serviceFileCodeLinesDefining(exportName: string): string[] | null {
   return null;
 }
 
+/**
+ * The text of the top-level `export function <name>(` in `lines`, from its declaration to the first line that
+ * is a bare `}` in column 0 (its closing brace, as Biome formats it), or null if there is none. A count over
+ * this is a count of what the function itself calls, not of what its file calls.
+ */
+function exportedFunctionBody(lines: string[], name: string): string | null {
+  const start = lines.findIndex((l) =>
+    new RegExp(`^export\\s+(?:async\\s+)?function\\s+${name}\\s*\\(`).test(l),
+  );
+  const length = start < 0 ? -1 : lines.slice(start).findIndex((l) => l === "}");
+  return length < 0 ? null : lines.slice(start, start + length + 1).join("\n");
+}
+
 describe("every sweep service is declared and driven", () => {
   const sweeps = discoverSweepExports();
 
@@ -490,11 +517,29 @@ describe("every sweep service is declared and driven", () => {
     });
   }
 
-  for (const [name, kind] of Object.entries(SWEEP_WIRING)) {
+  for (const [job, kind] of Object.entries(SWEEP_WIRING)) {
     if (kind === "helper" || kind === "cron-wrapped" || kind === "nonprod-only") continue;
+    const driver = kind === "own-cron-prod-only" ? OWN_CRON_DRIVER[job] : undefined;
+    // The name `scheduled()` calls: the job's own, or its driver's.
+    const name = driver ?? job;
 
     if (kind === "own-cron-prod-only") {
-      const constant = OWN_CRON_BRANCH[name];
+      const constant = OWN_CRON_BRANCH[job];
+
+      if (driver !== undefined) {
+        test(`${job} is driven through ${driver}, which calls it exactly once, and never from index.ts`, () => {
+          const lines = serviceFileCodeLinesDefining(driver);
+          const code = lines?.join("\n") ?? null;
+          expect(code).not.toBeNull();
+          expect(serviceFileCodeLinesDefining(job)?.join("\n")).toBe(code as string);
+          // The driver's own body calls the job once, and nothing else in its file calls it.
+          const body = exportedFunctionBody(lines ?? [], driver);
+          expect(body).not.toBeNull();
+          expect(callCount(body ?? "", job)).toBe(1);
+          expect(callCount(code ?? "", job)).toBe(1);
+          expect(callCount(allCode, job)).toBe(0);
+        });
+      }
 
       test(`${name} names the cron constant its own branch is keyed on`, () => {
         expect(constant).toBeDefined();

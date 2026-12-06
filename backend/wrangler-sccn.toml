@@ -126,7 +126,7 @@ workers_dev = true
 mode = "smart"
 
 # Scheduled cleanup: daily at 3 AM UTC
-# Four schedules share the scheduled() handler (it branches on event.cron):
+# Five schedules share the scheduled() handler (it branches on event.cron):
 #   "0 3 * * *"    daily cleanup/sweeps
 #   "*/30 * * * *" auto-import tick (#775) -- no pace (ADR 0158): it sends what
 #                  is eligible and backs off on rate signals. Prod only: [env.dev]
@@ -139,8 +139,11 @@ mode = "smart"
 #                  HELD_IMPORT_SWEEP_CRON) -- production-only, its own
 #                  invocation off the auto-import tick; it returns before the
 #                  daily section.
+#   "* * * * *"    derivative store's storing pass (ADR 0148 decision 9,
+#                  DERIVATIVE_STORE_CRON) -- production-only, its own
+#                  invocation every minute; it returns before every other job.
 [triggers]
-crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *", "15,45 * * * *"]
+crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *", "15,45 * * * *", "* * * * *"]
 
 # D1 Database (SCCN account)
 [[d1_databases]]

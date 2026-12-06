@@ -85,3 +85,35 @@ test("a member cannot read any ledger details", async () => {
 test("a request without a key receives 401", async () => {
   expect((await readLedger()).status).toBe(401);
 });
+
+test("a trigger that fires every minute does not crowd the others out: 48 newest ticks of each, newest first (MUTATION: one LIMIT 48 over all)", async () => {
+  // 60 ticks of the every-minute trigger, all newer than every other row.
+  db.run(`WITH RECURSIVE n(id) AS (SELECT 101 UNION ALL SELECT id + 1 FROM n WHERE id < 160)
+    INSERT INTO scheduled_tick_runs (id, cron, started_at)
+    SELECT id, '* * * * *', datetime('2026-12-05 00:00:00', '+' || (id - 100) || ' minutes') FROM n`);
+  try {
+    const body = (await (await readLedger(COMPUTE_KEYS.admin)).json()) as {
+      ticks: Array<Record<string, unknown> & { id: number; cron: string }>;
+    };
+    const ids = (cron: string) => body.ticks.filter((t) => t.cron === cron).map((t) => t.id);
+    expect(ids("* * * * *")).toEqual(Array.from({ length: 48 }, (_, i) => 160 - i));
+    expect(ids("*/30 * * * *")).toEqual(Array.from({ length: 48 }, (_, i) => 50 - i));
+    // Newest first over the whole list, so every tick of the newer trigger comes before the older one's.
+    expect(body.ticks.map((t) => t.id)).toEqual([...ids("* * * * *"), ...ids("*/30 * * * *")]);
+    // The columns of a tick row and no other.
+    expect(Object.keys(body.ticks[0] ?? {}).sort()).toEqual(
+      [
+        "cron",
+        "d1_calls",
+        "d1_statements",
+        "finished_at",
+        "id",
+        "jobs",
+        "jobs_failed",
+        "started_at",
+      ].sort(),
+    );
+  } finally {
+    db.run("DELETE FROM scheduled_tick_runs WHERE cron = '* * * * *'");
+  }
+});

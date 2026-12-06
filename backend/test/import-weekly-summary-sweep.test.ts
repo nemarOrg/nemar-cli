@@ -1916,6 +1916,8 @@ describe("the weekly reliability ledger", () => {
     seedTick(db, DAILY_CRON, "2026-11-30 02:30:00", null, null);
     seedTick(db, MESH_CRON, "2026-11-29 05:20:00", 6, 13);
     seedTick(db, IMPORT_RELEASE_CRON, "2026-11-29 05:45:00", 8, 15);
+    // The store's every-minute trigger is seeded like the other four, so "no tick was recorded" stays reserved for a trigger that is really silent.
+    seedTick(db, "* * * * *", "2026-11-29 05:46:00", 9, 16);
 
     const report = await reportLedger(db);
     const body = report.renderedBody ?? "";

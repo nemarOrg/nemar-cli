@@ -114,3 +114,30 @@ a daily check reports any job that is late or failing within a day.
 - `.context/plans/reliability-floor/plan-g2b.md` (the design and its owner questions).
 - ADR 0052, ADR 0053, ADR 0054; the ADR "A transient backend condition answers 503 with Retry-After" (the D1 guard the counts live in).
 - Migration `0184_job_heartbeats.sql`; `backend/src/services/heartbeat.ts`; `backend/src/services/heartbeat-registry.ts`.
+
+## Amendment 2026-12-05 (nemar-cli #2902): a fifth Worker trigger, every minute
+
+The derivative store's storing pass has a trigger of its own, `* * * * *`, production only (ADR 0148, the amendment of the same date).
+No rule of this ADR changes.
+Its trigger heartbeat is `tick-derivative-store` and its one job is `compute-derivatives-store`; the entry `compute-derivatives-tick` left the registry, and its row stays in `job_heartbeats`, read by nothing.
+Both are due every minute with the grace of a 30-minute job, 90 minutes, which the registry gives every Worker job due at least that often.
+The trigger's heartbeat is written on every tick, as every trigger's is, so `tick-derivative-store` joins the four this ADR's text names.
+The job reports `ok` for an idle pass and for a pass that made progress.
+A pass that had work and made no progress (nothing copied, stored or failed, and either a stop by D1 or by the copy endpoint, or a row still pending) returns `BEAT_SKIPPED` and leaves the job's row as it was, so after 91 minutes of such passes the daily check reads the job `late` on the tracking issue.
+A stall is not reported `failed`: one D1 refusal at the moment of the check would open the issue.
+The `late` reading is deliberate and can stand for weeks: one refused row that never copies, with no other row stored since (an object's own refusal, such as a 404 on its only pending object, or a deterministic fault of the endpoint's class), makes every pass skip its heartbeat until the results' retention (30 days by default) ends the row `source_missing`, and no ceiling ends it sooner.
+An operator reads the row's `retry_since` and `retry_cause`, then uses the administrator's retry of follow-up #2903 or waits for the retention.
+A pass that D1 stopped returns before it reads the backlog, so it never writes the `store_backlog` warning; its line's `d1` and, after 91 minutes, the `late` job say so.
+A pass that the copy endpoint stopped still reads the backlog, and its line says by what (`s3=`).
+
+**What it costs the ledger.**
+The trigger writes 1,440 tick rows a day, so `scheduled_tick_runs` holds about 21,500 rows under its 14-day prune, where production's four earlier triggers write 98 a day and about 1,400 in all (migration 0184's comment says about 700, from before the release sweep's trigger).
+That is about 2 MB with the index, estimated from the row's columns, not measured.
+The rows are kept, one per tick as decided: they are the D1 measurement of the heaviest scheduled user of D1, and a registered trigger with no row in a week is reported as missing.
+A sampled or rolled-up row for a frequent trigger was considered and left: it changes what a tick row means, for a table that stays small.
+The pass holds its own D1 statements at or under 650 by a counted worst case and a test, so with the ledger's four it stays under the 800 at which a tick is reported.
+
+**What changes for a reader.**
+`GET /admin/heartbeats` lists the 48 newest ticks of each trigger, where it listed the 48 newest of all, which would now be the last 48 minutes of one trigger.
+The weekly report's D1 table gains the line of `* * * * *`, about 10,000 ticks a week, and reads those rows in its one query; the daily check reads and prunes them with the others.
+Neither was changed.

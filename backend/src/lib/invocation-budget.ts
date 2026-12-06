@@ -25,10 +25,10 @@
  * 30-minute tick and the daily tick EACH share one invocation's allowances among all their jobs, so a job's
  * own bound is only its share.
  *
- * THE 30-MINUTE TICK IN D1 STATEMENTS. `services/compute-derivatives.ts` (the comment on the storing tick's
- * bounds) counts this same tick in SUBREQUESTS, estimating a job's cost from its row cap where the job
- * states none, about 2,950 in all against 10,000. The table below counts the other allowance, D1, and only
- * what each job's own comment or code states about its D1 statements: "unstated" means the job gives no D1
+ * THE 30-MINUTE TICK IN D1 STATEMENTS. Counted in SUBREQUESTS, estimating a job's cost from its row cap where
+ * the job states none, this tick is about 2,650 in all against 10,000 (ADR 0148 decision 9 lists each job's
+ * figure; the derivative store's pass, 300 of the 2,950 there, has since left the tick). The table below
+ * counts the other allowance, D1, and only what each job's own comment or code states about its D1 statements: "unstated" means the job gives no D1
  * figure of its own (the subrequest estimate there still covers it), not that it costs nothing. The jobs of
  * the `AUTO_IMPORT_CRON` branch of `scheduled()` in `index.ts`, in the order it starts them:
  *
@@ -51,14 +51,13 @@
  *   compute cancellations                   unstated
  *   upload expiry                           unstated ("a few dozen database statements")
  *   runner leases                           unstated
- *   derivative storing tick                 100 (code: `derivativeTickWorstCaseD1()`)
  *   ACCESS reports                          unstated
  *   hold reaper                             unstated
  *   tenant sweep (live)                     unstated
  *   back-channel logout retry               unstated
  *
- * Sum of the stated bounds (computed, not measured): 20 + 181 + 800 + 100 = 1,101, against
- * D1_QUERIES_PER_INVOCATION (1,000), with 13 of the 17 jobs unstated. The 800 is a subrequest figure and so
+ * Sum of the stated bounds (computed, not measured): 20 + 181 + 800 = 1,001, against
+ * D1_QUERIES_PER_INVOCATION (1,000), with 13 of the 16 jobs unstated. The 800 is a subrequest figure and so
  * an upper bound on that job's D1 share, not its D1 count, and statements sent in one batch count as one
  * query. So the sum says only that the stated bounds do not, on their own, show the tick inside the D1
  * allowance (#2776). The observer's settle pass (about 900 D1 queries stated in compute-observer.ts, #2775)
@@ -78,8 +77,27 @@
  *   lapsed re-dispatches                   unstated (at most `REDISPATCH_SWEEP_LIMIT` = 10 rows)
  *
  * Estimated from those row caps (not measured): about 8 statements a CI re-check, 15 a release and 10 a
- * re-dispatch, plus its three selects, so about 600 D1 queries, inside D1_QUERIES_PER_INVOCATION. Its
- * subrequests are counted beside the tick's in `services/compute-derivatives.ts`.
+ * re-dispatch, plus its three selects, so about 600 D1 queries, inside D1_QUERIES_PER_INVOCATION. In
+ * subrequests, from the same row caps: about 15 requests a CI re-check, 40 a release and 15 a re-dispatch,
+ * about 1,250, inside the 10,000 of its own invocation.
+ *
+ * THE DERIVATIVE STORE'S OWN INVOCATION. The store's storing pass (`runComputeDerivativesStoreCron` in
+ * `services/compute-derivatives.ts`, ADR 0148 decision 9 as amended) is not on the 30-minute tick either:
+ * the stated bounds above left it no room to grow there. It runs on its own production-only cron,
+ * `DERIVATIVE_STORE_CRON` ("* * * * *"), and its branch of `scheduled()` returns before any other job
+ * starts, so it shares neither allowance. Its steps, in the order it runs them:
+ *
+ *   step                                   stated D1 bound, and where it comes from
+ *   stamp sync (`syncPipelineStamps`)       counted in `derivativeStoreWorstCaseD1()`: 10 open stamps, and
+ *                                          its reconcile of 10 ended runs and 10 pending `stored` rows
+ *   keying and copying (`syncDerivatives`)  counted in the same function: 10 stamps, 20 rows, 150 objects
+ *   the backlog read                       1
+ *
+ * The whole pass, by that function: at most `DERIVATIVE_STORE_D1_CEILING` (650) D1 statements, a batch
+ * counted at its length, so also at most 650 of D1_QUERIES_PER_INVOCATION; and at most
+ * `DERIVATIVE_STORE_SUBREQUEST_CEILING` (1,500) subrequests by `derivativeStoreWorstCase()`. Tests hold
+ * both counts under their ceilings and measure real passes against them, and hold the D1 ceiling plus the
+ * heartbeat ledger's own four statements under the 800 at which the ledger reports a tick.
  *
  * The table counts each statement once. The D1 guard (`lib/d1-guard.ts`) retries a read refused by a
  * transient condition, and every retry is one more D1 query against D1_QUERIES_PER_INVOCATION: a

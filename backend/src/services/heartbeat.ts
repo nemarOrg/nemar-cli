@@ -6,7 +6,7 @@
  * INSIDE `guardD1Handlers`, so the D1 guard's per-invocation state and counts are in place:
  *  1. at the start, one `batch` writes the tick's row in `scheduled_tick_runs` and, when the registry
  *     knows the trigger, the trigger's own heartbeat (`tick-30m`, `tick-daily`, `tick-mesh`,
- *     `tick-import-release`) as `ok`.
+ *     `tick-import-release`, `tick-derivative-store`) as `ok`.
  *     It is sent and NOT awaited: a slow or hung ledger write never delays the jobs;
  *  2. the handler runs at once, inside the tick's `AsyncLocalStorage` (env, clock, the beats it starts);
  *  3. after the handler returns (or throws), one `ctx.waitUntil` waits for the start's write and every
