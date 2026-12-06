@@ -159,6 +159,35 @@ describe("admin users iam-cleanup --resolve", () => {
     expect(r.exitCode).toBe(1);
   });
 
+  test("--resolve with --all is a usage refusal, before any request", async () => {
+    const r = await cli.run([
+      "admin",
+      "users",
+      "iam-cleanup",
+      "--resolve",
+      String(OPEN.id),
+      "--all",
+      "--yes",
+    ]);
+    expect(cli.requests).toHaveLength(0);
+    expect(r.stderr).toContain("--resolve and --all cannot be combined");
+    expect(r.exitCode).toBe(1);
+  });
+
+  test("under --json a resolve that is not confirmed prints nothing on stdout", async () => {
+    const r = await cli.run([
+      "admin",
+      "users",
+      "iam-cleanup",
+      "--resolve",
+      String(OPEN.id),
+      "--json",
+    ]);
+    expect(cli.requests).toHaveLength(0);
+    expect(r.stdout).toBe("");
+    expect(r.exitCode).toBe(1);
+  });
+
   test("an id that is not a positive whole number is refused before any request", async () => {
     const r = await cli.run(["admin", "users", "iam-cleanup", "--resolve", "12abc", "--yes"]);
     expect(cli.requests).toHaveLength(0);
@@ -217,6 +246,19 @@ describe("admin users revoke: the 207 of a deferred IAM cleanup", () => {
     expect(r.stdout).toContain("record's id could not be read back");
     expect(r.stdout).not.toContain("Pending IAM cleanup record:");
     expect(r.stdout).toContain("list open cleanups with `nemar admin users iam-cleanup`");
+  });
+
+  test("an iam_cleanup that does not parse says the record could not be read, never undefined", async () => {
+    revokeReply = () =>
+      Response.json(
+        { ...revoke207(OPEN.id), iam_cleanup: { pending_id: "twelve" } },
+        { status: 207 },
+      );
+    const r = await cli.run(["admin", "users", "revoke", "iam-tester", "--yes"]);
+    expect(r.stdout).toContain("The pending IAM cleanup record could not be read from the answer.");
+    expect(r.stdout).toContain("list open cleanups with `nemar admin users iam-cleanup`");
+    expect(r.stdout + r.stderr).not.toContain("undefined");
+    expect(r.exitCode).toBe(0);
   });
 
   test("a full revoke prints no IAM cleanup lines", async () => {

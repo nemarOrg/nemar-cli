@@ -41,6 +41,7 @@ import {
   COLLABORATOR_GITHUB_STATES,
   COLLABORATOR_RECONCILE_DEFAULT_LIMIT,
   COLLABORATOR_RECONCILE_MAX_LIMIT,
+  COLLABORATOR_RECONCILE_SETTLED_OUTCOMES,
   type CollaboratorReconcileResponse,
 } from "../../shared/contract/collaborators.js";
 import {
@@ -73,6 +74,7 @@ import {
 } from "../../shared/contract/neurobagel-admin.js";
 import { UNPUBLISH_CACHE_NOTE } from "../../shared/contract/publication.js";
 import { weeklyAttention } from "../../shared/contract/weekly-attention.js";
+import { DATASET_ID_RE } from "../../shared/contract/zarr-index.js";
 import { isOpenNeuroTag } from "../../shared/openneuro-tag.js";
 import {
   checkedAfterDatasetId,
@@ -1302,7 +1304,7 @@ adminUsersCommand
       spinner.succeed(`Revoked access for ${label}`);
       // A 207: the account IS revoked and its IAM user could not be fully cleaned up. The server
       // stored one record of what is left; print its id and where the open records are listed.
-      if (res.iam_cleanup) printIamCleanupPending(res);
+      if (res.iam_cleanup !== undefined) printIamCleanupPending(res);
     } catch (error) {
       handleCommandError(error, spinner, "Failed to revoke user", {
         404: "User not found",
@@ -1313,11 +1315,19 @@ adminUsersCommand
 /** The IAM half of a revoke that answered 207. */
 function printIamCleanupPending(res: RevokeUserResponse): void {
   const iam = res.iam_cleanup;
-  if (!iam) return;
+  if (iam === undefined) return;
   console.log();
   console.log(chalk.yellow(res.warning ?? "User revoked with IAM cleanup pending"));
-  console.log(`  ${res.message}`);
+  if (res.message) console.log(`  ${res.message}`);
   if (res.security_impact) console.log(`  ${res.security_impact}`);
+  if (iam === null) {
+    // The answer named a pending cleanup in a shape this CLI cannot read: say so, invent nothing.
+    console.log(
+      chalk.yellow("  The pending IAM cleanup record could not be read from the answer."),
+    );
+    console.log(chalk.dim("  list open cleanups with `nemar admin users iam-cleanup`"));
+    return;
+  }
   console.log(`  IAM user: ${iam.aws_iam_username}  reason: ${iam.reason}`);
   console.log(
     iam.pending_id === null
@@ -10783,6 +10793,7 @@ const collaborationsCommand = new Command("collaborations")
   )
   .argument("<username>", "The account's NEMAR username")
   .option("--dataset <id>", "Only this dataset")
+  .option("--after <dataset_id>", "Start after this dataset (the 'next' command prints it)")
   .option(
     "--reinvite",
     "Renew invitations GitHub shows as expired or absent; sends nothing without --apply",
@@ -10795,7 +10806,7 @@ const collaborationsCommand = new Command("collaborations")
   .option("--json", "Output the server's answer as JSON instead of the table");
 addApplyOption(
   collaborationsCommand,
-  "Record the states GitHub shows; with --reinvite, also send the renewals (GitHub mails the invitee)",
+  "Record the state GitHub shows for every collaborator of the datasets read; with --reinvite, also re-invite this account (GitHub mails it)",
 );
 collaborationsCommand.addHelpText(
   "after",
@@ -10803,13 +10814,16 @@ collaborationsCommand.addHelpText(
 A dry run is the default: without --apply nothing is written and nothing is sent.
 
   (no flag)            read GitHub and print each grant's state; writes nothing
-  --apply              also record those states
+  --apply              also record the state GitHub shows, for every
+                       collaborator of each dataset read
   --reinvite           print what would be re-invited; sends nothing
-  --reinvite --apply   re-invite the expired and absent grants; GitHub mails the
-                       invitee once per invitation
+  --reinvite --apply   re-invite this account's expired and absent grants;
+                       GitHub mails the account once per invitation
 
-Exits 1 while 'remaining' is above zero or a repository could not be read, so
-the same command can be repeated until it exits 0.
+Datasets are read in dataset id order, --limit per call. While 'remaining' is
+above zero the command prints the next one to run, with --after; the pass is
+over when it prints none. It exits 0 only for the last batch of a clean pass:
+nothing remaining, every repository read, every grant settled.
 
 Examples:
   $ nemar admin users collaborations lovelace
@@ -10818,13 +10832,31 @@ Examples:
   $ nemar admin users collaborations lovelace --reinvite --apply --limit 50`,
 );
 
-/** The verdict a shell loop reads: done only when nothing was unavailable and nothing remains. */
-function collaborationsDone(res: CollaboratorReconcileResponse): boolean {
-  return res.unavailable.length === 0 && res.remaining === 0;
+const SETTLED_OUTCOMES: ReadonlySet<string> = new Set(COLLABORATOR_RECONCILE_SETTLED_OUTCOMES);
+
+/** The grants whose outcome is not settled, counted by outcome. */
+function unsettledOutcomes(res: CollaboratorReconcileResponse): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const g of res.grants) {
+    if (!SETTLED_OUTCOMES.has(g.outcome)) counts.set(g.outcome, (counts.get(g.outcome) ?? 0) + 1);
+  }
+  return counts;
 }
 
-function printCollaborations(res: CollaboratorReconcileResponse): void {
+/**
+ * The verdict a script reads: done only when nothing remains, every repository was read and every
+ * grant is settled.
+ */
+function collaborationsDone(res: CollaboratorReconcileResponse): boolean {
+  return res.unavailable.length === 0 && res.remaining === 0 && unsettledOutcomes(res).size === 0;
+}
+
+function printCollaborations(res: CollaboratorReconcileResponse, next: string | null): void {
   console.log();
+  // Why the call ended early comes first: an empty table under it is not "nothing matched".
+  if (res.stopped !== null) {
+    console.log(chalk.red(`Stopped early: ${res.stopped}`));
+  }
   if (!res.apply) {
     console.log(
       chalk.yellow(
@@ -10835,7 +10867,9 @@ function printCollaborations(res: CollaboratorReconcileResponse): void {
     );
   }
   if (res.grants.length === 0) {
-    console.log(chalk.dim("No collaborator grants matched."));
+    if (res.remaining === 0 && res.stopped === null) {
+      console.log(chalk.dim("No collaborator grants matched."));
+    }
   } else {
     const width = Math.max(7, ...res.grants.map((g) => g.dataset_id.length));
     const userWidth = Math.max(8, ...res.grants.map((g) => g.username.length));
@@ -10877,13 +10911,38 @@ function printCollaborations(res: CollaboratorReconcileResponse): void {
   if (res.stray_invitations > 0) {
     console.log(chalk.dim(`Invitations matching no collaborator record: ${res.stray_invitations}`));
   }
-  if (res.remaining > 0) {
+  const unsettled = unsettledOutcomes(res);
+  if (unsettled.size > 0) {
     console.log(
-      chalk.yellow(
-        `${res.remaining} dataset(s) remain: run the same command again while 'remaining' is above zero.`,
+      chalk.red(
+        `Not settled: ${[...unsettled].map(([outcome, n]) => `${outcome}=${n}`).join(" ")}`,
       ),
     );
   }
+  if (next !== null) {
+    console.log(chalk.yellow(`${res.remaining} dataset(s) remain. Next batch:`));
+    console.log(`  ${next}`);
+  }
+}
+
+/** The command that reads the next batch, or null when nothing remains. */
+function nextCollaborationsCommand(
+  username: string,
+  options: { dataset?: string; reinvite?: boolean; apply?: boolean },
+  limit: number,
+  res: CollaboratorReconcileResponse,
+): string | null {
+  if (res.remaining === 0) return null;
+  return [
+    "nemar admin users collaborations",
+    username,
+    ...(options.dataset !== undefined ? ["--dataset", options.dataset] : []),
+    ...(options.reinvite ? ["--reinvite"] : []),
+    ...(options.apply ? ["--apply"] : []),
+    "--limit",
+    String(limit),
+    ...(res.next_after !== null ? ["--after", res.next_after] : []),
+  ].join(" ");
 }
 
 collaborationsCommand.action(
@@ -10891,12 +10950,18 @@ collaborationsCommand.action(
     username: string,
     options: {
       dataset?: string;
+      after?: string;
       reinvite?: boolean;
       apply?: boolean;
       limit: string;
       json?: boolean;
     },
   ) => {
+    if (options.after !== undefined && !DATASET_ID_RE.test(options.after)) {
+      console.error(chalk.red(`Invalid --after '${options.after}': give a dataset id`));
+      markReportedExit();
+      process.exit(1);
+    }
     // Checked before anything else: a bad bound is refused before any request is made.
     const limit = /^[0-9]+$/.test(options.limit) ? Number.parseInt(options.limit, 10) : Number.NaN;
     if (!Number.isInteger(limit) || limit < 1 || limit > COLLABORATOR_RECONCILE_MAX_LIMIT) {
@@ -10925,12 +10990,28 @@ collaborationsCommand.action(
         reinvite,
         apply,
         limit,
+        ...(options.after !== undefined ? { after: options.after } : {}),
       });
       spinner.stop();
     } catch (err) {
       spinner.fail("Collaborator reconcile failed");
       console.error(chalk.red(errorDetail(err)));
-      if (isRefusal(err)) markReportedExit();
+      if (isRefusal(err)) {
+        // The route refuses before it reads or sends anything.
+        markReportedExit();
+      } else if (apply && reinvite) {
+        // No answer arrived, so nobody here knows how far the call got.
+        console.error(
+          chalk.yellow(
+            "The outcome is unknown: invitations may have been sent before the call failed.",
+          ),
+        );
+        console.error(
+          chalk.yellow(
+            `A dry run shows what GitHub has now: nemar admin users collaborations ${username}`,
+          ),
+        );
+      }
       process.exit(1);
       return;
     }
@@ -10945,7 +11026,7 @@ collaborationsCommand.action(
       console.log(JSON.stringify(res, null, 2));
       return;
     }
-    printCollaborations(res);
+    printCollaborations(res, nextCollaborationsCommand(username, options, limit, res));
   },
 );
 
@@ -11020,6 +11101,11 @@ function serverRefusal(err: unknown): string {
 iamCleanupCommand.action(
   async (options: { all?: boolean; resolve?: string; yes?: boolean; json?: boolean }) => {
     if (options.resolve !== undefined) {
+      if (options.all) {
+        console.error(chalk.red("--resolve and --all cannot be combined: --all is for the list"));
+        markReportedExit();
+        process.exit(1);
+      }
       const raw = options.resolve;
       const id = /^[1-9][0-9]{0,14}$/.test(raw) ? Number.parseInt(raw, 10) : Number.NaN;
       if (!Number.isInteger(id)) {
@@ -11038,13 +11124,19 @@ iamCleanupCommand.action(
       }
       if (!requireAuth()) return;
       if (!options.yes) {
-        console.log(chalk.yellow(IAM_CLEANUP_ATTESTATION));
-        const answer = await confirm(
-          `Record that the IAM cleanup of record ${id} was done by hand?`,
-          options,
-        );
-        if (answer !== "confirmed") {
-          console.log(chalk.dim("Cancelled; nothing was recorded."));
+        // The question and its answer go to stderr, so stdout holds the JSON or nothing.
+        console.error(chalk.yellow(IAM_CLEANUP_ATTESTATION));
+        const prompt = inquirer.createPromptModule({ output: process.stderr });
+        const { confirmed } = await prompt<{ confirmed: boolean }>([
+          {
+            type: "confirm",
+            name: "confirmed",
+            message: `Record that the IAM cleanup of record ${id} was done by hand?`,
+            default: false,
+          },
+        ]);
+        if (!confirmed) {
+          console.error(chalk.dim("Cancelled; nothing was recorded."));
           return;
         }
       }

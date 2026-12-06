@@ -21,10 +21,11 @@ import {
 } from "../../../shared/contract/collaborators.js";
 import {
   type IamCleanupListResponse,
-  type IamCleanupReason,
   type IamCleanupResolveResponse,
+  type IamCleanupRevokePending,
   iamCleanupListResponseSchema,
   iamCleanupResolveResponseSchema,
+  iamCleanupRevokePendingSchema,
 } from "../../../shared/contract/iam-cleanup.js";
 import {
   type AccountKind,
@@ -243,33 +244,45 @@ export async function approveUserById(id: number): Promise<ApproveResponse> {
 }
 
 /**
- * Revoke a user's access (admin only)
- */
-/**
  * The answer to a revoke. A 207 (the account IS revoked, and its IAM user could not be fully cleaned
- * up) adds `iam_cleanup`, whose `pending_id` is the record listed by `GET /admin/users/iam-cleanup`;
- * it is null when the record's id could not be read back. Only the fields the CLI prints are typed.
+ * up) adds `iam_cleanup`, parsed with the contract's schema: its `pending_id` is the record listed by
+ * `GET /admin/users/iam-cleanup`. `iam_cleanup` is null when the answer carried one that does not
+ * parse, and absent when it carried none.
  */
 export interface RevokeUserResponse {
-  message: string;
+  message?: string;
   warning?: string;
   security_impact?: string;
-  iam_cleanup?: {
-    success: boolean;
-    reason: IamCleanupReason;
-    pending_id: number | null;
-    aws_iam_username: string;
-  };
+  iam_cleanup?: IamCleanupRevokePending | null;
 }
 
+/** Read a revoke's answer; only `iam_cleanup` is checked against a schema. */
+function readRevokeResponse(raw: Record<string, unknown>): RevokeUserResponse {
+  const text = (key: string) => (typeof raw[key] === "string" ? (raw[key] as string) : undefined);
+  const res: RevokeUserResponse = {
+    message: text("message"),
+    warning: text("warning"),
+    security_impact: text("security_impact"),
+  };
+  if (raw.iam_cleanup !== undefined) {
+    const parsed = iamCleanupRevokePendingSchema.safeParse(raw.iam_cleanup);
+    res.iam_cleanup = parsed.success ? parsed.data : null;
+  }
+  return res;
+}
+
+/**
+ * Revoke a user's access (admin only)
+ */
 export async function revokeUser(username: string): Promise<RevokeUserResponse> {
-  return request<RevokeUserResponse>(
+  const raw = await request<Record<string, unknown>>(
     `/admin/revoke/${username}`,
     {
       method: "POST",
     },
     true,
   );
+  return readRevokeResponse(raw);
 }
 
 /**
@@ -280,13 +293,14 @@ export async function revokeUser(username: string): Promise<RevokeUserResponse> 
  * has to be able to take it back from them.
  */
 export async function revokeUserById(id: number): Promise<RevokeUserResponse> {
-  return request<RevokeUserResponse>(
+  const raw = await request<Record<string, unknown>>(
     `/admin/revoke/by-id/${id}`,
     {
       method: "POST",
     },
     true,
   );
+  return readRevokeResponse(raw);
 }
 
 /**
