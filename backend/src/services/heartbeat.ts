@@ -165,9 +165,30 @@ export function errorWord(err: unknown): string {
 const ERROR_DETAIL_MESSAGE_LIMIT = 200;
 
 /**
+ * What a log line must not repeat, each with what replaces it. Shapes, not a proof: a credential in
+ * a form not listed here would pass.
+ */
+const CREDENTIAL_SHAPES: readonly [RegExp, string][] = [
+  // An Authorization value. `token` only before 16 or more credential characters, so prose survives.
+  [/\b(Bearer|Basic)\s+\S+/gi, "$1 [redacted]"],
+  [/\btoken\s+[A-Za-z0-9._~+/=-]{16,}/gi, "token [redacted]"],
+  // A GitHub token, wherever it starts (`_` before it is not a boundary that exempts it).
+  [/(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, "[redacted]"],
+  // A JSON Web Token: three base64url segments, the first a JSON object.
+  [/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]"],
+  // The user and password of a URL.
+  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[redacted]@"],
+  // A signed URL's query values.
+  [
+    /(?<![A-Za-z0-9])(X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|sig|signature|token|access_token)=[^&\s]+/gi,
+    "$1=[redacted]",
+  ],
+];
+
+/**
  * A rejection for a LOG line, never for the ledger (`last_error` stays {@link errorWord}'s one word):
- * the word, then the error's message on one line, cut to 200 characters, with anything shaped like a
- * GitHub token or a `Bearer` credential replaced by `[redacted]`. Only the word when there is no
+ * the word, then the error's message on one line, cut to 200 characters, with every shape in
+ * {@link CREDENTIAL_SHAPES} replaced by `[redacted]` before the cut. Only the word when there is no
  * string message. The class name alone could not say which call a `TypeError` came from.
  */
 export function errorDetail(err: unknown): string {
@@ -181,9 +202,7 @@ export function errorDetail(err: unknown): string {
     message = undefined;
   }
   if (typeof message !== "string") return word;
-  const line = message
-    .replace(/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, "[redacted]")
-    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+  const line = CREDENTIAL_SHAPES.reduce((text, [shape, to]) => text.replace(shape, to), message)
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, ERROR_DETAIL_MESSAGE_LIMIT);
