@@ -170,6 +170,11 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // the first matching handler in registration order (pinned below).
   "GET /users/duplicates": 1,
   "POST /users/:id/clear-identity-conflict": 1,
+  // #1267: the records of an IAM cleanup that a revoke or a delete could not finish, and an owner's
+  // resolve of one (ownerMiddleware plus the handler). `/users/iam-cleanup` is reachable only
+  // registered before `GET /users/:username`, like the duplicate report (pinned below).
+  "GET /users/iam-cleanup": 1,
+  "POST /users/iam-cleanup/:id/resolve": 2,
   // ADR 0096: one account's details and an admin edit of it, keyed by id because
   // a web/ORCID account has no username. The PATCH is a single handler on
   // purpose: owner-only applies to three of its eight fields, so the
@@ -419,6 +424,16 @@ describe("admin route inventory", () => {
     expect(dup).toBeLessThan(byUsername);
   });
 
+  // The same for the IAM cleanup records (#1267): `:username` would match "iam-cleanup" and 404.
+  test("GET /users/iam-cleanup is registered BEFORE GET /users/:username", () => {
+    const paths = adminRoutes.routes.map((r) => `${r.method} ${r.path}`);
+    const records = paths.indexOf("GET /users/iam-cleanup");
+    const byUsername = paths.indexOf("GET /users/:username");
+    expect(records).toBeGreaterThanOrEqual(0);
+    expect(byUsername).toBeGreaterThanOrEqual(0);
+    expect(records).toBeLessThan(byUsername);
+  });
+
   // `GET /repulls/switches` is reachable only registered before `GET /repulls/:id`, for the reason
   // the duplicate report above gives: `:id` would match "switches" first and answer 400.
   test("GET /repulls/switches is registered before GET /repulls/:id", () => {
@@ -449,7 +464,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(295);
+    expect(adminRoutes.routes.length).toBe(298);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware
