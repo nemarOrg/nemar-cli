@@ -30,25 +30,31 @@ const IAM_ENDPOINT = "https://iam.amazonaws.com";
  * runtime has no `process.env`; read at call time so a helper can install it after this module
  * has loaded).
  *
- * The override is honored ONLY for a plain-http loopback address (127.0.0.1, localhost or [::1]).
- * Anything else is ignored, so the owner credentials these calls are signed with can never be sent
- * to another host by a stray value. Nothing in a deployed Worker sets a `globalThis` property, and
- * NO wrangler var or secret named `NEMAR_IAM_API_URL` may exist (`backend/test/iam-endpoint-seam.test.ts`
- * reads the wrangler files for the name): a binding would not be read here anyway, and its presence
- * would only suggest that it is.
+ * The override is accepted ONLY as a plain-http loopback address (127.0.0.1, localhost or [::1]).
+ * Any other value THROWS: the calls are signed with the owner's credentials, so they are never sent
+ * to a host a stray value names, and they never fall back to real IAM behind a value that says
+ * "somewhere else" either. The throw is raised where the request would be made, inside each step of
+ * `revokeUserIamAccess`, so it surfaces as that step's failure and the cleanup is recorded as owed.
+ *
+ * Nothing in a deployed Worker sets a `globalThis` property, and NO wrangler var or secret named
+ * `NEMAR_IAM_API_URL` may exist (`backend/test/iam-endpoint-seam.test.ts` reads the wrangler files
+ * for the name): a binding would not be read here anyway, and its presence would only suggest that
+ * it is.
  */
 export function IAM_API(): string {
   const override = (globalThis as { NEMAR_IAM_API_URL?: unknown }).NEMAR_IAM_API_URL;
-  if (typeof override !== "string") return IAM_ENDPOINT;
+  if (override === undefined) return IAM_ENDPOINT;
+  const refused = new Error("NEMAR_IAM_API_URL is set and is not a plain-http loopback address");
+  if (typeof override !== "string") throw refused;
   let url: URL;
   try {
     url = new URL(override);
   } catch {
-    return IAM_ENDPOINT;
+    throw refused;
   }
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
   if (url.protocol !== "http:" || !loopback || url.username !== "" || url.password !== "") {
-    return IAM_ENDPOINT;
+    throw refused;
   }
   return url.origin;
 }

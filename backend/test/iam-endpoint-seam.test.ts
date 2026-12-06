@@ -3,8 +3,10 @@
  *
  * `NEMAR_IAM_API_URL` on `globalThis` points them at a local stand-in. Those calls are signed with
  * the owner's AWS credentials, so the override must be unable to send them anywhere but this
- * machine: it is honored for a plain-http loopback address and ignored for everything else. And no
- * Worker configuration may carry the name, so nobody is led to think a deployed Worker reads it.
+ * machine: it is accepted as a plain-http loopback address and REFUSED, with a throw, as anything
+ * else. Refused and not ignored: a value that says "somewhere else" must never quietly become a call
+ * to real IAM either. And no Worker configuration may carry the name, so nobody is led to think a
+ * deployed Worker reads it.
  *
  * CI TIER: unit-pure. Offline: it calls one pure function and reads the wrangler files from disk.
  */
@@ -42,7 +44,7 @@ describe("IAM_API", () => {
     }
   });
 
-  test("ignores everything that is not a plain-http loopback address", () => {
+  test("throws for everything that is not a plain-http loopback address", () => {
     for (const value of [
       "https://iam.example.com",
       "http://iam.example.com",
@@ -63,8 +65,21 @@ describe("IAM_API", () => {
       { href: "http://127.0.0.1:4010" },
     ]) {
       g.NEMAR_IAM_API_URL = value;
-      expect(IAM_API()).toBe(REAL);
+      expect(() => IAM_API()).toThrow("NEMAR_IAM_API_URL is set and is not a plain-http loopback");
     }
+  });
+
+  test("the refusal does not repeat the value it refused", () => {
+    g.NEMAR_IAM_API_URL = "http://user:hunter2@iam.example.com";
+    let message = "";
+    try {
+      IAM_API();
+    } catch (err) {
+      message = String(err);
+    }
+    expect(message).toContain("NEMAR_IAM_API_URL");
+    expect(message).not.toContain("hunter2");
+    expect(message).not.toContain("example.com");
   });
 });
 
