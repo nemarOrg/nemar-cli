@@ -54,7 +54,11 @@ export type RemoteInventory =
  * How an opened remote lists its content, with the credentials current at the time of asking (a
  * lease can be renewed between the copy and the listing). A remote that needs none ignores them.
  */
-export type ListInventory = (credentials: S3Credentials | undefined) => Promise<RemoteInventory>;
+export type ListInventory = (
+  credentials: S3Credentials | undefined,
+  /** Told after each page that was read, with its number, so a long listing is not silent. */
+  onPage?: (page: number) => void,
+) => Promise<RemoteInventory>;
 
 /** Keys asked for per page: S3's maximum. */
 const PAGE_MAX_KEYS = 1000;
@@ -98,6 +102,11 @@ type Page = { entries: Array<[string, number]>; next: string | null } | { error:
 /** One ListObjectsV2 answer: its objects and the token of the next page, or why it is unusable. */
 function parsePage(body: string): Page {
   if (!body.includes("<ListBucketResult")) return { error: "the answer is not a bucket listing" };
+  // Both are required, not optional: the closing tag is what says the body arrived whole, and
+  // the count is what the entries read below are held against. S3 sends both on every page.
+  if (!/<\/ListBucketResult>\s*$/.test(body)) {
+    return { error: "the answer does not end as a bucket listing does" };
+  }
   const truncated = /<IsTruncated>(true|false)<\/IsTruncated>/.exec(body)?.[1];
   if (truncated === undefined) return { error: "the answer does not say whether it is complete" };
   const encoded = /<EncodingType>url<\/EncodingType>/.test(body);
@@ -117,7 +126,8 @@ function parsePage(body: string): Page {
     entries.push([key, size]);
   }
   const keyCount = /<KeyCount>(\d+)<\/KeyCount>/.exec(body)?.[1];
-  if (keyCount !== undefined && Number(keyCount) !== entries.length) {
+  if (keyCount === undefined) return { error: "the answer does not say how many entries it holds" };
+  if (Number(keyCount) !== entries.length) {
     return {
       error: `the answer says it holds ${keyCount} entries and ${entries.length} could be read`,
     };
@@ -137,7 +147,8 @@ function parsePage(body: string): Page {
  *
  * `unavailable` when: there are no credentials; `expectedPrefix` is given and is not `prefix`; a
  * page has no usable answer; a page is not a listing, is cut short without a next token, repeats a
- * token, disagrees with its own count, or names a key outside the prefix or a key already listed;
+ * token, has no count or closing tag, disagrees with its own count, or names a key outside the
+ * prefix or a key already listed;
  * or there are more than {@link INVENTORY_MAX_PAGES} pages.
  *
  * A page is tried up to three times, with a bounded wait, only when the failure can pass: no
@@ -165,6 +176,9 @@ export async function listS3Inventory(args: {
   /** The waits between tries; a test shortens them. */
   retryWaitsMs?: readonly number[];
   maxPages?: number;
+  /** The most bytes one page may hold; a test lowers it. */
+  maxPageBytes?: number;
+  onPage?: (page: number) => void;
 }): Promise<RemoteInventory> {
   const prefix = withSlash(args.prefix);
   if (prefix === "/") return unavailable("the listing has no prefix to ask for");
@@ -208,7 +222,7 @@ export async function listS3Inventory(args: {
 
     let body: string | null = null;
     for (let attempt = 1; body === null; attempt++) {
-      const got = await signedGet(client, url, PAGE_MAX_BYTES, timeoutMs);
+      const got = await signedGet(client, url, args.maxPageBytes ?? PAGE_MAX_BYTES, timeoutMs);
       if (!("error" in got)) {
         if (got.status !== 200) return unavailable(`page ${page}: HTTP ${got.status}`);
         body = got.body;
@@ -236,6 +250,7 @@ export async function listS3Inventory(args: {
       if (sizes.has(name)) return unavailable(`page ${page}: a key is listed twice`);
       sizes.set(name, size);
     }
+    args.onPage?.(page);
     if (parsed.next === null) return { status: "listed", sizes, pages: page };
     if (seenTokens.has(parsed.next)) {
       return unavailable(`page ${page}: the next-page token repeats`);
@@ -253,7 +268,7 @@ export function s3Inventory(target: {
   expectedPrefix?: string;
   testEndpoint?: string;
 }): ListInventory {
-  return (credentials) => listS3Inventory({ ...target, credentials });
+  return (credentials, onPage) => listS3Inventory({ ...target, credentials, onPage });
 }
 
 /** One annexed file whose object is at the remote at another size than its key declares. */
@@ -268,7 +283,10 @@ export interface WrongSizeFile {
 export interface SizeCheck {
   /** Files whose key declares a size and whose object (or complete chunk set) has it. */
   checked: number;
-  /** Files whose key declares no size and whose object is listed: present, size not checkable. */
+  /**
+   * Files whose object is listed and whose key gives the size rule no size to compare (a key
+   * with no size field, or one the rule does not read a size from): present, size not checked.
+   */
   unsized: number;
   /** Files whose object is listed at another size, shorter or longer. */
   wrongSize: WrongSizeFile[];
@@ -278,8 +296,8 @@ export interface SizeCheck {
 
 /**
  * Every annexed file (`path -> key`) against a COMPLETE listing, by the one size rule. Absence and
- * a wrong size are separate verdicts; a key with no size field that is listed cannot be checked
- * and counts as `unsized`. Objects in the listing that are no annexed key of this tree (the
+ * a wrong size are separate verdicts; a listed key the size rule reads no size from cannot be
+ * checked and counts as `unsized`. Objects in the listing that are no annexed key of this tree (the
  * `annex-uuid` marker, other versions' keys) are not looked at. Pure.
  */
 export function checkSizes(

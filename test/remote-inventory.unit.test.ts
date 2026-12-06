@@ -288,18 +288,26 @@ describe("listS3Inventory against answers S3 should never give", () => {
   const PREFIX = "nm099980/objects/";
   const entry = (key: string, size: number | string) =>
     `<Contents><Key>${key}</Key><Size>${size}</Size></Contents>`;
-  const page = (inner: string, truncated: boolean, token?: string, count?: number) =>
-    `<?xml version="1.0"?><ListBucketResult><Prefix>${PREFIX}</Prefix>${count === undefined ? "" : `<KeyCount>${count}</KeyCount>`}<EncodingType>url</EncodingType><IsTruncated>${truncated}</IsTruncated>${token ? `<NextContinuationToken>${token}</NextContinuationToken>` : ""}${inner}</ListBucketResult>`;
+  /** A page; `count` defaults to the entries in `inner`, and `null` leaves `KeyCount` out. */
+  const page = (inner: string, truncated: boolean, token?: string, count?: number | null) => {
+    const n = count === undefined ? (inner.match(/<Contents>/g) ?? []).length : count;
+    return `<?xml version="1.0"?><ListBucketResult><Prefix>${PREFIX}</Prefix>${n === null ? "" : `<KeyCount>${n}</KeyCount>`}<EncodingType>url</EncodingType><IsTruncated>${truncated}</IsTruncated>${token ? `<NextContinuationToken>${token}</NextContinuationToken>` : ""}${inner}</ListBucketResult>`;
+  };
 
   /** Ask a scripted server that answers the nth request with the nth response. */
-  async function scripted(responses: Array<Response | string>, maxPages?: number) {
+  async function scripted(
+    responses: Array<Response | string>,
+    extra: Partial<Parameters<typeof listS3Inventory>[0]> = {},
+    delayMs = 0,
+  ) {
     let n = 0;
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch() {
+      async fetch() {
         const next = responses[Math.min(n, responses.length - 1)] as Response | string;
         n += 1;
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
         return typeof next === "string"
           ? new Response(next, { headers: { "content-type": "application/xml" } })
           : next.clone();
@@ -314,7 +322,7 @@ describe("listS3Inventory against answers S3 should never give", () => {
         testEndpoint: `http://127.0.0.1:${server.port}`,
         retryWaitsMs: [1, 1],
         timeoutMs: 2000,
-        ...(maxPages === undefined ? {} : { maxPages }),
+        ...extra,
       });
       return { got, requests: n };
     } finally {
@@ -357,8 +365,25 @@ describe("listS3Inventory against answers S3 should never give", () => {
     ["not a bucket listing", ["<html>ok</html>"], "page 1: the answer is not a bucket listing"],
     [
       "no statement of completeness",
-      [`<ListBucketResult>${entry(`${PREFIX}${KEY_A}`, 4096)}</ListBucketResult>`],
+      [
+        `<ListBucketResult><KeyCount>1</KeyCount>${entry(`${PREFIX}${KEY_A}`, 4096)}</ListBucketResult>`,
+      ],
       "page 1: the answer does not say whether it is complete",
+    ],
+    [
+      "no count of its entries",
+      [page(entry(`${PREFIX}${KEY_A}`, 4096), false, undefined, null)],
+      "page 1: the answer does not say how many entries it holds",
+    ],
+    [
+      "a body that stops before the closing tag",
+      [page(entry(`${PREFIX}${KEY_A}`, 4096), false).replace("</ListBucketResult>", "")],
+      "page 1: the answer does not end as a bucket listing does",
+    ],
+    [
+      "a listing answered 206, not 200",
+      [new Response(page(entry(`${PREFIX}${KEY_A}`, 4096), false), { status: 206 })],
+      "page 1: HTTP 206",
     ],
     [
       "a count that disagrees with the entries",
@@ -397,6 +422,44 @@ describe("listS3Inventory against answers S3 should never give", () => {
       expect(got).toEqual({ status: "unavailable", reason });
     });
   }
+
+  test("no answer within the time allowed is tried three times, then unavailable", async () => {
+    const { got, requests } = await scripted(
+      [page(entry(`${PREFIX}${KEY_A}`, 4096), false)],
+      { timeoutMs: 40 },
+      400,
+    );
+    expect(got).toEqual({
+      status: "unavailable",
+      reason: "page 1: no answer within 40 ms, after 3 tries",
+    });
+    expect(requests).toBe(3);
+  });
+
+  test("a page larger than the cap is unavailable, asked once", async () => {
+    const big = Array.from({ length: 50 }, (_, i) => entry(`${PREFIX}SHA256E-s1--k${i}`, 1)).join(
+      "",
+    );
+    const { got, requests } = await scripted([page(big, false)], { maxPageBytes: 512 });
+    expect(got).toEqual({
+      status: "unavailable",
+      reason: "page 1: the answer is larger than 512 bytes",
+    });
+    expect(requests).toBe(1);
+  });
+
+  test("each page read is reported, in order", async () => {
+    const pages: number[] = [];
+    const { got } = await scripted(
+      [
+        page(entry(`${PREFIX}${KEY_A}`, 4096), true, "t1"),
+        page(entry(`${PREFIX}${KEY_B}`, 3000), false),
+      ],
+      { onPage: (n) => pages.push(n) },
+    );
+    expect(got.status).toBe("listed");
+    expect(pages).toEqual([1, 2]);
+  });
 
   test("a redirect is asked once, and a server that never completes stops at the page limit", async () => {
     const redirect = await scripted([
