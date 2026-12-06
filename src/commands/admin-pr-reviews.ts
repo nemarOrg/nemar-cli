@@ -63,7 +63,7 @@ import {
 import { getCurrentUser } from "../lib/api/auth.js";
 import { ApiError, errorDetail } from "../lib/api/errors.js";
 import { openInBrowser } from "../lib/browser.js";
-import { getConfigDir, isAuthenticated } from "../lib/config.js";
+import { getConfigDir } from "../lib/config.js";
 import { confirm } from "../lib/confirm.js";
 import { dlog, markReportedExit } from "../lib/debug-log.js";
 import {

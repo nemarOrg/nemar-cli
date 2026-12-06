@@ -17,7 +17,7 @@ import { requestUploadCredentials } from "../lib/api/data.js";
 import { createDataset, finalizeDataset } from "../lib/api/datasets.js";
 import { ApiError } from "../lib/api/errors.js";
 import { SANDBOX_ATTESTATION } from "../lib/attestation.js";
-import { deleteConfig, getConfig, isAuthenticated, setConfig } from "../lib/config.js";
+import { deleteConfig, getConfig, setConfig } from "../lib/config.js";
 import {
   type ConfirmOptions,
   NO_DESCRIPTION,
