@@ -19,7 +19,7 @@
  * CI TIER: process. It spawns bash, git, jq and ssh-keygen, and reaches no network.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -32,6 +32,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
+
+// Each case builds a repository and runs the script once or twice; the 5 s default is too short
+// on a loaded machine.
+setDefaultTimeout(30_000);
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const SCRIPT = join(ROOT, "scripts/ci/sign-deploy-tag.sh");
@@ -287,7 +291,7 @@ describe("a configured key signs the release's deploy tag", () => {
     const again = run(rel, env);
     expect(again.code).toBe(0);
     expect(again.out).toContain(
-      `::notice::deploy/v1.2.3 is already on origin, on v1.2.3's commit ${rel.strip}; nothing to sign.`,
+      `::notice::deploy/v1.2.3 is already on origin, on v1.2.3's commit ${rel.strip}, signed by the CI key; nothing to sign.`,
     );
     expect(refs(rel)).toBe(after);
   });
@@ -302,6 +306,11 @@ describe("a configured key signs the release's deploy tag", () => {
       DEPLOY_SIGNING_PUBKEY: ci.pub,
     });
     expect(r.code).toBe(0);
+    // CI cannot see the host's anchor, so it says only that the key is not its own.
+    expect(r.out).toContain(
+      `::notice::deploy/v1.2.3 is already on origin, on v1.2.3's commit ${rel.strip}, signed by another key (the owner's, if the host's anchor lists it); nothing to sign.`,
+    );
+    expect(r.out).not.toContain("signed by the CI key");
     expect(refs(rel)).toBe(before);
     expect(verifies(rel, "deploy/v1.2.3", other.pub)).toBe(true);
   });
@@ -335,6 +344,8 @@ describe("anything short of a verified tag pushes nothing", () => {
     DEPLOY_SIGNING_PUBKEY: ci.pub,
   });
 
+  const HOST_REFUSES = "is not an SSH-signed tag object naming that commit and that tag";
+
   describe("a deploy tag of that name that the host would not take this release from", () => {
     test("a signed tag on another commit names both commits", () => {
       const rel = release("exists-other-commit", "1.2.3");
@@ -361,12 +372,35 @@ describe("anything short of a verified tag pushes nothing", () => {
     test("a lightweight tag on the release's own commit", () => {
       const rel = release("exists-light-same", "1.2.3");
       originTag(rel, "deploy/v1.2.3", rel.strip);
-      refused(
-        "exists-light-same",
-        rel,
-        full(rel),
-        "is a lightweight, unsigned tag the host refuses",
+      refused("exists-light-same", rel, full(rel), HOST_REFUSES);
+    });
+
+    test("an annotated tag without a signature on the release's commit", () => {
+      const rel = release("exists-unsigned", "1.2.3");
+      sh(["git", "tag", "-a", "deploy/v1.2.3", rel.strip, "-m", "by hand, unsigned"], rel.origin);
+      expect(sh(["git", "cat-file", "-t", "refs/tags/deploy/v1.2.3"], rel.origin)).toBe("tag");
+      refused("exists-unsigned", rel, full(rel), HOST_REFUSES);
+    });
+
+    test("a signed tag of the release tag object, not of its commit", () => {
+      const rel = release("exists-nested", "1.2.3");
+      originTag(rel, "deploy/v1.2.3", "refs/tags/v1.2.3", ci.file);
+      // Signed by the CI key itself, and it peels to the release's commit: only the header's
+      // `type` says the host will refuse it.
+      expect(sh(["git", "rev-parse", "deploy/v1.2.3^{commit}"], rel.origin)).toBe(rel.strip);
+      expect(sh(["git", "cat-file", "tag", "refs/tags/deploy/v1.2.3"], rel.origin)).toContain(
+        "\ntype tag\n",
       );
+      refused("exists-nested", rel, full(rel), HOST_REFUSES);
+    });
+
+    test("a signed tag object made under another name", () => {
+      const rel = release("exists-renamed", "1.2.3");
+      originTag(rel, "deploy/v1.2.2", rel.strip, ci.file);
+      const obj = sh(["git", "rev-parse", "refs/tags/deploy/v1.2.2"], rel.origin);
+      sh(["git", "update-ref", "refs/tags/deploy/v1.2.3", obj], rel.origin);
+      sh(["git", "tag", "-d", "deploy/v1.2.2"], rel.origin);
+      refused("exists-renamed", rel, full(rel), HOST_REFUSES);
     });
   });
 
@@ -386,12 +420,65 @@ describe("anything short of a verified tag pushes nothing", () => {
       const rel = release("above-existing", "1.10.0");
       originTag(rel, "deploy/v1.9.0", rel.merge, other.file);
       originTag(rel, "deploy/v1.9.10", rel.merge, other.file);
-      // Not a deploy version, so it is not compared.
+      // Nine digits is the widest field, and it compares as a number.
+      originTag(rel, "deploy/v0.999999999.999999999", rel.merge);
+      // Not deploy versions, to the host or here, so they are not compared.
       originTag(rel, "deploy/v9.9.9-rc1", rel.merge, other.file);
+      originTag(rel, "deploy/v9.9", rel.merge);
+      originTag(rel, "deploy/v9.9.9/x", rel.merge);
       const r = run(rel, full(rel));
       expect(r.out).toContain("::notice::Signed and pushed deploy/v1.10.0");
       expect(r.code).toBe(0);
       expect(sh(["git", "rev-parse", "deploy/v1.10.0^{commit}"], rel.origin)).toBe(rel.strip);
+    });
+  });
+
+  describe("names on origin that stop every run until the owner clears them", () => {
+    test("a higher deploy name pushed by anyone, even lightweight and unsigned", () => {
+      const rel = release("higher-lightweight", "1.2.3");
+      originTag(rel, "deploy/v2.0.0", rel.merge);
+      refused(
+        "higher-lightweight",
+        rel,
+        full(rel),
+        "deploy/v2.0.0 is already on origin and deploy/v1.2.3 is not above it",
+      );
+    });
+
+    test("the same version under a name with a leading zero, as the host reads it", () => {
+      const rel = release("leading-zero-alias", "1.2.3");
+      originTag(rel, "deploy/v01.2.3", rel.merge);
+      refused(
+        "leading-zero-alias",
+        rel,
+        full(rel),
+        "deploy/v01.2.3 is already on origin and deploy/v1.2.3 is not above it",
+      );
+    });
+
+    test.each([
+      ["a field that wraps shell arithmetic", "deploy/v18446744073709551617.0.0"],
+      ["a ten-digit field", "deploy/v0.1234567890.0"],
+      ["ten digits that are only zeros and a one", "deploy/v0.0.0000000001"],
+    ])("%s is refused by name, not compared", (name, tag) => {
+      const rel = release(`oversize-${name.replaceAll(/[^a-z]/g, "-")}`, "1.2.3");
+      originTag(rel, tag, rel.merge);
+      refused(
+        name,
+        rel,
+        full(rel),
+        `${tag} is on origin and has a version field of more than nine digits`,
+      );
+    });
+
+    test("a release version with a ten-digit field", () => {
+      const rel = release("oversize-release", "1234567890.0.0");
+      refused(
+        "oversize-release",
+        rel,
+        full(rel),
+        "Version 1234567890.0.0 has a field of more than nine digits or with a leading zero",
+      );
     });
   });
 
