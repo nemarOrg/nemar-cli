@@ -5,7 +5,8 @@
  * has been NULL by design since migration 0026. 16 of them have a full name on
  * the row, 3 have a given name only, and 18 have never verified their inbox.
  * This sweep gives the 16 a handle derived from their own name and lists the 3
- * for a human. It sends no mail to anyone.
+ * for a human. It sends no mail to anyone (ADR "No admin sweep mails an
+ * account").
  *
  * Real engine: bun:sqlite behind realD1 with every migration applied, the real
  * admin router (authMiddleware + adminMiddleware, real hashed tokens), real zod
@@ -221,7 +222,7 @@ describe("backfill-usernames: apply", () => {
       .query<{ details: string | null }, [string]>("SELECT details FROM audit_log WHERE action = ?")
       .all("usernames_backfilled");
     expect(audit).toHaveLength(1);
-    // Exactly these keys: the batch record no longer carries a mail count.
+    // Exactly these keys: the batch record carries no mail count.
     expect(JSON.parse(audit[0].details ?? "{}")).toEqual({ assigned: 1, user_ids: [id] });
 
     // And the PER-ROW event, which is the same action the three sign-in doors
@@ -395,8 +396,8 @@ describe("backfill-usernames: sends no mail", () => {
     ["production", prodEnv],
   ] as const) {
     test(`${label}: an unverified web account with a username and no code is not mailed`, async () => {
-      // The population the route used to re-mail on every --apply: a web
-      // account holding a username, an unproven inbox and no live code.
+      // A web account holding a username, an unproven inbox and no live code:
+      // the run must leave it without a new code and without a message.
       seedNamedButUnverified("named@nemar.test", "alovelace");
       const before = allCodes();
 

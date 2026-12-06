@@ -20,13 +20,13 @@
  *
  * SAFETY (the shared dev/prod users table, AGENTS.md). One external effect:
  * a credential-free GET against ORCID's PUBLIC record API, only for rows whose
- * own name columns are empty. The route SENDS NO MAIL, to anyone, with or
- * without `apply`: it used to mail a verification code to every unverified web
- * account holding a username, and because a code lives ten minutes every later
- * `--apply` mailed the same people again. A person with an unverified address
- * asks for a code themselves, from the dashboard or the CLI, when they can use
- * it. No GitHub work is dispatched, no DOI is touched, and the only writes are
- * `users.username` on rows that had none, plus their audit rows.
+ * own name columns are empty. The route sends no mail, to anyone, with or
+ * without `apply` (ADR "No admin sweep mails an account"). No GitHub work is
+ * dispatched and no DOI is touched. With `apply`, the only writes are the
+ * username claim on a row that had none (`users.username`,
+ * `users.username_auto_assigned` and `users.updated_at`, through
+ * `CLAIM_USERNAME_SQL`), one `username_auto_assigned` audit row per claim, and
+ * one `usernames_backfilled` audit row per batch that assigned anything.
  */
 
 import { zValidator } from "@hono/zod-validator";
