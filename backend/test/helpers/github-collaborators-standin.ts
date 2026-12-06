@@ -3,7 +3,7 @@
  *
  * Bun.serve on 127.0.0.1, reached only through `NEMAR_GITHUB_API_URL`. It keeps what GitHub would
  * keep (accounts, direct collaborators, repository invitations, the organization's owners) and
- * answers the six endpoints the collaborator grant and its reconcile use, so a test can arrange a state, call the real route, and then read both
+ * answers the endpoints the collaborator grant, its reconcile and its removal use, so a test can arrange a state, call the real route, and then read both
  * what the route was told and what it asked for.
  *
  * `collaborators(repo)` and `invitations(repo)` return the stored entries themselves, so a test can
@@ -83,6 +83,21 @@ export interface CollaboratorStandIn {
   garble: { collaborators?: boolean; invitations?: boolean };
   /** A status to refuse `DELETE /invitations/ID` with; the invitation stays. */
   deleteStatus?: number;
+  /** Answer every request with this status, whatever it is: GitHub is down. */
+  failEverything?: number;
+  /** Headers sent with a `failEverything` answer, such as `retry-after` for a rate limit. */
+  failHeaders?: Record<string, string>;
+  /** A status to answer `GET /user/ID` with, instead of the account. */
+  userByIdStatus?: number;
+  /** Repositories GitHub no longer has: everything under them, and they themselves, answer 404. */
+  goneRepos: Set<string>;
+  /** Forget an account, as GitHub does when one is deleted. */
+  removeUser(login: string): void;
+  /**
+   * Answer this many more requests, then answer none: every later request waits until its caller
+   * gives up. GitHub stopped answering in the middle of a call.
+   */
+  hangAfter?: number;
   /** Called with each request as it arrives; the request is answered after it settles. */
   onRequest?: (request: RecordedRequest) => void | Promise<void>;
   /** Wait this long before answering each request: a slow GitHub. */
@@ -149,6 +164,11 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       standIn.hangAfterFirstPage = {};
       standIn.garble = {};
       standIn.deleteStatus = undefined;
+      standIn.failEverything = undefined;
+      standIn.failHeaders = undefined;
+      standIn.userByIdStatus = undefined;
+      standIn.goneRepos = new Set();
+      standIn.hangAfter = undefined;
       standIn.onRequest = undefined;
       standIn.unauthorized = 0;
       standIn.delayMs = 0;
@@ -159,6 +179,11 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
     writes: () => standIn.requests.filter((r) => r.method !== "GET"),
     addUser(login, id) {
       users.set(login, id);
+    },
+    goneRepos: new Set(),
+    removeUser(login) {
+      const found = findLogin(login);
+      if (found) users.delete(found[0]);
     },
     renameUser(from, to) {
       const found = findLogin(from);
@@ -224,6 +249,29 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       standIn.requests.push(recorded);
       await standIn.onRequest?.(recorded);
       if (standIn.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, standIn.delayMs));
+      if (standIn.hangAfter !== undefined) {
+        if (standIn.hangAfter <= 0) {
+          // Until the caller aborts, or longer than any caller waits.
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 30_000);
+            req.signal.addEventListener("abort", () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+          return json({ message: "stand-in: no answer" }, 504);
+        }
+        standIn.hangAfter--;
+      }
+      if (standIn.failEverything) {
+        return new Response(
+          JSON.stringify({ message: `stand-in answers ${standIn.failEverything}` }),
+          {
+            status: standIn.failEverything,
+            headers: { "content-type": "application/json", ...(standIn.failHeaders ?? {}) },
+          },
+        );
+      }
       if (standIn.unauthorized > 0) {
         standIn.unauthorized--;
         return json({ message: "Bad credentials" }, 401);
@@ -238,6 +286,28 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
         return found
           ? json({ login: found[0], id: found[1], name: null })
           : json({ message: "Not Found" }, 404);
+      }
+
+      const byId = url.pathname.match(/^\/user\/(\d+)$/);
+      if (byId && req.method === "GET") {
+        if (standIn.userByIdStatus) {
+          return json(
+            { message: `stand-in answers ${standIn.userByIdStatus}` },
+            standIn.userByIdStatus,
+          );
+        }
+        for (const [login, id] of users) {
+          if (String(id) === byId[1]) return json({ login, id, name: null });
+        }
+        return json({ message: "Not Found" }, 404);
+      }
+
+      const repository = url.pathname.match(new RegExp(`^/repos/${ORG}/([^/]+)(/.*)?$`));
+      if (repository && standIn.goneRepos.has(repository[1] as string)) {
+        return json({ message: "Not Found" }, 404);
+      }
+      if (repository && !repository[2] && req.method === "GET") {
+        return json({ name: repository[1], full_name: `${ORG}/${repository[1]}` });
       }
 
       if (url.pathname === `/orgs/${ORG}/members` && req.method === "GET") {
@@ -295,10 +365,13 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       }
 
       if (req.method === "DELETE" && kind === "collaborators" && tail) {
-        // As GitHub does: 204 whether or not the login was a collaborator.
+        // The strict reading of what is not measured: removing a collaborator removes the direct
+        // collaborator and leaves every invitation where it was. 404 for a login no account has;
+        // 204 for an account, whether or not it was a collaborator.
+        const found = findLogin(decodeURIComponent(tail));
+        if (!found) return json({ message: "Not Found" }, 404);
         const items = list(collaborators, repo);
-        const login = decodeURIComponent(tail).toLowerCase();
-        const at = items.findIndex((c) => c.login.toLowerCase() === login);
+        const at = items.findIndex((c) => c.id === found[1]);
         if (at >= 0) items.splice(at, 1);
         return new Response(null, { status: 204 });
       }

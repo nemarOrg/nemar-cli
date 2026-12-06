@@ -85,6 +85,59 @@ Residuals, none of them closed by this decision:
   An organization owner, who is in neither list, is recognized from the organization's owners; when those cannot be read, a row with no recorded id is left as it is.
   A direct collaborator without push is stamped `accepted` by these readers, since GitHub does show them on the repository; the label then reads as access while the person cannot push, until the repository reconcile or a renewed invite raises the role.
 
+## Amendment, 2026-12-06: ending a grant ends its invitation, and what GitHub has not confirmed is recorded as owed
+
+The decision above left one thing open that it did not list: the three paths that end a grant (the dataset owner's removal of a collaborator, an administrator's revocation of an account, the owner-only deletion of one) removed a collaborator on GitHub and never an invitation, so an open invitation outlived the grant (#2196).
+An open invitation is a grant that has not been used yet, and ends with it.
+
+- **NEMAR-side first, then a record, then GitHub.**
+  On all three paths the `dataset_collaborators` rows and the upload permissions are deleted, and one `github_removals_owed` record per repository is written, before any GitHub request (migration `0191_github_removals_owed.sql`).
+  GitHub being down, slow, unreadable or over budget, or the request dying, never keeps NEMAR-side access and never loses the work.
+- **A record closes in three ways only:** its work was done and GitHub answered (204, or 404 for something already gone, on an answered DELETE; nothing else counts);
+  it was superseded, because the same GitHub identity holds a grant on the repository again or, for a repository the account owns, the account stands approved again, in which case GitHub is not asked;
+  or a terminal rule applies (GitHub answers 404 for the repository itself and no dataset names that repository any more, or the record names no repository).
+  Never by an attestation, with one exception: a record marked as needing a person (below) may be closed by an owner's statement that the work was done by hand (`POST /admin/github-removals/:id/close`, never about the owner's own account), recorded as `attested` and audited as verifying nothing on GitHub.
+- **With a recorded GitHub id, nothing is deleted by handle.**
+  The account is read by id and the collaborator removed under the login GitHub answers, so a renamed account is reached and whoever registered its old login is not touched.
+  An invitation is deleted only by an id from a complete read matched to the person.
+  Without a recorded id the profile's handle is used, as before.
+- **What the table keeps.**
+  The repository, an internal account id (no foreign key, so it survives a tombstone) and, only while the work is owed, the login, the GitHub id and the invitation id.
+  Closing a record nulls all three in the same statement, and a CHECK refuses a closed record that holds one.
+  A record is marked as needing a person after 14 passes that asked GitHub about it, or after 3 such passes once it is older than 30 days; it keeps the ids, loses the login when an id remains, and is no longer retried.
+  A pass that did not reach a record (budget, deadline, rate limit) never marks it, whatever its age, and a record that a later removal of the same grant rewrites starts over.
+- **Bounds.**
+  A revoke or a delete spends at most 400 GitHub requests (a read counted as two) in 25 seconds, four repositories at a time, and stops at GitHub's rate limit;
+  the dataset owner's removal has 12 seconds for its one repository.
+  The rest stays owed.
+- **The delete route's writes are not one batch.**
+  Its records are written before the tombstone, whose batch is shared and not changed, and are withdrawn if the tombstone fails.
+  A record that survives a failed withdrawal is closed as superseded while the grant row it was written from stands.
+- **The owed work runs daily, in production only.**
+  The daily job `github-removals-owed` calls `performOwedGithubRemovals`: at most 50 records, 300 GitHub requests, 105 D1 queries and 25 seconds a run, the records looked at longest ago first.
+  It refuses outside exact production before any database or network use, because its requests are GitHub writes on an organization that production and staging share.
+  A run that had records to work and finished none, for a reason other than its own budget (GitHub unavailable for every record asked about, or no token to ask with), rejects after those records were written, so its heartbeat reads `failed`; a run that finished some, had nothing to do, or stopped only on its own budget resolves.
+  It is the one scheduled job in this decision that writes to GitHub; the readers above write only the `github_*` columns.
+
+Residuals of this amendment:
+
+- **An `accepted` row gets no invitation lookup inside a revoke or a delete.**
+  An invitation the repository reconcile sent without stamping the row (#2928) stays until the owed work or the sweep reads the repository.
+- **A failure of the NEMAR-side batch in a revoke** still answers 500 on an account that is already revoked, and the retry is refused (#2929); the batch is tried twice.
+- **The installation permission is still unconfirmed** (above): without it every list read is unavailable and the work stays owed.
+- **The superseded check runs once, before the loop,** not before each record, to stay inside the invocation's D1 allowance: a grant recorded during the loop's 25 seconds by a path that does not itself close the record can still have its removal sent.
+- **Superseded means the same GitHub identity.**
+  When the record and the grant both carry a GitHub id, the ids must be equal; otherwise the record's login must be the grant's login; the NEMAR account alone counts only for a record with neither.
+  A person who is granted again under another GitHub account does not close the record for the first one, whose invitation is still canceled.
+  What remains: without ids on both sides a login is all there is, so a different person who holds the same login closes the record.
+- **A re-approval restores nothing but ownership.**
+  The standing-account rule applies only to repositories the account owns; the collaborator grants a revoke deleted stay deleted, and their records stay owed after a re-approval.
+- **Two 404 answers are not taken as proof.**
+  A token is answered 404 for what it cannot see, so GitHub's 404 for a repository closes a record only when no dataset names the repository (otherwise the record stays owed as unavailable), and a 404 for an account's id settles nothing by itself: the repository's lists are read and matched by the id, and only a complete read that does not show the account settles the work.
+- **A record closed as `attested`** is an owner's statement; nothing checks it against GitHub.
+
+Receipts of this amendment: `backend/src/db/migrations/0191_github_removals_owed.sql`, `backend/src/services/github-removals-owed.ts`, `backend/test/collaborator-removal-cancels-invitation.test.ts`.
+
 ## Alternatives considered
 
 - **Trust the PUT's status (record on 201 or 204, refuse otherwise):** closes the refused-request hole but not a request GitHub accepts and keeps nothing of, and it makes the unmeasured answer to a PUT over an open or expired invitation load-bearing.

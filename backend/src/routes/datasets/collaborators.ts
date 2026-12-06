@@ -28,8 +28,14 @@ import {
   refreshGrantsForListing,
 } from "../../services/collaborator-reconcile";
 import { resolveEmailConfig, sendAccessRequestEmail } from "../../services/email";
-import { removeCollaborator } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
+import {
+  OWNER_REMOVAL_LIMITS,
+  type OwedRemovalReason,
+  openOwedRemovals,
+  owedStatementsForGrant,
+  settleOwedRemovals,
+} from "../../services/github-removals-owed";
 import { type Bindings, type Variables, hasRole } from "../../types/bindings";
 import { extractRepoName } from "./shared";
 import type { DatasetsRouter } from "./shared";
@@ -703,52 +709,78 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       );
     }
 
-    // Revoke GitHub push first (best-effort): a stale GitHub grant is far less
-    // dangerous than leaving the S3/collaborator rows in place, which are the real
-    // upload authorization removed below. Log but don't fail on a GitHub hiccup.
-    const repoName = dataset.github_repo ? extractRepoName(dataset.github_repo) : null;
-    if (repoName && target.github_username) {
-      try {
-        const ok = await removeCollaborator(
-          repoName,
-          target.github_username,
-          await getDatasetsToken(c.env),
-        );
-        if (!ok) {
-          console.warn(
-            `[collaborators] GitHub removal returned not-ok for ${target.github_username} on ${repoName}`,
-          );
-        }
-      } catch (err) {
-        console.error(
-          `[collaborators] GitHub removal failed for ${datasetId}/${targetUsername}:`,
-          err,
-        );
-      }
-    }
-
-    // Authoritative revocation, S3 permission FIRST (the upload gate) then the
-    // membership index. A throw on either is fatal -> 500 with the membership
-    // still consistent (the S3 row is gone first, so the user can't upload even
-    // if the membership delete is retried). changes=0 on the S3 delete is a
-    // benign idempotent case (no row -> no access), logged for visibility.
+    // The NEMAR-side removal first, in one batch with the record of the GitHub work it leaves:
+    // the upload permission (the upload gate), the membership row, and one `github_removals_owed`
+    // record for the repository (services/github-removals-owed.ts). GitHub is asked only after
+    // this commits, so GitHub being down, slow or unreadable can never keep the access, and the
+    // record means a failed or interrupted cancellation is still owed afterward. A throw is fatal
+    // -> 500 with nothing removed (the batch is atomic), and the retry is clean.
     try {
-      const s3Del = await db
-        .prepare("DELETE FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
-        .bind(target.id, datasetId)
-        .run();
-      if ((s3Del.meta.changes ?? 0) === 0) {
+      const owedStatements = owedStatementsForGrant(
+        db,
+        dataset.id,
+        target.id,
+        target.github_username,
+      );
+      const results = await db.batch([
+        // First: they read the row the last statement deletes.
+        ...owedStatements,
+        db
+          .prepare("DELETE FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+          .bind(target.id, datasetId),
+        db
+          .prepare("DELETE FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?")
+          .bind(dataset.id, target.id),
+      ]);
+      // changes=0 on the S3 delete is a benign idempotent case (no row -> no access).
+      if ((results[owedStatements.length]?.meta.changes ?? 0) === 0) {
         console.warn(
           `[collaborators] no user_s3_permissions row for user=${target.id} prefix=${datasetId} (already absent)`,
         );
       }
-      await db
-        .prepare("DELETE FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?")
-        .bind(dataset.id, target.id)
-        .run();
     } catch (err) {
-      console.error(`[collaborators] DB removal failed for ${datasetId}/${targetUsername}:`, err);
+      console.error(`[collaborators] DB removal failed for ${datasetId}/user=${target.id}:`, err);
       return c.json({ error: "Failed to remove collaborator access" }, 500);
+    }
+
+    // Now GitHub: the collaborator entry and every invitation of theirs, open or expired, found by
+    // a fresh read of this one repository. An open invitation is a grant not yet used, and it ends
+    // with the grant. Best-effort for the ANSWER (still 204), never for the work: what GitHub did
+    // not confirm stays on the record. `none` means nothing named the person on GitHub (no handle,
+    // no recorded id), so there was nothing to ask; `nothing` means GitHub was asked and held
+    // nothing of theirs.
+    let githubOutcome:
+      | "ended"
+      | "nothing"
+      | "none"
+      | "repository_gone"
+      | "superseded"
+      | OwedRemovalReason = "none";
+    try {
+      const owed = (await openOwedRemovals(db, target.id)).filter(
+        (record) => record.dataset_id === datasetId,
+      );
+      if (owed.length > 0) {
+        const settled = await settleOwedRemovals(c.env, db, owed, {
+          limits: OWNER_REMOVAL_LIMITS,
+          by: "request",
+        });
+        githubOutcome =
+          settled.owed[0]?.reason ??
+          (settled.ended > 0
+            ? "ended"
+            : settled.repositoryGone > 0
+              ? "repository_gone"
+              : settled.superseded > 0
+                ? "superseded"
+                : "nothing");
+      }
+    } catch (err) {
+      githubOutcome = "unavailable";
+      console.error(
+        `[collaborators] GitHub removal failed for ${datasetId}/user=${target.id}:`,
+        err,
+      );
     }
 
     // Audit log (non-fatal).
@@ -760,7 +792,12 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
         .bind(
           currentUser.id,
           datasetId,
-          JSON.stringify({ removed_user_id: target.id, removed_username: target.username }),
+          JSON.stringify({
+            removed_user_id: target.id,
+            removed_username: target.username,
+            // What GitHub confirmed. `unavailable` and `budget` are still owed on the record.
+            github: githubOutcome,
+          }),
         )
         .run();
     } catch (err) {

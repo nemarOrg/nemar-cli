@@ -175,6 +175,11 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // registered before `GET /users/:username`, like the duplicate report (pinned below).
   "GET /users/iam-cleanup": 1,
   "POST /users/iam-cleanup/:id/resolve": 2,
+  // #2196: the GitHub removals still owed after a grant ended. Its own first segment, so no
+  // username pattern can match it and no name is reserved for it.
+  "GET /github-removals": 1,
+  // An owner's close of a record marked as needing a person (ownerMiddleware plus the handler).
+  "POST /github-removals/:id/close": 2,
   // #2196: an administrator re-reads, and on command repairs, collaborator grants (the body
   // validator plus the handler). Dry run unless `apply`; an invitation only with `reinvite` too.
   "POST /collaborators/reconcile": 2,
@@ -467,7 +472,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(300);
+    expect(adminRoutes.routes.length).toBe(303);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

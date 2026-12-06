@@ -21,6 +21,7 @@ import { registerDatasetLifecycleRoutes } from "./datasets-lifecycle";
 import { registerDoiRoutes } from "./doi";
 import { registerExemplarRoutes } from "./exemplar";
 import { registerFleetRoutes } from "./fleet";
+import { registerGithubRemovalRoutes } from "./github-removals";
 import { registerHeartbeatAdminRoutes } from "./heartbeats";
 import { registerIamCleanupRoutes } from "./iam-cleanup";
 import { registerIdentifierSweepAdminRoutes } from "./identifier-sweep";
@@ -81,6 +82,8 @@ adminRoutes.use("*", cookieOriginGuard);
 registerUserDuplicateRoutes(adminRoutes);
 // The same for `GET /users/iam-cleanup` (#1267): before registerUsersRoutes, for the same reason.
 registerIamCleanupRoutes(adminRoutes);
+// The GitHub removals still owed after a grant ended (#2196): its own first segment, no username.
+registerGithubRemovalRoutes(adminRoutes);
 registerUsersRoutes(adminRoutes);
 registerUserEditRoutes(adminRoutes);
 registerUserKeyRoutes(adminRoutes);
