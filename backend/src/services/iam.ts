@@ -21,13 +21,36 @@ interface IamConfig {
   region: string;
 }
 
-// NEMAR_IAM_API_URL is a test-only override that points at a local stand-in, the
-// same pattern as NEMAR_GITHUB_API_URL in `services/github/shared.ts`. Stored on
-// globalThis because the Workers runtime has no `process.env`; read at call time
-// so a test helper can install the override after the module has loaded.
-function IAM_API(): string {
-  const override = (globalThis as { NEMAR_IAM_API_URL?: string }).NEMAR_IAM_API_URL;
-  return override ?? "https://iam.amazonaws.com";
+const IAM_ENDPOINT = "https://iam.amazonaws.com";
+
+/**
+ * Where IAM is. Always {@link IAM_ENDPOINT}, except under a test: `NEMAR_IAM_API_URL` on
+ * `globalThis` points the four calls below at a local stand-in, the same pattern as
+ * `NEMAR_GITHUB_API_URL` in `services/github/shared.ts` (on `globalThis` because the Workers
+ * runtime has no `process.env`; read at call time so a helper can install it after this module
+ * has loaded).
+ *
+ * The override is honored ONLY for a plain-http loopback address (127.0.0.1, localhost or [::1]).
+ * Anything else is ignored, so the owner credentials these calls are signed with can never be sent
+ * to another host by a stray value. Nothing in a deployed Worker sets a `globalThis` property, and
+ * NO wrangler var or secret named `NEMAR_IAM_API_URL` may exist (`backend/test/iam-endpoint-seam.test.ts`
+ * reads the wrangler files for the name): a binding would not be read here anyway, and its presence
+ * would only suggest that it is.
+ */
+export function IAM_API(): string {
+  const override = (globalThis as { NEMAR_IAM_API_URL?: unknown }).NEMAR_IAM_API_URL;
+  if (typeof override !== "string") return IAM_ENDPOINT;
+  let url: URL;
+  try {
+    url = new URL(override);
+  } catch {
+    return IAM_ENDPOINT;
+  }
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "http:" || !loopback || url.username !== "" || url.password !== "") {
+    return IAM_ENDPOINT;
+  }
+  return url.origin;
 }
 
 /**
