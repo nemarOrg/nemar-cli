@@ -16,7 +16,7 @@
  * }
  */
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import Conf from "conf";
@@ -330,6 +330,30 @@ export class ConfigCorruptError extends Error {
     );
     this.name = "ConfigCorruptError";
     this.path = path;
+  }
+}
+
+/**
+ * Throw {@link ConfigCorruptError} when config.json exists and is not valid JSON; return otherwise.
+ *
+ * The CLI calls it once, before any command's action (the root `preAction` hook in src/index.ts),
+ * so a command that catches broadly cannot relabel a broken file as a network failure (#2607).
+ * It applies the store's own rule (the file's text through `JSON.parse`) and nothing else: it
+ * does not build the store, so it creates no directory, changes no file mode and runs no
+ * migration. A file that is absent or cannot be read is left to the command, as before.
+ */
+export function assertConfigFileParses(): void {
+  const path = join(getConfigDir(), "config.json");
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return;
+  }
+  try {
+    JSON.parse(text);
+  } catch (err) {
+    throw new ConfigCorruptError(path, err);
   }
 }
 

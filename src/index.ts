@@ -42,7 +42,7 @@ import {
   hoistRootOptions,
 } from "./lib/argv-shadowing.js";
 import { runComplete } from "./lib/completion/run.js";
-import { ConfigCorruptError } from "./lib/config.js";
+import { ConfigCorruptError, assertConfigFileParses } from "./lib/config.js";
 import { NO_DESCRIPTION, NO_OPTION, YES_DESCRIPTION, YES_OPTION } from "./lib/confirm.js";
 import { isLocalOnlyCommand, isLocalOnlyInvocation } from "./lib/dataset-screen.js";
 import {
@@ -336,10 +336,20 @@ markCommanderExitsRecursively(program);
 // the notices request or Commander's own parse can act on it.
 exitIfMovedCommand(program, rawArgs);
 
-// Display system notices before command execution
+/** True for `nemar completion bash|zsh|fish`, which print a script; `completion refresh` reads the account. */
+function isCompletionScriptCommand(cmd: Command): boolean {
+  return cmd.parent === completionCommand && cmd.name() !== "refresh";
+}
+
+// Check the config file, then display system notices, before command execution
 program.hook("preAction", async (_root, actionCommand) => {
   // A moved-command stub runs nothing and makes no request, not even this one (ADR 0135).
   if (isMovedCommandStub(actionCommand)) return;
+  // A config.json that is not valid JSON stops every command here, before its action and before
+  // any request: the error reaches the top-level handler as it is, where no command's own catch
+  // can call it a network failure (#2607). Printing a completion script is the exception, since a
+  // shell startup file runs it.
+  if (!isCompletionScriptCommand(actionCommand)) assertConfigFileParses();
   // A command that reads this machine only (`nemar dataset screen`) sends nothing, not this either.
   if (isLocalOnlyCommand(actionCommand)) return;
   // An automatic re-pull run asks for no notice: the request carries the NEMAR key, and the run
