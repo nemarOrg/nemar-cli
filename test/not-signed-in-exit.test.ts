@@ -17,8 +17,7 @@
  *
  * Mutation checks: restore the old body of `requireAuth` in `src/commands/admin.ts` (the users,
  * dataset and rework rows exit 0); drop `process.exitCode = 1` from `requireSignedIn` (those rows
- * and the sandbox rows exit 0; the `pr-reviews` and `notice` rows stay at 1 because their call
- * sites call `process.exit(1)` themselves); drop `markReportedExit()` there (the hint appears).
+ * and every other row exit 0, since no call site sets an exit code of its own); drop `markReportedExit()` there (the hint appears).
  *
  * CI TIER: process. It spawns the CLI and listens on a loopback port.
  */
@@ -117,12 +116,6 @@ interface Row {
   args: string[];
   /** Where the sentence goes: standard error under `--json`. */
   stream: "stdout" | "stderr";
-  /**
-   * `nemar admin notice` checks sign-in with blocks of its own that call `process.exit(1)` and do
-   * not mark the exit as reported, so the hint still follows there. Its exit code is right and is
-   * asserted; the hint is left unasserted for that row rather than pinned as wanted behavior.
-   */
-  hintNotChecked?: true;
 }
 
 /** At least one command per group. */
@@ -134,20 +127,25 @@ const SIGNED_OUT: readonly Row[] = [
   { args: ["admin", "rework", "revert", DATASET, "--list"], stream: "stdout" },
   { args: ["admin", "pr-reviews", "list"], stream: "stdout" },
   { args: ["admin", "pr-reviews", "list", "--json"], stream: "stderr" },
-  { args: ["admin", "notice", "list"], stream: "stderr", hintNotChecked: true },
+  { args: ["admin", "notice", "list"], stream: "stdout" },
+  { args: ["admin", "notice", "set", "--message", "x"], stream: "stdout" },
+  { args: ["admin", "users", "email-preferences", "show"], stream: "stdout" },
+  { args: ["admin", "users", "email-preferences", "update", "--news", "true"], stream: "stdout" },
+  { args: ["admin", "fleet", "drift"], stream: "stdout" },
+  { args: ["auth", "setup-ssh"], stream: "stdout" },
   { args: ["sandbox"], stream: "stdout" },
   { args: ["sandbox", "status"], stream: "stdout" },
   { args: ["sandbox", "reset", "--yes"], stream: "stdout" },
 ];
 
 describe("nobody is signed in", () => {
-  for (const { args, stream, hintNotChecked } of SIGNED_OUT) {
+  for (const { args, stream } of SIGNED_OUT) {
     test(`nemar ${args.join(" ")} says so, exits 1 and sends nothing`, async () => {
       const r = await run(args);
       expect(r.exitCode).toBe(1);
       expect(r[stream]).toContain("Not authenticated");
       expect(`${r.stdout}\n${r.stderr}`).toContain("nemar auth login");
-      if (!hintNotChecked) expect(`${r.stdout}\n${r.stderr}`).not.toContain(BUG_HINT);
+      expect(`${r.stdout}\n${r.stderr}`).not.toContain(BUG_HINT);
       // Under --json, standard output stays empty so a parser never reads half a sentence.
       if (args.includes("--json")) expect(r.stdout).toBe("");
       // Exactly the notices read: it proves the child reached the stand-in, and nothing else did.

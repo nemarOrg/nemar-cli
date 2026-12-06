@@ -45,15 +45,14 @@ const ALLOWED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
       "`nemar auth status` (and `whoami`) answers the question of who is signed in; nobody is an answer, exit 0.",
     profileAction:
       "`nemar auth profile` answers the question of whose profile is active; nobody is an answer, exit 0.",
-    setupSSHAction:
-      "NOT a query: `nemar auth setup-ssh` does nothing when signed out and still exits 0. It is outside the change that added this guard and is listed so the gap is visible; remove this entry when it exits 1.",
   },
 };
 
 interface Finding {
   file: string;
   line: number;
-  fn: string;
+  /** The top-level function the line sits in; null inside an inline callback or at top level. */
+  fn: string | null;
   text: string;
 }
 
@@ -63,11 +62,14 @@ const isComment = (line: string): boolean => /^\s*(\/\/|\*|\/\*)/.test(line);
 function unguardedLiterals(file: string, source: string): Finding[] {
   const lines = source.split("\n");
   const found: Finding[] = [];
-  let fn = "(top level)";
+  let fn: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const declared = line.match(/^(?:export )?(?:async )?function (\w+)/);
     if (declared) fn = declared[1];
+    // A closing brace in the first column ends the top-level function, so a later inline
+    // `.action` callback is not labeled with the name of the function above it.
+    else if (line.startsWith("}")) fn = null;
     if (isComment(line) || !LITERAL.test(line)) continue;
     const beside = lines.slice(i, i + WINDOW + 1).join("\n");
     if (SETS_EXIT_1.test(beside)) continue;
@@ -89,13 +91,13 @@ const FILES = sourceFiles(COMMANDS_DIR).map((path) => ({
   source: readFileSync(path, "utf8"),
 }));
 const FINDINGS = FILES.flatMap(({ file, source }) => unguardedLiterals(file, source));
-const isAllowed = (f: Finding): boolean => ALLOWED[f.file]?.[f.fn] !== undefined;
+const isAllowed = (f: Finding): boolean => f.fn !== null && ALLOWED[f.file]?.[f.fn] !== undefined;
 
 describe("a not-signed-in stop under src/commands/ sets exit code 1", () => {
   test("no literal says the sentence without an exit code beside it, outside the allow-list", () => {
     const offenders = FINDINGS.filter((f) => !isAllowed(f)).map(
       (f) =>
-        `${f.file}:${f.line} (in ${f.fn}): ${f.text}\n    call requireSignedIn() from src/lib/admin-command.ts, which sets exit code 1`,
+        `${f.file}:${f.line}${f.fn ? ` (in ${f.fn})` : ""}: ${f.text}\n    call requireSignedIn() from src/lib/admin-command.ts, which sets exit code 1`,
     );
     expect(offenders).toEqual([]);
   });
@@ -164,6 +166,19 @@ describe("the scan itself", () => {
     const far = ['console.log("Not authenticated");', "a", "b", "c", "d", "e", "process.exit(1);"];
     expect(scan(near.join("\n"))).toEqual([]);
     expect(scan(far.join("\n"))).toEqual([1]);
+  });
+
+  test("an inline callback after a function is not labeled with that function", () => {
+    const source = [
+      "function helper() {",
+      "  return 1;",
+      "}",
+      "command.action(async () => {",
+      '  console.log("Not authenticated");',
+      "  return;",
+      "});",
+    ].join("\n");
+    expect(unguardedLiterals("sample.ts", source).map((f) => [f.line, f.fn])).toEqual([[5, null]]);
   });
 
   test("another exit code, or exit 0, does not clear it", () => {
