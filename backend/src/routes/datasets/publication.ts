@@ -1693,7 +1693,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       console.error(`Repo-spec enforcement failed for ${datasetId} (non-fatal):`, specError);
     }
     // Mirror reconcile removals into D1 (own try/catch; flags a divergence).
-    await mirrorReconcileRemovals(db, datasetId, specEnforcement?.reconcile?.removed);
+    await mirrorReconcileRemovals(db, datasetId, specEnforcement?.reconcile);
 
     // Step 4: Audit log
     await db

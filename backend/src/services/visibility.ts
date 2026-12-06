@@ -300,7 +300,7 @@ export async function applyDatasetVisibility(
     specWarning = `Repo-spec enforcement steps failed: ${failedSteps.join(", ")}`;
   }
   // Mirror reconcile removals into D1 (own try/catch; flags a divergence).
-  await mirrorReconcileRemovals(db, datasetId, specEnforcement?.reconcile?.removed);
+  await mirrorReconcileRemovals(db, datasetId, specEnforcement?.reconcile);
 
   return { ok: true, repoName, specEnforcement, specWarning };
 }

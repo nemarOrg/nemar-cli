@@ -1025,7 +1025,7 @@ async function stepRepoPublic(c: ApproveStepContext): Promise<RespondOutcome | u
         console.error(`Repo-spec enforcement failed for ${datasetId} (non-fatal):`, specError);
       }
       // Mirror reconcile removals into D1 (own try/catch; flags a divergence).
-      await mirrorReconcileRemovals(db, datasetId, publishSpec?.reconcile?.removed);
+      await mirrorReconcileRemovals(db, datasetId, publishSpec?.reconcile);
 
       await updateProgress("repo_public");
     } catch (err) {
