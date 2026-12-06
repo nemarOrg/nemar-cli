@@ -25,7 +25,7 @@ The owner's key is an `ed25519` key with a passphrase held in the owner's macOS 
 After a reboot, `ssh-add --apple-use-keychain ~/.ssh/nemar_deploy_signing` loads it again before signing.
 
 **What a CI signature means.**
-Only what the script checked: at signing time origin's `vX.Y.Z` named a commit reachable from `main` whose `package.json` says `X.Y.Z`, some commit of `main` strips to that version, and no higher deploy tag was on origin.
+Only what the script checked: at signing time origin's `vX.Y.Z` named a commit reachable from `main` whose `package.json` says `X.Y.Z`, some commit of `main` strips to that version, and no well-formed `deploy/vX.Y.Z` at or above it was on origin.
 It does not mean that auto-tag created the tag, that it is the newest release, or that anyone reviewed it.
 No review is enforced on `main` (status checks bind non-administrators only, and there is no pull-request rule), so in practice it means "someone who can push to `main` and push tags did this"; any push to `main` that changes the version in `package.json` is a release.
 ADR 0166 lists what that gives up and what remains.
@@ -89,18 +89,20 @@ To replace the key, run block 2 again, append the new line, and remove the old l
 
 **A deploy name that is already taken.**
 Deploy tags cannot be updated or deleted by anyone while the tag ruleset `keep-deploy-tags` (id 28862966, on `refs/tags/deploy/**`) is active; creating one is still open to every writer, and CI never forces or deletes.
+The workflow leaves a `deploy/vX.Y.Z` that is already on origin alone, and its run is green only when that tag is an SSH-signed tag object naming the release's commit; the notice says whether the CI key signed it or another key did (the owner's, if the anchor lists it; CI cannot read the host's anchor, so a tag signed by an unlisted key is green in CI and shows as the host's hourly `ERROR` and `WARN`).
 A rollback or bridge tag spends its version number: when the release train reaches `vX.Y.Z` and `deploy/vX.Y.Z` already names another commit, the workflow's run is red and names both commits, and the host skips that release and takes the next one.
 If that release must reach the host before the next one, the owner signs the next number by hand on its commit (`deploy/vX.Y.(Z+1)` on `vX.Y.Z^{commit}`), which spends that number in turn.
-A tag under a deploy name that the host never held (a CI tag pushed before the anchor listed the key, a lightweight or unknown-signer tag someone pushed first) is cleared by the owner, who disables the ruleset, deletes the tag, enables the ruleset again and signs the name by hand:
+A well-formed higher deploy tag pushed by any writer, even lightweight and unsigned, makes every later run of the workflow red until the owner clears it with the ruleset commands below; so does one with a version field of more than nine digits, which is refused by name; names that are not `deploy/v<digits>.<digits>.<digits>` are ignored, and signing by hand still works meanwhile.
+A tag under a deploy name that the host never held (a CI tag pushed before the anchor listed the key, a lightweight, unsigned or unknown-signer tag someone pushed first) is cleared by the owner, who disables the ruleset, deletes the tag, enables the ruleset again and signs the name by hand:
 
 ```bash
 gh api -X PUT repos/nemarOrg/nemar-cli/rulesets/28862966 -f enforcement=disabled
 git push origin :refs/tags/deploy/vX.Y.Z
 gh api -X PUT repos/nemarOrg/nemar-cli/rulesets/28862966 -f enforcement=active
-gh api repos/nemarOrg/nemar-cli/rulesets/28862966 -q .enforcement
+gh api repos/nemarOrg/nemar-cli/rulesets/28862966 -q '[.enforcement, (.rules | length)]'
 ```
 
-The last command prints `active`.
+The last command prints `["active",3]`: the ruleset is on again, with its three rules.
 
 The host holds and records only tags that verified, so the name signed again is a first sight of it there, not a `rewritten` tag.
 This does not work for a tag the host has deployed or holds: that one stays, and the way forward is a higher tag.
