@@ -18,7 +18,13 @@ import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { spawn } from "bun";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
-import { isStepCompleted, readUploadProgress } from "../src/lib/upload-progress";
+import {
+  type UploadProgress,
+  clearRecordedChecked,
+  isStepCompleted,
+  readUploadProgress,
+  retainTrackingAfterSuccess,
+} from "../src/lib/upload-progress";
 import { runDataSteps } from "../src/lib/upload/data-steps";
 import type { UploadFileEntry } from "../src/lib/upload/transfer";
 import type { DatasetInfo } from "../src/lib/upload/types";
@@ -34,8 +40,11 @@ console.log(`[upload-file-outlasts-lease] git-annex ${VERSION}`);
 const REGION = "us-east-2";
 const BUCKET = "nemar-dev";
 
-/** Lease length, in seconds, the backend stand-in issues per dataset (default two hours). */
-const LEASE_SECONDS = new Map<string, number>();
+/**
+ * Lease length, in seconds, the backend stand-in issues per dataset (default two hours): null
+ * leaves the expiration out of the response, and a negative length is already past.
+ */
+const LEASE_SECONDS = new Map<string, number | null>();
 /** Access key ids issued per dataset, in order: lease n of a dataset is `leaseKeyId(id, n)`. */
 const ISSUED = new Map<string, number>();
 const leaseKeyId = (id: string, n: number) => `ASIATESTL1${id.toUpperCase()}N${n}`;
@@ -64,12 +73,15 @@ function apiAnswer(req: RecordedRequest): Response {
   if (req.method === "POST" && rest === "/upload-credentials") {
     const n = (ISSUED.get(id) ?? 0) + 1;
     ISSUED.set(id, n);
+    const seconds = LEASE_SECONDS.has(id) ? LEASE_SECONDS.get(id) : 7200;
     return Response.json({
       credentials: {
         access_key_id: leaseKeyId(id, n),
         secret_access_key: "dummySecretAccessKeyForLeaseTest",
         session_token: "dummy-session-token",
-        expiration: new Date(Date.now() + (LEASE_SECONDS.get(id) ?? 7200) * 1000).toISOString(),
+        ...(seconds === null || seconds === undefined
+          ? {}
+          : { expiration: new Date(Date.now() + seconds * 1000).toISOString() }),
       },
       s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
     });
@@ -205,16 +217,21 @@ async function objectKey(dir: string, id: string, path: string): Promise<string>
   return `${id}/objects/${await sh(dir, ["git", "annex", "calckey", path])}`;
 }
 
-/** Upload steps 9 to 11 over `dataFiles`, all of them new to this run. */
-async function upload(dir: string, id: string, dataFiles: UploadFileEntry[]) {
+/** Upload steps 9 to 11 over `dataFiles`, all of them new to this run unless `resume` says so. */
+async function upload(
+  dir: string,
+  id: string,
+  dataFiles: UploadFileEntry[],
+  resume?: { filesToUpload: UploadFileEntry[]; progress: UploadProgress | null },
+) {
   const { value, text } = await inProcess(() =>
     runDataSteps(
       {
         absolutePath: dir,
         options: { jobs: "2" },
         dataFiles,
-        filesToUpload: dataFiles,
-        uploadProgress: null,
+        filesToUpload: resume?.filesToUpload ?? dataFiles,
+        uploadProgress: resume?.progress ?? null,
         datasetInfo: info(id),
         coAuthorEnrichment: undefined,
         author: undefined,
@@ -234,31 +251,96 @@ const stamped = (dir: string): boolean => {
 const putsDone = (key: string) =>
   standin.calls("PutObject").filter((c) => c.key === key && c.status < 300).length;
 
+/** The sentence that blames a slow connection; it belongs only to a lease that ran out. */
+const SPEED = "One file has to finish within one lease";
+
+/** A new dataset of `files`, with every PutObject of `path`'s object refused with `code`. */
+async function refusedDataset(
+  id: string,
+  files: Record<string, number>,
+  path: string,
+  fault: { status: number; code: string } = { status: 400, code: "ExpiredToken" },
+) {
+  const dir = await newDataset(id);
+  const dataFiles = writeData(dir, files);
+  const key = await objectKey(dir, id, path);
+  standin.inject("PutObject", { ...fault, key });
+  return { dir, dataFiles, key };
+}
+
 describe("a file that outlasts one credential lease", () => {
-  test("a one-file batch that expires twice names the file, its size and the lease", async () => {
+  test("a lease that runs out under a one-file batch twice names the file, its size and the lease", async () => {
     const id = "nm099931";
+    // Four seconds of lease, and every PUT held for five: each attempt outlasts its lease.
+    LEASE_SECONDS.set(id, 4);
     const path = "sub-01/eeg/long.edf";
-    const dir = await newDataset(id);
-    const dataFiles = writeData(dir, { [path]: 5_000 });
-    const key = await objectKey(dir, id, path);
-    standin.inject("PutObject", { status: 400, code: "ExpiredToken", key });
+    const { dir, dataFiles, key } = await refusedDataset(id, { [path]: 5_000 }, path);
+    // Restoring the snapshot afterwards also ends the stall, which clearFaults leaves armed.
+    const before = standin.snapshot();
+    standin.stallNext("PUT", 5_000, 20);
     try {
       const run = await upload(dir, id, dataFiles);
-      console.log(`[upload-file-outlasts-lease] one-file run:\n${run.text}`);
+      console.log(`[upload-file-outlasts-lease] lease ran out:\n${run.text}`);
       expect(run.status, run.text).toBe("fail");
-      expect(run.text).toContain("Upload credentials received (expires in 2 h)");
       expect(run.text).toContain(
         "The upload credential expired during the copy twice in a row with no file delivered.",
       );
       expect(run.text).toContain(
-        `The largest file still pending in this batch is ${path} (4.9 KiB), and each credential lease is 2 h long.`,
+        `The largest file still pending in this batch is ${path} (4.9 KiB), and each credential lease is 4 s long.`,
       );
       expect(run.text).toContain(
-        "One file has to finish within one lease, so the connection is too slow for this file or the transfer is stalling.",
+        `${SPEED}, so the connection is too slow for this file or the transfer is stalling.`,
       );
       expect(run.text).toContain("Re-running the command is safe and sends only what is missing.");
-      expect(run.text).toContain("support@nemar.org with the dataset id");
+      expect(run.text).toContain(`If this happens again, write to support@nemar.org about ${id}.`);
+      expect(run.text).toContain("(git-annex: ");
+      expect(run.text).toContain("ExpiredToken");
       expect(putsDone(key)).toBe(0);
+      expect(stamped(dir)).toBe(false);
+    } finally {
+      standin.restore(before);
+    }
+  }, 180_000);
+
+  test("an ExpiredToken seconds into a two-hour lease is not blamed on the connection", async () => {
+    const id = "nm099935";
+    const path = "sub-01/eeg/early.edf";
+    const { dir, dataFiles } = await refusedDataset(id, { [path]: 5_000 }, path);
+    try {
+      const run = await upload(dir, id, dataFiles);
+      console.log(`[upload-file-outlasts-lease] refused early:\n${run.text}`);
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toContain("Upload credentials received (expires in 2 h)");
+      expect(run.text).toMatch(
+        /The upload credential was refused \d+ s into a 2 h lease during the copy, twice in a row with no file delivered, so the lease running out does not explain it\./,
+      );
+      expect(run.text).toContain(
+        `The largest file still pending in this batch is ${path} (4.9 KiB).`,
+      );
+      expect(run.text).not.toContain(SPEED);
+      expect(run.text).toContain("(git-annex: ");
+      expect(run.text).toContain("ExpiredToken");
+      expect(stamped(dir)).toBe(false);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("an InvalidAccessKeyId refused at once, twice, gets no speed diagnosis and keeps the raw error", async () => {
+    const id = "nm099936";
+    const path = "sub-01/eeg/badkey.edf";
+    const { dir, dataFiles } = await refusedDataset(id, { [path]: 3_000 }, path, {
+      status: 403,
+      code: "InvalidAccessKeyId",
+    });
+    try {
+      const run = await upload(dir, id, dataFiles);
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toContain("twice in a row with no file delivered");
+      expect(run.text).toMatch(/refused \d+ s into a 2 h lease/);
+      expect(run.text).not.toContain(SPEED);
+      expect(run.text).toContain("(git-annex: ");
+      expect(run.text).toContain("InvalidAccessKeyId");
       expect(stamped(dir)).toBe(false);
     } finally {
       standin.clearFaults();
@@ -299,16 +381,14 @@ describe("a file that outlasts one credential lease", () => {
     const id = "nm099933";
     LEASE_SECONDS.set(id, 900);
     const path = "sub-01/eeg/short.edf";
-    const dir = await newDataset(id);
-    const dataFiles = writeData(dir, { [path]: 2_048 });
-    const key = await objectKey(dir, id, path);
-    standin.inject("PutObject", { status: 400, code: "ExpiredToken", key });
+    const { dir, dataFiles } = await refusedDataset(id, { [path]: 2_048 }, path);
     try {
       const run = await upload(dir, id, dataFiles);
       expect(run.status, run.text).toBe("fail");
       expect(run.text).toContain("Upload credentials received (expires in 15 min)");
+      expect(run.text).toMatch(/refused \d+ s into a 15 min lease during the copy/);
       expect(run.text).toContain(
-        `The largest file still pending in this batch is ${path} (2.0 KiB), and each credential lease is 15 min long.`,
+        `The largest file still pending in this batch is ${path} (2.0 KiB).`,
       );
       expect(stamped(dir)).toBe(false);
     } finally {
@@ -316,26 +396,131 @@ describe("a file that outlasts one credential lease", () => {
     }
   }, 180_000);
 
-  test("a file of unknown size is named without a size, never as 0", async () => {
+  test("a response with no expiration gives a lease of unknown length, never an invented one", async () => {
+    const id = "nm099937";
+    LEASE_SECONDS.set(id, null);
+    const path = "sub-01/eeg/nolease.edf";
+    const { dir, dataFiles } = await refusedDataset(id, { [path]: 3_000 }, path);
+    try {
+      const run = await upload(dir, id, dataFiles);
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toContain("Upload credentials received (expiry not stated)");
+      expect(run.text).toContain(
+        "the credential lease is of unknown length, because the credentials response stated no expiration.",
+      );
+      expect(run.text).not.toContain("55 min");
+      expect(run.text).not.toContain(SPEED);
+      expect(stamped(dir)).toBe(false);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("a lease already expired by this computer's clock says to check the clock, never 0 min", async () => {
+    const id = "nm099938";
+    LEASE_SECONDS.set(id, -60);
+    const path = "sub-01/eeg/clock.edf";
+    const { dir, dataFiles } = await refusedDataset(id, { [path]: 3_000 }, path);
+    try {
+      const run = await upload(dir, id, dataFiles);
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toContain(
+        "Upload credentials received, but by this computer's clock they had already expired when they arrived; check the system time",
+      );
+      expect(run.text).toContain(
+        "twice in a row with no file delivered, and by this computer's clock they had already expired when they arrived; check the system time.",
+      );
+      expect(run.text).not.toMatch(/\b0 (min|s)\b/);
+      expect(run.text).not.toContain(SPEED);
+      expect(stamped(dir)).toBe(false);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("a file missing from the inventory is sized from its annex key", async () => {
     const id = "nm099934";
     const legacy = "sub-01/eeg/legacy.edf";
     const known = "sub-02/eeg/known.edf";
     const dir = await newDataset(id);
-    // Annexed by an earlier run and absent from today's data-file inventory: its size is unknown.
+    // Annexed by an earlier run and absent from today's data-file inventory.
     writeData(dir, { [legacy]: 6_000 });
     await sh(dir, ["git", "annex", "add", "--force-large", legacy]);
     await sh(dir, ["git", "commit", "-q", "-m", "legacy"]);
     const dataFiles = writeData(dir, { [known]: 3_000 });
     const key = await objectKey(dir, id, legacy);
+    expect(key).toContain("-s6000--");
     standin.inject("PutObject", { status: 400, code: "ExpiredToken", key });
     try {
       const run = await upload(dir, id, dataFiles);
       expect(run.status, run.text).toBe("fail");
       expect(run.text).toContain(
-        `The largest file still pending in this batch is ${legacy}, and each credential lease is 2 h long.`,
+        `The largest file still pending in this batch is ${legacy} (5.9 KiB).`,
       );
-      expect(run.text).not.toMatch(/legacy\.edf \(/);
       expect(stamped(dir)).toBe(false);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("a file whose size nothing declares is named without a size, never as 0", async () => {
+    const id = "nm099939";
+    const legacy = "sub-01/eeg/unsized.edf";
+    const known = "sub-02/eeg/known.edf";
+    const dir = await newDataset(id);
+    // A key with no `-s` field, as an older backend or a hand-made key leaves: content here, size
+    // declared nowhere, and not in today's inventory.
+    const loose = join(scratch.root, `${id}-content`);
+    writeFileSync(loose, "content whose key declares no size");
+    const hash = new Bun.CryptoHasher("sha256").update(readFileSync(loose)).digest("hex");
+    const sizeless = `SHA256E--${hash}.edf`;
+    await sh(dir, ["git", "annex", "setkey", sizeless, loose]);
+    mkdirSync(join(dir, "sub-01/eeg"), { recursive: true });
+    await sh(dir, ["git", "annex", "fromkey", sizeless, legacy]);
+    await sh(dir, ["git", "commit", "-q", "-m", "unsized"]);
+    const dataFiles = writeData(dir, { [known]: 3_000 });
+    standin.inject("PutObject", {
+      status: 400,
+      code: "ExpiredToken",
+      key: `${id}/objects/${sizeless}`,
+    });
+    try {
+      const run = await upload(dir, id, dataFiles);
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toContain(`The largest file still pending in this batch is ${legacy}.`);
+      expect(run.text).not.toMatch(/unsized\.edf \(/);
+      expect(stamped(dir)).toBe(false);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("the recorded-file check that keeps being refused names the file in the same words", async () => {
+    const id = "nm099940";
+    const path = "sub-01/eeg/recorded.edf";
+    const dir = await newDataset(id);
+    const dataFiles = writeData(dir, { [path]: 7_000 });
+    const first = await upload(dir, id, dataFiles);
+    expect(first.status, first.text).toBe("ok");
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const progress = readUploadProgress(dir);
+    if (!progress) throw new Error("no upload progress after a finished upload");
+    // The recorded-file check runs again; its HEAD finds nothing, so git-annex sends the file,
+    // and that PUT is refused.
+    clearRecordedChecked(progress);
+    const key = await objectKey(dir, id, path);
+    standin.inject("HeadObject", { status: 404, code: "NoSuchKey", key });
+    standin.inject("PutObject", { status: 400, code: "ExpiredToken", key });
+    try {
+      const run = await upload(dir, id, dataFiles, { filesToUpload: [], progress });
+      console.log(`[upload-file-outlasts-lease] recorded check:\n${run.text}`);
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toMatch(
+        /The upload credential was refused \d+ s into a 2 h lease during the recorded-file check, twice in a row with no file delivered/,
+      );
+      expect(run.text).toContain(`The largest file in this check is ${path} (6.8 KiB).`);
+      expect(run.text).toContain(`write to support@nemar.org about ${id}.`);
+      expect(run.text).toContain("ExpiredToken");
     } finally {
       standin.clearFaults();
     }
