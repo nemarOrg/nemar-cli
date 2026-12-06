@@ -3811,7 +3811,7 @@ describe("the storing pass in its own invocation (ADR 0148 decision 9, as amende
 
   // Six jobs of 32 files, synced, keyed and copied by measured passes: 120 s, like this file's other multi-job
   // cases.
-  test(`a measured pass that syncs six stamps, keys them and makes ${DERIVATIVE_STORE_MAX_OBJECTS} copies, one of them failing its row, stays inside both ceilings, its D1 counted in statements (MUTATION: count a batch as one statement)`, async () => {
+  test(`a measured pass that syncs six stamps, keys them and makes ${DERIVATIVE_STORE_MAX_OBJECTS} copies, one of them failing its row, stays inside both ceilings, its D1 counted in statements (MUTATION: let a pass copy past its object cap)`, async () => {
     const made: Made[] = [];
     for (let n = 0; n < 6; n++) made.push(await zarrJob({ extra: 30, sync: false }));
     // One copy of a first quality file is stored short: its row ends failed on the measured pass.
@@ -4026,19 +4026,31 @@ describe("the storing pass in its own invocation (ADR 0148 decision 9, as amende
     // the pass count is then judged against the turns the passes themselves reported, never a fixed number.
     // The loop's own limit is the most the code allows before the row is no longer copying: every object needs
     // at most `DERIVATIVE_MAX_ATTEMPTS` turns, the last of which ends the row `failed`.
+    // WITHIN ITS BOUNDS, MEASURED. A pass here works on one row and has no open stamp and no stamp to key, so
+    // its own count from those bounds is what it may spend: an object costs it four subrequests and one D1
+    // statement, and a fifth subrequest or a second statement for every object would pass that count.
+    const oneRow = { syncStamps: 0, stamps: 0, rows: 1, objects: DERIVATIVE_STORE_MAX_OBJECTS };
     let passes = 0;
     let lost = 0;
     let state = "copying";
     while (state === "copying" && passes < files * DERIVATIVE_MAX_ATTEMPTS) {
       passes++;
       const before = (await all(env))[0]?.copied ?? 0;
-      const pass = await storePass();
+      const counted = countedEnv();
+      const measured = await counted.statements((measuredEnv) => storePass(measuredEnv));
+      const pass = measured.value;
       expect(pass.counts.errored).toBe(0);
       expect(pass.d1).toBeNull();
       expect(pass.counts.copied).toBeLessThanOrEqual(DERIVATIVE_STORE_MAX_OBJECTS);
+      // The first pass also keys the one stamp.
+      const bounds = passes === 1 ? { ...oneRow, stamps: 1 } : oneRow;
+      expect(counted.count()).toBeLessThanOrEqual(derivativeStoreWorstCase(bounds));
+      expect(measured.statements).toBeLessThanOrEqual(derivativeStoreWorstCaseD1(bounds));
       // A pass that lost no turn did all a pass may: a full pass, or the rest of the product.
       if (pass.counts.later === 0 && !pass.deadline) {
         expect(pass.counts.copied).toBe(Math.min(DERIVATIVE_STORE_MAX_OBJECTS, files - before));
+        expect(counted.count()).toBeGreaterThan(pass.counts.copied * 4);
+        expect(measured.statements).toBeGreaterThan(pass.counts.copied);
       } else {
         lost++;
       }
