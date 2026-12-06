@@ -28,6 +28,7 @@ import { adminRoutes } from "../src/routes/admin";
 import { datasetRoutes } from "../src/routes/datasets";
 import {
   ACCOUNT_REMOVAL_LIMITS,
+  OwedRemovalsUnavailableError,
   performOwedGithubRemovals,
 } from "../src/services/github-removals-owed";
 import { hashApiKey } from "../src/services/token";
@@ -1103,12 +1104,16 @@ describe("what a record keeps, and when it stops", () => {
     db.query("UPDATE github_removals_owed SET attempts = 12").run();
 
     // The thirteenth pass leaves it as it is.
-    expect(await performOwedGithubRemovals(prodEnv())).toMatchObject({ examined: 1 });
+    await expect(performOwedGithubRemovals(prodEnv())).rejects.toBeInstanceOf(
+      OwedRemovalsUnavailableError,
+    );
     expect(needsPerson()).toEqual([null]);
     expect(openOwed()[0]?.github_login).toBe(TARGET_LOGIN);
 
     // The fourteenth marks it.
-    expect(await performOwedGithubRemovals(prodEnv())).toMatchObject({ examined: 1 });
+    await expect(performOwedGithubRemovals(prodEnv())).rejects.toBeInstanceOf(
+      OwedRemovalsUnavailableError,
+    );
     expect(needsPerson()[0]).not.toBeNull();
     expect(openOwed()).toEqual([
       expect.objectContaining({
@@ -1141,7 +1146,9 @@ describe("what a record keeps, and when it stops", () => {
       "UPDATE github_removals_owed SET created_at = datetime('now', '-31 days'), attempts = 2",
     ).run();
 
-    expect(await performOwedGithubRemovals(prodEnv())).toMatchObject({ examined: 1 });
+    await expect(performOwedGithubRemovals(prodEnv())).rejects.toBeInstanceOf(
+      OwedRemovalsUnavailableError,
+    );
 
     expect(needsPerson()[0]).not.toBeNull();
     // Nothing else says who to remove, so the login is what a person finishes the work with.
@@ -1573,7 +1580,9 @@ describe("the final review's probes", () => {
     ageRecords(40, 0);
     github.failEverything = 429;
     github.failHeaders = { "retry-after": "60" };
-    expect(await performOwedGithubRemovals(prodEnv())).toMatchObject({ examined: 1 });
+    await expect(performOwedGithubRemovals(prodEnv())).rejects.toBeInstanceOf(
+      OwedRemovalsUnavailableError,
+    );
     expect(needsPerson()).toEqual([null]);
 
     github.failEverything = undefined;
@@ -1589,11 +1598,15 @@ describe("the final review's probes", () => {
     expect((await request("POST", "/admin/revoke/c4-target")).status).toBe(200);
     ageRecords(40, 1);
 
-    expect(await performOwedGithubRemovals(prodEnv())).toMatchObject({ examined: 1 });
+    await expect(performOwedGithubRemovals(prodEnv())).rejects.toBeInstanceOf(
+      OwedRemovalsUnavailableError,
+    );
     expect(openOwed()[0]?.attempts).toBe(2);
     expect(needsPerson()).toEqual([null]);
 
-    expect(await performOwedGithubRemovals(prodEnv())).toMatchObject({ examined: 1 });
+    await expect(performOwedGithubRemovals(prodEnv())).rejects.toBeInstanceOf(
+      OwedRemovalsUnavailableError,
+    );
     expect(openOwed()[0]?.attempts).toBe(3);
     expect(needsPerson()[0]).not.toBeNull();
   });
@@ -1803,6 +1816,93 @@ describe("the daily job github-removals-owed", () => {
       expect(githubHolds(dataset).invitations).toBe(1);
     });
   }
+
+  test("every record asked about is unavailable: the run rejects with counts only, and the records stay owed with the attempt stamped", async () => {
+    const dataset = await leaveOneOwed();
+    const second = addDataset();
+    db.query(
+      `INSERT INTO github_removals_owed (dataset_id, repo, user_id, github_login, work, source)
+       VALUES (?, ?, ?, ?, 'collaborator', 'revoke')`,
+    ).run(second, second, targetId, TARGET_LOGIN);
+    github.failEverything = 500;
+
+    const failure = await performOwedGithubRemovals(prodEnv()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(failure).toBeInstanceOf(OwedRemovalsUnavailableError);
+    expect(failure).toMatchObject({ examined: 2, asked: 2 });
+    const said = `${(failure as Error).message} ${JSON.stringify(failure)}`;
+    expect(said).not.toContain(TARGET_LOGIN);
+    expect(said).not.toContain(String(TARGET_GITHUB_ID));
+    expect(said).not.toContain(dataset);
+    // Written before the rejection: nothing is lost by it.
+    expect(openOwed().map((r) => [r.reason, r.attempts])).toEqual([
+      ["unavailable", 2],
+      ["unavailable", 1],
+    ]);
+    expect(lastAttempts().every((at) => at !== null)).toBe(true);
+  });
+
+  test("through scheduled() with GitHub down: the heartbeat reads failed, and the records are still owed", async () => {
+    const dataset = await leaveOneOwed();
+    github.failEverything = 503;
+
+    await fireDaily("production");
+
+    expect(heartbeat()?.last_outcome).toBe("failed");
+    expect(openOwed()).toEqual([
+      expect.objectContaining({ repo: dataset, reason: "unavailable", attempts: 2 }),
+    ]);
+    expect(githubHolds(dataset).invitations).toBe(1);
+  }, 40_000);
+
+  test("a rate limit on the first request is the same failure", async () => {
+    await leaveOneOwed();
+    github.failEverything = 429;
+    github.failHeaders = { "retry-after": "60" };
+
+    await expect(performOwedGithubRemovals(prodEnv())).rejects.toBeInstanceOf(
+      OwedRemovalsUnavailableError,
+    );
+    expect(openOwed()).toHaveLength(1);
+  });
+
+  test("one record finished and the rest unavailable: the run resolves", async () => {
+    const dataset = await leaveOneOwed();
+    const unreadable = addDataset();
+    db.query(
+      `INSERT INTO github_removals_owed (dataset_id, repo, user_id, github_user_id, work, source)
+       VALUES (?, ?, ?, ?, 'resolve', 'revoke')`,
+    ).run(unreadable, unreadable, targetId, TARGET_GITHUB_ID);
+    // Only the second repository's lists cannot be read.
+    github.onRequest = () => {
+      github.listStatus = github.requests.at(-1)?.path.includes(`/${unreadable}/`)
+        ? { collaborators: 500, invitations: 500 }
+        : {};
+    };
+
+    const run = await performOwedGithubRemovals(prodEnv(), { pool: 1 });
+
+    expect(run).toMatchObject({ examined: 2, asked: 2, done: 1 });
+    expect(run.owed).toEqual([{ repo: unreadable, reason: "unavailable" }]);
+    expect(githubHolds(dataset)).toEqual(NOTHING_ON_GITHUB);
+  });
+
+  test("nothing to do, and a run that stopped only on its own budget, resolve", async () => {
+    expect(await performOwedGithubRemovals(prodEnv())).toMatchObject({
+      skipped: false,
+      examined: 0,
+      asked: 0,
+    });
+    await leaveOneOwed();
+    expect(await performOwedGithubRemovals(prodEnv(), { requests: 0 })).toMatchObject({
+      examined: 1,
+      asked: 0,
+      owed: [expect.objectContaining({ reason: "budget" })],
+    });
+  });
 
   test("a run cannot be asked past its bounds: 50 records, and at most 105 D1 queries", async () => {
     // 60 open records for repositories the account owned, each one DELETE.
