@@ -8,16 +8,24 @@
  * range, and in a 0.x package a caret range does not admit the next minor. This file runs both
  * command forms with the real `bun` and reads the installed version after each.
  *
- * Nothing here leaves the machine. The registry is a `Bun.serve` on 127.0.0.1 that serves one
- * fixture package, which is not the CLI and has no dependencies; `BUN_INSTALL`, `HOME`, Bun's
- * cache and the temporary directory are all inside one fresh directory; the child's environment
- * is built from nothing. The registry counts every request and the last test fails on a path it
- * does not serve, so a lookup that would have gone elsewhere shows up.
+ * The registry is a `Bun.serve` on 127.0.0.1 that serves one fixture package, which is not the
+ * CLI and has no dependencies; `BUN_INSTALL`, `HOME`, Bun's cache and the temporary directory are
+ * all inside one fresh directory; the child's environment is built from nothing. That
+ * environment names the loopback registry as the only registry and a proxy on a closed loopback
+ * port for every other host, so a lookup that strayed to another host would fail instead of
+ * leaving the machine. The registry also records every request, and the last test fails on a
+ * path it does not serve.
  *
- * The packument is served with `Cache-Control: max-age=0`. Without it Bun keeps a manifest for
- * some minutes (the public registry asks for five) and resolves `latest` from that copy, so an
+ * Before the declared command runs, the test removes Bun's cache directory. Bun keeps a
+ * registry manifest on disk and resolves `latest` from that copy for some minutes (Bun 1.4.3 does
+ * so whatever `Cache-Control` the registry sent, and then asks the registry nothing), so an
  * install made seconds after the first one would not see the newer release at all. A person who
- * reads the banner installed long ago; an expired manifest is their situation.
+ * reads the banner installed long ago; an absent manifest is their situation. The declared
+ * command itself runs exactly as shipped, with no cache flag.
+ *
+ * The tests are sequential steps of one scenario (install, old command, declared command,
+ * request log): each depends on the state the one before left, so one of them selected alone
+ * with `-t` fails or proves nothing. Run the file whole.
  *
  * The declared command is built by `cliUpdateCommand`, the function the banner calls, with the
  * fixture's name in place of the package's, so the command form under test is the shipped one.
@@ -46,6 +54,7 @@ const OLD = "0.8.0";
 const NEW = "0.10.0";
 
 const TIMEOUT_MS = 60_000;
+const DEAD_PROXY = "http://127.0.0.1:9";
 
 let root: string;
 let env: Record<string, string>;
@@ -55,6 +64,8 @@ let published: string[] = [];
 const tarballs = new Map<string, Uint8Array>();
 const requests: string[] = [];
 const unserved: string[] = [];
+/** Every child started here, so that one still running when the suite ends is killed. */
+const children: ReturnType<typeof Bun.spawn>[] = [];
 
 /** Run the real `bun` with the built environment. Async, because the registry is in this process. */
 async function bun(args: string[], cwd: string): Promise<{ exitCode: number; output: string }> {
@@ -65,9 +76,10 @@ async function bun(args: string[], cwd: string): Promise<{ exitCode: number; out
     stdout: "pipe",
     stderr: "pipe",
   });
+  children.push(child);
   const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
+    new Response(child.stdout as ReadableStream).text(),
+    new Response(child.stderr as ReadableStream).text(),
     child.exited,
   ]);
   return { exitCode, output: stdout + stderr };
@@ -110,10 +122,11 @@ function packument(): Response {
       },
     };
   }
-  return Response.json(
-    { name: FIXTURE, "dist-tags": { latest: published[published.length - 1] }, versions },
-    { headers: { "cache-control": "max-age=0" } },
-  );
+  return Response.json({
+    name: FIXTURE,
+    "dist-tags": { latest: published[published.length - 1] },
+    versions,
+  });
 }
 
 beforeAll(async () => {
@@ -126,6 +139,14 @@ beforeAll(async () => {
     BUN_INSTALL_CACHE_DIR: join(root, "cache"),
     TMPDIR: join(root, "tmp"),
     NO_COLOR: "1",
+    // Port 9 (discard) is closed on a loopback interface: a request for any other host is sent
+    // to this proxy and fails. The registry's own address is exempt.
+    HTTP_PROXY: DEAD_PROXY,
+    HTTPS_PROXY: DEAD_PROXY,
+    http_proxy: DEAD_PROXY,
+    https_proxy: DEAD_PROXY,
+    NO_PROXY: "127.0.0.1",
+    no_proxy: "127.0.0.1",
   };
 
   // The two releases of the fixture, packed by `bun pm pack` (no registry is configured yet,
@@ -162,6 +183,9 @@ beforeAll(async () => {
 }, TIMEOUT_MS);
 
 afterAll(() => {
+  for (const child of children) {
+    if (child.exitCode === null) child.kill();
+  }
   server?.stop(true);
   if (root) rmSync(root, { recursive: true, force: true });
 });
@@ -205,8 +229,12 @@ describe("updating a global install across a 0.x minor version (#2212)", () => {
     `the declared command installs ${NEW} and rewrites the recorded range`,
     async () => {
       expect(installedVersion()).toBe(OLD);
+      // Time has passed since the first install: no manifest is left on disk (see the header).
+      rmSync(join(root, "cache"), { recursive: true, force: true });
+      const before = requests.length;
       const updated = await runCommandLine(cliUpdateCommand("bun", FIXTURE));
       expect(updated.exitCode, updated.output).toBe(0);
+      expect(requests.slice(before)).toContain(`/${FIXTURE}`);
       expect(installedVersion()).toBe(NEW);
       expect(recordedRange()).toBe(`^${NEW}`);
     },
