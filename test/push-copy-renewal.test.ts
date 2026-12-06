@@ -14,6 +14,7 @@ import { type CredentialLease, DEFAULT_REFRESH_MARGIN_MS } from "../src/lib/uplo
 import { S3_REMOTE_NAME, copyAnnexedForPush } from "../src/lib/upload/transfer";
 import {
   directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -87,6 +88,7 @@ describe("dataset push copy path (#2141)", () => {
       absolutePath: dir,
       remote: S3_REMOTE_NAME,
       inventory: directoryInventory(dir, S3_REMOTE_NAME),
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
       jobs: 2,
       lease,
       renewLease: async () => {
@@ -112,6 +114,7 @@ describe("dataset push copy path (#2141)", () => {
       absolutePath: dir,
       remote: S3_REMOTE_NAME,
       inventory: directoryInventory(dir, S3_REMOTE_NAME),
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
       jobs: 1,
       batchMaxFiles: 2,
       lease: { credentials: CREDS, expiresAtMs: Date.now() + 1_000 },
@@ -137,6 +140,7 @@ describe("dataset push copy path (#2141)", () => {
       absolutePath: dir,
       remote: S3_REMOTE_NAME,
       inventory: directoryInventory(dir, S3_REMOTE_NAME),
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
       jobs: 2,
       lease: { credentials: CREDS, expiresAtMs: Date.now() + 2 * 60 * 60 * 1000 },
       renewLease: async () => ({ credentials: CREDS, expiresAtMs: Date.now() + 7_200_000 }),

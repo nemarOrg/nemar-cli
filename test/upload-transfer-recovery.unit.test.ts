@@ -27,6 +27,7 @@ import { FAIL, ok } from "../src/lib/upload/types";
 import {
   annexedSet,
   directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -103,6 +104,7 @@ const transfer = (
     ok({
       remoteIdentity: `directory:${dir}:${REMOTE}`,
       inventory: directoryInventory(dir, REMOTE),
+      checkPlace: directoryPlace(dir, REMOTE),
     }),
 ) =>
   captured(() =>
@@ -219,6 +221,7 @@ describe("local annex workers stay separate from S3 copy workers", () => {
             ok({
               remoteIdentity: `directory:${dir}:${REMOTE}`,
               inventory: directoryInventory(dir, REMOTE),
+              checkPlace: directoryPlace(dir, REMOTE),
             }),
         }),
       );
@@ -254,6 +257,7 @@ describe("local annex workers stay separate from S3 copy workers", () => {
             return ok({
               remoteIdentity: `directory:${dir}:${REMOTE}`,
               inventory: directoryInventory(dir, REMOTE),
+              checkPlace: directoryPlace(dir, REMOTE),
             });
           },
         }),
@@ -331,6 +335,7 @@ describe("the remote's configuration", () => {
             return ok({
               remoteIdentity: `directory:${dir}:${REMOTE}`,
               inventory: directoryInventory(dir, REMOTE),
+              checkPlace: directoryPlace(dir, REMOTE),
             });
           },
         }),
@@ -373,6 +378,7 @@ describe("the remote's configuration", () => {
           return ok({
             remoteIdentity: `directory:${store}`,
             inventory: directoryInventory(dir, REMOTE),
+            checkPlace: directoryPlace(dir, REMOTE),
           });
         },
       }),
@@ -548,7 +554,10 @@ describe("credentials from an earlier run", () => {
     let presentWhenOpened: string[] = ["not opened"];
     const { value } = await transfer(dir, targets, undefined, async () => {
       presentWhenOpened = existsSync(credsDir) ? readdirSync(credsDir) : [];
-      return ok({ inventory: directoryInventory(dir, REMOTE) });
+      return ok({
+        inventory: directoryInventory(dir, REMOTE),
+        checkPlace: directoryPlace(dir, REMOTE),
+      });
     });
 
     expect(value.status).toBe("ok");

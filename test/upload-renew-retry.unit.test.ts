@@ -16,6 +16,7 @@ import { type CredentialLease, RENEW_ATTEMPTS } from "../src/lib/upload/s3-copy-
 import { copyAnnexedToRemote, listAnnexedPaths, trackDataFiles } from "../src/lib/upload/transfer";
 import {
   directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -82,6 +83,7 @@ async function step(
     absolutePath: dir,
     remote: REMOTE,
     inventory: directoryInventory(dir, REMOTE),
+    checkPlace: directoryPlace(dir, REMOTE),
     addTargets: targets,
     dataFiles: targets,
     jobs: 2,

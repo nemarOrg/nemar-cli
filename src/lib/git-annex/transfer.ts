@@ -962,12 +962,16 @@ export interface CopyOutcome {
 
 /**
  * Run one JSON-mode `git annex copy --to <remote>` over `pathspecs` and say what it
- * amounted to. Deliberately NOT `--fast`: without it git-annex checks the remote
- * for the content of each key and re-sends one the location log wrongly says is
- * there, which is how this step notices a store that lost objects. `expectedRecords`
- * is how many paths were named explicitly; a clean exit with fewer records than that
- * means git-annex skipped some (a path whose content is not in this repository gets no
- * record and no remote contact).
+ * amounted to. Without `fast`, git-annex checks the remote for the content of each key
+ * and re-sends one the location log wrongly says is there, which is how a check of
+ * recorded files notices a store that lost objects. That check is one HEAD per key and
+ * accepts any 200, so a key whose object is at the wrong size is recorded present again
+ * without a byte sent (#1934). With `fast`, git-annex trusts the location log and sends
+ * every key it does not record at the remote, with no HEAD first, which writes a new
+ * object over whatever sits under that name. `expectedRecords` is how many paths were
+ * named explicitly; a clean exit with fewer records than that means git-annex skipped
+ * some (a path whose content is not in this repository gets no record and no remote
+ * contact).
  */
 async function runJsonCopy(
   datasetPath: string,
@@ -976,12 +980,14 @@ async function runJsonCopy(
   pathspecs: string[],
   env: Record<string, string> | undefined,
   expectedRecords?: number,
+  fast = false,
 ): Promise<CopyOutcome> {
   const { stdout, stderr, exitCode } = await runCommand(
     [
       "git",
       "annex",
       "copy",
+      ...(fast ? ["--fast"] : []),
       "--to",
       remoteName,
       "-J",
@@ -1795,6 +1801,11 @@ export async function listAnnexedKeys(datasetPath: string): Promise<Map<string, 
  * appears. A caller that needs proof should ask the location log afterwards
  * (`listAnnexedPaths(path, remote)`). The paths go in argv-safe chunks, each run
  * with `-J jobs`.
+ *
+ * `fast` passes `--fast`: no presence check, every key the location log does not record
+ * at the remote is sent (see {@link runJsonCopy}). A caller that may have an object of the
+ * wrong size under a pending key's name must pass it, or git-annex finds that object,
+ * records it present and sends nothing.
  */
 export async function copyPathsToAnnexRemote(
   datasetPath: string,
@@ -1802,6 +1813,7 @@ export async function copyPathsToAnnexRemote(
   paths: string[],
   jobs = 4,
   credentials?: S3Credentials,
+  options: { fast?: boolean } = {},
 ): Promise<CopyOutcome> {
   if (paths.length === 0) {
     return { success: true, filesCopied: 0, filesSent: 0, sentPaths: [], output: "understood" };
@@ -1829,7 +1841,15 @@ export async function copyPathsToAnnexRemote(
           : "understood";
     try {
       for (const chunk of chunkAddTargets(paths)) {
-        const run = await runJsonCopy(datasetPath, remoteName, jobs, chunk, env, chunk.length);
+        const run = await runJsonCopy(
+          datasetPath,
+          remoteName,
+          jobs,
+          chunk,
+          env,
+          chunk.length,
+          options.fast === true,
+        );
         filesCopied += run.filesCopied;
         filesSent += run.filesSent;
         for (const path of run.sentPaths) sentPaths.add(path);

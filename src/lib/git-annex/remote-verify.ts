@@ -468,6 +468,45 @@ async function mismatch(
 }
 
 /**
+ * Why the S3 special remote `name` may not store its objects where a listing of `listed` looks, or
+ * null when it does. The rule is the one {@link verifyExpectedRemotes} vouches by, stated once in
+ * {@link expectedS3Remote} and applied by {@link mismatch} (marker left out): the `remote.log` line
+ * of the uuid this clone has enabled must record `type=S3`, `listed`'s bucket, its prefix as
+ * `fileprefix`, `encryption=none`, its region as `datacenter`, `signature=v4`, and the endpoint (no
+ * host or port but AWS's own; the stand-in's under the test seam); may record `autoenable`, a part
+ * size, the protocol and a public URL of that bucket; and records nothing else, so `exporttree=yes`,
+ * `importtree=yes`, a `chunk=` or another host is another remote. Every branch of the git-annex
+ * history this clone holds must agree. A remote whose configuration is another remote's
+ * (`remote.<name>.annex-config-uuid`, a `sameas` remote) is not read. Unlike
+ * {@link verifyExpectedRemotes} this asks on every git-annex version, verified remote or not. The
+ * reason names the listed place.
+ */
+export async function listedPlaceProblem(
+  path: string,
+  name: string,
+  listed: { bucket: string; prefix: string; region: string },
+): Promise<string | null> {
+  const listedAt = `s3://${listed.bucket}/${listed.prefix.replace(/\/+$/, "")}/`;
+  const notShown = (why: string) =>
+    `nothing shows that the listing of ${listedAt} is of the place ${name} stores to: ${why}`;
+  const sameas = (
+    await runCommand(["git", "config", "--get", `remote.${name}.annex-config-uuid`], { cwd: path })
+  ).stdout.trim();
+  if (sameas) {
+    return notShown(
+      `its configuration is that of another remote (${sameas}, a sameas remote), which is not read`,
+    );
+  }
+  let problem: string | null;
+  try {
+    problem = await mismatch(path, name, expectedS3Remote(listed, undefined, { marker: false }));
+  } catch (error) {
+    problem = `its configuration could not be read (${error instanceof Error ? error.message : String(error)})`;
+  }
+  return problem === null ? null : notShown(problem);
+}
+
+/**
  * Run `git annex verifyremote <name>` and confirm it with the nonce it prints, so git-annex lets
  * pushes and transfers through again. Only for a remote {@link verifyExpectedRemotes} matched.
  */

@@ -199,6 +199,7 @@ import { checkDownloadPrerequisites, checkPrerequisites } from "../lib/git-annex
 import {
   type ExpectedRemotes,
   expectedFromS3Config,
+  listedPlaceProblem,
   verifyExpectedRemotes,
 } from "../lib/git-annex/remote-verify.js";
 import {
@@ -346,6 +347,7 @@ import {
   configureRemotes,
   copyAnnexedForPush,
   createOrResumeDataset,
+  formatReconcile,
   initializeAnnexDataset,
 } from "../lib/upload/transfer.js";
 import { requireUserDatasetArgs } from "../lib/user-dataset-args.js";
@@ -6140,6 +6142,15 @@ Examples:
                 prefix: pushCreds.s3.prefix,
                 expectedPrefix: datasetObjectsPrefix(datasetIdForRenewal),
               }),
+              // The remote this push selected must store to the place that is listed, or its
+              // location log would be reconciled with a listing of somewhere else.
+              checkPlace: () =>
+                listedPlaceProblem(cwd, remoteName, {
+                  bucket: pushCreds.s3.bucket,
+                  prefix: pushCreds.s3.prefix,
+                  region: pushCreds.s3.region,
+                }),
+              datasetId: datasetIdForRenewal,
             });
             if (!copied.success) {
               spinner.fail("S3 push failed");
@@ -6148,8 +6159,9 @@ Examples:
               s3PushFailed = true;
               sizeCheckStopped = copied.kind ?? null;
             } else {
+              const reconciled = formatReconcile(copied.reconciled);
               spinner.succeed(
-                `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}; ${copied.sizeChecked} size-checked against a listing of the remote${copied.unsized > 0 ? `, ${copied.unsized} could not be (${UNSIZED_REASON})` : ""}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
+                `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}${reconciled ? `; ${reconciled}` : ""}; ${copied.sizeChecked} size-checked against a listing of the remote${copied.unsized > 0 ? `, ${copied.unsized} could not be (${UNSIZED_REASON})` : ""}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
               );
             }
           } else {

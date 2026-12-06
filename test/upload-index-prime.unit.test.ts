@@ -55,6 +55,7 @@ import {
 import { type DatasetInfo, ok } from "../src/lib/upload/types";
 import {
   directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   meterFilterProcess,
@@ -125,6 +126,7 @@ function directoryRemote(dir: string): OpenRemote {
     return ok({
       remoteIdentity: `directory:${dir}:${S3_REMOTE_NAME}`,
       inventory: directoryInventory(dir, S3_REMOTE_NAME),
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
     });
   };
 }

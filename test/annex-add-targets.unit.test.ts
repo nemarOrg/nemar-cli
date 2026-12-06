@@ -28,7 +28,7 @@ import {
   listAnnexedPathsNotAt,
   listTrackedPaths,
 } from "../src/lib/upload/transfer";
-import { chmodTreeWritable, directoryInventory } from "./helpers/annex-repo";
+import { chmodTreeWritable, directoryInventory, directoryPlace } from "./helpers/annex-repo";
 
 // Each test builds a repository and runs git-annex a few times; CI machines are slower
 // than the 5 s default allows.
@@ -363,6 +363,7 @@ describe("progress file outliving .git (#884 review blocker, real repos)", () =>
       absolutePath: dir,
       remote: "test-dir",
       inventory: directoryInventory(dir, "test-dir"),
+      checkPlace: directoryPlace(dir, "test-dir"),
       addTargets,
       dataFiles,
       jobs: 1,
@@ -406,6 +407,7 @@ describe("progress file outliving .git (#884 review blocker, real repos)", () =>
       absolutePath: dir,
       remote: "test-dir",
       inventory: directoryInventory(dir, "test-dir"),
+      checkPlace: directoryPlace(dir, "test-dir"),
       addTargets: dataFiles,
       dataFiles,
       jobs: 1,

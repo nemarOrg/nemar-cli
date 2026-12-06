@@ -52,6 +52,7 @@ import {
   annexedSet,
   commitCount,
   directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -132,7 +133,11 @@ function directoryRemote(
     if (!(await annexRemoteExists(dir, S3_REMOTE_NAME))) {
       await initDirectoryRemote(scratch.root, dir, S3_REMOTE_NAME);
     }
-    return ok({ remoteIdentity: identity, inventory });
+    return ok({
+      remoteIdentity: identity,
+      inventory,
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
+    });
   };
   open.calls = 0;
   open.inventory = inventory;
@@ -330,7 +335,10 @@ describe("what the copy step does with each outcome", () => {
     const open: OpenRemote = async () => {
       const store = await initDirectoryRemote(scratch.root, dir, S3_REMOTE_NAME);
       renameSync(store, `${store}.gone`);
-      return ok({ inventory: directoryInventory(dir, S3_REMOTE_NAME) });
+      return ok({
+        inventory: directoryInventory(dir, S3_REMOTE_NAME),
+        checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
+      });
     };
 
     const p = await plan(dir);
@@ -359,7 +367,10 @@ describe("what the copy step does with each outcome", () => {
       // What git-annex caches when it initializes an S3 remote with keys.
       mkdirSync(join(dir, ".git", "annex", "creds"), { recursive: true });
       writeFileSync(join(dir, ".git", "annex", "creds", "cached"), "AKIAFAKE\nsecret\n");
-      return ok({ inventory: directoryInventory(dir, S3_REMOTE_NAME) });
+      return ok({
+        inventory: directoryInventory(dir, S3_REMOTE_NAME),
+        checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
+      });
     };
     const p = await plan(dir);
     const result = await uploadDataToS3(
@@ -766,7 +777,7 @@ describe("the location log decides, not the add targets", () => {
     expect(elsewhere.inventory.calls).toBe(1);
   });
 
-  test("a stamped run whose object is at another size loses the stamp", async () => {
+  test("a stamped run whose object is at another size sends it again and stamps anew", async () => {
     const { dir, open } = await claimedUploaded("stamped-wrong-size");
     expect(
       (await run(["git", "annex", "copy", "--to", S3_REMOTE_NAME, "--", "b.edf"], dir)).exitCode,
@@ -796,11 +807,14 @@ describe("the location log decides, not the add targets", () => {
       info,
       { openRemote: open },
     );
-    expect(result.status).toBe("fail");
-    expect(open.inventory.calls).toBe(1);
+    // The listing before the copy finds it short: its record is withdrawn, it is sent again
+    // with `--fast`, and the listing after the copy finds it whole.
+    expect(result.status).toBe("ok");
+    expect(open.inventory.calls).toBe(2);
+    expect(readFileSync(objectPath, "utf8")).toHaveLength(3_000);
     const progress = progressOf(dir);
-    expect(isStepCompleted(progress, "s3_upload")).toBe(false);
-    expect(progress.size_checked_at).toBeUndefined();
+    expect(isStepCompleted(progress, "s3_upload")).toBe(true);
+    expect(typeof progress.size_checked_at).toBe("string");
   });
 
   test("a file the save itself annexed fails the run, and a re-run uploads it", async () => {
