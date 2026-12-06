@@ -1784,6 +1784,7 @@ const requestUploadAccessCmd = authCommand
       console.log();
       console.log("  Run 'nemar auth login' to authenticate");
       process.exitCode = 1;
+      markReportedExit();
       return;
     }
 
@@ -1856,6 +1857,7 @@ export async function keysListAction(): Promise<void> {
     console.log();
     console.log("  Run 'nemar auth login' to authenticate");
     process.exitCode = 1;
+    markReportedExit();
     return;
   }
   const spinner = ora("Fetching keys...").start();
@@ -1880,6 +1882,7 @@ export async function keysCreateAction(name: string): Promise<void> {
     console.log();
     console.log("  Run 'nemar auth login' to authenticate");
     process.exitCode = 1;
+    markReportedExit();
     return;
   }
   const spinner = ora(`Creating key "${name}"...`).start();
@@ -1920,6 +1923,7 @@ export async function keysRevokeAction(target: KeyRevokeTarget): Promise<void> {
     console.log();
     console.log("  Run 'nemar auth login' to authenticate");
     process.exitCode = 1;
+    markReportedExit();
     return;
   }
   const spinner = ora(
@@ -2315,6 +2319,7 @@ function requireAuthenticatedForChange(): boolean {
   console.log();
   console.log("  Run 'nemar auth login' to authenticate");
   process.exitCode = 1;
+  markReportedExit();
   return false;
 }
 

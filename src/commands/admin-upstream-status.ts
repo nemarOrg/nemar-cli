@@ -132,7 +132,7 @@ export const upstreamStatusCommand = new Command("upstream-status")
       measureLimit?: string;
       json?: boolean;
     }) => {
-      requireAuth();
+      requireAuth(options.json);
       const fail = (message: string): never => {
         console.error(chalk.red(message));
         process.exit(1);
