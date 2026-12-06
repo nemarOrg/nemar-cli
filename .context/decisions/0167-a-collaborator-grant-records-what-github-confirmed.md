@@ -88,5 +88,5 @@ Residuals, none of them closed by this decision:
 ## Receipts
 
 - #2196; epic #2910; #2928 (the reconcile residual).
-- `backend/src/db/migrations/0187_collaborator_github_state.sql`, `shared/contract/collaborators.ts`, `backend/test/collaborator-invite-route.test.ts`.
+- `backend/src/db/migrations/0189_collaborator_github_state.sql`, `shared/contract/collaborators.ts`, `backend/test/collaborator-invite-route.test.ts`.
 - GitHub REST: repository collaborators and repository invitations.

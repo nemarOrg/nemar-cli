@@ -1,5 +1,5 @@
 /**
- * Migration 0187_collaborator_github_state.sql (#2196; ADR "A collaborator grant records what
+ * Migration 0189_collaborator_github_state.sql (#2196; ADR "A collaborator grant records what
  * GitHub confirmed").
  *
  * Real engine, no mocks: every migration before it is applied to bun:sqlite, a grant is written as
@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { COLLABORATOR_GITHUB_STATES } from "../../shared/contract/collaborators";
 
 const MIGRATIONS_DIR = join(import.meta.dir, "../src/db/migrations");
-const MIGRATION = "0187_collaborator_github_state.sql";
+const MIGRATION = "0189_collaborator_github_state.sql";
 
 let db: Database;
 let rowId: number;
@@ -52,7 +52,7 @@ beforeEach(() => {
   rowId = row.id;
 });
 
-describe("0187_collaborator_github_state", () => {
+describe("0189_collaborator_github_state", () => {
   test("adds the six columns, nullable and without a default", () => {
     const columns = db
       .query<{ name: string; type: string; notnull: number; dflt_value: string | null }, []>(
