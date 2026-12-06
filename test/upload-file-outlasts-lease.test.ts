@@ -42,9 +42,10 @@ const BUCKET = "nemar-dev";
 
 /**
  * Lease length, in seconds, the backend stand-in issues per dataset (default two hours): null
- * leaves the expiration out of the response, and a negative length is already past.
+ * leaves the expiration out of the response, a negative length is already past, and a function
+ * gives the length of the nth lease issued.
  */
-const LEASE_SECONDS = new Map<string, number | null>();
+const LEASE_SECONDS = new Map<string, number | null | ((n: number) => number)>();
 /** Access key ids issued per dataset, in order: lease n of a dataset is `leaseKeyId(id, n)`. */
 const ISSUED = new Map<string, number>();
 const leaseKeyId = (id: string, n: number) => `ASIATESTL1${id.toUpperCase()}N${n}`;
@@ -70,10 +71,14 @@ function apiAnswer(req: RecordedRequest): Response {
       },
     });
   }
-  if (req.method === "POST" && rest === "/upload-credentials") {
+  if (
+    req.method === "POST" &&
+    (rest === "/upload-credentials" || rest === "/download-credentials")
+  ) {
     const n = (ISSUED.get(id) ?? 0) + 1;
     ISSUED.set(id, n);
-    const seconds = LEASE_SECONDS.has(id) ? LEASE_SECONDS.get(id) : 7200;
+    const lease = LEASE_SECONDS.has(id) ? LEASE_SECONDS.get(id) : 7200;
+    const seconds = typeof lease === "function" ? lease(n) : lease;
     return Response.json({
       credentials: {
         access_key_id: leaseKeyId(id, n),
@@ -312,7 +317,7 @@ describe("a file that outlasts one credential lease", () => {
       expect(run.status, run.text).toBe("fail");
       expect(run.text).toContain("Upload credentials received (expires in 2 h)");
       expect(run.text).toMatch(
-        /The upload credential was refused \d+ s into a 2 h lease during the copy, twice in a row with no file delivered, so the lease running out does not explain it\./,
+        /The upload credential was refused (\d+ s|under 1 s) into a 2 h lease during the copy, twice in a row with no file delivered, so the lease running out does not explain it; if this computer's clock is off, the lease may have run out after all, so check the system time/,
       );
       expect(run.text).toContain(
         `The largest file still pending in this batch is ${path} (4.9 KiB).`,
@@ -337,7 +342,7 @@ describe("a file that outlasts one credential lease", () => {
       const run = await upload(dir, id, dataFiles);
       expect(run.status, run.text).toBe("fail");
       expect(run.text).toContain("twice in a row with no file delivered");
-      expect(run.text).toMatch(/refused \d+ s into a 2 h lease/);
+      expect(run.text).toMatch(/refused (\d+ s|under 1 s) into a 2 h lease/);
       expect(run.text).not.toContain(SPEED);
       expect(run.text).toContain("(git-annex: ");
       expect(run.text).toContain("InvalidAccessKeyId");
@@ -386,7 +391,7 @@ describe("a file that outlasts one credential lease", () => {
       const run = await upload(dir, id, dataFiles);
       expect(run.status, run.text).toBe("fail");
       expect(run.text).toContain("Upload credentials received (expires in 15 min)");
-      expect(run.text).toMatch(/refused \d+ s into a 15 min lease during the copy/);
+      expect(run.text).toMatch(/refused (\d+ s|under 1 s) into a 15 min lease during the copy/);
       expect(run.text).toContain(
         `The largest file still pending in this batch is ${path} (2.0 KiB).`,
       );
@@ -516,7 +521,7 @@ describe("a file that outlasts one credential lease", () => {
       console.log(`[upload-file-outlasts-lease] recorded check:\n${run.text}`);
       expect(run.status, run.text).toBe("fail");
       expect(run.text).toMatch(
-        /The upload credential was refused \d+ s into a 2 h lease during the recorded-file check, twice in a row with no file delivered/,
+        /The upload credential was refused (\d+ s|under 1 s) into a 2 h lease during the recorded-file check, twice in a row with no file delivered/,
       );
       expect(run.text).toContain(`The largest file in this check is ${path} (6.8 KiB).`);
       expect(run.text).toContain(`write to support@nemar.org about ${id}.`);
@@ -525,4 +530,89 @@ describe("a file that outlasts one credential lease", () => {
       standin.clearFaults();
     }
   }, 180_000);
+  test("a renewal after a delivered file restarts the clock the next refusal is timed from", async () => {
+    const id = "nm099941";
+    // The first lease runs two hours; every renewal runs 4 s. The listing is held 5 s, so a
+    // refusal timed from the first lease would look like a lease that ran out; timed from the
+    // renewal it came under, it is a refusal at once.
+    LEASE_SECONDS.set(id, (n) => (n === 1 ? 7200 : 4));
+    const done = "sub-01/eeg/done.edf";
+    const refused = "sub-02/eeg/refused.edf";
+    const { dir, dataFiles } = await refusedDataset(
+      id,
+      { [done]: 3_000, [refused]: 4_000 },
+      refused,
+    );
+    const doneKey = await objectKey(dir, id, done);
+    const before = standin.snapshot();
+    standin.stallNext("GET", 5_000, 10);
+    try {
+      const run = await upload(dir, id, dataFiles);
+      console.log(`[upload-file-outlasts-lease] renewal restarts the clock:\n${run.text}`);
+      expect(run.status, run.text).toBe("fail");
+      expect(putsDone(doneKey)).toBe(1);
+      expect(run.text).toContain("Renewed upload credentials (expired during copy; renewal 1)");
+      expect(run.text).toMatch(
+        /The upload credential was refused (\d+ s|under 1 s) into a 4 s lease during the copy/,
+      );
+      expect(run.text).not.toContain(SPEED);
+    } finally {
+      standin.restore(before);
+    }
+  }, 180_000);
+
+  test("a HEAD refused with a plain 403 after the lease ran out quotes git-annex, never our own words", async () => {
+    const id = "nm099942";
+    const path = "sub-01/eeg/headcheck.edf";
+    const dir = await newDataset(id);
+    const dataFiles = writeData(dir, { [path]: 3_000 });
+    const first = await upload(dir, id, dataFiles);
+    expect(first.status, first.text).toBe("ok");
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const progress = readUploadProgress(dir);
+    if (!progress) throw new Error("no upload progress after a finished upload");
+    clearRecordedChecked(progress);
+    // Leases of 2 s, and every HEAD held 4 s and then refused with a 403 that names no expiry:
+    // only the clock says the lease ran out.
+    LEASE_SECONDS.set(id, 2);
+    const key = await objectKey(dir, id, path);
+    const before = standin.snapshot();
+    standin.inject("HeadObject", { status: 403, code: "AccessDenied", key });
+    standin.stallNext("HEAD", 4_000, 20);
+    try {
+      const run = await upload(dir, id, dataFiles, { filesToUpload: [], progress });
+      console.log(`[upload-file-outlasts-lease] HEAD 403 after the lease:\n${run.text}`);
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toContain(
+        "The upload credential expired during the recorded-file check twice in a row with no file delivered.",
+      );
+      expect(run.text).toContain(`The largest file in this check is ${path} (2.9 KiB)`);
+      expect(run.text).not.toContain("The credential lease expired while the recorded-file check");
+      const quoted = /\(git-annex: ([^)]*)/.exec(run.text)?.[1];
+      if (quoted !== undefined) expect(quoted).not.toContain("credential lease expired");
+    } finally {
+      standin.restore(before);
+    }
+  }, 180_000);
+
+  test("nemar dataset clone states the download lease it was given", async () => {
+    const id = "nm099943";
+    LEASE_SECONDS.set(id, 900);
+    const out = join(scratch.root, `clone-${id}`);
+    const p = spawn(["bun", "run", cli.entry, "dataset", "clone", id, "--output", out], {
+      cwd: scratch.root,
+      env: cli.env({ ...env }) as Record<string, string>,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    // The clone itself fails (no repository stands in); the line before it is what is asked.
+    expect(`${stdout}\n${stderr}`).toContain("Download credentials received (expires in 15 min)");
+    expect(cli.requests.some((r) => r.path === `/datasets/${id}/download-credentials`)).toBe(true);
+  }, 120_000);
 });
