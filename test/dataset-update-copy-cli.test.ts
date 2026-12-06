@@ -12,7 +12,14 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { spawn } from "bun";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
@@ -42,6 +49,7 @@ let cli: IsolatedCli;
 let env: Record<string, string>;
 let port: string;
 const ghLog = join(scratch.root, "gh-calls.log");
+const ghBody = join(scratch.root, "gh-last-body");
 
 function credentialRequests(id: string): number {
   return cli.requests.filter(
@@ -147,13 +155,29 @@ beforeAll(() => {
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(scratch.root, "tmp"), { recursive: true });
   mkdirSync(join(scratch.root, "gh"), { recursive: true });
-  // Every call is logged; `pr create` answers with a pull request URL, anything else (the
-  // prerequisite check) with a version.
+  // Every call is logged, and the `--body` of the last `pr create` is kept byte for byte; `pr
+  // create` answers with a pull request URL, anything else (the prerequisite check) with a version.
   writeFileSync(
     join(bin, "gh"),
-    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ghLog}'\nif [ "$1" = pr ]; then echo 'https://github.com/nemarDatasets/standin/pull/1'; exit 0; fi\necho 'gh version 2.80.0 (stand-in)'\n`,
+    [
+      "#!/bin/sh",
+      `printf '%s\\n' "$*" >> '${ghLog}'`,
+      'if [ "$1" = pr ]; then',
+      "  while [ $# -gt 0 ]; do",
+      `    if [ "$1" = --body ]; then printf '%s' "$2" > '${ghBody}'; fi`,
+      "    shift",
+      "  done",
+      "  echo 'https://github.com/nemarDatasets/standin/pull/1'",
+      "  exit 0",
+      "fi",
+      "echo 'gh version 2.80.0 (stand-in)'",
+      "",
+    ].join("\n"),
   );
   chmodSync(join(bin, "gh"), 0o755);
+  // `nemar` as a person types it, for the command a stopped update prints.
+  writeFileSync(join(bin, "nemar"), `#!/bin/sh\nexec bun run '${cli.entry}' "$@"\n`);
+  chmodSync(join(bin, "nemar"), 0o755);
   const dir = cli.env().NEMAR_CONFIG_DIR as string;
   const apiUrl = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")).accounts.root
     .apiUrl as string;
@@ -188,10 +212,14 @@ afterAll(() => {
 
 /**
  * A published dataset in its bare repository under the rewritten `nemarDatasets` URL, with NEMAR's
- * largefiles rule and `nemar-s3` at the stand-in holding its one recording, then a clone of it
- * made by `nemar dataset clone`.
+ * largefiles rule, then a clone of it made by `nemar dataset clone`: with `nemar-s3` at the
+ * stand-in holding its one recording, or with no S3 remote (a dataset from before it had one).
  */
-async function publishedClone(id: string, mode: CredentialMode) {
+async function publishedClone(
+  id: string,
+  mode: CredentialMode,
+  remotes: "nemar-s3" | "none" = "nemar-s3",
+) {
   MODE[id] = mode;
   const dummy = { AWS_ACCESS_KEY_ID: KEY_FIRST, AWS_SECRET_ACCESS_KEY: SECRET };
   const work = join(scratch.root, `upstream-${id}`);
@@ -211,9 +239,26 @@ async function publishedClone(id: string, mode: CredentialMode) {
     `${JSON.stringify({ Name: "An update test dataset", BIDSVersion: "1.9.0", Version: "1.0.0" })}\n`,
   );
   mkdirSync(join(work, "sub-01", "eeg"), { recursive: true });
-  writeFileSync(join(work, "sub-01/eeg/sub-01_task-rest_eeg.edf"), "recording one bytes\n");
+  // Without a remote there is nowhere to keep a recording, so that dataset has none yet.
+  if (remotes === "none") writeFileSync(join(work, "sub-01/eeg/README"), "recordings follow\n");
+  else writeFileSync(join(work, "sub-01/eeg/sub-01_task-rest_eeg.edf"), "recording one bytes\n");
   await sh(work, ["git", "add", "."]);
   await sh(work, ["git", "commit", "-q", "-m", "snapshot 1.0.0"]);
+  if (remotes === "nemar-s3") {
+    await initS3Remote(work, id, dummy);
+    await sh(work, ["git", "annex", "copy", "--to", "nemar-s3", "."], dummy);
+  }
+  const bare = join(scratch.root, "gh", `${id}.git`);
+  await sh(scratch.root, ["git", "init", "-q", "--bare", "-b", "main", bare]);
+  await sh(work, ["git", "push", "-q", bare, "main", "git-annex"]);
+  const out = join(scratch.root, `clone-${id}`);
+  const cloned = await nemar(scratch.root, ["dataset", "clone", id, "-o", out]);
+  expect(cloned.code, cloned.log).toBe(0);
+  return { bare, out };
+}
+
+/** nemar-s3 at the stand-in, under the dataset's prefix, enabled in every clone. */
+async function initS3Remote(work: string, id: string, dummy: Record<string, string>) {
   await sh(
     work,
     [
@@ -237,14 +282,6 @@ async function publishedClone(id: string, mode: CredentialMode) {
     ],
     dummy,
   );
-  await sh(work, ["git", "annex", "copy", "--to", "nemar-s3", "."], dummy);
-  const bare = join(scratch.root, "gh", `${id}.git`);
-  await sh(scratch.root, ["git", "init", "-q", "--bare", "-b", "main", bare]);
-  await sh(work, ["git", "push", "-q", bare, "main", "git-annex"]);
-  const out = join(scratch.root, `clone-${id}`);
-  const cloned = await nemar(scratch.root, ["dataset", "clone", id, "-o", out]);
-  expect(cloned.code, cloned.log).toBe(0);
-  return { bare, out };
 }
 
 /** New recordings in the clone's existing folder, so `git status` names each one. */
@@ -295,6 +332,12 @@ async function expectAtStandinWithSize(id: string, out: string, files: Record<st
     expect(key, path).toContain(`-s${size}--`);
     expect(standin.current(BUCKET, `${id}/objects/${key}`)?.data.length, path).toBe(size);
   }
+}
+
+/** What git-annex has cached under `.git/annex/creds` in the clone. */
+function cachedCredentials(out: string): string[] {
+  const dir = join(out, ".git", "annex", "creds");
+  return existsSync(dir) ? readdirSync(dir) : [];
 }
 
 /** The S3 requests the stand-in has seen that send, list or check an object. */
@@ -349,10 +392,11 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).not.toBeNull();
   }, 240_000);
 
-  test("credentials fail (500): exit 1, no branch on origin, no pull request", async () => {
+  test("credentials fail (500): exit 1 before any change, no branch on origin, no pull request", async () => {
     const id = "nm099912";
     const { bare, out } = await publishedClone(id, "fail-500");
     addRecordings(out, 1);
+    const head = await sh(out, ["git", "rev-parse", "HEAD"]);
     const prsBefore = prCreates().length;
     const trafficBefore = s3Traffic();
     const r = await update(out);
@@ -360,10 +404,77 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(prCreates(), r.log).toHaveLength(prsBefore);
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain("The upload credentials could not be obtained.");
-    expect(r.log).toContain("so trying again is safe");
-    expect(r.log).toContain(`The update is committed on branch ${BRANCH}`);
+    expect(r.log).toContain("Nothing was changed in this clone");
+    expect(r.log).toContain("run 'nemar dataset update' again");
     expect(s3Traffic()).toBe(trafficBefore);
+    expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
+  }, 240_000);
+
+  test("a clone with no S3 remote, credentials fail (500): exit 1, no pull request, and running update again succeeds", async () => {
+    const id = "nm099916";
+    const { bare, out } = await publishedClone(id, "fail-500", "none");
+    const files = addRecordings(out, 1);
+    const head = await sh(out, ["git", "rev-parse", "HEAD"]);
+    const prsBefore = prCreates().length;
+    const r = await update(out);
+    expect(prCreates(), r.log).toHaveLength(prsBefore);
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toContain("run 'nemar dataset update' again");
+    expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
+    expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
+
+    // The backend answers again: the same command sets up nemar-s3, sends the data and opens the PR.
+    MODE[id] = "issue";
+    const again = await update(out);
+    expect(again.code, again.log).toBe(0);
+    expect(again.log).toContain("S3 remote configured");
+    expect(prCreates()).toHaveLength(prsBefore + 1);
+    expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBe(
+      await sh(out, ["git", "rev-parse", "HEAD"]),
+    );
+    await expectAtStandinWithSize(id, out, files);
+    expect(cachedCredentials(out)).toEqual([]);
+  }, 240_000);
+
+  test("a clone with no S3 remote whose remote cannot be set up: exit 1 before any change, no pull request", async () => {
+    const id = "nm099917";
+    const { bare, out } = await publishedClone(id, "issue", "none");
+    addRecordings(out, 1);
+    const head = await sh(out, ["git", "rev-parse", "HEAD"]);
+    const prsBefore = prCreates().length;
+    // The stand-in refuses every write, so git-annex cannot set the remote up.
+    standin.inject("PutObject", { status: 403, code: "AccessDenied" });
+    let r: Awaited<ReturnType<typeof update>>;
+    try {
+      r = await update(out);
+    } finally {
+      standin.clearFaults();
+    }
+    expect(prCreates(), r.log).toHaveLength(prsBefore);
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toContain("Failed to configure S3 remote");
+    expect(r.log).toContain("Nothing was changed in this clone");
+    expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
+    expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
+    expect(cachedCredentials(out)).toEqual([]);
+  }, 240_000);
+
+  test("a stop after nemar-s3 was set up and before the copy leaves no cached credentials", async () => {
+    const id = "nm099919";
+    const { out } = await publishedClone(id, "issue", "none");
+    addRecordings(out, 1);
+    // The commit is refused, after the remote was configured with the issued credentials.
+    const hook = join(out, ".git", "hooks", "pre-commit");
+    writeFileSync(hook, "#!/bin/sh\necho 'test hook: commit refused' >&2\nexit 1\n");
+    chmodSync(hook, 0o755);
+    const prsBefore = prCreates().length;
+    const r = await update(out);
+    expect(prCreates(), r.log).toHaveLength(prsBefore);
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toContain("S3 remote configured");
+    expect(r.log).toContain("Commit failed");
+    expect(cachedCredentials(out)).toEqual([]);
   }, 240_000);
 
   test("a copy that fails on one file: exit 1, no branch on origin, no pull request; the finish it names works", async () => {
@@ -387,14 +498,35 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(r.log).toContain(`The update is committed on branch ${BRANCH}`);
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
 
-    // Running the update again finds nothing to do; the command the message names finishes it.
+    // The copy cleared what it cached, stopped or not.
+    expect(cachedCredentials(out)).toEqual([]);
+
+    // Running the update again finds nothing to do; the command the message prints finishes it,
+    // run exactly as printed, through a shell.
     const again = await update(out);
     expect(again.log).toContain("No changes detected.");
-    const title = /Title: (.+)/.exec(r.log)?.[1]?.trim() as string;
-    expect(title).toBe(`${TITLE} (v1.0.1)`);
-    const finished = await nemar(out, ["dataset", "push", "--pr", "-t", title, "-b", DESCRIPTION]);
-    expect(finished.code, finished.log).toBe(0);
+    const printed = /^ {4}(nemar dataset push --pr .+)$/m.exec(r.log)?.[1] as string;
+    expect(printed, r.log).toBeDefined();
+    const body = readFileSync(join(out, ".git", "nemar-update-pr-body"), "utf8");
+    expect(body.startsWith(DESCRIPTION)).toBe(true);
+    // A path in a code span: pasted inside double quotes, it would be run as a command.
+    expect(body).toContain("`sub-01/eeg/sub-01_task-new000_eeg.edf`");
+    const p = spawn(["sh", "-c", printed], {
+      cwd: out,
+      env: cli.env(env) as Record<string, string>,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    expect(code, `${stdout}\n${stderr}`).toBe(0);
     expect(prCreates()).toHaveLength(prsBefore + 1);
+    expect(readFileSync(ghBody, "utf8")).toBe(body);
+    expect(readFileSync(ghLog, "utf8")).toContain(`--title ${TITLE} (v1.0.1)`);
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBe(
       await sh(out, ["git", "rev-parse", "HEAD"]),
     );
