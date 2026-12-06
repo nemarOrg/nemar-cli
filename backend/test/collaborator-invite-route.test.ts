@@ -1,8 +1,8 @@
 /**
  * A collaborator grant is recorded after GitHub is read back, and a repeated invite renews a dead
- * invitation (#2196).
+ * invitation (#2196; ADR "A collaborator grant records what GitHub confirmed").
  *
- * The two faults this file reproduces, both through the real routes:
+ * The two faults this file pins, both through the real routes:
  *
  * 1. `POST /datasets/:id/invite` recorded a grant whatever GitHub answered. A refused request (an
  *    unknown login, a rate limit, a server error) and a request GitHub accepted but kept nothing
@@ -16,13 +16,21 @@
  * authMiddleware with real hashed tokens, and a stateful stand-in for GitHub on 127.0.0.1
  * (helpers/github-collaborators-standin.ts) reached through `NEMAR_GITHUB_API_URL`. The repository
  * is a fixture dataset id and every login ends in a hyphen, which GitHub issues to nobody.
+ *
+ * The class guard is "GitHub answers 201 and then shows nothing": an effect is recorded only
+ * after it is read back.
  */
 
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
-import { accountCopy } from "../../shared/contract/account-copy";
+import { accountCopy, fillCopy } from "../../shared/contract/account-copy";
+import {
+  COLLABORATOR_GITHUB_STATES,
+  collaboratorListResponseSchema,
+} from "../../shared/contract/collaborators";
 import { datasetRoutes } from "../src/routes/datasets";
+import { GRANT_LIST_MAX_PAGES } from "../src/services/github/collaborators";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -45,17 +53,19 @@ let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 let dataset: string;
 let ownerId: number;
 let inviteeId: number;
-let originalError: typeof console.error;
+const original = { error: console.error, warn: console.warn, log: console.log };
 
 beforeAll(() => {
   github = startCollaboratorStandIn(PAT);
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = github.url;
-  originalError = console.error;
+  // The refusals log what they refused, and the transport logs one line per request.
   console.error = () => {};
+  console.warn = () => {};
+  console.log = () => {};
 });
 
 afterAll(() => {
-  console.error = originalError;
+  Object.assign(console, original);
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
   github.stop();
 });
@@ -92,83 +102,192 @@ beforeEach(async () => {
   ).run(dataset, ownerId, `nemarDatasets/${dataset}`);
 });
 
-function post(path: string, body: unknown = {}): Promise<Response> {
+function call(method: "GET" | "POST", path: string, body?: unknown): Promise<Response> {
   return app.request(
     `/datasets/${dataset}${path}`,
     {
-      method: "POST",
+      method,
       headers: {
         "content-type": "application/json",
         "X-CLI-Version": CLI_VERSION,
         Authorization: `Bearer ${OWNER_KEY}`,
       },
-      body: JSON.stringify(body),
+      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
     },
     { DB: realD1(db), ENVIRONMENT: "test", GITHUB_ADMIN_PAT: PAT } as Bindings,
   );
 }
 
-const invite = () => post("/invite", { username: "c1-invitee" });
+const invite = (username = "c1-invitee") => call("POST", "/invite", { username });
 
 interface Answer {
+  error?: string;
   code?: string;
   message?: string;
-  github_state?: string;
+  github_state?: string | null;
+  detail?: string;
 }
 
-/** The grant as NEMAR holds it: the collaborator row and the upload permission. */
-function grant(): { row: { granted_at: string } | null; s3: boolean } {
-  const row = db
-    .query<{ granted_at: string }, [number]>(
-      "SELECT dc.granted_at FROM dataset_collaborators dc WHERE dc.user_id = ?",
+interface GrantRow {
+  granted_at: string;
+  granted_by: number | null;
+  github_state: string | null;
+  github_checked_at: string | null;
+  github_invitation_id: number | null;
+  github_invited_at: string | null;
+  github_user_id: number | null;
+  github_login: string | null;
+}
+
+/** The grant as NEMAR holds it: the collaborator rows and the upload permissions. */
+function grant(): { rows: GrantRow[]; s3: number } {
+  const rows = db
+    .query<GrantRow, [number]>(
+      `SELECT granted_at, granted_by, github_state, github_checked_at, github_invitation_id,
+              github_invited_at, github_user_id, github_login
+         FROM dataset_collaborators WHERE user_id = ?`,
     )
-    .get(inviteeId);
+    .all(inviteeId);
   const s3 = db
-    .query("SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+    .query<{ n: number }, [number, string]>(
+      "SELECT COUNT(*) AS n FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?",
+    )
     .get(inviteeId, dataset);
-  return { row: row ?? null, s3: s3 !== null };
+  return { rows, s3: s3?.n ?? 0 };
 }
 
-/** A grant recorded on an earlier day, as the rows of #2196 were. */
-function seedExistingGrant(): string {
-  const grantedAt = "2026-09-01 10:00:00";
+const NOTHING = { rows: [], s3: 0 };
+const SEEDED_AT = "2026-09-01 10:00:00";
+
+/**
+ * A grant recorded on an earlier day. With no columns given its GitHub state is NULL, as every
+ * row from before the migration is (the rows of #2196).
+ */
+function seedExistingGrant(
+  stamp: { state?: string; userId?: number; login?: string; invitationId?: number } = {},
+): void {
   db.query(
-    `INSERT INTO dataset_collaborators (dataset_id, user_id, granted_by, access_type, granted_at)
-     SELECT id, ?, ?, 'invited', ? FROM datasets WHERE dataset_id = ?`,
-  ).run(inviteeId, ownerId, grantedAt, dataset);
+    `INSERT INTO dataset_collaborators
+       (dataset_id, user_id, granted_by, access_type, granted_at,
+        github_state, github_user_id, github_login, github_invitation_id)
+     SELECT id, ?, ?, 'invited', ?, ?, ?, ?, ? FROM datasets WHERE dataset_id = ?`,
+  ).run(
+    inviteeId,
+    ownerId,
+    SEEDED_AT,
+    stamp.state ?? null,
+    stamp.userId ?? null,
+    stamp.login ?? null,
+    stamp.invitationId ?? null,
+    dataset,
+  );
   db.query(
     "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, 'read_write', ?)",
   ).run(inviteeId, dataset, ownerId);
-  return grantedAt;
 }
 
-const methods = () => github.writes().map((r) => r.method);
+function seedAccessRequest(): void {
+  db.query(
+    "INSERT INTO access_requests (dataset_id, user_id, status) SELECT id, ?, 'pending' FROM datasets WHERE dataset_id = ?",
+  ).run(inviteeId, dataset);
+}
 
-describe("POST /datasets/:id/invite, first invitation", () => {
-  test("control: GitHub creates the invitation, so the grant is recorded", async () => {
+function requestStatus(): string | undefined {
+  return db
+    .query<{ status: string }, [number]>("SELECT status FROM access_requests WHERE user_id = ?")
+    .get(inviteeId)?.status;
+}
+
+const writes = () => github.writes().map((r) => r.method);
+const SQLITE_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+describe("POST /datasets/:id/invite, a first invitation", () => {
+  test("GitHub creates the invitation: the grant is recorded as pending, with what GitHub showed", async () => {
     const res = await invite();
+    const body = (await res.json()) as Answer;
+
     expect(res.status).toBe(200);
-    expect(grant()).toEqual({ row: expect.anything(), s3: true });
-    expect(github.invitations(dataset).map((i) => i.invitee.login)).toEqual([INVITEE_LOGIN]);
+    expect(body).toMatchObject({
+      code: "sent",
+      message: accountCopy("collaborator.invite.sent"),
+      github_state: "pending",
+      dataset_id: dataset,
+      invitee: "c1-invitee",
+    });
+    expect(body.error).toBeUndefined();
+
+    const [open] = github.invitations(dataset);
+    expect(open?.invitee.login).toBe(INVITEE_LOGIN);
+    const { rows, s3 } = grant();
+    expect(s3).toBe(1);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      granted_by: ownerId,
+      github_state: "pending",
+      github_invitation_id: open?.id,
+      // The id comes from the read-back, so the takeover check works from the second call on.
+      github_user_id: INVITEE_GITHUB_ID,
+      github_login: INVITEE_LOGIN,
+    });
+    expect(rows[0]?.github_checked_at).toMatch(SQLITE_TIME);
+    expect(rows[0]?.github_invited_at).toMatch(SQLITE_TIME);
+    expect(writes()).toEqual(["PUT"]);
+    // Two reads, the PUT, two reads.
+    expect(github.requests).toHaveLength(5);
+
+    const audit = db
+      .query<{ details: string }, []>(
+        "SELECT details FROM audit_log WHERE action = 'dataset_access_granted'",
+      )
+      .all();
+    expect(audit.map((a) => JSON.parse(a.details))).toEqual([
+      {
+        grantee_user_id: inviteeId,
+        access_type: "invited",
+        github_state: "pending",
+        renewed: false,
+      },
+    ]);
   });
 
   // What GitHub refuses is never recorded as a grant, and each refusal has its own answer.
   const REFUSALS = [
-    { status: 404, body: { message: "Not Found" }, http: 409, code: "github_handle_not_found" },
-    { status: 422, body: { message: "Validation Failed" }, http: 502, code: "github_refused" },
+    {
+      status: 404,
+      body: { message: "Not Found" },
+      http: 409,
+      code: "github_handle_not_found",
+      sentence: accountCopy("collaborator.invite.handle_not_found"),
+    },
+    {
+      status: 422,
+      body: { message: "Validation Failed" },
+      http: 502,
+      code: "github_refused",
+      sentence: accountCopy("collaborator.invite.github_refused"),
+    },
     {
       status: 403,
-      body: { message: "Resource not accessible" },
+      body: { message: "Resource not accessible by integration" },
       http: 503,
       code: "github_unavailable",
+      sentence: accountCopy("collaborator.invite.github_unavailable"),
     },
-    { status: 500, body: { message: "Server Error" }, http: 503, code: "github_unavailable" },
+    {
+      status: 429,
+      body: { message: "Too Many Requests" },
+      http: 503,
+      code: "github_unavailable",
+      sentence: accountCopy("collaborator.invite.github_unavailable"),
+    },
+    {
+      status: 500,
+      body: { message: "Server Error" },
+      http: 503,
+      code: "github_unavailable",
+      sentence: accountCopy("collaborator.invite.github_unavailable"),
+    },
   ] as const;
-  const SENTENCE = {
-    github_handle_not_found: accountCopy("collaborator.invite.handle_not_found"),
-    github_refused: accountCopy("collaborator.invite.github_refused"),
-    github_unavailable: accountCopy("collaborator.invite.github_unavailable"),
-  } as const;
 
   for (const refusal of REFUSALS) {
     test(`GitHub refuses the invitation with ${refusal.status}: nothing is recorded`, async () => {
@@ -176,10 +295,11 @@ describe("POST /datasets/:id/invite, first invitation", () => {
       const res = await invite();
       const body = (await res.json()) as Answer;
 
-      expect(grant()).toEqual({ row: null, s3: false });
+      expect(grant()).toEqual(NOTHING);
       expect(res.status).toBe(refusal.http);
       expect(body.code).toBe(refusal.code);
-      expect(body.message).toBe(SENTENCE[refusal.code]);
+      expect(body.error).toBe(refusal.code);
+      expect(body.message).toBe(refusal.sentence);
     });
   }
 
@@ -188,28 +308,211 @@ describe("POST /datasets/:id/invite, first invitation", () => {
     const res = await invite();
     const body = (await res.json()) as Answer;
 
-    expect(grant()).toEqual({ row: null, s3: false });
+    expect(grant()).toEqual(NOTHING);
     expect(res.status).toBe(502);
     expect(body.code).toBe("github_refused");
+    expect(body.github_state).toBe("absent");
+  });
+
+  test("the PUT's answer is lost (500) but the invitation exists: the read-back records it", async () => {
+    github.put = { kind: "keep_then_fail", status: 500 };
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(200);
+    expect(body.code).toBe("sent");
+    expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
+  });
+
+  test("an organization owner (GitHub's 'Cannot assign' 422) has access: recorded as accepted", async () => {
+    github.put = {
+      kind: "refuse",
+      status: 422,
+      body: { message: `Cannot assign ${INVITEE_LOGIN} permission of write` },
+    };
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({
+      code: "already_accepted",
+      message: accountCopy("collaborator.invite.already_accepted"),
+      github_state: "accepted",
+    });
+    expect(grant()).toMatchObject({
+      rows: [{ github_state: "accepted", github_login: INVITEE_LOGIN }],
+      s3: 1,
+    });
+  });
+
+  test("GitHub already shows an open invitation and NEMAR has no record (a call that died after the PUT): recorded, nothing sent", async () => {
+    const id = github.addInvitation(dataset, INVITEE_LOGIN, { createdAt: "2026-11-30T08:15:00Z" });
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(200);
+    expect(body.code).toBe("still_pending");
+    expect(writes()).toEqual([]);
+    expect(grant()).toMatchObject({
+      rows: [
+        {
+          github_state: "pending",
+          github_invitation_id: id,
+          github_invited_at: "2026-11-30 08:15:00",
+          github_user_id: INVITEE_GITHUB_ID,
+        },
+      ],
+      s3: 1,
+    });
+  });
+
+  test("GitHub already shows access and NEMAR has no record: recorded, 200, nothing sent", async () => {
+    github.addCollaborator(dataset, INVITEE_LOGIN);
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(200);
+    expect(body.code).toBe("already_accepted");
+    expect(writes()).toEqual([]);
+    expect(grant()).toMatchObject({ rows: [{ github_state: "accepted" }], s3: 1 });
+  });
+
+  test("an invitee with no GitHub handle: 409 and no GitHub request at all", async () => {
+    addUser("c1-web", null);
+    const res = await invite("c1-web");
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(409);
+    expect(body).toMatchObject({
+      error: "user_no_github",
+      code: "user_no_github",
+      message: accountCopy("collaborator.invite.no_handle"),
+    });
+    expect(github.requests).toEqual([]);
+    expect(db.query("SELECT COUNT(*) AS n FROM dataset_collaborators").get()).toEqual({ n: 0 });
+  });
+
+  test("two invites at once: one row, one upload permission, stamps that agree", async () => {
+    // Neither PUT is answered until both have arrived, so both calls read an empty repository.
+    github.putBarrier = 2;
+    const [a, b] = await Promise.all([invite(), invite()]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    // Both conversations ran before either recorded: each asked GitHub once.
+    expect(writes()).toEqual(["PUT", "PUT"]);
+
+    const { rows, s3 } = grant();
+    expect(s3).toBe(1);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      github_state: "pending",
+      github_invitation_id: github.invitations(dataset)[0]?.id,
+      github_user_id: INVITEE_GITHUB_ID,
+    });
+    expect(github.invitations(dataset)).toHaveLength(1);
   });
 });
 
 describe("POST /datasets/:id/invite, a grant that already has a row", () => {
-  test("the invitation expired (the #2196 shape): it is replaced, not answered 409", async () => {
-    const grantedAt = seedExistingGrant();
+  test("its invitation expired: one DELETE, one PUT, 'resent', and the grant keeps its date", async () => {
     const expiredId = github.addInvitation(dataset, INVITEE_LOGIN, { expired: true });
+    seedExistingGrant({
+      state: "expired",
+      userId: INVITEE_GITHUB_ID,
+      login: INVITEE_LOGIN,
+      invitationId: expiredId,
+    });
 
     const res = await invite();
     const body = (await res.json()) as Answer;
 
     expect(res.status).toBe(200);
+    expect(body.code).toBe("resent");
     expect(body.message).toBe(accountCopy("collaborator.invite.resent"));
-    expect(methods()).toEqual(["DELETE", "PUT"]);
+    expect(writes()).toEqual(["DELETE", "PUT"]);
     const open = github.invitations(dataset);
     expect(open.map((i) => i.expired)).toEqual([false]);
     expect(open[0]?.id).not.toBe(expiredId);
-    // The owner's decision keeps its date: a renewal is not a new grant.
-    expect(grant().row?.granted_at).toBe(grantedAt);
+
+    const { rows, s3 } = grant();
+    expect(s3).toBe(1);
+    // The owner's decision keeps its date and its grantor: a renewal is not a new grant.
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      granted_at: SEEDED_AT,
+      granted_by: ownerId,
+      github_state: "pending",
+      github_invitation_id: open[0]?.id,
+    });
+  });
+
+  test("a row from before the migration (NULL state) with an expired invitation, the #2196 shape: renewed", async () => {
+    seedExistingGrant();
+    github.addInvitation(dataset, INVITEE_LOGIN, { expired: true });
+
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(200);
+    expect(body.code).toBe("resent");
+    expect(writes()).toEqual(["DELETE", "PUT"]);
+    expect(grant().rows[0]).toMatchObject({
+      granted_at: SEEDED_AT,
+      github_state: "pending",
+      github_user_id: INVITEE_GITHUB_ID,
+    });
+    const audit = db
+      .query<{ details: string }, []>(
+        "SELECT details FROM audit_log WHERE action = 'dataset_access_granted'",
+      )
+      .all();
+    expect(audit.map((a) => JSON.parse(a.details))).toEqual([
+      {
+        grantee_user_id: inviteeId,
+        access_type: "invited",
+        github_state: "pending",
+        renewed: true,
+      },
+    ]);
+  });
+
+  test("its invitation is still open: nothing is written to GitHub, and the answer says when it was sent", async () => {
+    seedExistingGrant();
+    const id = github.addInvitation(dataset, INVITEE_LOGIN, { createdAt: "2026-12-01T09:30:00Z" });
+
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(200);
+    expect(body.code).toBe("still_pending");
+    expect(body.message).toBe(
+      fillCopy(accountCopy("collaborator.invite.still_pending"), { date: "2026-12-01" }),
+    );
+    expect(writes()).toEqual([]);
+    expect(github.requests).toHaveLength(2);
+    expect(grant().rows[0]).toMatchObject({
+      granted_at: SEEDED_AT,
+      github_state: "pending",
+      github_invitation_id: id,
+      github_invited_at: "2026-12-01 09:30:00",
+    });
+  });
+
+  test("GitHub shows the person has access: the one true 409", async () => {
+    seedExistingGrant();
+    github.addCollaborator(dataset, INVITEE_LOGIN);
+
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(409);
+    expect(body).toMatchObject({
+      error: "already_accepted",
+      code: "already_accepted",
+      message: accountCopy("collaborator.invite.already_accepted"),
+      github_state: "accepted",
+    });
+    expect(writes()).toEqual([]);
+    expect(grant().rows[0]).toMatchObject({ github_state: "accepted", github_invitation_id: null });
   });
 
   test("GitHub shows nothing, as after a decline: the invitation is sent again", async () => {
@@ -220,36 +523,348 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
 
     expect(res.status).toBe(200);
     expect(body.message).toBe(accountCopy("collaborator.invite.resent"));
-    expect(methods()).toEqual(["PUT"]);
+    expect(writes()).toEqual(["PUT"]);
     expect(github.invitations(dataset)).toHaveLength(1);
+    expect(grant().rows[0]).toMatchObject({ granted_at: SEEDED_AT, github_state: "pending" });
   });
 
-  test("control: GitHub shows the person has access, the one true 409", async () => {
+  test("the expired invitation is deleted and the new one refused: the row is kept and says absent", async () => {
     seedExistingGrant();
+    github.addInvitation(dataset, INVITEE_LOGIN, { expired: true });
+    github.put = { kind: "refuse", status: 422, body: { message: "Validation Failed" } };
+
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(502);
+    expect(body).toMatchObject({ code: "github_refused", github_state: "absent" });
+    expect(writes()).toEqual(["DELETE", "PUT"]);
+    expect(github.invitations(dataset)).toEqual([]);
+    // The owner's decision stands, upload permission included; the stamp is what a sweep and the
+    // collaborator list read to see that GitHub holds nothing for it.
+    const { rows, s3 } = grant();
+    expect(s3).toBe(1);
+    expect(rows[0]).toMatchObject({
+      granted_at: SEEDED_AT,
+      github_state: "absent",
+      github_invitation_id: null,
+      github_invited_at: null,
+    });
+    expect(rows[0]?.github_checked_at).toMatch(SQLITE_TIME);
+  });
+
+  test("the expired invitation cannot be deleted: 503, no PUT, the row untouched", async () => {
+    seedExistingGrant();
+    github.addInvitation(dataset, INVITEE_LOGIN, { expired: true });
+    github.deleteStatus = 500;
+
+    const res = await invite();
+    expect(res.status).toBe(503);
+    expect(writes()).toEqual(["DELETE"]);
+    expect(grant().rows[0]).toMatchObject({ github_state: null, github_checked_at: null });
+  });
+
+  test("the account was renamed: it is found by id, and the invitation goes to the login GitHub shows", async () => {
+    seedExistingGrant({ state: "pending", userId: INVITEE_GITHUB_ID, login: INVITEE_LOGIN });
+    github.addInvitation(dataset, INVITEE_LOGIN, { expired: true });
+    github.renameUser(INVITEE_LOGIN, "c1-renamed-");
+
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(200);
+    expect(body.code).toBe("resent");
+    expect(
+      github
+        .writes()
+        .map((r) => `${r.method} ${r.path.split("/").at(-2)}/${r.path.split("/").at(-1)}`),
+    ).toEqual([
+      expect.stringMatching(/^DELETE invitations\/\d+$/),
+      "PUT collaborators/c1-renamed-",
+    ]);
+    expect(grant().rows[0]).toMatchObject({
+      github_state: "pending",
+      github_user_id: INVITEE_GITHUB_ID,
+      github_login: "c1-renamed-",
+    });
+  });
+
+  test("the profile's handle now belongs to another account: 409, no PUT, the row says absent", async () => {
+    seedExistingGrant({ state: "pending", userId: INVITEE_GITHUB_ID, login: INVITEE_LOGIN });
+    // The person renamed their account and someone else registered the old login.
+    github.renameUser(INVITEE_LOGIN, "c1-moved-");
+    github.addUser(INVITEE_LOGIN, 900_777);
+
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(409);
+    expect(body).toMatchObject({
+      code: "github_handle_changed",
+      message: accountCopy("collaborator.invite.handle_changed"),
+      github_state: "absent",
+    });
+    expect(writes()).toEqual([]);
+    expect(github.invitations(dataset)).toEqual([]);
+    expect(grant().rows[0]).toMatchObject({
+      github_state: "absent",
+      // The id the grant was confirmed for is kept; a stranger's id never replaces it.
+      github_user_id: INVITEE_GITHUB_ID,
+    });
+  });
+
+  test("a stranger holding the login is already a collaborator: still not this grant", async () => {
+    seedExistingGrant({ state: "pending", userId: INVITEE_GITHUB_ID, login: INVITEE_LOGIN });
+    github.renameUser(INVITEE_LOGIN, "c1-moved-");
+    github.addUser(INVITEE_LOGIN, 900_777);
     github.addCollaborator(dataset, INVITEE_LOGIN);
 
     const res = await invite();
     expect(res.status).toBe(409);
-    expect(methods()).toEqual([]);
+    expect(((await res.json()) as Answer).code).toBe("github_handle_changed");
+    expect(grant().rows[0]).toMatchObject({ github_state: "absent" });
+  });
+
+  test("the profile's handle names no account any more: 409 'handle not found', no PUT", async () => {
+    seedExistingGrant({ state: "pending", userId: INVITEE_GITHUB_ID, login: INVITEE_LOGIN });
+    github.renameUser(INVITEE_LOGIN, "c1-moved-");
+
+    const res = await invite();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("github_handle_not_found");
+    expect(writes()).toEqual([]);
+    expect(grant().rows[0]).toMatchObject({ github_state: "absent" });
+  });
+
+  test("the recorded account still holds the handle and was simply removed: invited again", async () => {
+    seedExistingGrant({ state: "accepted", userId: INVITEE_GITHUB_ID, login: INVITEE_LOGIN });
+
+    const res = await invite();
+    expect(res.status).toBe(200);
+    expect(writes()).toEqual(["PUT"]);
+    // Two reads, the account lookup, the PUT, two reads.
+    expect(github.requests).toHaveLength(6);
+  });
+});
+
+describe("GitHub cannot be read: 503, nothing sent, nothing written", () => {
+  // Each arranges a read that did not complete. The invitee's expired invitation sits where a
+  // careless read would miss it, so "absent" is the wrong answer a broken reader would give, and
+  // the PUT it would then send is what the assertions catch.
+  const UNREADABLE: Array<{ name: string; arrange: () => void; detail?: string }> = [
+    {
+      name: "the collaborator list answers 500",
+      arrange: () => {
+        github.listStatus.collaborators = 500;
+      },
+    },
+    {
+      name: "the invitation list answers 404",
+      arrange: () => {
+        github.listStatus.invitations = 404;
+      },
+    },
+    {
+      name: "the invitation list answers 403 (the installation may not list invitations)",
+      arrange: () => {
+        github.listStatus.invitations = 403;
+      },
+      detail: "invitations_list_forbidden",
+    },
+    {
+      name: "an invitation list of 101 entries is cut at 100: its second page answers 502",
+      arrange: () => {
+        github.fillInvitations(dataset, 100);
+        github.cutAfterFirstPage.invitations = true;
+      },
+    },
+    {
+      name: "the invitation list's second page never answers",
+      arrange: () => {
+        github.fillInvitations(dataset, 100);
+        github.hangAfterFirstPage.invitations = true;
+      },
+    },
+    {
+      name: "the invitation list answers 200 with a body that is not JSON",
+      arrange: () => {
+        github.garble.invitations = true;
+      },
+    },
+    {
+      name: `the invitation list is longer than ${GRANT_LIST_MAX_PAGES} pages`,
+      arrange: () => {
+        github.fillInvitations(dataset, GRANT_LIST_MAX_PAGES * 100);
+      },
+    },
+  ];
+
+  for (const unreadable of UNREADABLE) {
+    test(unreadable.name, async () => {
+      seedExistingGrant();
+      github.addInvitation(dataset, INVITEE_LOGIN, { expired: true });
+      unreadable.arrange();
+
+      const res = await invite();
+      const body = (await res.json()) as Answer;
+
+      expect(res.status).toBe(503);
+      expect(body).toMatchObject({
+        error: "github_unavailable",
+        code: "github_unavailable",
+        message: accountCopy("collaborator.invite.github_unavailable"),
+        github_state: null,
+      });
+      expect(body.detail).toBe(unreadable.detail);
+      expect(writes()).toEqual([]);
+      // The row is exactly as it was: not stamped, not removed.
+      expect(grant()).toEqual({
+        rows: [
+          {
+            granted_at: SEEDED_AT,
+            granted_by: ownerId,
+            github_state: null,
+            github_checked_at: null,
+            github_invitation_id: null,
+            github_invited_at: null,
+            github_user_id: null,
+            github_login: null,
+          },
+        ],
+        s3: 1,
+      });
+    }, 15_000);
+  }
+
+  test("with no record yet, an unreadable GitHub leaves none", async () => {
+    github.listStatus.collaborators = 500;
+    const res = await invite();
+    expect(res.status).toBe(503);
+    expect(writes()).toEqual([]);
+    expect(grant()).toEqual(NOTHING);
+  });
+
+  test("the PUT is answered and the read after it fails: nothing is recorded, and the next call records it", async () => {
+    // The first read succeeds; the lists fail from the moment the PUT arrives.
+    github.onRequest = (r) => {
+      if (r.method === "PUT") github.listStatus.invitations = 500;
+    };
+    const res = await invite();
+
+    expect(res.status).toBe(503);
+    expect(github.invitations(dataset)).toHaveLength(1);
+    expect(grant()).toEqual(NOTHING);
+
+    github.listStatus = {};
+    const again = await invite();
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as Answer).code).toBe("still_pending");
+    expect(writes()).toEqual(["PUT"]);
+    expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
   });
 });
 
 describe("POST /datasets/:id/access-requests/:username/approve", () => {
-  test("a grant GitHub refuses leaves the request pending and records nothing", async () => {
-    db.query(
-      "INSERT INTO access_requests (dataset_id, user_id, status) SELECT id, ?, 'pending' FROM datasets WHERE dataset_id = ?",
-    ).run(inviteeId, dataset);
-    github.put = { kind: "refuse", status: 500, body: { message: "Server Error" } };
+  const approve = () => call("POST", "/access-requests/c1-invitee/approve");
 
-    const res = await post("/access-requests/c1-invitee/approve");
+  test("GitHub creates the invitation: the grant is recorded and the request approved", async () => {
+    seedAccessRequest();
+    const res = await approve();
     const body = (await res.json()) as Answer;
 
-    expect(grant()).toEqual({ row: null, s3: false });
-    const request = db
-      .query<{ status: string }, [number]>("SELECT status FROM access_requests WHERE user_id = ?")
-      .get(inviteeId);
-    expect(request?.status).toBe("pending");
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({ code: "sent", github_state: "pending", username: "c1-invitee" });
+    expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
+    expect(requestStatus()).toBe("approved");
+  });
+
+  test("a grant GitHub refuses leaves the request pending and records nothing", async () => {
+    seedAccessRequest();
+    github.put = { kind: "refuse", status: 500, body: { message: "Server Error" } };
+
+    const res = await approve();
+    const body = (await res.json()) as Answer;
+
+    expect(grant()).toEqual(NOTHING);
+    expect(requestStatus()).toBe("pending");
     expect(res.status).toBe(503);
     expect(body.code).toBe("github_unavailable");
+    expect(body.message).toBe(accountCopy("collaborator.invite.github_unavailable"));
   });
+
+  test("GitHub cannot be read: the request stays pending", async () => {
+    seedAccessRequest();
+    github.listStatus.collaborators = 500;
+
+    const res = await approve();
+    expect(res.status).toBe(503);
+    expect(requestStatus()).toBe("pending");
+    expect(grant()).toEqual(NOTHING);
+  });
+
+  test("the requester already has access and a record: approved, not a conflict", async () => {
+    seedAccessRequest();
+    seedExistingGrant();
+    github.addCollaborator(dataset, INVITEE_LOGIN);
+
+    const res = await approve();
+    const body = (await res.json()) as Answer;
+
+    expect(res.status).toBe(200);
+    expect(body.code).toBe("already_accepted");
+    expect(body.error).toBeUndefined();
+    expect(requestStatus()).toBe("approved");
+  });
+});
+
+describe("GET /datasets/:id/collaborators", () => {
+  test("returns the GitHub columns as stored, NULL for a row never checked", async () => {
+    await invite();
+    const unchecked = addUser("c1-legacy", "c1-legacy-");
+    db.query(
+      `INSERT INTO dataset_collaborators (dataset_id, user_id, granted_by, access_type, granted_at)
+       SELECT id, ?, ?, 'invited', ? FROM datasets WHERE dataset_id = ?`,
+    ).run(unchecked, ownerId, SEEDED_AT, dataset);
+
+    const res = await call("GET", "/collaborators");
+    expect(res.status).toBe(200);
+    const body = collaboratorListResponseSchema.strict().parse(await res.json());
+    const byName = new Map(body.collaborators.map((c) => [c.username, c]));
+
+    expect(Object.keys(byName.get("c1-invitee") ?? {}).sort()).toEqual(
+      [
+        "access_type",
+        "github_checked_at",
+        "github_invitation_id",
+        "github_invited_at",
+        "github_login",
+        "github_state",
+        "github_user_id",
+        "github_username",
+        "granted_at",
+        "granted_by_username",
+        "username",
+      ].sort(),
+    );
+    expect(byName.get("c1-invitee")).toMatchObject({
+      github_state: "pending",
+      github_user_id: INVITEE_GITHUB_ID,
+      github_login: INVITEE_LOGIN,
+      github_invitation_id: github.invitations(dataset)[0]?.id,
+    });
+    expect(byName.get("c1-legacy")).toMatchObject({
+      github_state: null,
+      github_checked_at: null,
+      github_invitation_id: null,
+      github_invited_at: null,
+      github_user_id: null,
+      github_login: null,
+    });
+  });
+});
+
+test("the state list is the four states GitHub can show, and has no word for 'could not be read'", () => {
+  expect([...COLLABORATOR_GITHUB_STATES]).toEqual(["accepted", "pending", "expired", "absent"]);
 });

@@ -36,8 +36,8 @@ export type PutBehavior =
   | { kind: "refuse"; status: number; body?: unknown }
   /** Answer 201 with an invitation body and keep nothing: the lists show no trace of it. */
   | { kind: "created_but_nothing_kept" }
-  /** Never answer (the socket is closed), as a network failure. */
-  | { kind: "drop" };
+  /** Create the invitation as GitHub does, then answer with this status: the answer was lost. */
+  | { kind: "keep_then_fail"; status: number };
 
 export interface RecordedRequest {
   method: string;
@@ -72,6 +72,24 @@ export interface CollaboratorStandIn {
    * last page.
    */
   cutAfterFirstPage: { collaborators?: boolean; invitations?: boolean };
+  /** Answer page 1 of this list and never answer a later page (the caller's timeout ends it). */
+  hangAfterFirstPage: { collaborators?: boolean; invitations?: boolean };
+  /** Answer this list with 200 and a body that is not JSON. */
+  garble: { collaborators?: boolean; invitations?: boolean };
+  /** A status to refuse `DELETE /invitations/ID` with; the invitation stays. */
+  deleteStatus?: number;
+  /** Called with each request as it arrives, before it is answered. */
+  onRequest?: (request: RecordedRequest) => void;
+  /**
+   * Hold every PUT until this many have arrived, then answer them in turn: two calls that both
+   * read the repository before either invitation exists.
+   */
+  putBarrier?: number;
+  /**
+   * Put `count` invitations for other accounts (filler logins, ids from 500000) in front of the
+   * repository's invitations, so that what was already there moves to a later page.
+   */
+  fillInvitations(repo: string, count: number): void;
 }
 
 const ORG = "nemarDatasets";
@@ -81,6 +99,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
   let collaborators = new Map<string, StandInCollaborator[]>();
   let invitations = new Map<string, StandInInvitation[]>();
   let nextInvitationId = 7_000;
+  let heldPuts: Array<() => void> = [];
 
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), {
@@ -116,6 +135,12 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       standIn.put = { kind: "real" };
       standIn.listStatus = {};
       standIn.cutAfterFirstPage = {};
+      standIn.hangAfterFirstPage = {};
+      standIn.garble = {};
+      standIn.deleteStatus = undefined;
+      standIn.onRequest = undefined;
+      standIn.putBarrier = undefined;
+      heldPuts = [];
     },
     requests: [],
     writes: () => standIn.requests.filter((r) => r.method !== "GET"),
@@ -154,6 +179,20 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
     put: { kind: "real" },
     listStatus: {},
     cutAfterFirstPage: {},
+    hangAfterFirstPage: {},
+    garble: {},
+    fillInvitations(repo, count) {
+      const filler: StandInInvitation[] = [];
+      for (let n = 0; n < count; n++) {
+        filler.push({
+          id: nextInvitationId++,
+          invitee: { login: `filler-${n}-`, id: 500_000 + n },
+          created_at: "2026-11-01T00:00:00Z",
+          expired: false,
+        });
+      }
+      list(invitations, repo).unshift(...filler);
+    },
   };
 
   const server = Bun.serve({
@@ -161,7 +200,9 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
     port: 0,
     async fetch(req) {
       const url = new URL(req.url);
-      standIn.requests.push({ method: req.method, path: url.pathname + url.search });
+      const recorded = { method: req.method, path: url.pathname + url.search };
+      standIn.requests.push(recorded);
+      standIn.onRequest?.(recorded);
       if (req.headers.get("authorization") !== `Bearer ${token}`) {
         return json({ message: "Bad credentials" }, 401);
       }
@@ -188,8 +229,20 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       if (req.method === "GET" && !tail) {
         const forced = standIn.listStatus[kind];
         if (forced) return json({ message: `stand-in: ${kind} list answers ${forced}` }, forced);
-        if (standIn.cutAfterFirstPage[kind] && Number(url.searchParams.get("page") ?? "1") > 1) {
+        const later = Number(url.searchParams.get("page") ?? "1") > 1;
+        if (standIn.cutAfterFirstPage[kind] && later) {
           return json({ message: "stand-in: this page is not served" }, 502);
+        }
+        if (standIn.hangAfterFirstPage[kind] && later) {
+          // Longer than any caller waits; `stop()` closes the socket if it is still open.
+          await new Promise((resolve) => setTimeout(resolve, 30_000));
+          return json([]);
+        }
+        if (standIn.garble[kind]) {
+          return new Response("<html>upstream error page</html>", {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
         }
         const items: unknown[] =
           kind === "collaborators" ? list(collaborators, repo) : list(invitations, repo);
@@ -197,6 +250,12 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       }
 
       if (req.method === "DELETE" && kind === "invitations" && tail) {
+        if (standIn.deleteStatus) {
+          return json(
+            { message: `stand-in refuses with ${standIn.deleteStatus}` },
+            standIn.deleteStatus,
+          );
+        }
         const items = list(invitations, repo);
         const at = items.findIndex((i) => String(i.id) === tail);
         if (at < 0) return json({ message: "Not Found" }, 404);
@@ -207,9 +266,12 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       if (req.method === "PUT" && kind === "collaborators" && tail) {
         const login = decodeURIComponent(tail);
         const behavior = standIn.put;
-        if (behavior.kind === "drop") {
-          server.stop(true);
-          return new Response(null, { status: 599 });
+        if (standIn.putBarrier) {
+          const barrier = standIn.putBarrier;
+          await new Promise<void>((resolve) => {
+            heldPuts.push(resolve);
+            if (heldPuts.length >= barrier) for (const release of heldPuts.splice(0)) release();
+          });
         }
         if (behavior.kind === "refuse") {
           return json(
@@ -248,6 +310,9 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
           expired: false,
         };
         list(invitations, repo).push(created);
+        if (behavior.kind === "keep_then_fail") {
+          return json({ message: "stand-in: created, and the answer was lost" }, behavior.status);
+        }
         return json(created, 201);
       }
 
