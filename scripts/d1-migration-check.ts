@@ -157,6 +157,9 @@ function bunSqliteCatalog(): { objects: string[]; columns: Map<string, string> }
   return { objects: objectInventory(master), columns };
 }
 
+/** The wrangler child in flight, so a signal that ends this run ends it too and leaves no orphan. */
+let running: { kill(): void } | undefined;
+
 async function wrangler(args: string[]): Promise<{ ok: boolean; output: string }> {
   const proc = Bun.spawn({
     cmd: [WRANGLER, "d1", ...args],
@@ -165,11 +168,13 @@ async function wrangler(args: string[]): Promise<{ ok: boolean; output: string }
     stderr: "pipe",
     env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
   });
+  running = proc;
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ]);
   const code = await proc.exited;
+  running = undefined;
   return { ok: code === 0, output: `${stdout}\n${stderr}` };
 }
 
@@ -234,10 +239,17 @@ async function main(): Promise<void> {
 
   // Every SQL file of this run, the catalog query included, lives in a directory of the run's own:
   // a fixed name under the system temp directory is shared by every checkout on the machine, and two
-  // runs overwrote and deleted each other's query (#2860). It is removed when the process ends,
-  // however it ends: a `process.exit` below, a normal return or an uncaught error.
+  // runs overwrote and deleted each other's query (#2860). It is removed when the process ends by
+  // a `process.exit` below, a normal return, an uncaught error, or an interrupt or termination signal
+  // (which also end the wrangler child in flight and exit with the conventional 130 and 143). A SIGKILL, which no process sees, leaves it.
   const tmp = mkdtempSync(join(tmpdir(), "nemar-d1-check-"));
   process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
+  const endOn = (status: number) => () => {
+    running?.kill();
+    process.exit(status);
+  };
+  process.on("SIGINT", endOn(130));
+  process.on("SIGTERM", endOn(143));
   const files = migrationFiles();
   console.log(`Replaying ${files.length} migrations through real D1...`);
 
