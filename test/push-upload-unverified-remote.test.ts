@@ -688,6 +688,10 @@ describe(`upload finalize and the sandbox push, on git-annex ${VERSION}`, () => 
       expect(text).toContain("git remote remove nemar-s3");
       expect(text).not.toContain("size-checked");
       expect(standin.calls("ListObjectsV2").filter((c) => c.key === `${id}/objects/`)).toEqual([]);
+      // And the push itself still refuses, as it did when it was the first to notice: with
+      // nothing vouched for by this invocation, the remote stays unverified and git is not pushed.
+      const pushed = await inEnv(() => pushMetadata(out, resumed, {}));
+      expect(pushed.status).toBe("fail");
       expect(resumed.completed_steps).not.toContain("github_push");
       // Nothing was written to either bucket.
       expect(objectsAt("elsewhere", `${id}/objects/`).length).toBe(stored);

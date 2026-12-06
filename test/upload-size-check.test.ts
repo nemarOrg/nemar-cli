@@ -308,6 +308,12 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(second.text).toContain("4096");
     expect(second.text).toContain("1000");
     expect(second.text).toMatch(/1 of 2 /);
+    expect(second.text).toContain("(1 at another size)");
+    expect(second.text).toContain("Nothing was marked uploaded.");
+    expect(second.text).toContain(
+      "An object at another size has to be sent again, and this version of the CLI cannot do that: re-running the command will report the same wrong sizes.",
+    );
+    expect(second.text).not.toContain("is sent again by re-running");
     expect(second.text).not.toContain("sub-01/eeg/b.edf");
     expect(stamped(dir)).toBe(false);
   }, 180_000);
@@ -397,6 +403,227 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(stamped(dir)).toBe(false);
   }, 180_000);
 
+  /** The remote's uuid, as the location log names it. */
+  const remoteUuid = (dir: string) => sh(dir, ["git", "config", "remote.nemar-s3.annex-uuid"]);
+  const sizeStampOf = (dir: string) => readUploadProgress(dir)?.size_checked_at;
+  const deleteObject = async (key: string) => {
+    const gone = await fetch(`${standin.url}/${BUCKET}/${key}`, { method: "DELETE" });
+    expect(gone.status).toBeLessThan(300);
+    expect(standin.current(BUCKET, key)).toBeUndefined();
+  };
+
+  test("a key this run recorded again is listed whatever the stamp says, and the failed run leaves no stamp to ride", async () => {
+    // The #1934 mechanism under a fresh stamp: the log is told the key is not at the remote,
+    // a short object sits under it, and git-annex's presence check (any 200) records it
+    // present again. Run 2 had a pending file, so the stamp does not cover it; run 3 has
+    // nothing pending, and must not find a stamp from before run 2.
+    const id = "nm099952";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, dataFiles } = await uploaded(id, { [path]: 4096 });
+    expect(typeof sizeStampOf(dir)).toBe("string");
+    const key = await sh(dir, ["git", "annex", "lookupkey", path]);
+    await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
+    expect(await sh(dir, ["git", "annex", "find", "--not", "--in", "nemar-s3"])).toBe(path);
+    standin.putObject(BUCKET, `${id}/objects/${key}`, new Uint8Array(1000));
+    const listedBefore = inventoryCalls(id).length;
+
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    expect(second.status, second.text).toBe("fail");
+    expect(second.text).toContain(`${path}: 1000 bytes at the remote, 4096 bytes declared`);
+    expect(inventoryCalls(id).length - listedBefore).toBe(1);
+    expect(stamped(dir)).toBe(false);
+    expect(sizeStampOf(dir)).toBeUndefined();
+    // git-annex did record it present again: the log alone would call this upload complete.
+    expect(await sh(dir, ["git", "annex", "find", "--not", "--in", "nemar-s3"])).toBe("");
+
+    const third = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    expect(third.status, third.text).toBe("fail");
+    expect(third.text).toContain(`${path}: 1000 bytes at the remote, 4096 bytes declared`);
+    expect(inventoryCalls(id).length - listedBefore).toBe(2);
+    expect(stamped(dir)).toBe(false);
+    expect(standin.current(BUCKET, `${id}/objects/${key}`)?.data.length).toBe(1000);
+  }, 240_000);
+
+  test("a file sent again by the recorded check means the remote is listed, fresh stamp or not", async () => {
+    const id = "nm099953";
+    const lost = "sub-01/eeg/a.edf";
+    const short = "sub-01/eeg/b.edf";
+    const { dir, dataFiles } = await uploaded(id, { [lost]: 4096, [short]: 3000 });
+    const lostKey = await objectKey(dir, id, lost);
+    await deleteObject(lostKey);
+    standin.putObject(BUCKET, await objectKey(dir, id, short), new Uint8Array(1000));
+    // The size-check stamp stays fresh; only the recorded check's stamp is gone, so that check
+    // runs, finds one object missing and sends it again.
+    const progress = readUploadProgress(dir) as UploadProgress;
+    const sizeStamp = progress.size_checked_at;
+    expect(typeof sizeStamp).toBe("string");
+    progress.remote_checked_at = undefined;
+    progress.remote_checked_count = undefined;
+    progress.remote_checked_fingerprint = undefined;
+    expect(writeUploadProgress(dir, progress)).toBe(true);
+    expect(readUploadProgress(dir)?.size_checked_at).toBe(sizeStamp);
+    const listedBefore = inventoryCalls(id).length;
+
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    expect(standin.current(BUCKET, lostKey)?.data.length).toBe(4096);
+    expect(inventoryCalls(id).length - listedBefore).toBe(1);
+    expect(second.status, second.text).toBe("fail");
+    expect(second.text).toContain(`${short}: 1000 bytes at the remote, 3000 bytes declared`);
+    expect(second.text).not.toContain(`${lost}:`);
+    expect(sizeStampOf(dir)).toBeUndefined();
+
+    const third = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    expect(third.status, third.text).toBe("fail");
+    expect(inventoryCalls(id).length - listedBefore).toBe(2);
+  }, 240_000);
+
+  test("the size-check stamp is off the disk before the first byte of a run is sent", async () => {
+    // A run killed after sending must not leave a stamp that predates what it sent.
+    const id = "nm099954";
+    const { dir, dataFiles } = await uploaded(id, { "sub-01/eeg/a.edf": 4096 });
+    expect(typeof sizeStampOf(dir)).toBe("string");
+    const added = writeData(dir, { "sub-02/eeg/c.edf": 2048 });
+    let atFirstPut: unknown = "no object was put";
+    standin.beforeOp(
+      "PutObject",
+      () => {
+        atFirstPut = sizeStampOf(dir);
+      },
+      standin.opCount("PutObject") + 1,
+    );
+    const second = await upload(dir, id, [...dataFiles, ...added], added, readUploadProgress(dir));
+    expect(second.status, second.text).toBe("ok");
+    expect(atFirstPut).toBeUndefined();
+    // And the run that listed after its last byte stamps again.
+    expect(typeof sizeStampOf(dir)).toBe("string");
+  }, 180_000);
+
+  test("an object missing from the listing is its own verdict, and the re-run it promises sends it again", async () => {
+    const id = "nm099955";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
+    const key = await objectKey(dir, id, path);
+    await deleteObject(key);
+    // The recorded check passed minutes ago and is not repeated; the size-check stamp is for
+    // another set, so the remote is listed.
+    const progress = readUploadProgress(dir) as UploadProgress;
+    progress.size_checked_fingerprint = "another-set";
+    expect(typeof progress.remote_checked_at).toBe("string");
+    expect(writeUploadProgress(dir, progress)).toBe(true);
+
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    expect(second.status, second.text).toBe("fail");
+    expect(second.text).toContain("(1 not there at all)");
+    expect(second.text).toContain(
+      `${path}: not at the remote, though the location log records it there`,
+    );
+    expect(second.text).toContain(
+      "An object that is not at the remote is sent again by re-running the command, when its content is in this repository.",
+    );
+    expect(second.text).not.toContain("at another size has to be sent again");
+    expect(second.text).not.toContain("bytes at the remote");
+    // The listing disproved the recorded check, so its stamp is gone and the next run asks.
+    expect(readUploadProgress(dir)?.remote_checked_at).toBeUndefined();
+
+    const third = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    expect(third.status, third.text).toBe("ok");
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4096);
+    expect(stamped(dir)).toBe(true);
+  }, 240_000);
+
+  test("a run that could not verify leaves no size-check stamp, and says what is true of the log", async () => {
+    const id = "nm099956";
+    const { dir, dataFiles } = await uploaded(id, { "sub-01/eeg/a.edf": 4096 });
+    // Nothing pending and the recorded check fresh, so this run sends nothing; the size-check
+    // stamp is for another set, so the remote is listed, and the listing is refused.
+    const progress = readUploadProgress(dir) as UploadProgress;
+    progress.size_checked_fingerprint = "another-set";
+    expect(writeUploadProgress(dir, progress)).toBe(true);
+    expect(typeof sizeStampOf(dir)).toBe("string");
+    standin.inject("ListObjectsV2", { status: 403, code: "AccessDenied", key: `${id}/objects/` });
+    try {
+      const run = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toMatch(/could not verify/i);
+      expect(run.text).toContain(
+        "Nothing was retracted: the location log records what git-annex recorded, including any file this run copied.",
+      );
+      expect(run.text).not.toContain("nothing recorded about the remote was changed");
+      expect(sizeStampOf(dir)).toBeUndefined();
+      expect(stamped(dir)).toBe(false);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("credentials that expired before the listing are renewed once and the listing asked again", async () => {
+    const id = "nm099957";
+    const { dir } = await newDataset(id);
+    const dataFiles = writeData(dir, { "sub-01/eeg/a.edf": 4096 });
+    const credentialRequests = () =>
+      cli.requests.filter((r) => r.path === `/datasets/${id}/upload-credentials`).length;
+    standin.inject("ListObjectsV2", {
+      status: 400,
+      code: "ExpiredToken",
+      key: `${id}/objects/`,
+      times: 1,
+    });
+    try {
+      const run = await upload(dir, id, dataFiles, dataFiles, null);
+      expect(run.status, run.text).toBe("ok");
+      expect(run.text).toContain("Renewed upload credentials (expired before the size check");
+      // One request to open the remote, one to renew; the second listing is the one read.
+      expect(credentialRequests()).toBe(2);
+      expect(inventoryCalls(id).length).toBe(1);
+      expect(run.text).toMatch(/1 file size-checked/);
+      expect(stamped(dir)).toBe(true);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("credentials still refused as expired after the one renewal: could not verify", async () => {
+    const id = "nm099958";
+    const { dir } = await newDataset(id);
+    const dataFiles = writeData(dir, { "sub-01/eeg/a.edf": 4096 });
+    standin.inject("ListObjectsV2", { status: 400, code: "ExpiredToken", key: `${id}/objects/` });
+    const refusedBefore = standin.calls("ListObjectsV2").filter((c) => c.status === 400).length;
+    try {
+      const run = await upload(dir, id, dataFiles, dataFiles, null);
+      expect(run.status, run.text).toBe("fail");
+      expect(run.text).toMatch(/could not verify/i);
+      expect(run.text).toContain("ExpiredToken");
+      expect(
+        standin.calls("ListObjectsV2").filter((c) => c.status === 400).length - refusedBefore,
+      ).toBe(2);
+      expect(stamped(dir)).toBe(false);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("a file name with a space, +, &, %, a non-ASCII letter and a newline is named whole, on one line", async () => {
+    const id = "nm099959";
+    const odd = "sub-01/eeg/odd +&%\u00e9\nname.edf";
+    const { dir, dataFiles, first } = await uploaded(id, { [odd]: 4096, "sub-01/eeg/b.edf": 3000 });
+    expect(first.text).toMatch(/2 files size-checked/);
+    // `git annex lookupkey` does not take a name with a newline, so the object is found by
+    // its size: the name's non-ASCII letter makes the file 4097 bytes, and its key says so.
+    const oddKey = standin.keys(BUCKET, `${id}/objects/`).filter((k) => k.includes("-s4097--"));
+    expect(oddKey).toHaveLength(1);
+    standin.putObject(BUCKET, oddKey[0] as string, new Uint8Array(10));
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+    expect(second.status, second.text).toBe("fail");
+    expect(second.text).toMatch(/1 of 2 /);
+    const named = second.text.split("\n").filter((line) => line.includes("bytes at the remote"));
+    expect(named).toHaveLength(1);
+    // The newline is written out as two characters, so the message stays one line.
+    expect(named[0]).toContain(
+      "sub-01/eeg/odd +&%\u00e9\\nname.edf: 10 bytes at the remote, 4097 bytes declared",
+    );
+  }, 180_000);
+
   test("a progress file stamped by an older CLI is checked again", async () => {
     const id = "nm099944";
     const path = "sub-01/eeg/a.edf";
@@ -457,6 +684,9 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     expect(r.log).toContain("4096");
     expect(r.log).toContain("1000");
     expect(r.log).toContain("Nothing was pushed to GitHub");
+    // Pushing git alone would publish a git-annex branch that records the short object present.
+    expect(r.log).not.toContain("--no-s3");
+    expect(r.log).toContain("git must not be pushed on its own");
     expect(await mainOf(bare)).toBe(before);
   }, 240_000);
 
@@ -470,6 +700,9 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
       expect(r.code, r.log).toBe(1);
       expect(r.log).toMatch(/could not verify/i);
       expect(r.log).not.toMatch(/another size|not at the remote|not there/i);
+      expect(r.log).not.toContain("--no-s3");
+      expect(r.log).toContain("git must not be pushed on its own");
+      expect(r.log).toContain("Nothing was retracted");
       expect(await mainOf(bare)).toBe(before);
     } finally {
       standin.clearFaults();
@@ -486,6 +719,9 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     expect(r.log).toContain("Falling back to environment credentials");
     expect(r.log).toContain("object sizes at the remote were NOT checked");
     expect(r.log).toContain("AWS credentials from the environment");
+    // The account is signed in and the credentials request failed: no advice to sign in.
+    expect(r.log).toContain("NEMAR's upload credentials could not be obtained");
+    expect(r.log).not.toContain("nemar auth login");
     expect(r.log).not.toContain("size-checked");
     // No listing is taken with the environment's keys.
     expect(inventoryCalls(id).length).toBe(listedBefore);

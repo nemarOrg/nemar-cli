@@ -66,6 +66,8 @@ import {
 import {
   RECORDED_CHECK_VALID_TEXT,
   type UploadProgress,
+  clearRecordedChecked,
+  clearSizeChecked,
   clearStepCompleted,
   fingerprintAnnexedFiles,
   hasFileListChanged,
@@ -594,12 +596,23 @@ export async function listAnnexedPathKeys(absolutePath: string): Promise<Map<str
   if (exitCode !== 0) {
     throw new Error(commandFailure("git annex find", stderr, exitCode));
   }
+  return parsePathKeys(stdout);
+}
+
+/**
+ * `key NUL path NUL` pairs, as {@link listAnnexedPathKeys} asks git-annex for them, to `path ->
+ * key`. Throws on anything that does not pair up exactly (no final NUL, an odd number of fields,
+ * an empty key or path): a listing that lost a file must not read as a shorter dataset. Pure;
+ * exported for its unit test.
+ */
+export function parsePathKeys(stdout: string): Map<string, string> {
+  const keys = new Map<string, string>();
+  if (stdout === "") return keys;
   const fields = stdout.split("\0");
   // A trailing NUL leaves one empty field at the end.
   if (fields.pop() !== "" || fields.length % 2 !== 0) {
     throw new Error("git annex find gave keys and paths that do not pair up");
   }
-  const keys = new Map<string, string>();
   for (let i = 0; i < fields.length; i += 2) {
     const key = fields[i] as string;
     const path = fields[i + 1] as string;
@@ -994,6 +1007,13 @@ export type S3CopyOutcome =
       lostAtRemote: string[];
     };
 
+/**
+ * What is true of the location log after a run that could not verify: said in place of "nothing
+ * was changed", which is false when the run copied files before the check.
+ */
+export const NOTHING_RETRACTED =
+  "Nothing was retracted: the location log records what git-annex recorded, including any file this run copied.";
+
 /** The size check of one run, for the success line and the stamp. */
 export interface SizeCheckSummary {
   /** `listed`: the remote was listed in this run. `fresh`: a recent listing covered the same set. */
@@ -1009,6 +1029,13 @@ export interface SizeCheckSummary {
 }
 
 /**
+ * Why a listed object was not size-checked, for the success line of the upload and of the push.
+ * Worded for every key the size rule reads no size from: one with no size field at all, and one
+ * whose size field the rule does not read.
+ */
+export const UNSIZED_REASON = "the size check reads no size from the annex key";
+
+/**
  * The size check's part of a success line. Pure; exported for unit tests.
  */
 export function formatSizeCheck(check: SizeCheckSummary): string {
@@ -1018,9 +1045,7 @@ export function formatSizeCheck(check: SizeCheckSummary): string {
   }
   const files = (n: number) => (n === 1 ? "1 file" : `${n.toLocaleString()} files`);
   const unsized =
-    check.unsized > 0
-      ? `, ${files(check.unsized)} could not be (the annex key declares no size)`
-      : "";
+    check.unsized > 0 ? `, ${files(check.unsized)} could not be (${UNSIZED_REASON})` : "";
   return `${files(check.checked)} size-checked against a listing of the remote${unsized}`;
 }
 
@@ -1479,6 +1504,15 @@ export async function copyAnnexedToRemote(args: {
    * `isSizeCheckFresh`), so the remote is not listed again.
    */
   skipSizeCheck?: (count: number, fingerprint: string) => boolean;
+  /**
+   * Told once, BEFORE anything that can send bytes to the remote (the copy of the pending
+   * files, or a check of the recorded files that sends again what the remote lost). The caller
+   * that keeps a size-check stamp drops it here, so a run killed after sending cannot leave a
+   * stamp that predates what it sent.
+   */
+  onMaySend?: () => void | Promise<void>;
+  /** Told when the remote's listing starts (`page` 0) and after each page read. */
+  onListing?: (files: number, page: number) => void;
   onPlan?: (plan: S3CopyPlan) => void | Promise<void>;
 }): Promise<S3CopyOutcome> {
   const { absolutePath, remote, addTargets } = args;
@@ -1591,6 +1625,9 @@ export async function copyAnnexedToRemote(args: {
     onCredentialsRenewed: args.onCredentialsRenewed,
     onRenewRetry: args.onRenewRetry,
   };
+  if (pending.length > 0 || (!skipCheck && recordedWithContent.length > 0)) {
+    await args.onMaySend?.();
+  }
   const copy = await copyPendingInBatches({
     absolutePath,
     remote,
@@ -1724,13 +1761,22 @@ export async function copyAnnexedToRemote(args: {
     files: keysNow.size,
   };
   if (keysNow.size > 0) {
+    // THE RULE, which every path to `ok` holds: the check ran on a complete listing taken
+    // after the last byte this run sent, or this run sent nothing and the stamp is fresh for
+    // the same fingerprint and destination. A stamp says what a listing showed THEN; a file
+    // that was pending (copied now, or found there by git-annex's any-200 presence check and
+    // recorded now) or sent again in this run is exactly what that listing did not see.
+    const sentNothing = pending.length === 0 && resent === 0;
     const fresh =
+      sentNothing &&
       sizeCheckFingerprint !== null &&
       args.skipSizeCheck?.(keysNow.size, sizeCheckFingerprint) === true;
     if (fresh) {
       sizeCheck = { ...sizeCheck, state: "fresh" };
     } else {
-      let inventory = await args.inventory(currentUploadCredentials(credentialSession));
+      const onPage = (page: number) => args.onListing?.(keysNow.size, page);
+      args.onListing?.(keysNow.size, 0);
+      let inventory = await args.inventory(currentUploadCredentials(credentialSession), onPage);
       if (inventory.status === "unavailable" && inventory.expired) {
         const renewalError = await renewUploadCredentials(
           credentialSession,
@@ -1738,7 +1784,7 @@ export async function copyAnnexedToRemote(args: {
           "size check",
         );
         if (renewalError) return { status: "unverifiable", error: renewalError };
-        inventory = await args.inventory(currentUploadCredentials(credentialSession));
+        inventory = await args.inventory(currentUploadCredentials(credentialSession), onPage);
       }
       if (inventory.status === "unavailable") {
         return {
@@ -1809,6 +1855,30 @@ export function describeSizeCheckFailure(
   }
   if (failure.notAtRemote.length > limit) {
     lines.push(`    ... and ${failure.notAtRemote.length - limit} more not at the remote`);
+  }
+  return lines;
+}
+
+/**
+ * What to do about a failed size check, one sentence per verdict present. A wrong size is not
+ * repaired by a re-run: git-annex's presence check accepts the object as it is. An object that
+ * is not at the remote is sent again by the next run's check of the recorded files, which the
+ * upload makes sure runs (it drops the stamp that would skip it).
+ */
+export function sizeCheckFailureAdvice(failure: {
+  wrongSize: unknown[];
+  notAtRemote: unknown[];
+}): string[] {
+  const lines: string[] = [];
+  if (failure.wrongSize.length > 0) {
+    lines.push(
+      "An object at another size has to be sent again, and this version of the CLI cannot do that: re-running the command will report the same wrong sizes.",
+    );
+  }
+  if (failure.notAtRemote.length > 0) {
+    lines.push(
+      "An object that is not at the remote is sent again by re-running the command, when its content is in this repository.",
+    );
   }
   return lines;
 }
@@ -2248,6 +2318,17 @@ export async function transferAnnexedData(args: {
       inventory: opened.value.inventory,
       skipSizeCheck: (count: number, fingerprint: string) =>
         isSizeCheckFresh(progress, count, fingerprint),
+      // On disk before the first byte goes out: a run killed after sending leaves no stamp
+      // that predates what it sent.
+      onMaySend: () => {
+        clearSizeChecked(progress);
+        writeUploadProgress(absolutePath, progress);
+      },
+      onListing: (files: number, page: number) => {
+        const line = `Listing the S3 remote to check the sizes of ${countDataFiles(files)}${page > 0 ? ` (page ${page.toLocaleString()} read)` : ""}...`;
+        if (spinner) spinner.text = line;
+        else spinner = ora(line).start();
+      },
       onPlan: (plan: S3CopyPlan) => {
         const { inGit, leftOut } = plan.smallNotAnnexed;
         if (inGit.length > 0) {
@@ -2329,6 +2410,18 @@ export async function transferAnnexedData(args: {
     );
   }
 
+  if (outcome.status !== "ok") {
+    // No failed run leaves a size-check stamp behind, whatever it failed on: a later run with
+    // nothing pending must list the remote, not ride a stamp from before this one.
+    clearSizeChecked(progress);
+    // And a listing that showed an object missing which the log records has disproved the
+    // recorded check: dropped, so the next run asks the remote and sends that object again.
+    if (outcome.status === "size_check_failed" && outcome.notAtRemote.length > 0) {
+      clearRecordedChecked(progress);
+    }
+    writeUploadProgress(absolutePath, progress);
+  }
+
   switch (outcome.status) {
     case "unreadable":
       console.log(chalk.red(`Could not read the annex location log: ${outcome.error}`));
@@ -2348,21 +2441,14 @@ export async function transferAnnexedData(args: {
       return FAIL;
     case "unverifiable":
       fail(`Could not verify the S3 upload: ${outcome.error}`);
-      console.log(
-        chalk.yellow(
-          "Nothing was marked uploaded, and nothing recorded about the remote was changed. Re-run the same command to retry.",
-        ),
-      );
+      console.log(chalk.yellow(`Nothing was marked uploaded. ${NOTHING_RETRACTED}`));
+      console.log(chalk.yellow("Re-run the same command to retry."));
       return FAIL;
     case "size_check_failed":
       fail(`S3 upload failed the size check: ${sizeCheckFailureHeadline(outcome)}`);
       for (const line of describeSizeCheckFailure(outcome)) console.log(chalk.red(line));
       console.log(chalk.yellow("Nothing was marked uploaded."));
-      console.log(
-        chalk.yellow(
-          "These objects have to be sent again, and this version of the CLI cannot do it: re-running the command will report the same files.",
-        ),
-      );
+      for (const line of sizeCheckFailureAdvice(outcome)) console.log(chalk.yellow(line));
       return FAIL;
     case "incomplete": {
       fail(
@@ -2734,7 +2820,18 @@ export type PushCopyResult =
       /** Files whose key declares no size: listed at the remote, size not checkable. */
       unsized: number;
     }
-  | { success: false; error: string; hint?: string };
+  | {
+      success: false;
+      error: string;
+      hint?: string;
+      /**
+       * Set when the copy itself went through and the size check is what stopped the push: a
+       * verdict (`size_check_failed`) or a listing that could not be read (`unverifiable`). The
+       * command must not offer to push git alone after either, because the git-annex branch
+       * already records these copies as present.
+       */
+      kind?: "size_check_failed" | "unverifiable";
+    };
 
 /**
  * The data copy of `nemar dataset push` (#2141),
@@ -2764,6 +2861,8 @@ export async function copyAnnexedForPush(args: {
   batchMaxFiles?: number;
   /** How the remote is listed for the size check; a push has no stamp, so it lists every time. */
   inventory: ListInventory;
+  /** Told when the remote's listing starts (`page` 0) and after each page read. */
+  onListing?: (files: number, page: number) => void;
 }): Promise<PushCopyResult> {
   let keys: Map<string, string>;
   try {
@@ -2797,6 +2896,7 @@ export async function copyAnnexedForPush(args: {
       onRenewRetry: args.onRenewRetry,
       onPlan: args.onPlan,
       inventory: args.inventory,
+      onListing: args.onListing,
     });
   } finally {
     await clearAnnexCredentials(args.absolutePath);
@@ -2816,13 +2916,15 @@ export async function copyAnnexedForPush(args: {
       return {
         success: false,
         error: `${sizeCheckFailureHeadline(outcome)}:\n${describeSizeCheckFailure(outcome).join("\n")}`,
-        hint: "These objects have to be sent again, and this version of the CLI cannot do it: re-running the command will report the same files.",
+        hint: sizeCheckFailureAdvice(outcome).join(" "),
+        kind: "size_check_failed",
       };
     case "unverifiable":
       return {
         success: false,
         error: `Could not verify the copy: ${outcome.error}`,
-        hint: "Nothing recorded about the remote was changed. Re-run the same command to retry.",
+        hint: `${NOTHING_RETRACTED} Re-run the same command to retry.`,
+        kind: "unverifiable",
       };
     case "incomplete": {
       const shown = previewPaths(outcome.missing).join("\n");

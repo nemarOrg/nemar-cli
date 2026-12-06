@@ -34,9 +34,11 @@ import {
   copyAnnexedToRemote,
   describeBlockedTracking,
   formatUploadSummary,
+  listAnnexedPathKeys,
   listAnnexedPaths,
   listAnnexedPathsNotAt,
   listPendingAtRemote,
+  parsePathKeys,
   recoverBlockedTracking,
   trackDataFiles,
 } from "../src/lib/upload/transfer";
@@ -338,6 +340,82 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
       plans.push({ total: p.total, pending: p.pending, recorded: p.recorded });
     });
     expect(plans).toEqual([{ total: 2, pending: 1, recorded: 1 }]);
+  });
+});
+
+describe("the size check reads a key for every annexed file, or checks nothing", () => {
+  test("paths and keys pair up, whatever is in a file name", async () => {
+    const odd = "sub-01/odd +&%\u00e9\nname.edf";
+    const { dir, targets } = await dataset("path-keys", { "a.edf": 3_000, [odd]: 3_000 });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    const keys = await listAnnexedPathKeys(dir);
+    expect([...keys.keys()].sort()).toEqual(["a.edf", odd].sort());
+    const looked = await run(["git", "annex", "lookupkey", "a.edf"], dir);
+    expect(keys.get("a.edf")).toBe(looked.stdout.trim());
+    // The odd name is one byte longer on disk (its non-ASCII letter), so its key says 3001.
+    expect(keys.get(odd)).toMatch(/^SHA256E-s3001--[0-9a-f]{64}\.edf$/);
+  });
+
+  test("an answer that does not pair up is refused, never read as a shorter dataset", () => {
+    expect(parsePathKeys("")).toEqual(new Map());
+    expect(parsePathKeys("K1\0a\0K2\0b\nc\0")).toEqual(
+      new Map([
+        ["a", "K1"],
+        ["b\nc", "K2"],
+      ]),
+    );
+    const pairing = "git annex find gave keys and paths that do not pair up";
+    // No final NUL (output cut off), an odd number of fields, and the literal-zero output of a
+    // git-annex that did not read the separator as a NUL byte.
+    expect(() => parsePathKeys("K1\0a\0K2\0b")).toThrow(pairing);
+    expect(() => parsePathKeys("K1\0a\0K2\0")).toThrow(pairing);
+    expect(() => parsePathKeys("K10a0K20b0")).toThrow(pairing);
+    const empty = "git annex find gave an empty key or path";
+    expect(() => parsePathKeys("\0a\0")).toThrow(empty);
+    expect(() => parsePathKeys("K1\0\0")).toThrow(empty);
+  });
+
+  test("an annexed file whose key cannot be read afterwards is not a file that passed", async () => {
+    // The file is annexed when the run starts and gone from the index by the time the keys
+    // are read for the size check. Nothing is pending and the recorded check is skipped, so
+    // the only thing between this run and `ok` is the rule that every file listed at the
+    // start has a key to check.
+    const { dir, targets } = await dataset("keyless", { "a.edf": 3_000, "b.edf": 3_000 });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    expect((await run(["git", "annex", "copy", "--to", REMOTE, "."], dir)).exitCode).toBe(0);
+    const inventory = directoryInventory(dir, REMOTE);
+    const outcome = await copyAnnexedToRemote({
+      absolutePath: dir,
+      remote: REMOTE,
+      remoteIdentity: `directory:${dir}`,
+      inventory,
+      addTargets: [],
+      dataFiles: targets,
+      jobs: 2,
+      skipRecordedCheck: () => true,
+      onPlan: async () => {
+        expect((await run(["git", "rm", "-q", "--cached", "--", "b.edf"], dir)).exitCode).toBe(0);
+      },
+    });
+    expect(outcome).toEqual({
+      status: "unverifiable",
+      error: "no annex key could be read for b.edf, so its size at the remote was not checked",
+    });
+    expect(inventory.calls).toBe(0);
   });
 });
 

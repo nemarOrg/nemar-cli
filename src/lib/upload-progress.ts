@@ -152,6 +152,24 @@ export function markRecordedChecked(
   progress.remote_checked_fingerprint = fingerprint;
 }
 
+/**
+ * Forget the size check: before a run sends anything to the remote, and whenever a run fails. A
+ * stamp is only as good as the last listing, and bytes sent or a failure after it are exactly
+ * what it does not cover.
+ */
+export function clearSizeChecked(progress: UploadProgress): void {
+  progress.size_checked_at = undefined;
+  progress.size_checked_count = undefined;
+  progress.size_checked_fingerprint = undefined;
+}
+
+/** Forget the recorded check: a listing just showed the remote lacks an object the log records. */
+export function clearRecordedChecked(progress: UploadProgress): void {
+  progress.remote_checked_at = undefined;
+  progress.remote_checked_count = undefined;
+  progress.remote_checked_fingerprint = undefined;
+}
+
 const PROGRESS_DIR = ".nemar";
 const PROGRESS_FILE = "upload-progress.json";
 
@@ -391,13 +409,9 @@ export function retainTrackingAfterSuccess(datasetPath: string): boolean {
   if (!progress) return clearUploadProgress(datasetPath);
   progress.completed_steps = progress.completed_steps.includes("tracking") ? ["tracking"] : [];
   // The remote is asked again on the next run: a success is not a fresh check.
-  progress.remote_checked_at = undefined;
-  progress.remote_checked_count = undefined;
-  progress.remote_checked_fingerprint = undefined;
+  clearRecordedChecked(progress);
   // And listed again: the next run's size check is its own.
-  progress.size_checked_at = undefined;
-  progress.size_checked_count = undefined;
-  progress.size_checked_fingerprint = undefined;
+  clearSizeChecked(progress);
   return writeUploadProgress(datasetPath, progress);
 }
 
