@@ -48,6 +48,17 @@ export interface UploadProgress {
   remote_checked_at?: unknown;
   remote_checked_count?: unknown;
   remote_checked_fingerprint?: unknown;
+  /**
+   * When step 9 last compared every annexed key with one complete listing of the remote and found
+   * each at the size its key declares (#1934): the timestamp, the file count, and the fingerprint
+   * of the destination and the path/key set. The `s3_upload` stamp means "size-checked" only
+   * beside these: a file with `s3_upload` stamped and no fresh size-check stamp for the same
+   * fingerprint (every file an older CLI wrote) is listed again. Read only through
+   * {@link isSizeCheckFresh}; anything damaged or mismatched means "list".
+   */
+  size_checked_at?: unknown;
+  size_checked_count?: unknown;
+  size_checked_fingerprint?: unknown;
 }
 
 /** How long a passed check of the recorded files stays good: six hours. */
@@ -84,13 +95,49 @@ export function isRecordedCheckFresh(
   fingerprint: string,
   now: number = Date.now(),
 ): boolean {
-  const stamp: unknown = progress.remote_checked_at;
-  if (typeof stamp !== "string") return false;
-  if (progress.remote_checked_count !== recordedCount) return false;
-  if (progress.remote_checked_fingerprint !== fingerprint) return false;
+  return isStampFresh(
+    progress.remote_checked_at,
+    progress.remote_checked_count === recordedCount &&
+      progress.remote_checked_fingerprint === fingerprint,
+    now,
+  );
+}
+
+function isStampFresh(stamp: unknown, matches: boolean, now: number): boolean {
+  if (typeof stamp !== "string" || !matches) return false;
   const at = Date.parse(stamp);
   if (Number.isNaN(at)) return false;
   return at <= now && now - at < RECORDED_CHECK_VALID_MS;
+}
+
+/**
+ * Whether the size check passed recently enough (the same six hours), over as many files as there
+ * are now and the same destination and path/key fingerprint, to not list the remote again. A
+ * missing, damaged or future stamp is not fresh: listing is the safe direction.
+ */
+export function isSizeCheckFresh(
+  progress: UploadProgress,
+  count: number,
+  fingerprint: string,
+  now: number = Date.now(),
+): boolean {
+  return isStampFresh(
+    progress.size_checked_at,
+    progress.size_checked_count === count && progress.size_checked_fingerprint === fingerprint,
+    now,
+  );
+}
+
+/** Record that one complete listing of the destination just showed every annexed key at its size. */
+export function markSizeChecked(
+  progress: UploadProgress,
+  count: number,
+  fingerprint: string,
+  now: number = Date.now(),
+): void {
+  progress.size_checked_at = new Date(now).toISOString();
+  progress.size_checked_count = count;
+  progress.size_checked_fingerprint = fingerprint;
 }
 
 /** Record that the current target has just confirmed the annexed path/key set and its size. */
@@ -347,6 +394,10 @@ export function retainTrackingAfterSuccess(datasetPath: string): boolean {
   progress.remote_checked_at = undefined;
   progress.remote_checked_count = undefined;
   progress.remote_checked_fingerprint = undefined;
+  // And listed again: the next run's size check is its own.
+  progress.size_checked_at = undefined;
+  progress.size_checked_count = undefined;
+  progress.size_checked_fingerprint = undefined;
   return writeUploadProgress(datasetPath, progress);
 }
 
@@ -437,6 +488,10 @@ const uploadProgressSchema = z.object({
   remote_checked_at: z.unknown().optional(),
   remote_checked_count: z.unknown().optional(),
   remote_checked_fingerprint: z.unknown().optional(),
+  // The same for the size-check stamp (isSizeCheckFresh): damaged values cost one listing.
+  size_checked_at: z.unknown().optional(),
+  size_checked_count: z.unknown().optional(),
+  size_checked_fingerprint: z.unknown().optional(),
 });
 
 /**
