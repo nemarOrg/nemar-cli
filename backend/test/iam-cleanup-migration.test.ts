@@ -7,7 +7,9 @@
  * foreign key (a record outlives whatever happens to the account), the index the listing reads, that
  * the CHECK on `users.status` still allows `revoked` as the only revoked status, that the table the
  * old code wrote to was never created, and that a batch reports the record's id at the record's own
- * position, which is how the revoke route learns it.
+ * position. Also pinned, with the statements the routes run: an account has at most one OPEN record
+ * per IAM user (the partial unique index, and the conditional insert that never trips it), resolved
+ * records are outside that rule, and `resolved_at` and `resolved_by` are set together or not at all.
  *
  * The file is found by name, not by number: the number is assigned when the epic merges.
  *
@@ -20,6 +22,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { IAM_CLEANUP_REASONS, IAM_CLEANUP_SOURCES } from "../../shared/contract/iam-cleanup.js";
+import { iamCleanupInsert, iamCleanupOpenId } from "../src/routes/admin/iam-cleanup";
+import { realD1 } from "./helpers/d1";
 import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
 
 const INSERT =
@@ -30,6 +34,8 @@ interface Engine {
   /** Run one statement; the error text when the engine refused it, else null. */
   run(sql: string, ...binds: unknown[]): Promise<string | null>;
   all<T>(sql: string, ...binds: unknown[]): Promise<T[]>;
+  /** The engine as the Worker sees it, for the statements the routes run. */
+  d1: D1Database;
 }
 
 const engines: Engine[] = [];
@@ -40,6 +46,7 @@ beforeAll(async () => {
   const db = new Database(":memory:");
   for (const file of migrationFiles()) db.exec(readFileSync(join(MIGRATIONS_DIR, file), "utf-8"));
   engines.push({
+    d1: realD1(db),
     name: "bun:sqlite",
     async run(sql, ...binds) {
       try {
@@ -63,6 +70,7 @@ beforeAll(async () => {
   d1 = await mf.getD1Database("DB");
   await applyMigrations(d1, migrationFiles());
   engines.push({
+    d1: d1 as unknown as D1Database,
     name: "Miniflare D1",
     async run(sql, ...binds) {
       try {
@@ -134,6 +142,22 @@ for (const index of [0, 1]) {
         "PRAGMA index_info(idx_iam_cleanup_pending_open)",
       );
       expect(cols.map((c) => c.name)).toEqual(["resolved_at", "created_at"]);
+      const open = await engine().all<{ name: string }>(
+        "PRAGMA index_info(idx_iam_cleanup_pending_one_open)",
+      );
+      expect(open.map((c) => c.name)).toEqual(["user_id", "iam_username"]);
+      const list = await engine().all<{ name: string; unique: number; partial: number }>(
+        "PRAGMA index_list(iam_cleanup_pending)",
+      );
+      expect(
+        list
+          .filter((i) => i.name.startsWith("idx_iam_cleanup_pending"))
+          .map((i) => [i.name, i.unique, i.partial])
+          .sort(),
+      ).toEqual([
+        ["idx_iam_cleanup_pending_one_open", 1, 1],
+        ["idx_iam_cleanup_pending_open", 0, 0],
+      ]);
     });
 
     test("a new record is open, stamped in SQLite's own time format", async () => {
@@ -155,7 +179,7 @@ for (const index of [0, 1]) {
       for (const source of IAM_CLEANUP_SOURCES) {
         for (const reason of IAM_CLEANUP_REASONS) {
           expect(
-            await engine().run(INSERT, 12, "nemar-user-vocab", source, reason, null),
+            await engine().run(INSERT, 12, `nemar-user-${source}-${reason}`, source, reason, null),
           ).toBeNull();
         }
       }
@@ -179,6 +203,73 @@ for (const index of [0, 1]) {
       expect(
         await seed(["revoked", "iam", "pending"].join("_"), "status-bad@nemar.test"),
       ).toContain("CHECK");
+    });
+
+    test("resolved_at and resolved_by are set together or not at all", async () => {
+      expect(
+        await engine().run(INSERT, 21, "nemar-user-pair", "revoke", "failed", null),
+      ).toBeNull();
+      const where = "WHERE user_id = 21";
+      expect(
+        await engine().run(`UPDATE iam_cleanup_pending SET resolved_at = datetime('now') ${where}`),
+      ).toContain("CHECK");
+      expect(
+        await engine().run(`UPDATE iam_cleanup_pending SET resolved_by = 5 ${where}`),
+      ).toContain("CHECK");
+      expect(
+        await engine().run(
+          `UPDATE iam_cleanup_pending SET resolved_at = datetime('now'), resolved_by = 5 ${where}`,
+        ),
+      ).toBeNull();
+    });
+
+    test("one open record per account and IAM user; resolved records are outside the rule", async () => {
+      expect(await engine().run(INSERT, 22, "nemar-user-one", "revoke", "failed", null)).toBeNull();
+      // A second open record for the same pair is refused by the index ...
+      expect(await engine().run(INSERT, 22, "nemar-user-one", "delete", "failed", null)).toContain(
+        "UNIQUE",
+      );
+      // ... another IAM user of the same account, or the same name on another account, is not.
+      expect(await engine().run(INSERT, 22, "nemar-user-two", "revoke", "failed", null)).toBeNull();
+      expect(await engine().run(INSERT, 23, "nemar-user-one", "revoke", "failed", null)).toBeNull();
+      // Once resolved (and renamed to the placeholder), a new open record may follow, and any number
+      // of resolved records may share the placeholder.
+      const close = `UPDATE iam_cleanup_pending SET resolved_at = datetime('now'), resolved_by = 5,
+                       iam_username = 'removed' WHERE user_id = 22 AND resolved_at IS NULL`;
+      expect(await engine().run(close)).toBeNull();
+      expect(await engine().run(INSERT, 22, "nemar-user-one", "revoke", "failed", null)).toBeNull();
+      expect(await engine().run(close)).toBeNull();
+      const rows = await engine().all<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM iam_cleanup_pending WHERE user_id = 22 AND iam_username = 'removed'",
+      );
+      expect(rows[0]?.n).toBe(3);
+    });
+
+    test("the routes' insert writes once however often it runs, and the id is read back", async () => {
+      const d1 = engine().d1;
+      const outcome = {
+        kind: "pending" as const,
+        reason: "failed" as const,
+        iamUsername: "nemar-user-twice",
+        detail: "Failed to delete IAM user: AccessDenied",
+        steps: [],
+      };
+      // Twice in one batch, as two revokes that both passed the route's guards would.
+      const results = await d1.batch<{ id: number }>([
+        iamCleanupInsert(d1, 24, "revoke", outcome),
+        iamCleanupInsert(d1, 24, "delete", { ...outcome, reason: "partial" }),
+        iamCleanupOpenId(d1, 24, outcome.iamUsername),
+      ]);
+      const rows = await engine().all<{ id: number; source: string; reason: string }>(
+        "SELECT id, source, reason FROM iam_cleanup_pending WHERE user_id = 24",
+      );
+      expect(rows.map((r) => [r.source, r.reason])).toEqual([["revoke", "failed"]]);
+      expect(results[2]?.results).toEqual([{ id: rows[0]?.id as number }]);
+      // And once more on its own: still one.
+      await iamCleanupInsert(d1, 24, "revoke", outcome).run();
+      expect(
+        await engine().all("SELECT id FROM iam_cleanup_pending WHERE user_id = 24"),
+      ).toHaveLength(1);
     });
 
     test("the table the old code wrote its failures to was never created", async () => {

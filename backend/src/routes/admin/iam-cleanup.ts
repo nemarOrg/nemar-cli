@@ -10,6 +10,10 @@
  * (migration `iam_cleanup_pending`) names the IAM user that still exists. A pending cleanup is a record, never a
  * status: `revoked` is the only revoked status the CHECK on `users.status` allows.
  *
+ * RETENTION. An IAM user name embeds the account's username. A record keeps it only while the cleanup
+ * is open: resolving a record written by a delete, or one whose account has been deleted since,
+ * replaces it with a fixed placeholder, and the audit row of a resolve never carries it.
+ *
  * NEITHER ROUTE CALLS AWS. The cleanup is retried by a person (the four `aws iam` calls in the 207
  * body of a revoke, each safe to repeat), and a resolve is that person's statement, recorded and
  * audited, verified by nobody. The account the record is about can never resolve it.
@@ -18,8 +22,8 @@
  * one way: {@link attemptIamCleanup} and {@link iamCleanupInsert}.
  *
  * Registered BEFORE registerUsersRoutes, like the duplicate report: `GET /users/:username` matches
- * `/users/iam-cleanup` too and the router takes the first handler in registration order. The same
- * trade: an account literally named `iam-cleanup` is unreachable through `GET /admin/users/:username`.
+ * `/users/iam-cleanup` too and the router takes the first handler in registration order. No account
+ * can hold the name: `iam-cleanup` is a reserved username (`RESERVED_USERNAMES`, services/username.ts).
  *
  * SAFETY (the shared dev/prod users table, AGENTS.md): the list is read-only, the resolve writes two
  * columns of one row plus an audit entry, and neither emails anyone or touches GitHub, S3 or a DOI.
@@ -28,6 +32,7 @@
 import {
   IAM_CLEANUP_ATTESTATION,
   IAM_CLEANUP_DETAIL_MAX,
+  IAM_CLEANUP_NAME_REMOVED,
   type IamCleanupListResponse,
   type IamCleanupReason,
   type IamCleanupRecord,
@@ -53,30 +58,56 @@ export type IamCleanupOutcome =
       kind: "pending";
       reason: IamCleanupReason;
       iamUsername: string;
-      /** What failed, safe to store, return and log (see {@link summarizeIamError}). */
+      /** Which steps failed, safe to store, return and log (see {@link summarizeIamError}). */
       detail: string;
       steps: string[];
     };
 
-/** True when no access key of the IAM user can still be live: S3 access through it has ended. */
+/**
+ * True when no access key can still be live: the account never had an IAM user, the IAM user is gone,
+ * or every one of its keys was deleted and only a later step failed. False exactly when a key may
+ * remain (`failed`, `not_attempted`, `threw`).
+ */
 export function iamKeysGone(outcome: IamCleanupOutcome): boolean {
-  return outcome.kind === "cleaned" || (outcome.kind === "pending" && outcome.reason === "partial");
+  return outcome.kind !== "pending" || outcome.reason === "partial";
 }
 
+/** The step labels `revokeUserIamAccess` puts ahead of each error, one of them with the key id. */
+const STEP_LABEL =
+  /^(Failed to list access keys|Failed to delete access key [A-Za-z0-9]{1,128}|Failed to delete user policy|Failed to delete IAM user): /;
+
 /**
- * One error of `revokeUserIamAccess`, reduced to what is safe to keep: the text ahead of the response
- * body (which step, which access key ID) and the error CODE of an IAM answer. The body itself is
- * dropped, message included, so nothing AWS or anything between here and AWS put in it reaches a
+ * The labels the IAM client puts ahead of the BODY of an HTTP answer it did not accept. An error that
+ * carries one of them after its step label is an answer from the far end; one that does not is a
+ * request that threw (no connection, a refused endpoint).
+ */
+const ANSWER_LABELS = [
+  "Failed to list access keys: ",
+  "Failed to delete access key: ",
+  "Failed to delete user policy: ",
+  "Failed to delete IAM user: ",
+];
+
+/**
+ * One error of `revokeUserIamAccess`, reduced to what is safe to keep. Decided by the error's
+ * STRUCTURE, never by what its text looks like:
+ *
+ *   - the step label is kept (which step, and for a key deletion which access key ID);
+ *   - an HTTP answer keeps only the error code of an IAM error document, or the words "unreadable
+ *     response" when the body holds none (plain text or JSON from something in between, say);
+ *   - a request that threw keeps only the words "request failed";
+ *   - anything that does not start with a step label keeps nothing of itself.
+ *
+ * So no body and no error text, whatever AWS or anything between here and AWS put in it, reaches a
  * stored column, a response or a log.
  */
 export function summarizeIamError(error: string): string {
-  const bodyAt = error.indexOf("<");
-  if (bodyAt === -1) return error.trim();
-  // The step's own label ("Failed to delete access key AKIA..."); the IAM client repeats a shorter
-  // one after it, which adds nothing.
-  const head = error.slice(0, bodyAt).split(": ")[0]?.trim() ?? "";
-  const code = /<Code>([A-Za-z0-9.]{1,64})<\/Code>/.exec(error.slice(bodyAt))?.[1];
-  return `${head}: ${code ?? "unreadable response"}`;
+  const step = STEP_LABEL.exec(error);
+  if (!step) return "IAM cleanup step failed: unrecognized error";
+  const rest = error.slice(step[0].length);
+  if (!ANSWER_LABELS.some((label) => rest.startsWith(label))) return `${step[1]}: request failed`;
+  const code = /<Code>([A-Za-z0-9.]{1,64})<\/Code>/.exec(rest)?.[1];
+  return `${step[1]}: ${code ?? "unreadable response"}`;
 }
 
 /**
@@ -159,7 +190,12 @@ export async function attemptIamCleanup(
   }
 }
 
-/** The record of a pending cleanup, as a bound statement for the caller's batch (or to run alone). */
+/**
+ * The record of a pending cleanup, as a bound statement for the caller's batch (or to run alone).
+ * It inserts only when the account has no OPEN record for this IAM user (the partial unique index
+ * holds the same rule), so two revokes racing, or a revoke after a delete whose tombstone failed,
+ * leave one. The id is therefore read back with {@link iamCleanupOpenId}, never taken from the insert.
+ */
 export function iamCleanupInsert(
   db: D1Database,
   userId: number,
@@ -168,9 +204,35 @@ export function iamCleanupInsert(
 ): D1PreparedStatement {
   return db
     .prepare(
-      "INSERT INTO iam_cleanup_pending (user_id, iam_username, source, reason, detail) VALUES (?, ?, ?, ?, ?)",
+      `INSERT INTO iam_cleanup_pending (user_id, iam_username, source, reason, detail)
+       SELECT ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM iam_cleanup_pending
+         WHERE user_id = ? AND iam_username = ? AND resolved_at IS NULL
+       )`,
     )
-    .bind(userId, outcome.iamUsername, source, outcome.reason, outcome.detail);
+    .bind(
+      userId,
+      outcome.iamUsername,
+      source,
+      outcome.reason,
+      outcome.detail,
+      userId,
+      outcome.iamUsername,
+    );
+}
+
+/** The id of the account's open record for an IAM user, as a bound statement (one row or none). */
+export function iamCleanupOpenId(
+  db: D1Database,
+  userId: number,
+  iamUsername: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      "SELECT id FROM iam_cleanup_pending WHERE user_id = ? AND iam_username = ? AND resolved_at IS NULL",
+    )
+    .bind(userId, iamUsername);
 }
 
 const RECORD_COLUMNS =
@@ -229,10 +291,22 @@ export function registerIamCleanupRoutes(admin: AdminRouter) {
       db,
       db
         .prepare(
-          `UPDATE iam_cleanup_pending SET resolved_at = datetime('now'), resolved_by = ?
+          // The IAM user name embeds the account's username. It was needed while the cleanup was open;
+          // once resolved, a record written by a delete, or one whose account has been deleted since,
+          // gives it up in this same statement.
+          `UPDATE iam_cleanup_pending
+           SET resolved_at = datetime('now'),
+               resolved_by = ?,
+               iam_username = CASE
+                 WHEN source = 'delete' OR NOT EXISTS (
+                   SELECT 1 FROM users u
+                   WHERE u.id = iam_cleanup_pending.user_id AND u.deleted_at IS NULL
+                 ) THEN ?
+                 ELSE iam_username
+               END
            WHERE id = ? AND resolved_at IS NULL`,
         )
-        .bind(owner.id, id),
+        .bind(owner.id, IAM_CLEANUP_NAME_REMOVED, id),
       {
         userId: owner.id,
         action: "iam_cleanup_resolved",
@@ -240,8 +314,9 @@ export function registerIamCleanupRoutes(admin: AdminRouter) {
         resourceId: String(id),
         details: JSON.stringify({
           attested_by_id: owner.id,
+          // The record's id is the resource; the IAM user name is not repeated here, because an
+          // audit row is kept for good and the name embeds a username.
           account_id: record.user_id,
-          iam_username: record.iam_username,
           source: record.source,
           reason: record.reason,
           attestation: IAM_CLEANUP_ATTESTATION,

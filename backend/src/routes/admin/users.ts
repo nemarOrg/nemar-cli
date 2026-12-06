@@ -81,7 +81,7 @@ import {
   splitMatchedIn,
 } from "../../services/user-search";
 import { type Bindings, type Variables, isDemotion, parseRole } from "../../types/bindings";
-import { attemptIamCleanup, iamCleanupInsert, iamKeysGone } from "./iam-cleanup";
+import { attemptIamCleanup, iamCleanupInsert, iamCleanupOpenId, iamKeysGone } from "./iam-cleanup";
 import type { AdminRouter } from "./shared";
 
 /** Row shape shared by both approve routes (username-keyed and id-keyed). */
@@ -423,7 +423,8 @@ async function finalizeRevocation(
       `IAM cleanup pending (${iam.reason}) for ${label}, IAM user ${iam.iamUsername}: ${iam.detail}`,
     );
   }
-  // True when no access key of the IAM user can still be live (or there was no IAM user to begin with).
+  // True when no access key can still be live, which includes an account that never had an IAM user
+  // (there is nothing left to revoke). False exactly when a key may remain.
   const iamRevoked = iamKeysGone(iam);
 
   // Revoke all tokens
@@ -518,7 +519,11 @@ async function finalizeRevocation(
     )
     .bind(user.id);
 
+  // Two statements when the IAM step left something behind: the record (written only if the account
+  // has no open one for this IAM user already) and the read of that open record's id.
   const iamRecord = iam.kind === "pending" ? iamCleanupInsert(db, user.id, "revoke", iam) : null;
+  const iamRecordId =
+    iam.kind === "pending" ? iamCleanupOpenId(db, user.id, iam.iamUsername) : null;
   const cascade = [
     db
       .prepare(
@@ -551,7 +556,7 @@ async function finalizeRevocation(
     // come back with nothing, and a cascade outside the batch could fail alone.
     ...oidcEndStatements(user.id, "account_revoked").map((s) => db.prepare(s.sql).bind(...s.binds)),
     // The record of an IAM cleanup that is still owed (#1267), then the IAM columns it was read from.
-    ...(iamRecord ? [iamRecord] : []),
+    ...(iamRecord && iamRecordId ? [iamRecord, iamRecordId] : []),
     db
       .prepare(
         `UPDATE users
@@ -565,11 +570,13 @@ async function finalizeRevocation(
     statusWrite,
   ];
   const cascadeResults = await db.batch(cascade);
-  // The record's id, for the response: read at the record's own position in the batch.
+  // The record's id, for the response: read back inside the batch, at that read's own position (the
+  // insert may have found an open record and written nothing).
   const iamPendingId =
-    iamRecord === null
+    iamRecordId === null
       ? null
-      : (cascadeResults[cascade.indexOf(iamRecord)]?.meta?.last_row_id ?? null);
+      : ((cascadeResults[cascade.indexOf(iamRecordId)]?.results?.[0] as { id: number } | undefined)
+          ?.id ?? null);
   // The logouts are queued; the first attempt is made after the response, so no partner can slow or
   // fail this revocation, and a partner that fails leaves the account revoked (the tick retries).
   deferLogoutDelivery(c.env, user.id, backgroundOf(c));
@@ -1710,25 +1717,18 @@ export function registerUsersRoutes(admin: AdminRouter): void {
     // leaves behind is recorded BEFORE the tombstone (#1267): the mask nulls `aws_iam_username`, so a
     // record written after it could be lost with the only copy of the name. If the record cannot be
     // written the delete stops here with the row intact, and a retry is clean. A retry after a failed
-    // tombstone finds the open record for the same IAM user and adds no second one.
+    // tombstone finds the open record for the same IAM user and adds no second one (the insert is
+    // conditional, and a partial unique index holds the same rule).
     const iam = await attemptIamCleanup(c.env, target);
     const iamWarning: string | null = iam.kind === "pending" ? iam.detail : null;
     let iamPendingId: number | null = null;
+    let iamCleanupNote: string | null = null;
     if (iam.kind === "pending") {
-      console.error(
-        `[delete-user] IAM cleanup pending (${iam.reason}) for id=${id}, IAM user ${iam.iamUsername}: ${iam.detail}`,
-      );
       try {
-        const open = await db
-          .prepare(
-            `SELECT id FROM iam_cleanup_pending
-             WHERE user_id = ? AND iam_username = ? AND resolved_at IS NULL
-             ORDER BY id LIMIT 1`,
-          )
-          .bind(id, iam.iamUsername)
-          .first<{ id: number }>();
+        await iamCleanupInsert(db, id, "delete", iam).run();
         iamPendingId =
-          open?.id ?? (await iamCleanupInsert(db, id, "delete", iam).run()).meta.last_row_id;
+          (await iamCleanupOpenId(db, id, iam.iamUsername).first<{ id: number }>())?.id ?? null;
+        if (iamPendingId === null) throw new Error("the record was not found after its insert");
       } catch (error) {
         console.error(`[delete-user] IAM cleanup record not written for id=${id}:`, error);
         return c.json(
@@ -1739,6 +1739,26 @@ export function registerUsersRoutes(admin: AdminRouter): void {
           },
           500,
         );
+      }
+      // The record id, not the IAM user name: the name embeds the username this delete erases.
+      console.error(
+        `[delete-user] IAM cleanup pending (${iam.reason}) for id=${id}, record ${iamPendingId}: ${iam.detail}`,
+      );
+    } else if (iam.kind === "cleaned" && target.aws_iam_username) {
+      // This run's cleanup completed, but an earlier attempt (a delete whose tombstone failed, or a
+      // revoke) may have left an open record for the same IAM user. It is not closed here: closing a
+      // record is an owner's statement. Its id is returned so that owner knows to make it. A failed
+      // lookup costs the note, never the delete.
+      try {
+        iamPendingId =
+          (await iamCleanupOpenId(db, id, target.aws_iam_username).first<{ id: number }>())?.id ??
+          null;
+      } catch (error) {
+        console.error(`[delete-user] open IAM cleanup record lookup failed for id=${id}:`, error);
+      }
+      if (iamPendingId !== null) {
+        iamCleanupNote =
+          "This run's IAM cleanup completed. The record is from an earlier attempt and stays open until an owner resolves it.";
       }
     }
 
@@ -1841,6 +1861,7 @@ export function registerUsersRoutes(admin: AdminRouter): void {
         failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
         iam_warning: iamWarning ?? undefined,
         iam_cleanup_pending_id: iamPendingId ?? undefined,
+        iam_cleanup_note: iamCleanupNote ?? undefined,
       },
       masked: true,
     });

@@ -3,8 +3,9 @@
  * `services/iam.ts` still calls: `ListAccessKeys`, `DeleteAccessKey`, `DeleteUserPolicy` and
  * `DeleteUser`. It answers with IAM's XML, keeps the users it was told about (so a deleted key or
  * user answers `NoSuchEntity` afterwards, as IAM does), and can be told per action to refuse
- * (`fail`, a 403 `AccessDenied`) or to close the connection without answering (`drop`), and to
- * refuse the deletion of one named access key (`failKey`).
+ * (`fail`, a 403 `AccessDenied`), to close the connection without answering (`drop`) or to answer
+ * with a body that is not an IAM document (`plain`, `json`), and to refuse the deletion of one named
+ * access key (`failKey`).
  *
  * Every error body carries {@link IAM_STANDIN_MARKER} in its message: a stand-in for anything
  * sensitive a response body might hold. A test asserts the marker reaches no stored column, no
@@ -19,7 +20,12 @@
  */
 
 export type IamAction = "ListAccessKeys" | "DeleteAccessKey" | "DeleteUserPolicy" | "DeleteUser";
-export type IamFault = "fail" | "drop";
+/**
+ * `fail`: IAM's own 403 error document. `drop`: the connection closes with no answer. `plain` and
+ * `json`: a 403 whose body is not an IAM document at all, as something between here and IAM answers
+ * (a 4xx, because the signing client retries a 5xx with a backoff a test should not wait for).
+ */
+export type IamFault = "fail" | "drop" | "plain" | "json";
 
 /** Planted in every error body; must never leave the IAM client's caller. */
 export const IAM_STANDIN_MARKER = "STANDIN-BODY-MARKER-5f1c9a";
@@ -75,6 +81,18 @@ export function startIamStandin(): IamStandin {
     const { action, userName, accessKeyId } = req;
     if (faults.get(action) === "fail") {
       return error(403, "AccessDenied", `stand-in refuses ${action}`);
+    }
+    if (faults.get(action) === "plain") {
+      return {
+        status: 403,
+        body: `Forbidden by a proxy while calling ${action} ${IAM_STANDIN_MARKER}`,
+      };
+    }
+    if (faults.get(action) === "json") {
+      return {
+        status: 403,
+        body: JSON.stringify({ error: "forbidden_by_proxy", action, trace: IAM_STANDIN_MARKER }),
+      };
     }
     if (action === "DeleteAccessKey" && accessKeyId !== null && failedKeys.has(accessKeyId)) {
       return error(403, "AccessDenied", `stand-in refuses to delete ${accessKeyId}`);

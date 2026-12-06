@@ -35,6 +35,9 @@ export type IamCleanupSource = (typeof IAM_CLEANUP_SOURCES)[number];
 export const IAM_CLEANUP_REASONS = ["failed", "partial", "not_attempted", "threw"] as const;
 export type IamCleanupReason = (typeof IAM_CLEANUP_REASONS)[number];
 
+/** What replaces `iam_username` when a resolved record may no longer name its account. */
+export const IAM_CLEANUP_NAME_REMOVED = "removed";
+
 /** The longest `detail` a record stores. */
 export const IAM_CLEANUP_DETAIL_MAX = 300;
 
@@ -43,11 +46,18 @@ export const iamCleanupRecordSchema = z.object({
   id: z.number().int().positive(),
   /** The account the IAM user belonged to. Not a live reference: the account may be deleted. */
   user_id: z.number().int(),
-  /** The IAM user that still needs cleanup in AWS. */
+  /**
+   * The IAM user that still needs cleanup in AWS. An IAM user name embeds the account's username, so
+   * it is kept only while the cleanup is open: once a record written by a delete, or one whose
+   * account has been deleted, is resolved, this is {@link IAM_CLEANUP_NAME_REMOVED}.
+   */
   iam_username: z.string(),
   source: z.enum(IAM_CLEANUP_SOURCES),
   reason: z.enum(IAM_CLEANUP_REASONS),
-  /** What failed, at most {@link IAM_CLEANUP_DETAIL_MAX} characters. May name access key IDs. */
+  /**
+   * Which steps failed, at most {@link IAM_CLEANUP_DETAIL_MAX} characters: the step, the access key
+   * ID it was about, and IAM's error code or a fixed phrase. Never a response body or an error text.
+   */
   detail: z.string().nullable(),
   created_at: z.string(),
   resolved_at: z.string().nullable(),

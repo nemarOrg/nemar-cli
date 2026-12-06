@@ -27,6 +27,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import {
   IAM_CLEANUP_ATTESTATION,
+  IAM_CLEANUP_NAME_REMOVED,
   iamCleanupListResponseSchema,
   iamCleanupResolveResponseSchema,
 } from "../../shared/contract/iam-cleanup.js";
@@ -416,7 +417,15 @@ describe("revoke with an IAM user: the cleanup fails (#1267)", () => {
     expectEnded(id, "revoked");
     const rows = pending();
     expect(reasons()).toEqual([[IAM_USER, "revoke", "failed"]]);
-    expect(rows[0]?.detail).toContain("Failed to list access keys");
+    // A request that threw keeps a fixed phrase and none of the error's own text.
+    expect(rows[0]?.detail).toBe(
+      [
+        "Failed to list access keys: request failed",
+        `Failed to delete access key ${KEY_ID}: request failed`,
+        "Failed to delete user policy: request failed",
+        "Failed to delete IAM user: request failed",
+      ].join("; "),
+    );
   });
 
   test("the key id cannot be decrypted: IAM is not called, 207, reason not_attempted", async () => {
@@ -506,6 +515,12 @@ describe("revoke without an IAM user", () => {
     const id = await seedTarget({ iam: false });
     const res = await post("/admin/revoke/iamtarget");
     expect(res.status).toBe(200);
+    // No key can remain where there never was one: the same answer a completed cleanup gives.
+    expect(res.body.iam_revoked).toBe(true);
+    const audit = db
+      .query<{ details: string }, []>("SELECT details FROM audit_log WHERE action = 'user_revoked'")
+      .get();
+    expect(JSON.parse(audit?.details ?? "{}").iam_revoked).toBe(true);
     expect(iam.requests).toEqual([]);
     expectEnded(id, "revoked");
     expect(pending()).toEqual([]);
@@ -678,7 +693,6 @@ describe("the IAM cleanup records, by role", () => {
     expect(audit[0]?.resource_id).toBe(String(recordId));
     expect(JSON.parse(audit[0]?.details ?? "{}")).toMatchObject({
       attested_by_id: ownerId,
-      iam_username: IAM_USER,
       attestation: IAM_CLEANUP_ATTESTATION,
       verified_in_aws: false,
     });
@@ -722,5 +736,361 @@ describe("the IAM cleanup records, by role", () => {
       expect(res.status).toBe(400);
       expect(res.body.error).toBe("invalid_id");
     }
+  });
+});
+
+describe("the record is written in the cascade batch, with the status (#1267)", () => {
+  test("one batch holds the record, the IAM-column clear and the status write, in that order", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    const batches: string[][] = [];
+    useApp(
+      wrapD1(
+        realD1(db),
+        (sql) => {
+          // Outside a batch the record could commit without the status, or the status without it.
+          if (sql.includes("INSERT INTO iam_cleanup_pending")) {
+            throw new Error("the record was written outside the cascade batch");
+          }
+        },
+        (statements) => void batches.push(statements.map((s) => s.sql)),
+      ),
+    );
+    const res = await post("/admin/revoke/iamtarget");
+    expect(res.status).toBe(207);
+    const cascade = batches.filter((b) => b.some((sql) => sql.includes("SET status = 'revoked'")));
+    expect(cascade).toHaveLength(1);
+    const sqls = cascade[0] ?? [];
+    const record = sqls.findIndex((sql) => sql.includes("INSERT INTO iam_cleanup_pending"));
+    const clear = sqls.findIndex((sql) => sql.includes("SET aws_iam_username = NULL"));
+    const status = sqls.findIndex((sql) => sql.includes("SET status = 'revoked'"));
+    expect(record).toBeGreaterThanOrEqual(0);
+    expect(clear).toBeGreaterThan(record);
+    expect(status).toBeGreaterThan(clear);
+    expect(status).toBe(sqls.length - 1);
+    expectEnded(id, "revoked");
+    expect(reasons()).toEqual([[IAM_USER, "revoke", "failed"]]);
+  });
+
+  test("the record's insert fails mid-batch on the real engine: 500, the account untouched, no record", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    // Test-only: the engine itself refuses the insert, inside the transaction the batch runs in.
+    db.run(
+      `CREATE TRIGGER test_refuse_iam_record BEFORE INSERT ON iam_cleanup_pending
+       BEGIN SELECT RAISE(ABORT, 'injected: the record cannot be written'); END`,
+    );
+    const res = await post("/admin/revoke/iamtarget");
+    expect(res.status).toBe(500);
+    // Nothing of the batch stayed: not the sessions, not the IAM columns, not the status.
+    expectUntouched(id);
+    expect(pending()).toEqual([]);
+
+    // With the fault gone the retry completes and leaves the record.
+    db.run("DROP TRIGGER test_refuse_iam_record");
+    expect((await post("/admin/revoke/iamtarget")).status).toBe(207);
+    expectEnded(id, "revoked");
+    expect(reasons()).toEqual([[IAM_USER, "revoke", "failed"]]);
+  });
+
+  test("a revoke after a delete whose tombstone failed leaves the one open record", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    let failNext = true;
+    useApp(
+      wrapD1(
+        realD1(db),
+        () => {},
+        (statements) => {
+          if (failNext && statements.some((s) => s.sql.includes("deleted_at = datetime('now')"))) {
+            failNext = false;
+            throw new Error("injected: D1 batch unavailable");
+          }
+        },
+      ),
+    );
+    expect((await call("DELETE", `/admin/users/by-id/${id}`, OWNER_KEY)).status).toBe(500);
+    const existing = pending();
+    expect(reasons()).toEqual([[IAM_USER, "delete", "failed"]]);
+
+    const res = await post("/admin/revoke/iamtarget");
+    expect(res.status).toBe(207);
+    expectEnded(id, "revoked");
+    // Still one record, the earlier one, and the response names it.
+    expect(pending()).toEqual(existing);
+    expect(res.body.iam_cleanup.pending_id).toBe(existing[0]?.id);
+  });
+});
+
+describe("what an IAM failure may leave behind in text", () => {
+  for (const fault of ["plain", "json"] as const) {
+    test(`a ${fault} body that is not an IAM document is dropped whole`, async () => {
+      const id = await seedTarget();
+      for (const action of [
+        "ListAccessKeys",
+        "DeleteAccessKey",
+        "DeleteUserPolicy",
+        "DeleteUser",
+      ] as const) {
+        iam.setFault(action, fault);
+      }
+      const res = await post("/admin/revoke/iamtarget");
+      expect(res.status).toBe(207);
+      expectEnded(id, "revoked");
+      expect(reasons()).toEqual([[IAM_USER, "revoke", "failed"]]);
+      // The step and the key id stay; of the body, nothing (the afterEach looks for its marker in
+      // every response, log line, record and audit row).
+      expect(pending()[0]?.detail).toBe(
+        [
+          "Failed to list access keys: unreadable response",
+          `Failed to delete access key ${KEY_ID}: unreadable response`,
+          "Failed to delete user policy: unreadable response",
+          "Failed to delete IAM user: unreadable response",
+        ].join("; "),
+      );
+      expect(res.body.iam_cleanup.errors).toBe(pending()[0]?.detail);
+    });
+  }
+
+  test("the delete route drops such a body too", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "plain");
+    const res = await call("DELETE", `/admin/users/by-id/${id}`, OWNER_KEY);
+    expect(res.status).toBe(200);
+    expect(res.body.steps.iam_warning).toContain(
+      `Failed to delete access key ${KEY_ID}: unreadable response`,
+    );
+  });
+
+  test("an override that is not a loopback address is refused: failed, and IAM is never called", async () => {
+    const id = await seedTarget();
+    const g = globalThis as { NEMAR_IAM_API_URL?: string };
+    const standin = g.NEMAR_IAM_API_URL;
+    g.NEMAR_IAM_API_URL = "https://iam.example.com";
+    try {
+      const res = await post("/admin/revoke/iamtarget");
+      expect(res.status).toBe(207);
+      expect(res.body.iam_revoked).toBe(false);
+    } finally {
+      g.NEMAR_IAM_API_URL = standin;
+    }
+    expect(iam.requests).toEqual([]);
+    expectEnded(id, "revoked");
+    expect(reasons()).toEqual([[IAM_USER, "revoke", "failed"]]);
+    expect(pending()[0]?.detail).toContain("Failed to list access keys: request failed");
+  });
+});
+
+describe("the IAM user name is kept only while the cleanup is open", () => {
+  const del = (id: number) => call("DELETE", `/admin/users/by-id/${id}`, OWNER_KEY);
+  const resolve = (recordId: number | undefined) =>
+    post(`/admin/users/iam-cleanup/${recordId}/resolve`, OWNER_KEY);
+  const resolveAudit = () =>
+    db
+      .query<{ details: string }, []>(
+        "SELECT details FROM audit_log WHERE action = 'iam_cleanup_resolved'",
+      )
+      .all()
+      .map((r) => r.details);
+
+  test("a failed delete names the record, not the IAM user, in its log and its response", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    const res = await del(id);
+    expect(res.status).toBe(200);
+    const recordId = pending()[0]?.id;
+    expect(shown.some((line) => line.includes(`record ${recordId}`))).toBe(true);
+    // The name embeds the username the delete erased: only the open record still holds it.
+    for (const line of shown) expect(line).not.toContain(IAM_USER);
+    expect(pending()[0]?.iam_username).toBe(IAM_USER);
+  });
+
+  test("resolving a record written by a delete replaces the name, and the audit row never had it", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    expect((await del(id)).status).toBe(200);
+    const res = await resolve(pending()[0]?.id);
+    expect(res.status).toBe(200);
+    expect(res.body.record.iam_username).toBe(IAM_CLEANUP_NAME_REMOVED);
+    expect(pending()[0]).toMatchObject({
+      iam_username: IAM_CLEANUP_NAME_REMOVED,
+      source: "delete",
+    });
+    expect(resolveAudit()).toHaveLength(1);
+    expect(resolveAudit()[0]).not.toContain(IAM_USER);
+    expect(resolveAudit()[0]).not.toContain("iam_username");
+  });
+
+  test("a delete's record gives up the name on resolve even when the delete never completed", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    useApp(
+      wrapD1(
+        realD1(db),
+        () => {},
+        (statements) => {
+          if (statements.some((s) => s.sql.includes("deleted_at = datetime('now')"))) {
+            throw new Error("injected: D1 batch unavailable");
+          }
+        },
+      ),
+    );
+    expect((await del(id)).status).toBe(500);
+    // The account is still there, not deleted; the record was written by a delete all the same.
+    expectUntouched(id);
+    expect((await resolve(pending()[0]?.id)).status).toBe(200);
+    expect(pending()[0]).toMatchObject({
+      iam_username: IAM_CLEANUP_NAME_REMOVED,
+      source: "delete",
+    });
+  });
+
+  test("resolving a revoke's record after the account was deleted replaces the name too", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    expect((await post("/admin/revoke/iamtarget")).status).toBe(207);
+    expect((await del(id)).status).toBe(200);
+    expect(reasons()).toEqual([[IAM_USER, "revoke", "failed"]]);
+    const res = await resolve(pending()[0]?.id);
+    expect(res.status).toBe(200);
+    expect(pending()[0]?.iam_username).toBe(IAM_CLEANUP_NAME_REMOVED);
+    expect(resolveAudit()[0]).not.toContain(IAM_USER);
+  });
+
+  test("resolving a revoke's record for an account that still exists keeps the name on the record only", async () => {
+    await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    expect((await post("/admin/revoke/iamtarget")).status).toBe(207);
+    const res = await resolve(pending()[0]?.id);
+    expect(res.status).toBe(200);
+    expect(pending()[0]?.iam_username).toBe(IAM_USER);
+    expect(resolveAudit()[0]).not.toContain(IAM_USER);
+  });
+
+  test("two resolved records of deleted accounts may both carry the placeholder", async () => {
+    // Resolved rows are outside the one-open-record index, so the placeholder cannot collide.
+    for (const userId of [9001, 9001]) {
+      db.query(
+        `INSERT INTO iam_cleanup_pending (user_id, iam_username, source, reason, detail)
+         VALUES (?, 'nemar-user-gone', 'delete', 'failed', NULL)`,
+      ).run(userId);
+      const open = pending().find((r) => r.resolved_at === null);
+      expect((await resolve(open?.id)).status).toBe(200);
+    }
+    expect(pending().map((r) => [r.user_id, r.iam_username])).toEqual([
+      [9001, IAM_CLEANUP_NAME_REMOVED],
+      [9001, IAM_CLEANUP_NAME_REMOVED],
+    ]);
+  });
+});
+
+describe("a delete that is retried", () => {
+  test("its cleanup now completes: the earlier record's id comes back, with a note, still open", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    let failNext = true;
+    useApp(
+      wrapD1(
+        realD1(db),
+        () => {},
+        (statements) => {
+          if (failNext && statements.some((s) => s.sql.includes("deleted_at = datetime('now')"))) {
+            failNext = false;
+            throw new Error("injected: D1 batch unavailable");
+          }
+        },
+      ),
+    );
+    expect((await call("DELETE", `/admin/users/by-id/${id}`, OWNER_KEY)).status).toBe(500);
+    const recordId = pending()[0]?.id;
+
+    iam.clearFaults();
+    const res = await call("DELETE", `/admin/users/by-id/${id}`, OWNER_KEY);
+    expect(res.status).toBe(200);
+    expect(iam.hasUser(IAM_USER)).toBe(false);
+    expectEnded(id, "deleted");
+    expect(res.body.steps.iam_warning).toBeUndefined();
+    expect(res.body.steps.iam_cleanup_pending_id).toBe(recordId);
+    expect(res.body.steps.iam_cleanup_note).toContain("stays open until an owner resolves it");
+    // Not closed by the delete: closing a record is an owner's statement.
+    expect(pending().map((r) => [r.id, r.resolved_at])).toEqual([[recordId as number, null]]);
+  });
+
+  test("a clean delete with no earlier record carries no note", async () => {
+    const id = await seedTarget();
+    const res = await call("DELETE", `/admin/users/by-id/${id}`, OWNER_KEY);
+    expect(res.status).toBe(200);
+    expect(res.body.steps.iam_cleanup_note).toBeUndefined();
+  });
+});
+
+describe("the two guards of a resolve", () => {
+  const OWNER2_KEY = "iam-cleanup-owner2-key-0123456789abcdef0123456789ab";
+
+  async function leaveRecord(): Promise<number> {
+    await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    const res = await post("/admin/revoke/iamtarget");
+    expect(res.status).toBe(207);
+    return res.body.iam_cleanup.pending_id;
+  }
+
+  test("another owner resolves between the read and the write: 409, one audit row, theirs", async () => {
+    const recordId = await leaveRecord();
+    const owner2 = await seedOperator("iamowner2", "owner", OWNER2_KEY);
+    const plain = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+    plain.route("/admin", adminRoutes);
+    let raced = false;
+    useApp(
+      wrapD1(
+        realD1(db),
+        () => {},
+        async (statements) => {
+          if (raced || !statements.some((s) => s.sql.includes("UPDATE iam_cleanup_pending")))
+            return;
+          raced = true;
+          // The other owner's whole resolve, through the real route, lands here: after this request
+          // read an open record and before its own write.
+          const other = await plain.request(
+            `/admin/users/iam-cleanup/${recordId}/resolve`,
+            { method: "POST", headers: { Authorization: `Bearer ${OWNER2_KEY}` } },
+            { ...env(), DB: realD1(db) },
+          );
+          expect(other.status).toBe(200);
+        },
+      ),
+    );
+    const res = await post(`/admin/users/iam-cleanup/${recordId}/resolve`, OWNER_KEY);
+    expect(raced).toBe(true);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("already_resolved");
+    expect(pending()[0]?.resolved_by).toBe(owner2);
+    const audit = db
+      .query<{ user_id: number }, []>(
+        "SELECT user_id FROM audit_log WHERE action = 'iam_cleanup_resolved'",
+      )
+      .all();
+    expect(audit).toEqual([{ user_id: owner2 }]);
+  });
+
+  test("a record read as resolved is refused before any write is attempted", async () => {
+    const recordId = await leaveRecord();
+    expect((await post(`/admin/users/iam-cleanup/${recordId}/resolve`, OWNER_KEY)).status).toBe(
+      200,
+    );
+    let writes = 0;
+    useApp(
+      wrapD1(
+        realD1(db),
+        () => {},
+        (statements) => {
+          if (statements.some((s) => s.sql.includes("UPDATE iam_cleanup_pending"))) writes++;
+        },
+      ),
+    );
+    const again = await post(`/admin/users/iam-cleanup/${recordId}/resolve`, OWNER_KEY);
+    expect(again.status).toBe(409);
+    expect(again.body.error).toBe("already_resolved");
+    expect(writes).toBe(0);
   });
 });
