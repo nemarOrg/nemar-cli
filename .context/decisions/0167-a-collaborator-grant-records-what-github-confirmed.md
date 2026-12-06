@@ -1,4 +1,4 @@
-# ADR 0165: A collaborator grant records what GitHub confirmed
+# ADR 0167: A collaborator grant records what GitHub confirmed
 
 **Status:** proposed
 **Date:** 2026-12-06
