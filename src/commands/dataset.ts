@@ -222,6 +222,7 @@ import {
   configureS3Remote,
   enableS3Remote,
   getAnnexS3Remotes,
+  loopbackTestEndpoint,
   selectAnnexS3Remote,
   toS3Credentials,
 } from "../lib/git-annex/s3-remote.js";
@@ -4100,6 +4101,7 @@ Examples:
             );
             // A clone of a dataset that predates the S3 remote has none: nemar-s3 is set up here.
             if ((await getAnnexS3Remotes(workDir)).length === 0) {
+              const testEndpoint = loopbackTestEndpoint();
               s3Spinner = ora("Configuring S3 remote...").start();
               const s3Config = await configureS3Remote(
                 workDir,
@@ -4109,11 +4111,9 @@ Examples:
                   prefix: `${datasetId}/objects`,
                   region: updateCreds.s3.region,
                   publicUrl: `https://${updateCreds.s3.bucket}.s3.${updateCreds.s3.region}.amazonaws.com`,
-                  // The S3 test seam the remote checks already honor: unset in every real run,
-                  // where the remote is Amazon's for the bucket and region.
-                  ...(process.env.NEMAR_TEST_S3_ENDPOINT
-                    ? { testEndpoint: process.env.NEMAR_TEST_S3_ENDPOINT }
-                    : {}),
+                  // A local S3 stand-in, only when a test names one on this machine; unset in
+                  // every real run, where the remote is Amazon's for the bucket and region.
+                  ...(testEndpoint ? { testEndpoint } : {}),
                 },
                 toS3Credentials(updateCreds.credentials),
               );

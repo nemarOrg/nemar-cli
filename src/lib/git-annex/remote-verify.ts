@@ -175,7 +175,8 @@ const PARTSIZE = /^\d+[KMG]iB$/;
  * endpoint: `host`, `port`, `requeststyle=path` and its protocol are pinned, the stand-in's bucket
  * URLs are accepted as public URLs, and a remote recording AWS's own host is refused. It decides
  * only what NEMAR vouches for, never where content goes: `configureS3Remote` points a remote at a
- * stand-in only when its caller passes `testEndpoint` explicitly.
+ * stand-in only when its caller passes `testEndpoint`, and a production caller takes that only
+ * from `loopbackTestEndpoint`, which ignores any value whose host is not loopback.
  */
 export function s3Endpoint(): {
   /** Fields pinned for the endpoint; empty for AWS. */

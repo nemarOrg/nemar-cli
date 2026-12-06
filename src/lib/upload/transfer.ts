@@ -3183,7 +3183,8 @@ export async function uploadDataToS3(
     openRemote?: OpenRemote;
     /**
      * TEST ONLY: the local S3 stand-in the production remote is pointed at
-     * (`S3RemoteConfig.testEndpoint`). Never set by the CLI.
+     * (`S3RemoteConfig.testEndpoint`). Not set by this path; where the CLI sets a test endpoint, it
+     * takes it only from `loopbackTestEndpoint` (a loopback host, or none).
      */
     testEndpoint?: string;
     /** Test hook: lets a small file reach the index priming (ADR 0100). */

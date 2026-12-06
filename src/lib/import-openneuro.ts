@@ -160,7 +160,8 @@ interface ImportOptions {
   openNeuroLookup?: Parameters<typeof fetchOpenNeuroLatestTag>[1];
   /**
    * TEST ONLY: the URL of a local S3 stand-in finalize points `nemar-s3` at
-   * (`S3RemoteConfig.testEndpoint`). Never set by the CLI.
+   * (`S3RemoteConfig.testEndpoint`). Not set by this path; where the CLI sets a test endpoint, it
+   * takes it only from `loopbackTestEndpoint` (a loopback host, or none).
    */
   s3TestEndpoint?: string;
   /**
