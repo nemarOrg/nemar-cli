@@ -40,6 +40,7 @@ import {
   LICENSE_MATCHER_VERSION,
   reproduceCommands,
   scancodeRequirementsUrl,
+  shellQuote,
 } from "../../shared/license-file.js";
 import {
   DEFAULT_BASES,
@@ -3763,15 +3764,18 @@ async function copyDataWithLease(args: {
 
 /**
  * Why a copy that stopped must not be followed by a push of git alone, when the size check is what
- * stopped it; `null` for any other failure. After either kind, the git-annex branch already
+ * stopped it, naming `rerun` as the command that tries again; `null` for any other failure. After either kind, the git-annex branch already
  * records the copies as present at the remote.
  */
-function sizeCheckStopLine(kind: "size_check_failed" | "unverifiable" | null): string | null {
+function sizeCheckStopLine(
+  kind: "size_check_failed" | "unverifiable" | null,
+  rerun: string,
+): string | null {
   if (kind === "size_check_failed") {
     return "  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records these objects as present at the remote, which is what the size check just found untrue. What can be done about each file is in the lines above.";
   }
   if (kind === "unverifiable") {
-    return "  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records copies whose sizes at the remote were not checked. Re-run 'nemar dataset push'; it copies only what the remote lacks and takes the listing again.";
+    return `  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records copies whose sizes at the remote were not checked. Re-run ${rerun}; it copies only what the remote lacks and takes the listing again.`;
   }
   return null;
 }
@@ -4038,6 +4042,118 @@ Examples:
         return;
       }
 
+      // Everything that can stop the update before it changes this clone is asked here, before
+      // the branch, the version bump and the commit: the upload credentials, the data remote and
+      // NEMAR's vouching for it. A stop here leaves the clone as it was, so running
+      // `nemar dataset update` again is the way to try again.
+      const stopBeforeChange = (reason: string): never => {
+        console.log(chalk.yellow(reason));
+        console.log(
+          chalk.yellow(
+            "  Nothing was changed in this clone, and nothing was sent to S3 or pushed to GitHub. Once the cause above is fixed, run 'nemar dataset update' again with the same title and description.",
+          ),
+        );
+        process.exit(1);
+      };
+
+      // What the copy and the push vouch for when git-annex 10.20261113 or later has left a special
+      // remote unverified (#2675): nemar-s3 as the backend's S3 configuration names it, once
+      // upload credentials came with one, over the remotes NEMAR expects of any clone.
+      let updateExpected: ExpectedRemotes = {};
+      // Set when NEMAR issued upload credentials: the data files then go to `dataRemote` with them.
+      let updateCreds: Awaited<ReturnType<typeof requestUploadCredentials>> | null = null;
+      let dataRemote: string | null = null;
+
+      if (dataFiles.length > 0) {
+        const annexCheck = spawn({
+          cmd: ["git", "annex", "version"],
+          cwd: workDir,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if ((await annexCheck.exited) === 0) {
+          // Get STS credentials for S3 upload
+          let s3Spinner = ora("Requesting upload credentials...").start();
+          try {
+            updateCreds = await requestUploadCredentials(datasetId);
+            s3Spinner.succeed("Upload credentials received");
+          } catch (credError) {
+            s3Spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
+            // A refusal (403) is the backend's answer to a contributor without write access, who
+            // opens the pull request without sending data. Anything else (a 5xx, no answer) is a
+            // failure to get an answer, and the update stops before it changes anything.
+            if (credError instanceof ApiError && credError.statusCode === 403) {
+              console.log(
+                chalk.yellow(
+                  "  Data files will not be uploaded; the pull request is opened without them.",
+                ),
+              );
+            } else {
+              stopBeforeChange("  The upload credentials could not be obtained.");
+            }
+          }
+
+          if (updateCreds) {
+            updateExpected = expectedFromS3Config(
+              updateCreds.s3,
+              awsCredentialEnv(toS3Credentials(updateCreds.credentials)),
+            );
+            // A clone of a dataset that predates the S3 remote has none: nemar-s3 is set up here.
+            if ((await getAnnexS3Remotes(workDir)).length === 0) {
+              s3Spinner = ora("Configuring S3 remote...").start();
+              const s3Config = await configureS3Remote(
+                workDir,
+                {
+                  name: "nemar-s3",
+                  bucket: updateCreds.s3.bucket,
+                  prefix: `${datasetId}/objects`,
+                  region: updateCreds.s3.region,
+                  publicUrl: `https://${updateCreds.s3.bucket}.s3.${updateCreds.s3.region}.amazonaws.com`,
+                  // The S3 test seam the remote checks already honor: unset in every real run,
+                  // where the remote is Amazon's for the bucket and region.
+                  ...(process.env.NEMAR_TEST_S3_ENDPOINT
+                    ? { testEndpoint: process.env.NEMAR_TEST_S3_ENDPOINT }
+                    : {}),
+                },
+                toS3Credentials(updateCreds.credentials),
+              );
+              // git-annex caches the credentials it was configured with; the copy takes them from
+              // its lease, so none are left behind whatever happens next.
+              await clearAnnexCredentials(workDir);
+              if (!s3Config.success) {
+                s3Spinner.fail(`Failed to configure S3 remote: ${s3Config.error}`);
+                stopBeforeChange("  The data files have no remote to go to.");
+              }
+              s3Spinner.succeed("S3 remote configured");
+            }
+            // The remote `nemar dataset push` would choose; the copy's place check then refuses it
+            // unless it stores where the backend says this dataset's objects are. It is null only
+            // when no S3 remote is usable, which a successful set-up above rules out (enabling
+            // nemar-s3 also clears an annex-ignore on it): a guard, not a path a clone takes.
+            const s3Remotes = await getAnnexS3Remotes(workDir);
+            dataRemote = await selectAnnexS3Remote(workDir, s3Remotes);
+            if (!dataRemote) {
+              console.log(
+                chalk.red(
+                  "Error: This clone has no usable S3 remote to send the data files to; a remote marked annex-ignore is never used.",
+                ),
+              );
+              stopBeforeChange("  The data files have no remote to go to.");
+            }
+            // A remote NEMAR will not vouch for would refuse the copy and the push alike.
+            const vouched = await verifyExpectedRemotes(workDir, updateExpected);
+            if (!vouched.ok) {
+              console.log(chalk.red(`Error: ${vouched.error}`));
+              stopBeforeChange("  NEMAR did not vouch for the data remote.");
+            }
+          }
+        } else {
+          console.log(
+            chalk.yellow("  git-annex not available; data files will be committed to git."),
+          );
+        }
+      }
+
       // Create branch
       const timestamp = Date.now().toString(36);
       const branchName = options.branch || `update/${datasetId}-${timestamp}`;
@@ -4123,7 +4239,7 @@ Examples:
       commitSpinner.succeed("Committed changes");
 
       // The pull request text is settled before anything leaves this clone, so a run that stops
-      // before the pull request can print it beside the way to finish.
+      // before the pull request can keep it for the command that finishes.
       const prTitle = buildUpdateTitle(title, newVersion);
       const prBody = buildUpdateBody({
         description,
@@ -4133,133 +4249,67 @@ Examples:
         files: changedFiles,
       });
 
-      // Every stop between the commit and the pull request: the update stays committed on
-      // `branchName`, where running `nemar dataset update` again finds no changes. `nemar dataset
-      // push --pr` on that branch finishes it: it copies only what the remote lacks, pushes the
-      // branch and the git-annex branch, and opens the pull request.
+      // Every stop after the commit: the update stays committed on `branchName`, where running
+      // `nemar dataset update` again finds no changes. `nemar dataset push --pr` on that branch
+      // finishes it (with `--no-s3` when this run was not to send data). The title and body are
+      // written to files in the repository's git directory and read back by the printed command,
+      // so the exact text survives the shell: the body holds backticks and several lines.
       const stopBeforePullRequest = (reason: string): never => {
         console.log(chalk.yellow(reason));
+        const finish = ["nemar dataset push --pr", ...(updateCreds ? [] : ["--no-s3"])];
+        let saved = false;
+        try {
+          const gitDir = new TextDecoder()
+            .decode(
+              Bun.spawnSync(["git", "rev-parse", "--absolute-git-dir"], { cwd: workDir }).stdout,
+            )
+            .trim();
+          if (!gitDir) throw new Error("no git directory");
+          const titlePath = join(gitDir, "nemar-update-pr-title");
+          const bodyPath = join(gitDir, "nemar-update-pr-body");
+          writeFileSync(titlePath, prTitle);
+          writeFileSync(bodyPath, prBody);
+          finish.push(
+            `-t "$(cat ${shellQuote(titlePath)})"`,
+            `-b "$(cat ${shellQuote(bodyPath)})"`,
+          );
+          saved = true;
+        } catch {
+          finish.push("-t <title> -b <body>");
+        }
         console.log(
           chalk.yellow(
-            `  The update is committed on branch ${branchName} in ${workDir}, and no pull request was opened. Running 'nemar dataset update' again finds no changes there. Once the cause above is fixed, finish from that directory, on that branch, with 'nemar dataset push --pr -t <title> -b <body>' and the text below: it copies only what the remote lacks, pushes the branch and the git-annex branch, then opens the pull request.`,
+            `  The update is committed on branch ${branchName}, and no pull request was opened. Running 'nemar dataset update' again finds no changes there. Once the cause above is fixed, finish from ${workDir}, on that branch, with the command below: it copies only what the remote lacks, pushes the branch and the git-annex branch, then opens the pull request.`,
           ),
         );
-        for (const line of describeUnopenedPullRequest(prTitle, prBody)) {
-          console.log(chalk.dim(line));
+        console.log(`    ${finish.join(" ")}`);
+        if (!saved) {
+          for (const line of describeUnopenedPullRequest(prTitle, prBody)) {
+            console.log(chalk.dim(line));
+          }
         }
         process.exit(1);
       };
-
-      // What the copy and the push vouch for when git-annex 10.20261113 or later has left a special
-      // remote unverified (#2675): nemar-s3 as the backend's S3 configuration names it, once
-      // upload credentials came with one, over the remotes NEMAR expects of any clone.
-      let updateExpected: ExpectedRemotes = {};
       // Set once the data files are at the remote, recorded and size-checked: from then on the
       // git-annex branch must reach GitHub before a pull request is opened.
       let dataCopied = false;
 
-      // If data files exist and git-annex is available, copy to S3
-      if (dataFiles.length > 0) {
-        const annexCheck = spawn({
-          cmd: ["git", "annex", "version"],
+      if (updateCreds && dataRemote) {
+        // The copy `nemar dataset push` makes, with the lease, its renewal and the size check.
+        const copied = await copyDataWithLease({
           cwd: workDir,
-          stdout: "pipe",
-          stderr: "pipe",
+          remoteName: dataRemote,
+          jobs: 4,
+          creds: updateCreds,
+          datasetId,
         });
-        if ((await annexCheck.exited) === 0) {
-          // Get STS credentials for S3 upload
-          let s3Spinner = ora("Requesting upload credentials...").start();
-          let updateCreds: Awaited<ReturnType<typeof requestUploadCredentials>> | null = null;
-          try {
-            updateCreds = await requestUploadCredentials(datasetId);
-            s3Spinner.succeed("Upload credentials received");
-          } catch (credError) {
-            s3Spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
-            // A refusal (403) is the backend's answer to a contributor without write access, who
-            // opens the pull request without sending data. Anything else (a 5xx, no answer) is a
-            // failure to get an answer, and the update stops with nothing sent.
-            if (credError instanceof ApiError && credError.statusCode === 403) {
-              console.log(
-                chalk.yellow(
-                  "  Data files will not be uploaded; the pull request is opened without them.",
-                ),
-              );
-            } else {
-              stopBeforePullRequest(
-                "  The upload credentials could not be obtained. Nothing was sent to S3 and nothing was pushed to GitHub, so trying again is safe.",
-              );
-            }
-          }
-
-          if (updateCreds) {
-            updateExpected = expectedFromS3Config(
-              updateCreds.s3,
-              awsCredentialEnv(toS3Credentials(updateCreds.credentials)),
-            );
-            // Ensure S3 remote is configured (may not exist for pre-fix datasets)
-            const s3Remotes = await getAnnexS3Remotes(workDir);
-            if (s3Remotes.length === 0) {
-              s3Spinner = ora("Configuring S3 remote...").start();
-              const s3Config = await configureS3Remote(
-                workDir,
-                {
-                  name: "nemar-s3",
-                  bucket: updateCreds.s3.bucket,
-                  prefix: `${datasetId}/objects`,
-                  region: updateCreds.s3.region,
-                  publicUrl: `https://${updateCreds.s3.bucket}.s3.${updateCreds.s3.region}.amazonaws.com`,
-                },
-                toS3Credentials(updateCreds.credentials),
-              );
-              if (!s3Config.success) {
-                s3Spinner.fail(`Failed to configure S3 remote: ${s3Config.error}`);
-                stopBeforePullRequest(
-                  "  The data files were not sent, and nothing was pushed to GitHub.",
-                );
-              }
-              s3Spinner.succeed("S3 remote configured");
-            }
-
-            // The data files go to nemar-s3 or the update stops: a pull request whose data
-            // never reached the remote is not opened.
-            const s3RemotesAfterConfig = await getAnnexS3Remotes(workDir);
-            if (!s3RemotesAfterConfig.includes("nemar-s3")) {
-              console.log(
-                chalk.red(
-                  `Error: This clone has no nemar-s3 remote to send the data files to (its S3 remotes: ${s3RemotesAfterConfig.join(", ")}).`,
-                ),
-              );
-              stopBeforePullRequest(
-                "  The data files were not sent, and nothing was pushed to GitHub.",
-              );
-            }
-            // Before the copy: a remote NEMAR will not vouch for would refuse the copy and the
-            // push alike, so the update stops here with nothing sent.
-            const vouched = await verifyExpectedRemotes(workDir, updateExpected);
-            if (!vouched.ok) {
-              console.log(chalk.red(`Error: ${vouched.error}`));
-              process.exit(1);
-            }
-            // The copy `nemar dataset push` makes, with the lease, its renewal and the size check.
-            const copied = await copyDataWithLease({
-              cwd: workDir,
-              remoteName: "nemar-s3",
-              jobs: 4,
-              creds: updateCreds,
-              datasetId,
-            });
-            if (!copied.success) {
-              stopBeforePullRequest(
-                sizeCheckStopLine(copied.kind ?? null) ?? "  Nothing was pushed to GitHub.",
-              );
-            }
-            dataCopied = true;
-          }
-        } else {
-          console.log(
-            chalk.yellow("  git-annex not available; data files will be committed to git."),
+        if (!copied.success) {
+          stopBeforePullRequest(
+            sizeCheckStopLine(copied.kind ?? null, "the command below") ??
+              "  Nothing was pushed to GitHub.",
           );
         }
+        dataCopied = true;
       }
 
       // Push branch (and git-annex branch if it exists)
@@ -4269,7 +4319,7 @@ Examples:
       });
       if (!pushResult.success) {
         pushSpinner.fail(`Push failed: ${pushResult.error}`);
-        process.exit(1);
+        stopBeforePullRequest("  The branch was not pushed to GitHub.");
       }
 
       // Also push git-annex branch if data files were uploaded
@@ -6298,7 +6348,7 @@ Examples:
       // git-annex branch already records these copies as present at the remote, and publishing
       // it would tell every clone that objects are there which the check did not confirm.
       const footer =
-        sizeCheckStopLine(sizeCheckStopped) ??
+        sizeCheckStopLine(sizeCheckStopped, "'nemar dataset push'") ??
         "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.";
       console.log(chalk.yellow(footer));
       process.exit(1);
