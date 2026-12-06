@@ -35,8 +35,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
+import type { Command } from "commander";
+import { adminCommand } from "../src/commands/admin";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
-import { MOVED_COMMANDS, stubMessage } from "../src/lib/moved-commands";
+import { MOVED_COMMANDS, isMovedCommandStub, stubMessage } from "../src/lib/moved-commands";
 
 setDefaultTimeout(60_000);
 
@@ -114,11 +116,14 @@ async function run(args: string[]) {
 
 interface Row {
   args: string[];
-  /** Where the sentence goes: standard error under `--json`. */
+  /** Where the sentence goes: standard error under `--json`, and for `admin docs`. */
   stream: "stdout" | "stderr";
 }
 
-/** At least one command per group. */
+/**
+ * At least one command per group. The last block is the commands that say the sentence in words
+ * of their own: they exit 1 and print no hint too.
+ */
 const SIGNED_OUT: readonly Row[] = [
   { args: ["admin", "users"], stream: "stdout" },
   { args: ["admin", "users", "show", "nobody"], stream: "stdout" },
@@ -127,16 +132,38 @@ const SIGNED_OUT: readonly Row[] = [
   { args: ["admin", "rework", "revert", DATASET, "--list"], stream: "stdout" },
   { args: ["admin", "pr-reviews", "list"], stream: "stdout" },
   { args: ["admin", "pr-reviews", "list", "--json"], stream: "stderr" },
+  { args: ["admin", "pr-reviews", "show", DATASET, "1", "--json"], stream: "stderr" },
   { args: ["admin", "notice", "list"], stream: "stdout" },
   { args: ["admin", "notice", "set", "--message", "x"], stream: "stdout" },
+  { args: ["admin", "notice", "clear", "1", "--yes"], stream: "stdout" },
   { args: ["admin", "users", "email-preferences", "show"], stream: "stdout" },
   { args: ["admin", "users", "email-preferences", "update", "--news", "true"], stream: "stdout" },
   { args: ["admin", "fleet", "drift"], stream: "stdout" },
+  { args: ["admin", "fleet", "drift", "--json"], stream: "stderr" },
+  { args: ["admin", "fleet", "enforce", DATASET], stream: "stdout" },
+  { args: ["admin", "fleet", "revalidate", DATASET], stream: "stdout" },
   { args: ["admin", "notify", "--status", "1"], stream: "stdout" },
+  { args: ["admin", "notify", "--status", "1", "--json"], stream: "stderr" },
   { args: ["auth", "setup-ssh"], stream: "stdout" },
   { args: ["sandbox"], stream: "stdout" },
   { args: ["sandbox", "status"], stream: "stdout" },
   { args: ["sandbox", "reset", "--yes"], stream: "stdout" },
+  // Words of their own, exit 1, no hint.
+  { args: ["admin", "docs", "admin/operations/systems-inventory"], stream: "stderr" },
+  { args: ["admin", "import", "held"], stream: "stdout" },
+  { args: ["admin", "import", "held", "--json"], stream: "stderr" },
+  { args: ["admin", "import", "metrics", "--json"], stream: "stderr" },
+  { args: ["admin", "repull", "upstream-status", "--json"], stream: "stderr" },
+  { args: ["dataset", "list", "--mine"], stream: "stdout" },
+  { args: ["dataset", "collaborators", DATASET], stream: "stdout" },
+  { args: ["auth", "keys", "list"], stream: "stdout" },
+  { args: ["auth", "keys", "create", "laptop"], stream: "stdout" },
+  { args: ["auth", "keys", "revoke", "current"], stream: "stdout" },
+  {
+    args: ["auth", "request-upload-access", "--why", "A reason of twenty characters or more"],
+    stream: "stdout",
+  },
+  { args: ["auth", "profile", "set-email", "nobody@example.invalid"], stream: "stdout" },
 ];
 
 describe("nobody is signed in", () => {
@@ -150,6 +177,69 @@ describe("nobody is signed in", () => {
       // Under --json, standard output stays empty so a parser never reads half a sentence.
       if (args.includes("--json")) expect(r.stdout).toBe("");
       // Exactly the notices read: it proves the child reached the stand-in, and nothing else did.
+      expect(requests).toEqual([NOTICES_READ]);
+    });
+  }
+});
+
+/**
+ * Every `nemar admin` command that takes a bare `--json`, read from the command tree that
+ * `--help` prints (a moved-command stub and an option that takes a value, such as
+ * `--json <path>`, are not among them). Each gets a placeholder for every required argument and
+ * option, so the next command added with `--json` is run here without anyone listing it.
+ */
+/**
+ * What a command checks before it asks who is signed in and that the tree does not mark as
+ * required. Without it the command stops on its own usage error, which is not what is tested.
+ */
+const EXTRA_ARGUMENTS: Readonly<Record<string, string[]>> = {
+  "admin oidc clients add": ["--redirect-uri", "http://127.0.0.1/callback"],
+};
+
+function jsonCommands(): string[][] {
+  const found: string[][] = [];
+  const walk = (cmd: Command, path: string[]): void => {
+    if (isMovedCommandStub(cmd)) return;
+    const json = cmd.options.find((o) => o.long === "--json");
+    if (json && !json.required && !json.optional) {
+      const args = cmd.registeredArguments
+        .filter((a) => a.required)
+        .map((a) => (/dataset/.test(a.name()) ? DATASET : "1"));
+      const mandatory = cmd.options
+        .filter((o) => o.mandatory && o.long)
+        .flatMap((o) =>
+          // A value option gets its first allowed choice, or "1" where anything parses.
+          o.required || o.optional
+            ? [o.long as string, o.argChoices?.[0] ?? "1"]
+            : [o.long as string],
+        );
+      const extra = EXTRA_ARGUMENTS[path.join(" ")] ?? [];
+      found.push([...path, ...args, ...mandatory, ...extra, "--json"]);
+    }
+    for (const sub of cmd.commands) walk(sub, [...path, sub.name()]);
+  };
+  walk(adminCommand, ["admin"]);
+  return found;
+}
+
+describe("nobody is signed in, and the command was asked for JSON", () => {
+  const commands = jsonCommands();
+
+  test("the tree holds the commands this file expects to find", () => {
+    const paths = commands.map((c) => c.join(" "));
+    expect(commands.length).toBeGreaterThan(30);
+    expect(paths).toContain("admin fleet drift --json");
+    expect(paths).toContain("admin notify --json");
+    expect(paths).toContain("admin import held --json");
+  });
+
+  for (const args of commands) {
+    test(`nemar ${args.join(" ")} keeps standard output empty and exits 1`, async () => {
+      const r = await run(args);
+      expect(r.exitCode).toBe(1);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain("Not authenticated");
+      expect(r.stderr).not.toContain(BUG_HINT);
       expect(requests).toEqual([NOTICES_READ]);
     });
   }
