@@ -727,6 +727,10 @@ describe("an email change by a pending account (#1765)", () => {
       ?.email;
   }
 
+  function allCodes(): number {
+    return db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM auth_codes").get()?.n ?? -1;
+  }
+
   function verificationRoads(id: number): string[] {
     return db
       .query<{ details: string }, [string]>(
@@ -746,8 +750,8 @@ describe("an email change by a pending account (#1765)", () => {
     const id = seedWebUser(USER_EMAIL);
     const cookie = await sessionCookie(id);
 
-    // Behind the fake Resend: each landed change tells the previous address.
-    await withFakeResend(async () => {
+    // Each landed change tells the address it moved away from.
+    await withFakeResend(async (calls) => {
       const away = await changeEmail(cookie, NEW_EMAIL);
       expect(away.status).toBe(200);
       expect(emailOf(id)).toBe(NEW_EMAIL);
@@ -757,6 +761,8 @@ describe("an email change by a pending account (#1765)", () => {
       const back = await changeEmail(cookie, USER_EMAIL);
       expect(back.status).toBe(200);
       expect(emailOf(id)).toBe(USER_EMAIL);
+      expect(sendsTo(calls, USER_EMAIL).length).toBe(1);
+      expect(sendsTo(calls, NEW_EMAIL).length).toBe(1);
     });
 
     const row = userRow(id);
@@ -775,13 +781,15 @@ describe("an email change by a pending account (#1765)", () => {
     expect(user.profile_gaps.map((g) => g.field)).not.toContain("email_verified");
 
     // Reader two: the code request. Same answer, and no code issued.
+    const codesBefore = allCodes();
     const requested = await post("/auth/email/verify/request", cookie);
     expect(requested.status).toBe(200);
     expect((await requested.json()).already_verified).toBe(true);
+    expect(allCodes()).toBe(codesBefore);
     expect(liveCodes(USER_EMAIL)).toBe(0);
   });
 
-  test("a code for the old address verifies nothing once the address has moved", async () => {
+  test("a code for the old address is not redeemed by /email/verify once the address has moved", async () => {
     const id = seedWebUser(USER_EMAIL);
     const cookie = await sessionCookie(id);
 
@@ -792,18 +800,22 @@ describe("an email change by a pending account (#1765)", () => {
     expect(oldCode).toMatch(/^\d{6}$/);
     const oldCodeId = codeRow(USER_EMAIL).id;
 
-    await withFakeResend(async () => {
+    await withFakeResend(async (calls) => {
       expect((await changeEmail(cookie, NEW_EMAIL)).status).toBe(200);
+      // The old inbox is told its address was replaced.
+      expect(sendsTo(calls, USER_EMAIL).length).toBe(1);
     });
     expect(emailOf(id)).toBe(NEW_EMAIL);
     expect(userRow(id).status).toBe("verified");
     // The one road to `verified` this account took is the change's own code.
     expect(verificationRoads(id)).toEqual(["email_change"]);
 
-    // The old code is presented after the move. A code is looked up by the
-    // pair (address, account), so it is not found for the new address; the
-    // account is already verified, so the route answers that and redeems
-    // nothing.
+    // The old code is presented after the move. The account is already
+    // verified, so /email/verify answers that before it looks any code up,
+    // and redeems nothing.
+    // The same code is still accepted by /auth/email/change/verify until it
+    // expires; that product fix is tracked in #2913 and will flip the
+    // `used_at` assertion below.
     const late = await post("/auth/email/verify", cookie, { code: oldCode });
     expect(late.status).toBe(200);
     expect((await late.json()).already_verified).toBe(true);
@@ -828,9 +840,7 @@ describe("an email change by a pending account (#1765)", () => {
     // row, but a status reset on a verified one.
     const id = seedWebUser(USER_EMAIL);
     const cookie = await sessionCookie(id);
-    await withFakeResend(async () => {
-      expect((await changeEmail(cookie, NEW_EMAIL)).status).toBe(200);
-    });
+    expect((await changeEmail(cookie, NEW_EMAIL)).status).toBe(200);
 
     expect(() => db.run("UPDATE users SET status = 'pending' WHERE id = ?", [id])).toThrow(
       /pending account cannot have a verified email/,
