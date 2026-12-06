@@ -1151,4 +1151,17 @@ describe("a retired recipe version keeps its checkpoint map (nemar-cli #2864)", 
       expect(b3).toEqual(recipe.checkpoints);
     }
   });
+
+  test("1.0.0-b4 is retired with its map for nemar-floor and nemar-ica (MUTATION: drop either recipe's retired b4)", () => {
+    for (const name of ["nemar-floor", "nemar-ica"]) {
+      const recipe = COMPUTE_RECIPES.find(
+        (r) => r.name === name,
+      ) as (typeof COMPUTE_RECIPES)[number];
+      expect([name, recipe.version]).not.toEqual([name, "1.0.0-b4"]);
+      const b4 = recipeCheckpointMap(name, "1.0.0-b4");
+      expect([name, b4]).not.toEqual([name, null]);
+      // b4 declared the map the current version declares.
+      expect(b4).toEqual(recipe.checkpoints);
+    }
+  });
 });
