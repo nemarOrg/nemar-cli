@@ -1,6 +1,7 @@
 /**
  * The publish gate of an import's finalize, as three functions: the copied objects are verified at
- * their declared sizes (#967), every annexed key the TREE names must have an object (#1396), and
+ * their declared sizes (#967), every annexed key the TREE names must have an object (#1396; an
+ * OpenNeuro mirror passes with the keys content recovery reported unrecoverable, ADR 0164), and
  * the tree's keys are registered at `nemar-s3` and proven from the location log (#1392).
  * `finalizeImport` calls them and owns its exits; an upstream re-pull's register step (ADR 0111)
  * calls the same three, so the two paths cannot drift.
@@ -10,10 +11,16 @@
  * files the import-failure tracker from the text.
  */
 
+import {
+  type ContentRecoveryReport,
+  type MissingKeySet,
+  isOpenNeuroMirrorId,
+  recoveryCovers,
+} from "../../shared/content-recovery-report.js";
+import { keySetDigest } from "./content-recovery-report.js";
 import { batchSetKeysPresent } from "./git-annex/transfer.js";
 import {
   type ImportManifestItem,
-  MIN_DATA_AVAILABILITY,
   annexKeyDeclaredSize,
   dataAvailability,
   isKeyPresentAtDeclaredSize,
@@ -86,11 +93,29 @@ export function verifyManifestObjects(
 }
 
 export type TreeGate =
-  | { ok: true; unsized: string[]; message: string }
+  | {
+      ok: true;
+      /**
+       * Tree keys with no object of their declared size, which the gate let through: empty unless
+       * the dataset is an OpenNeuro mirror whose recorded content recovery reported exactly these
+       * unrecoverable (ADR 0164). They are NOT registered, and the caller records them.
+       */
+      unbacked: string[];
+      /** The share of the tree's data keys the bucket backs, 0 to 1 (ADR 0064's measure). */
+      available: number;
+      unsized: string[];
+      message: string;
+    }
   | { ok: false; unbacked: string[]; available: number; message: string };
 
+/** The availability a tree check found, as finalize reports it: what is missing, by count and set. */
+export function missingKeySetOf(unbacked: readonly string[]): MissingKeySet {
+  return { count: unbacked.length, digest: keySetDigest(unbacked) };
+}
+
 /**
- * Every annexed key the tree names must have an object (#1396).
+ * Every annexed key the tree names must have an object (#1396), except the keys of an OpenNeuro
+ * mirror that content recovery reported unrecoverable (ADR 0164).
  *
  * The manifest is what the copy phase BELIEVED it transferred, and the verify
  * step only asks whether those items landed. A copy phase that built a
@@ -102,68 +127,121 @@ export type TreeGate =
  * the bucket cannot account for is reported and skipped" applied at the one
  * place that can still stop a DOI being minted.
  *
- * **This gate is deliberately stricter than ADR 0064's 90%, and they are not
- * in conflict because they answer different questions.** 0064 decides
- * whether an ALREADY IMPORTED dataset stays listed when the missing content
- * is gone from its source; the threshold is a floor on what a reader can
- * still use. Here nothing is gone: a key with no object means OUR copy did
- * not finish, which is retryable, so the answer is re-run the copy rather
- * than mint a DOI over a 9% hole. Importing to 91% and calling it listable
- * is how #1396 happened.
+ * **The bar is every key, not ADR 0064's 90%, and the two are not in
+ * conflict because they answer different questions.** 0064 decides whether
+ * an ALREADY IMPORTED dataset that is not a mirror stays listed when the
+ * missing content is gone from its source. Here a key with no object means,
+ * until something says otherwise, that OUR copy did not finish, which is
+ * retryable, so the answer is re-run the copy rather than mint a DOI over a
+ * hole. Importing to 91% and calling it listable is how #1396 happened.
+ *
+ * **What says otherwise, for an OpenNeuro mirror only (ADR 0164):** `recovery`, the dataset's
+ * recorded content-recovery report. A mirror stays listed whatever share of its data keys is
+ * available, 0% included, once content recovery has been attempted and has reported what it
+ * cannot get. That is decided from the record, never from an error text: the keys the bucket
+ * cannot back must be EXACTLY the set an applied recovery run reported unrecoverable
+ * (`recoveryCovers`). A mirror with no report, a report of another set (a key recovery never
+ * reached, one whose copy failed, one that went missing since), and every dataset that is not a
+ * mirror, are refused as before. A passed gap is returned in `unbacked`: the caller registers only
+ * the keys that have an object and records the availability.
  *
  * `existing` is the listing of `s3://<bucket>/<datasetId>/objects/`; `manifestItems` is how many
- * items the manifest accounted for, which the failure line reports.
+ * items the manifest accounted for, which the failure line reports. An upstream re-pull's register
+ * step passes no `recovery` and so keeps the full gate: its registration and its N.0.1 replay
+ * require every key (ADR 0111), which ADR 0164 does not change.
  */
 export function treeGate(
   treeKeys: ReadonlySet<string>,
   existing: Map<string, number>,
   at: { bucket: string; datasetId: string; manifestItems: number },
+  recovery?: ContentRecoveryReport | null,
 ): TreeGate {
   const unbacked = keysWithoutObjects(treeKeys, existing);
-  if (unbacked.length > 0) {
-    // The ratio, not just the count, because the tracking issue filed from
-    // this failure is triaged by severity: one key missing of 65,063 and 935
-    // of 935 are the same sentence without it. Both denominators here are
-    // DISTINCT KEYS, which is what `treeKeys` holds. Computed by the one
-    // function that owns ADR 0064's rule, never inline here, so the zero-key
-    // case and the threshold cannot drift between the two. Data only, which
-    // is what `treeKeys` already is: metadata is never annexed (ADR 0015).
-    const available = dataAvailability({ annexed: [...treeKeys], missingContent: unbacked });
-    const belowThreshold =
-      available < MIN_DATA_AVAILABILITY
-        ? `, below the ${(MIN_DATA_AVAILABILITY * 100).toFixed(0)}% a listed dataset must reach (ADR 0064)`
-        : "";
-    return {
-      ok: false,
-      unbacked,
-      available,
-      message: [
-        `${DATA_AVAILABILITY_MARKER} ${(available * 100).toFixed(1)}% of data keys available.`,
-        `${unbacked.length} of ${treeKeys.size} annexed key(s) in the tree have no object in s3://${at.bucket}/${at.datasetId}/objects/`,
-        `(e.g. ${unbacked.slice(0, 3).join(", ")}).`,
-        `That is ${(available * 100).toFixed(1)}% of its data available${belowThreshold}.`,
-        `The manifest accounted for ${at.manifestItems}.`,
-        "Refusing to register: those keys would be advertised as NEMAR content that no clone can fetch.",
-        "Re-run the copy phase, or prepare if the content exists only in a clone.",
-        "If the copy phase cannot get them, check whether OpenNeuro still serves them before assuming a NEMAR bug:",
-        `\`nemar admin rework annex content-recovery ${at.datasetId}\` reports, per key, whether any recorded source is readable.`,
-      ].join(" "),
-    };
-  }
+  const unbackedSet = new Set(unbacked);
   // A key whose name declares no size is accepted on its name alone, because
   // there is no declared length to check it against (`git:` keys, and a
   // `URL--` key from `addurl --relaxed`). That is #967's hole surviving inside
   // #1396's fix, so it is counted and said out loud rather than folded into
   // the reassuring total.
-  const unsized = [...treeKeys].filter((key) => annexKeyDeclaredSize(key) === null);
+  const unsized = [...treeKeys].filter(
+    (key) => !unbackedSet.has(key) && annexKeyDeclaredSize(key) === null,
+  );
+  if (unbacked.length > 0) {
+    // The ratio, not just the count, because the tracking issue filed from
+    // this failure is triaged by severity: one key missing of 65,063 and 935
+    // of 935 are the same sentence without it. Both denominators here are
+    // DISTINCT KEYS, which is what `treeKeys` holds. Computed by the one
+    // function that owns ADR 0064's measure, never inline here, so the zero-key
+    // case cannot drift between the two. Data only, which is what `treeKeys`
+    // already is: metadata is never annexed (ADR 0015).
+    const available = dataAvailability({ annexed: [...treeKeys], missingContent: unbacked });
+    const percent = `${(available * 100).toFixed(1)}%`;
+    const mirror = isOpenNeuroMirrorId(at.datasetId);
+    if (mirror && recoveryCovers(recovery, missingKeySetOf(unbacked))) {
+      const present = treeKeys.size - unbacked.length;
+      return {
+        ok: true,
+        unbacked,
+        available,
+        unsized,
+        message: [
+          `${percent} of data keys available: ${unbacked.length} of ${treeKeys.size} annexed key(s) have no object in s3://${at.bucket}/${at.datasetId}/objects/,`,
+          `and the content recovery recorded on ${recovery?.reported_at} UTC reported exactly those unrecoverable from the source (ADR 0164).`,
+          present === 0
+            ? "No data is available from the source: no key is registered, and the dataset is listed as such."
+            : `Registering the ${present} key(s) that have an object; the missing ones are not registered.`,
+          ...(unsized.length === 0
+            ? []
+            : [`${unsized.length} declare no size and were checked by name only.`]),
+        ].join(" "),
+      };
+    }
+    const mirrorRule = !mirror
+      ? "Every annexed key must have an object before a dataset registers."
+      : recovery
+        ? `The content recovery recorded on ${recovery.reported_at} UTC reported ${recovery.unrecoverable} key(s) unrecoverable, which is not this set of ${unbacked.length}: an OpenNeuro mirror registers with missing keys only when they are exactly the keys an applied recovery run reported unrecoverable (ADR 0164).`
+        : "No content recovery is recorded for it: an OpenNeuro mirror registers with missing keys only after an applied recovery run has reported them unrecoverable (ADR 0164).";
+    return {
+      ok: false,
+      unbacked,
+      available,
+      message: [
+        `${DATA_AVAILABILITY_MARKER} ${percent} of data keys available.`,
+        `${unbacked.length} of ${treeKeys.size} annexed key(s) in the tree have no object in s3://${at.bucket}/${at.datasetId}/objects/`,
+        `(e.g. ${unbacked.slice(0, 3).join(", ")}).`,
+        `The manifest accounted for ${at.manifestItems}.`,
+        "Refusing to register: those keys would be advertised as NEMAR content that no clone can fetch.",
+        mirrorRule,
+        "Re-run the copy phase, or prepare if the content exists only in a clone.",
+        "If the copy phase cannot get them, check whether OpenNeuro still serves them before assuming a NEMAR bug:",
+        `\`nemar admin rework annex content-recovery ${at.datasetId} --apply\` copies what any recorded source still serves, and records, per key, what none does.`,
+      ].join(" "),
+    };
+  }
   return {
     ok: true,
+    unbacked: [],
+    available: 1,
     unsized,
     message:
       unsized.length === 0
         ? `Every one of ${treeKeys.size} annexed key(s) has an object of its declared size`
         : `Every one of ${treeKeys.size} annexed key(s) has an object; ${unsized.length} declare no size and were checked by name only`,
   };
+}
+
+/**
+ * May finalize go on with manifest items that are not in the bucket (ADR 0164)? Only when the
+ * tree gate passed a mirror's gap and every missing item is one of the keys that gap holds, so
+ * each was reported unrecoverable by content recovery, and none is an item prepare uploaded from
+ * its clone (`origin: "local"`): that content never was upstream's to refuse, so its absence is
+ * NEMAR's own failed upload and a recovery report says nothing about it.
+ */
+export function manifestGapCovered(verified: ManifestVerification, gate: TreeGate): boolean {
+  if (verified.missing.length === 0) return true;
+  if (!gate.ok || verified.missingLocal > 0) return false;
+  const passed = new Set(gate.unbacked);
+  return verified.missing.every((item) => passed.has(item.key));
 }
 
 /**
