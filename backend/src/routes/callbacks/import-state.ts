@@ -7,7 +7,7 @@
  */
 
 import { KEY_SET_DIGEST_RE } from "../../../../shared/content-recovery-report.js";
-import { auditLogStatement } from "../../db/audit-log.js";
+import { applyEditWithAudit } from "../../db/audit-log.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
 import {
@@ -239,14 +239,12 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
     // copy only OpenNeuro can change. The mirror and the check are decided here; the cause is
     // decided by the UPDATE's own WHERE, in the statement that writes the status.
     let liftsRefusalQuarantine = false;
-    let statusBefore: string | null = null;
     if (status === "complete") {
       try {
         const before = await c.env.DB.prepare("SELECT status FROM import_jobs WHERE dataset_id = ?")
           .bind(body.dataset_id)
           .first<{ status: string }>();
-        statusBefore = before?.status ?? null;
-        if (statusBefore === "quarantined") {
+        if (before?.status === "quarantined") {
           const carried =
             body.data_verified_commit !== undefined && body.data_verified_keys !== undefined
               ? {
@@ -318,7 +316,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
         // A row this callback CREATES is an attempt nothing stamped yet (the workflow never posts
         // `preparing`), so the insert stamps `attempt_started_at` (ADR 0156). Only the insert: an
         // existing row's attempt began where it was stamped, and a later stage does not restart it.
-        const upsert = await c.env.DB.prepare(
+        const upsert = c.env.DB.prepare(
           `INSERT INTO import_jobs
              (dataset_id, source, source_id, stage, status, shards_total, workflow_run_url,
               last_error, completed_at, created_at, updated_at, attempt_started_at)
@@ -357,25 +355,39 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
            WHERE import_jobs.status NOT IN ('complete','rolled_back','quarantined')
               OR (? = 1 AND import_jobs.status = 'quarantined'
                   AND instr(COALESCE(import_jobs.last_error, ''), ?) > 0)`,
-        )
-          .bind(
-            body.dataset_id,
-            body.source,
-            body.source_id,
-            stage,
-            status,
-            shardsTotal,
-            runUrl,
-            errorMsg,
-            status,
-            liftsRefusalQuarantine ? 1 : 0,
-            OPENNEURO_UPSTREAM_MARKER,
-          )
-          .run();
-        liftedRefusalQuarantine =
-          liftsRefusalQuarantine &&
-          statusBefore === "quarantined" &&
-          (upsert.meta.changes ?? 0) > 0;
+        ).bind(
+          body.dataset_id,
+          body.source,
+          body.source_id,
+          stage,
+          status,
+          shardsTotal,
+          runUrl,
+          errorMsg,
+          status,
+          liftsRefusalQuarantine ? 1 : 0,
+          OPENNEURO_UPSTREAM_MARKER,
+        );
+        if (liftsRefusalQuarantine) {
+          // The lift and its audit row are one batch: the row is written only if the upsert
+          // changed the job, by the system, where recovery records its own transitions.
+          liftedRefusalQuarantine = await applyEditWithAudit(c.env.DB, upsert, {
+            userId: null,
+            action: REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION,
+            resourceId: body.dataset_id,
+            details: JSON.stringify({
+              from: "quarantined",
+              to: "complete",
+              cause: "upstream_inaccessible",
+              data_verified_commit: body.data_verified_commit,
+              data_verified_keys: body.data_verified_keys,
+              data_keys_missing: body.data_keys_missing,
+              workflow_run_url: runUrl,
+            }),
+          });
+        } else {
+          await upsert.run();
+        }
       }
       // Finalize's tree check (ADR 0156), recorded whatever the status did: it is a fact about
       // the bucket at a commit, and the monotonic guard above may have refused a status that
@@ -411,28 +423,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
       return c.json({ error: "Failed to record import state" }, 500);
     }
 
-    // The lift is recorded where recovery records its own transitions, in the audit log, by the
-    // system. Best-effort like those: the job is complete whether or not the row lands, and the
-    // import workflow needs this callback to succeed.
     if (liftedRefusalQuarantine) {
-      try {
-        await auditLogStatement(c.env.DB, {
-          userId: null,
-          action: REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION,
-          resourceId: body.dataset_id,
-          details: JSON.stringify({
-            from: "quarantined",
-            to: "complete",
-            cause: "upstream_inaccessible",
-            data_verified_commit: body.data_verified_commit,
-            data_verified_keys: body.data_verified_keys,
-            data_keys_missing: body.data_keys_missing ?? 0,
-            workflow_run_url: runUrl,
-          }),
-        }).run();
-      } catch (err) {
-        console.error(`[import-state] audit_log write failed for ${body.dataset_id}:`, err);
-      }
       console.log(
         `[import-state] ${body.dataset_id}: upstream-refusal quarantine lifted by a finalize whose data check stands`,
       );

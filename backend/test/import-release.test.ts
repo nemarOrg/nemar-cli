@@ -25,6 +25,7 @@ import { Hono } from "hono";
 import { APPROVAL_DISPATCH_TOKEN_HEADER } from "../../shared/contract/publication";
 import { OPENNEURO_MIRROR_LAG_MARKER } from "../../shared/import-markers";
 import { keySetDigest } from "../../src/lib/content-recovery-report";
+import { IMPORT_SCRUB_MARKER } from "../../src/lib/import-markers";
 import { dataVerifiedPayload } from "../../src/lib/import-openneuro";
 import { IMPORTER_HOLD_REASONS } from "../../src/lib/import-publication";
 import { adminRoutes } from "../src/routes/admin";
@@ -1097,8 +1098,22 @@ describe("the approval's data gate", () => {
           expect((await postCheck(MISSING)).status).toBe(200);
           await expectStillQuarantined();
         }
-        // The control: the refusal's own text on the same row.
+        // The marker beside another cause, as the import scrub writes it when OpenNeuro does not
+        // serve a header: prepare refused, nothing was pushed, and no finalize recorded a check.
+        // And a mirror lag, the same way. With no check of this attempt, both stay quarantined.
+        for (const cause of [
+          `${OPENNEURO_UPSTREAM_MARKER} ${IMPORT_SCRUB_MARKER} refused: header-unreadable (3 header(s) could not be read). Nothing was pushed, and the copy phase did not run.`,
+          `${OPENNEURO_MIRROR_LAG_MARKER} the tag 1.0.1 is not on the mirror yet`,
+        ]) {
+          db.run(
+            "UPDATE import_jobs SET status = 'quarantined', last_error = ?, data_verified_at = NULL, data_verified_commit = NULL, data_verified_keys = NULL, data_keys_missing = NULL, data_missing_digest = NULL, data_tree_digest = NULL",
+            [cause],
+          );
+          await expectStillQuarantined();
+        }
+        // The control: the refusal's own text on the same row, with its check recorded again.
         db.run("UPDATE import_jobs SET last_error = ?", [REFUSED]);
+        expect((await postCheck(MISSING)).status).toBe(200);
         expect((await postComplete()).status).toBe(200);
         expect(jobStatus()).toBe("complete");
       });
