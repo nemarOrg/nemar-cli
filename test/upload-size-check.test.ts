@@ -483,7 +483,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toContain("S3 upload incomplete: 1 of 2 annexed data files");
     expect(second.text).toContain(
-      "1 of them was withdrawn from the location log in this run: the listing of the remote showed its object at another size or not there.",
+      "1 file withdrawn from the location log was not sent, because its content is not in this repository.",
     );
     expect(second.text).toContain("no content in this repository");
     expect(second.text).toContain(`git annex get -- '${path}'`);
@@ -518,6 +518,85 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(await recordedAtRemote(dir)).toBe(path);
     expect(stamped(dir)).toBe(true);
   }, 240_000);
+
+  test("withdrawn files are told apart by what became of them, whatever the run ends in", async () => {
+    // a: a short object, content here (withdrawn, sent again). b: not at the remote, no content
+    // here (withdrawn, not sent). c: whole at the remote, no content here, and the check of it
+    // cannot reach the remote, so the run cannot verify. Neither file is said to be sent that
+    // was not, and b gets the command that fetches it.
+    const id = "nm099970";
+    const a = "sub-01/eeg/a.edf";
+    const b = "sub-01/eeg/b.edf";
+    const c = "sub-01/eeg/c.edf";
+    const { dir, dataFiles } = await uploaded(id, { [a]: 4096, [b]: 3000, [c]: 2048 });
+    const keyA = await objectKey(dir, id, a);
+    const keyB = await objectKey(dir, id, b);
+    const keyC = await objectKey(dir, id, c);
+    standin.putObject(BUCKET, keyA, new Uint8Array(1000));
+    await deleteObject(keyB);
+    await sh(dir, ["git", "annex", "drop", "--force", "--", b, c]);
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    standin.inject("HeadObject", { status: 500, code: "InternalError", key: keyC });
+    try {
+      const before = requestCounts(id, keyA);
+      const second = await upload(dir, id, dataFiles, [], readUploadProgress(dir));
+      const run = requestsOfRun("three files, a", before, requestCounts(id, keyA));
+      expect(second.status, second.text).toBe("fail");
+      expect(second.text).toMatch(/could not verify/i);
+      expect(second.text).toContain(
+        "  1 data file recorded at the S3 remote was at another size or not there in its listing: withdrawn from the location log, to be sent again",
+      );
+      expect(second.text).toContain(
+        "  1 data file recorded at the S3 remote was at another size or not there in its listing: withdrawn from the location log, and not sent, because its content is not in this repository",
+      );
+      expect(second.text).toContain(
+        "1 file recorded at the remote at another size or not there was withdrawn from the location log and sent again in this run.",
+      );
+      expect(second.text).toContain(
+        `1 file withdrawn from the location log was not sent, because its content is not in this repository: fetch it with \`git annex get -- '${b}'\`, then re-run.`,
+      );
+      expect(second.text).not.toContain("Nothing was retracted");
+      expect(run).toMatchObject({ HeadObject: 0, PutObject: 1 });
+      expect(standin.current(BUCKET, keyA)?.data.length).toBe(4096);
+      // b stays withdrawn; a was sent again and recorded; c was never touched.
+      expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([a, c]);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
+
+  test("a run that recorded files from the listing and then could not verify says so", async () => {
+    const id = "nm099971";
+    const path = "sub-01/eeg/a.edf";
+    const { dir, dataFiles } = await uploaded(id, { [path]: 4096 });
+    const key = await sh(dir, ["git", "annex", "lookupkey", path]);
+    await sh(dir, ["git", "annex", "setpresentkey", key, await remoteUuid(dir), "0"]);
+    const added = writeData(dir, { "sub-02/eeg/c.edf": 2048 });
+    // The first listing is read; the one after the copy is refused.
+    standin.inject("ListObjectsV2", {
+      status: 403,
+      code: "AccessDenied",
+      key: `${id}/objects/`,
+      after: 1,
+    });
+    try {
+      const second = await upload(
+        dir,
+        id,
+        [...dataFiles, ...added],
+        added,
+        readUploadProgress(dir),
+      );
+      expect(second.status, second.text).toBe("fail");
+      expect(second.text).toMatch(/could not verify/i);
+      expect(second.text).toContain(
+        "1 file that the listing showed at its declared size was recorded at the remote without sending. Otherwise the location log records what git-annex recorded, including any file this run copied.",
+      );
+      expect(second.text).not.toContain("Nothing was retracted");
+    } finally {
+      standin.clearFaults();
+    }
+  }, 180_000);
 
   test("an earlier run that left a whole object unrecorded: it is recorded, with no PUT at all", async () => {
     const id = "nm099960";
@@ -685,7 +764,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toContain("S3 upload incomplete: 1 of 3 annexed data files");
     expect(second.text).toContain(
-      "1 of them was withdrawn from the location log in this run: the listing of the remote showed its object at another size or not there.",
+      "1 file withdrawn from the location log was not sent, because its content is not in this repository.",
     );
     expect(runA).toMatchObject({ HeadObject: 0, PutObject: 1 });
     expect(runB.PutObject).toBe(0);

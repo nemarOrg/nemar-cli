@@ -177,7 +177,13 @@ describe("recorded files whose content is not in this repository", () => {
       notLocal: ["b.edf"],
       notLocalKnown: true,
       lostAtRemote: [],
-      withdrawn: ["b.edf"],
+      changes: {
+        withdrawn: 1,
+        sentAgain: 0,
+        noContent: ["b.edf"],
+        noContentKnown: true,
+        registered: 0,
+      },
     });
     // The withdrawn record stays withdrawn, so the next walk sees it too.
     expect(await listAnnexedPathsNotAt(dir, REMOTE)).toEqual(new Set(["b.edf"]));
@@ -237,7 +243,13 @@ describe("recorded files whose content is not in this repository", () => {
       status: "incomplete",
       missing: ["c.edf"],
       lostAtRemote: [],
-      withdrawn: ["c.edf"],
+      changes: {
+        withdrawn: 1,
+        sentAgain: 0,
+        noContent: ["c.edf"],
+        noContentKnown: true,
+        registered: 0,
+      },
       notLocal: ["c.edf"],
     });
   });
@@ -664,6 +676,7 @@ describe("what a long check announces", () => {
     recordedCheckSkipped: false,
     smallNotAnnexed: { inGit: [], leftOut: [] },
     reconciled: { wrongSize: 0, absent: 0, registered: 0 },
+    withdrawnNoContent: 0,
     copyBatchCount: 0,
     ...over,
   });

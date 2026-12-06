@@ -529,7 +529,7 @@ describe("the size check reads a key for every annexed file, or checks nothing",
     expect(outcome).toEqual({
       status: "unverifiable",
       error: "no annex key could be read for b.edf, so its size at the remote was not checked",
-      withdrawn: 0,
+      changes: { withdrawn: 0, sentAgain: 0, noContent: [], noContentKnown: true, registered: 0 },
     });
     // The listing before the plan was taken; none after it.
     expect(inventory.calls).toBe(1);
@@ -565,7 +565,7 @@ describe("copyAnnexedToRemote: every annexed file must be recorded at the remote
       notLocal: [],
       notLocalKnown: true,
       lostAtRemote: [],
-      withdrawn: [],
+      changes: { withdrawn: 0, sentAgain: 0, noContent: [], noContentKnown: true, registered: 0 },
     });
     // The two planned files did arrive; only the late one is missing.
     expect(await listAnnexedPaths(dir, REMOTE)).toEqual(new Set(["a.edf", "b.edf"]));
@@ -647,7 +647,7 @@ describe("copyAnnexedToRemote: every annexed file must be recorded at the remote
       notLocal: ["b.edf"],
       notLocalKnown: true,
       lostAtRemote: [],
-      withdrawn: [],
+      changes: { withdrawn: 0, sentAgain: 0, noContent: [], noContentKnown: true, registered: 0 },
     });
     // a.edf did go.
     expect(await listAnnexedPaths(dir, REMOTE)).toEqual(new Set(["a.edf"]));

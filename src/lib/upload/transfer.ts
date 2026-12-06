@@ -925,6 +925,11 @@ export interface S3CopyPlan {
   smallNotAnnexed: SmallNotAnnexed;
   /** What the listing taken before the copy changed in the location log; see {@link LogReconcile}. */
   reconciled: LogReconcile;
+  /**
+   * Of the files `reconciled` withdrew, the ones whose content is not in this repository: they
+   * cannot be sent again from here.
+   */
+  withdrawnNoContent: number;
 }
 
 /**
@@ -936,6 +941,24 @@ export interface S3CopyPlan {
 export interface LogReconcile {
   wrongSize: number;
   absent: number;
+  registered: number;
+}
+
+/**
+ * What a run that did not end `ok` had changed in the location log, in files, for its words: a
+ * record withdrawn is either sent again, not sent because its content is not here, or not sent
+ * because the run stopped first; a record added from a listing was added without sending.
+ */
+export interface LogChanges {
+  /** Records withdrawn because a listing showed the object at another size or not there. */
+  withdrawn: number;
+  /** Of those, the files git-annex reported sending again in this run. */
+  sentAgain: number;
+  /** Of those, the files whose content is not in this repository, so they could not be sent. */
+  noContent: string[];
+  /** False when it could not be read which withdrawn files have content here. */
+  noContentKnown: boolean;
+  /** Files recorded at the remote, without sending, from a listing that showed their declared size. */
   registered: number;
 }
 
@@ -1010,20 +1033,12 @@ export type S3CopyOutcome =
       total: number;
       wrongSize: WrongSizeFile[];
       notAtRemote: Array<{ path: string; key: string }>;
+      changes: LogChanges;
     }
   | { status: "unreadable"; error: string }
   | { status: "blocked"; blocking: Array<{ path: string; size: number }> }
-  | { status: "copy_failed"; error: string }
-  | {
-      status: "unverifiable";
-      error: string;
-      /**
-       * Files whose location-log record this run withdrew, after a listing showed their object at
-       * another size or not there, and then sent again. Zero when the location log holds only
-       * what git-annex recorded.
-       */
-      withdrawn: number;
-    }
+  | { status: "copy_failed"; error: string; changes: LogChanges }
+  | { status: "unverifiable"; error: string; changes: LogChanges }
   | {
       status: "incomplete";
       missing: string[];
@@ -1040,11 +1055,8 @@ export type S3CopyOutcome =
        * longer holds. `fsck` can also strike a key because the remote could not be read.
        */
       lostAtRemote: string[];
-      /**
-       * Of `missing`, the ones whose record this run withdrew because a listing showed the
-       * object at another size or not there; the record stays withdrawn, because it was untrue.
-       */
-      withdrawn: string[];
+      /** What this run changed in the location log; a withdrawn record stays withdrawn. */
+      changes: LogChanges;
     };
 
 /**
@@ -1054,13 +1066,69 @@ export type S3CopyOutcome =
 export const NOTHING_RETRACTED =
   "Nothing was retracted: the location log records what git-annex recorded, including any file this run copied.";
 
+/** True when a run changed nothing in the location log. */
+export function changedNothing(changes: LogChanges): boolean {
+  return changes.withdrawn === 0 && changes.registered === 0;
+}
+
 /**
- * What is true of the location log after a run that could not verify and had withdrawn `n` records
- * first: said in place of {@link NOTHING_RETRACTED}, which would then be false.
+ * What a run that did not end `ok` changed in the location log, one sentence each: the files
+ * withdrawn and sent again, those withdrawn and not sent because their content is not here (with
+ * the `git annex get` that fetches them, unless `getHint` is false because the caller already
+ * prints it), those withdrawn and not yet sent, and those recorded from a listing without sending.
+ * Empty when nothing changed. Pure; exported for the push and for unit tests.
  */
-export function describeWithdrawn(n: number): string {
-  const files = n === 1 ? "1 file" : `${n} files`;
-  return `This run withdrew ${files} from the location log, because a listing of the remote showed ${n === 1 ? "its object" : "their objects"} at another size or not there, and sent ${n === 1 ? "it" : "them"} again; the location log records what git-annex recorded, including any file this run copied.`;
+export function describeLogChanges(
+  changes: LogChanges,
+  remote: string,
+  options: { getHint?: boolean } = {},
+): string[] {
+  const files = (n: number) => (n === 1 ? "1 file" : `${n.toLocaleString()} files`);
+  const lines: string[] = [];
+  if (changes.sentAgain > 0) {
+    lines.push(
+      `${files(changes.sentAgain)} recorded at the remote at another size or not there ${wasWere(changes.sentAgain)} withdrawn from the location log and sent again in this run.`,
+    );
+  }
+  const noContent = changes.noContent.length;
+  if (noContent > 0) {
+    const first = changes.noContent[0] as string;
+    const command =
+      noContent === 1 && isPrintableInCommand(first)
+        ? `git annex get -- ${shellQuote(first)}`
+        : `git annex get --not --in ${remote}`;
+    const fetch =
+      options.getHint === false
+        ? ""
+        : `: fetch ${noContent === 1 ? "it" : "them"} with \`${command}\`, then re-run`;
+    lines.push(
+      `${files(noContent)} withdrawn from the location log ${wasWere(noContent)} not sent, because ${noContent === 1 ? "its" : "their"} content is not in this repository${fetch}.`,
+    );
+  }
+  const unsent = changes.withdrawn - changes.sentAgain - noContent;
+  if (unsent > 0) {
+    lines.push(
+      `${files(unsent)} withdrawn from the location log ${wasWere(unsent)} not sent before the run stopped; re-running sends ${unsent === 1 ? "it" : "them"}${changes.noContentKnown ? "" : `, and any whose content is not in this repository can be fetched with \`git annex get --not --in ${remote}\` first (which ones have none could not be read)`}.`,
+    );
+  }
+  if (changes.registered > 0) {
+    lines.push(
+      `${files(changes.registered)} that the listing showed at ${changes.registered === 1 ? "its" : "their"} declared size ${wasWere(changes.registered)} recorded at the remote without sending.`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * What is true of the location log after a run that could not verify: {@link NOTHING_RETRACTED}
+ * when it changed nothing, and otherwise what it changed, then that the rest is git-annex's record.
+ */
+export function describeLogAfterUnverified(changes: LogChanges, remote: string): string {
+  if (changedNothing(changes)) return NOTHING_RETRACTED;
+  return [
+    ...describeLogChanges(changes, remote),
+    "Otherwise the location log records what git-annex recorded, including any file this run copied.",
+  ].join(" ");
 }
 
 /**
@@ -1130,6 +1198,8 @@ interface PendingCopyOutcome {
   filesSent: number;
   /** Every path git-annex was asked to send, sent or not: what the once-per-run bound counts. */
   attemptedPaths: Set<string>;
+  /** The paths git-annex reported transferring. */
+  sentPaths: Set<string>;
   output: OutputState;
 }
 
@@ -1429,6 +1499,7 @@ async function copyPendingInBatches(args: {
     filesCopied,
     filesSent,
     attemptedPaths,
+    sentPaths,
     output,
   });
 
@@ -1518,7 +1589,7 @@ async function copyPendingInBatches(args: {
     }
   }
 
-  return { success: true, filesCopied, filesSent, attemptedPaths, output };
+  return { success: true, filesCopied, filesSent, attemptedPaths, sentPaths, output };
 }
 
 /**
@@ -1692,12 +1763,28 @@ export async function copyAnnexedToRemote(args: {
     onRenewRetry: args.onRenewRetry,
   };
 
-  // Every file withdrawn from the log so far, for the words of a run that then fails.
+  // What this run changed in the location log, and what it sent, for the words of any outcome.
+  const reconciled: LogReconcile = { wrongSize: 0, absent: 0, registered: 0 };
   const withdrawn = new Set<string>();
+  const withdrawnNoContent = new Set<string>();
+  let noContentKnown = true;
+  const sentPaths = new Set<string>();
+  const changes = (): LogChanges => ({
+    withdrawn: withdrawn.size,
+    sentAgain: [...withdrawn].filter((path) => sentPaths.has(path)).length,
+    noContent: [...withdrawnNoContent].sort(),
+    noContentKnown,
+    registered: reconciled.registered,
+  });
   const unverifiable = (error: string): S3CopyOutcome => ({
     status: "unverifiable",
     error,
-    withdrawn: withdrawn.size,
+    changes: changes(),
+  });
+  const copyFailed = (error: string): S3CopyOutcome => ({
+    status: "copy_failed",
+    error,
+    changes: changes(),
   });
 
   // The keys are read whenever a listing is to be judged (a file can have been annexed since the
@@ -1757,8 +1844,6 @@ export async function copyAnnexedToRemote(args: {
     return inventory;
   };
 
-  const reconciled: LogReconcile = { wrongSize: 0, absent: 0, registered: 0 };
-
   /**
    * Steps 3a and 3b against one complete listing's verdicts, then the log read back. Returns the
    * paths still pending, or the outcome that ends the run. Every write is confirmed from the log
@@ -1796,6 +1881,23 @@ export async function copyAnnexedToRemote(args: {
       return { pending: [...notAt].sort() };
     }
 
+    // Which files about to be withdrawn have no content here: they cannot be sent again, and the
+    // person is told how to fetch them. A question git-annex cannot answer counts as "not here".
+    let notHere: Set<string> | null = null;
+    if (withdraw.size > 0) {
+      try {
+        notHere = await listAnnexedPathsNotAt(absolutePath, "here");
+      } catch {
+        notHere = null;
+      }
+    }
+    const noteWithdrawn = (path: string, why: "wrongSize" | "absent") => {
+      withdrawn.add(path);
+      reconciled[why] += 1;
+      if (notHere === null) noContentKnown = false;
+      else if (notHere.has(path)) withdrawnNoContent.add(path);
+    };
+
     // A listing that would withdraw every record at once looks the same whether the remote lost
     // everything or the listing is of the wrong place (another bucket, environment or prefix).
     // When this repository holds the content of every one of those keys, the same run sends them
@@ -1803,14 +1905,8 @@ export async function copyAnnexedToRemote(args: {
     // does not, a withdrawal on a wrong listing could not be undone by this run: nothing is
     // written. A content question git-annex cannot answer counts as "not here".
     if (withdraw.size > 1 && withdraw.size === recordedKeys.size) {
-      let notHere: Set<string> | null;
-      try {
-        notHere = await listAnnexedPathsNotAt(absolutePath, "here");
-      } catch {
-        notHere = null;
-      }
       const keysNotHere = [...withdraw.values()].filter(
-        (files) => notHere === null || files.some((f) => notHere.has(f.path)),
+        (files) => notHere === null || files.some((f) => notHere?.has(f.path)),
       ).length;
       if (keysNotHere > 0) {
         const allAbsent = [...withdraw.values()].every((files) =>
@@ -1843,11 +1939,20 @@ export async function copyAnnexedToRemote(args: {
     if (withdraw.size > 0) {
       const result = await batchSetKeysAbsent(absolutePath, [...withdraw.keys()], uuid);
       if (result.failed > 0) {
+        // The others did go: the log is read for which, so the words can say so.
+        try {
+          const now = await listAnnexedPathsNotAt(absolutePath, remote);
+          for (const files of withdraw.values()) {
+            for (const { path, why } of files) if (now.has(path)) noteWithdrawn(path, why);
+          }
+        } catch {
+          // The count below still says how many records went.
+        }
+        const others = withdraw.size - result.failed;
         return {
-          outcome: {
-            status: "copy_failed",
-            error: `${result.failed} of ${withdraw.size} records of objects at another size or not at the remote could not be withdrawn from the location log (the log still records ${result.missing[0] ?? "them"}), so they were not sent again`,
-          },
+          outcome: copyFailed(
+            `${result.failed} of ${withdraw.size} records of objects at another size or not at the remote could not be withdrawn from the location log (the log still records ${result.missing[0] ?? "them"}); ${others === 0 ? "no other record was" : `the other ${others} ${others === 1 ? "was" : "were"}`} withdrawn, and nothing was sent again`,
+          ),
         };
       }
     }
@@ -1861,20 +1966,22 @@ export async function copyAnnexedToRemote(args: {
     try {
       after = await listAnnexedPathsNotAt(absolutePath, remote);
     } catch (listError) {
-      return { outcome: { status: "unreadable", error: errorDetail(listError) } };
+      return {
+        outcome: unverifiable(
+          `the location log could not be read after it was reconciled with the listing (${errorDetail(listError)})`,
+        ),
+      };
     }
     for (const files of withdraw.values()) {
       for (const { path, why } of files) {
         if (!after.has(path)) {
           return {
-            outcome: {
-              status: "copy_failed",
-              error: `the location log still records ${displayName(path)} at the remote after its record was withdrawn, so it was not sent again`,
-            },
+            outcome: copyFailed(
+              `the location log still records ${displayName(path)} at the remote after its record was withdrawn, so it was not sent again`,
+            ),
           };
         }
-        withdrawn.add(path);
-        reconciled[why] += 1;
+        noteWithdrawn(path, why);
       }
     }
     for (const paths of register.values()) {
@@ -1941,6 +2048,7 @@ export async function copyAnnexedToRemote(args: {
           total: keysNow.size,
           wrongSize: stillWrong,
           notAtRemote: stillAbsent,
+          changes: changes(),
         };
       }
       if (round > 1 && found.wrongSize.length === 0 && found.notAtRemote.length === 0) {
@@ -2001,6 +2109,7 @@ export async function copyAnnexedToRemote(args: {
         recordedCheckSkipped: skipCheck,
         smallNotAnnexed,
         reconciled: { ...reconciled },
+        withdrawnNoContent: withdrawnNoContent.size,
       });
     }
     const checksRecorded = round === 1 && !skipCheck;
@@ -2015,9 +2124,8 @@ export async function copyAnnexedToRemote(args: {
       jobs: args.jobs,
       credentialSession,
     });
-    if (!copy.success) {
-      return { status: "copy_failed", error: copy.error ?? "Failed to copy to remote" };
-    }
+    for (const path of copy.sentPaths) sentPaths.add(path);
+    if (!copy.success) return copyFailed(copy.error ?? "Failed to copy to remote");
     const keysAfterCopy = await readKeys();
     if ("outcome" in keysAfterCopy) return keysAfterCopy.outcome;
     noteSent(copy.attemptedPaths, keysAfterCopy.keys);
@@ -2037,12 +2145,11 @@ export async function copyAnnexedToRemote(args: {
         batchMaxFiles: args.batchMaxFiles,
         credentialSession,
       });
-      if (!check.success) {
-        return { status: "copy_failed", error: check.error ?? "Failed to check the remote" };
-      }
+      if (!check.success) return copyFailed(check.error ?? "Failed to check the remote");
       resentNow = check.filesSent;
       resent += check.filesSent;
       noteSent(check.sentPaths, keysAfterCopy.keys);
+      for (const path of check.sentPaths) sentPaths.add(path);
       recordedOutput = check.output;
 
       if (recordedNoLocal.length > 0) {
@@ -2053,9 +2160,7 @@ export async function copyAnnexedToRemote(args: {
           jobs: args.jobs,
           credentialSession,
         });
-        if (!holds.success) {
-          return { status: "copy_failed", error: holds.error ?? "Failed to check the remote" };
-        }
+        if (!holds.success) return copyFailed(holds.error ?? "Failed to check the remote");
         // A file the remote lacks is struck from the location log by fsck, so the walk below
         // reports it, and the content is not here to send again. A file fsck could not ask
         // about (an unreachable remote) is NOT struck, so the walk cannot see it: it is
@@ -2113,7 +2218,7 @@ export async function copyAnnexedToRemote(args: {
         notLocal,
         notLocalKnown,
         lostAtRemote: notConfirmed.map((a) => a.file).sort(),
-        withdrawn: missing.filter((p) => withdrawn.has(p)),
+        changes: changes(),
       };
     }
 
@@ -2695,10 +2800,25 @@ export async function transferAnnexedData(args: {
           spinner = null;
         }
         const { wrongSize, absent } = plan.reconciled;
-        if (wrongSize + absent > 0) {
+        const toSend = wrongSize + absent - plan.withdrawnNoContent;
+        const where =
+          wrongSize > 0 && absent > 0
+            ? "at another size or not there"
+            : wrongSize > 0
+              ? "at another size"
+              : "not there";
+        if (toSend > 0) {
           console.log(
             chalk.yellow(
-              `  ${countDataFiles(wrongSize + absent)} recorded at the S3 remote ${wasWere(wrongSize + absent)} ${wrongSize > 0 && absent > 0 ? "at another size or not there" : wrongSize > 0 ? "at another size" : "not there"} in its listing: withdrawn from the location log, to be sent again`,
+              `  ${countDataFiles(toSend)} recorded at the S3 remote ${wasWere(toSend)} ${where} in its listing: withdrawn from the location log, to be sent again`,
+            ),
+          );
+        }
+        if (plan.withdrawnNoContent > 0) {
+          const n = plan.withdrawnNoContent;
+          console.log(
+            chalk.yellow(
+              `  ${countDataFiles(n)} recorded at the S3 remote ${wasWere(n)} ${where} in its listing: withdrawn from the location log, and not sent, because ${n === 1 ? "its" : "their"} content is not in this repository`,
             ),
           );
         }
@@ -2809,13 +2929,16 @@ export async function transferAnnexedData(args: {
     }
     case "copy_failed":
       fail(`S3 upload failed: ${outcome.error}`);
+      for (const line of describeLogChanges(outcome.changes, S3_REMOTE_NAME)) {
+        console.log(chalk.yellow(line));
+      }
       console.log(chalk.yellow("Re-run the same command to resume uploading."));
       return FAIL;
     case "unverifiable":
       fail(`Could not verify the S3 upload: ${outcome.error}`);
       console.log(
         chalk.yellow(
-          `Nothing was marked uploaded. ${outcome.withdrawn > 0 ? describeWithdrawn(outcome.withdrawn) : NOTHING_RETRACTED}`,
+          `Nothing was marked uploaded. ${describeLogAfterUnverified(outcome.changes, S3_REMOTE_NAME)}`,
         ),
       );
       console.log(chalk.yellow("Re-run the same command to retry."));
@@ -2824,6 +2947,9 @@ export async function transferAnnexedData(args: {
       fail(`S3 upload failed the size check: ${sizeCheckFailureHeadline(outcome)}`);
       for (const line of describeSizeCheckFailure(outcome)) console.log(chalk.red(line));
       console.log(chalk.yellow("Nothing was marked uploaded."));
+      for (const line of describeLogChanges(outcome.changes, S3_REMOTE_NAME)) {
+        console.log(chalk.yellow(line));
+      }
       for (const line of sizeCheckFailureAdvice(outcome, progress.dataset_id)) {
         console.log(chalk.yellow(line));
       }
@@ -2833,13 +2959,9 @@ export async function transferAnnexedData(args: {
         `S3 upload incomplete: ${outcome.missing.length} of ${outcome.total} annexed data files are not recorded at the S3 remote`,
       );
       for (const line of previewPaths(outcome.missing)) console.log(chalk.red(line));
-      const out = outcome.withdrawn.length;
-      if (out > 0) {
-        console.log(
-          chalk.red(
-            `${out} of them ${wasWere(out)} withdrawn from the location log in this run: the listing of the remote showed ${out === 1 ? "its object" : "their objects"} at another size or not there.`,
-          ),
-        );
+      // The fetch command for the files that have no content here follows below.
+      for (const line of describeLogChanges(outcome.changes, S3_REMOTE_NAME, { getHint: false })) {
+        console.log(chalk.red(line));
       }
       const lost = outcome.lostAtRemote.length;
       if (lost > 0) {
@@ -3313,23 +3435,33 @@ export async function copyAnnexedForPush(args: {
       return {
         success: false,
         error: `${sizeCheckFailureHeadline(outcome)}:\n${describeSizeCheckFailure(outcome).join("\n")}`,
-        hint: sizeCheckFailureAdvice(outcome, args.datasetId).join(" "),
+        hint: [
+          ...describeLogChanges(outcome.changes, args.remote),
+          ...sizeCheckFailureAdvice(outcome, args.datasetId),
+        ].join(" "),
         kind: "size_check_failed",
       };
     case "unverifiable":
       return {
         success: false,
         error: `Could not verify the copy: ${outcome.error}`,
-        hint: `${outcome.withdrawn > 0 ? describeWithdrawn(outcome.withdrawn) : NOTHING_RETRACTED} Re-run the same command to retry.`,
+        hint: `${describeLogAfterUnverified(outcome.changes, args.remote)} Re-run the same command to retry.`,
         kind: "unverifiable",
+      };
+    case "copy_failed":
+      return {
+        success: false,
+        error: outcome.error,
+        hint: [
+          ...describeLogChanges(outcome.changes, args.remote),
+          "Re-run the same command to retry.",
+        ].join(" "),
       };
     case "incomplete": {
       const shown = previewPaths(outcome.missing).join("\n");
-      const out = outcome.withdrawn.length;
-      const withdrawnNote =
-        out > 0
-          ? `${out} of them ${wasWere(out)} withdrawn from the location log in this run, because the listing of the remote showed ${out === 1 ? "its object" : "their objects"} at another size or not there. `
-          : "";
+      const withdrawnNote = describeLogChanges(outcome.changes, args.remote, { getHint: false })
+        .map((line) => `${line} `)
+        .join("");
       const hint =
         withdrawnNote +
         (outcome.notLocal.length > 0
