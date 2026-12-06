@@ -4131,7 +4131,7 @@ describe("the storing pass in its own invocation (ADR 0148 decision 9, as amende
     expect(derivativesLogLine(pass as DerivativeStorePass, "store")?.level).toBe("error");
   });
 
-  test("an administrator's sync and the daily pass get the same rule: a transient refusal is `later`, never a failed turn (MUTATION: classify only on the storing pass)", async () => {
+  test("an administrator's sync and the daily pass get the same rule: a transient refusal is `later`, never a failed turn (MUTATION: drop the classification)", async () => {
     const env = envOf();
     const [first] = await twoCopyingRows();
     await sql(env, "UPDATE compute_derivatives SET attempts = 4 WHERE key = ?1", first.key);
