@@ -329,8 +329,12 @@ describe("the upload lists the remote unless a fresh stamp covers the same files
     }
     const text = lines.join("\n");
     expect(status).toBe("ok");
-    expect(text).toContain("All 3 data files are recorded at the S3 remote; not checked again");
-    expect(text).toContain("sizes at the remote not listed again");
+    // One sentence, the stamp's reason in it, said once.
+    expect(text).toContain(
+      "All 3 data files are recorded at the S3 remote and were not checked again, because these files and their annex keys passed the size check at this destination within the last 6 hours",
+    );
+    expect(text.split("not checked again").length - 1).toBe(1);
+    expect(text).not.toContain("not listed again");
     expect(text).not.toContain("already at the remote");
     expect(text).not.toContain("already at the S3 remote");
   });

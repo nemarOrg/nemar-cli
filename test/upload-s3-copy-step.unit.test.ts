@@ -1265,11 +1265,13 @@ describe("what the step says", () => {
   test("files a fresh stamp spared from the listing are recorded and not checked again, never 'already at the remote'", () => {
     // No listing was read in this run, so it has no evidence that the objects are there.
     const fresh = formatUploadSummary(8, 0, 0, { sizeCheck: "fresh" });
-    expect(fresh).toBe("All 8 data files are recorded at the S3 remote; not checked again");
+    expect(fresh).toBe(
+      "All 8 data files are recorded at the S3 remote and were not checked again, because these files and their annex keys passed the size check at this destination within the last 6 hours",
+    );
     expect(fresh).not.toContain("already at the remote");
     expect(fresh).not.toContain("already at the S3 remote");
     expect(formatUploadSummary(1, 0, 0, { sizeCheck: "fresh" })).toBe(
-      "The 1 data file is recorded at the S3 remote; not checked again",
+      "The 1 data file is recorded at the S3 remote and was not checked again, because it and its annex key passed the size check at this destination within the last 6 hours",
     );
     // A listing read in this run is what lets the line say the files are there.
     expect(formatUploadSummary(8, 0, 0, { sizeCheck: "listed" })).toBe(

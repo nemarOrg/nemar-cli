@@ -800,8 +800,8 @@ function whyUnknown(state: OutputState): string {
  * already recorded, and the listing the caller states beside this line (`formatSizeCheck`)
  * showed each of them at the size its key declares. When no listing was read because a fresh
  * size-check stamp covered the same files (`sizeCheck` is `fresh`, which only a run with nothing
- * to copy can be), they are said to be recorded at the remote and not checked again: this run
- * has no evidence that they are there.
+ * to copy can be), they are said to be recorded at the remote and not checked again, with the
+ * stamp's reason in the same sentence: this run has no evidence that they are there.
  *
  * It says what was done and no more. "Uploaded" is used only when git-annex reported
  * transferring every file it was given; a count git-annex could not give is said to be
@@ -822,8 +822,8 @@ export function formatUploadSummary(
   if (attempted === 0) {
     if (extras.sizeCheck === "fresh") {
       return total === 1
-        ? "The 1 data file is recorded at the S3 remote; not checked again"
-        : `All ${total} data files are recorded at the S3 remote; not checked again`;
+        ? `The 1 data file is recorded at the S3 remote and was not checked again, because it and its annex key passed the size check at this destination within the last ${SIZE_CHECK_VALID_TEXT}`
+        : `All ${total} data files are recorded at the S3 remote and were not checked again, because these files and their annex keys passed the size check at this destination within the last ${SIZE_CHECK_VALID_TEXT}`;
     }
     return total === 1
       ? "The 1 data file is already at the S3 remote (nothing to copy)"
@@ -1171,13 +1171,12 @@ export interface SizeCheckSummary {
 export const UNSIZED_REASON = "the size check reads no size from the annex key";
 
 /**
- * The size check's part of a success line. Pure; exported for unit tests.
+ * The size check's part of a success line: "" when nothing is annexed, and when a fresh stamp
+ * spared the listing, because `formatUploadSummary` then says so in its own sentence. Pure;
+ * exported for unit tests.
  */
 export function formatSizeCheck(check: SizeCheckSummary): string {
-  if (check.state === "nothing_annexed") return "";
-  if (check.state === "fresh") {
-    return `sizes at the remote not listed again, because these files and their annex keys passed the size check at this destination within the last ${SIZE_CHECK_VALID_TEXT}`;
-  }
+  if (check.state === "nothing_annexed" || check.state === "fresh") return "";
   const files = (n: number) => (n === 1 ? "1 file" : `${n.toLocaleString()} files`);
   const unsized =
     check.unsized > 0 ? `, ${files(check.unsized)} could not be (${UNSIZED_REASON})` : "";
