@@ -42,8 +42,8 @@
  * COLLABORATOR_RECONCILE_MAX_RENEWALS renewal ATTEMPTS: every call of `ensureCollaboratorGrant`
  * counts, whatever it came to, because an attempt can send the PUT and still end as a refusal.
  * Past either bound, or at the first renewal GitHub could not be asked about
- * (`github_unavailable`), the call stops and reports `remaining`, and the same call again
- * continues (stamped datasets sort last). The deadline is checked before each dataset and each
+ * (`github_unavailable`), the call stops and reports `remaining` and `next_after`, and the same
+ * call with `after` set to `next_after` resumes at the first dataset it did not finish. The deadline is checked before each dataset and each
  * renewal; a renewal already started runs to the end of its own 12 s deadline.
  *
  * GitHub requests, with each list on one page: 2 for a dataset's read, 1 for the organization's
@@ -74,6 +74,7 @@ import {
   type CollaboratorGithubState,
   type CollaboratorReconcileGrant,
   type CollaboratorReconcileResponse,
+  collaboratorReconcilePage,
   collaboratorReconcileRequestFields,
   collaboratorReconcileScopeRule,
 } from "../../../../shared/contract/collaborators.js";
@@ -190,7 +191,8 @@ export function registerCollaboratorAdminRoutes(
         .all<{ pk: number; datasetId: string }>()
     ).results;
     const after = body.after;
-    const matching = after === undefined ? all : all.filter((m) => m.datasetId > after);
+    const pkOf = new Map(all.map((m) => [m.datasetId, m.pk]));
+    const ids = [...pkOf.keys()];
 
     const response: CollaboratorReconcileResponse = {
       apply,
@@ -211,15 +213,15 @@ export function registerCollaboratorAdminRoutes(
       stray_invitations: 0,
     };
 
-    const batch = matching.slice(0, limit);
+    const { batch } = collaboratorReconcilePage(ids, after, limit);
     const work = await loadGrantRows(
       db,
-      batch.map((m) => m.pk),
+      batch.map((id) => pkOf.get(id) as number),
     );
     // A dataset of the batch with nothing to read (no repository name, no live collaborator) is
     // finished as it stands; every other one is finished when the loop below says so.
-    const finished = new Set<number>(
-      batch.filter((m) => !work.some((w) => w.target.pk === m.pk)).map((m) => m.pk),
+    const finished = new Set<string>(
+      batch.filter((id) => !work.some((w) => w.target.datasetId === id)),
     );
     let session: ReconcileSession | null = null;
     const stamped: string[] = [];
@@ -243,7 +245,7 @@ export function registerCollaboratorAdminRoutes(
         // Nobody here that GitHub could be asked about: say so, and ask nothing.
         if (!mine.some((row) => row.handle?.trim())) {
           for (const row of mine) response.grants.push(entry(row, null, "no_handle"));
-          finished.add(dataset.pk);
+          finished.add(dataset.datasetId);
           continue;
         }
 
@@ -260,15 +262,42 @@ export function registerCollaboratorAdminRoutes(
         }
 
         const result = await reconcileGrantRows(db, session, dataset, rows, { apply });
+        if (!result.available && session.deadline.aborted) {
+          // The call's own deadline cut the read short: that is not GitHub being unreadable, and
+          // the dataset is not finished, so the next call reads it.
+          for (const row of mine) response.grants.push(entry(row, null, "not_reached"));
+          response.stopped = "deadline";
+          break;
+        }
         if (!result.available) {
           console.error(`${TAG} admin: ${dataset.datasetId} unavailable (${result.detail})`);
           response.unavailable.push(dataset.datasetId);
           for (const row of mine) response.grants.push(entry(row, null, "github_unavailable"));
-          finished.add(dataset.pk);
+          finished.add(dataset.datasetId);
           continue;
         }
         if (apply) stamped.push(dataset.datasetId);
         response.stray_invitations += result.strayInvitations;
+
+        // The organization's owners could not be read, so a grant GitHub shows nowhere cannot be
+        // called `absent` (an owner has access without being listed). That is GitHub unavailable
+        // for this call: stop with the dataset unfinished, so the next call reads it again.
+        const ownersUnread = mine.some(
+          (row) =>
+            result.findings.find((f) => f.userId === row.userId)?.undetermined ===
+            "owners_unavailable",
+        );
+        if (ownersUnread) {
+          console.error(`${TAG} admin: the organization's owners could not be read; stopping`);
+          for (const row of mine) {
+            const state = result.findings.find((f) => f.userId === row.userId)?.state ?? null;
+            response.grants.push(
+              entry(row, state, state === null ? "undetermined" : apply ? "stamped" : "read"),
+            );
+          }
+          response.stopped = "github_unavailable";
+          break;
+        }
 
         let withoutPush = false;
         let finishedHere = true;
@@ -345,21 +374,15 @@ export function registerCollaboratorAdminRoutes(
           response.accepted_without_push.count++;
           response.accepted_without_push.dataset_ids.push(dataset.datasetId);
         }
-        if (finishedHere) finished.add(dataset.pk);
+        if (finishedHere) finished.add(dataset.datasetId);
       }
     } catch (e) {
       failed = true;
       throw e;
     } finally {
-      // The finished datasets are a prefix of the batch: the loop stops at the first it cannot finish.
-      let passed = 0;
-      for (const m of batch) {
-        if (!finished.has(m.pk)) break;
-        passed++;
-      }
-      response.remaining = matching.length - passed;
-      const last = passed > 0 ? batch[passed - 1]?.datasetId : after;
-      response.next_after = response.remaining > 0 ? (last ?? null) : null;
+      const page = collaboratorReconcilePage(ids, after, limit, finished);
+      response.remaining = page.remaining;
+      response.next_after = page.next_after;
       // In a `finally`: a call that throws after earlier datasets were stamped or renewed still
       // leaves the record of what it did, and that it ended in an error.
       if (apply) {

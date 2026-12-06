@@ -231,13 +231,13 @@ export type CollaboratorReconcileOutcome = (typeof COLLABORATOR_RECONCILE_OUTCOM
 
 /**
  * The outcomes that leave a grant settled: read or recorded as GitHub shows it, or renewed, or an
- * invitation already open or accepted. A pass is clean only when every grant it reported has one
- * of these.
+ * invitation already open or accepted. A batch is clean only when every grant it reported has one
+ * of these, so a clean batch leaves nothing to send. `would_renew` is therefore unsettled: a dry run
+ * with `reinvite` that finds work to do is not clean.
  */
 export const COLLABORATOR_RECONCILE_SETTLED_OUTCOMES = [
   "read",
   "stamped",
-  "would_renew",
   "sent",
   "resent",
   "still_pending",
@@ -249,6 +249,7 @@ export const COLLABORATOR_RECONCILE_SETTLED_OUTCOMES = [
  * outcome is in exactly one of the two lists; a test holds that.
  */
 export const COLLABORATOR_RECONCILE_UNSETTLED_OUTCOMES = [
+  "would_renew",
   "no_handle",
   "undetermined",
   "not_reached",
@@ -260,6 +261,31 @@ export const COLLABORATOR_RECONCILE_UNSETTLED_OUTCOMES = [
   "github_handle_changed",
   "user_no_github",
 ] as const satisfies readonly CollaboratorReconcileOutcome[];
+
+/**
+ * The one statement of the reconcile's paging rule, used by the route and by the tests that stand in
+ * for it. The matching dataset ids are taken in ascending order (JavaScript string order, which is
+ * SQLite's BINARY order for these ids); the batch is the first `limit` of them after `after`. Once
+ * the call has worked, `finished` names the datasets of the batch it finished: only the unbroken
+ * prefix of finished datasets counts, so the cursor never passes a dataset the call did not finish.
+ * `remaining` is the number of matching datasets after that prefix, and `next_after` the last id of
+ * the prefix (or `after` when the prefix is empty), null when nothing remains.
+ */
+export function collaboratorReconcilePage(
+  ids: readonly string[],
+  after: string | undefined,
+  limit: number,
+  finished: ReadonlySet<string> = new Set(),
+): { batch: string[]; remaining: number; next_after: string | null } {
+  const ordered = [...ids].sort();
+  const matching = after === undefined ? ordered : ordered.filter((id) => id > after);
+  const batch = matching.slice(0, limit);
+  let passed = 0;
+  while (passed < batch.length && finished.has(batch[passed] as string)) passed++;
+  const remaining = matching.length - passed;
+  const last = passed > 0 ? batch[passed - 1] : after;
+  return { batch, remaining, next_after: remaining > 0 ? (last ?? null) : null };
+}
 
 export const collaboratorReconcileGrantSchema = z.object({
   dataset_id: z.string(),
