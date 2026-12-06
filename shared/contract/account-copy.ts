@@ -49,6 +49,9 @@
  *   and both clients prefer the backend's sentence wherever it sent one. What
  *   this file renders is the `missing` LIST under such a refusal, which is the
  *   half the two surfaces have to agree on.
+ *   The `collaborator.invite.` and `claim.` families are the exception: the
+ *   backend answers with these very sentences, because the website page and
+ *   the CLI both show the outcome and a second wording would drift.
  * - **Anchors and hrefs.** Website routing, and the CLI has nothing to mirror
  *   them with; `website/src/lib/profile-gaps.ts` owns them.
  * - **Admin status vocabulary.** Those name lifecycle rows for an operator,
@@ -583,49 +586,69 @@ export const ACCOUNT_COPY = {
   // What GitHub says about a collaborator (#2196). A grant is the dataset
   // owner's decision and lives in NEMAR; these name what GitHub confirmed about
   // the repository invitation behind it, one phrase per state, shown beside the
-  // collaborator's row. `unchecked` is its own state: GitHub not having been
-  // read yet is neither "accepted" nor "absent".
+  // collaborator's row (labels, so no period). `unchecked` is its own state:
+  // GitHub not having been read yet is neither "has access" nor "absent".
   // -------------------------------------------------------------------------
-  "collaborator.github.accepted": "Accepted on GitHub",
+  "collaborator.github.accepted": "Has access on GitHub",
   "collaborator.github.pending": "Invited on GitHub on {date}; not accepted yet",
   "collaborator.github.expired": "The GitHub invitation expired; invite again to send a new one",
   "collaborator.github.absent":
     "GitHub shows no invitation and no access; invite again or remove this collaborator",
   "collaborator.github.unchecked": "Not checked against GitHub yet",
   "collaborator.github.no_handle":
-    "This person has not linked a GitHub account, so there is nothing to invite on GitHub",
+    "This person has no GitHub handle on their profile, so there is nothing to invite on GitHub",
+  // One line under the list when GitHub could not be read for it: the states shown are the stored
+  // ones, which is not the same as their being current.
+  "collaborator.github.stale_note":
+    "GitHub could not be reached; these states are from the last check.",
   // What an invite (or a repeated invite) did, one sentence per outcome. Each
   // says whether anything was sent, because GitHub mails the invitee and the
-  // owner needs to know whether that happened.
-  "collaborator.invite.sent": "GitHub sent this collaborator an invitation.",
+  // owner needs to know whether that happened. `github_unavailable` (GitHub
+  // could not be asked) is kept apart from `github_refused` (GitHub answered
+  // no): only the first is worth an immediate retry.
+  "collaborator.invite.sent": "This collaborator was invited on GitHub.",
   "collaborator.invite.resent":
     "The earlier GitHub invitation had expired or was missing, so a new one was sent.",
   "collaborator.invite.still_pending":
     "An invitation sent on {date} is still open on GitHub; nothing new was sent.",
   "collaborator.invite.already_accepted":
-    "This collaborator has already accepted on GitHub; nothing was sent.",
+    "This collaborator already has access on GitHub; nothing was sent.",
+  "collaborator.invite.github_unavailable":
+    "GitHub could not be reached, so nothing was sent or changed. Try again later.",
   "collaborator.invite.github_refused":
-    "GitHub did not accept the invitation, so nothing was recorded. Try again later.",
+    "GitHub refused the request to invite this collaborator, so nothing new was recorded.",
   "collaborator.invite.handle_not_found":
-    "GitHub knows no account by the username on this person’s profile. Ask them to update their GitHub username in Settings.",
+    "GitHub has no account with the handle on this person’s profile. Ask them to correct their GitHub handle in Settings.",
+  "collaborator.invite.handle_changed":
+    "The GitHub handle on this person’s profile now belongs to a different GitHub account, so nothing was sent. Ask them to correct their GitHub handle in Settings.",
+  // The refusal for an invitee with no handle at all. The same fact as the
+  // `collaborator.github.no_handle` label, as a full sentence for a response.
+  "collaborator.invite.no_handle":
+    "This person has no GitHub handle on their profile, so there is nothing to invite on GitHub. Ask them to add one in Settings.",
 
   // -------------------------------------------------------------------------
   // Recovering an existing account by the ORCID iD it lists (#2691). `{label}`
   // is the MASKED form of the account's address, as the route returns it; no
   // sentence here ever carries a full address. The support address is written
-  // out (rule 1) and `backend/test/identity-refusals-route.test.ts` asserts it is the one the
-  // backend's mail names.
+  // out (rule 1) and `backend/test/identity-refusals-route.test.ts` asserts it
+  // is the one the backend's mail names. `claim.unavailable` and
+  // `claim.ambiguous` say why; `claim.contact_support` is the neutral sentence
+  // for a surface that does not know the cause.
   // -------------------------------------------------------------------------
   "claim.offer":
-    "This ORCID iD is listed on an existing NEMAR account. We can send a code to that account’s address, {label}, to finish linking it.",
+    "This ORCID iD is listed on an existing NEMAR account. We can send a code to that account’s address, {label}, to finish linking your ORCID iD.",
   "claim.code_sent": "We sent a code to {label}. Enter it to finish linking your ORCID iD.",
+  "claim.code_incorrect": "That code is not correct. Attempts left: {count}.",
+  "claim.too_many": "Too many codes were requested. Wait a few minutes, then try again.",
   "claim.completed": "Your ORCID iD is now linked to this account. Sign in with ORCID from now on.",
   "claim.expired":
     "This request expired or the account changed. Sign in with ORCID again to start over.",
   "claim.unavailable":
-    "This account cannot be recovered here. Write to support@nemar.org from the account’s address and an administrator will help.",
+    "This account cannot be recovered here. Write to support@nemar.org from the account’s address and an admin will help.",
   "claim.ambiguous":
-    "More than one NEMAR account lists this ORCID iD. Write to support@nemar.org and an administrator will help.",
+    "More than one NEMAR account lists this ORCID iD. Write to support@nemar.org and an admin will help.",
+  "claim.contact_support":
+    "This could not be finished here. Write to support@nemar.org from the account’s address and an admin will help.",
 
   // ===========================================================================
   // CLI-ONLY (`cli.` prefix). The website has no surface for these and its
@@ -691,9 +714,27 @@ export const ACCOUNT_COPY = {
   // the existing account can link the iD directly. The website has no terminal to send anyone to.
   "cli.claim.key_holder_hint":
     "On a machine where this account still has an API key, run `nemar auth profile orcid link`.",
-  // Printed where the CLI shows a person's own pending GitHub invitations (#2196).
+  // What `nemar auth login` says about the browser half of the same recovery: the offer of a code
+  // is made by the sign-in page, so the terminal can only point at it.
+  "cli.claim.page_offer_hint":
+    "If the sign-in page says your ORCID iD already belongs to a NEMAR account, follow its offer of a code to finish linking it.",
+  // Printed to the INVITEE, under their own list of pending GitHub invitations (#2196).
   "cli.collaborator.accept_hint":
     "Run `nemar dataset invitations --accept` to accept pending invitations.",
+  // Printed to the dataset OWNER after an invitation was sent: the accepting is the other person's.
+  "cli.collaborator.invitee_hint":
+    "The collaborator accepts from GitHub’s email, or with `nemar dataset invitations --accept`.",
+  // The invitee's own list (`nemar dataset invitations`). The expired sentence is not
+  // `collaborator.github.expired`: that one tells an owner to invite again, and the invitee cannot.
+  "cli.collaborator.invitations.none": "You have no pending dataset invitations on GitHub.",
+  "cli.collaborator.invitations.expired":
+    "This invitation expired; ask the dataset owner to invite you again.",
+  "cli.collaborator.invitations.accepted": "Accepted on GitHub.",
+  "cli.collaborator.invitations.accept_failed":
+    "GitHub did not accept this invitation; nothing changed. Try again later.",
+  // The one line `nemar dataset uninvite` prints. It says nothing about the GitHub invitation:
+  // canceling that is best-effort, and this sentence only promises what the route recorded.
+  "cli.collaborator.removed": "This collaborator was removed from the dataset.",
 } as const;
 
 export type AccountCopyKey = keyof typeof ACCOUNT_COPY;
