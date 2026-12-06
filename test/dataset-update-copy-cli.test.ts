@@ -356,12 +356,13 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     const prsBefore = prCreates().length;
     const trafficBefore = s3Traffic();
     const r = await update(out);
+    // The gh stub's log: no pull request was asked for.
+    expect(prCreates(), r.log).toHaveLength(prsBefore);
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain("The upload credentials could not be obtained.");
     expect(r.log).toContain("so trying again is safe");
     expect(r.log).toContain(`The update is committed on branch ${BRANCH}`);
     expect(s3Traffic()).toBe(trafficBefore);
-    expect(prCreates()).toHaveLength(prsBefore);
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
   }, 240_000);
 
@@ -378,11 +379,12 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     } finally {
       standin.clearFaults();
     }
+    // The gh stub's log: no pull request was asked for.
+    expect(prCreates(), r.log).toHaveLength(prsBefore);
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain("S3 push failed");
     expect(r.log).toContain("Nothing was pushed to GitHub.");
     expect(r.log).toContain(`The update is committed on branch ${BRANCH}`);
-    expect(prCreates()).toHaveLength(prsBefore);
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
 
     // Running the update again finds nothing to do; the command the message names finishes it.
@@ -448,10 +450,11 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     const annexBefore = await originRef(bare, "refs/heads/git-annex");
     const prsBefore = prCreates().length;
     const r = await update(out);
+    // The gh stub's log: no pull request was asked for.
+    expect(prCreates(), r.log).toHaveLength(prsBefore);
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain("Branch pushed, but the git-annex branch was not");
     expect(r.log).toContain("The S3 copies are not recorded on GitHub yet");
-    expect(prCreates()).toHaveLength(prsBefore);
     expect(await originRef(bare, "refs/heads/git-annex")).toBe(annexBefore);
   }, 240_000);
 });
