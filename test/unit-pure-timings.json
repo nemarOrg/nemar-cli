@@ -860,6 +860,7 @@
     "test/dataset-screen.test.ts": 12499,
     "test/dataset-self-service.unit.test.ts": 11,
     "test/dataset-summary-text.test.ts": 291,
+    "test/dataset-update-copy-cli.test.ts": 29000,
     "test/dataset-workflow-parity.test.ts": 4,
     "test/datasets-route-inventory.unit.test.ts": 27,
     "test/datasets-search.unit.test.ts": 21,
