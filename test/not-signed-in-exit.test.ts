@@ -16,8 +16,9 @@
  * with its own text and without even the notices read, and this change must not alter that.
  *
  * Mutation checks: restore the old body of `requireAuth` in `src/commands/admin.ts` (the users,
- * dataset and rework rows exit 0); drop `process.exitCode = 1` from `requireSignedIn` (every row
- * that goes through it exits 0); drop `markReportedExit()` there (the hint appears).
+ * dataset and rework rows exit 0); drop `process.exitCode = 1` from `requireSignedIn` (those rows
+ * and the sandbox rows exit 0; the `pr-reviews` and `notice` rows stay at 1 because their call
+ * sites call `process.exit(1)` themselves); drop `markReportedExit()` there (the hint appears).
  *
  * CI TIER: process. It spawns the CLI and listens on a loopback port.
  */
