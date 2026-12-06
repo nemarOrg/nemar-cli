@@ -702,7 +702,9 @@ describe("profile GitHub collisions", () => {
     const body = (await res.json()) as { error: string; code: string; message: string };
     expect(body.error).toBe("github_in_use");
     expect(body.code).toBe("github_in_use");
-    expect(body.message).toContain("nemar.org/settings");
+    expect(body.message).toBe(IDENTITY_CONFLICT_MESSAGES.github_in_use);
+    expect(body.message).toContain("support@nemar.org");
+    expect(body.message).not.toContain("Sign in to that account");
   });
 
   test("a handle claimed mid-write is still github_in_use, not a 500", async () => {
@@ -825,7 +827,7 @@ describe("email change refuses a target another account holds", () => {
 });
 
 describe("the support address a refusal or an account sentence names", () => {
-  test("a sentence that names an address names the support address the backend mails from", () => {
+  test("a sentence that names an address names the backend's support address", () => {
     // The account copy table forbids interpolating the address, so this is what keeps the written-out literal
     // honest: the only address a sentence may carry is the one the backend's own mail falls back
     // to. It also holds the line that no sentence carries a person's address.
@@ -844,8 +846,10 @@ describe("the support address a refusal or an account sentence names", () => {
     );
     expect(named.map(({ key }) => key).sort()).toEqual([
       "claim.ambiguous",
+      "claim.contact_support",
       "claim.unavailable",
       "identity:email_in_use",
+      "identity:github_in_use",
       "identity:orcid_already_linked",
       "identity:orcid_in_use",
     ]);
