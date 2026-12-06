@@ -509,6 +509,24 @@ describe("daily heartbeat check", () => {
     expect(later.jobs.find(({ entry }) => entry.id === "nightly-tests")?.status).toBe("late");
   });
 
+  test("a redirect is not followed: a redirected read is unreadable and a redirected issue list fails the check", async () => {
+    const elsewhere = `${server.url.origin}/elsewhere`;
+    const redirect = () => new Response(null, { status: 302, headers: { Location: elsewhere } });
+    overrides.set("/elsewhere", Response.json({ state: "active" }));
+    overrides.set(NIGHTLY, redirect());
+    const result = await check();
+    expect(result.jobs.find(({ entry }) => entry.id === "nightly-tests")?.status).toBe(
+      "unreadable",
+    );
+
+    overrides.set("/elsewhere", Response.json([]));
+    overrides.set(TRACKING_ISSUES, redirect());
+    await expect(check(NEXT_NOON)).rejects.toThrow(
+      "Heartbeat tracking issue request failed (HTTP 302)",
+    );
+    expect(requests.some(({ path }) => path === "/elsewhere")).toBe(false);
+  });
+
   test("retries public reads once without courtesy auth", async () => {
     overrides.set(NIGHTLY, (authorized) =>
       authorized ? new Response(null, { status: 404 }) : Response.json({ state: "active" }),
