@@ -1262,6 +1262,21 @@ describe("what the step says", () => {
     }
   });
 
+  test("files a fresh stamp spared from the listing are recorded and not checked again, never 'already at the remote'", () => {
+    // No listing was read in this run, so it has no evidence that the objects are there.
+    const fresh = formatUploadSummary(8, 0, 0, { sizeCheck: "fresh" });
+    expect(fresh).toBe("All 8 data files are recorded at the S3 remote; not checked again");
+    expect(fresh).not.toContain("already at the remote");
+    expect(fresh).not.toContain("already at the S3 remote");
+    expect(formatUploadSummary(1, 0, 0, { sizeCheck: "fresh" })).toBe(
+      "The 1 data file is recorded at the S3 remote; not checked again",
+    );
+    // A listing read in this run is what lets the line say the files are there.
+    expect(formatUploadSummary(8, 0, 0, { sizeCheck: "listed" })).toBe(
+      "All 8 data files are already at the S3 remote (nothing to copy)",
+    );
+  });
+
   test("output git-annex printed that was not understood is never rounded to the good case", () => {
     expect(formatUploadSummary(3, 3, 0, { output: "unrecognized" })).toBe(
       "3 data files not yet recorded at the S3 remote were copied (git-annex's output was not recognized, so how many it transferred is unknown; the location log is what shows them recorded); all recorded at the remote",

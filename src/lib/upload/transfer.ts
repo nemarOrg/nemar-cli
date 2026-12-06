@@ -777,6 +777,12 @@ export interface UploadSummaryExtras {
   sent?: number;
   /** How much of git-annex's output for the files sent as new could be used; default `understood`. */
   output?: OutputState;
+  /**
+   * The size check's state (`SizeCheckSummary.state`). `fresh` means no listing was read in this
+   * run, so the files already recorded are said to be recorded and not checked again, never to
+   * be at the remote. Default `listed`.
+   */
+  sizeCheck?: SizeCheckSummary["state"];
 }
 
 /** Why a count git-annex printed cannot be trusted, in words. */
@@ -792,7 +798,10 @@ function whyUnknown(state: OutputState): string {
  * `attempted` were not recorded before this run and were copied, and `confirmed` of those
  * were reported as successful copies by git-annex. The rest, `total - attempted`, were
  * already recorded, and the listing the caller states beside this line (`formatSizeCheck`)
- * showed each of them at the size its key declares.
+ * showed each of them at the size its key declares. When no listing was read because a fresh
+ * size-check stamp covered the same files (`sizeCheck` is `fresh`, which only a run with nothing
+ * to copy can be), they are said to be recorded at the remote and not checked again: this run
+ * has no evidence that they are there.
  *
  * It says what was done and no more. "Uploaded" is used only when git-annex reported
  * transferring every file it was given; a count git-annex could not give is said to be
@@ -811,6 +820,11 @@ export function formatUploadSummary(
   const recorded = Math.max(0, total - attempted);
 
   if (attempted === 0) {
+    if (extras.sizeCheck === "fresh") {
+      return total === 1
+        ? "The 1 data file is recorded at the S3 remote; not checked again"
+        : `All ${total} data files are recorded at the S3 remote; not checked again`;
+    }
     return total === 1
       ? "The 1 data file is already at the S3 remote (nothing to copy)"
       : `All ${total} data files are already at the S3 remote (nothing to copy)`;
@@ -2802,6 +2816,7 @@ export async function transferAnnexedData(args: {
   const copySummary = formatUploadSummary(outcome.total, outcome.attempted, outcome.confirmed, {
     sent: outcome.sent,
     output: outcome.output,
+    sizeCheck: outcome.sizeCheck.state,
   });
   const summary = sizeLine ? `${copySummary}; ${sizeLine}` : copySummary;
   // A summary that says something is unknown is a warning, not a success line.
