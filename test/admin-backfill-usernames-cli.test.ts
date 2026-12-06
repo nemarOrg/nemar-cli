@@ -78,6 +78,10 @@ const DRY_RUN_REPLY = {
   ],
 };
 
+/** Tokens only the removed mail output printed (`verify_sent=`, `[verify: sent]`,
+ *  `verify failed`, `re-sent`, `would send`). Fixture addresses cannot match. */
+const REMOVED_MAIL_OUTPUT = /verify[:_ ]|re-sent|would send/i;
+
 let configDir: string;
 
 function seedAuthenticatedConfig(): void {
@@ -160,8 +164,10 @@ describe("nemar admin users backfill-usernames", () => {
       expect(server.bodies[0]).toMatchObject({ apply: true });
       expect(result.stdout).not.toContain("DRY RUN");
       expect(result.stdout).toContain("assigned   id 21 <ada@example.org>: alovelace");
-      // The command sends no mail, so nothing it prints talks about one.
-      expect(result.stdout).not.toMatch(/verif|mail|sent/i);
+      // The command sends no mail, so none of the removed mail output is
+      // printed: the verify summary columns, the per-row suffix, the retry list.
+      expect(result.stdout).not.toMatch(REMOVED_MAIL_OUTPUT);
+      expect(result.stderr).not.toContain("older than this CLI");
     } finally {
       server.stop();
     }
@@ -313,11 +319,11 @@ describe("nemar admin users backfill-usernames", () => {
     }
   });
 
-  test("verify fields from an older backend neither print nor fail the run", async () => {
-    // A backend from before the command stopped mailing still answers with
-    // verify counters and a retry list. They describe mail this CLI no longer
-    // reports on, so they must not turn a finished batch into exit 1 or leak
-    // into the summary.
+  test("an older backend that mailed is named in a warning, and the run still exits 0", async () => {
+    // A backend from before the command stopped mailing still sends codes and
+    // reports them in verify counters and a retry list. This CLI does not
+    // print those columns, so without the warning an operator would read a
+    // run that mailed people as one that did not.
     seedAuthenticatedConfig();
     const server = startServer({
       ...DRY_RUN_REPLY,
@@ -325,18 +331,41 @@ describe("nemar admin users backfill-usernames", () => {
       assigned: 2,
       would_assign: 0,
       remaining: 0,
-      verify_sent: 1,
+      verify_sent: 3,
       verify_failed: 1,
-      verify_rate_limited: 1,
+      verify_rate_limited: 0,
       verify_retried: 1,
-      verify_retries: [{ id: 31, email: "retried@example.org", verify: "failed" }],
-      results: DRY_RUN_REPLY.results.map((r) => ({ ...r, outcome: "assigned", verify: "failed" })),
+      verify_retries: [{ id: 31, email: "retried@example.org", verify: "sent" }],
+      results: DRY_RUN_REPLY.results.map((r) => ({ ...r, outcome: "assigned", verify: "sent" })),
     });
     try {
       const result = await runCli(["admin", "users", "backfill-usernames", "--apply"], server.url);
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).not.toMatch(/verif/i);
-      expect(result.stdout).not.toContain("retried@example.org");
+      expect(result.stderr).toContain(
+        "Warning: this server is older than this CLI and still mails accounts: it sent 3 verification messages during this run.",
+      );
+      expect(result.stdout).not.toMatch(REMOVED_MAIL_OUTPUT);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("an older backend's verify fields at zero or empty raise no warning", async () => {
+    seedAuthenticatedConfig();
+    const server = startServer({
+      ...DRY_RUN_REPLY,
+      verify_sent: 0,
+      verify_failed: 0,
+      verify_rate_limited: 0,
+      verify_skipped_fence: 0,
+      verify_retried: 0,
+      verify_retries: [],
+    });
+    try {
+      const result = await runCli(["admin", "users", "backfill-usernames"], server.url);
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).not.toContain("older than this CLI");
+      expect(result.stdout).not.toMatch(REMOVED_MAIL_OUTPUT);
     } finally {
       server.stop();
     }

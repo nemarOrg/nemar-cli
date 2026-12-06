@@ -10443,6 +10443,23 @@ importCommand.addCommand(importHeldCommand);
 // It reads the account's researcher name; an account with none is reported, never guessed at.
 // ============================================================================
 
+/**
+ * Verification messages an older backend says it sent during this run, or
+ * null when the response carries no sign of that mail. The current backend
+ * sends none and answers with no `verify_*` field; a backend from before that
+ * still mails and reports it in `verify_*` counters and `verify_retries`, which
+ * this CLI's response type no longer declares, hence the untyped read.
+ */
+function olderBackendVerifyMail(res: BackfillUsernamesResponse): number | null {
+  const raw = res as unknown as Record<string, unknown>;
+  const counted = Object.entries(raw).some(
+    ([key, value]) => key.startsWith("verify_") && typeof value === "number" && value > 0,
+  );
+  const retries = Array.isArray(raw.verify_retries) && raw.verify_retries.length > 0;
+  if (!counted && !retries) return null;
+  return typeof raw.verify_sent === "number" ? raw.verify_sent : 0;
+}
+
 const backfillUsernamesCommand = new Command("backfill-usernames").description(
   "Give username-less accounts a username from their name (dry run by default)",
 );
@@ -10491,6 +10508,17 @@ backfillUsernamesCommand
       res.remaining === null
     ) {
       process.exitCode = 1;
+    }
+
+    // Not an exit-code term: the batch itself is unaffected. On stderr so it is
+    // seen in both output modes and leaves the --json stdout parseable.
+    const olderBackendSent = olderBackendVerifyMail(res);
+    if (olderBackendSent !== null) {
+      console.error(
+        chalk.yellow(
+          `Warning: this server is older than this CLI and still mails accounts: it sent ${olderBackendSent} verification message${olderBackendSent === 1 ? "" : "s"} during this run.`,
+        ),
+      );
     }
 
     if (options.json) {
