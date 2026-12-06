@@ -46,7 +46,7 @@ a daily check reports any job that is late or failing within a day.
   a GitHub workflow or a host line gets the larger of 2 hours and a quarter of its cadence.
 - **Three sources.**
   *Worker:* `heartbeatHandlers` wraps the scheduled handler inside the D1 guard;
-  each tick writes its row and its trigger's heartbeat (`tick-30m`, `tick-daily`, `tick-mesh`, `tick-import-release`, `tick-derivative-store`) at its start, without waiting for that write before the jobs run,
+  each tick writes its row and its trigger's heartbeat (`tick-30m`, `tick-daily`, `tick-mesh`, `tick-import-release`) at its start, without waiting for that write before the jobs run,
   each job's call is `beat("<id>", () => job(env))`, which returns the job's own promise unchanged and upserts the job's row in one statement when it settles,
   and the tick's row is completed once every job has settled.
   A failed ledger write is logged and changes no job's outcome.
@@ -121,7 +121,12 @@ The derivative store's storing pass has a trigger of its own, `* * * * *`, produ
 No rule of this ADR changes.
 Its trigger heartbeat is `tick-derivative-store` and its one job is `compute-derivatives-store`; the entry `compute-derivatives-tick` left the registry, and its row stays in `job_heartbeats`, read by nothing.
 Both are due every minute with the grace of a 30-minute job, 90 minutes, which the registry gives every Worker job due at least that often.
-Every pass reports, an idle one too, so a pass that stops is late after 91 minutes and reported by the next daily check.
+The trigger's heartbeat is written on every tick, as every trigger's is, so `tick-derivative-store` joins the four this ADR's text names.
+The job reports `ok` for an idle pass and for a pass that made progress.
+A pass that had work and made no progress (nothing copied, stored or failed, and either a stop by D1 or by the copy endpoint, or a row still pending) returns `BEAT_SKIPPED` and leaves the job's row as it was, so after 91 minutes of such passes the daily check reads the job `late` on the tracking issue.
+A stall is not reported `failed`: one D1 refusal at the moment of the check would open the issue.
+A pass that D1 stopped returns before it reads the backlog, so it never writes the `store_backlog` warning; its line's `d1` and, after 91 minutes, the `late` job say so.
+A pass that the copy endpoint stopped still reads the backlog, and its line says by what (`s3=`).
 
 **What it costs the ledger.**
 The trigger writes 1,440 tick rows a day, so `scheduled_tick_runs` holds about 21,500 rows under its 14-day prune, where production's four earlier triggers write 98 a day and about 1,400 in all (migration 0184's comment says about 700, from before the release sweep's trigger).

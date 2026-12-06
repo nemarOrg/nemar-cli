@@ -101,11 +101,22 @@ A floor product also takes many passes to become `stored` (the store copies at m
 
 Decision 9's verdict stands: beside the daily pass, a bounded storing pass, production only and self-fenced, with its progress in D1.
 What changes is where it runs and its bounds.
-It no longer rides the 30-minute tick: it has a cron expression of its own, `* * * * *`, and its branch of `scheduled()` returns before every other job, so it shares its allowances with nothing (10,000 subrequests and 1,000 D1 queries an invocation, 15 minutes, on Workers Paid).
+It no longer rides the 30-minute tick: it has a cron expression of its own, `* * * * *`, and its branch of `scheduled()` returns before every other job, so it shares its allowances with nothing (on Workers Paid: 10,000 subrequests and 1,000 D1 queries an invocation; Cloudflare's limits page gives a scheduled Worker a maximum wall time of 15 minutes an invocation, and, for a Cron Trigger with an interval under one hour, 5 minutes of CPU time at the most with a default of 30 seconds, which applies here because the Worker sets no `[limits]`; the pass relies on neither figure but on its own deadlines, no copy started after 50 seconds and a copy given up after 30, so a pass ends within about 80 seconds of its start and spends that time waiting on D1 and R2, not on CPU).
 Each pass first brings up to 10 open stamps up to date (`syncPipelineStamps`), which until now only an administrator's read or dispatch did; then it keys at most 10 stamps, works on at most 20 copying rows and copies at most 150 objects, one after another, starting no stamp after 20 seconds and no copy after 50.
 By its own count a pass makes at most 1,500 subrequests and 650 D1 statements, each held by a test and checked against a measured pass; the 650 is under the 800 at which the heartbeat ledger reports a tick (ADR 0161).
-Rows of the registry's current recipe versions take their turns before any other row.
-It reports to the heartbeat ledger on every pass, as `compute-derivatives-store` on the trigger `tick-derivative-store`.
+Rows of the registry's current recipe versions are finished oldest first; a refused row goes last.
+A row of a version the registry has moved past gets a turn only when no current row uses up the pass, so a superseded parent can wait behind the whole current backlog; ageing such a row belongs to the later queue design.
+It reports to the heartbeat ledger as `compute-derivatives-store` on the trigger `tick-derivative-store`: an idle pass and a pass that made progress report, a stalled one does not (below).
+
+**A refused copy.**
+A refusal that may be the endpoint's or the key pair's stops the pass and fails no row; any other fails it after five turns and 24 hours, if another row was stored since.
+A failed row's objects stand one day, replacing decision 9's deletion.
+The endpoint's refusals are a copy with no HTTP status, 401, 403 (a rotated key pair refuses every row), 408, 429, every status from 500, a copy the binding cannot see, and a throw; the row records since when and by what (`retry_since`, `retry_cause`, migration `0187_compute_derivatives_retry.sql`), and no turn is counted.
+Why: the five-turn limit was counted in turns, and a turn is now a minute, so about five minutes of an endpoint's errors would have failed every copying row and deleted its objects.
+A source object that is gone still fails its row at once (`source_missing`), and an administrator's sync follows the same rule, because it runs the same code.
+
+**A stalled pass.**
+A pass that had work and made no progress (nothing copied, stored or failed, and either a stop or a row still pending) leaves the job's heartbeat as it was, so a store stalled for 91 minutes reads `late` at the next daily check (ADR 0161, the amendment of the same date).
 
 **A briefly unavailable D1.**
 A statement D1 refuses for a reason that passes (an export, a reset, an overload) stops the pass where it is and is counted `later`: no failed turn is counted against a row, in this pass, the daily pass or an administrator's sync.
@@ -125,4 +136,4 @@ This ADR is still `proposed`, and decision 9's verdict stands with another place
 The decision that replaces the pass's engine is a new ADR (card ST2), which supersedes decision 9 whole.
 
 **Receipts.**
-`backend/src/services/compute-derivatives.ts` (`runComputeDerivativesStoreCron`, `DERIVATIVE_STORE_CRON`, `derivativeStoreWorstCase`, `derivativeStoreWorstCaseD1`, which replace `runComputeDerivativesTickCron` and the tick's counts named above), `backend/test/compute-derivatives.test.ts`, `backend/test/compute-derivatives-cron.test.ts`.
+`backend/src/services/compute-derivatives.ts` (`runComputeDerivativesStoreCron`, `DERIVATIVE_STORE_CRON`, `derivativeStoreWorstCase`, `derivativeStoreWorstCaseD1`, which replace `runComputeDerivativesTickCron` and the tick's counts named above), `runDerivativeStoreJob`, `FAIL_COPY_SQL`, `CLEAN_ROWS_SQL`, `COPYING_ROWS_SQL`, migration `0187_compute_derivatives_retry.sql`, `backend/test/compute-derivatives.test.ts`, `backend/test/compute-derivatives-cron.test.ts`.
