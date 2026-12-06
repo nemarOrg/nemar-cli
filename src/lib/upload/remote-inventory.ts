@@ -3,7 +3,8 @@
  * its size, or the statement that the listing could not be read in full (#1934).
  *
  * git-annex's presence check is one HEAD per key and accepts any 200, so an object shorter or
- * longer than its key declares passes `git annex copy` and `git annex fsck --fast --from` alike.
+ * longer than its key declares passes `git annex copy` and a fast `git annex fsck` of the remote
+ * alike.
  * The upload and the push therefore compare each annexed key with this listing through the one
  * size rule, `isKeyPresentAtDeclaredSize` (`shared/annex-key.ts`), before they say the data is at
  * the remote.

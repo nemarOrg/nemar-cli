@@ -6133,7 +6133,7 @@ Examples:
                 spinner = ora(`Copying data to S3 (${remoteName})...`).start();
               },
               onPlan: (plan) => {
-                spinner.text = `Copying ${plan.pending} pending of ${plan.total} annexed file(s) to S3 (${remoteName}) in ${plan.copyBatchCount} batch(es)${plan.recorded > 0 ? `, then checking ${plan.recorded} already recorded` : ""}...`;
+                spinner.text = `Copying ${plan.pending} pending of ${plan.total} annexed file(s) to S3 (${remoteName}) in ${plan.copyBatchCount} batch(es)${plan.recorded > 0 ? `; the listing confirmed ${plan.recorded} already recorded there` : ""}...`;
               },
               onListing: (files, page) => {
                 spinner.text = `Listing the S3 remote to check the sizes of ${files} annexed file(s)${page > 0 ? ` (page ${page} read)` : ""}...`;

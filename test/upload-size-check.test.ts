@@ -754,11 +754,10 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     const { dir, dataFiles } = await uploaded(id, { [path]: 4096, "sub-01/eeg/b.edf": 3000 });
     const key = await objectKey(dir, id, path);
     await deleteObject(key);
-    // The recorded check passed minutes ago and is not repeated; the size-check stamp is for
-    // another set, so the remote is listed, and the listing finds the hole.
+    // The size-check stamp is for another set, so the remote is listed, and the listing finds
+    // the hole.
     const progress = readUploadProgress(dir) as UploadProgress;
     progress.size_checked_fingerprint = "another-set";
-    expect(typeof progress.remote_checked_at).toBe("string");
     expect(writeUploadProgress(dir, progress)).toBe(true);
     const before = requestCounts(id, key);
 

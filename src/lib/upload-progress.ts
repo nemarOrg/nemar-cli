@@ -37,35 +37,25 @@ export interface UploadProgress {
   files: Record<string, FileProgress>;
   completed_steps: UploadStep[];
   /**
-   * When step 9 last had the remote itself confirm the annexed path/key set at its current
-   * target, its timestamp, count, and fingerprint. A resume within
-   * {@link RECORDED_CHECK_VALID_MS} skips the check only when the effective target and
-   * currently recorded path/key set match that fingerprint. The count alone is not enough:
-   * a collaborator can replace one recorded key with another without changing the number of
-   * files. These persisted values are read only through
-   * {@link isRecordedCheckFresh}; anything damaged or mismatched means "check".
-   */
-  remote_checked_at?: unknown;
-  remote_checked_count?: unknown;
-  remote_checked_fingerprint?: unknown;
-  /**
    * When step 9 last compared every annexed key with one complete listing of the remote and found
    * each at the size its key declares (#1934): the timestamp, the file count, and the fingerprint
    * of the destination and the path/key set. The `s3_upload` stamp means "size-checked" only
    * beside these: a file with `s3_upload` stamped and no fresh size-check stamp for the same
-   * fingerprint (every file an older CLI wrote) is listed again. Read only through
-   * {@link isSizeCheckFresh}; anything damaged or mismatched means "list".
+   * fingerprint (every file an older CLI wrote) is listed again. The count alone is not enough:
+   * a collaborator can replace one key with another without changing the number of files. Read
+   * only through {@link isSizeCheckFresh}; anything damaged or mismatched means "list". (An older
+   * CLI's `remote_checked_*` stamp, of a check that asked the remote file by file, is not read.)
    */
   size_checked_at?: unknown;
   size_checked_count?: unknown;
   size_checked_fingerprint?: unknown;
 }
 
-/** How long a passed check of the recorded files stays good: six hours. */
-export const RECORDED_CHECK_VALID_MS = 6 * 60 * 60 * 1000;
+/** How long a passed size check stays good: six hours. */
+export const SIZE_CHECK_VALID_MS = 6 * 60 * 60 * 1000;
 
-/** {@link RECORDED_CHECK_VALID_MS} as words for a message: "6 hours". */
-export const RECORDED_CHECK_VALID_TEXT = `${RECORDED_CHECK_VALID_MS / (60 * 60 * 1000)} hours`;
+/** {@link SIZE_CHECK_VALID_MS} as words for a message: "6 hours". */
+export const SIZE_CHECK_VALID_TEXT = `${SIZE_CHECK_VALID_MS / (60 * 60 * 1000)} hours`;
 
 /** Stable, compact identity for the target and annexed paths/keys whose remote state was checked. */
 export function fingerprintAnnexedFiles(
@@ -83,37 +73,18 @@ export function fingerprintAnnexedFiles(
   return hash.digest("hex");
 }
 
-/**
- * Whether a check of the recorded files passed recently enough, over as many files as
- * there are now, to skip the next one. The timestamp, count, and fingerprint all have to
- * match. A missing, damaged or future stamp (a clock that moved back) is not fresh: the
- * check is the safe direction, and a stamp that cannot be read must never skip it.
- */
-export function isRecordedCheckFresh(
-  progress: UploadProgress,
-  recordedCount: number,
-  fingerprint: string,
-  now: number = Date.now(),
-): boolean {
-  return isStampFresh(
-    progress.remote_checked_at,
-    progress.remote_checked_count === recordedCount &&
-      progress.remote_checked_fingerprint === fingerprint,
-    now,
-  );
-}
-
 function isStampFresh(stamp: unknown, matches: boolean, now: number): boolean {
   if (typeof stamp !== "string" || !matches) return false;
   const at = Date.parse(stamp);
   if (Number.isNaN(at)) return false;
-  return at <= now && now - at < RECORDED_CHECK_VALID_MS;
+  return at <= now && now - at < SIZE_CHECK_VALID_MS;
 }
 
 /**
- * Whether the size check passed recently enough (the same six hours), over as many files as there
- * are now and the same destination and path/key fingerprint, to not list the remote again. A
- * missing, damaged or future stamp is not fresh: listing is the safe direction.
+ * Whether the size check passed recently enough ({@link SIZE_CHECK_VALID_MS}), over as many files
+ * as there are now and the same destination and path/key fingerprint, to not list the remote
+ * again. The timestamp, count and fingerprint all have to match. A missing, damaged or future
+ * stamp (a clock that moved back) is not fresh: listing is the safe direction.
  */
 export function isSizeCheckFresh(
   progress: UploadProgress,
@@ -140,18 +111,6 @@ export function markSizeChecked(
   progress.size_checked_fingerprint = fingerprint;
 }
 
-/** Record that the current target has just confirmed the annexed path/key set and its size. */
-export function markRecordedChecked(
-  progress: UploadProgress,
-  recordedCount: number,
-  fingerprint: string,
-  now: number = Date.now(),
-): void {
-  progress.remote_checked_at = new Date(now).toISOString();
-  progress.remote_checked_count = recordedCount;
-  progress.remote_checked_fingerprint = fingerprint;
-}
-
 /**
  * Forget the size check: before a run sends anything to the remote, and whenever a run fails. A
  * stamp is only as good as the last listing, and bytes sent or a failure after it are exactly
@@ -161,13 +120,6 @@ export function clearSizeChecked(progress: UploadProgress): void {
   progress.size_checked_at = undefined;
   progress.size_checked_count = undefined;
   progress.size_checked_fingerprint = undefined;
-}
-
-/** Forget the recorded check: a listing just showed the remote lacks an object the log records. */
-export function clearRecordedChecked(progress: UploadProgress): void {
-  progress.remote_checked_at = undefined;
-  progress.remote_checked_count = undefined;
-  progress.remote_checked_fingerprint = undefined;
 }
 
 const PROGRESS_DIR = ".nemar";
@@ -392,10 +344,10 @@ export function clearUploadProgress(datasetPath: string): boolean {
 /**
  * What a SUCCESSFUL upload leaves behind (#2141), instead of deleting the progress file.
  * The per-file records (path, size, mtime, status)
- * and the "tracking" stamp are kept; every other step stamp and the remote-check stamp
+ * and the "tracking" stamp are kept; every other step stamp and the size-check stamp
  * are dropped. A re-run with an unchanged data-file list then has nothing to add
  * (computeFilesToUpload is empty), skips `git annex add`, and goes straight to the
- * location-log reconcile and the check of the remote, then saves, pushes and deploys CI
+ * listing of the remote and the location-log reconcile, then saves, pushes and deploys CI
  * as a fresh run does. A file that is new or changed since (size or mtime) is tracked
  * again exactly as before (hasFileListChanged / getFilesNeedingUpload); `--restart`
  * still clears everything. Validation, the identifier preflight, attestation,
@@ -408,9 +360,7 @@ export function retainTrackingAfterSuccess(datasetPath: string): boolean {
   const progress = readUploadProgress(datasetPath);
   if (!progress) return clearUploadProgress(datasetPath);
   progress.completed_steps = progress.completed_steps.includes("tracking") ? ["tracking"] : [];
-  // The remote is asked again on the next run: a success is not a fresh check.
-  clearRecordedChecked(progress);
-  // And listed again: the next run's size check is its own.
+  // The remote is listed again on the next run: a success is not a fresh size check.
   clearSizeChecked(progress);
   return writeUploadProgress(datasetPath, progress);
 }
@@ -496,13 +446,9 @@ const uploadProgressSchema = z.object({
   updated_at: z.string(),
   files: z.record(z.string(), fileProgressSchema),
   completed_steps: z.array(uploadStepSchema),
-  // Deliberately unchecked: isRecordedCheckFresh treats anything but a recent timestamp
-  // with a matching count and fingerprint as "no stamp", so damaged values must cost one
-  // check, not the whole progress file.
-  remote_checked_at: z.unknown().optional(),
-  remote_checked_count: z.unknown().optional(),
-  remote_checked_fingerprint: z.unknown().optional(),
-  // The same for the size-check stamp (isSizeCheckFresh): damaged values cost one listing.
+  // Deliberately unchecked: isSizeCheckFresh treats anything but a recent timestamp with a
+  // matching count and fingerprint as "no stamp", so damaged values must cost one listing, not
+  // the whole progress file. An older CLI's `remote_checked_*` keys pass as unknown keys.
   size_checked_at: z.unknown().optional(),
   size_checked_count: z.unknown().optional(),
   size_checked_fingerprint: z.unknown().optional(),

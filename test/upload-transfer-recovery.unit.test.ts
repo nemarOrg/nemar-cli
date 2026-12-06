@@ -503,8 +503,9 @@ describe("file names that are printed", () => {
 });
 
 describe("what the step says while it works", () => {
-  test("one recorded file is checked with a spinner that counts it correctly", async () => {
-    // Guards the wording for a single file: "1 data file", not "1 data files" or "are".
+  test("one recorded file is confirmed by the listing in words that count it correctly", async () => {
+    // Guards the wording for a single file: "1 data file", not "1 data files" or "are", and
+    // that the remote is not asked about it file by file.
     const { dir, targets } = await dataset("one-file", { "a.edf": 3_000 });
     expect(
       (
@@ -519,8 +520,11 @@ describe("what the step says while it works", () => {
     const { value, text } = await transfer(dir, targets);
 
     expect(value.status).toBe("ok");
-    expect(text).toContain("Checking the S3 remote for 1 data file...");
+    expect(text).toContain(
+      "The listing of the S3 remote covered 1 object; it confirmed the 1 data file already recorded there, with no request per file.",
+    );
     expect(text).not.toContain("1 data file are");
+    expect(text).not.toContain("Checking the S3 remote");
   });
 
   test("with nothing annexed there is no spinner at all", async () => {

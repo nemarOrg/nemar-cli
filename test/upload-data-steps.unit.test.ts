@@ -755,7 +755,6 @@ describe("the location log decides, not the add targets", () => {
     const listed = progressOf(dir);
     expect(typeof listed.size_checked_at).toBe("string");
     expect(listed.size_checked_count).toBe(2);
-    expect(typeof listed.remote_checked_at).toBe("string");
 
     open.calls = 0;
     open.inventory.calls = 0;
@@ -763,9 +762,8 @@ describe("the location log decides, not the add targets", () => {
     expect(open.calls).toBe(1);
     expect(open.inventory.calls).toBe(0);
     const honored = progressOf(dir);
-    // Neither check ran, so neither stamp moved: a stamp is not renewed without its check.
+    // The remote was not listed, so the stamp did not move: it is not renewed without a listing.
     expect(honored.size_checked_at).toBe(listed.size_checked_at);
-    expect(honored.remote_checked_at).toBe(listed.remote_checked_at);
     expect(isStepCompleted(honored, "s3_upload")).toBe(true);
     expect(isStepCompleted(honored, "dataset_save")).toBe(true);
     expect(await listAnnexedPaths(dir, S3_REMOTE_NAME)).toEqual(new Set(["a.edf", "b.edf"]));
