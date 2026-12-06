@@ -8,6 +8,7 @@
  */
 import chalk from "chalk";
 import { Command } from "commander";
+import { ConfigCorruptError, assertConfigFileUsable } from "../lib/config.js";
 import { getEnvironmentReport } from "../lib/debug-log.js";
 import { checkAllTools } from "../lib/prerequisites.js";
 import { plain } from "../lib/terminal-text.js";
@@ -48,6 +49,20 @@ export function doctorSummary(
   return lines;
 }
 
+/**
+ * The message of a config file that cannot be used (its path, the reason, the recovery), or null
+ * when the file is absent or sound. The check opens the file and changes nothing.
+ */
+function configFileFinding(): string | null {
+  try {
+    assertConfigFileUsable();
+    return null;
+  } catch (err) {
+    if (err instanceof ConfigCorruptError) return err.message;
+    throw err;
+  }
+}
+
 export async function doctorAction(options: DoctorOptions = {}): Promise<void> {
   if (options.report) {
     // The environment section of the --debug diagnostic bundle (#1256),
@@ -85,6 +100,16 @@ export async function doctorAction(options: DoctorOptions = {}): Promise<void> {
     console.log(
       `  ${mark} ${c.name.padEnd(16)} ${c.ok ? chalk.dim(plain(c.detail)) : chalk.red(plain(c.detail))}`,
     );
+  }
+
+  // The account config file, when it is there and cannot be used. `doctor` is one of the two
+  // commands that run in that state (src/index.ts), so it is the one that can say so calmly.
+  const configFinding = configFileFinding();
+  if (configFinding) {
+    console.log(chalk.bold("\n  Account config\n"));
+    const [first, ...rest] = configFinding.split("\n");
+    console.log(`  ${chalk.red("✗")} ${chalk.red(first)}`);
+    for (const line of rest) console.log(`      ${line}`);
   }
 
   console.log("");

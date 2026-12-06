@@ -2715,6 +2715,7 @@ Examples:
     if (options.mine && !isAuthenticated()) {
       console.log(chalk.red("Error: Not authenticated"));
       console.log("Run 'nemar auth login' to see your datasets");
+      markReportedExit();
       process.exit(1);
     }
 

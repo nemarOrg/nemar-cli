@@ -13,11 +13,16 @@
  * Disable with NEMAR_NO_UPDATE_CHECK=1.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import nodePath, { join } from "node:path";
 import chalk from "chalk";
 import semver from "semver";
+import {
+  CLI_PACKAGE_NAME,
+  type CliInstallMethod,
+  cliUpdateCommand,
+} from "../../shared/cli-update.js";
 import { version as currentVersion } from "./version.js";
 
 // Resolve the config dir lazily on each call so tests that set
@@ -131,10 +136,80 @@ function refreshCacheInBackground(): void {
     });
 }
 
-function detectInstallMethod(): "bunx" | "bun" {
+/** The path functions of one platform: `node:path` itself, or its `win32` or `posix` member. */
+type PathRules = Pick<typeof nodePath, "relative" | "isAbsolute" | "sep">;
+
+/** The real path of `path`, or the path as given when it cannot be resolved. */
+function realPathOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    // A path that does not resolve (deleted while running, a directory that was never made)
+    // still names its directories, which is all the detection reads.
+    return path;
+  }
+}
+
+/**
+ * Is `path` inside the directory `dir`? Decided by `relative`, not by comparing text, so a
+ * sibling whose name starts the same way is outside, and on Windows a difference in the case of
+ * a drive letter or a directory does not put a path outside.
+ */
+function isInsideDir(path: string, dir: string, p: PathRules): boolean {
+  if (!dir) return false;
+  const rel = p.relative(dir, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel);
+}
+
+/**
+ * How an installation at `scriptPath` is updated, given the directories Bun installs into.
+ *
+ * - npm: the path lies under `lib/node_modules/nemar-cli/` or `npm/node_modules/nemar-cli/`
+ *   (npm's global directory on Unix and on Windows) and is not inside one of Bun's directories.
+ * - bun: a global Bun install, and anything not recognized (a source checkout, a compiled
+ *   binary, an npx cache, a project's own `node_modules`), because the Bun command works
+ *   wherever Bun is, and the CLI runs on Bun. Naming npm for a path that only looks like it
+ *   would send a person to a package manager they may not have.
+ *
+ * The bunx rule is `detectInstallMethod`'s and comes first. Exported for the unit rows in
+ * test/update-check.test.ts that need another platform's path rules; `p` is the platform's own
+ * everywhere else.
+ */
+export function installMethodForPath(
+  scriptPath: string,
+  bunDirs: string[],
+  p: PathRules = nodePath,
+): CliInstallMethod {
+  const parts = scriptPath.split(p.sep);
+  let at = -1;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] === "node_modules" && parts[i + 1] === CLI_PACKAGE_NAME) at = i;
+  }
+  if (at === -1) return "bun";
+  if (bunDirs.some((dir) => isInsideDir(scriptPath, dir, p))) return "bun";
+  const parent = at > 0 ? parts[at - 1] : "";
+  return parent === "lib" || parent === "npm" ? "npm" : "bun";
+}
+
+/**
+ * How this CLI was installed, read from the running script's path: bunx when the path names bunx
+ * or Bun's cache, otherwise what `installMethodForPath` says of the script's real path. Bun's
+ * directories are `BUN_INSTALL`, `BUN_INSTALL_GLOBAL_DIR` (a moved global directory) and `.bun`
+ * in the home directory, each as given and as resolved.
+ */
+function detectInstallMethod(): CliInstallMethod {
   const argv1 = process.argv[1] || "";
   if (argv1.includes("bunx") || argv1.includes(".cache/bun")) return "bunx";
-  return "bun";
+  if (!argv1) return "bun";
+
+  const bunDirs = [
+    process.env.BUN_INSTALL || "",
+    process.env.BUN_INSTALL_GLOBAL_DIR || "",
+    join(homedir(), ".bun"),
+  ]
+    .filter((dir) => dir !== "")
+    .flatMap((dir) => [dir, realPathOr(dir)]);
+  return installMethodForPath(realPathOr(argv1), bunDirs);
 }
 
 /**
@@ -179,8 +254,7 @@ export function printUpdateBanner(latestVersion: string): void {
   if (bannerPrinted) return;
   bannerPrinted = true;
 
-  const method = detectInstallMethod();
-  const cmd = method === "bunx" ? "bunx nemar-cli@latest" : "bun update -g nemar-cli";
+  const cmd = cliUpdateCommand(detectInstallMethod());
   const border = chalk.yellow("\u2500".repeat(50));
   const lines = [
     "",

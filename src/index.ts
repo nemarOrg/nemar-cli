@@ -42,7 +42,7 @@ import {
   hoistRootOptions,
 } from "./lib/argv-shadowing.js";
 import { runComplete } from "./lib/completion/run.js";
-import { ConfigCorruptError } from "./lib/config.js";
+import { ConfigCorruptError, assertConfigFileUsable } from "./lib/config.js";
 import { NO_DESCRIPTION, NO_OPTION, YES_DESCRIPTION, YES_OPTION } from "./lib/confirm.js";
 import { isLocalOnlyCommand, isLocalOnlyInvocation } from "./lib/dataset-screen.js";
 import {
@@ -336,10 +336,43 @@ markCommanderExitsRecursively(program);
 // the notices request or Commander's own parse can act on it.
 exitIfMovedCommand(program, rawArgs);
 
-// Display system notices before command execution
+/** The `nemar completion` subcommands that print a script and read nothing. */
+const COMPLETION_SCRIPT_SHELLS: ReadonlySet<string> = new Set(["bash", "zsh", "fish"]);
+
+/**
+ * True for the commands that run with a config file that cannot be used: `nemar doctor`, which
+ * reports the file as a finding, and `nemar completion bash|zsh|fish`, which a shell startup file
+ * runs. Every other command is refused, `completion refresh` included.
+ */
+function runsWithUnusableConfig(cmd: Command): boolean {
+  if (cmd === doctorCommand) return true;
+  return cmd.parent === completionCommand && COMPLETION_SCRIPT_SHELLS.has(cmd.name());
+}
+
+/** True unless the config file is there and cannot be used ({@link assertConfigFileUsable}). */
+function isConfigFileUsable(): boolean {
+  try {
+    assertConfigFileUsable();
+    return true;
+  } catch (err) {
+    if (err instanceof ConfigCorruptError) return false;
+    throw err;
+  }
+}
+
+// Check the config file, then display system notices, before command execution
 program.hook("preAction", async (_root, actionCommand) => {
   // A moved-command stub runs nothing and makes no request, not even this one (ADR 0135).
   if (isMovedCommandStub(actionCommand)) return;
+  // A config.json that cannot be used stops every command here, before its action and before any
+  // request to the NEMAR API: the error reaches the top-level handler as it is, where no
+  // command's own catch can call it a network failure (#2607). The two exceptions
+  // ({@link runsWithUnusableConfig}) run, and ask for no notice either.
+  if (runsWithUnusableConfig(actionCommand)) {
+    if (!isConfigFileUsable()) return;
+  } else {
+    assertConfigFileUsable();
+  }
   // A command that reads this machine only (`nemar dataset screen`) sends nothing, not this either.
   if (isLocalOnlyCommand(actionCommand)) return;
   // An automatic re-pull run asks for no notice: the request carries the NEMAR key, and the run
@@ -404,8 +437,12 @@ async function main() {
 
   // A command that reads this machine only (`nemar dataset screen`) neither asks the registry nor
   // writes the update cache: no request, no file.
+  // Nor does a run whose config file cannot be used: the update cache lives beside that file, and
+  // the run is about to stop on it (the root hook above).
   const pendingUpdate =
-    isCredentialHelper || isLocalOnlyInvocation(program, rawArgs) ? null : await initUpdateCheck();
+    isCredentialHelper || isLocalOnlyInvocation(program, rawArgs) || !isConfigFileUsable()
+      ? null
+      : await initUpdateCheck();
 
   if (pendingUpdate) {
     // postAction fires after commands; exit handler covers --help/--version

@@ -14,18 +14,22 @@ import chalk from "chalk";
 import type { Ora } from "ora";
 import { errorDetail } from "./api/errors.js";
 import { isAuthenticated } from "./config.js";
-import { recordStep } from "./debug-log.js";
+import { markReportedExit, recordStep } from "./debug-log.js";
 import type { GetDataResult } from "./git-annex/transfer.js";
 
 /**
  * Exit with the standard two-line not-authenticated error unless the active
  * account has an API key. Output and exit code are byte-compatible with the
- * inline guards this replaced.
+ * inline guards this replaced; a command with `--json` passes its flag.
  */
-export function requireAuth(): void {
+export function requireAuth(json?: boolean): void {
   if (!isAuthenticated()) {
-    console.log(chalk.red("Error: Not authenticated"));
-    console.log("Run 'nemar auth login' first");
+    // Under `--json`, standard output is for the parser: the sentence goes to standard error.
+    const out = json ? console.error : console.log;
+    out(chalk.red("Error: Not authenticated"));
+    out("Run 'nemar auth login' first");
+    // The sentence says what to do, so no bug-report hint follows the exit.
+    markReportedExit();
     process.exit(1);
   }
 }

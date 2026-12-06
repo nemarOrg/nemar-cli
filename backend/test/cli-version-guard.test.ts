@@ -33,6 +33,13 @@ function appWithAuthMethod(authMethod?: "token" | "cookie") {
   return app;
 }
 
+/**
+ * Every refusal ends with the one working update command, spelled out here and not read from
+ * `shared/cli-update.ts`, so a change to the declaration has to be made twice on purpose. The
+ * messages used to name `nemar@latest`, which is not this package (#2212).
+ */
+const RUN_SUFFIX = / Run: bun install -g nemar-cli@latest$/;
+
 describe("cliVersionGuard", () => {
   test("cookie-auth request passes with no X-CLI-Version header", async () => {
     const res = await appWithAuthMethod("cookie").request("/datasets", { method: "POST" });
@@ -53,8 +60,9 @@ describe("cliVersionGuard", () => {
   test("token-auth request without the header is rejected 426", async () => {
     const res = await appWithAuthMethod("token").request("/datasets", { method: "POST" });
     expect(res.status).toBe(426);
-    const body = (await res.json()) as { error: string };
+    const body = (await res.json()) as { error: string; message: string };
     expect(body.error).toBe("CLI version too old");
+    expect(body.message).toMatch(RUN_SUFFIX);
   });
 
   test("token-auth request below the minimum is rejected 426", async () => {
@@ -63,6 +71,9 @@ describe("cliVersionGuard", () => {
       headers: { "X-CLI-Version": "0.6.3" },
     });
     expect(res.status).toBe(426);
+    const body = (await res.json()) as { message: string };
+    expect(body.message).toContain("(0.6.3)");
+    expect(body.message).toMatch(RUN_SUFFIX);
   });
 
   test("token-auth request at/above the minimum passes", async () => {
@@ -84,5 +95,8 @@ describe("cliVersionGuard", () => {
       headers: { "X-CLI-Version": "banana" },
     });
     expect(res.status).toBe(400);
+    const body = (await res.json()) as { message: string };
+    expect(body.message).toContain('"banana"');
+    expect(body.message).toMatch(RUN_SUFFIX);
   });
 });

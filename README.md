@@ -557,6 +557,11 @@ chmod +x "$(bun pm bin -g)/nemar"
 
 If your shell reports `command not found: nemar` instead, add Bun's global bin directory to your `PATH` (`bun pm bin -g` prints it, usually `~/.bun/bin`).
 
+**`nemar --version` did not change after updating**
+
+Bun reuses its copy of the registry's package list for a few minutes.
+Wait a few minutes and run the update command again, or add `--no-cache` to it.
+
 ### Upload Issues
 
 **"GitHub CLI not authenticated" or "gh CLI username mismatch"**
