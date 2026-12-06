@@ -94,7 +94,7 @@
     "backend/test/cli-version-guard.test.ts": 4,
     "backend/test/collaborator-github-state-migration.test.ts": 350,
     "backend/test/collaborator-invite-route.test.ts": 6800,
-    "backend/test/collaborator-removal-cancels-invitation.test.ts": 7000,
+    "backend/test/collaborator-removal-cancels-invitation.test.ts": 13000,
     "backend/test/collapse-sweep-stamps-migration.test.ts": 590,
     "backend/test/compact-oversized-payloads-migration.test.ts": 400,
     "backend/test/compute-access-admin-reads.test.ts": 944,
