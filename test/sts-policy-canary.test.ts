@@ -22,12 +22,14 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, which } from "bun";
 import { ABSENT_DATASET_ID } from "../backend/src/services/datasetId";
 import {
   DEFAULT_OTHER_DATASET_ID,
+  PRODUCTION_BUCKET,
   bucketBaseUrl,
   canaryArgsProblem,
   canaryKeys,
@@ -52,6 +54,7 @@ const PREFIX = "nm099999/objects";
 const RUN = "run-1";
 const FOLDER = `${PREFIX}/canary/${RUN}/`;
 const OUTSIDE = `nm099999/sts-policy-canary-outside/${RUN}`;
+const PRESET = `${PREFIX}/canary/${RUN}-preset/`;
 const SESSION = {
   AWS_ACCESS_KEY_ID: "ASIATESTDUMMY000001",
   AWS_SECRET_ACCESS_KEY: "dummySecretAccessKeyForPolicyCanary",
@@ -170,6 +173,12 @@ describe("the arguments and the fences", () => {
       "nm099999",
       "nm099999/zarr",
       "xx900001/objects/../../nm000103/objects",
+      "NM099999/objects",
+      "nm099999/Objects",
+      "nm099999%2Fobjects",
+      "nm099999/objects%2F..%2F..%2Fnm000103",
+      "%6Em099999/objects",
+      " nm099999/objects",
       "",
     ]) {
       expect(problem(prefix)).toContain("--prefix must be <dataset id>/objects");
@@ -179,6 +188,29 @@ describe("the arguments and the fences", () => {
     expect(
       canaryArgsProblem({ ...ARGS, bucket: "Bad_Bucket", otherDataset: "nm099900" }),
     ).toContain("--bucket");
+  });
+
+  test("production's bucket is refused unless the owner says so, and its name is the Worker's", async () => {
+    // The name the canary refuses is the one production's Worker is configured with: the first
+    // S3_BUCKET of backend/wrangler-sccn.toml, in [vars], before any [env.*] table.
+    const toml = readFileSync(join(REPO_ROOT, "backend", "wrangler-sccn.toml"), "utf8");
+    const production = toml.slice(toml.indexOf("\n[vars]"), toml.indexOf("\n[env."));
+    const names = [...production.matchAll(/^S3_BUCKET = "([^"]+)"$/gm)].map((m) => m[1]);
+    expect(names).toEqual([PRODUCTION_BUCKET]);
+    const dev = [...toml.slice(toml.indexOf("\n[env.dev]")).matchAll(/^S3_BUCKET = "([^"]+)"$/gm)];
+    expect(dev.map((m) => m[1])).not.toContain(PRODUCTION_BUCKET);
+
+    const r = await canary(argv({ bucket: PRODUCTION_BUCKET }, "--execute"));
+    expect(r.exitCode).toBe(1);
+    expect(r.all).toContain("is production's bucket");
+    expect(s3.log).toEqual([]);
+    const base = { ...ARGS, bucket: PRODUCTION_BUCKET, otherDataset: "nm099900" };
+    expect(canaryArgsProblem(base)).toContain("--allow-production-bucket");
+    expect(canaryArgsProblem({ ...base, allowProductionBucket: true })).toBeNull();
+    // The flag reaches the guard from the command line (a dry run: nothing is sent).
+    const allowed = await canary(argv({ bucket: PRODUCTION_BUCKET }, "--allow-production-bucket"));
+    expect(allowed.exitCode).toBe(0);
+    expect(s3.log).toEqual([]);
   });
 
   test("the default other dataset is the id no dataset will ever hold", () => {
@@ -202,6 +234,14 @@ describe("the arguments and the fences", () => {
   test("the test endpoint is honored only on loopback, so a session goes nowhere else", async () => {
     expect(testEndpointProblem("http://127.0.0.1:9000")).toBeNull();
     for (const bad of [
+      "http://127.0.0.1.evil.com:9000",
+      "http://localhost.evil.com:9000",
+      "http://[::1]:9000",
+      "http://127.0.0.1@evil.com:9000",
+      "http://user:pass@127.0.0.1:9000",
+      "http://127.0.0.1:9000/path",
+      "http://127.0.0.1:9000/?q=1",
+      "http://127.0.0.1",
       "https://127.0.0.1:9000",
       "http://localhost:9000",
       "http://example.test",
@@ -259,12 +299,24 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
       `git annex initremote, fileprefix=${FOLDER}: exit 0`,
       "git annex copy --fast --to (one small file): exit 0",
       "git annex get (the same file): exit 0",
+      `PUT ${PRESET}annex-uuid, If-None-Match: * (a marker holding a new uuid, written first): 200`,
+      `PUT ${PRESET}annex-uuid, If-None-Match: * (a second writer of the same marker): 412 PreconditionFailed`,
+      `git annex initremote uuid=<the marker's>, fileprefix=${PRESET}: exit 0`,
+      "git annex copy --fast --to through that remote (one small file): exit 0",
+      "git annex get through that remote (the same file): exit 0",
     ]);
+
+    // The preset remote adopted the marker the canary wrote: one version, never rewritten, and
+    // initremote read it without listing or creating anything.
+    const marker = s3.versions(BUCKET, `${PRESET}annex-uuid`);
+    expect(marker).toHaveLength(1);
+    expect(new TextDecoder().decode(marker[0]?.data)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(s3.calls("CreateBucket")).toHaveLength(2);
 
     // Nothing outside the run's folder was written, and what was written is named.
     const keys = s3.keys(BUCKET, "");
-    expect(keys.length).toBe(4);
-    for (const key of keys) expect(key).toStartWith(FOLDER);
+    expect(keys.length).toBe(6);
+    for (const key of keys) expect(key.startsWith(FOLDER) || key.startsWith(PRESET)).toBe(true);
     const left = r.stdout
       .split("\n")
       .filter((l) => l.startsWith("  s3://"))
@@ -301,8 +353,16 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
       `git annex initremote, fileprefix=${FOLDER}: exit 1 (S3 answered 409 BucketAlreadyOwnedByYou)`,
       "git annex copy --fast --to (one small file): not sent: no remote: initremote did not succeed",
       "git annex get (the same file): not sent: no remote: initremote did not succeed",
+      // Where a plain initremote cannot run, the one told its uuid still does, and so do the
+      // copy and the download through it.
+      `PUT ${PRESET}annex-uuid, If-None-Match: * (a marker holding a new uuid, written first): 200`,
+      `PUT ${PRESET}annex-uuid, If-None-Match: * (a second writer of the same marker): 412 PreconditionFailed`,
+      `git annex initremote uuid=<the marker's>, fileprefix=${PRESET}: exit 0`,
+      "git annex copy --fast --to through that remote (one small file): exit 0",
+      "git annex get through that remote (the same file): exit 0",
     ]);
-    expect(s3.keys(BUCKET, "")).toEqual([`${FOLDER}present`, `${FOLDER}with space`]);
+    expect(s3.keys(BUCKET, FOLDER)).toEqual([`${FOLDER}present`, `${FOLDER}with space`]);
+    expect(s3.keys(BUCKET, PRESET)).toHaveLength(2);
     for (const secret of Object.values(SESSION)) expect(r.all).not.toContain(secret);
   });
 
@@ -317,6 +377,13 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
       `CreateBucket (for the bucket that exists): ${why}`,
       `git annex initremote, fileprefix=${FOLDER}: ${why}`,
     ]);
+    expect(probeLines(r.stdout).slice(20)).toEqual([
+      `PUT ${PRESET}annex-uuid, If-None-Match: * (a marker holding a new uuid, written first): 403 AccessDenied`,
+      `PUT ${PRESET}annex-uuid, If-None-Match: * (a second writer of the same marker): not sent: the first write of the marker did not succeed`,
+      `git annex initremote uuid=<the marker's>, fileprefix=${PRESET}: not sent: the marker was not written`,
+      "git annex copy --fast --to through that remote (one small file): not sent: the marker was not written",
+      "git annex get through that remote (the same file): not sent: the marker was not written",
+    ]);
     expect(s3.calls("CreateBucket")).toEqual([]);
     expect(s3.keys(BUCKET, "")).toEqual([]);
   });
@@ -328,8 +395,99 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
     const lines = probeLines(r.stdout);
     expect(lines[13]).toContain("not sent: CreateBucket on an existing bucket resets");
     expect(lines[17]).toContain("not sent: CreateBucket on an existing bucket resets");
-    expect(lines).toHaveLength(20);
+    expect(lines[22]).toContain("not sent: CreateBucket on an existing bucket resets");
+    expect(lines).toHaveLength(25);
     expect(s3.calls("CreateBucket")).toEqual([]);
+  });
+
+  test("a run word used before overwrites nothing: every write answers 412", async () => {
+    refuseOutside();
+    expect((await canary(argv({}, "--execute"))).exitCode).toBe(0);
+    const before = s3.keys(BUCKET, "").map((key) => [key, s3.versions(BUCKET, key).length]);
+    refuseOutside();
+    const again = await canary(argv({}, "--execute"));
+    const lines = probeLines(again.stdout);
+    expect(lines[0]).toEndWith(": 412 PreconditionFailed");
+    expect(lines[14]).toEndWith(": 412 PreconditionFailed");
+    expect(lines[20]).toEndWith(": 412 PreconditionFailed");
+    expect(s3.keys(BUCKET, "").map((key) => [key, s3.versions(BUCKET, key).length])).toEqual(
+      before,
+    );
+    expect(again.stdout).toContain("Left behind: nothing.");
+  });
+
+  test("a redirect is reported and not followed: the second server sees nothing", async () => {
+    let hits = 0;
+    const second = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch() {
+        hits += 1;
+        return new Response("ok");
+      },
+    });
+    const first = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const url = new URL(req.url);
+        return new Response(null, {
+          status: 307,
+          headers: { Location: `http://127.0.0.1:${second.port}${url.pathname}${url.search}` },
+        });
+      },
+    });
+    try {
+      const r = await canary(argv({}, "--execute"), SESSION, `http://127.0.0.1:${first.port}`);
+      expect(r.exitCode).toBe(0);
+      const lines = probeLines(r.stdout);
+      expect(lines[0]).toEndWith(": 307 a redirect, not followed");
+      expect(lines.filter((l) => l.includes("307 a redirect, not followed"))).toHaveLength(17);
+      // Nothing showed the bucket, so nothing that follows redirects by itself was started.
+      expect(lines.filter((l) => l.includes("not sent: "))).toHaveLength(8);
+      expect(hits).toBe(0);
+    } finally {
+      first.stop(true);
+      second.stop(true);
+    }
+  });
+
+  test("a write with no answer is named as possibly left behind, and the run is incomplete", async () => {
+    // A server that takes the first PUT and then goes away without answering.
+    const dead = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("x") });
+    const url = `http://127.0.0.1:${dead.port}`;
+    dead.stop(true);
+    const r = await canary(argv({}, "--execute"), SESSION, url);
+    expect(r.exitCode).toBe(1);
+    expect(probeLines(r.stdout)[0]).toContain(": no answer: ");
+    expect(r.stdout).toContain(
+      `Possibly left behind (the write got no answer): s3://${BUCKET}/${FOLDER}present`,
+    );
+    expect(r.stdout).toContain("Incomplete: a probe got no answer; run it again.");
+  });
+
+  test("a git-annex command stopped at its time limit is no answer, and the scratch tree is removed", async () => {
+    refuseOutside();
+    const scratchDirs = () =>
+      readdirSync(tmpdir()).filter((name) => name.startsWith("nemar-sts-policy-canary-"));
+    const before = scratchDirs();
+    // After the canary's own last request (its seventh version 2 list), the next PUT hangs: that
+    // is the CreateBucket of git-annex's plain initremote, which then outlives its limit.
+    s3.beforeOp("ListObjectsV2", () => s3.stallNext("PUT", 30_000, 1), 7);
+    const r = await canary(argv({}, "--execute"), {
+      ...SESSION,
+      NEMAR_TEST_ANNEX_TIMEOUT_MS: "1500",
+    });
+    expect(r.exitCode).toBe(1);
+    expect(probeLines(r.stdout)[17]).toBe(
+      `git annex initremote, fileprefix=${FOLDER}: no answer: git-annex was stopped after its time limit`,
+    );
+    expect(r.stdout).toContain(
+      `Possibly left behind (the write got no answer): s3://${BUCKET}/${FOLDER}annex-uuid`,
+    );
+    expect(r.stdout).toContain("Incomplete: a probe got no answer; run it again.");
+    expect(scratchDirs()).toEqual(before);
+    for (const secret of Object.values(SESSION)) expect(r.all).not.toContain(secret);
   });
 
   test("the keys are where the fences say", () => {
@@ -338,5 +496,7 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
     expect(k.present.startsWith(k.folder) && k.missing.startsWith(k.folder)).toBe(true);
     expect(k.outside).toBe(OUTSIDE);
     expect(k.outside.startsWith(`${PREFIX}/`)).toBe(false);
+    expect(k.presetMarker).toBe(`${PRESET}annex-uuid`);
+    expect(k.presetFolder.startsWith(`${PREFIX}/canary/`)).toBe(true);
   });
 });

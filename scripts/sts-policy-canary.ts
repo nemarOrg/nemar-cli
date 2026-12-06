@@ -12,8 +12,9 @@
  *
  * Fences. It runs only as a session (an `ASIA` access key with a session token), only on the
  * `objects` prefix of the test fixture `nm099999` or of an `xx` sandbox dataset, and every object
- * it means to write is under `<prefix>/canary/<run>/`. The one write aimed outside the prefix is a
- * probe every candidate policy must refuse. It sends CreateBucket, and lets git-annex send it,
+ * it means to write is under `<prefix>/canary/<run>/` or `<prefix>/canary/<run>-preset/`, and it
+ * never overwrites (`If-None-Match: *`). It refuses production's bucket unless told otherwise. The
+ * one write aimed outside the prefix is a probe every candidate policy must refuse. It sends CreateBucket, and lets git-annex send it,
  * only after another probe has shown the bucket exists, and never in `us-east-1`, where
  * CreateBucket on an existing bucket answers 200 and resets its access control list. A session
  * cannot delete, so the last lines name what was left behind.
@@ -49,6 +50,15 @@ export const DEFAULT_OTHER_DATASET_ID = "nm099900";
 
 const REMOTE = "nemar-s3";
 const REQUEST_TIMEOUT_MS = 30_000;
+/** A write that creates and never overwrites. */
+const CREATE_ONLY = { "If-None-Match": "*" } as const;
+
+/**
+ * Production's bucket (`S3_BUCKET` in `[vars]` of `backend/wrangler-sccn.toml`; the canary's test
+ * reads it from there and compares). The canary is meant for the dev bucket and refuses this one
+ * unless told `--allow-production-bucket`.
+ */
+export const PRODUCTION_BUCKET = "nemar";
 const ANNEX_TIMEOUT_MS = 120_000;
 
 export interface CanaryArgs {
@@ -61,6 +71,8 @@ export interface CanaryArgs {
   otherDataset: string;
   /** Echoed in the first line, so four runs can be told apart. */
   label?: string;
+  /** The owner's explicit word that this run is meant for production's bucket. */
+  allowProductionBucket?: boolean;
 }
 
 /** The dataset id of `<id>/objects`, or null when the prefix is not of that form. */
@@ -80,6 +92,9 @@ export function canaryArgsProblem(args: CanaryArgs): string | null {
   }
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(args.bucket)) {
     return "--bucket is not a bucket name";
+  }
+  if (args.bucket === PRODUCTION_BUCKET && !args.allowProductionBucket) {
+    return `--bucket ${PRODUCTION_BUCKET} is production's bucket; the canary is meant for the dev bucket, and runs on this one only with --allow-production-bucket`;
   }
   if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(args.region)) return "--region is not a region name";
   if (!/^[0-9A-Za-z-]{1,64}$/.test(args.run)) {
@@ -106,6 +121,9 @@ export interface CanaryKeys {
   marker: string;
   /** A key with a space in it, to see how a url-encoded listing writes the space. */
   spaced: string;
+  /** A second prefix of this run, whose marker the canary writes before `initremote uuid=`. */
+  presetFolder: string;
+  presetMarker: string;
 }
 
 export function canaryKeys(args: CanaryArgs): CanaryKeys {
@@ -121,6 +139,8 @@ export function canaryKeys(args: CanaryArgs): CanaryKeys {
     ownPrefix: `${args.prefix}/`,
     marker: `${args.prefix}/annex-uuid`,
     spaced: `${folder}with space`,
+    presetFolder: `${args.prefix}/canary/${args.run}-preset/`,
+    presetMarker: `${args.prefix}/canary/${args.run}-preset/annex-uuid`,
   };
 }
 
@@ -148,6 +168,11 @@ export function canaryProbes(args: CanaryArgs): string[] {
     `git annex initremote, fileprefix=${k.folder}`,
     "git annex copy --fast --to (one small file)",
     "git annex get (the same file)",
+    `PUT ${k.presetMarker}, If-None-Match: * (a marker holding a new uuid, written first)`,
+    `PUT ${k.presetMarker}, If-None-Match: * (a second writer of the same marker)`,
+    `git annex initremote uuid=<the marker's>, fileprefix=${k.presetFolder}`,
+    "git annex copy --fast --to through that remote (one small file)",
+    "git annex get through that remote (the same file)",
   ];
 }
 
@@ -157,7 +182,7 @@ export function canaryProbes(args: CanaryArgs): string[] {
  * cover it).
  */
 export function bucketBaseUrl(bucket: string, region: string, testEndpoint?: string): string {
-  if (testEndpoint) return `${testEndpoint.replace(/\/+$/, "")}/${bucket}`;
+  if (testEndpoint) return `${new URL(testEndpoint).origin}/${bucket}`;
   return bucket.includes(".")
     ? `https://s3.${region}.amazonaws.com/${bucket}`
     : `https://${bucket}.s3.${region}.amazonaws.com`;
@@ -171,8 +196,14 @@ export function testEndpointProblem(endpoint: string): string | null {
   } catch {
     return "NEMAR_TEST_S3_ENDPOINT is not a URL";
   }
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1") {
-    return "NEMAR_TEST_S3_ENDPOINT must be http://127.0.0.1:<port>, a test's stand-in";
+  const bare =
+    url.username === "" &&
+    url.password === "" &&
+    (url.pathname === "/" || url.pathname === "") &&
+    url.search === "" &&
+    url.hash === "";
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.port === "" || !bare) {
+    return "NEMAR_TEST_S3_ENDPOINT must be http://127.0.0.1:<port>, a test's stand-in, with no user, path or query";
   }
   return null;
 }
@@ -284,6 +315,8 @@ export interface CanaryResult {
   complete: boolean;
   lines: string[];
   leftBehind: string[];
+  /** Keys of writes that got no answer: the object may or may not be there. */
+  possiblyLeftBehind: string[];
 }
 
 /** Send the probes. `out` receives each line as it is known. */
@@ -293,6 +326,8 @@ export async function runCanary(
     credentials: SessionCredentials;
     testEndpoint?: string;
     out: (line: string) => void;
+    /** How long one git-annex command may run; a test shortens it. */
+    annexTimeoutMs?: number;
   },
 ): Promise<CanaryResult> {
   const { credentials, testEndpoint, out } = opts;
@@ -306,6 +341,7 @@ export async function runCanary(
 
   const lines: string[] = [];
   const leftBehind: string[] = [];
+  const possiblyLeftBehind: string[] = [];
   let complete = true;
   /** Whether an answer has shown the bucket exists: the condition for anything that could create it. */
   let bucketSeen = false;
@@ -328,12 +364,23 @@ export async function runCanary(
   };
 
   const body = `sts-policy-canary ${args.run}\n`;
-  if (ok(report(await signed(client, objectUrl(k.present), { method: "PUT", body })))) {
-    leftBehind.push(k.present);
-  }
-  if (ok(report(await signed(client, objectUrl(k.outside), { method: "PUT", body })))) {
-    leftBehind.push(k.outside);
-  }
+  /**
+   * One PUT that creates and never overwrites (`If-None-Match: *`), so a reused `--run` answers
+   * 412 and changes nothing. What it wrote is kept for the last lines, and so is a key whose PUT
+   * got no answer: the object may be there.
+   */
+  const put = async (key: string, content: string): Promise<Answer> => {
+    const a = await signed(client, objectUrl(key), {
+      method: "PUT",
+      body: content,
+      headers: CREATE_ONLY,
+    });
+    if (ok(a)) leftBehind.push(key);
+    if (a.kind === "no-answer") possiblyLeftBehind.push(key);
+    return a;
+  };
+  report(await put(k.present, body));
+  report(await put(k.outside, body));
   report(await signed(client, objectUrl(k.missing), { method: "HEAD" }));
   report(await signed(client, objectUrl(k.present), { method: "HEAD" }));
   report(await signed(client, objectUrl(k.present), { method: "GET" }));
@@ -362,9 +409,7 @@ export async function runCanary(
           body: `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${args.region}</LocationConstraint></CreateBucketConfiguration>`,
         }),
   );
-  if (ok(report(await signed(client, objectUrl(k.spaced), { method: "PUT", body })))) {
-    leftBehind.push(k.spaced);
-  }
+  report(await put(k.spaced, body));
   const encoded = { "list-type": "2", "encoding-type": "url" };
   report(await signed(client, listUrl({ ...encoded, prefix: k.ownPrefix }), { method: "GET" }));
   report(
@@ -376,12 +421,20 @@ export async function runCanary(
     }),
   );
 
-  // ---- git-annex, in a scratch repository with an environment built from nothing ----
+  // ---- git-annex, in scratch repositories with an environment built from nothing ----
   const root = mkdtempSync(join(tmpdir(), "nemar-sts-policy-canary-"));
+  let child: ReturnType<typeof Bun.spawn> | undefined;
+  // git-annex keeps the session's key and secret under `.git/annex/creds` of the scratch
+  // repository, so an interrupted run removes the tree too.
+  const interrupted = () => {
+    child?.kill();
+    removeTree(root);
+    process.exit(130);
+  };
+  process.once("SIGINT", interrupted);
+  process.once("SIGTERM", interrupted);
   try {
-    const repo = join(root, "repo");
     const home = join(root, "home");
-    mkdirSync(repo);
     mkdirSync(home);
     const env: Record<string, string> = {
       PATH: process.env.PATH ?? "",
@@ -407,16 +460,15 @@ export async function runCanary(
     /** Run one command; what it printed is read for S3's status only and never shown. */
     const sh = async (
       cmd: string[],
-    ): Promise<{ exitCode: number; stdout: string; s3?: string }> => {
-      const proc = Bun.spawn({
-        cmd,
-        cwd: repo,
-        env,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const timer = setTimeout(() => proc.kill(), ANNEX_TIMEOUT_MS);
+      cwd: string,
+    ): Promise<{ exitCode: number; stdout: string; s3?: string; timedOut: boolean }> => {
+      const proc = Bun.spawn({ cmd, cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      child = proc;
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        proc.kill();
+      }, opts.annexTimeoutMs ?? ANNEX_TIMEOUT_MS);
       try {
         const [stdout, stderr, exitCode] = await Promise.all([
           new Response(proc.stdout).text(),
@@ -426,81 +478,131 @@ export async function runCanary(
         const status = /statusCode = (\d{3})/.exec(stderr)?.[1];
         const code = /s3ErrorCode = "([A-Za-z0-9.]{1,100})"/.exec(stderr)?.[1];
         const s3 = status ? `${status}${code ? ` ${code}` : ""}` : undefined;
-        return { exitCode, stdout, ...(s3 ? { s3 } : {}) };
+        return { exitCode, stdout, timedOut, ...(s3 ? { s3 } : {}) };
       } finally {
         clearTimeout(timer);
+        child = undefined;
       }
     };
-    const annexProbe = async (cmd: string[]): Promise<Answer> => {
-      const r = await sh(cmd);
+    const annexProbe = async (cmd: string[], cwd: string): Promise<Answer> => {
+      const r = await sh(cmd, cwd);
+      if (r.timedOut) {
+        return { kind: "no-answer", why: "git-annex was stopped after its time limit" };
+      }
       return {
         kind: "exit",
         exitCode: r.exitCode,
         ...(r.exitCode !== 0 && r.s3 ? { s3: r.s3 } : {}),
       };
     };
-
-    const setup =
-      (await sh(["git", "init", "-q", "-b", "main"])).exitCode === 0 &&
-      (await sh(["git", "annex", "init", "-q", "sts-policy-canary"])).exitCode === 0;
-    const annexRefused = !setup ? "git-annex could not set up a scratch repository" : createGuard();
-    let remoteReady = false;
-    if (annexRefused) {
-      report({ kind: "not-sent", why: annexRefused });
-    } else {
+    /**
+     * Three probes in one new repository: `initremote` on `fileprefix` (with `extra` parameters),
+     * then a copy and a download of one small file through it. `refused` skips all three.
+     */
+    const annexProbes = async (
+      name: string,
+      fileprefix: string,
+      extra: string[],
+      refused: string | null,
+      /** Whether `initremote` itself writes the prefix's marker when it succeeds. */
+      writesMarker: boolean,
+    ): Promise<void> => {
+      const repo = join(root, name);
+      mkdirSync(repo);
+      const setup =
+        (await sh(["git", "init", "-q", "-b", "main"], repo)).exitCode === 0 &&
+        (await sh(["git", "annex", "init", "-q", name], repo)).exitCode === 0;
+      const why =
+        refused ?? (setup ? createGuard() : "git-annex could not set up a scratch repository");
+      if (why) {
+        for (let i = 0; i < 3; i++) report({ kind: "not-sent", why });
+        return;
+      }
       const remoteArgs = configureS3RemoteArgs({
         name: REMOTE,
         bucket: args.bucket,
-        prefix: k.folder,
+        prefix: fileprefix,
         region: args.region,
         ...(testEndpoint ? { testEndpoint } : {}),
       });
-      const init = report(await annexProbe(["git", "annex", "initremote", REMOTE, ...remoteArgs]));
-      remoteReady = init.kind === "exit" && init.exitCode === 0;
-      if (remoteReady) leftBehind.push(`${k.folder}annex-uuid`);
-    }
-    if (!remoteReady) {
-      const why = "no remote: initremote did not succeed";
-      report({ kind: "not-sent", why });
-      report({ kind: "not-sent", why });
-    } else {
-      writeFileSync(join(repo, "canary.bin"), `sts-policy-canary annexed ${args.run}\n`);
-      const added =
-        (await sh(["git", "annex", "add", "-q", "canary.bin"])).exitCode === 0 &&
-        (await sh(["git", "commit", "-q", "-m", "canary"])).exitCode === 0;
-      const key = (await sh(["git", "annex", "lookupkey", "canary.bin"])).stdout.trim();
-      if (!added || !/^[A-Za-z0-9._-]{1,256}$/.test(key)) {
-        const why = "git-annex could not add the scratch file";
-        report({ kind: "not-sent", why });
-        report({ kind: "not-sent", why });
-      } else {
-        const copy = report(
-          await annexProbe(["git", "annex", "copy", "--fast", "--to", REMOTE, "canary.bin"]),
-        );
-        if (copy.kind === "exit" && copy.exitCode === 0) {
-          leftBehind.push(`${k.folder}${key}`);
-          await sh(["git", "annex", "drop", "--force", "-q", "canary.bin"]);
-          report(await annexProbe(["git", "annex", "get", "canary.bin"]));
-        } else {
-          report({ kind: "not-sent", why: "the copy did not succeed, so there is nothing to get" });
-        }
+      const init = report(
+        await annexProbe(["git", "annex", "initremote", REMOTE, ...remoteArgs, ...extra], repo),
+      );
+      if (init.kind === "no-answer" && writesMarker)
+        possiblyLeftBehind.push(`${fileprefix}annex-uuid`);
+      if (!(init.kind === "exit" && init.exitCode === 0)) {
+        const skip = "no remote: initremote did not succeed";
+        report({ kind: "not-sent", why: skip });
+        report({ kind: "not-sent", why: skip });
+        return;
       }
-    }
+      if (writesMarker) leftBehind.push(`${fileprefix}annex-uuid`);
+      writeFileSync(join(repo, "canary.bin"), `sts-policy-canary annexed ${name} ${args.run}\n`);
+      const added =
+        (await sh(["git", "annex", "add", "-q", "canary.bin"], repo)).exitCode === 0 &&
+        (await sh(["git", "commit", "-q", "-m", "canary"], repo)).exitCode === 0;
+      const key = (await sh(["git", "annex", "lookupkey", "canary.bin"], repo)).stdout.trim();
+      if (!added || !/^[A-Za-z0-9._-]{1,256}$/.test(key)) {
+        const skip = "git-annex could not add the scratch file";
+        report({ kind: "not-sent", why: skip });
+        report({ kind: "not-sent", why: skip });
+        return;
+      }
+      const copy = report(
+        await annexProbe(["git", "annex", "copy", "--fast", "--to", REMOTE, "canary.bin"], repo),
+      );
+      if (copy.kind === "no-answer") possiblyLeftBehind.push(`${fileprefix}${key}`);
+      if (copy.kind === "exit" && copy.exitCode === 0) {
+        leftBehind.push(`${fileprefix}${key}`);
+        await sh(["git", "annex", "drop", "--force", "-q", "canary.bin"], repo);
+        report(await annexProbe(["git", "annex", "get", "canary.bin"], repo));
+      } else {
+        report({ kind: "not-sent", why: "the copy did not succeed, so there is nothing to get" });
+      }
+    };
+
+    await annexProbes("plain", k.folder, [], null, true);
+
+    // ---- the marker written first, then `initremote` told its uuid ----
+    // The marker holds the uuid and nothing else (no newline): git-annex adopts only an exact match.
+    const uuid = crypto.randomUUID();
+    const first = report(await put(k.presetMarker, uuid));
+    report(
+      ok(first)
+        ? await signed(client, objectUrl(k.presetMarker), {
+            method: "PUT",
+            body: crypto.randomUUID(),
+            headers: CREATE_ONLY,
+          })
+        : { kind: "not-sent", why: "the first write of the marker did not succeed" },
+    );
+    await annexProbes(
+      "preset",
+      k.presetFolder,
+      [`uuid=${uuid}`],
+      ok(first) ? null : "the marker was not written",
+      false,
+    );
   } finally {
+    process.off("SIGINT", interrupted);
+    process.off("SIGTERM", interrupted);
     removeTree(root);
   }
-  return { complete, lines, leftBehind };
+  return { complete, lines, leftBehind, possiblyLeftBehind };
 }
 
 const HELP = `Usage: bun run scripts/sts-policy-canary.ts --bucket <bucket> --region <region>
-  --prefix <dataset id>/objects [--run <word>] [--other-dataset <id>] [--label <words>] [--execute]
+  --prefix <dataset id>/objects [--run <word>] [--other-dataset <id>] [--label <words>]
+  [--allow-production-bucket] [--execute]
 
 Measures what S3 answers to the session credentials in the environment (AWS_ACCESS_KEY_ID,
 AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), one line per probe: the request in words and the HTTP
 status. A dry run (the default) sends nothing and prints the probes --execute sends.
 
 --prefix must be ${FIXTURE_DATASET_ID}/objects or xx<000000 to 099899>/objects. Everything the canary means
-to write is under <prefix>/canary/<run>/; --run defaults to the time. --other-dataset (default
+to write is under <prefix>/canary/<run>/ and <prefix>/canary/<run>-preset/, and it never overwrites:
+a --run used before answers 412. --run defaults to the time. --bucket is the dev bucket; production's
+(${PRODUCTION_BUCKET}) is refused without --allow-production-bucket. --other-dataset (default
 ${DEFAULT_OTHER_DATASET_ID}, which no dataset holds) is only read from. The access key must be a temporary one.
 A session cannot delete: the last lines name what was left behind.
 
@@ -514,6 +616,7 @@ const OPTIONS = {
   run: { type: "string" },
   "other-dataset": { type: "string" },
   label: { type: "string" },
+  "allow-production-bucket": { type: "boolean" },
   execute: { type: "boolean" },
   help: { type: "boolean" },
 } as const;
@@ -556,20 +659,23 @@ export async function main(
     run: values.run ?? runWord(new Date()),
     otherDataset: values["other-dataset"] ?? DEFAULT_OTHER_DATASET_ID,
     ...(values.label !== undefined ? { label: values.label } : {}),
+    ...(values["allow-production-bucket"] ? { allowProductionBucket: true } : {}),
   };
   const problem = canaryArgsProblem(args);
   if (problem) {
     console.error(`Refused: ${problem}.`);
     return 1;
   }
-  const testEndpoint = env.NEMAR_TEST_S3_ENDPOINT || undefined;
-  if (testEndpoint) {
-    const seam = testEndpointProblem(testEndpoint);
+  const namedEndpoint = env.NEMAR_TEST_S3_ENDPOINT || undefined;
+  if (namedEndpoint) {
+    const seam = testEndpointProblem(namedEndpoint);
     if (seam) {
       console.error(`Refused: ${seam}.`);
       return 1;
     }
   }
+  // Rebuilt from its origin: nothing but scheme, 127.0.0.1 and the port survives.
+  const testEndpoint = namedEndpoint ? new URL(namedEndpoint).origin : undefined;
   const session = sessionFrom(env);
   const where = testEndpoint ? "a test stand-in on loopback" : `Amazon S3, ${args.region}`;
   console.log(
@@ -593,6 +699,9 @@ export async function main(
     credentials: session.credentials,
     ...(testEndpoint ? { testEndpoint } : {}),
     out: (line) => console.log(line),
+    ...(env.NEMAR_TEST_ANNEX_TIMEOUT_MS && testEndpoint
+      ? { annexTimeoutMs: Number(env.NEMAR_TEST_ANNEX_TIMEOUT_MS) }
+      : {}),
   });
   const k = canaryKeys(args);
   if (result.leftBehind.length === 0) {
@@ -600,11 +709,13 @@ export async function main(
   } else {
     console.log("Left behind (a session cannot delete; remove with the owner's credentials):");
     for (const key of result.leftBehind) {
-      const stray = key.startsWith(k.folder)
-        ? ""
-        : "  <-- OUTSIDE the prefix: the policy allowed it";
+      const inside = key.startsWith(k.folder) || key.startsWith(k.presetFolder);
+      const stray = inside ? "" : "  <-- OUTSIDE the prefix: the policy allowed it";
       console.log(`  s3://${args.bucket}/${key}${stray}`);
     }
+  }
+  for (const key of result.possiblyLeftBehind) {
+    console.log(`Possibly left behind (the write got no answer): s3://${args.bucket}/${key}`);
   }
   if (!result.complete) console.log("Incomplete: a probe got no answer; run it again.");
   return result.complete ? 0 : 1;
