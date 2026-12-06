@@ -990,10 +990,11 @@ describe("a removal that is no longer owed is superseded, and GitHub is not aske
       if (sql.includes("RETURNING id")) throw new Error("D1 is unavailable (injected)");
     });
 
-    const later = await performOwedGithubRemovals(prodEnv(failing));
-
-    // A removal that may no longer be owed is not sent on a guess.
-    expect(later).toMatchObject({ done: 0, owed: [{ repo: dataset, reason: "unavailable" }] });
+    // A removal that may no longer be owed is not sent on a guess, and the run says it failed.
+    await expect(performOwedGithubRemovals(prodEnv(failing))).rejects.toBeInstanceOf(
+      OwedRemovalsUnavailableError,
+    );
+    expect(openOwed().map((r) => [r.repo, r.reason])).toEqual([[dataset, "unavailable"]]);
     expect(github.requests).toEqual([]);
     expect(githubHolds(dataset).collaborator).toBe(1);
     expect(openOwed()).toHaveLength(1);
@@ -1832,7 +1833,7 @@ describe("the daily job github-removals-owed", () => {
     );
 
     expect(failure).toBeInstanceOf(OwedRemovalsUnavailableError);
-    expect(failure).toMatchObject({ examined: 2, asked: 2 });
+    expect(failure).toMatchObject({ examined: 2, asked: 2, unavailable: 2 });
     const said = `${(failure as Error).message} ${JSON.stringify(failure)}`;
     expect(said).not.toContain(TARGET_LOGIN);
     expect(said).not.toContain(String(TARGET_GITHUB_ID));
@@ -1857,6 +1858,36 @@ describe("the daily job github-removals-owed", () => {
     ]);
     expect(githubHolds(dataset).invitations).toBe(1);
   }, 40_000);
+
+  test("the installation token cannot be minted, with two open records: the run rejects, and the records are still owed", async () => {
+    const dataset = await leaveOneOwed();
+    const second = addDataset();
+    db.query(
+      `INSERT INTO github_removals_owed (dataset_id, repo, user_id, github_login, work, source)
+       VALUES (?, ?, ?, ?, 'collaborator', 'revoke')`,
+    ).run(second, second, targetId, TARGET_LOGIN);
+    // Production with no GitHub credential at all: nothing to mint a token from.
+    const noToken = { DB: realD1(db), ENVIRONMENT: "production" } as Bindings;
+
+    const failure = await performOwedGithubRemovals(noToken).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(failure).toBeInstanceOf(OwedRemovalsUnavailableError);
+    expect(failure).toMatchObject({ examined: 2, asked: 0, unavailable: 2 });
+    const said = `${(failure as Error).message} ${JSON.stringify(failure)}`;
+    expect(said).not.toContain(TARGET_LOGIN);
+    expect(said).not.toContain(dataset);
+    expect(github.requests).toEqual([]);
+    // Marked before the rejection, and no attempt counted: GitHub was never asked.
+    expect(openOwed().map((r) => [r.reason, r.attempts])).toEqual([
+      ["unavailable", 1],
+      ["unavailable", 0],
+    ]);
+    expect(lastAttempts().every((at) => at !== null)).toBe(true);
+    expect(githubHolds(dataset).invitations).toBe(1);
+  });
 
   test("a rate limit on the first request is the same failure", async () => {
     await leaveOneOwed();
