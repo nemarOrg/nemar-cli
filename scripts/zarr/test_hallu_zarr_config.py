@@ -2894,8 +2894,10 @@ def test_a_second_signer_listed_in_the_anchor_deploys_and_an_unlisted_one_does_n
     named = [ln for ln in _error_lines(proc) if "deploy/v1.1.0" in ln]
     assert len(named) == 1 and "rejected: unknown signer" in named[0], proc.stderr
 
+    # Listed the way sign-deploy-tag.sh lists it for its own check: limited to git
+    # signatures. Such a line is counted as a signer and verifies a tag.
     with deploy.trust_file.open("a") as anchor:
-        anchor.write(f"# the release workflow's key\nnemar-cli-ci {ci_pub}\n")
+        anchor.write(f"# the release workflow's key\nnemar-cli-ci namespaces=\"git\" {ci_pub}\n")
     out = deploy.run(args=["--verify-deploy"]).stdout
     assert "signers: 2" in out
     proc = deploy.run()
@@ -2916,6 +2918,29 @@ def test_a_second_signer_listed_in_the_anchor_deploys_and_an_unlisted_one_does_n
     named = [ln for ln in _error_lines(proc) if "deploy/v2.0.0" in ln]
     assert len(named) == 1 and "rejected: unknown signer" in named[0], proc.stderr
     assert deploy.deployed.read_text() == deploy.record("deploy/v1.2.0")
+
+
+def test_a_refused_tag_the_host_never_held_can_be_replaced_on_origin(deploy) -> None:
+    """A tag the host refused was never held and never recorded, so the same name
+    signed again by a listed key is a first sight of it, not a `rewritten` tag. This
+    is how a tag pushed by a signer the anchor does not list is cleared: delete it on
+    origin, sign the name by hand."""
+    new = commit_marker(deploy.upstream, "# a release")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["ci"])  # not in the anchor
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == deploy.first
+    assert "rejected: unknown signer" in proc.stderr
+    assert _git(deploy.clone, "tag", "-l", "deploy/v1.1.0") == ""  # never held
+
+    _git(deploy.upstream, "tag", "-d", "deploy/v1.1.0")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == new
+    assert "rewritten" not in proc.stderr, proc.stderr
+    assert [ln for ln in _error_lines(proc) if "rejected" in ln] == [], proc.stderr
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
 
 
 def test_removing_a_signer_from_the_anchor_stops_a_host_deployed_on_its_tag(deploy) -> None:
