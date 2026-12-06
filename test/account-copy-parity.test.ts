@@ -54,6 +54,7 @@ import {
   COMPUTE_PURPOSE_MAX_CHARS,
   COMPUTE_PURPOSE_MIN_CHARS,
 } from "../shared/contract/compute-access.js";
+import { IDENTITY_CONFLICT_MESSAGES } from "../shared/contract/identity.js";
 import {
   UPLOAD_ACCESS_WHY_MAX_CHARS,
   UPLOAD_ACCESS_WHY_MIN_CHARS,
@@ -190,6 +191,70 @@ describe("the copy table's own rules", () => {
         });
       }
     }
+  });
+
+  test("every collaborator and recovery sentence is declared, with its placeholders", () => {
+    // The sentences the collaborator GitHub state (#2196) and the recovery ladder (#2691) show a
+    // person. Each is listed with the placeholders its call site fills, so a removed key fails
+    // here by name and a sentence that grows a moving part nobody fills fails here too.
+    const expected: Record<string, string[]> = {
+      "collaborator.github.accepted": [],
+      "collaborator.github.pending": ["date"],
+      "collaborator.github.expired": [],
+      "collaborator.github.absent": [],
+      "collaborator.github.unchecked": [],
+      "collaborator.github.no_handle": [],
+      "collaborator.github.stale_note": [],
+      "collaborator.invite.sent": [],
+      "collaborator.invite.resent": [],
+      "collaborator.invite.still_pending": ["date"],
+      "collaborator.invite.already_accepted": [],
+      "collaborator.invite.github_unavailable": [],
+      "collaborator.invite.github_refused": [],
+      "collaborator.invite.handle_not_found": [],
+      "collaborator.invite.handle_changed": [],
+      "collaborator.invite.no_handle": [],
+      "claim.offer": ["label"],
+      "claim.code_sent": ["label"],
+      "claim.code_incorrect": ["count"],
+      "claim.too_many": [],
+      "claim.completed": [],
+      "claim.expired": [],
+      "claim.unavailable": [],
+      "claim.ambiguous": [],
+      "claim.contact_support": [],
+      "cli.claim.key_holder_hint": [],
+      "cli.claim.page_offer_hint": [],
+      "cli.collaborator.accept_hint": [],
+      "cli.collaborator.invitee_hint": [],
+      "cli.collaborator.invitations.none": [],
+      "cli.collaborator.invitations.expired": [],
+      "cli.collaborator.invitations.accepted": [],
+      "cli.collaborator.invitations.accept_failed": [],
+      "cli.collaborator.removed": [],
+    };
+    const table: Record<string, string> = ACCOUNT_COPY;
+    const found: Record<string, string[] | "MISSING"> = {};
+    for (const key of Object.keys(expected)) {
+      const value = Object.hasOwn(table, key) ? table[key] : undefined;
+      found[key] =
+        value === undefined ? "MISSING" : [...value.matchAll(/\{(\w+)\}/g)].map(([, n]) => n);
+    }
+    expect(found).toEqual(expected);
+  });
+
+  test("no identity refusal sends a person to sign in to the account they cannot reach", () => {
+    // #2691: the holder of an iD with no ORCID sign-in record has no way to "sign in to that
+    // account", so that advice was a loop.
+    for (const [code, message] of Object.entries(IDENTITY_CONFLICT_MESSAGES)) {
+      expect({ code, loops: /sign in to that account/i.test(message) }).toEqual({
+        code,
+        loops: false,
+      });
+    }
+    expect(IDENTITY_CONFLICT_MESSAGES.orcid_in_use).toBe(
+      IDENTITY_CONFLICT_MESSAGES.orcid_already_linked,
+    );
   });
 
   test("keys are dotted lowercase tokens, which is what makes them extractable", () => {
