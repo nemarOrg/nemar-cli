@@ -10437,18 +10437,35 @@ importCommand.addCommand(importHeldCommand);
 // 19 live accounts have no username: web/ORCID sign-ups, where the column has
 // been NULL by design since migration 0026. An upload request cannot be
 // reviewed or approved without one, so this derives it from the account's own
-// name (first initial plus family name) and, for a row it finishes, sends the
-// one verify-your-email message that lets the person sign in and use it.
+// name (first initial plus family name). It sends no mail: a person whose
+// address is unverified asks for a code themselves when they can use it.
 //
 // It reads the account's researcher name; an account with none is reported, never guessed at.
 // ============================================================================
+
+/**
+ * Verification messages an older backend says it sent during this run, or
+ * null when the response carries no sign of that mail. The current backend
+ * sends none and answers with no `verify_*` field; a backend from before that
+ * still mails and reports it in `verify_*` counters and `verify_retries`, which
+ * this CLI's response type no longer declares, hence the untyped read.
+ */
+function olderBackendVerifyMail(res: BackfillUsernamesResponse): number | null {
+  const raw = res as unknown as Record<string, unknown>;
+  const counted = Object.entries(raw).some(
+    ([key, value]) => key.startsWith("verify_") && typeof value === "number" && value > 0,
+  );
+  const retries = Array.isArray(raw.verify_retries) && raw.verify_retries.length > 0;
+  if (!counted && !retries) return null;
+  return typeof raw.verify_sent === "number" ? raw.verify_sent : 0;
+}
 
 const backfillUsernamesCommand = new Command("backfill-usernames").description(
   "Give username-less accounts a username from their name (dry run by default)",
 );
 
 backfillUsernamesCommand
-  .option("--apply", "Write the usernames and send verification messages")
+  .option("--apply", "Write the usernames")
   .option("--limit <n>", "Users per batch (server clamps to [1,100])", "25")
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (options: { apply?: boolean; limit?: string; json?: boolean }) => {
@@ -10474,12 +10491,10 @@ backfillUsernamesCommand
     // Computed before the --json branch returns, so a scripted caller reading
     // the exit code sees the same verdict as someone reading the summary below.
     //
-    // A lookup failure or a conflict leaves the row a candidate for the next
-    // run, an undelivered verify message leaves an account unable to finish
-    // onboarding, and an unknown remainder means the batch's own bookkeeping
-    // failed. None is fatal, but a caller must not read any of them as a clean
-    // sweep -- an unreported verify failure is exactly how "one message per
-    // account" quietly became "none" for the accounts it failed on.
+    // A lookup failure, a conflict or a write failure leaves the row a
+    // candidate for the next run, and an unknown remainder means the batch's
+    // own bookkeeping failed. None is fatal, but a caller must not read any of
+    // them as a clean sweep.
     //
     // `exhausted` is in the list because it used to BE a conflict: splitting it
     // out (#1268 review) must not quietly turn a run that finished nothing into
@@ -10490,11 +10505,20 @@ backfillUsernamesCommand
       res.conflict > 0 ||
       (res.exhausted ?? 0) > 0 ||
       (res.write_failed ?? 0) > 0 ||
-      (res.verify_failed ?? 0) > 0 ||
-      (res.verify_rate_limited ?? 0) > 0 ||
       res.remaining === null
     ) {
       process.exitCode = 1;
+    }
+
+    // Not an exit-code term: the batch itself is unaffected. On stderr so it is
+    // seen in both output modes and leaves the --json stdout parseable.
+    const olderBackendSent = olderBackendVerifyMail(res);
+    if (olderBackendSent !== null) {
+      console.error(
+        chalk.yellow(
+          `Warning: this server is older than this CLI and still mails accounts: it sent ${olderBackendSent} verification message${olderBackendSent === 1 ? "" : "s"} during this run.`,
+        ),
+      );
     }
 
     if (options.json) {
@@ -10514,11 +10538,7 @@ backfillUsernamesCommand
           res.lookup_failed
         } conflict=${res.conflict} exhausted=${res.exhausted ?? 0} write_failed=${
           res.write_failed ?? 0
-        } verify_sent=${res.verify_sent} verify_failed=${
-          res.verify_failed ?? 0
-        } verify_rate_limited=${res.verify_rate_limited ?? 0} remaining=${
-          res.remaining ?? "unknown"
-        }`,
+        } remaining=${res.remaining ?? "unknown"}`,
       ),
     );
     for (const r of res.results) {
@@ -10527,11 +10547,7 @@ backfillUsernamesCommand
       if (r.outcome === "assigned" || r.outcome === "would_assign") {
         const verb =
           r.outcome === "assigned" ? chalk.green("assigned  ") : chalk.cyan("would give");
-        // The verify outcome is printed for an assigned row because
-        // `skipped_fence` is the NORMAL result outside production and reads as
-        // a failure if it is not named (AGENTS.md's non-production email fence).
-        const mail = r.outcome === "assigned" ? `  [verify: ${r.verify}]` : "";
-        console.log(`  ${verb} ${who}: ${chalk.cyan(r.username ?? "?")}  (${name})${mail}`);
+        console.log(`  ${verb} ${who}: ${chalk.cyan(r.username ?? "?")}  (${name})`);
       } else if (r.outcome === "single_name") {
         console.log(
           `  ${chalk.yellow("one name  ")} ${who}: only "${name}" on record; pick a username by hand`,
@@ -10554,18 +10570,6 @@ backfillUsernamesCommand
       } else {
         console.log(`  ${chalk.red("error     ")} ${who}: ${r.error}`);
       }
-    }
-    // The retry pass, listed separately: these accounts already have a
-    // username, so they are not part of the assignment plan above -- what is
-    // being reported is a message that never landed.
-    for (const r of res.verify_retries ?? []) {
-      const label =
-        r.verify === "sent"
-          ? chalk.green("re-sent  ")
-          : r.verify === "not_attempted"
-            ? chalk.cyan("would send")
-            : chalk.yellow(`verify ${r.verify}`);
-      console.log(`  ${label} id ${r.id} <${r.email}>`);
     }
     if (res.warning) {
       console.log(chalk.yellow(`  Warning: ${res.warning}`));

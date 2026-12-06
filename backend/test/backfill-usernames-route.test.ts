@@ -4,23 +4,22 @@
  * 19 live accounts have `username = NULL`: web/ORCID sign-ups, where the column
  * has been NULL by design since migration 0026. 16 of them have a full name on
  * the row, 3 have a given name only, and 18 have never verified their inbox.
- * This sweep gives the 16 a handle derived from their own name, lists the 3 for
- * a human, and sends each finished row the one verify-your-email message that
- * lets its owner sign in and use it.
+ * This sweep gives the 16 a handle derived from their own name and lists the 3
+ * for a human. It sends no mail to anyone (ADR "No admin sweep mails an
+ * account").
  *
  * Real engine: bun:sqlite behind realD1 with every migration applied, the real
  * admin router (authMiddleware + adminMiddleware, real hashed tokens), real zod
- * validation, the real `issueEmailVerificationCode` including its non-production
- * fence. ORCID's public API is orcid-mock (helpers/orcid-mock.ts) and Resend a
- * local `Bun.serve()` (helpers/resend.ts), so `fetchOrcidName`'s own parse runs
- * on ORCID's response shapes and a failing record is a real HTTP failure rather
- * than a thrown stub.
+ * validation. ORCID's public API is orcid-mock (helpers/orcid-mock.ts) and
+ * Resend a local `Bun.serve()` (helpers/resend.ts), so `fetchOrcidName`'s own
+ * parse runs on ORCID's response shapes, a failing record is a real HTTP
+ * failure rather than a thrown stub, and any message the route tried to send
+ * would land in the capture.
  *
  * The load-bearing assertions are about restraint: a dry run writes nothing, a
- * one-part name is never guessed at, and in a non-production environment no
- * address outside the synthetic allow-list is written to or mailed at all
- * (AGENTS.md -- the dev D1 holds roughly 609 real addresses behind a live
- * Resend key).
+ * one-part name is never guessed at, and no run, apply or not, writes a
+ * verification code or mails anybody (AGENTS.md -- the dev D1 holds roughly
+ * 609 real addresses behind a live Resend key).
  */
 
 import type { Database } from "bun:sqlite";
@@ -116,13 +115,11 @@ function seedCandidate(email: string, options: CandidateOptions = {}): number {
 /**
  * The same bindings with ENVIRONMENT="production".
  *
- * Needed by the delivery-failure tests, and the reason is the fence itself
- * working: outside production `issueEmailVerificationCode` either echoes a
- * code for a synthetic `@nemar.test` target (no send at all) or refuses
- * outright, so `verify: "failed"` is UNREACHABLE in a test environment. The
- * only way to exercise the production path is to declare the environment the
- * fence keys on -- with `api.resend.com` still redirected to the local server
- * by helpers/resend.ts, so nothing leaves the machine.
+ * Needed by the no-mail tests: outside production the mail fence echoes a code
+ * for a synthetic `@nemar.test` target instead of sending it, so a send the
+ * route attempted would never reach the capture. Declaring production takes
+ * that fence out of the way, with `api.resend.com` still redirected to the
+ * local server by helpers/resend.ts, so nothing leaves the machine.
  */
 function prodEnv(): Bindings {
   return { ...env(), ENVIRONMENT: "production" } as Bindings;
@@ -146,6 +143,11 @@ function usernameOf(id: number): string | null {
       .query<{ username: string | null }, [number]>("SELECT username FROM users WHERE id = ?")
       .get(id)?.username ?? null
   );
+}
+
+/** Every verification code in the table, for any account. */
+function allCodes(): number {
+  return db.query<{ n: number }, []>("SELECT COUNT(*) as n FROM auth_codes").get()?.n ?? 0;
 }
 
 function codesFor(email: string): number {
@@ -176,7 +178,6 @@ describe("backfill-usernames: dry run", () => {
       id,
       outcome: "would_assign",
       username: "alovelace",
-      verify: "not_attempted",
     });
 
     expect(usernameOf(id)).toBeNull();
@@ -221,7 +222,8 @@ describe("backfill-usernames: apply", () => {
       .query<{ details: string | null }, [string]>("SELECT details FROM audit_log WHERE action = ?")
       .all("usernames_backfilled");
     expect(audit).toHaveLength(1);
-    expect(JSON.parse(audit[0].details ?? "{}")).toMatchObject({ assigned: 1, user_ids: [id] });
+    // Exactly these keys: the batch record carries no mail count.
+    expect(JSON.parse(audit[0].details ?? "{}")).toEqual({ assigned: 1, user_ids: [id] });
 
     // And the PER-ROW event, which is the same action the three sign-in doors
     // write and is told apart from them only by `source` (#1268, ADR 0045). The
@@ -373,71 +375,7 @@ describe("backfill-usernames: rows it will not guess at", () => {
   });
 });
 
-describe("backfill-usernames: the verify-your-email message", () => {
-  test("issues one code for an unverified row it just finished", async () => {
-    const id = seedCandidate("ada@nemar.test");
-
-    const body = await (await withFakeResend(() => run({ apply: true }))).json();
-    expect(body.results[0]).toMatchObject({ outcome: "assigned", verify: "sent" });
-    expect(body.verify_sent).toBe(1);
-    expect(codesFor("ada@nemar.test")).toBe(1);
-    expect(usernameOf(id)).toBe("alovelace");
-  });
-
-  test("skips a row whose inbox is already verified", async () => {
-    seedCandidate("ada@nemar.test", { email_verified: 1 });
-
-    const body = await (await withFakeResend(() => run({ apply: true }))).json();
-    expect(body.results[0].verify).toBe("already_verified");
-    expect(body.verify_sent).toBe(0);
-    expect(codesFor("ada@nemar.test")).toBe(0);
-  });
-
-  test("never reaches a real address in a non-production environment", async () => {
-    // THE FENCE. `example.org` is on DEV_EMAIL_ALLOWLIST above, so the generic
-    // sendEmail fence would have let it through -- what stops it is the
-    // narrower synthetic-target rule inside issueEmailVerificationCode, which
-    // writes NOTHING for an address that is not a test fixture. This is the
-    // property that makes the sweep safe to run against the dev deployment,
-    // whose users table holds roughly 609 real addresses (AGENTS.md).
-    const id = seedCandidate("a.real.person@example.org");
-
-    const calls = await withFakeResend(async (captured) => {
-      const body = await (await run({ apply: true })).json();
-      expect(body.results[0]).toMatchObject({ outcome: "assigned", verify: "skipped_fence" });
-      expect(body.verify_sent).toBe(0);
-      return captured;
-    });
-
-    expect(calls).toHaveLength(0);
-    expect(codesFor("a.real.person@example.org")).toBe(0);
-    // The username IS written: the fence is about delivery, not about the sweep.
-    expect(usernameOf(id)).toBe("alovelace");
-  });
-
-  test("a row it could not finish is not mailed", async () => {
-    // Nothing to sign in to yet: the account still has no username, and an
-    // operator has to pick one by hand.
-    seedCandidate("pemberly@nemar.test", { given_name: "Prince", family_name: null });
-
-    const body = await (await withFakeResend(() => run({ apply: true }))).json();
-    expect(body.verify_sent).toBe(0);
-    expect(codesFor("pemberly@nemar.test")).toBe(0);
-  });
-
-  test("a second apply run cannot mail the same account twice", async () => {
-    // Guaranteed by the candidate predicate rather than by a flag: an assigned
-    // row no longer has a NULL username, so it is never scanned again.
-    seedCandidate("ada@nemar.test");
-
-    await withFakeResend(() => run({ apply: true }));
-    const second = await (await withFakeResend(() => run({ apply: true }))).json();
-    expect(second.scanned).toBe(0);
-    expect(codesFor("ada@nemar.test")).toBe(1);
-  });
-});
-
-describe("backfill-usernames: the verify-retry pass", () => {
+describe("backfill-usernames: sends no mail", () => {
   /** A row an earlier run already named, whose inbox is still unproven. */
   function seedNamedButUnverified(email: string, username: string): number {
     db.query(
@@ -450,96 +388,92 @@ describe("backfill-usernames: the verify-retry pass", () => {
     return u.id;
   }
 
-  test("a failed message is counted, not silently dropped", async () => {
-    // The Resend fake refuses, so issueEmailVerificationCode rolls its code row
-    // back and reports send_failed -- which used to appear in neither the
-    // summary nor the exit code.
-    const id = seedCandidate("ada@nemar.test");
+  // Each case runs in both environments: the test environment the sibling
+  // suites use, and production, where no fence stands between a send and the
+  // capture.
+  for (const [label, bindings] of [
+    ["test", env],
+    ["production", prodEnv],
+  ] as const) {
+    test(`${label}: an unverified web account with a username and no code is not mailed`, async () => {
+      // A web account holding a username, an unproven inbox and no live code:
+      // the run must leave it without a new code and without a message.
+      seedNamedButUnverified("named@nemar.test", "alovelace");
+      const before = allCodes();
 
-    const body = await (
-      await withFakeResend(() => run({ apply: true }, prodEnv()), { status: 500 })
-    ).json();
-    expect(body.results[0]).toMatchObject({ outcome: "assigned", verify: "failed" });
-    expect(body.verify_failed).toBe(1);
-    expect(body.verify_sent).toBe(0);
-    // The username IS written: the message is best-effort, the handle is not.
-    expect(usernameOf(id)).toBe("alovelace");
-    expect(codesFor("ada@nemar.test")).toBe(0);
-  });
+      const calls = await withFakeResend(async (captured) => {
+        const res = await run({ apply: true }, bindings());
+        expect(res.status).toBe(200);
+        return captured;
+      });
 
-  test("the next run re-attempts a row whose message failed", async () => {
-    // Without this pass the row is unreachable forever: it has a username, so
-    // it no longer matches the assignment predicate, and nothing else in the
-    // product mails these accounts. "One message per account" would become
-    // "none" for exactly the accounts whose one attempt failed.
-    seedCandidate("ada@nemar.test");
-    await withFakeResend(() => run({ apply: true }, prodEnv()), { status: 500 });
-
-    const body = await (await withFakeResend(() => run({ apply: true }))).json();
-    expect(body.scanned).toBe(0);
-    expect(body.verify_retries).toHaveLength(1);
-    expect(body.verify_retries[0]).toMatchObject({ email: "ada@nemar.test", verify: "sent" });
-    expect(body.verify_sent).toBe(1);
-    expect(codesFor("ada@nemar.test")).toBe(1);
-  });
-
-  test("a row holding a live code is left alone", async () => {
-    // Convergence: a successful send writes a code, which drops the row out of
-    // the retry population until it expires or is used. Without that predicate
-    // every run would re-mail every unverified account.
-    seedCandidate("ada@nemar.test");
-    await withFakeResend(() => run({ apply: true }));
-
-    const body = await (await withFakeResend(() => run({ apply: true }))).json();
-    expect(body.verify_retries).toHaveLength(0);
-    expect(codesFor("ada@nemar.test")).toBe(1);
-  });
-
-  test("a row named by THIS run is not also retried", async () => {
-    // The retry pass runs first, so a row about to be named has no username yet
-    // and cannot appear in it. Nothing is mailed twice in one sweep.
-    seedCandidate("ada@nemar.test");
-
-    const body = await (
-      await withFakeResend(() => run({ apply: true }, prodEnv()), { status: 500 })
-    ).json();
-    expect(body.verify_retries).toHaveLength(0);
-    expect(body.assigned).toBe(1);
-  });
-
-  test("a dry run lists the retries and sends nothing", async () => {
-    seedNamedButUnverified("named@nemar.test", "alovelace");
-
-    const calls = await withFakeResend(async (captured) => {
-      const body = await (await run()).json();
-      expect(body.verify_retries).toEqual([
-        { id: expect.any(Number), email: "named@nemar.test", verify: "not_attempted" },
-      ]);
-      expect(body.verify_sent).toBe(0);
-      return captured;
+      expect(allCodes()).toBe(before);
+      expect(calls).toHaveLength(0);
     });
-    expect(calls).toHaveLength(0);
-    expect(codesFor("named@nemar.test")).toBe(0);
-  });
 
-  test("a CLI account is not mailed a dashboard code", async () => {
-    // A CLI signup proves its inbox through the signup verification LINK, a
-    // different flow with its own resend command.
-    db.query(
-      `INSERT INTO users (username, email, password_hash, status, role, email_verified, signup_source)
-       VALUES ('clidude', 'clidude@nemar.test', 'x', 'pending', 'member', 0, 'cli')`,
-    ).run();
+    test(`${label}: a candidate it gives a username is not mailed`, async () => {
+      const id = seedCandidate("ada@nemar.test");
+
+      const { body, calls } = await withFakeResend(async (captured) => {
+        const b = await (await run({ apply: true }, bindings())).json();
+        return { body: b, calls: captured };
+      });
+
+      expect(codesFor("ada@nemar.test")).toBe(0);
+      expect(calls).toHaveLength(0);
+      expect(usernameOf(id)).toBe("alovelace");
+      expect(body.results[0]).toEqual({
+        id,
+        email: "ada@nemar.test",
+        orcid: null,
+        outcome: "assigned",
+        username: "alovelace",
+        given_name: "Ada",
+        family_name: "Lovelace",
+      });
+    });
+
+    test(`${label}: a dry run plans the same handles and writes nothing`, async () => {
+      seedNamedButUnverified("named@nemar.test", "someone");
+      const id = seedCandidate("ada@nemar.test");
+      const before = allCodes();
+
+      const { body, calls } = await withFakeResend(async (captured) => {
+        const b = await (await run({}, bindings())).json();
+        return { body: b, calls: captured };
+      });
+
+      expect(body.apply).toBe(false);
+      expect(body.results).toEqual([
+        {
+          id,
+          email: "ada@nemar.test",
+          orcid: null,
+          outcome: "would_assign",
+          username: "alovelace",
+          given_name: "Ada",
+          family_name: "Lovelace",
+        },
+      ]);
+      expect(usernameOf(id)).toBeNull();
+      expect(allCodes()).toBe(before);
+      expect(calls).toHaveLength(0);
+      expect(
+        db
+          .query<{ n: number }, []>(
+            "SELECT COUNT(*) as n FROM audit_log WHERE action IN ('usernames_backfilled', 'username_auto_assigned')",
+          )
+          .get()?.n,
+      ).toBe(0);
+    });
+  }
+
+  test("the response carries no mail fields", async () => {
+    seedNamedButUnverified("named@nemar.test", "someone");
+    seedCandidate("ada@nemar.test");
 
     const body = await (await withFakeResend(() => run({ apply: true }))).json();
-    expect(body.verify_retries).toHaveLength(0);
-  });
-
-  test("a verified row is never in the retry population", async () => {
-    const id = seedNamedButUnverified("done@nemar.test", "adone");
-    db.query("UPDATE users SET status = 'verified', email_verified = 1 WHERE id = ?").run(id);
-
-    const body = await (await withFakeResend(() => run({ apply: true }))).json();
-    expect(body.verify_retries).toHaveLength(0);
+    expect(Object.keys(body).filter((k) => k.startsWith("verify"))).toEqual([]);
   });
 });
 
@@ -567,9 +501,8 @@ describe("backfill-usernames: batching", () => {
   test("one failed claim is one row's outcome, not the batch's (#1274)", async () => {
     // The ORCID read was wrapped per row; the claim that follows it was not.
     // A write failure threw out of the loop into a bare 500, discarding the
-    // summary of every username already assigned AND of the verify messages
-    // already sent -- so an operator could not tell what the run had done, and
-    // a re-run was the only option.
+    // summary of every username already assigned -- so an operator could not
+    // tell what the run had done, and a re-run was the only option.
     const blocked = seedCandidate("blocked@nemar.test", {
       given_name: "Ada",
       family_name: "Aardvark",
@@ -598,7 +531,6 @@ describe("backfill-usernames: batching", () => {
     const failed = body.results.find((r: { id: number }) => r.id === blocked);
     expect(failed.outcome).toBe("write_failed");
     expect(failed.error).toContain("claim blocked for this row");
-    expect(failed.verify).toBe("not_attempted");
 
     expect(usernameOf(survivor)).toBe("bbishop");
     expect(usernameOf(blocked)).toBeNull();
