@@ -174,7 +174,7 @@ describe("admin users iam-cleanup --resolve", () => {
     expect(r.exitCode).toBe(1);
   });
 
-  test("under --json a resolve that is not confirmed prints nothing on stdout", async () => {
+  test("under --json with no terminal and no --yes it refuses and stdout stays empty", async () => {
     const r = await cli.run([
       "admin",
       "users",

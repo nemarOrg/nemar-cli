@@ -10822,8 +10822,13 @@ A dry run is the default: without --apply nothing is written and nothing is sent
 
 Datasets are read in dataset id order, --limit per call. While 'remaining' is
 above zero the command prints the next one to run, with --after; the pass is
-over when it prints none. It exits 0 only for the last batch of a clean pass:
-nothing remaining, every repository read, every grant settled.
+over when it prints none.
+
+The exit code speaks for this batch only: 0 when nothing remains after it,
+every repository it read could be read, and every grant is settled (nothing
+left to send). Datasets an earlier batch could not read are named in that
+batch's output, to repair with --dataset. A plain read without --reinvite
+reports states; its exit code does not judge them.
 
 Examples:
   $ nemar admin users collaborations lovelace
@@ -10925,14 +10930,13 @@ function printCollaborations(res: CollaboratorReconcileResponse, next: string | 
   }
 }
 
-/** The command that reads the next batch, or null when nothing remains. */
-function nextCollaborationsCommand(
+/** One `collaborations` command line, as a person would type it. */
+function collaborationsCommandLine(
   username: string,
   options: { dataset?: string; reinvite?: boolean; apply?: boolean },
   limit: number,
-  res: CollaboratorReconcileResponse,
-): string | null {
-  if (res.remaining === 0) return null;
+  after: string | null | undefined,
+): string {
   return [
     "nemar admin users collaborations",
     username,
@@ -10941,8 +10945,19 @@ function nextCollaborationsCommand(
     ...(options.apply ? ["--apply"] : []),
     "--limit",
     String(limit),
-    ...(res.next_after !== null ? ["--after", res.next_after] : []),
+    ...(after ? ["--after", after] : []),
   ].join(" ");
+}
+
+/** The command that reads the next batch, or null when nothing remains. */
+function nextCollaborationsCommand(
+  username: string,
+  options: { dataset?: string; reinvite?: boolean; apply?: boolean },
+  limit: number,
+  res: CollaboratorReconcileResponse,
+): string | null {
+  if (res.remaining === 0) return null;
+  return collaborationsCommandLine(username, options, limit, res.next_after);
 }
 
 collaborationsCommand.action(
@@ -11001,14 +11016,21 @@ collaborationsCommand.action(
         markReportedExit();
       } else if (apply && reinvite) {
         // No answer arrived, so nobody here knows how far the call got.
+        const dryRun = collaborationsCommandLine(
+          username,
+          { ...options, apply: false },
+          limit,
+          options.after,
+        );
         console.error(
           chalk.yellow(
             "The outcome is unknown: invitations may have been sent before the call failed.",
           ),
         );
+        console.error(chalk.yellow(`A dry run of this batch shows what GitHub has now: ${dryRun}`));
         console.error(
           chalk.yellow(
-            `A dry run shows what GitHub has now: nemar admin users collaborations ${username}`,
+            "Running the same command again is safe: an invitation already sent reads as pending, and nothing is sent for it.",
           ),
         );
       }
@@ -11127,14 +11149,20 @@ iamCleanupCommand.action(
         // The question and its answer go to stderr, so stdout holds the JSON or nothing.
         console.error(chalk.yellow(IAM_CLEANUP_ATTESTATION));
         const prompt = inquirer.createPromptModule({ output: process.stderr });
-        const { confirmed } = await prompt<{ confirmed: boolean }>([
-          {
-            type: "confirm",
-            name: "confirmed",
-            message: `Record that the IAM cleanup of record ${id} was done by hand?`,
-            default: false,
-          },
-        ]);
+        let confirmed = false;
+        try {
+          ({ confirmed } = await prompt<{ confirmed: boolean }>([
+            {
+              type: "confirm",
+              name: "confirmed",
+              message: `Record that the IAM cleanup of record ${id} was done by hand?`,
+              default: false,
+            },
+          ]));
+        } catch {
+          // Ctrl-C or a closed terminal at the prompt: a cancel, not an error.
+          confirmed = false;
+        }
         if (!confirmed) {
           console.error(chalk.dim("Cancelled; nothing was recorded."));
           return;

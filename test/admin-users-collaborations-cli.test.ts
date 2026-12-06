@@ -30,6 +30,7 @@ import {
   type CollaboratorGithubState,
   type CollaboratorReconcileGrant,
   type CollaboratorReconcileResponse,
+  collaboratorReconcilePage,
   collaboratorReconcileResponseSchema,
 } from "../shared/contract/collaborators";
 import { type RecordedRequest, startIsolatedCli, stripAnsi } from "./helpers/isolated-cli";
@@ -61,19 +62,21 @@ function defaultOutcome(state: CollaboratorGithubState, body: Record<string, unk
   return body.apply === true ? "stamped" : "read";
 }
 
-/** The route's paging rule, applied to the fixture: the stand-in never scripts `remaining`. */
+/** The route's paging rule (the contract's own function), applied to the fixture. */
 function page(body: Record<string, unknown>): CollaboratorReconcileResponse {
   const after = typeof body.after === "string" ? body.after : undefined;
   const limit = typeof body.limit === "number" ? body.limit : COLLABORATOR_RECONCILE_DEFAULT_LIMIT;
-  const matching = fixture.filter((d) => after === undefined || d.id > after);
-  const batch = matching.slice(0, limit);
+  const ids = fixture.map((d) => d.id);
+  // This stand-in finishes every dataset of its batch, as a call that is not stopped does.
+  const { batch: batchIds } = collaboratorReconcilePage(ids, after, limit);
+  const { remaining, next_after } = collaboratorReconcilePage(ids, after, limit, new Set(batchIds));
+  const batch = batchIds.map((id) => fixture.find((d) => d.id === id) as (typeof fixture)[number]);
   const grants: CollaboratorReconcileGrant[] = batch.map((d) => ({
     dataset_id: d.id,
     username: USERNAME,
     github_state: d.state,
     outcome: outcomeOf(d.state, body) as CollaboratorReconcileGrant["outcome"],
   }));
-  const remaining = matching.length - batch.length;
   const states = { accepted: 0, pending: 0, expired: 0, absent: 0 };
   for (const d of batch) states[d.state]++;
   return collaboratorReconcileResponseSchema.parse({
@@ -87,7 +90,7 @@ function page(body: Record<string, unknown>): CollaboratorReconcileResponse {
     ).length,
     would_renew: grants.filter((g) => g.outcome === "would_renew").length,
     remaining,
-    next_after: remaining > 0 ? (batch.at(-1)?.id ?? after ?? null) : null,
+    next_after,
     stopped: null,
     unavailable: grants.filter((g) => g.outcome === "github_unavailable").map((g) => g.dataset_id),
     accepted_without_push: { count: 0, dataset_ids: [] },
@@ -127,6 +130,29 @@ function nextArgs(stdout: string): string[] | null {
 }
 
 describe("the contract's outcome lists", () => {
+  test("the paging rule counts only the finished prefix", () => {
+    const ids = ["nm000003", "nm000001", "nm000002", "nm000004"];
+    expect(collaboratorReconcilePage(ids, undefined, 3).batch).toEqual([
+      "nm000001",
+      "nm000002",
+      "nm000003",
+    ]);
+    // The second is finished, the first is not: the cursor stays before the first.
+    expect(collaboratorReconcilePage(ids, undefined, 3, new Set(["nm000002"]))).toEqual({
+      batch: ["nm000001", "nm000002", "nm000003"],
+      remaining: 4,
+      next_after: null,
+    });
+    expect(collaboratorReconcilePage(ids, "nm000001", 2, new Set(["nm000002"]))).toEqual({
+      batch: ["nm000002", "nm000003"],
+      remaining: 2,
+      next_after: "nm000002",
+    });
+    expect(
+      collaboratorReconcilePage(ids, "nm000002", 5, new Set(["nm000003", "nm000004"])),
+    ).toEqual({ batch: ["nm000003", "nm000004"], remaining: 0, next_after: null });
+  });
+
   test("every outcome is settled or unsettled, and none is both", () => {
     const settled: readonly string[] = COLLABORATOR_RECONCILE_SETTLED_OUTCOMES;
     const unsettled: readonly string[] = COLLABORATOR_RECONCILE_UNSETTLED_OUTCOMES;
@@ -160,7 +186,9 @@ describe("admin users collaborations: what is sent", () => {
     expect(body.reinvite).toBe(true);
     expect(r.stdout).toContain("no invitation was sent");
     expect(r.stdout).toContain("would_renew=2");
-    expect(r.exitCode).toBe(0);
+    // Work left to send is not a clean batch.
+    expect(r.stdout).toContain("Not settled: would_renew=2");
+    expect(r.exitCode).toBe(1);
   });
 
   test("--apply alone stamps: apply true, reinvite false", async () => {
@@ -291,12 +319,16 @@ describe("admin users collaborations: the exit code", () => {
     expect(r.exitCode).toBe(1);
   });
 
-  test("a repository GitHub could not be read exits 1 and names it", async () => {
-    const last = fixture.at(-1);
+  test("an unreadable dataset in the middle is named, the batch goes on, and it exits 1", async () => {
+    const middle = fixture[1];
     outcomeOf = (state, body) =>
-      state === last?.state ? "github_unavailable" : defaultOutcome(state, body);
+      state === middle?.state ? "github_unavailable" : defaultOutcome(state, body);
     const r = await cli.run(["admin", "users", "collaborations", USERNAME]);
-    expect(r.stdout).toContain(`GitHub could not be read for: ${last?.id}`);
+    expect(r.stdout).toContain(`GitHub could not be read for: ${middle?.id}`);
+    // Counted as finished: the dataset after it was read and nothing remains.
+    expect(r.stdout).toMatch(new RegExp(`${fixture[2]?.id}\\s+${USERNAME}\\s+\\S+\\s+read`));
+    expect(r.stdout).toContain("remaining=0");
+    expect(r.stdout).not.toContain("Next batch:");
     expect(r.exitCode).toBe(1);
   });
 
@@ -419,13 +451,23 @@ describe("admin users collaborations: a call that gets no answer", () => {
         "users",
         "collaborations",
         USERNAME,
+        "--dataset",
+        "nm050001",
         "--reinvite",
         "--apply",
+        "--limit",
+        "7",
+        "--after",
+        "nm050000",
       ]);
       expect(r.stderr).toContain("The outcome is unknown");
       expect(r.stderr).toContain("invitations may have been sent");
+      // The same batch without --apply: everything else kept.
       expect(r.stderr).toContain(
-        `A dry run shows what GitHub has now: nemar admin users collaborations ${USERNAME}`,
+        `A dry run of this batch shows what GitHub has now: nemar admin users collaborations ${USERNAME} --dataset nm050001 --reinvite --limit 7 --after nm050000`,
+      );
+      expect(r.stderr).toContain(
+        "Running the same command again is safe: an invitation already sent reads as pending, and nothing is sent for it.",
       );
       expect(r.stdout + r.stderr).not.toMatch(/nothing (was )?sent|no invitation was sent/i);
       expect(r.exitCode).toBe(1);
