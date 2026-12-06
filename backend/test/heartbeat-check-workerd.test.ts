@@ -4,32 +4,54 @@
  * Release 0.10.71 ran the check for the first time and its ledger row read `failed`, `TypeError`,
  * after about a second. Bun's `fetch` accepts `redirect: "error"`; workerd's refuses it with a
  * TypeError before any request leaves. Every guarded read swallowed that and reported "could not
- * read", and the first unguarded call (the tracking issue list) rejected the whole check. So this
- * runs the real check in workerd, with the deployed compatibility settings, on Miniflare's D1 with
- * the ledger migration applied, against a GitHub stand-in on loopback.
+ * read", and the first unguarded call (the tracking issue list) rejected the whole check.
+ *
+ * WHAT RUNS IN WORKERD: the api Worker's own default export (`src/index.ts`: the D1 guard, the
+ * heartbeat wrapper, the real `scheduled` handler with every job of the 30-minute tick, the
+ * production gate and the check's `beat` and its log lines), bundled by Bun, with the deployed
+ * compatibility settings, on Miniflare's D1 with every migration applied. The one thing added is in
+ * `helpers/heartbeat-check-worker.ts`: the GitHub address is pointed at a stand-in on loopback.
+ * Outbound requests to anywhere else are refused and counted.
  * CI TIER: unit-pure. An in-process Miniflare; no request leaves loopback.
  */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { Glob } from "bun";
 import { Miniflare } from "miniflare";
+import ts from "typescript";
 import type { JobHeartbeatRow } from "../src/services/heartbeat";
 import { HEARTBEAT_REGISTRY } from "../src/services/heartbeat-registry";
-import { applyMigrations } from "./helpers/miniflare-d1";
+import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
 import { wranglerCompatibility } from "./helpers/worker-bundle";
 
 const PAT = "loopback-fixture-token";
-/** The first production run: the 30-minute tick of 21:30 UTC on the day of the release. */
-const FIRST_RUN = "2026-12-05T21:30:07Z";
+const CRON = "*/30 * * * *";
 const TRACKING_ISSUES = "/repos/nemarDatasets/.github/issues";
+const NIGHTLY = "/repos/nemarOrg/nemar-cli/actions/workflows/nightly-tests.yml";
+const ELSEWHERE = "/elsewhere";
+const DAY_MS = 86_400_000;
 
-type Seen = { method: string; path: string; authorized: boolean };
+/**
+ * The Worker stamps a claimed run with its real clock, and a day is claimed once, so both ticks are
+ * placed from today: the first late on this UTC day (production's first run was a 21:30 tick), the
+ * second at noon two days on, which is past the first run's stamp whenever this file runs.
+ */
+const TODAY = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+const FIRST_RUN = new Date(TODAY + 21.5 * 3_600_000);
+const LATER_RUN = new Date(TODAY + 2 * DAY_MS + 12 * 3_600_000);
+
+type Seen = { method: string; path: string; authorization: string | null };
 
 let mf: Miniflare;
 let server: ReturnType<typeof Bun.serve>;
-const seen: Seen[] = [];
-let issueBody: string | null = null;
+let seen: Seen[] = [];
+const outside: string[] = [];
+let logs = "";
+let instant = FIRST_RUN;
+let redirected: string | null = null;
+let tracker: { number: number; title: string; state: string; body: string } | null = null;
 
 beforeAll(async () => {
   server = Bun.serve({
@@ -37,25 +59,38 @@ beforeAll(async () => {
     port: 0,
     async fetch(req) {
       const { pathname: path } = new URL(req.url);
-      seen.push({
-        method: req.method,
-        path,
-        authorized: req.headers.get("Authorization") === `Bearer ${PAT}`,
-      });
-      // No tracking issue exists yet, as on the first production run.
-      if (path === TRACKING_ISSUES && req.method === "GET") return Response.json([]);
+      seen.push({ method: req.method, path, authorization: req.headers.get("Authorization") });
+      if (path === redirected) {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: `${server.url.origin}${ELSEWHERE}` },
+        });
+      }
+      if (path === ELSEWHERE) return Response.json({ state: "active" });
+      if (path === TRACKING_ISSUES && req.method === "GET") {
+        return Response.json(tracker ? [tracker] : []);
+      }
       if (path === TRACKING_ISSUES && req.method === "POST") {
-        issueBody = ((await req.json()) as { body: string }).body;
-        return Response.json({ number: 1 }, { status: 201 });
+        const { title, body } = (await req.json()) as { title: string; body: string };
+        tracker = { number: 12, title, state: "open", body };
+        return Response.json(tracker, { status: 201 });
+      }
+      if (path === `${TRACKING_ISSUES}/12` && req.method === "PATCH" && tracker) {
+        tracker = { ...tracker, ...((await req.json()) as { body?: string }) };
+        return Response.json(tracker);
+      }
+      if (path === `${TRACKING_ISSUES}/12/comments` && req.method === "POST") {
+        return Response.json({ id: 1 }, { status: 201 });
       }
       const runs = /^\/repos\/(.+)\/actions\/workflows\/[^/]+\/runs$/.exec(path);
       if (runs) {
+        const time = instant.toISOString().replace(".000Z", "Z");
         return Response.json({
           workflow_runs: [
             {
               conclusion: "success",
-              created_at: FIRST_RUN,
-              updated_at: FIRST_RUN,
+              created_at: time,
+              updated_at: time,
               html_url: `https://github.com/${runs[1]}/actions/runs/42`,
             },
           ],
@@ -72,11 +107,11 @@ beforeAll(async () => {
     entrypoints: [`${import.meta.dir}/helpers/heartbeat-check-worker.ts`],
     target: "browser",
     format: "esm",
-    external: ["node:*"],
+    external: ["node:*", "cloudflare:*"],
   });
   const [output] = build.outputs;
   if (!build.success || !output) {
-    throw new Error(`bundling the heartbeat check failed: ${build.logs.join("\n")}`);
+    throw new Error(`bundling the Worker failed: ${build.logs.join("\n")}`);
   }
   const { date, flags } = wranglerCompatibility();
   mf = new Miniflare({
@@ -85,69 +120,178 @@ beforeAll(async () => {
     compatibilityDate: date,
     compatibilityFlags: flags,
     d1Databases: ["DB"],
+    // What the Bun tests of the check hand the Worker: the database, production, the token.
     bindings: {
       ENVIRONMENT: "production",
       GITHUB_ADMIN_PAT: PAT,
       GITHUB_API_STAND_IN: server.url.origin,
     },
+    // Every request the Worker sends passes here; only the stand-in is reachable.
+    outboundService: async (request) => {
+      const url = new URL(request.url);
+      if (url.origin !== server.url.origin) {
+        outside.push(url.origin);
+        return new Response(null, { status: 599 }) as never;
+      }
+      return (await fetch(url, {
+        method: request.method,
+        headers: [...request.headers],
+        body: request.body === null ? undefined : await request.arrayBuffer(),
+        redirect: "manual",
+      })) as never;
+    },
+    handleRuntimeStdio(stdout, stderr) {
+      for (const stream of [stdout, stderr]) {
+        stream.on("data", (chunk: Buffer) => {
+          logs += chunk.toString();
+        });
+      }
+    },
   });
-  await applyMigrations(await mf.getD1Database("DB"), ["0184_job_heartbeats.sql"]);
-});
+  // A first-run ledger: every table exists and none of the ledger's has a row.
+  await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
+}, 120_000);
 
 afterAll(async () => {
   await mf?.dispose();
   server?.stop(true);
+  expect(outside).toEqual([]);
 });
 
-test("the first production run reads GitHub, files the issue and is recorded ok", async () => {
-  // A first-run ledger: no job has a row, no tick has run, no credential has been probed.
-  const d1 = await mf.getD1Database("DB");
+/** One tick of the real scheduled handler; the check's own log lines, once its line has arrived. */
+async function tick(at: Date): Promise<string[]> {
+  instant = at;
+  seen = [];
+  logs = "";
   const worker = await mf.getWorker();
-  await worker.scheduled({ cron: "*/30 * * * *", scheduledTime: new Date(FIRST_RUN) });
+  await worker.scheduled({ cron: CRON, scheduledTime: at });
+  const lines = () => logs.split("\n").filter((line) => line.startsWith("[heartbeat-check]"));
+  // The runtime's output arrives on a stream, after the tick has settled.
+  for (let waited = 0; lines().length === 0 && waited < 5_000; waited += 20) await Bun.sleep(20);
+  return lines();
+}
 
-  // The Worker's own account of the run: its report line, not a failure line.
-  const outcome = (await (await mf.dispatchFetch("http://worker/")).json()) as {
-    line?: string;
-    failure?: string;
-  } | null;
-  expect(outcome?.failure).toBeUndefined();
-  expect(outcome?.line).toStartWith("[heartbeat-check] late=");
-  expect(outcome?.line).toEndWith("issue=created");
-
-  // The ledger row production showed as `failed`, `TypeError`.
-  const row = await d1
+async function checkRow(): Promise<JobHeartbeatRow | null> {
+  const d1 = await mf.getD1Database("DB");
+  return d1
     .prepare("SELECT * FROM job_heartbeats WHERE job_id = 'heartbeat-check'")
     .first<JobHeartbeatRow>();
-  expect(row).toMatchObject({ last_outcome: "ok", last_error: null, consecutive_failures: 0 });
+}
+
+test("the first production run reads GitHub, files the issue and is recorded ok", async () => {
+  const lines = await tick(FIRST_RUN);
+
+  // The Worker's own account of the run: its report line, not `tick failed: TypeError: ...`.
+  expect(lines).toHaveLength(1);
+  // Lateness is not asserted: the tick's other jobs are stamped with the runtime's real clock.
+  expect(lines[0]).toStartWith("[heartbeat-check] late=");
+  expect(lines[0]).toContain(" unreadable=0 ");
+  expect(lines[0]).toEndWith("issue=created");
+
+  // The ledger row production showed as `failed`, `TypeError`.
+  expect(await checkRow()).toMatchObject({
+    last_outcome: "ok",
+    last_error: null,
+    consecutive_failures: 0,
+  });
+  const d1 = await mf.getD1Database("DB");
   const { results: seeded } = await d1.prepare("SELECT job_id FROM job_heartbeats").all();
   expect(seeded.length).toBe(HEARTBEAT_REGISTRY.length);
 
   // Every kind of GitHub call left the Worker: workflow reads, discovery, the credential probe,
-  // the issue list and the issue itself.
+  // the issue list and the issue itself. Each carried the token; nothing was retried without it.
   const paths = seen.map(({ method, path }) => `${method} ${path}`);
-  expect(paths).toContain("GET /repos/nemarOrg/nemar-cli/actions/workflows/nightly-tests.yml");
+  expect(paths).toContain(`GET ${NIGHTLY}`);
+  expect(paths).toContain(`GET ${NIGHTLY}/runs`);
   expect(paths).toContain("GET /repos/nemarOrg/nemar-cli/actions/runs");
   expect(paths).toContain("GET /rate_limit");
   expect(paths).toContain(`GET ${TRACKING_ISSUES}`);
   expect(paths).toContain(`POST ${TRACKING_ISSUES}`);
+  expect(seen.filter(({ authorization }) => authorization !== `Bearer ${PAT}`)).toEqual([]);
 
-  // A wired public workflow was read, so the issue does not call it unreadable, and the personal
-  // access token was probed, so it has a credential row.
-  expect(issueBody).not.toContain("| nightly-tests |");
+  // The token was probed, so it has a credential row.
   const credential = await d1
     .prepare("SELECT state FROM credential_states WHERE label = 'GITHUB_ADMIN_PAT'")
     .first<{ state: string }>();
   expect(credential).toEqual({ state: "no_expiry" });
 });
 
-test('no Worker source asks fetch for redirect: "error", which workerd refuses', () => {
-  const src = `${import.meta.dir}/../src`;
-  // Code lines only: the comments that explain the rule name the value.
-  const asksForError = (file: string) =>
-    readFileSync(`${src}/${file}`, "utf-8")
-      .split("\n")
-      .some(
-        (line) => !/^\s*(?:\/\/|\/?\*)/.test(line) && /redirect\s*:\s*["'`]error["'`]/.test(line),
-      );
-  expect([...new Glob("**/*.ts").scanSync(src)].filter(asksForError).sort()).toEqual([]);
+test("a redirect is not followed in workerd: the target is never asked and the read is unreadable", async () => {
+  redirected = NIGHTLY;
+  const lines = await tick(LATER_RUN);
+  redirected = null;
+
+  // The redirect was answered, and nothing, with or without the token, went to its target.
+  expect(seen.filter(({ path }) => path === NIGHTLY)).toEqual([
+    { method: "GET", path: NIGHTLY, authorization: `Bearer ${PAT}` },
+  ]);
+  expect(seen.filter(({ path }) => path === ELSEWHERE)).toEqual([]);
+
+  // The read failed: not `ok`, not an absent workflow, but "could not read", in the count and the issue.
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(" unreadable=1 ");
+  expect(tracker?.body).toContain("| nightly-tests | github | unreadable |");
+  expect((await checkRow())?.last_outcome).toBe("ok");
+});
+
+/**
+ * Every `redirect: "error"` written as a property with a literal value, whatever the key's quoting,
+ * the line breaks or the comments around it. A value that reaches `fetch` through a constant, a
+ * spread or a computed key is NOT found: text and syntax cannot follow a value, so the workerd run
+ * above is the proof for the check, and this is only a net for the plain spelling elsewhere.
+ */
+function redirectErrorLines(file: string): string[] {
+  const text = readFileSync(file, "utf-8");
+  if (!text.includes("redirect")) return [];
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isPropertyAssignment(node) &&
+      (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) &&
+      node.name.text === "redirect" &&
+      ts.isStringLiteralLike(node.initializer) &&
+      node.initializer.text === "error"
+    ) {
+      found.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+test('no Worker source writes redirect: "error", which workerd refuses', () => {
+  // The Worker bundles `shared/` beside its own source.
+  const roots = [`${import.meta.dir}/../src`, `${import.meta.dir}/../../shared`];
+  const files = roots.flatMap((root) =>
+    [...new Glob("**/*.ts").scanSync(root)].map((file) => `${root}/${file}`),
+  );
+  expect(files.length).toBeGreaterThan(100);
+  expect(files.flatMap(redirectErrorLines)).toEqual([]);
+});
+
+test("the guard sees a quoted key, a value on the next line and a commented neighbor, and skips comments", () => {
+  const dir = `${tmpdir()}/nemar-redirect-guard-${process.pid}`;
+  const cases: [string, number][] = [
+    ['fetch(u, { redirect: "error" });', 1],
+    ["fetch(u, { 'redirect': 'error' });", 1],
+    ["fetch(u, {\n  redirect:\n    // why\n    `error`,\n});", 1],
+    ["fetch('https://h/x', { /* a */ redirect /* b */ : 'error' }); // tail", 1],
+    [
+      '// fetch(u, { redirect: "error" });\n/*\n * redirect: "error"\n */\nfetch(u, { redirect: "manual" });',
+      0,
+    ],
+    ['const text = "redirect: \\"error\\"";', 0],
+  ];
+  mkdirSync(dir);
+  try {
+    for (const [index, [code, count]] of cases.entries()) {
+      const file = `${dir}/case-${index}.ts`;
+      writeFileSync(file, code);
+      expect(redirectErrorLines(file)).toHaveLength(count);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
