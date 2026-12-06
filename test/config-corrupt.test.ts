@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -19,7 +20,7 @@ import { join } from "node:path";
 import {
   ConfigCorruptError,
   __resetStoreCacheForTesting,
-  assertConfigFileParses,
+  assertConfigFileUsable,
   getConfig,
 } from "../src/lib/config.js";
 import { resetReportedExit, wasReportedExit } from "../src/lib/debug-log.js";
@@ -59,20 +60,27 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+/**
+ * Run the CLI. `path` replaces PATH; `env` is laid over the base environment, and a key given as
+ * undefined is left out of it (NEMAR_CONFIG_DIR, to let HOME decide where the config lives).
+ */
 async function run(
   args: string[],
-  path = process.env.PATH ?? "",
-  configDir = dir,
+  opts: { path?: string; env?: Record<string, string | undefined> } = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
+  const env: Record<string, string> = {};
+  const merged: Record<string, string | undefined> = {
+    PATH: opts.path ?? process.env.PATH ?? "",
+    HOME: home,
+    NEMAR_CONFIG_DIR: dir,
+    NEMAR_NO_UPDATE_CHECK: "1",
+    TEST_API_URL: `http://127.0.0.1:${standIn.port}`,
+    NO_COLOR: "1",
+    ...opts.env,
+  };
+  for (const [key, value] of Object.entries(merged)) if (value !== undefined) env[key] = value;
   const proc = Bun.spawn([process.execPath, "run", ENTRY, ...args], {
-    env: {
-      PATH: path,
-      HOME: home,
-      NEMAR_CONFIG_DIR: configDir,
-      NEMAR_NO_UPDATE_CHECK: "1",
-      TEST_API_URL: `http://127.0.0.1:${standIn.port}`,
-      NO_COLOR: "1",
-    },
+    env,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -99,7 +107,6 @@ describe("a corrupted config.json", () => {
     ["dataset", "search", "word"],
     ["admin", "users"],
     ["dataset", "screen", "."],
-    ["doctor"],
     ["completion", "refresh"],
     ["auth", "git-credential", "get"],
   ]) {
@@ -145,11 +152,67 @@ describe("a corrupted config.json", () => {
     expect(requests).toEqual([]);
   }, 60_000);
 
-  test("a completion script is still printed: a shell startup file runs it", async () => {
-    const { code, stdout, stderr } = await run(["completion", "zsh"]);
+  for (const shell of ["bash", "zsh", "fish"]) {
+    test(`completion ${shell} still prints its script: a shell startup file runs it`, async () => {
+      const { code, stdout, stderr } = await run(["completion", shell]);
+      expect(code).toBe(0);
+      expect(stdout).toContain("nemar");
+      expect(stdout.length).toBeGreaterThan(200);
+      expect(stderr).toBe("");
+      expect(requests).toEqual([]);
+    }, 30_000);
+  }
+
+  test("doctor runs, exits 0 and reports the file as a finding", async () => {
+    const { code, stdout, stderr } = await run(["doctor"]);
     expect(code).toBe(0);
-    expect(stdout).toContain("#compdef nemar");
-    expect(stderr).not.toContain("not valid JSON");
+    expect(stdout).toContain("NEMAR environment check");
+    expect(stdout).toContain("Account config");
+    expect(stdout).toContain(
+      `The NEMAR config file is not valid JSON: ${join(dir, "config.json")}`,
+    );
+    expect(stdout).toContain("Move it aside");
+    expect(stdout).toContain("nemar auth login");
+    expect(stderr).not.toContain("Run again with --debug");
+    expect(requests).toEqual([]);
+  }, 60_000);
+
+  test("doctor --report and --debug doctor run, name the file and the reason, and send nothing", async () => {
+    for (const args of [
+      ["doctor", "--report"],
+      ["--debug", "doctor", "--report"],
+    ]) {
+      const { code, stdout } = await run(args);
+      expect(code).toBe(0);
+      expect(stdout).toContain("CLI version:");
+      expect(stdout).toContain(join(dir, "config.json"));
+      expect(stdout).toContain("not valid JSON");
+    }
+    expect(requests).toEqual([]);
+  }, 90_000);
+
+  test("doctor with a sound config reports no config finding", async () => {
+    writeFileSync(join(dir, "config.json"), "{}");
+    const { code, stdout } = await run(["doctor"]);
+    expect(code).toBe(0);
+    expect(stdout).not.toContain("Account config");
+  }, 60_000);
+
+  test("the update check does not run: no banner from a cache that names a newer version", async () => {
+    // The cache is fresh, so a run that reached the update check would read it, send nothing,
+    // and print the banner on exit. The stopped run prints its two lines and leaves the cache.
+    const cache = JSON.stringify({ checkedAt: Date.now(), latestVersion: "99.0.0" });
+    writeFileSync(join(dir, "update-check.json"), cache);
+    const { code, stdout, stderr } = await run(["dataset", "list"], {
+      env: { NEMAR_NO_UPDATE_CHECK: undefined },
+    });
+    expect(code).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("not valid JSON");
+    expect(stderr).not.toContain("99.0.0");
+    expect(stderr.trim().split("\n")).toHaveLength(2);
+    expect(readFileSync(join(dir, "update-check.json"), "utf8")).toBe(cache);
+    expect(requests).toEqual([]);
   }, 30_000);
 
   test("the file is left byte for byte as it was, and nothing is created beside it", async () => {
@@ -173,7 +236,9 @@ describe("a corrupted config.json", () => {
     // empty PATH, failed on the missing Deno runtime); now the broken file is reported first.
     const { code, stdout, stderr } = await run(
       ["--debug", "dataset", "validate", "/nonexistent-qw"],
-      home,
+      {
+        path: home,
+      },
     );
     const out = stdout + stderr;
     expect(code).toBe(1);
@@ -190,12 +255,132 @@ describe("a corrupted config.json", () => {
   }, 30_000);
 });
 
+describe("a config.json the store cannot use, whatever is wrong with it", () => {
+  const NOT_JSON = "The NEMAR config file is not valid JSON: ";
+  const NOT_OBJECT = "The NEMAR config file does not hold a JSON object: ";
+  const cases: [name: string, content: string, sentence: string][] = [
+    ["an empty file", "", NOT_JSON],
+    ["whitespace only", " \n\t ", NOT_JSON],
+    ["a byte-order mark before the object", "\uFEFF{}", NOT_JSON],
+    ["text after the object", "{} x", NOT_JSON],
+    ["an array", "[]", NOT_OBJECT],
+    ["null", "null", NOT_OBJECT],
+    ["a string", '"x"', NOT_OBJECT],
+    ["a number", "5", NOT_OBJECT],
+    [
+      "a field of the wrong type",
+      '{"apiKey": 5}',
+      "The NEMAR config file holds a field of the wrong type (apiKey must be string): ",
+    ],
+    [
+      "accounts as an array",
+      '{"accounts": []}',
+      "The NEMAR config file holds a field of the wrong type (accounts must be object): ",
+    ],
+  ];
+
+  /** Exit 1, nothing on stdout, the sentence with the path, the recovery, no relabel, no request. */
+  function expectRefused(
+    result: { code: number; stdout: string; stderr: string },
+    sentence: string,
+    path: string,
+  ): void {
+    expect(result.stderr).toContain(sentence + path);
+    expect(result.stderr).toContain(`mv "${path}" "${path}.bak"`);
+    expect(result.stderr).toContain("nemar auth login");
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trim().split("\n")).toHaveLength(2);
+    expect(result.stderr).not.toContain("Could not reach the backend");
+    expect(result.stderr).not.toContain("Run again with --debug");
+    expect(requests).toEqual([]);
+  }
+
+  for (const [name, content, sentence] of cases) {
+    test(`${name}: dataset status is refused with the fitting sentence`, async () => {
+      const path = join(dir, "config.json");
+      writeFileSync(path, content);
+      expectRefused(await run(["dataset", "status", "nm099900"]), sentence, path);
+      expect(readFileSync(path, "utf8")).toBe(content);
+      expect(readdirSync(dir)).toEqual(["config.json"]);
+    }, 30_000);
+  }
+
+  // A mode means nothing on Windows, and root reads a mode-000 file.
+  const modeApplies = process.platform !== "win32" && process.getuid?.() !== 0;
+  test.skipIf(!modeApplies)(
+    "a file with mode 000: refused as unreadable",
+    async () => {
+      const path = join(dir, "config.json");
+      writeFileSync(path, "{}");
+      chmodSync(path, 0o000);
+      try {
+        const result = await run(["dataset", "status", "nm099900"]);
+        expectRefused(result, "The NEMAR config file cannot be read (EACCES): ", path);
+        expect(result.stderr).toContain("Make it a file your user can read");
+        expect(statSync(path).mode & 0o777).toBe(0o000);
+      } finally {
+        chmodSync(path, 0o600);
+      }
+    },
+    30_000,
+  );
+
+  test("a directory at the path: refused as unreadable", async () => {
+    const path = join(dir, "config.json");
+    rmSync(path);
+    mkdirSync(path);
+    const result = await run(["dataset", "status", "nm099900"]);
+    expectRefused(result, "The NEMAR config file cannot be read (EISDIR): ", path);
+    expect(statSync(path).isDirectory()).toBe(true);
+  }, 30_000);
+
+  test("an old-location file that is not JSON is reported under its own path and not copied", async () => {
+    // No NEMAR_CONFIG_DIR: the config lives under the isolated HOME, where the store would first
+    // copy a file from the old location. ~/.config/nemar-nodejs is an old location everywhere.
+    const oldDir = join(home, ".config", "nemar-nodejs");
+    const oldPath = join(oldDir, "config.json");
+    mkdirSync(oldDir, { recursive: true });
+    writeFileSync(oldPath, BROKEN);
+    const env = { NEMAR_CONFIG_DIR: undefined };
+    for (const args of [
+      ["dataset", "status", "nm099900"],
+      ["auth", "status"],
+    ]) {
+      expectRefused(await run(args, { env }), NOT_JSON, oldPath);
+    }
+    expect(existsSync(join(home, ".config", "nemar"))).toBe(false);
+    // `doctor --report` is not stopped by the check; the store itself refuses the copy.
+    const report = await run(["doctor", "--report"], { env });
+    expect(report.code).toBe(0);
+    expect(report.stdout).toContain(NOT_JSON + oldPath);
+    expect(readFileSync(oldPath, "utf8")).toBe(BROKEN);
+    expect(readdirSync(oldDir)).toEqual(["config.json"]);
+    expect(existsSync(join(home, ".config", "nemar", "config.json"))).toBe(false);
+  }, 90_000);
+
+  test("an old-location file that parses is still copied to the new location", async () => {
+    const oldDir = join(home, ".config", "nemar-nodejs");
+    mkdirSync(oldDir, { recursive: true });
+    writeFileSync(join(oldDir, "config.json"), "{}");
+    const { code, stderr } = await run(["auth", "status"], {
+      env: { NEMAR_CONFIG_DIR: undefined },
+    });
+    expect(stderr).toContain("Config migrated from");
+    expect(stderr).not.toContain("not valid JSON");
+    expect(code).toBe(0);
+    expect(readFileSync(join(home, ".config", "nemar", "config.json"), "utf8")).toBe("{}");
+  }, 30_000);
+});
+
 describe("the check before every command leaves a sound config directory alone", () => {
   // `dataset screen` is local-only: it reads no config and sends nothing, so anything that
   // changed in the config directory during the run was changed by the check in the root hook.
   test("no config directory: the command runs, and the directory is not created", async () => {
     const absent = join(dir, "absent");
-    const { code, stdout } = await run(["dataset", "screen", home], undefined, absent);
+    const { code, stdout } = await run(["dataset", "screen", home], {
+      env: { NEMAR_CONFIG_DIR: absent },
+    });
     expect(code).toBe(0);
     expect(stdout).toContain("Identifier screen:");
     expect(existsSync(absent)).toBe(false);
@@ -238,13 +423,13 @@ describe("ConfigCorruptError, in process", () => {
       }
       expect(caught).toBeInstanceOf(ConfigCorruptError);
       // The check the CLI makes before every command gives the same verdict as the store.
-      expect(() => assertConfigFileParses()).toThrow(ConfigCorruptError);
+      expect(() => assertConfigFileUsable()).toThrow(ConfigCorruptError);
       expect((caught as InstanceType<typeof ConfigCorruptError>).path).toBe(
         join(dir, "config.json"),
       );
       // The failed build is not cached: once the user repairs the file, the next call works.
       writeFileSync(join(dir, "config.json"), "{}");
-      expect(() => assertConfigFileParses()).not.toThrow();
+      expect(() => assertConfigFileUsable()).not.toThrow();
       expect(getConfig().apiKey).toBeUndefined();
       // The library throws; it does not decide how the process exits.
       expect(wasReportedExit()).toBe(false);
