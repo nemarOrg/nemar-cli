@@ -1329,7 +1329,7 @@ function fruitlessRenewalMessage(args: {
     ];
   } else {
     lines = [
-      `The upload credential was refused ${describeLeaseLength(elapsedMs)} into a ${describeLeaseLength(leaseMs)} lease during the ${args.operation}, twice in a row with no file delivered, so the lease running out does not explain it.`,
+      `The upload credential was refused ${describeLeaseLength(elapsedMs)} into a ${describeLeaseLength(leaseMs)} lease during the ${args.operation}, twice in a row with no file delivered, so the lease running out does not explain it; if this computer's clock is off, the lease may have run out after all, so check the system time.`,
       `${largestIs}.`,
     ];
   }
