@@ -47,7 +47,7 @@ This refines ADR 0002 (access control rides on GitHub collaboration, not a NEMAR
 ## Consequences
 
 - An owner can renew a dead invitation by inviting again, and is told which of the outcomes happened; every sentence is declared once in `shared/contract/account-copy.ts`.
-- An invite costs 2 GitHub requests when nothing is sent, 6 for a first invitation and at most 8, against 1 before.
+- An invite costs 2 GitHub requests when nothing is sent, 5 for a first invitation and 6 for a renewal, against 1 before.
 - A call that dies between GitHub's answer and the database write leaves an invitation with no record, which is the safe direction; the next call finds it and records it.
   The same path adopts an invitation someone made by hand on GitHub, since the owner is granting that person in that call.
 - Two calls at once for one person can both send a PUT, so GitHub may mail the invitee twice; one row and one permission result. There is no lock.

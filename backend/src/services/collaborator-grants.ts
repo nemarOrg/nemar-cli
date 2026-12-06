@@ -252,10 +252,11 @@ function unavailable(
  *     existing row is kept, since it is the owner's decision, and stamped with what the second
  *     read showed.
  *
- * GitHub requests, with each list on one page: 2 when nothing is sent, 6 for a first invitation, 7
- * for a renewal (the delete) or a takeover check that passes (the lookup), and at most 8 with a
- * spare; each read may be retried once, so the ceiling with every read retried is 13, and each list
- * stops at `GRANT_LIST_MAX_PAGES`. All of it runs under {@link GRANT_GITHUB_DEADLINE_MS}.
+ * GitHub requests, with each list on one page: 2 when nothing is sent, 5 for a first invitation
+ * (two reads, the PUT, two reads), and 6 for a renewal (the delete) or a takeover check that passes
+ * (the lookup), which is the most; the budget is 8. Each read may be retried once, so the ceiling
+ * with every read retried is 11, and each list stops at `GRANT_LIST_MAX_PAGES`. All of it runs
+ * under {@link GRANT_GITHUB_DEADLINE_MS}.
  *
  * Two calls at once for the same person both send a PUT (GitHub may mail twice) and both record;
  * `INSERT OR IGNORE` leaves one row and one permission, and their stamps agree. There is no lock.
