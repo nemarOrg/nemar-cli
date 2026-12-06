@@ -1618,6 +1618,7 @@ jobs:
             test/git-annex-unverified-remote.test.ts
             test/download-unverified-remote.test.ts
             test/push-upload-unverified-remote.test.ts
+            test/upload-size-check.test.ts
             test/import-prepare-pin.test.ts
             test/exemplar-clone.test.ts
             test/exemplar-prepare-retry.test.ts
