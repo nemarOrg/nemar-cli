@@ -174,18 +174,30 @@ export const COLLABORATOR_RECONCILE_MAX_RENEWALS = 50;
  * reads GitHub and writes nothing; `reinvite` renews a grant GitHub shows as `expired` or `absent`
  * and acts only together with `apply`.
  */
-export const collaboratorReconcileRequestSchema = z
-  .object({
-    username: z.string().min(1).max(64).optional(),
-    dataset_id: z.string().min(1).max(32).optional(),
-    reinvite: z.boolean().optional(),
-    apply: z.boolean().optional(),
-    limit: z.number().int().min(1).max(COLLABORATOR_RECONCILE_MAX_LIMIT).optional(),
-  })
-  .strict()
-  .refine((body) => body.username !== undefined || body.dataset_id !== undefined, {
-    message: "Give a username, a dataset_id, or both",
-  });
+export const collaboratorReconcileRequestFields = z.object({
+  username: z.string().min(1).max(64).optional(),
+  dataset_id: z.string().min(1).max(32).optional(),
+  reinvite: z.boolean().optional(),
+  apply: z.boolean().optional(),
+  limit: z.number().int().min(1).max(COLLABORATOR_RECONCILE_MAX_LIMIT).optional(),
+});
+
+/** The rule the fields alone cannot say: a scope is required. */
+export const collaboratorReconcileScopeRule = {
+  check: (body: { username?: string; dataset_id?: string }) =>
+    body.username !== undefined || body.dataset_id !== undefined,
+  message: "Give a username, a dataset_id, or both",
+} as const;
+
+/**
+ * The request as a client builds it. Open to unknown keys, like every schema of the contract, so
+ * an older client is never broken by a newer one; the route itself refuses a field it does not
+ * know (routes/admin/collaborators.ts), because a misspelled `apply` must not pass for a dry run.
+ */
+export const collaboratorReconcileRequestSchema = collaboratorReconcileRequestFields.refine(
+  collaboratorReconcileScopeRule.check,
+  { message: collaboratorReconcileScopeRule.message },
+);
 export type CollaboratorReconcileRequest = z.infer<typeof collaboratorReconcileRequestSchema>;
 
 /**

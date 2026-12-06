@@ -29,6 +29,10 @@
  * read, NO row is stamped `absent` for the rest of the session, with or without a recorded id: the
  * row is left as it is, because `absent` would be a verdict that a failed read contributed to.
  *
+ * ANONYMOUS DEPOSITS. No statement here reads a dataset's owner. The rows are selected by dataset
+ * with no account joined, and the collaborators' accounts are then read by id; nothing this module
+ * returns or logs says who owns a dataset.
+ *
  * Logs carry counts and dataset ids. Never a login, an account id, a token or an address.
  */
 
@@ -62,15 +66,17 @@ export const RECONCILE_MAX_DATASETS = 100;
  * (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts) the daily tick's jobs share.
  *
  * D1: two candidate selects, the rows of the chosen datasets in chunks of 50 (two selects for 100
- * datasets), and one batch per dataset that had something to stamp: 104 queries at most, of the
+ * datasets), the collaborators' accounts in chunks of 90 (one select per 90 distinct people, at
+ * most 4 for the 300 rows a run stamps, usually 1), and one batch per dataset that had something
+ * to stamp: 105 queries for a run with up to 90 people and 108 at most, of the
  * 1,000 D1 queries (D1_QUERIES_PER_INVOCATION in lib/invocation-budget.ts) the tick shares. In
- * statements, which the heartbeat ledger also counts: the 4 selects and one per stamped row, at
+ * statements, which the heartbeat ledger also counts: those selects and one per stamped row, at
  * most `RECONCILE_MAX_ROWS`.
  */
 export const RECONCILE_MAX_GITHUB_PAGES = 250;
 /**
  * Collaborator rows one daily run stamps at most. Each stamped row is one D1 statement of its
- * dataset's batch, so a run is 4 statements (the selects) plus at most this many, plus the
+ * dataset's batch, so a run is at most 8 statements of selects plus at most this many, plus the
  * heartbeat's upsert: under the 800 statements a tick may reach before the daily check reports it
  * (D1_TICK_STATEMENT_THRESHOLD in services/heartbeat-check.ts), with room for the other daily jobs.
  * Only rows actually stamped count: a dataset that could not be read wrote nothing. The run stops
@@ -106,8 +112,6 @@ export interface ReconcileTarget {
   datasetId: string;
   /** The repository's name in the datasets organization. */
   repo: string;
-  /** The dataset owner's handle: an invitation for the owner is not a stray one. */
-  ownerHandle: string | null;
 }
 
 /** What the reconcile found for one row. */
@@ -130,7 +134,11 @@ export type DatasetReconcile =
   | {
       available: true;
       findings: GrantFinding[];
-      /** Invitations on the repository that match no collaborator row. Counted, never deleted. */
+      /**
+       * Invitations on the repository that match no collaborator row. Counted, never deleted. An
+       * invitation for the dataset's owner counts too: the owner has no collaborator row, and the
+       * reconcile does not read who the owner is.
+       */
       strayInvitations: number;
       /** Rows whose columns were written. Zero on a dry run. */
       stamped: number;
@@ -253,10 +261,8 @@ export async function reconcileGrantRows(
   }
 
   const people = rows.filter(hasHandle);
-  const owner = target.ownerHandle?.toLowerCase() ?? null;
   const strayInvitations = lists.invitations.filter(
     (i) =>
-      i.login.toLowerCase() !== owner &&
       !people.some((row) =>
         isGrantAccount(
           { githubUserId: row.githubUserId, login: row.handle },
@@ -274,24 +280,32 @@ export async function reconcileGrantRows(
   };
 }
 
-interface GrantRowRecord {
+interface GrantRecord {
   pk: number;
   dataset_id: string;
   github_repo: string | null;
-  owner_handle: string | null;
   user_id: number;
+  github_user_id: number | null;
+}
+
+interface AccountRecord {
+  id: number;
   username: string;
   handle: string | null;
-  github_user_id: number | null;
   status: string;
 }
 
-const GRANT_ROWS_SQL = `SELECT d.id AS pk, d.dataset_id, d.github_repo, o.github_username AS owner_handle,
-        dc.user_id, u.username, u.github_username AS handle, dc.github_user_id, u.status
+/**
+ * The collaborator rows of some datasets, with no account read off them. The dataset's OWNER is
+ * not selected here or anywhere in this module: the reconcile is about collaborators, and an
+ * anonymous deposit's owner must never be reachable through a query written by hand.
+ */
+const GRANT_RECORDS_SQL = `SELECT d.id AS pk, d.dataset_id, d.github_repo, dc.user_id, dc.github_user_id
    FROM dataset_collaborators dc
-   JOIN datasets d ON d.id = dc.dataset_id
-   JOIN users u ON u.id = dc.user_id AND u.deleted_at IS NULL
-   LEFT JOIN users o ON o.id = d.owner_user_id`;
+   JOIN datasets d ON d.id = dc.dataset_id`;
+
+/** Accounts looked up in one statement, under D1's 100 bound parameters. */
+const ACCOUNT_SELECT_CHUNK = 90;
 
 /** The repository's name from `datasets.github_repo` (`ORG/NAME`), or null when there is none. */
 function repoNameOf(githubRepo: string | null): string | null {
@@ -299,52 +313,62 @@ function repoNameOf(githubRepo: string | null): string | null {
   return name ? name : null;
 }
 
-function group(
-  records: GrantRowRecord[],
-): Map<number, { target: ReconcileTarget; rows: GrantRow[] }> {
-  const out = new Map<number, { target: ReconcileTarget; rows: GrantRow[] }>();
-  for (const r of records) {
-    const repo = repoNameOf(r.github_repo);
-    if (!repo) continue;
-    let entry = out.get(r.pk);
-    if (!entry) {
-      entry = {
-        target: { pk: r.pk, datasetId: r.dataset_id, repo, ownerHandle: r.owner_handle },
-        rows: [],
-      };
-      out.set(r.pk, entry);
-    }
-    entry.rows.push({
-      userId: r.user_id,
-      username: r.username,
-      handle: r.handle,
-      githubUserId: r.github_user_id,
-      status: r.status,
-    });
-  }
-  return out;
-}
-
 /**
  * The collaborator rows of some datasets (live accounts only), grouped by dataset, in the order
  * given. A dataset with no repository or no row is absent from the result.
+ *
+ * Two kinds of statement: the rows, keyed by dataset, and then the collaborators' accounts, keyed
+ * by id. The handle and the username of a collaborator come from the second, which reads no
+ * dataset.
  */
 export async function loadGrantRows(
   db: D1Database,
   datasetPks: number[],
 ): Promise<Array<{ target: ReconcileTarget; rows: GrantRow[] }>> {
-  const records: GrantRowRecord[] = [];
+  const records: GrantRecord[] = [];
   for (let at = 0; at < datasetPks.length; at += ROW_SELECT_CHUNK) {
     const chunk = datasetPks.slice(at, at + ROW_SELECT_CHUNK);
     const found = await db
       .prepare(
-        `${GRANT_ROWS_SQL} WHERE dc.dataset_id IN (${chunk.map(() => "?").join(",")}) ORDER BY dc.user_id`,
+        `${GRANT_RECORDS_SQL} WHERE dc.dataset_id IN (${chunk.map(() => "?").join(",")}) ORDER BY dc.user_id`,
       )
       .bind(...chunk)
-      .all<GrantRowRecord>();
+      .all<GrantRecord>();
     records.push(...(found.results ?? []));
   }
-  const grouped = group(records);
+
+  const accounts = new Map<number, AccountRecord>();
+  const ids = [...new Set(records.map((r) => r.user_id))];
+  for (let at = 0; at < ids.length; at += ACCOUNT_SELECT_CHUNK) {
+    const chunk = ids.slice(at, at + ACCOUNT_SELECT_CHUNK);
+    const found = await db
+      .prepare(
+        `SELECT id, username, github_username AS handle, status FROM users
+          WHERE deleted_at IS NULL AND id IN (${chunk.map(() => "?").join(",")})`,
+      )
+      .bind(...chunk)
+      .all<AccountRecord>();
+    for (const account of found.results ?? []) accounts.set(account.id, account);
+  }
+
+  const grouped = new Map<number, { target: ReconcileTarget; rows: GrantRow[] }>();
+  for (const r of records) {
+    const repo = repoNameOf(r.github_repo);
+    const account = accounts.get(r.user_id);
+    if (!repo || !account) continue;
+    let entry = grouped.get(r.pk);
+    if (!entry) {
+      entry = { target: { pk: r.pk, datasetId: r.dataset_id, repo }, rows: [] };
+      grouped.set(r.pk, entry);
+    }
+    entry.rows.push({
+      userId: r.user_id,
+      username: account.username,
+      handle: account.handle,
+      githubUserId: r.github_user_id,
+      status: account.status,
+    });
+  }
   const out: Array<{ target: ReconcileTarget; rows: GrantRow[] }> = [];
   for (const pk of datasetPks) {
     const entry = grouped.get(pk);

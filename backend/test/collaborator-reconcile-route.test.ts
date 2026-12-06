@@ -259,6 +259,20 @@ describe("who may call it, and with what", () => {
     expect(github.requests).toEqual([]);
   });
 
+  test("a field the route does not know is refused: a misspelled apply is not a dry run", async () => {
+    fourStates();
+    for (const body of [
+      { username: "c2r-person", aply: true },
+      { username: "c2r-person", apply: true, reinvte: true },
+      { username: "c2r-person", everything: true },
+    ]) {
+      const { status } = await reconcile(body);
+      expect(status).toBe(400);
+    }
+    expect(github.requests).toEqual([]);
+    expect(audits()).toEqual([]);
+  });
+
   test("outside production a dataset is required: a username alone is 400", async () => {
     fourStates();
     for (const environment of ["development", "staging", "test"]) {

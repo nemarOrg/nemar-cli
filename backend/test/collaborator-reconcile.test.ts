@@ -466,8 +466,9 @@ describe("the daily sweep in production", () => {
       ),
     });
 
-    // Two candidate selects, two selects of rows (chunks of 50), one batch a dataset.
-    expect(d1Queries).toBe(104);
+    // Two candidate selects, two selects of rows (chunks of 50), one of the collaborators'
+    // accounts, one batch a dataset.
+    expect(d1Queries).toBe(105);
     expect(result).toMatchObject({ status: "ok", datasets: 100, unavailable: 0, stopped: "done" });
     const done = (ids: string[]) => ids.filter((id) => row(id, person).github_state === "absent");
     expect(done(fresh)).toEqual(fresh.slice(0, 50));
@@ -677,14 +678,29 @@ describe("the daily sweep in production", () => {
     expect(row(dataset, person).github_checked_at).toMatch(SQLITE_TIME);
   });
 
-  test("an invitation for the dataset's owner is not a stray one", async () => {
+  test("the owner's identity is not read: an invitation for the owner is counted like any other", async () => {
     const person = addUser("c2-person", "c2-person-");
     github.addUser("c2-owner-", 910_330);
     const dataset = addDataset();
     grant(dataset, person);
     github.addInvitation(dataset, "c2-owner-");
+    const statements: string[] = [];
+    const { runCollaboratorReconcile } = await import("../src/services/collaborator-reconcile");
 
-    expect(await sweep()).toMatchObject({ stray_invitations: 0 });
+    const result = await runCollaboratorReconcile({
+      ...env("production"),
+      DB: wrapD1(
+        realD1(db),
+        (sql) => void statements.push(sql),
+        (batch) => void statements.push(...batch.map((s) => s.sql)),
+      ),
+    });
+
+    // The owner has no collaborator row, so nothing matches the invitation; telling it apart
+    // would take reading who the owner is, which an anonymous deposit must not allow.
+    expect(result).toMatchObject({ stray_invitations: 1 });
+    expect(statements.length).toBeGreaterThan(3);
+    for (const sql of statements) expect(sql).not.toMatch(/owner_user_id/);
   });
 
   test("five unreadable repositories in a row end the run: GitHub is down", async () => {
