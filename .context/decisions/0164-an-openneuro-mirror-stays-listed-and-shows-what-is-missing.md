@@ -93,11 +93,13 @@ The import-state callback accepts `complete` over `quarantined` in exactly one c
 The check is the one the post carries, or else the one the job recorded.
 Finalize posts its check as `finalizing`, which is recorded over a quarantine, and the workflow's `complete` post that follows carries none; every statement that starts an attempt clears the recorded check, so a recorded check is this attempt's.
 Every other `complete` over a quarantine is refused as before, and so is any status over `rolled_back` or `complete`.
-The transition is recorded as an `import_refusal_quarantine_lifted` audit row, and `last_error` is kept (ADR 0051).
+The transition is recorded as an `import_refusal_quarantine_lifted` audit row, written in one batch with the status so a lift never exists without it, and `last_error` is kept (ADR 0051).
 
 **What is left.**
 A finalize run by hand posts its check and no `complete`, so the job stays quarantined until the workflow's next run of the import completes it; an administrator's approval is not blocked meanwhile.
 The retry engine still clears the recorded check when it dispatches, because the run it dispatches records its own.
+One run does not: a finalize that answers `already-published` (the dataset is public) posts no data check.
+After a retry dispatch has cleared the recorded check, that mirror's `complete` finds no check and its quarantine is not lifted; this is fail-closed, and a person decides it.
 
 ## Alternatives considered
 

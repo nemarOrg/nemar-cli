@@ -18,7 +18,7 @@ earlier releases are described only by their generated notes.
 **Deploy note.**
 One migration, `0186_content_recovery_reports.sql` (a new `content_recovery_reports` table and three nullable `import_jobs` columns; no backfill), applied before the Worker deploys; it is the only migration on `dev` that `main` lacks.
 No new or removed binding, secret, var or cron trigger, and no image or recipe version move: `COMPUTE_RUNTIME_IMAGE` stays as it is.
-The CLI and the Worker may ship in either order: a CLI that finds no recovery-report route reads it as "no report" and refuses as before.
+The CLI and the Worker may ship in either order: a CLI that finds no recovery-report route reads it as "no report" and refuses as before, and `content-recovery --apply` refuses every dataset that has an import job until the Worker answers the two in-flight fields.
 Right after auto-tag creates `v0.10.72`, the owner signs and pushes `deploy/v0.10.72` and confirms it with `hallu-zarr.sh --verify-deploy`.
 One operator step, required before the next `nemar-ica` dispatch in each environment: register the GPU runners again with a memory of at least 16384 MB.
 A claim is bounded by the registration, so a GPU registration of 13312 MB is never offered a 16384 MB job, which then waits unclaimed; a job dispatched before the deploy keeps its 13312 MB.
@@ -33,7 +33,7 @@ After the deploy, the heartbeat ledger shows `heartbeat-check` ok and credential
   A first, middle or last name, or a `his_id`, that reads as a name becomes the BIDS subject label, cut or NUL-padded to the tag's size (NUL bytes alone when the path gives no label or the cut label would itself read as a name); a birthday finer than the year becomes 1 January of its year, outside files MNE-Python anonymized.
   The replacement is size for size, with no tag size or pointer changed, and it is proven with the FIF reader before the file is uploaded under its new key.
   A file that cannot be patched in place refuses the import as `scrub-unverified`: a `.fif.gz` that holds an identifier, a non-Julian birthday, overlapping tags, or a read that stopped before the measurement info closed.
-  A FIF header that upstream does not serve refuses it as `header-unreadable`, before anything is pushed, so such a mirror has no tree in its repository for content recovery to read.
+  A FIF header that upstream does not serve refuses it as `header-unreadable`, before anything of that run is pushed, so a first import leaves no tree in the repository for content recovery to read.
   The ADR 0085 correction stages plan, hash, assemble and verify FIF keys; `patches.json` is version 2 (byte ranges per key, no original byte), and a version 1 file still loads.
   An upstream re-pull scrubs FIF deltas with the same patch, so corrected keys are kept.
   FIF measurement dates are not changed.
@@ -54,7 +54,7 @@ After the deploy, the heartbeat ledger shows `heartbeat-check` ok and credential
   The recovery itself is stricter about what it calls `unrecoverable`: a key is `failed` whenever a source this run could read was not copied (a destination that refuses the write answers `AccessDenied` exactly as an unreadable source does), every candidate source is asked, not the pin alone, and an unpinned object above 5 GB that the source holds is never counted as missing at the source.
   The limit this left, a mirror missing an unpinned key above 5 GB that could be neither copied with proof nor recorded as absent at the source, is closed by the next entry (#2900).
   A mirror quarantined because OpenNeuro refused its objects reaches `complete` on the finalize of its next import run, once the recovery report covers its gap, and the server then releases it as any held mirror (see "Fixed" below); no approval by hand is needed.
-  One limit stands, awaiting the owner's ruling: a mirror whose refused objects include a recording whose header the import must read (FIF, EDF or BDF) stops at prepare as `header-unreadable` (#2799, ADR 0089), before anything is pushed, and never reaches content recovery.
+  One limit stands, awaiting the owner's ruling: a mirror whose refused objects include a recording whose header the import must read (FIF, EDF or BDF) stops at prepare as `header-unreadable` (#2799, ADR 0089), before anything of that run is pushed; on a first import there is then no tree for content recovery to read.
   "0% included" does not cover such a mirror: it is not listed.
   An upstream re-pull keeps the full gate (ADR 0111).
   The gate's refusal no longer cites ADR 0064's 90%, which it never enforced: its bar is every key.
@@ -80,12 +80,19 @@ After the deploy, the heartbeat ledger shows `heartbeat-check` ok and credential
   The callback now accepts `complete` over `quarantined` in exactly one case: the dataset is an OpenNeuro mirror, the job's error carries the upstream marker, and finalize's data check of this attempt found nothing missing or has its gap covered by the recovery report, read when the `complete` post arrives.
   The check is the one finalize recorded (it is posted as `finalizing`, which is recorded over a quarantine), or one the `complete` post carries.
   Every other `complete` over a quarantine is refused as before, as is any status over `rolled_back` or `complete`; the transition is an `import_refusal_quarantine_lifted` audit row, and `last_error` is kept.
+  The audit row is written in one batch with the status, so a lift never exists without it.
+  Two cases stay quarantined, fail-closed.
   A finalize run by hand posts no `complete`, so its job stays quarantined until the workflow's next run of the import; an administrator's approval is not blocked meanwhile.
+  A finalize that answers `already-published` (the dataset is public) posts no data check, so once a retry dispatch has cleared the recorded check, that mirror's `complete` finds none and its quarantine is not lifted.
 - **An applied content recovery refuses a dataset whose import or re-pull is in flight (release seam of #2900).**
   A copy above 5 GB aborts every multipart upload open for its key before it starts, and the recovery lock stops only another recovery, so a recovery could abort the upload of an import copy shard or a re-pull running at the same time.
-  `nemar admin rework annex content-recovery <id> --apply` now asks the server first (`GET /admin/imports` by status, `GET /admin/repulls?dataset=<id>&open=1`) and refuses a dataset whose import job is `preparing`, `copying` or `finalizing`, or whose re-pull is `planned` or `prepared`; nothing is cloned or copied for it, no report is recorded, and the run exits 1.
+  `nemar admin rework annex content-recovery <id> --apply` now asks the server first (`GET /admin/imports?dataset=<id>`, `GET /admin/repulls?dataset=<id>&open=1`); for a refused dataset nothing is cloned or copied, no report is recorded, and the run exits 1.
+  It refuses when the import job is `preparing`, `copying` or `finalizing`; when the job is under a dispatch lease (a run was dispatched and has not called back); when the job is `failed`, `quarantined` or `incomplete` and its attempt started less than six hours ago; and when a re-pull is `planned` or `prepared`.
+  The third case is there because the status alone does not say a run ended: a retried run reads `failed` through its prepare (the workflow posts no `preparing`), and after one copy shard fails the job is `failed` or `quarantined` while the other shards still copy.
+  Its cost is a wait: a recovery of a job that failed for good is refused until six hours after its attempt started, the stuck-import sweep's horizon.
+  `GET /admin/imports` takes a `dataset` filter and answers two new fields per job, `dispatch_leased` and `attempt_open`; a Worker that does not answer them is a refusal, so `--apply` needs this release's Worker.
   A read that fails refuses as well, and a read-only run is not asked.
-  Not seen: a dispatch still queued, whose job has posted no state, and an import that starts after the read.
+  Not covered: an import or re-pull that starts after the read, a dataset with no import job yet, a run still copying more than six hours after its attempt started while its job reads `failed`, and whatever a re-pull writes after `copied`.
 - **The daily heartbeat check runs in production (#2895, ADR 0161).**
   Its first production run, on 2026-12-05, failed in a second with `TypeError` and filed no issue: the check and the Worker credential probe asked `fetch` for `redirect: "error"`, which Bun accepts and workerd refuses before any request leaves.
   Every read was reported as "could not read" and the tracking issue list rejected the whole check, so no request reached GitHub.
