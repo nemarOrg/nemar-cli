@@ -145,7 +145,13 @@ function runLink(repo: string, url: string | null): string | null {
     : null;
 }
 
-/** Raw GitHub response text stays out of errors, logs and issue bodies. */
+/**
+ * Raw GitHub response text stays out of errors, logs and issue bodies.
+ *
+ * A redirect is never followed: `redirect: "manual"` hands back the 3xx, which every caller treats
+ * as a failed read. NOT `redirect: "error"`: workerd refuses that value with a TypeError before any
+ * request leaves, though Bun accepts it (the first production run failed on exactly that).
+ */
 function githubRequest(path: string, token: string | null, method = "GET", body?: object) {
   return fetch(`${GITHUB_API()}${path}`, {
     method,
@@ -157,7 +163,7 @@ function githubRequest(path: string, token: string | null, method = "GET", body?
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(READ_TIMEOUT_MS),
   });
 }
@@ -193,7 +199,7 @@ async function privateReader(env: Bindings): Promise<GitHubRead | null> {
       fetchFn: ((url, init) =>
         fetch(url, {
           ...init,
-          redirect: "error",
+          redirect: "manual",
           signal: AbortSignal.timeout(READ_TIMEOUT_MS),
         })) as typeof fetch,
     });
