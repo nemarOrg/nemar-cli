@@ -6732,6 +6732,13 @@ How a copy is proven:
   killed outright leaves the lock; the refusal says how to tell and gives the
   command that removes it. A lock this run could not remove is named at the end.
 
+  The lock stops only another recovery. An import copy or an upstream re-pull of
+  the same dataset may hold a multipart upload open for the same key, so a run
+  with --apply first asks the server and refuses a dataset whose import job is
+  preparing, copying or finalizing, or whose re-pull has not recorded its copy
+  (planned or prepared). Nothing is cloned or copied for it; run again when that
+  work has ended. A read that fails refuses as well.
+
   A pinned source above 5 GB that carries no checksum, under a key with no
   SHA-256 or MD5, is still copied on its size and its pin alone. Such keys are
   counted apart ("on size and pin") in the summary and in the recorded report.
@@ -6826,8 +6833,12 @@ Examples:
     // recovery locks a run could not remove: both are said again at the end, apart from the rest.
     let sizeOnly = 0;
     const locksLeft: Array<{ datasetId: string; detail: string; remove: string }> = [];
+    const { datasetWorkInFlight } = await import("../lib/content-recovery-in-flight.js");
     const sweep = await sweepContentRecovery(targets, bucketObjectSource(), {
       workRoot,
+      // An applied run refuses a dataset whose import or re-pull is in flight: a large copy
+      // aborts the multipart uploads open for its key, and those may be theirs.
+      inFlight: datasetWorkInFlight,
       apply: Boolean(options.apply),
       limit,
       concurrency: Number(options.concurrency) || 8,

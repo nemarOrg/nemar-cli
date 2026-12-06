@@ -980,6 +980,9 @@ export function multipartRanges(
  * Two recoveries of one dataset at the same time would abort each other's uploads here, which is
  * why an applied run with a multipart copy to make holds the dataset's recovery lock
  * (`acquireRecoveryLock`) and a second one refuses.
+ * An upload open for the key may also be a running import copy's or a re-pull's, which the lock
+ * does not stop: an applied run refuses to start while either is in flight
+ * (`datasetWorkInFlight` in `content-recovery-in-flight.ts`).
  *
  * A listing that fails is reported and does not stop the copy: a stale upload cannot change the
  * object a new upload assembles, it only costs storage.

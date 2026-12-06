@@ -25,6 +25,10 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, which } from "bun";
+import { Hono } from "hono";
+import { adminRoutes } from "../backend/src/routes/admin";
+import { hashApiKey } from "../backend/src/services/token";
+import { freshDb, realD1 } from "../backend/test/helpers/d1";
 import {
   type ContentRecoveryReport,
   validateRecoveryReportBody,
@@ -40,6 +44,7 @@ import {
   recoverKey,
   recoveryLockKey,
 } from "../src/lib/content-recovery";
+import { type InFlightReaders, datasetWorkInFlight } from "../src/lib/content-recovery-in-flight";
 import { keySetDigest, recoveryReportBody } from "../src/lib/content-recovery-report";
 import { Crc64Nvme } from "../src/lib/crc64nvme";
 import {
@@ -691,6 +696,113 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
       remove: `aws s3api delete-object --bucket nemar --key ${LOCK_KEY} --version-id ${left}`,
     });
     expect(kept.lockLeft?.detail).toContain("AccessDenied");
+  }, 300_000);
+
+  test("an applied run refuses a dataset whose import or re-pull is in flight, and leaves the upload that work has open", async () => {
+    // The Worker's own routes over bun:sqlite answer the two reads; only the transport is local.
+    const ADMIN_KEY = "recovery-in-flight-admin-key-0123456789abcdef0123456789";
+    const db = freshDb();
+    db.run(
+      `INSERT INTO users (username, email, password_hash, status, role, email_verified)
+       VALUES ('nemaradmin', 'nemaradmin@example.org', 'x', 'approved', 'admin', 1)`,
+    );
+    db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (1, ?, ?)").run(
+      await hashApiKey(ADMIN_KEY),
+      ADMIN_KEY.slice(0, 8),
+    );
+    db.run(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status)
+       VALUES (?, 'openneuro', ?, 'copy', 'copying'), ('on099967', 'openneuro', 'ds099967', 'copy', 'copying')`,
+      [ID, `ds${ID.slice(2)}`],
+    );
+    const worker = new Hono();
+    worker.route("/admin", adminRoutes);
+    let key = ADMIN_KEY;
+    const read = async <T>(path: string): Promise<T> => {
+      const res = await worker.request(
+        path,
+        { headers: { Authorization: `Bearer ${key}` } },
+        { DB: realD1(db), ENVIRONMENT: "test" } as never,
+        { waitUntil() {}, passThroughOnException() {} } as never,
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as T;
+    };
+    const readers: InFlightReaders = {
+      imports: (status) => read(`/admin/imports?status=${status}`),
+      repulls: (q) => read(`/admin/repulls?dataset=${q.dataset}&open=1`),
+    };
+    const attempt = (apply: boolean): Promise<DatasetRecoveryOutcome> =>
+      recoverDatasetContent(ID, destination, {
+        workRoot: join(scratch.root, `recovery-work-${++runs}`),
+        apply,
+        originUrl: origin,
+        concurrency: 1,
+        limits: LIMITS,
+        inFlight: (id) => datasetWorkInFlight(id, readers),
+      });
+
+    const mark = reset();
+    // The import's copy shard has a multipart upload open for a key this recovery would copy.
+    const opened = await fetch(`${stand.url}/nemar/${destKey("md5big")}?uploads`, {
+      method: "POST",
+    });
+    expect(opened.status).toBe(200);
+    const s3Calls = () => stand.log.slice(mark).filter((e) => e.op !== "CreateMultipartUpload");
+    const expectRefused = (o: DatasetRecoveryOutcome, words: string) => {
+      expect(o.error).toContain(words);
+      expect(o.measured).toBe(false);
+      expect(o.action).toBe("failed");
+      expect(recoveryReportBody(o, true)).toBeNull();
+      // Nothing was asked of the bucket, and the import's upload is still open.
+      expect(s3Calls()).toEqual([]);
+      expect(stand.openUploads()).toBe(1);
+      expectLockReleased();
+    };
+
+    for (const status of ["preparing", "copying", "finalizing"]) {
+      db.run("UPDATE import_jobs SET status = ? WHERE dataset_id = ?", [status, ID]);
+      expectRefused(await attempt(true), `refused: an import of ${ID} is in flight (${status})`);
+    }
+    // Another dataset's import, still copying, does not hold this one.
+    db.run("UPDATE import_jobs SET status = 'quarantined' WHERE dataset_id = ?", [ID]);
+    expect(await datasetWorkInFlight(ID, readers)).toBeNull();
+    expect(await datasetWorkInFlight("on099967", readers)).toContain("in flight (copying)");
+
+    // A re-pull whose copy is not recorded yet.
+    db.run(
+      `INSERT INTO upstream_repulls (dataset_id, upstream_ds, from_tag, to_tag, from_version,
+                                     to_version, plan_digest, planner, origin, actor_user_id,
+                                     status, base_sha)
+       VALUES (?, ?, '1.0.0', '1.0.1', '1.0.0', '2.0.0', ?, 4, 'administrator', 1, 'planned', ?)`,
+      [ID, `ds${ID.slice(2)}`, `sha256:${"a".repeat(64)}`, "b".repeat(40)],
+    );
+    const repullId = (db.query("SELECT id FROM upstream_repulls").get() as { id: number }).id;
+    expectRefused(
+      await attempt(true),
+      `refused: re-pull #${repullId} of ${ID} is in flight (planned)`,
+    );
+
+    // A read that fails is a refusal, never "nothing in flight".
+    db.run("UPDATE upstream_repulls SET status = 'abandoned', terminal_at = datetime('now')");
+    key = "not-a-key";
+    expectRefused(await attempt(true), `could not read whether an import or a re-pull of ${ID}`);
+    key = ADMIN_KEY;
+
+    // The same state read-only is not asked: it measures, and writes nothing.
+    db.run("UPDATE import_jobs SET status = 'copying' WHERE dataset_id = ?", [ID]);
+    const dry = await attempt(false);
+    expect(dry.error).toBeUndefined();
+    expect(of(dry, "md5big").action).toBe("would-recover");
+    expect(stand.openUploads()).toBe(1);
+
+    // The import ended: the same run starts, and the upload it left is cleared as a stale one.
+    db.run("UPDATE import_jobs SET status = 'failed' WHERE dataset_id = ?", [ID]);
+    const ran = await attempt(true);
+    expect(ran.error).toBeUndefined();
+    expect(of(ran, "md5big").action).toBe("recovered");
+    expectLanded("md5big");
+    expect(stand.openUploads()).toBe(0);
   }, 300_000);
 
   test("a run killed at any stage leaves no version of the key, no open upload, no lock and no temporary file, and a rerun recovers it", async () => {

@@ -291,6 +291,13 @@ export interface ContentRecoveryOptions {
   env?: Record<string, string>;
   /** The sizes that decide how a large object is copied and proven; for a test, megabytes. */
   limits?: RecoveryLimits;
+  /**
+   * Asked once per dataset before an applied run reads or copies anything: why the run must not
+   * start, or null. The command passes `datasetWorkInFlight` (an import or a re-pull of the
+   * dataset is in flight), because a large copy aborts every multipart upload open for its key
+   * and such an upload may be theirs. A read-only run is never asked.
+   */
+  inFlight?: (datasetId: string) => Promise<string | null>;
   onKey?: (outcome: KeyRecoveryOutcome, done: number, total: number) => void;
 }
 
@@ -351,6 +358,10 @@ export async function recoverDatasetContent(
       ...unmeasured,
       error: `"${datasetId}" is not a dataset id, and it would become a directory this deletes`,
     };
+  }
+  if (options.apply === true && options.inFlight) {
+    const busy = await options.inFlight(datasetId);
+    if (busy !== null) return { ...unmeasured, error: `refused: ${busy}` };
   }
   const datasetPath = join(options.workRoot, datasetId);
   rmSync(datasetPath, { recursive: true, force: true });
