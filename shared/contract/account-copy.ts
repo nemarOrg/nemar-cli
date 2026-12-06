@@ -591,6 +591,9 @@ export const ACCOUNT_COPY = {
   // -------------------------------------------------------------------------
   "collaborator.github.accepted": "Has access on GitHub",
   "collaborator.github.pending": "Invited on GitHub on {date}; not accepted yet",
+  // The same state when no invitation date is stored: the label without the date, never an
+  // unfilled placeholder.
+  "collaborator.github.pending_undated": "Invited on GitHub; not accepted yet",
   "collaborator.github.expired": "The GitHub invitation expired; invite again to send a new one",
   "collaborator.github.absent":
     "GitHub shows no invitation and no access; invite again or remove this collaborator",
@@ -727,6 +730,9 @@ export const ACCOUNT_COPY = {
   // The invitee's own list (`nemar dataset invitations`). The expired sentence is not
   // `collaborator.github.expired`: that one tells an owner to invite again, and the invitee cannot.
   "cli.collaborator.invitations.none": "You have no pending dataset invitations on GitHub.",
+  // The same answer when `--dataset` named one dataset and GitHub lists no invitation for it.
+  "cli.collaborator.invitations.none_for_dataset":
+    "You have no pending invitation for {id} on GitHub.",
   "cli.collaborator.invitations.expired":
     "This invitation expired; ask the dataset owner to invite you again.",
   "cli.collaborator.invitations.accepted": "Accepted on GitHub.",
@@ -735,6 +741,9 @@ export const ACCOUNT_COPY = {
   // The one line `nemar dataset uninvite` prints. It says nothing about the GitHub invitation:
   // canceling that is best-effort, and this sentence only promises what the route recorded.
   "cli.collaborator.removed": "This collaborator was removed from the dataset.",
+  // `nemar dataset uninvite` when it stopped before asking the backend: declined at the prompt,
+  // or no terminal to confirm at.
+  "cli.collaborator.not_removed": "Nothing was removed.",
 } as const;
 
 export type AccountCopyKey = keyof typeof ACCOUNT_COPY;
