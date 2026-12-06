@@ -74,8 +74,9 @@ adminRoutes.use("*", cookieOriginGuard);
 // `/users/duplicates` too -- registered second, the duplicate report would
 // never be reached, because the username lookup 404s first. (`POST
 // /users/backfill-names` has no such neighbour, which is why it can sit after.)
-// The cost is that an account literally named `duplicates` is unreachable
-// through `GET /admin/users/:username`; the same trade backfill-names makes.
+// An account literally named `duplicates` would be unreachable through
+// `GET /admin/users/:username`, so the name is a reserved username
+// (`RESERVED_USERNAMES`, services/username.ts), as is `iam-cleanup` below.
 registerUserDuplicateRoutes(adminRoutes);
 // The same for `GET /users/iam-cleanup` (#1267): before registerUsersRoutes, for the same reason.
 registerIamCleanupRoutes(adminRoutes);
