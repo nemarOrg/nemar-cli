@@ -15,13 +15,20 @@
 # it), the release tag `vX.Y.Z` must already be on origin, its commit must be on main and carry
 # that same version, and the signed tag is `deploy/vX.Y.Z` on `vX.Y.Z^{commit}`. The tag is
 # verified against the public key the way the host verifies it (signature, signed name, type)
-# before it is pushed, and it is pushed alone and never forced.
+# before it is pushed, and it is pushed alone and never forced. The version must be above every
+# `deploy/vX.Y.Z` already on origin, so a run for an old release signs nothing.
 #
-# Exit 0 with a `::notice::` and nothing signed: no key configured, a prerelease version, or the
-# deploy tag is already on origin. Exit 1 with an `::error::` and nothing pushed: anything else
-# that is not a signed, verified, pushed tag.
+# Exit 0 with a `::notice::` and nothing signed: no key configured, a prerelease version, or an
+# annotated deploy tag of that name is already on origin on the release's commit. Exit 1 with an
+# `::error::` and nothing pushed: anything else that is not a signed, verified, pushed tag,
+# including a deploy tag of that name on another commit or a lightweight one (the host would
+# never take this release from it).
 #
 # The script never prints the key and never copies it; removing the file is the caller's job.
+#
+# One check has no test that can fail: that the signed tag's header names the tag. git writes
+# that header from the ref name it was given, so no input reaches the refusal; it is there
+# because the host checks the same thing.
 
 set -euo pipefail
 
@@ -43,7 +50,9 @@ fi
 head_sha="${HEAD_SHA:-}"
 [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || fail "HEAD_SHA is not a full commit sha; nothing signed."
 
+# Trailing whitespace is what a paste into the variable's web form leaves behind.
 pubkey="${DEPLOY_SIGNING_PUBKEY:-}"
+pubkey="${pubkey%"${pubkey##*[![:space:]]}"}"
 if [[ -z "$pubkey" ]]; then
   fail "The DEPLOY_SIGNING_KEY secret is set but the DEPLOY_SIGNING_PUBKEY variable is not, so the tag cannot be verified before it is pushed; nothing signed."
 fi
@@ -68,15 +77,35 @@ fi
 release="v$version"
 deploy="deploy/v$version"
 
+# True when version $1 is above version $2 (both X.Y.Z, compared field by field as numbers).
+version_gt() {
+  local -a a b
+  local i
+  IFS=. read -r -a a <<<"$1"
+  IFS=. read -r -a b <<<"$2"
+  for i in 0 1 2; do
+    ((10#${a[i]} > 10#${b[i]})) && return 0
+    ((10#${a[i]} < 10#${b[i]})) && return 1
+  done
+  return 1
+}
+
 # Origin's answer, not this clone's: a tag this checkout happens to hold proves nothing.
-remote_tags="$(git ls-remote --tags origin "refs/tags/$release" "refs/tags/$deploy")" ||
+remote_tags="$(git ls-remote --refs --tags origin "refs/tags/$release" 'refs/tags/deploy/v*')" ||
   fail "Could not list origin's tags; nothing signed."
-if grep -q "[[:space:]]refs/tags/$deploy\$" <<<"$remote_tags"; then
-  notice "$deploy is already on origin; nothing to sign."
-  exit 0
-fi
 grep -q "[[:space:]]refs/tags/$release\$" <<<"$remote_tags" ||
   fail "Release tag $release is not on origin; nothing signed."
+deploy_exists=""
+while read -r _ ref; do
+  name="${ref#refs/tags/}"
+  if [[ "$name" == "$deploy" ]]; then
+    deploy_exists=1
+  elif [[ "$name" =~ ^deploy/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+    # The host takes only a higher tag; signing a lower one means this run is for an old release.
+    version_gt "$version" "${BASH_REMATCH[1]}" ||
+      fail "$name is already on origin and $deploy is not above it; nothing signed."
+  fi
+done <<<"$remote_tags"
 
 git fetch --quiet --no-tags origin "+refs/tags/$release:refs/tags/$release" ||
   fail "Could not fetch $release; nothing signed."
@@ -89,9 +118,33 @@ tagged="$(git show "$commit:package.json" | jq -er '.version | strings')" ||
 [[ "$tagged" == "$version" ]] ||
   fail "$release names a commit whose package.json says $tagged; nothing signed."
 
-# The secret and the variable must be the two halves of one key.
+# A deploy tag of this name on origin settles the run, one way or the other: on the release's
+# commit as a tag object (the owner's, or an earlier run's) there is nothing to do; anything
+# else under this name means the host will never take this release from it, and that is red.
+if [[ -n "$deploy_exists" ]]; then
+  scratch="refs/sign-deploy-tag/existing"
+  git fetch --quiet --no-tags origin "+refs/tags/$deploy:$scratch" ||
+    fail "Could not fetch origin's $deploy; nothing signed."
+  existing_type="$(git cat-file -t "$scratch")"
+  existing_commit="$(git rev-parse --verify --quiet "$scratch^{commit}" || true)"
+  git update-ref -d "$scratch"
+  if [[ "$existing_type" == "tag" && "$existing_commit" == "$commit" ]]; then
+    notice "$deploy is already on origin, on $release's commit $commit; nothing to sign."
+    exit 0
+  fi
+  if [[ "$existing_commit" != "$commit" ]]; then
+    fail "$deploy is already on origin but names ${existing_commit:-no commit}, not $release's commit $commit; the host will not get this release from it. Nothing signed (see .rules/release-and-repull.md, a spent version number)."
+  fi
+  fail "$deploy is already on origin on $release's commit $commit ($existing_commit) but is a lightweight, unsigned tag the host refuses. Nothing signed (see .rules/release-and-repull.md)."
+fi
+
+# The secret and the variable must be the two halves of one key. A carriage return is refused
+# here, by name, because OpenSSH versions differ on whether they read such a key.
+if LC_ALL=C grep -q $'\r' "$key"; then
+  fail "The signing key has carriage returns (CRLF line endings, a paste from Windows or a web form); store it again from the file ssh-keygen wrote. Nothing signed."
+fi
 derived="$(ssh-keygen -y -P "" -f "$key" 2>/dev/null)" ||
-  fail "The signing key cannot be read as an unencrypted private key; nothing signed."
+  fail "ssh-keygen cannot read the signing key: it must be an unencrypted OpenSSH private key (no passphrase) in a file only its owner can read (mode 0600); nothing signed."
 read -r derived_type derived_blob _ <<<"$derived"
 [[ "$derived_type" == "$pub_type" && "$derived_blob" == "$pub_blob" ]] ||
   fail "DEPLOY_SIGNING_PUBKEY is not the public half of the DEPLOY_SIGNING_KEY secret; nothing signed."
@@ -110,14 +163,18 @@ git -c gpg.format=ssh -c "user.signingkey=$key" \
 
 # The host's checks (hallu-zarr.sh): the signature against the listed key with the other
 # verifiers pinned off, the signed header names this tag, and the tag points at a commit.
+# With an honest git these cannot fail after the checks above; the tests reach them with a
+# `git` on PATH that signs with another key or on another commit.
 refuse() {
   git tag -d "$deploy" >/dev/null 2>&1 || true
   fail "$1; nothing pushed."
 }
-git -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$work/allowed-signers" \
-  -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false \
-  verify-tag "$deploy" >/dev/null 2>&1 ||
-  refuse "$deploy does not verify against DEPLOY_SIGNING_PUBKEY"
+tag_verifies() {
+  git -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$work/allowed-signers" \
+    -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false \
+    verify-tag "$deploy" >/dev/null 2>&1
+}
+tag_verifies || refuse "$deploy does not verify against DEPLOY_SIGNING_PUBKEY"
 header="$(git cat-file tag "$deploy" | sed '/^$/q')"
 [[ "$(sed -n 's/^tag //p' <<<"$header")" == "$deploy" ]] ||
   refuse "The signed tag does not name $deploy"

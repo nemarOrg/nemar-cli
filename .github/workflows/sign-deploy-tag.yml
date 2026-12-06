@@ -55,7 +55,9 @@ jobs:
       contents: write
     steps:
       - name: Checkout main with its history
-        uses: actions/checkout@v4
+        # Pinned by commit, unlike the repository's other workflows: this job holds a signing
+        # key, and a moved `v4` would run in it. Update the sha and the comment together.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           # The script proves the release commit is on main, which needs the history.

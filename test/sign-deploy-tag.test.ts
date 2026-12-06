@@ -6,6 +6,12 @@
  * Nothing about signing, verifying or pushing is stood in for. The environment is built from
  * nothing: only the script's declared variables, PATH and HOME.
  *
+ * Two cases put a `git` first on PATH that passes everything to the real git but signs with
+ * another key, or on another commit: with an honest git the script's last checks before the push
+ * cannot fail, and that is the only way to show they would. The setup check
+ * (`scripts/ci/check-deploy-signing-environment.sh`) runs against a stand-in `gh` that answers
+ * from captured API bodies.
+ *
  * The second half reads `.github/workflows/sign-deploy-tag.yml` as parsed YAML and pins what
  * keeps the key where it belongs: the environment, the one step that is handed the secret, the
  * trigger, the permissions and the cleanup.
@@ -14,7 +20,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
@@ -72,7 +86,7 @@ interface Release {
 function release(
   name: string,
   version: string,
-  opts: { tag?: boolean; later?: boolean } = {},
+  opts: { tag?: boolean | "lightweight"; later?: boolean } = {},
 ): Release {
   const origin = join(dir, name, "origin.git");
   const seed = join(dir, name, "seed");
@@ -92,7 +106,8 @@ function release(
   commit("0.0.1", "an earlier release");
   const merge = commit(`${version}-dev4`, "release merge");
   const strip = commit(version, `chore: bump version to ${version}`);
-  if (opts.tag !== false)
+  if (opts.tag === "lightweight") sh(["git", "tag", `v${version}`, strip], seed);
+  else if (opts.tag !== false)
     sh(["git", "tag", "-a", `v${version}`, strip, "-m", `Release v${version}`], seed);
   if (opts.later) {
     // main moved on after the release (a hotfix merged, the version not yet changed).
@@ -108,17 +123,40 @@ function release(
 function run(
   rel: Release,
   env: { HEAD_SHA?: string; SIGNING_KEY_FILE?: string; DEPLOY_SIGNING_PUBKEY?: string },
+  firstOnPath?: string,
 ): { code: number; out: string } {
-  const r = Bun.spawnSync(["bash", SCRIPT], { cwd: rel.work, env: { ...baseEnv(), ...env } });
+  const base = baseEnv();
+  const PATH = firstOnPath ? `${firstOnPath}:${base.PATH}` : (base.PATH as string);
+  const r = Bun.spawnSync(["bash", SCRIPT], { cwd: rel.work, env: { ...base, ...env, PATH } });
   return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
+}
+
+/** A tag on origin made outside the script: signed by `key`, or lightweight when there is none. */
+function originTag(rel: Release, name: string, rev: string, key?: string): void {
+  if (!key) {
+    sh(["git", "tag", name, rev], rel.origin);
+    return;
+  }
+  sh(
+    [
+      "git",
+      "-c",
+      "gpg.format=ssh",
+      "-c",
+      `user.signingkey=${key}`,
+      "tag",
+      "-s",
+      name,
+      rev,
+      "-m",
+      `processing host deploy ${name}`,
+    ],
+    rel.origin,
+  );
 }
 
 const refs = (rel: Release): string =>
   sh(["git", "for-each-ref", "--format=%(refname) %(objectname)"], rel.origin);
-const deployTags = (rel: Release): string[] =>
-  sh(["git", "for-each-ref", "--format=%(refname)", "refs/tags/deploy"], rel.origin)
-    .split("\n")
-    .filter(Boolean);
 
 /** Verify origin's tag the way the host does: against an anchor that lists `pub`. */
 function verifies(rel: Release, tag: string, pub: string): boolean {
@@ -248,28 +286,15 @@ describe("a configured key signs the release's deploy tag", () => {
     const after = refs(rel);
     const again = run(rel, env);
     expect(again.code).toBe(0);
-    expect(again.out).toContain("::notice::deploy/v1.2.3 is already on origin; nothing to sign.");
+    expect(again.out).toContain(
+      `::notice::deploy/v1.2.3 is already on origin, on v1.2.3's commit ${rel.strip}; nothing to sign.`,
+    );
     expect(refs(rel)).toBe(after);
   });
 
   test("an owner-signed tag already on origin is not replaced by the CI key's", () => {
     const rel = release("owner-first", "1.2.3");
-    sh(
-      [
-        "git",
-        "-c",
-        "gpg.format=ssh",
-        "-c",
-        `user.signingkey=${other.file}`,
-        "tag",
-        "-s",
-        "deploy/v1.2.3",
-        "v1.2.3^{commit}",
-        "-m",
-        "processing host deploy v1.2.3",
-      ],
-      rel.origin,
-    );
+    originTag(rel, "deploy/v1.2.3", "v1.2.3^{commit}", other.file);
     const before = refs(rel);
     const r = run(rel, {
       HEAD_SHA: rel.merge,
@@ -288,18 +313,194 @@ describe("anything short of a verified tag pushes nothing", () => {
     rel: Release,
     env: Parameters<typeof run>[1],
     message: string,
+    firstOnPath?: string,
   ): void {
     const before = refs(rel);
-    const r = run(rel, env);
+    const r = run(rel, env, firstOnPath);
     expect(r.out).toContain(message);
     expect(r.out).toContain("::error::");
     expect(r.code).toBe(1);
+    // Origin is exactly as it was: nothing pushed, and nothing that was there replaced.
     expect(refs(rel)).toBe(before);
-    expect(deployTags(rel)).toEqual([]);
-    // No signed tag is left in the checkout either, where a later push could carry it.
+    // No signed tag is left in the checkout either, where a later push could carry it, and no
+    // scratch ref.
     expect(sh(["git", "tag", "-l", "deploy/*"], rel.work)).toBe("");
+    expect(sh(["git", "for-each-ref", "refs/sign-deploy-tag"], rel.work)).toBe("");
     expect(name).toBeTruthy();
   }
+
+  const full = (rel: Release) => ({
+    HEAD_SHA: rel.merge,
+    SIGNING_KEY_FILE: ci.file,
+    DEPLOY_SIGNING_PUBKEY: ci.pub,
+  });
+
+  describe("a deploy tag of that name that the host would not take this release from", () => {
+    test("a signed tag on another commit names both commits", () => {
+      const rel = release("exists-other-commit", "1.2.3");
+      originTag(rel, "deploy/v1.2.3", rel.merge, other.file);
+      refused(
+        "exists-other-commit",
+        rel,
+        full(rel),
+        `deploy/v1.2.3 is already on origin but names ${rel.merge}, not v1.2.3's commit ${rel.strip}`,
+      );
+    });
+
+    test("a lightweight tag on another commit", () => {
+      const rel = release("exists-light-other", "1.2.3");
+      originTag(rel, "deploy/v1.2.3", rel.merge);
+      refused(
+        "exists-light-other",
+        rel,
+        full(rel),
+        `already on origin but names ${rel.merge}, not v1.2.3's commit ${rel.strip}`,
+      );
+    });
+
+    test("a lightweight tag on the release's own commit", () => {
+      const rel = release("exists-light-same", "1.2.3");
+      originTag(rel, "deploy/v1.2.3", rel.strip);
+      refused(
+        "exists-light-same",
+        rel,
+        full(rel),
+        "is a lightweight, unsigned tag the host refuses",
+      );
+    });
+  });
+
+  describe("a version that is not above every deploy tag on origin", () => {
+    test("1.9.0 is below 1.10.0, compared as numbers", () => {
+      const rel = release("below-existing", "1.9.0");
+      originTag(rel, "deploy/v1.10.0", rel.merge, other.file);
+      refused(
+        "below-existing",
+        rel,
+        full(rel),
+        "deploy/v1.10.0 is already on origin and deploy/v1.9.0 is not above it",
+      );
+    });
+
+    test("1.10.0 is above 1.9.0 and 1.9.10, and is signed", () => {
+      const rel = release("above-existing", "1.10.0");
+      originTag(rel, "deploy/v1.9.0", rel.merge, other.file);
+      originTag(rel, "deploy/v1.9.10", rel.merge, other.file);
+      // Not a deploy version, so it is not compared.
+      originTag(rel, "deploy/v9.9.9-rc1", rel.merge, other.file);
+      const r = run(rel, full(rel));
+      expect(r.out).toContain("::notice::Signed and pushed deploy/v1.10.0");
+      expect(r.code).toBe(0);
+      expect(sh(["git", "rev-parse", "deploy/v1.10.0^{commit}"], rel.origin)).toBe(rel.strip);
+    });
+  });
+
+  describe("the checks between signing and pushing", () => {
+    /**
+     * A `git` that is the real one except when it signs a tag: `wrong-key` signs with the other
+     * key, `wrong-commit` signs main's head. A stand-in for a signer that misbehaves only.
+     */
+    function crookedGit(name: string, mode: "wrong-key" | "wrong-commit"): string {
+      const bin = join(dir, name, "bin");
+      mkdirSync(bin, { recursive: true });
+      const real = Bun.which("git");
+      if (!real) throw new Error("git is not on PATH");
+      const swap =
+        mode === "wrong-key"
+          ? `[[ "\${args[i]}" == user.signingkey=* ]] && args[i]="user.signingkey=${other.file}"`
+          : `[[ "\${args[i]}" == *'^{commit}' ]] && args[i]="refs/remotes/origin/main"`;
+      writeFileSync(
+        join(bin, "git"),
+        `#!/usr/bin/env bash
+args=("$@")
+signing=0
+for a in "$@"; do [[ "$a" == "-s" ]] && signing=1; done
+if (( signing )); then
+  for i in "\${!args[@]}"; do
+    ${swap} || true
+  done
+fi
+exec "${real}" "\${args[@]}"
+`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      return bin;
+    }
+
+    test("a tag signed by another key is not pushed", () => {
+      const rel = release("crooked-key", "1.2.3", { later: true });
+      refused(
+        "crooked-key",
+        rel,
+        full(rel),
+        "deploy/v1.2.3 does not verify against DEPLOY_SIGNING_PUBKEY",
+        crookedGit("crooked-key", "wrong-key"),
+      );
+    });
+
+    test("a tag signed on another commit is not pushed", () => {
+      const rel = release("crooked-commit", "1.2.3", { later: true });
+      refused(
+        "crooked-commit",
+        rel,
+        full(rel),
+        `The signed tag does not point at v1.2.3's commit ${rel.strip}`,
+        crookedGit("crooked-commit", "wrong-commit"),
+      );
+    });
+  });
+
+  describe("a key file ssh-keygen will not read", () => {
+    const UNREADABLE = "ssh-keygen cannot read the signing key: it must be an unencrypted";
+
+    test("a passphrase-protected key", () => {
+      const rel = release("passphrase-key", "1.2.3");
+      const file = join(keys, "locked");
+      sh(["ssh-keygen", "-q", "-t", "ed25519", "-N", "a passphrase", "-C", "locked", "-f", file]);
+      refused(
+        "passphrase-key",
+        rel,
+        {
+          ...full(rel),
+          SIGNING_KEY_FILE: file,
+          DEPLOY_SIGNING_PUBKEY: readFileSync(`${file}.pub`, "utf8").trim(),
+        },
+        UNREADABLE,
+      );
+    });
+
+    test("a key with CRLF line endings is named as that", () => {
+      const rel = release("crlf-key", "1.2.3");
+      const file = join(keys, "crlf");
+      writeFileSync(file, readFileSync(ci.file, "utf8").replaceAll("\n", "\r\n"), { mode: 0o600 });
+      refused(
+        "crlf-key",
+        rel,
+        { ...full(rel), SIGNING_KEY_FILE: file },
+        "The signing key has carriage returns (CRLF line endings",
+      );
+    });
+
+    test("a key file others can read (mode 0644)", () => {
+      const rel = release("open-key", "1.2.3");
+      const file = join(keys, "open");
+      writeFileSync(file, readFileSync(ci.file));
+      chmodSync(file, 0o644);
+      refused("open-key", rel, { ...full(rel), SIGNING_KEY_FILE: file }, "(mode 0600)");
+    });
+  });
+
+  test("an RSA secret beside an ed25519 variable", () => {
+    const rel = release("rsa-secret", "1.2.3");
+    const file = join(keys, "rsa");
+    sh(["ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "rsa", "-f", file]);
+    refused(
+      "rsa-secret",
+      rel,
+      { ...full(rel), SIGNING_KEY_FILE: file },
+      "is not the public half of the DEPLOY_SIGNING_KEY secret",
+    );
+  });
 
   test("the secret without the public key variable", () => {
     const rel = release("no-pubkey", "1.2.3");
@@ -344,7 +545,7 @@ describe("anything short of a verified tag pushes nothing", () => {
       "garbage-key",
       rel,
       { HEAD_SHA: rel.merge, SIGNING_KEY_FILE: garbage, DEPLOY_SIGNING_PUBKEY: ci.pub },
-      "cannot be read as an unencrypted private key",
+      "ssh-keygen cannot read the signing key",
     );
   });
 
@@ -430,6 +631,38 @@ describe("anything short of a verified tag pushes nothing", () => {
   });
 });
 
+describe("inputs that are fine as they are", () => {
+  test.each([
+    ["a trailing newline", "\n"],
+    ["a trailing carriage return and newline", "\r\n"],
+    ["trailing spaces", "  "],
+  ])("a public key variable with %s", (name, tail) => {
+    const rel = release(`pubkey-tail-${name.replaceAll(" ", "-")}`, "1.2.3");
+    const r = run(rel, {
+      HEAD_SHA: rel.merge,
+      SIGNING_KEY_FILE: ci.file,
+      DEPLOY_SIGNING_PUBKEY: ci.pub + tail,
+    });
+    expect(r.out).toContain("::notice::Signed and pushed deploy/v1.2.3");
+    expect(r.code).toBe(0);
+    expect(verifies(rel, "deploy/v1.2.3", ci.pub)).toBe(true);
+  });
+
+  test("a lightweight release tag: the deploy tag is still a signed tag on its commit", () => {
+    const rel = release("lightweight-release", "1.2.3", { tag: "lightweight" });
+    expect(sh(["git", "cat-file", "-t", "refs/tags/v1.2.3"], rel.origin)).toBe("commit");
+    const r = run(rel, {
+      HEAD_SHA: rel.merge,
+      SIGNING_KEY_FILE: ci.file,
+      DEPLOY_SIGNING_PUBKEY: ci.pub,
+    });
+    expect(r.code).toBe(0);
+    expect(sh(["git", "cat-file", "-t", "refs/tags/deploy/v1.2.3"], rel.origin)).toBe("tag");
+    expect(sh(["git", "rev-parse", "deploy/v1.2.3^{commit}"], rel.origin)).toBe(rel.strip);
+    expect(verifies(rel, "deploy/v1.2.3", ci.pub)).toBe(true);
+  });
+});
+
 test("a prerelease gets no deploy tag, and that is not a failure", () => {
   const rel = release("prerelease", "1.2.3-rc1");
   const before = refs(rel);
@@ -495,6 +728,13 @@ describe("sign-deploy-tag.yml keeps the key where it belongs", () => {
     expect(job.permissions).toEqual({ contents: "write" });
   });
 
+  test("every action is pinned by a full commit sha, with its version beside it", () => {
+    const used = job.steps.filter((s) => s.uses !== undefined);
+    expect(used.length).toBe(1);
+    for (const step of used) expect(step.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
+    expect(text).toMatch(/uses: actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+\n/);
+  });
+
   test("the secret reaches exactly one step, and no workflow or job environment", () => {
     expect(wf.env).toBeUndefined();
     expect(job.env).toBeUndefined();
@@ -533,5 +773,152 @@ describe("sign-deploy-tag.yml keeps the key where it belongs", () => {
     expect(pushes).toEqual(['git push --quiet origin "refs/tags/$deploy:refs/tags/$deploy" ||']);
     expect(script).not.toMatch(/--force|push[^\n]*\s-f\b|\s\+refs\/tags\/\$deploy/);
     expect(existsSync(SCRIPT)).toBe(true);
+  });
+});
+
+describe("the owner's setup check refuses an environment that is not limited to main", () => {
+  const CHECK = join(ROOT, "scripts/ci/check-deploy-signing-environment.sh");
+  // Bodies as GitHub's REST API returns them (the fields the check reads, and a few it does not).
+  const RESTRICTED = {
+    name: "deploy-signing",
+    protection_rules: [{ id: 1, type: "branch_policy" }],
+    deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+  };
+  const UNRESTRICTED = {
+    name: "deploy-signing",
+    protection_rules: [],
+    deployment_branch_policy: null,
+  };
+  const PROTECTED_ONLY = {
+    name: "deploy-signing",
+    protection_rules: [{ id: 1, type: "branch_policy" }],
+    deployment_branch_policy: { protected_branches: true, custom_branch_policies: false },
+  };
+  const policy = (name: string, type = "branch") => ({ id: 1, node_id: "x", name, type });
+  const policies = (...list: object[]) => ({ total_count: list.length, branch_policies: list });
+
+  /** Runs the check with a stand-in `gh` that answers the two reads from files. */
+  function check(
+    name: string,
+    environment: object | null,
+    branchPolicies: object | null,
+  ): { code: number; out: string; calls: string[] } {
+    const caseDir = join(dir, `check-${name}`);
+    const bin = join(caseDir, "bin");
+    mkdirSync(bin, { recursive: true });
+    if (environment) writeFileSync(join(caseDir, "env.json"), JSON.stringify(environment));
+    if (branchPolicies) writeFileSync(join(caseDir, "pol.json"), JSON.stringify(branchPolicies));
+    const log = join(caseDir, "gh.log");
+    writeFileSync(log, "");
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${log}"
+case "$*" in
+  "api repos/nemarOrg/nemar-cli/environments/deploy-signing") f="${join(caseDir, "env.json")}";;
+  "api repos/nemarOrg/nemar-cli/environments/deploy-signing/deployment-branch-policies") f="${join(caseDir, "pol.json")}";;
+  *) echo "stand-in gh: unexpected call: $*" >&2; exit 97;;
+esac
+[[ -f "$f" ]] || { echo '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+cat "$f"
+`,
+    );
+    chmodSync(join(bin, "gh"), 0o755);
+    const base = baseEnv();
+    const r = Bun.spawnSync(["bash", CHECK], {
+      cwd: dir,
+      env: { ...base, PATH: `${bin}:${base.PATH}` },
+    });
+    return {
+      code: r.exitCode,
+      out: r.stdout.toString() + r.stderr.toString(),
+      calls: readFileSync(log, "utf8").split("\n").filter(Boolean),
+    };
+  }
+
+  test("limited to the one branch main: OK, and it only reads", () => {
+    const r = check("ok", RESTRICTED, policies(policy("main")));
+    expect(r.out).toContain("OK: the deploy-signing environment");
+    expect(r.code).toBe(0);
+    expect(r.calls).toEqual([
+      "api repos/nemarOrg/nemar-cli/environments/deploy-signing",
+      "api repos/nemarOrg/nemar-cli/environments/deploy-signing/deployment-branch-policies",
+    ]);
+  });
+
+  test.each([
+    ["no environment yet", null, null, "Could not read the deploy-signing environment"],
+    ["as a release run creates it: no restriction", UNRESTRICTED, null, "not limited to selected"],
+    ["protected branches, not selected ones", PROTECTED_ONLY, null, "not limited to selected"],
+    [
+      "a policy object that selects nothing, with main listed",
+      {
+        ...RESTRICTED,
+        deployment_branch_policy: { protected_branches: false, custom_branch_policies: false },
+      },
+      policies(policy("main")),
+      "not limited to selected",
+    ],
+    ["selected branches, none listed", RESTRICTED, policies(), "not exactly one policy"],
+    ["main and another branch", RESTRICTED, policies(policy("main"), policy("dev")), "not exactly"],
+    ["a pattern that also matches main", RESTRICTED, policies(policy("ma*")), "not exactly one"],
+    ["a tag named main", RESTRICTED, policies(policy("main", "tag")), "not exactly one policy"],
+    ["policies unreadable", RESTRICTED, null, "Could not read the branch policies"],
+  ] as const)("%s: STOP", (name, environment, branchPolicies, message) => {
+    const r = check(name.replaceAll(/[^a-z]/g, "-"), environment, branchPolicies);
+    expect(r.out).toContain("STOP: ");
+    expect(r.out).toContain(message);
+    expect(r.out).toContain("Do not store DEPLOY_SIGNING_KEY");
+    expect(r.out).not.toContain("OK:");
+    expect(r.code).toBe(1);
+  });
+});
+
+describe("the owner's setup blocks in .rules/release-and-repull.md", () => {
+  const rules = readFileSync(join(ROOT, ".rules/release-and-repull.md"), "utf8");
+  const start = rules.indexOf("**The owner's one-time setup for CI signing.**");
+  const end = rules.indexOf("**Revoking or replacing the CI signer.**");
+  const blocks = [...rules.slice(start, end).matchAll(/```bash\n([\s\S]*?)```/g)].map(
+    (m) => m[1] as string,
+  );
+
+  test("the section and its three blocks are found", () => {
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    expect(blocks.length).toBe(3);
+  });
+
+  test.each(["bash", "zsh"])("every block parses in %s and holds no comment", (shell) => {
+    for (const block of blocks) expect(block).not.toMatch(/(^|\s)#/m);
+    const bin = Bun.which(shell);
+    // zsh is not on every runner; bash always is, and the no-comment rule above is what zsh needs.
+    if (!bin) {
+      expect(shell).toBe("zsh");
+      return;
+    }
+    for (const block of blocks) {
+      const r = Bun.spawnSync([bin, "-n"], { stdin: Buffer.from(block), env: baseEnv() });
+      expect(r.stderr.toString()).toBe("");
+      expect(r.exitCode).toBe(0);
+    }
+  });
+
+  test("the secret is stored only inside the check's success branch", () => {
+    const [restrict, key, host] = blocks as [string, string, string];
+    expect(restrict).not.toContain("secret set");
+    expect(host).not.toContain("secret set");
+    expect(key.startsWith("if scripts/ci/check-deploy-signing-environment.sh; then\n")).toBe(true);
+    const [thenBranch, elseBranch] = key.split("\nelse\n") as [string, string];
+    expect(thenBranch).toContain("gh secret set DEPLOY_SIGNING_KEY");
+    expect(thenBranch).toContain("--env deploy-signing");
+    expect(elseBranch).not.toContain("gh ");
+    expect(elseBranch).not.toContain("ssh-keygen");
+    // Nothing between generating the key and storing it can run after a failure, and the
+    // directory goes whatever happened.
+    expect(thenBranch).toMatch(
+      /ssh-keygen [^\n]* &&\n\s+gh secret set [^\n]* &&\n\s+gh variable set/,
+    );
+    expect(thenBranch).toContain('\n  rm -rf "$KEYDIR"');
+    expect(rules.match(/gh secret set DEPLOY_SIGNING_KEY/g)?.length).toBe(1);
   });
 });

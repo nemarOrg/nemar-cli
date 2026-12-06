@@ -21,37 +21,50 @@ The host keeps converting on the previous deploy tag until the new one exists, a
 **Who holds which key.**
 The CI key's private half lives only in the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment; only the owner creates, replaces or removes it, and no other workflow, job or step names that secret or that environment (`test/sign-deploy-tag.test.ts` pins the one step that is handed it).
 The owner's key and the host's allowed-signers file are the owner's; no agent creates, holds or uses either, and no agent generates a signing key, sets the secret or the variable, or edits the anchor.
-A CI signature means "the release workflow ran on `main` for this release", not "the owner looked" (ADR 0166 says what that gives up).
 The owner's key is an `ed25519` key with a passphrase held in the owner's macOS Keychain (`ssh-keygen -t ed25519 -f ~/.ssh/nemar_deploy_signing`, then `ssh-add --apple-use-keychain ~/.ssh/nemar_deploy_signing`; owner decision of 2026-12-04, replacing the earlier `ed25519-sk` choice).
 After a reboot, `ssh-add --apple-use-keychain ~/.ssh/nemar_deploy_signing` loads it again before signing.
 
+**What a CI signature means.**
+Only what the script checked: at signing time origin's `vX.Y.Z` named a commit reachable from `main` whose `package.json` says `X.Y.Z`, some commit of `main` strips to that version, and no higher deploy tag was on origin.
+It does not mean that auto-tag created the tag, that it is the newest release, or that anyone reviewed it.
+No review is enforced on `main` (status checks bind non-administrators only, and there is no pull-request rule), so in practice it means "someone who can push to `main` and push tags did this"; any push to `main` that changes the version in `package.json` is a release.
+ADR 0166 lists what that gives up and what remains.
+
 **The owner's one-time setup for CI signing.**
-The owner runs these, in this order; the environment is restricted to `main` before it holds the secret, because an unrestricted environment hands its secrets to a workflow on any branch.
+The owner runs the two blocks below from a checkout of `nemarOrg/nemar-cli` at `main` or `dev`, in bash or zsh.
+An unrestricted environment hands its secrets to a workflow on any branch, so the first block restricts the environment and the second stores nothing unless the restriction reads back.
+The blocks hold no comment lines, so they paste into zsh as they are.
+
+Block 1 limits the environment to the branch `main`; a release may already have created it, empty and unrestricted.
+Run it once: the `PUT` replaces the environment's settings, so repeating it after a required reviewer or a wait timer was added removes them.
 
 ```bash
-# 1. The environment, restricted to main (safe to repeat; a release may already have created it).
 gh api -X PUT repos/nemarOrg/nemar-cli/environments/deploy-signing \
   -F 'deployment_branch_policy[protected_branches]=false' \
   -F 'deployment_branch_policy[custom_branch_policies]=true'
 gh api -X POST repos/nemarOrg/nemar-cli/environments/deploy-signing/deployment-branch-policies \
   -f name=main -f type=branch
-# Expect exactly one line: main, branch.
-gh api repos/nemarOrg/nemar-cli/environments/deploy-signing/deployment-branch-policies \
-  -q '.branch_policies[] | [.name, .type] | @tsv'
-
-# 2. The key: ed25519, no passphrase, used for nothing else, made in a private temporary directory.
-KEYDIR="$(mktemp -d)" && chmod 700 "$KEYDIR"
-ssh-keygen -q -t ed25519 -N '' -C nemar-cli-ci -f "$KEYDIR/deploy_signing"
-
-# 3. The private half into the environment secret, the public half into the repository variable.
-gh secret set DEPLOY_SIGNING_KEY --repo nemarOrg/nemar-cli --env deploy-signing < "$KEYDIR/deploy_signing"
-gh variable set DEPLOY_SIGNING_PUBKEY --repo nemarOrg/nemar-cli < "$KEYDIR/deploy_signing.pub"
-
-# 4. Print the anchor line, then delete the local private file. Nothing else keeps a copy.
-echo "nemar-cli-ci $(cat "$KEYDIR/deploy_signing.pub")"
-rm -f "$KEYDIR/deploy_signing"
 ```
 
+Block 2 is a hard stop, then the key.
+The check reads the environment back, and everything after it runs only if it prints `OK`: selected branches only, and exactly one policy, the branch `main`.
+The key is `ed25519` with no passphrase, used for nothing else, and its directory is removed at the end whether or not the steps before it worked.
+
+```bash
+if scripts/ci/check-deploy-signing-environment.sh; then
+  KEYDIR="$(mktemp -d)" && chmod 700 "$KEYDIR" &&
+    ssh-keygen -q -t ed25519 -N '' -C nemar-cli-ci -f "$KEYDIR/deploy_signing" &&
+    gh secret set DEPLOY_SIGNING_KEY --repo nemarOrg/nemar-cli --env deploy-signing < "$KEYDIR/deploy_signing" &&
+    gh variable set DEPLOY_SIGNING_PUBKEY --repo nemarOrg/nemar-cli < "$KEYDIR/deploy_signing.pub" &&
+    echo "Anchor line: nemar-cli-ci $(cat "$KEYDIR/deploy_signing.pub")"
+  rm -rf "$KEYDIR"
+else
+  echo "Nothing was generated or stored. Fix the environment (block 1), then run this block again."
+fi
+```
+
+If the check prints `STOP`, it says why; a policy list that is not exactly `main` is corrected in the repository's Settings, Environments page, or by deleting the extra policy, never by storing the key anyway.
+The private key now exists only in the secret.
 Then, on the processing host, append the printed line to the anchor and check it (`signers:` is one higher than before and the verdict is unchanged):
 
 ```bash
@@ -60,12 +73,45 @@ hallu-zarr.sh --verify-deploy
 ```
 
 The next release is the first one CI signs; `hallu-zarr.sh --verify-deploy` then shows `deploy/vX.Y.Z` as the tag the next run deploys.
-A required reviewer on the `deploy-signing` environment is the owner's option at any time and needs no change to the workflow.
-To revoke the CI signer, delete its line from the anchor; a host whose deployed tag that key signed then exits 77 until a higher tag signed by a listed key exists, so sign one with the owner's key first.
-To replace the CI key, repeat steps 2 to 4, append the new line, and remove the old line only after a tag signed by the new key is deployed.
+A required reviewer on the `deploy-signing` environment is the owner's option at any time (add it in Settings, not by repeating block 1) and needs no change to the workflow.
+
+**Revoking or replacing the CI signer.**
+Revocation is three steps, in this order when there is no hurry:
+
+1. Sign a bridge tag with the owner's key: a deploy tag above the deployed one, on the commit the host should run (the manual command below with the next version number), and wait until `--verify-deploy` shows it deployed.
+   Without it, a host whose deployed tag the CI key signed exits 77 as soon as the line is gone, because the deployed tag is judged again on every run.
+2. Delete the `nemar-cli-ci` line from the anchor on the host.
+3. Delete the secret, so CI returns to the green notice: `gh secret delete DEPLOY_SIGNING_KEY --env deploy-signing --repo nemarOrg/nemar-cli`.
+   Otherwise CI keeps pushing tags the host refuses, and each one takes its release's deploy name.
+
+For a suspected theft of the key, step 2 comes first and the halt is accepted; then steps 3 and 1.
+To replace the key, run block 2 again, append the new line, and remove the old line only after a tag signed by the new key is deployed.
+
+**A deploy name that is already taken.**
+Deploy tags cannot be updated or deleted by anyone while the tag ruleset `keep-deploy-tags` (id 28862966, on `refs/tags/deploy/**`) is active; creating one is still open to every writer, and CI never forces or deletes.
+A rollback or bridge tag spends its version number: when the release train reaches `vX.Y.Z` and `deploy/vX.Y.Z` already names another commit, the workflow's run is red and names both commits, and the host skips that release and takes the next one.
+If that release must reach the host before the next one, the owner signs the next number by hand on its commit (`deploy/vX.Y.(Z+1)` on `vX.Y.Z^{commit}`), which spends that number in turn.
+A tag under a deploy name that the host never held (a CI tag pushed before the anchor listed the key, a lightweight or unknown-signer tag someone pushed first) is cleared by the owner, who disables the ruleset, deletes the tag, enables the ruleset again and signs the name by hand:
+
+```bash
+gh api -X PUT repos/nemarOrg/nemar-cli/rulesets/28862966 -f enforcement=disabled
+git push origin :refs/tags/deploy/vX.Y.Z
+gh api -X PUT repos/nemarOrg/nemar-cli/rulesets/28862966 -f enforcement=active
+gh api repos/nemarOrg/nemar-cli/rulesets/28862966 -q .enforcement
+```
+
+The last command prints `active`.
+
+The host holds and records only tags that verified, so the name signed again is a first sight of it there, not a `rewritten` tag.
+This does not work for a tag the host has deployed or holds: that one stays, and the way forward is a higher tag.
+
+**Optional hardening (owner).**
+The tag ruleset on `refs/tags/deploy/**` is in place (2026-12-06); extending it to `refs/tags/deploy-dev/**` would give staging tags the same protection, and is the owner's choice.
+The CI line in the anchor may carry `namespaces="git"` (`nemar-cli-ci namespaces="git" ssh-ed25519 AAAA...`), which limits that key to git signatures, as the workflow's own check does; the host counts and accepts such a line (`scripts/zarr/test_hallu_zarr_config.py`).
+Release tags `v*` have no ruleset.
 
 **By hand: the fallback, rollbacks and staging.**
-The owner signs with their own key when CI is not configured, when the workflow's run is red or did not happen, for a rollback, and for every staging tag (CI signs only `deploy/vX.Y.Z` for a release).
+The owner signs with their own key when CI is not configured, when the workflow's run is red or did not happen, for a rollback or a bridge tag, and for every staging tag (CI signs only `deploy/vX.Y.Z` for a release).
 After auto-tag has created `vX.Y.Z`, from a checkout of `nemarOrg/nemar-cli`:
 
 ```bash
