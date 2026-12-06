@@ -30,7 +30,7 @@
  * environment, the way `exemplar-clone` does, and says so in the command's help.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,7 +130,16 @@ async function cleanUpAndExit(code: number): Promise<void> {
   // Bun can deliver one SIGINT twice; the cleanups run once.
   if (interrupted) return;
   interrupted = true;
-  await Promise.allSettled([...interruptCleanups].map(async (cleanup) => cleanup()));
+  // In rounds, until nothing is registered: a call that was already in flight when the signal
+  // arrived can register its upload while the first round runs, and a single snapshot would exit
+  // with that upload open. Nothing NEW starts once `interrupted` is set (`multipartCopy` refuses
+  // to create an upload), so the rounds end. What this cannot reach is a create whose `aws`
+  // process outlives this one; the next run's abort of stale uploads for the key covers that.
+  while (interruptCleanups.size > 0) {
+    const round = [...interruptCleanups];
+    for (const cleanup of round) interruptCleanups.delete(cleanup);
+    await Promise.allSettled(round.map(async (cleanup) => cleanup()));
+  }
   process.exit(code);
 }
 const onSigint = () => void cleanUpAndExit(130);
@@ -1067,7 +1076,11 @@ async function multipartCopy(opts: {
       "multipart copy not started: the source version's ETag is unknown, so its parts could not be held to one version",
     );
   }
+  // Once the process is shutting down no upload is created: the cleanup that would abort it may
+  // already have run.
+  if (interrupted) throw new Error("multipart copy not started: the run was interrupted");
   await abortStaleUploads(opts);
+  if (interrupted) throw new Error("multipart copy not started: the run was interrupted");
   const created = await aws(
     [
       "s3api",
@@ -1342,22 +1355,59 @@ export async function streamedSourceDigest(opts: {
 }
 
 /**
+ * Where a dataset's recovery lock lives: `staging/content-recovery-locks/<id>.lock`, in the
+ * bucket's top-level `staging/` area and NOT under the dataset's own prefix.
+ *
+ * Why there. The bucket is public by default (`backend/src/services/bucket-policy.ts`): every
+ * object under a public dataset's prefix is anonymously readable, and the one prefix the policy
+ * always withholds besides the private datasets is top-level `staging/*`. So no key under
+ * `<id>/` keeps a lock's host name from an anonymous reader, and this one does. Nothing counts
+ * it as dataset content, because every reader of a dataset enumerates under `<id>/`: the import
+ * tree gate and this recovery list `<id>/objects/` (`listExistingObjects`), and the manifest
+ * builder and the public listing read the dataset's own tree and prefixes. No cleanup removes
+ * it: the import's recursive removal of `<id>/staging/` (`cleanupStaging`) is under the dataset,
+ * and the two sweeps of top-level `staging/` name `staging/pr-<n>/` and `staging/<id>/<branch>/`
+ * only (`backend/src/services/github/workflows.ts`).
+ */
+export function recoveryLockKey(datasetId: string): string {
+  return `staging/content-recovery-locks/${datasetId}.lock`;
+}
+
+/** What a run that could not remove its own lock leaves for the operator. */
+export interface RecoveryLockLeft {
+  key: string;
+  versionId: string | null;
+  detail: string;
+  /** The command that removes it. */
+  remove: string;
+}
+
+function lockRemovalCommand(bucket: string, key: string, versionId: string | null): string {
+  return `aws s3api delete-object --bucket ${bucket} --key ${key}${versionId ? ` --version-id ${versionId}` : ""}`;
+}
+
+/**
  * A dataset's recovery lock: one object, written only if it does not exist (#2900).
  *
  * A copy above 5 GB first aborts the multipart uploads left open for its key, so two recoveries
  * of one dataset at once would abort each other's work. The second one refuses instead: it finds
  * the lock and stops before it copies anything. The lock is taken only by an applied run that
  * has a multipart copy to make, is deleted by its version id when the run ends, and is
- * registered with `onInterrupt`. A run that is killed outright leaves it, and the refusal names
- * the command that removes it.
+ * registered with `onInterrupt`. It records who holds it (host, process id, a random run id that
+ * the run prints when it takes the lock, and the start time), and the refusal prints those with
+ * the lock's age, how to tell a live run from a dead one, and the command that removes it. A run
+ * that is killed outright leaves it. A release the bucket refuses is returned by `release`, for
+ * the caller to say at the end of the run.
  */
 export async function acquireRecoveryLock(opts: {
   bucket: string;
   datasetId: string;
   env?: Record<string, string>;
-}): Promise<{ release: () => Promise<void> }> {
-  const key = `${opts.datasetId}/staging/content-recovery.lock`;
+}): Promise<{ runId: string; release: () => Promise<RecoveryLockLeft | null> }> {
+  const key = recoveryLockKey(opts.datasetId);
   const where = `s3://${opts.bucket}/${key}`;
+  const runId = randomUUID();
+  const host = hostname().replace(/[^A-Za-z0-9.-]/g, "_");
   const put = await aws(
     [
       "s3api",
@@ -1371,7 +1421,7 @@ export async function acquireRecoveryLock(opts: {
       "--if-none-match",
       "*",
       "--metadata",
-      `host=${hostname().replace(/[^A-Za-z0-9.-]/g, "_")},pid=${process.pid}`,
+      `host=${host},pid=${process.pid},run=${runId},started=${new Date().toISOString()}`,
       "--output",
       "json",
     ],
@@ -1383,15 +1433,28 @@ export async function acquireRecoveryLock(opts: {
         ["s3api", "head-object", "--bucket", opts.bucket, "--key", key, "--output", "json"],
         opts.env,
       );
-      let since = "";
+      let holder = "its holder could not be read";
+      let heldVersion: string | null = null;
       try {
-        const body = JSON.parse(head.stdout || "{}") as { LastModified?: string };
-        if (head.exitCode === 0 && body.LastModified) since = ` since ${body.LastModified}`;
+        const body = JSON.parse(head.stdout || "{}") as {
+          LastModified?: string;
+          VersionId?: string;
+          Metadata?: Record<string, string>;
+        };
+        if (head.exitCode === 0) {
+          heldVersion = body.VersionId ?? null;
+          const meta = body.Metadata ?? {};
+          const taken = Date.parse(meta.started ?? body.LastModified ?? "");
+          const age = Number.isNaN(taken)
+            ? "an unknown time"
+            : `${Math.max(0, Math.round((Date.now() - taken) / 60_000))} minute(s)`;
+          holder = `held for ${age} by process ${meta.pid ?? "unknown"} on host ${meta.host ?? "unknown"}, run ${meta.run ?? "unknown"}`;
+        }
       } catch {
-        // The lock is held either way; when it was taken is only for the reader.
+        // The lock is held either way; who holds it is only for the reader.
       }
       throw new Error(
-        `another content recovery of ${opts.datasetId} holds ${where}${since}, so this one copied nothing. If no such run is alive, remove the lock with: aws s3api delete-object --bucket ${opts.bucket} --key ${key}`,
+        `another content recovery of ${opts.datasetId} holds ${where} (${holder}), so this one copied nothing. It is live if that process is still running on that host (a live run printed the same run id when it took the lock); it is stale if the process is gone, which a run killed outright leaves behind. Only if it is stale, remove it with: ${lockRemovalCommand(opts.bucket, key, heldVersion)}`,
       );
     }
     throw new Error(
@@ -1404,22 +1467,36 @@ export async function acquireRecoveryLock(opts: {
   } catch {
     versionId = null;
   }
-  let released = false;
-  const release = async () => {
-    if (released) return;
-    released = true;
+  console.warn(
+    `[content-recovery] ${opts.datasetId}: holding ${where} as run ${runId} (process ${process.pid} on ${host})`,
+  );
+  let outcome: RecoveryLockLeft | null | undefined;
+  const release = async (): Promise<RecoveryLockLeft | null> => {
+    if (outcome !== undefined) return outcome;
+    outcome = null;
     const removed = await deleteObject({ bucket: opts.bucket, key, versionId, env: opts.env });
     if (!removed.deleted) {
+      outcome = {
+        key,
+        versionId,
+        detail: removed.detail ?? "the bucket refused the delete",
+        remove: lockRemovalCommand(opts.bucket, key, versionId),
+      };
       console.warn(
-        `[content-recovery] could not remove the recovery lock ${where} (${removed.detail}); the next recovery of ${opts.datasetId} will refuse until it is removed with: aws s3api delete-object --bucket ${opts.bucket} --key ${key}`,
+        `[content-recovery] could NOT remove the recovery lock ${where} (${outcome.detail}); the next recovery of ${opts.datasetId} will refuse until it is removed with: ${outcome.remove}`,
       );
     }
+    return outcome;
   };
-  const settled = onInterrupt(release);
+  const settled = onInterrupt(async () => {
+    await release();
+  });
   return {
+    runId,
     release: async () => {
-      await release();
+      const left = await release();
       settled();
+      return left;
     },
   };
 }
@@ -1764,6 +1841,15 @@ export async function deleteObject(opts: {
 
 export type RecoveryAction = "recovered" | "would-recover" | "unrecoverable" | "failed";
 
+/**
+ * A key recovered on its size and its pin alone: no hash and no checksum was compared. The one
+ * rule a run's tally, its printed summary and its recovery report count such keys by, so a reader
+ * can tell them from verified copies.
+ */
+export function isSizeOnlyRecovery(k: Pick<KeyRecoveryOutcome, "action" | "verification">) {
+  return k.action === "recovered" && k.verification === "size-and-pin";
+}
+
 export interface KeyRecoveryOutcome {
   key: string;
   size: number;
@@ -2047,6 +2133,19 @@ export async function recoverKey(opts: {
       if (pinsContentToKey(source.origin)) {
         knownSourceCrc64 = await upstreamObjectCrc64(source, opts.env);
         expectedCrc64 = knownSourceCrc64.crc64;
+        // The pin's CRC64 was asked for and the question FAILED (a timeout, a 5xx), and the key
+        // has no hash to read the source against. "The source carries none" is what licenses a
+        // copy on size and pin; "we did not find out" is not, so nothing is copied and a rerun
+        // asks again.
+        if (knownSourceCrc64.failed && !contentHash) {
+          return {
+            key: entry.key,
+            size: entry.size,
+            action: "failed",
+            origin: source.origin,
+            detail: `could not read the pinned source's CRC64 (${knownSourceCrc64.failed}), and the key carries no SHA-256 or MD5 to prove a copy by, so none was made`,
+          };
+        }
       }
       if (expectedCrc64 === null && contentHash) {
         const hashed = await streamedSourceDigest({

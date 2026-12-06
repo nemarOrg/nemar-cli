@@ -25,15 +25,20 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, which } from "bun";
-import type { ContentRecoveryReport } from "../shared/content-recovery-report";
+import {
+  type ContentRecoveryReport,
+  validateRecoveryReportBody,
+} from "../shared/content-recovery-report";
 import {
   COPY_OBJECT_LIMIT,
   HASH_RANGE_SIZE,
   MULTIPART_PART_SIZE,
   RANGE_READ_ATTEMPTS,
   type RecoveryLimits,
+  isSizeOnlyRecovery,
   planKeyRecovery,
   recoverKey,
+  recoveryLockKey,
 } from "../src/lib/content-recovery";
 import { keySetDigest, recoveryReportBody } from "../src/lib/content-recovery-report";
 import { Crc64Nvme } from "../src/lib/crc64nvme";
@@ -52,7 +57,8 @@ import { type S3Standin, type Snapshot, startS3Standin } from "./scrub/helpers/s
 const ID = "on099968";
 const UPSTREAM = "openneuro.org";
 const DEST_PREFIX = `${ID}/objects/`;
-const LOCK_KEY = `${ID}/staging/content-recovery.lock`;
+// Outside the dataset's prefix: see `recoveryLockKey`.
+const LOCK_KEY = `staging/content-recovery-locks/${ID}.lock`;
 const REGION = "us-east-2";
 const MIB = 1024 ** 2;
 const LIMITS: RecoveryLimits = {
@@ -232,7 +238,7 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
   function reportOf(o: DatasetRecoveryOutcome): ContentRecoveryReport {
     const body = recoveryReportBody(o, true);
     if (body === null) throw new Error("the applied, measured run recorded no report");
-    const { applied: _applied, ...stored } = body;
+    const { applied: _applied, recovered_size_only: _sizeOnly, ...stored } = body;
     return { dataset_id: ID, reported_at: "2026-12-05 12:00:00", ...stored };
   }
   const gate = async (report: ContentRecoveryReport) =>
@@ -366,6 +372,8 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     expect(since(mark, "CreateMultipartUpload", destKey("refused"))).toEqual([]);
 
     // The report covers exactly the key the source refuses, and the mirror passes the gate.
+    expect(second.recoveredSizeOnly).toBe(0);
+    expect(recoveryReportBody(second, true)).toMatchObject({ recovered_size_only: 0 });
     const report = reportOf(second);
     expect(report).toMatchObject({
       missing: 2,
@@ -613,8 +621,22 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     const ran = both.filter((o) => o.error === undefined);
     expect(refused).toHaveLength(1);
     expect(ran).toHaveLength(1);
-    expect(refused[0]?.error).toContain(`another content recovery of ${ID} holds`);
-    expect(refused[0]?.error).toContain(`aws s3api delete-object --bucket nemar --key ${LOCK_KEY}`);
+    expect(recoveryLockKey(ID)).toBe(LOCK_KEY);
+    expect(refused[0]?.error).toContain(
+      `another content recovery of ${ID} holds s3://nemar/${LOCK_KEY}`,
+    );
+    // Who holds it: this very process, since both runs are in it, and a run id.
+    expect(refused[0]?.error).toMatch(
+      new RegExp(
+        `held for \\d+ minute\\(s\\) by process ${process.pid} on host [A-Za-z0-9._-]+, run [0-9a-f-]{36}`,
+      ),
+    );
+    expect(refused[0]?.error).toContain("it is stale if the process is gone");
+    expect(refused[0]?.error).toMatch(
+      new RegExp(
+        `aws s3api delete-object --bucket nemar --key ${LOCK_KEY} --version-id standin-v\\d+`,
+      ),
+    );
     // The refused run recorded nothing: it is not a measurement, and no report is made of it.
     expect(refused[0]?.measured).toBe(false);
     expect(recoveryReportBody(refused[0] as DatasetRecoveryOutcome, true)).toBeNull();
@@ -631,11 +653,44 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
 
     // A lock left by a run that was killed outright refuses the next run until it is removed.
     reset();
-    stand.putObject("nemar", LOCK_KEY, new Uint8Array(0));
+    const started = new Date(Date.now() - 30 * 60_000).toISOString();
+    const seeded = await fetch(`${stand.url}/nemar/${LOCK_KEY}`, {
+      method: "PUT",
+      headers: {
+        "x-amz-meta-host": "deadhost",
+        "x-amz-meta-pid": "4242",
+        "x-amz-meta-run": "run-of-a-dead-process",
+        "x-amz-meta-started": started,
+      },
+    });
+    expect(seeded.status).toBe(200);
+    const stale = stand.current("nemar", LOCK_KEY)?.versionId;
     const blocked = await recover();
-    expect(blocked.error).toContain("another content recovery");
+    expect(blocked.error).toContain(
+      "held for 30 minute(s) by process 4242 on host deadhost, run run-of-a-dead-process",
+    );
+    expect(blocked.error).toContain(
+      `Only if it is stale, remove it with: aws s3api delete-object --bucket nemar --key ${LOCK_KEY} --version-id ${stale}`,
+    );
     expect(stand.log.filter((e) => e.op === "CreateMultipartUpload")).toEqual([]);
     expect(stand.versions("nemar", LOCK_KEY)).toHaveLength(1);
+
+    // A lock the bucket will not let this run remove (a default retention): the keys are
+    // recovered, and the outcome names the lock, its version and the command, for the end of the
+    // run.
+    reset();
+    stand.inject("DeleteObject", { code: "AccessDenied", status: 403, key: LOCK_KEY });
+    const kept = await recover();
+    expect(kept.error).toBeUndefined();
+    expect(of(kept, "big").action).toBe("recovered");
+    const left = stand.current("nemar", LOCK_KEY)?.versionId;
+    expect(left).toMatch(/^standin-v/);
+    expect(kept.lockLeft).toMatchObject({
+      key: LOCK_KEY,
+      versionId: left,
+      remove: `aws s3api delete-object --bucket nemar --key ${LOCK_KEY} --version-id ${left}`,
+    });
+    expect(kept.lockLeft?.detail).toContain("AccessDenied");
   }, 300_000);
 
   test("a run killed at any stage leaves no version of the key, no open upload, no lock and no temporary file, and a rerun recovers it", async () => {
@@ -773,5 +828,87 @@ describe.skipIf(!awsInstalled)("an unpinned key above the single-copy limit", ()
     });
     expectLanded("big");
     expect(since(mark, "GetObject", alt)).toEqual([]);
+    // A copy proven by a hash is not a size-only one, in the outcome or in the report.
+    expect(isSizeOnlyRecovery(recovered)).toBe(false);
+  }, 240_000);
+
+  test("a pinned source under a key with no hash: a CRC64 question that FAILS is `failed`; a source that carries none is copied on size and pin, and counted apart", async () => {
+    const mark = reset();
+    // The same bytes under a key whose backend this module cannot hash.
+    const sha1Key = `SHA1E-s${SIZES.big}--${createHash("sha1").update(bytes("big")).digest("hex")}.edf`;
+    const dest = `${DEST_PREFIX}${sha1Key}`;
+    const pinned = stand.current(UPSTREAM, sourceKey("big"));
+    const entry = planKeyRecovery({
+      key: sha1Key,
+      paths: [],
+      pins: [
+        {
+          bucket: UPSTREAM,
+          object: sourceKey("big"),
+          version: pinned?.versionId as string,
+          remoteName: "s3-PUBLIC",
+        },
+      ],
+    });
+    expect(entry.source?.origin).toBe("pinned");
+    const attempt = () =>
+      recoverKey({ entry, destBucket: "nemar", destKey: dest, apply: true, limits: LIMITS });
+
+    // The run's signed HEAD of the pin answers; the HEAD that asks for its CRC64 answers 5xx.
+    stand.inject("HeadObject", {
+      code: "InternalError",
+      status: 500,
+      key: sourceKey("big"),
+      after: 1,
+      times: 1,
+    });
+    const unanswered = await attempt();
+    expect(unanswered.action).toBe("failed");
+    expect(unanswered.detail).toContain("could not read the pinned source's CRC64");
+    expect(since(mark, "HeadObject", sourceKey("big")).map((e) => e.status)).toEqual([200, 500]);
+    expect(since(mark, "CreateMultipartUpload", dest)).toEqual([]);
+    expect(stand.versions("nemar", dest)).toEqual([]);
+
+    // The pin answers that it carries no CRC64: the one copy still made on size and pin alone.
+    baseFaults();
+    const sizeOnly = await attempt();
+    expect(sizeOnly).toMatchObject({
+      action: "recovered",
+      origin: "pinned",
+      verification: "size-and-pin",
+    });
+    expect(stand.versions("nemar", dest)).toHaveLength(1);
+    expect(isSizeOnlyRecovery(sizeOnly)).toBe(true);
+    // The report of a run that held it says so, beside a key that was proven.
+    const proven = {
+      key: keys.big,
+      size: SIZES.big,
+      action: "recovered",
+      verification: "streamed-hash",
+    } as const;
+    const body = recoveryReportBody(
+      {
+        datasetId: ID,
+        action: "recovered",
+        measured: true,
+        missing: 2,
+        missingBytes: 2 * SIZES.big,
+        recovered: 2,
+        recoveredBytes: 2 * SIZES.big,
+        recoveredSizeOnly: 1,
+        unrecoverable: 0,
+        unrecoverableBytes: 0,
+        failed: 0,
+        tree: { count: 2, digest: keySetDigest([sha1Key, keys.big]) },
+        keys: [sizeOnly, proven],
+      },
+      true,
+    );
+    expect(body).toMatchObject({ recovered: 2, recovered_size_only: 1 });
+    expect(validateRecoveryReportBody(body)).toBeNull();
+    expect(validateRecoveryReportBody({ ...body, recovered_size_only: 3 })).toBe(
+      "recovered_size_only cannot be more than recovered",
+    );
+    expect(validateRecoveryReportBody({ ...body, recovered_size_only: undefined })).toBeNull();
   }, 240_000);
 });

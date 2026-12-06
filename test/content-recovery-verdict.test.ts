@@ -165,7 +165,7 @@ describe.skipIf(!awsInstalled)("an applied recovery's verdicts and the report th
   function reportOf(o: DatasetRecoveryOutcome): ContentRecoveryReport {
     const body = recoveryReportBody(o, true);
     if (body === null) throw new Error("the applied, measured run recorded no report");
-    const { applied: _applied, ...stored } = body;
+    const { applied: _applied, recovered_size_only: _sizeOnly, ...stored } = body;
     return { dataset_id: ID, reported_at: "2026-12-05 12:00:00", ...stored };
   }
   const gate = async (report: ContentRecoveryReport) =>
@@ -303,6 +303,7 @@ describe.skipIf(!awsInstalled)("an applied recovery's verdicts and the report th
         missingBytes: outcome.size + 300,
         recovered: 0,
         recoveredBytes: 0,
+        recoveredSizeOnly: 0,
         unrecoverable: 2,
         unrecoverableBytes: outcome.size + 300,
         failed: 0,

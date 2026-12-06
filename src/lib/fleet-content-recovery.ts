@@ -26,9 +26,11 @@ import {
   type KeyRecoveryOutcome,
   type PinnedSource,
   type RecoveryLimits,
+  type RecoveryLockLeft,
   type RecoveryPlanEntry,
   type UpstreamObjectVersion,
   acquireRecoveryLock,
+  isSizeOnlyRecovery,
   listUpstreamObjectVersions,
   parseRemoteLog,
   parseRmet,
@@ -248,10 +250,18 @@ export interface DatasetRecoveryOutcome {
   missingBytes: number;
   recovered: number;
   recoveredBytes: number;
+  /**
+   * How many of `recovered` rest on the key's size and a git-annex pin alone (`size-and-pin`):
+   * no hash and no checksum was compared. Counted apart so a reader can tell them from verified
+   * copies.
+   */
+  recoveredSizeOnly: number;
   unrecoverable: number;
   unrecoverableBytes: number;
   failed: number;
   keys: KeyRecoveryOutcome[];
+  /** Set when this run could not remove its own recovery lock: the next run refuses until it is. */
+  lockLeft?: RecoveryLockLeft;
   /**
    * The tree that was measured: how many distinct annexed keys it names and the digest of that
    * set (`keySetDigest`). A recovery report is bound to it (ADR 0164), so it is set only on a
@@ -314,6 +324,7 @@ function tally(
     missingBytes: missing.reduce((total, entry) => total + entry.size, 0),
     recovered,
     recoveredBytes: sum((k) => k.action === "recovered"),
+    recoveredSizeOnly: keys.filter(isSizeOnlyRecovery).length,
     unrecoverable,
     unrecoverableBytes: sum((k) => k.action === "unrecoverable"),
     failed,
@@ -405,6 +416,7 @@ export async function recoverDatasetContent(
       options.apply === true && targets.some((entry) => entry.source && entry.size > copyLimit)
         ? await acquireRecoveryLock({ bucket: "nemar", datasetId, env: options.env })
         : null;
+    let lockLeft: RecoveryLockLeft | undefined;
     let done = 0;
     const outcomes = await mapWithConcurrency(
       targets,
@@ -422,9 +434,9 @@ export async function recoverDatasetContent(
         return outcome;
       },
     ).finally(async () => {
-      await lock?.release();
+      lockLeft = (await lock?.release()) ?? undefined;
     });
-    return { ...tally(datasetId, planned, outcomes), tree };
+    return { ...tally(datasetId, planned, outcomes), tree, ...(lockLeft ? { lockLeft } : {}) };
   } catch (error) {
     // Anything thrown in here -- a failed pin read, an upstream listing that
     // refused, a truncated cat-file -- means the dataset was not measured. Its

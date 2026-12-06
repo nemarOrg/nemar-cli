@@ -6,7 +6,8 @@
  * algorithms (width 64, poly 0xad93d23594c93659, init and xorout all ones, reflected in and out,
  * check 0xae8b14860a799888). The empty input follows from the parameters: init XOR xorout. The
  * rest is agreement with a second implementation written apart from this one, the S3 stand-in's
- * bit-at-a-time BigInt form, over inputs of every length class and split at every boundary.
+ * table-driven BigInt form (one 64-bit state, where this one keeps two 32-bit halves), over inputs
+ * of several length classes; chunking is checked at every cut of the check input.
  */
 
 import { expect, test } from "bun:test";

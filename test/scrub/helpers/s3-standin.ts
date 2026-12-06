@@ -126,6 +126,8 @@ export interface StoredVersion {
   lock?: { mode: string; until: Date };
   /** The full-object CRC64NVME (base64) of an object completed from an upload that asked for one. */
   crc64?: string;
+  /** The `x-amz-meta-*` headers of the put, by name without the prefix; HEAD returns them. */
+  metadata?: Record<string, string>;
 }
 
 export interface StandinLogEntry {
@@ -841,6 +843,9 @@ export function startS3Standin(
         if (v.sse) headers["x-amz-server-side-encryption"] = v.sse;
         if (v.kmsKeyId) headers["x-amz-server-side-encryption-aws-kms-key-id"] = v.kmsKeyId;
         if (v.cacheControl) headers["Cache-Control"] = v.cacheControl;
+        for (const [name, value] of Object.entries(v.metadata ?? {})) {
+          headers[`x-amz-meta-${name}`] = value;
+        }
         if (v.crc64 && (req.headers.get("x-amz-checksum-mode") ?? "").toUpperCase() === "ENABLED") {
           headers["x-amz-checksum-crc64nvme"] = v.crc64;
           headers["x-amz-checksum-type"] = "FULL_OBJECT";
@@ -1356,6 +1361,11 @@ export function startS3Standin(
           kmsKeyId: req.headers.get("x-amz-server-side-encryption-aws-kms-key-id") ?? undefined,
           cacheControl: req.headers.get("cache-control") ?? undefined,
           lock,
+          metadata: Object.fromEntries(
+            [...req.headers.entries()]
+              .filter(([name]) => name.startsWith("x-amz-meta-"))
+              .map(([name, value]) => [name.slice("x-amz-meta-".length), value]),
+          ),
         });
         record({
           op: "PutObject",

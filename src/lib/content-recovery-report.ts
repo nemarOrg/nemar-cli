@@ -13,7 +13,7 @@ import {
 } from "../../shared/content-recovery-report.js";
 import { request } from "./api/client.js";
 import { isRouteNotFound } from "./api/errors.js";
-import type { KeyRecoveryOutcome } from "./content-recovery.js";
+import { type KeyRecoveryOutcome, isSizeOnlyRecovery } from "./content-recovery.js";
 import type { DatasetRecoveryOutcome } from "./fleet-content-recovery.js";
 import { keySetDigest } from "./key-set-digest.js";
 
@@ -52,6 +52,7 @@ export function recoveryReportBody(
     applied: true,
     missing: outcome.missing,
     recovered: outcome.recovered,
+    recovered_size_only: outcome.keys.filter(isSizeOnlyRecovery).length,
     unrecoverable: absent.length,
     failed: outcome.failed,
     unrecoverable_bytes: absent.reduce((total, k) => total + k.size, 0),

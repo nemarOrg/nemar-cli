@@ -6725,9 +6725,16 @@ How a copy is proven:
   assemble anything else. An earlier run's unfinished upload for the key is
   aborted first, a failed copy aborts its own, and Ctrl-C or SIGTERM aborts the
   upload and removes the temporary file. An applied run with such a copy holds
-  s3://nemar/<id>/staging/content-recovery.lock while it runs, and a second run
-  of the same dataset refuses; a run killed outright leaves the lock, and the
-  refusal names the command that removes it.
+  s3://nemar/staging/content-recovery-locks/<id>.lock while it runs (outside
+  the dataset's prefix, where an anonymous reader cannot see it and no cleanup
+  removes it), prints its run id when it takes it, and a second run of the same
+  dataset refuses, naming the holder's host, process, run id and age. A run
+  killed outright leaves the lock; the refusal says how to tell and gives the
+  command that removes it. A lock this run could not remove is named at the end.
+
+  A pinned source above 5 GB that carries no checksum, under a key with no
+  SHA-256 or MD5, is still copied on its size and its pin alone. Such keys are
+  counted apart ("on size and pin") in the summary and in the recorded report.
 
   Before any of that, the source is asked its length and refused if it does not
   match the key's. A pin is an index, not a promise: on004624's names an object
@@ -6815,6 +6822,10 @@ Examples:
     mkdirSync(workRoot, { recursive: true });
     console.log();
     const leftInBucket: Array<{ datasetId: string; key: string }> = [];
+    // Keys recovered on their size and a pin alone, with no hash or checksum compared, and
+    // recovery locks a run could not remove: both are said again at the end, apart from the rest.
+    let sizeOnly = 0;
+    const locksLeft: Array<{ datasetId: string; detail: string; remove: string }> = [];
     const sweep = await sweepContentRecovery(targets, bucketObjectSource(), {
       workRoot,
       apply: Boolean(options.apply),
@@ -6836,12 +6847,24 @@ Examples:
         }
         // `failed` was missing from this line entirely, so a dataset where every
         // key failed printed "N missing, 0 recovered, 0 unrecoverable".
+        sizeOnly += outcome.recoveredSizeOnly;
+        if (outcome.lockLeft) {
+          locksLeft.push({
+            datasetId: outcome.datasetId,
+            detail: outcome.lockLeft.detail,
+            remove: outcome.lockLeft.remove,
+          });
+        }
         const detail = outcome.error
           ? outcome.error
           : !outcome.measured
             ? "not measured"
             : `${outcome.missing} missing (${gib(outcome.missingBytes)}), ` +
-              `${outcome.recovered} recovered (${gib(outcome.recoveredBytes)}), ` +
+              `${outcome.recovered} recovered (${gib(outcome.recoveredBytes)}${
+                outcome.recoveredSizeOnly > 0
+                  ? `; ${outcome.recoveredSizeOnly} of them on size and pin alone, not verified by a hash or checksum`
+                  : ""
+              }), ` +
               `${outcome.unrecoverable} unrecoverable (${gib(outcome.unrecoverableBytes)}), ` +
               `${outcome.failed} failed`;
         console.log(`${chalk.dim(`[${done}/${total}]`)} ${label} ${chalk.dim(detail)}`);
@@ -6856,6 +6879,24 @@ Examples:
       `  ${"keys recovered".padEnd(20)} ${sweep.recoveredKeys} ` +
         `(${(sweep.recoveredBytes / 1024 ** 3).toFixed(1)} GiB)`,
     );
+    if (sizeOnly > 0) {
+      console.log(
+        chalk.yellow(
+          `  ${"on size and pin".padEnd(20)} ${sizeOnly} of the recovered key(s): a pinned source with no checksum, and a key with no SHA-256 or MD5, so no content was compared`,
+        ),
+      );
+    }
+    if (locksLeft.length > 0) {
+      console.log(
+        chalk.red(
+          `\n  ${locksLeft.length} recovery lock(s) could NOT be removed. The next recovery of each dataset refuses until its lock is removed:`,
+        ),
+      );
+      for (const left of locksLeft) {
+        console.log(chalk.red(`    ${left.datasetId}  (${left.detail})`));
+        console.log(chalk.red(`      ${left.remove}`));
+      }
+    }
     if (leftInBucket.length > 0) {
       // Loud, and with the command to fix it. These objects carry a real key's
       // name at its declared size, so the next `key-registration --apply` would
