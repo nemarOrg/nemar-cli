@@ -213,10 +213,11 @@ async function fetchTable(
     if (!location || !/^https:\/\//i.test(location)) {
       throw new GatherRefusal("fetch_failed", `${name}: the redirect has no usable https target`);
     }
-    // The target is never logged: it can carry a signature.
+    // The target is never logged: it can carry a signature. A second redirect is not followed:
+    // `manual` hands back the 3xx, refused below as not ok (workerd refuses `redirect: "error"`).
     try {
       source = await (deps.followRedirect ?? fetch)(location, {
-        redirect: "error",
+        redirect: "manual",
         headers: { "User-Agent": USER_AGENT },
       });
     } catch {

@@ -30,6 +30,13 @@ A claim is bounded by the registration, so a GPU registration of 13312 MB is nev
 
 ### Fixed
 
+- **The daily heartbeat check runs in production (#2895, ADR 0161).**
+  Its first production run, on 2026-12-05, failed in a second with `TypeError` and filed no issue: the check and the Worker credential probe asked `fetch` for `redirect: "error"`, which Bun accepts and workerd refuses before any request leaves.
+  Every read was reported as "could not read" and the tracking issue list rejected the whole check, so no request reached GitHub.
+  Those calls, and the Neurobagel gather's read of an annexed participants file, now use `redirect: "manual"`: a redirect is still never followed, and a 3xx is a failed read.
+  The `[heartbeat-check] tick failed:` log line now carries the error's message (one line, 200 characters, token-shaped text redacted); the ledger's `last_error` stays the class name.
+  A test runs the check in workerd on a first-run ledger, and a guard fails any Worker source that asks for `redirect: "error"`.
+
 - **An OpenNeuro copy that upstream refuses is quarantined as `upstream_inaccessible` and retried, instead of being rolled back (#2641, ADR 0158 amendment of 2026-12-05).**
   The copy phase prints the `[openneuro-upstream-inaccessible]` marker only when every failed object of a shard was refused (an anonymous HTTP 403, or a 404 after a signed 403); a 5xx, a timeout or a destination `AccessDenied` gets the plain failure line and the ordinary retry path.
   A refused copy is left to the daily retry engine, never the fast first retry, and a finalize finding of a later attempt replaces an earlier attempt's marker.

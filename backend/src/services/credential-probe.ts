@@ -38,7 +38,8 @@ async function probePat(token: string | undefined, now: Date): Promise<Credentia
         "User-Agent": "nemar-worker",
         "X-GitHub-Api-Version": "2022-11-28",
       },
-      redirect: "error",
+      // Never followed; a 3xx is "unavailable" below. workerd refuses `redirect: "error"`.
+      redirect: "manual",
       signal: AbortSignal.timeout(READ_TIMEOUT_MS),
     });
     await response.body?.cancel();
@@ -80,7 +81,7 @@ async function probeApp(env: Bindings, now: Date): Promise<CredentialReading> {
       fetchFn: (async (url, init) => {
         const response = await fetch(url, {
           ...init,
-          redirect: "error",
+          redirect: "manual",
           signal: AbortSignal.timeout(READ_TIMEOUT_MS),
         });
         if (response.ok) return response;

@@ -276,6 +276,7 @@
     "backend/test/github-default-branch.test.ts": 11,
     "backend/test/github-handle-guard.test.ts": 18,
     "backend/test/github-issues-listing.test.ts": 15,
+    "backend/test/heartbeat-check-workerd.test.ts": 7370,
     "backend/test/heartbeat-check.test.ts": 408,
     "backend/test/heartbeat-entry.test.ts": 303,
     "backend/test/heartbeat-push.test.ts": 348,
