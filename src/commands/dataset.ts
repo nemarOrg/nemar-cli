@@ -4082,7 +4082,9 @@ Examples:
           let s3Spinner = ora("Requesting upload credentials...").start();
           try {
             updateCreds = await requestUploadCredentials(datasetId);
-            s3Spinner.succeed("Upload credentials received");
+            s3Spinner.succeed(
+              credentialsReceivedLine("Upload", updateCreds.credentials.expiration),
+            );
           } catch (credError) {
             s3Spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
             // A refusal (403) is the backend's answer to a contributor without write access, who

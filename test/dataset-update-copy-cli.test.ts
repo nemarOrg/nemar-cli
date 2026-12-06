@@ -379,6 +379,8 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     const prsBefore = prCreates().length;
     const r = await update(out);
     expect(r.code, r.log).toBe(0);
+    // The stand-in's lease runs two hours, said as the push action says it.
+    expect(r.log).toContain("Upload credentials received (expires in 2 h)");
     expect(r.log).toContain("size-checked against a listing of the remote");
     expect(r.log).toContain("Created pull request");
     expect(prCreates()).toHaveLength(prsBefore + 1);
