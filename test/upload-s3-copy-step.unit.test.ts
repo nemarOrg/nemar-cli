@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -380,6 +381,55 @@ describe("the size check reads a key for every annexed file, or checks nothing",
     const empty = "git annex find gave an empty key or path";
     expect(() => parsePathKeys("\0a\0")).toThrow(empty);
     expect(() => parsePathKeys("K1\0\0")).toThrow(empty);
+  });
+
+  test("a caller's fresh stamp is honored only by a run that sent nothing", async () => {
+    // The rule, held by the copy decision itself whatever its caller does with its stamp: the
+    // listing is taken after the last byte this run sent, or this run sent nothing and the
+    // stamp is fresh. `skipSizeCheck` says "fresh" throughout.
+    const { dir, store, targets } = await dataset("stamp-and-sent", {
+      "a.edf": 3_000,
+      "b.edf": 3_000,
+    });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    const inventory = directoryInventory(dir, REMOTE);
+    const run = (skipRecordedCheck: boolean) =>
+      copyAnnexedToRemote({
+        absolutePath: dir,
+        remote: REMOTE,
+        remoteIdentity: `directory:${dir}`,
+        inventory,
+        addTargets: [],
+        dataFiles: targets,
+        jobs: 2,
+        skipRecordedCheck: () => skipRecordedCheck,
+        skipSizeCheck: () => true,
+      });
+
+    // Two files pending: copied now, so listed now.
+    const copied = await run(true);
+    expect(copied).toMatchObject({ status: "ok", attempted: 2, sizeCheck: { state: "listed" } });
+    expect(inventory.calls).toBe(1);
+
+    // Nothing pending, nothing asked, nothing sent: the stamp is honored.
+    const idle = await run(true);
+    expect(idle).toMatchObject({ status: "ok", attempted: 0, sizeCheck: { state: "fresh" } });
+    expect(inventory.calls).toBe(1);
+
+    // The store loses its objects; the recorded check sends them again, so listed again.
+    chmodTreeWritable(store);
+    rmSync(store, { recursive: true, force: true });
+    mkdirSync(store, { recursive: true });
+    const resent = await run(false);
+    expect(resent).toMatchObject({ status: "ok", resent: 2, sizeCheck: { state: "listed" } });
+    expect(inventory.calls).toBe(2);
   });
 
   test("an annexed file whose key cannot be read afterwards is not a file that passed", async () => {
