@@ -454,6 +454,7 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(prCreates(), r.log).toHaveLength(prsBefore);
     expect(r.code, r.log).toBe(1);
     expect(r.log).toContain("Failed to configure S3 remote");
+    expect(r.log).toContain("nemar-s3 could not be set up, so the data files have no remote.");
     expect(r.log).toContain("Nothing was changed in this clone");
     expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();

@@ -4122,7 +4122,9 @@ Examples:
               await clearAnnexCredentials(workDir);
               if (!s3Config.success) {
                 s3Spinner.fail(`Failed to configure S3 remote: ${s3Config.error}`);
-                stopBeforeChange("  The data files have no remote to go to.");
+                stopBeforeChange(
+                  "  nemar-s3 could not be set up, so the data files have no remote.",
+                );
               }
               s3Spinner.succeed("S3 remote configured");
             }
