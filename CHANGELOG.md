@@ -13,7 +13,7 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
-## Unreleased
+## 0.10.72 - 2026-12-06
 
 **Deploy note.**
 One migration, `0186_content_recovery_reports.sql` (a new `content_recovery_reports` table and three nullable `import_jobs` columns; no backfill), applied before the Worker deploys; it is the only migration on `dev` that `main` lacks.
