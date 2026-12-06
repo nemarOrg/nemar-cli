@@ -22,8 +22,43 @@ The CLI and the Worker may ship in either order: a CLI that finds no recovery-re
 One operator step, required before the next `nemar-ica` dispatch in each environment: register the GPU runners again with a memory of at least 16384 MB.
 A claim is bounded by the registration, so a GPU registration of 13312 MB is never offered a 16384 MB job, which then waits unclaimed; a job dispatched before the deploy keeps its 13312 MB.
 
+**Deploy note, the derivative store's cron trigger (#2902).**
+This entry adds the one cron trigger of this release, which the note above was written before: production's `[triggers]` gain a fifth expression, `* * * * *`, and `[env.dev.triggers]` is unchanged.
+No migration, binding, secret or switch comes with it, and a trigger change can take up to 15 minutes to reach the network.
+To roll back, deploy the reverted tree, which removes the trigger.
+A version rollback is not enough: triggers are applied apart from a Worker version and a rollback may keep the new one, and code from before this change runs its whole daily section for a cron expression it does not know, so it would run the daily jobs every minute.
+For the same reason, if an earlier version is ever serving while the trigger exists, remove the trigger first (deploy the reverted tree).
+Deploying while rows are mid-copy is safe: a row's count is advanced only by the caller that holds it, and every object is still checked by size and entity tag.
+This pass replaces the loop of `nemar admin compute derivatives sync` that was run by hand on 2026-12-05 and 2026-12-06: stop that loop once the release is deployed.
+What an operator checks after the deploy, read-only:
+
+1. Starting at least 20 minutes after the deploy, run `nemar admin compute derivatives list --limit 200 --json | jq '[.derivatives[] | select(.state == "copying") | (.object_count - .copied)] | add'` twice, 30 minutes apart.
+   It prints the objects still to copy. While a backlog exists the number falls by at least 1,500 between the two readings (the floor is 3,000 objects an hour; about 4,500 is expected), or it is 0 or `null` (nothing is copying).
+   Below that, record both numbers and ask before changing anything: no bound is raised to make up the rate.
+2. A job that finishes after the deploy has a derivative row within 5 minutes of its end, with no pipeline status read in between.
+3. `GET /admin/heartbeats` shows `tick-derivative-store` and `compute-derivatives-store` `on_time`, the job's `last_d1_statements` at or under 650, and no tick of `* * * * *` over 800 statements.
+
 ### Changed
 
+- **The derivative store keys and copies in an invocation of its own every minute (#2902; ADR 0148, amendment of 2026-12-05).**
+  The storing pass rode the 30-minute tick at 50 objects a pass, and nothing scheduled brought a finished job's stamp up to date in production, so a product was keyed only after an administrator read the pipeline status and a large one took days: on 2026-12-05 the `1.0.0-b4` floor canary on 19 datasets left about 19,400 objects to copy, nine days at that rate for the largest dataset.
+  The tick could not be raised, because its jobs' stated D1 bounds already sum past the 1,000 queries they share.
+  The pass now has a production-only cron expression of its own, `* * * * *`, whose branch of `scheduled()` returns before every other job, so it shares its allowances with nothing.
+  Each pass brings up to 10 open stamps up to date, keys up to 10, and copies up to 150 objects over up to 20 rows, one after another, starting no stamp after 20 seconds and no copy after 50.
+  At the 0.63 seconds a copy measured on production, the 50-second deadline ends a pass at 75 to 79 objects, about 4,500 to 4,700 an hour, and a finished job's product is keyed within two minutes.
+  By its own count a pass makes at most 1,247 subrequests and 597 D1 statements, held by tests under ceilings of 1,500 and 650 and checked against measured passes.
+  Rows of the registry's current recipe versions take their turns before rows of a version it has moved past.
+  The 30-minute tick no longer runs a storing pass; expiry, the cleanup of ended rows and the checkpoint-map fill stay the daily pass's, and no statement of the store, and no check of an object, changes.
+  The pass writes one line when it did something or a row is pending (`pass=store`, with `elapsed_ms`, `synced`, `pending_rows`, `pending_objects`, `deadline` and `d1`), and a `store_backlog` warning while the oldest pending row is older than six hours.
+- **A briefly unavailable D1 no longer counts against a derivative's copy (#2902).**
+  A statement D1 refused for a reason that passes (an export, a reset, an overload) was counted as a failed turn of the row being copied, and a row ends `failed` for good after five, so an overloaded database could fail a product that had nothing wrong with it.
+  Such a refusal now stops the pass where it is and is counted `later`, in the storing pass, the daily pass and `nemar admin compute derivatives sync`: no failed turn, no further stamp or row, and one `d1_unavailable` warning with the cause.
+  The sync route's answer keeps its keys.
+- **The heartbeat ledger registers the pass's trigger, and `GET /admin/heartbeats` lists 48 ticks for each trigger (#2902; ADR 0161, amendment of 2026-12-05).**
+  The registry gains the trigger `tick-derivative-store` and the job `compute-derivatives-store`, both due every minute with 90 minutes of grace; `compute-derivatives-tick` leaves it, and its row stays in `job_heartbeats`, read by nothing.
+  Every pass reports, an idle one too, so `scheduled_tick_runs` gains 1,440 rows a day and holds about 21,500 under its 14-day prune, where it held about 1,400.
+  The admin list returned the 48 newest ticks of all, which would now be the last 48 minutes of one trigger; it returns the 48 newest of each stored cron value, at most 288 rows, in the same shape.
+  The ledger's schema, its daily check and its weekly report are unchanged; the weekly report's D1 table gains the line of `* * * * *`.
 - **`nemar-ica` asks for 16384 MB, not 13312 (ADR 0147, amendment of 2026-12-05; nemarOrg/nemar-process#170).**
   The recipe now takes how many recordings it fits at once from the job's memory limit, at `ceil(1.25 * (1521 + 88 * channel_samples / 2^20))` MiB a fit plus 256 MiB for the job.
   The canary dataset's largest recording (8,654,250 channel-samples) is 2810 MiB a fit, so five at once need 14306 MiB: 13312 gave a width of 4, about 980 minutes against the recipe's 840, and 16384 keeps the width at 5 with 2078 MiB to spare.
