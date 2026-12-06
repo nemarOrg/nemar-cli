@@ -81,6 +81,13 @@ export interface CollaboratorStandIn {
   garble: { collaborators?: boolean; invitations?: boolean };
   /** A status to refuse `DELETE /invitations/ID` with; the invitation stays. */
   deleteStatus?: number;
+  /** Answer every request with this status, whatever it is: GitHub is down. */
+  failEverything?: number;
+  /**
+   * Answer this many more requests, then answer none: every later request waits until its caller
+   * gives up. GitHub stopped answering in the middle of a call.
+   */
+  hangAfter?: number;
   /** Called with each request as it arrives; the request is answered after it settles. */
   onRequest?: (request: RecordedRequest) => void | Promise<void>;
   /** Wait this long before answering each request: a slow GitHub. */
@@ -145,6 +152,8 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       standIn.hangAfterFirstPage = {};
       standIn.garble = {};
       standIn.deleteStatus = undefined;
+      standIn.failEverything = undefined;
+      standIn.hangAfter = undefined;
       standIn.onRequest = undefined;
       standIn.unauthorized = 0;
       standIn.delayMs = 0;
@@ -215,6 +224,26 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       standIn.requests.push(recorded);
       await standIn.onRequest?.(recorded);
       if (standIn.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, standIn.delayMs));
+      if (standIn.hangAfter !== undefined) {
+        if (standIn.hangAfter <= 0) {
+          // Until the caller aborts, or longer than any caller waits.
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 30_000);
+            req.signal.addEventListener("abort", () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+          return json({ message: "stand-in: no answer" }, 504);
+        }
+        standIn.hangAfter--;
+      }
+      if (standIn.failEverything) {
+        return json(
+          { message: `stand-in answers ${standIn.failEverything}` },
+          standIn.failEverything,
+        );
+      }
       if (standIn.unauthorized > 0) {
         standIn.unauthorized--;
         return json({ message: "Bad credentials" }, 401);
@@ -281,11 +310,12 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
 
       if (req.method === "DELETE" && kind === "collaborators" && tail) {
         // The strict reading of what is not measured: removing a collaborator removes the direct
-        // collaborator and leaves every invitation where it was. 204 either way, as GitHub
-        // answers for a login that is not a collaborator.
+        // collaborator and leaves every invitation where it was. 404 for a login no account has;
+        // 204 for an account, whether or not it was a collaborator.
         const found = findLogin(decodeURIComponent(tail));
+        if (!found) return json({ message: "Not Found" }, 404);
         const items = list(collaborators, repo);
-        const at = found ? items.findIndex((c) => c.id === found[1]) : -1;
+        const at = items.findIndex((c) => c.id === found[1]);
         if (at >= 0) items.splice(at, 1);
         return new Response(null, { status: 204 });
       }
