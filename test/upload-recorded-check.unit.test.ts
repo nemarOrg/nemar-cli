@@ -183,6 +183,8 @@ describe("recorded files whose content is not in this repository", () => {
         noContent: ["b.edf"],
         noContentKnown: true,
         registered: 0,
+        sendsKnown: true,
+        unconfirmed: { withdrawals: 0, registrations: 0, noContent: [] },
       },
     });
     // The withdrawn record stays withdrawn, so the next walk sees it too.
@@ -249,6 +251,8 @@ describe("recorded files whose content is not in this repository", () => {
         noContent: ["c.edf"],
         noContentKnown: true,
         registered: 0,
+        sendsKnown: true,
+        unconfirmed: { withdrawals: 0, registrations: 0, noContent: [] },
       },
       notLocal: ["c.edf"],
     });

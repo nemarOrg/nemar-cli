@@ -960,6 +960,16 @@ export interface LogChanges {
   noContentKnown: boolean;
   /** Files recorded at the remote, without sending, from a listing that showed their declared size. */
   registered: number;
+  /**
+   * False when git-annex's output for the copy could not be read, so which withdrawn files were
+   * sent again is not known: `sentAgain` is then a floor, and nothing is said to be unsent.
+   */
+  sendsKnown: boolean;
+  /**
+   * Records this run wrote to the location log and could not read back: they may or may not have
+   * taken. `noContent` names the files among the withdrawals whose content is not here.
+   */
+  unconfirmed: { withdrawals: number; registrations: number; noContent: string[] };
 }
 
 /**
@@ -1068,7 +1078,12 @@ export const NOTHING_RETRACTED =
 
 /** True when a run changed nothing in the location log. */
 export function changedNothing(changes: LogChanges): boolean {
-  return changes.withdrawn === 0 && changes.registered === 0;
+  return (
+    changes.withdrawn === 0 &&
+    changes.registered === 0 &&
+    changes.unconfirmed.withdrawals === 0 &&
+    changes.unconfirmed.registrations === 0
+  );
 }
 
 /**
@@ -1090,13 +1105,15 @@ export function describeLogChanges(
       `${files(changes.sentAgain)} recorded at the remote at another size or not there ${wasWere(changes.sentAgain)} withdrawn from the location log and sent again in this run.`,
     );
   }
+  const fetchCommand = (paths: string[]) => {
+    const first = paths[0] as string;
+    return paths.length === 1 && isPrintableInCommand(first)
+      ? `git annex get -- ${shellQuote(first)}`
+      : `git annex get --not --in ${remote}`;
+  };
   const noContent = changes.noContent.length;
   if (noContent > 0) {
-    const first = changes.noContent[0] as string;
-    const command =
-      noContent === 1 && isPrintableInCommand(first)
-        ? `git annex get -- ${shellQuote(first)}`
-        : `git annex get --not --in ${remote}`;
+    const command = fetchCommand(changes.noContent);
     const fetch =
       options.getHint === false
         ? ""
@@ -1106,7 +1123,11 @@ export function describeLogChanges(
     );
   }
   const unsent = changes.withdrawn - changes.sentAgain - noContent;
-  if (unsent > 0) {
+  if (unsent > 0 && !changes.sendsKnown) {
+    lines.push(
+      `Whether ${unsent === 1 ? "1 other file" : `${unsent.toLocaleString()} other files`} withdrawn from the location log ${wasWere(unsent)} sent again is not known: git-annex's output could not be read. Re-running sends any that was not.`,
+    );
+  } else if (unsent > 0) {
     lines.push(
       `${files(unsent)} withdrawn from the location log ${wasWere(unsent)} not sent before the run stopped; re-running sends ${unsent === 1 ? "it" : "them"}${changes.noContentKnown ? "" : `, and any whose content is not in this repository can be fetched with \`git annex get --not --in ${remote}\` first (which ones have none could not be read)`}.`,
     );
@@ -1115,6 +1136,28 @@ export function describeLogChanges(
     lines.push(
       `${files(changes.registered)} that the listing showed at ${changes.registered === 1 ? "its" : "their"} declared size ${wasWere(changes.registered)} recorded at the remote without sending.`,
     );
+  }
+  const { withdrawals, registrations } = changes.unconfirmed;
+  if (withdrawals + registrations > 0) {
+    const parts = [
+      ...(withdrawals > 0
+        ? [`${withdrawals.toLocaleString()} ${withdrawals === 1 ? "withdrawal" : "withdrawals"}`]
+        : []),
+      ...(registrations > 0
+        ? [
+            `${registrations.toLocaleString()} ${registrations === 1 ? "record" : "records"} of files the listing showed at their declared size`,
+          ]
+        : []),
+    ];
+    lines.push(
+      `This run wrote ${parts.join(" and ")} to the location log and could not read ${withdrawals + registrations === 1 ? "it" : "them"} back, so whether ${withdrawals + registrations === 1 ? "it" : "they"} took is not known; re-running reads the log again.`,
+    );
+    const unconfirmedNoContent = changes.unconfirmed.noContent;
+    if (unconfirmedNoContent.length > 0) {
+      lines.push(
+        `Of the files whose record may have been withdrawn, ${unconfirmedNoContent.length === 1 ? "1 has" : `${unconfirmedNoContent.length.toLocaleString()} have`} no content in this repository: fetch ${unconfirmedNoContent.length === 1 ? "it" : "them"} with \`${fetchCommand(unconfirmedNoContent)}\`, then re-run.`,
+      );
+    }
   }
   return lines;
 }
@@ -1766,15 +1809,28 @@ export async function copyAnnexedToRemote(args: {
   // What this run changed in the location log, and what it sent, for the words of any outcome.
   const reconciled: LogReconcile = { wrongSize: 0, absent: 0, registered: 0 };
   const withdrawn = new Set<string>();
+  // The key of each withdrawn path, as the reconcile saw it.
+  const withdrawnKeys = new Map<string, string>();
   const withdrawnNoContent = new Set<string>();
   let noContentKnown = true;
-  const sentPaths = new Set<string>();
+  // Keys git-annex reported transferring: a withdrawn file whose key went out under any path was
+  // sent again.
+  const sentOutKeys = new Set<string>();
+  let sendsKnown = true;
+  const unconfirmed: LogChanges["unconfirmed"] = {
+    withdrawals: 0,
+    registrations: 0,
+    noContent: [],
+  };
   const changes = (): LogChanges => ({
     withdrawn: withdrawn.size,
-    sentAgain: [...withdrawn].filter((path) => sentPaths.has(path)).length,
+    sentAgain: [...withdrawn].filter((path) => sentOutKeys.has(withdrawnKeys.get(path) ?? ""))
+      .length,
     noContent: [...withdrawnNoContent].sort(),
     noContentKnown,
     registered: reconciled.registered,
+    sendsKnown,
+    unconfirmed: { ...unconfirmed, noContent: [...unconfirmed.noContent].sort() },
   });
   const unverifiable = (error: string): S3CopyOutcome => ({
     status: "unverifiable",
@@ -1857,7 +1913,10 @@ export async function copyAnnexedToRemote(args: {
     try {
       notAt = await listAnnexedPathsNotAt(absolutePath, remote);
     } catch (listError) {
-      return { outcome: { status: "unreadable", error: errorDetail(listError) } };
+      // A later round follows writes of an earlier one, so this says what the run changed.
+      return {
+        outcome: unverifiable(`the location log could not be read (${errorDetail(listError)})`),
+      };
     }
     const verdict = new Map<string, "wrongSize" | "absent">();
     for (const file of found.wrongSize) verdict.set(file.path, "wrongSize");
@@ -1891,11 +1950,24 @@ export async function copyAnnexedToRemote(args: {
         notHere = null;
       }
     }
-    const noteWithdrawn = (path: string, why: "wrongSize" | "absent") => {
+    const noteWithdrawn = (path: string, why: "wrongSize" | "absent", key: string) => {
       withdrawn.add(path);
+      withdrawnKeys.set(path, key);
       reconciled[why] += 1;
       if (notHere === null) noContentKnown = false;
       else if (notHere.has(path)) withdrawnNoContent.add(path);
+    };
+    // Writes whose result cannot be read back, and the files among the withdrawals with no
+    // content here (every one of them when that could not be read either).
+    const noteUnconfirmed = (withdrawals: number, registrations: number) => {
+      unconfirmed.withdrawals += withdrawals;
+      unconfirmed.registrations += registrations;
+      if (withdrawals === 0) return;
+      for (const files of withdraw.values()) {
+        for (const { path } of files) {
+          if (notHere === null || notHere.has(path)) unconfirmed.noContent.push(path);
+        }
+      }
     };
 
     // A listing that would withdraw every record at once looks the same whether the remote lost
@@ -1942,11 +2014,13 @@ export async function copyAnnexedToRemote(args: {
         // The others did go: the log is read for which, so the words can say so.
         try {
           const now = await listAnnexedPathsNotAt(absolutePath, remote);
-          for (const files of withdraw.values()) {
-            for (const { path, why } of files) if (now.has(path)) noteWithdrawn(path, why);
+          for (const [key, files] of withdraw) {
+            for (const { path, why } of files) if (now.has(path)) noteWithdrawn(path, why, key);
           }
         } catch {
-          // The count below still says how many records went.
+          // Which went cannot be read back: said as such, with the fetch command for any
+          // whose content is not here.
+          noteUnconfirmed(withdraw.size - result.failed, 0);
         }
         const others = withdraw.size - result.failed;
         return {
@@ -1966,13 +2040,15 @@ export async function copyAnnexedToRemote(args: {
     try {
       after = await listAnnexedPathsNotAt(absolutePath, remote);
     } catch (listError) {
+      // The writes were made and cannot be read back: never "nothing changed".
+      noteUnconfirmed(withdraw.size, register.size);
       return {
         outcome: unverifiable(
           `the location log could not be read after it was reconciled with the listing (${errorDetail(listError)})`,
         ),
       };
     }
-    for (const files of withdraw.values()) {
+    for (const [key, files] of withdraw) {
       for (const { path, why } of files) {
         if (!after.has(path)) {
           return {
@@ -1981,7 +2057,7 @@ export async function copyAnnexedToRemote(args: {
             ),
           };
         }
-        noteWithdrawn(path, why);
+        noteWithdrawn(path, why, key);
       }
     }
     for (const paths of register.values()) {
@@ -2013,13 +2089,24 @@ export async function copyAnnexedToRemote(args: {
     listing = first;
   }
 
-  // Keys this run asked git-annex to send: the once-per-run bound. Paths are resolved with keys
-  // read after the copy, so a path annexed while the run went on is bound like any other.
+  // Keys this run asked git-annex to send: the once-per-run bound. A path is bound to the key it
+  // had when the round began, which is the key the copy was given; only a path that had none then
+  // (annexed while the run went on) is bound to the key read after the copy. A path annexed late
+  // AND changed during the copy is bound to its newer key, which may never have been sent: that
+  // can only make the run fail as sent-and-still-wrong, never pass.
   const sentKeys = new Set<string>();
-  const noteSent = (paths: Iterable<string>, keys: ReadonlyMap<string, string>) => {
+  const keyOf = (path: string, after: ReadonlyMap<string, string>) =>
+    keysNow.get(path) ?? after.get(path);
+  const noteSent = (paths: Iterable<string>, after: ReadonlyMap<string, string>) => {
     for (const path of paths) {
-      const key = keys.get(path);
+      const key = keyOf(path, after);
       if (key !== undefined) sentKeys.add(key);
+    }
+  };
+  const noteSentOut = (paths: Iterable<string>, after: ReadonlyMap<string, string>) => {
+    for (const path of paths) {
+      const key = keyOf(path, after);
+      if (key !== undefined) sentOutKeys.add(key);
     }
   };
   const inventorySizes = new Map(args.dataFiles.map((file) => [file.path, file.size]));
@@ -2097,7 +2184,9 @@ export async function copyAnnexedToRemote(args: {
           recordedNoLocal = recorded.filter((p) => notHere.has(p));
           recordedWithContent = recorded.filter((p) => !notHere.has(p));
         } catch (listError) {
-          return { status: "unreadable", error: errorDetail(listError) };
+          return unverifiable(
+            `which recorded files have content here could not be read (${errorDetail(listError)})`,
+          );
         }
       }
       await args.onPlan?.({
@@ -2124,11 +2213,15 @@ export async function copyAnnexedToRemote(args: {
       jobs: args.jobs,
       credentialSession,
     });
-    for (const path of copy.sentPaths) sentPaths.add(path);
-    if (!copy.success) return copyFailed(copy.error ?? "Failed to copy to remote");
+    if (copy.output !== "understood") sendsKnown = false;
+    if (!copy.success) {
+      noteSentOut(copy.sentPaths, keysNow);
+      return copyFailed(copy.error ?? "Failed to copy to remote");
+    }
     const keysAfterCopy = await readKeys();
     if ("outcome" in keysAfterCopy) return keysAfterCopy.outcome;
     noteSent(copy.attemptedPaths, keysAfterCopy.keys);
+    noteSentOut(copy.sentPaths, keysAfterCopy.keys);
     attempted += pending.length;
     confirmed += copy.filesCopied;
     sent += copy.filesSent;
@@ -2149,7 +2242,8 @@ export async function copyAnnexedToRemote(args: {
       resentNow = check.filesSent;
       resent += check.filesSent;
       noteSent(check.sentPaths, keysAfterCopy.keys);
-      for (const path of check.sentPaths) sentPaths.add(path);
+      noteSentOut(check.sentPaths, keysAfterCopy.keys);
+      if (check.output !== "understood") sendsKnown = false;
       recordedOutput = check.output;
 
       if (recordedNoLocal.length > 0) {
@@ -2208,7 +2302,11 @@ export async function copyAnnexedToRemote(args: {
         // about because it has no content here, or struck as lost, has none, so those are
         // still known. The rest are not.
         notLocalKnown = false;
-        const known = new Set([...recordedNoLocal, ...notConfirmed.map((a) => a.file)]);
+        const known = new Set([
+          ...recordedNoLocal,
+          ...notConfirmed.map((a) => a.file),
+          ...withdrawnNoContent,
+        ]);
         notLocal = missing.filter((p) => known.has(p));
       }
       return {

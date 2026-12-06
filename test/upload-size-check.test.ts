@@ -18,7 +18,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "bun";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
@@ -346,6 +346,83 @@ async function withTestEndpoint<T>(endpoint: string | null, body: () => Promise<
   }
 }
 
+/**
+ * A `git-annex` in front of the real one, first on PATH while a fault is armed. A
+ * `setpresentkey` arms it; after that the Nth `git annex find` of the named kind fails ("remote
+ * N": `--not --in nemar-s3`, "here N": `--in here`): a location-log read that fails right after
+ * the reconcile's writes. Transparent when no fault is named.
+ */
+const FAULT = { dir: "", state: "" };
+function faultyAnnex(): void {
+  if (FAULT.dir) return;
+  FAULT.dir = join(scratch.root, "faulty-annex-bin");
+  FAULT.state = join(scratch.root, "faulty-annex-state");
+  mkdirSync(FAULT.dir, { recursive: true });
+  mkdirSync(FAULT.state, { recursive: true });
+  const real = Bun.which("git-annex");
+  if (!real) throw new Error("git-annex is not on PATH");
+  writeFileSync(
+    join(FAULT.dir, "git-annex"),
+    `#!/bin/sh
+real='${real}'
+state='${FAULT.state}'
+if [ "$1" = "setpresentkey" ]; then
+  "$real" "$@"; code=$?
+  [ -f "$state/spec" ] && touch "$state/armed"
+  exit $code
+fi
+if [ "$1" = "find" ] && [ -f "$state/armed" ]; then
+  read kind n < "$state/spec"
+  match=0
+  case " $* " in *" --not --in nemar-s3 "*) [ "$kind" = remote ] && match=1 ;; esac
+  case " $* " in *" --in here "*) [ "$kind" = here ] && match=1 ;; esac
+  if [ "$match" = 1 ]; then
+    c=$(cat "$state/count" 2>/dev/null || echo 0); c=$((c + 1)); echo "$c" > "$state/count"
+    if [ "$c" = "$n" ]; then echo "git-annex: injected read failure (test)" >&2; exit 1; fi
+  fi
+fi
+exec "$real" "$@"
+`,
+  );
+  chmodSync(join(FAULT.dir, "git-annex"), 0o755);
+}
+
+/** Run `body` with the faulty git-annex first on PATH and `spec` armed, then disarm it. */
+async function withFault<T>(spec: string, body: () => Promise<T>): Promise<T> {
+  faultyAnnex();
+  for (const f of ["spec", "armed", "count"]) rmSync(join(FAULT.state, f), { force: true });
+  writeFileSync(join(FAULT.state, "spec"), `${spec}\n`);
+  const path = env.PATH;
+  env.PATH = `${FAULT.dir}:${path}`;
+  try {
+    return await body();
+  } finally {
+    env.PATH = path;
+    for (const f of ["spec", "armed", "count"]) rmSync(join(FAULT.state, f), { force: true });
+  }
+}
+
+/**
+ * An uploaded dataset with two records to withdraw: a (short object, content here) and b (no
+ * object, no content here); c stays whole, so not every record is withdrawn.
+ */
+async function withdrawable(id: string) {
+  const made = await uploaded(id, {
+    "sub-01/eeg/a.edf": 4096,
+    "sub-01/eeg/b.edf": 3000,
+    "sub-01/eeg/c.edf": 2048,
+  });
+  standin.putObject(
+    BUCKET,
+    await objectKey(made.dir, id, "sub-01/eeg/a.edf"),
+    new Uint8Array(1000),
+  );
+  await deleteObject(await objectKey(made.dir, id, "sub-01/eeg/b.edf"));
+  await sh(made.dir, ["git", "annex", "drop", "--force", "--", "sub-01/eeg/b.edf"]);
+  expect(retainTrackingAfterSuccess(made.dir)).toBe(true);
+  return made;
+}
+
 /** The remote's uuid, as the location log names it. */
 const remoteUuid = (dir: string) => sh(dir, ["git", "config", "remote.nemar-s3.annex-uuid"]);
 const sizeStampOf = (dir: string) => readUploadProgress(dir)?.size_checked_at;
@@ -536,12 +613,21 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     // a: a short object, content here (withdrawn, sent again). b: not at the remote, no content
     // here (withdrawn, not sent). c: whole at the remote, no content here, and the check of it
     // cannot reach the remote, so the run cannot verify. Neither file is said to be sent that
-    // was not, and b gets the command that fetches it.
+    // was not, and b gets the command that fetches it. a2 holds a's content under another name:
+    // one key, sent once, so both are "sent again" and neither "not sent".
     const id = "nm099970";
     const a = "sub-01/eeg/a.edf";
+    const a2 = "sub-02/eeg/a.edf";
     const b = "sub-01/eeg/b.edf";
     const c = "sub-01/eeg/c.edf";
     const { dir, dataFiles } = await uploaded(id, { [a]: 4096, [b]: 3000, [c]: 2048 });
+    mkdirSync(join(dir, "sub-02/eeg"), { recursive: true });
+    writeFileSync(join(dir, a2), readFileSync(join(dir, a)));
+    await sh(dir, ["git", "annex", "add", "--", a2]);
+    await sh(dir, ["git", "commit", "-q", "-m", "a second name for a"]);
+    expect(await sh(dir, ["git", "annex", "lookupkey", a2])).toBe(
+      await sh(dir, ["git", "annex", "lookupkey", a]),
+    );
     const keyA = await objectKey(dir, id, a);
     const keyB = await objectKey(dir, id, b);
     const keyC = await objectKey(dir, id, c);
@@ -557,14 +643,15 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
       expect(second.status, second.text).toBe("fail");
       expect(second.text).toMatch(/could not verify/i);
       expect(second.text).toContain(
-        "  1 data file recorded at the S3 remote was at another size or not there in its listing: withdrawn from the location log, to be sent again",
+        "  2 data files recorded at the S3 remote were at another size or not there in its listing: withdrawn from the location log, to be sent again",
       );
       expect(second.text).toContain(
         "  1 data file recorded at the S3 remote was at another size or not there in its listing: withdrawn from the location log, and not sent, because its content is not in this repository",
       );
       expect(second.text).toContain(
-        "1 file recorded at the remote at another size or not there was withdrawn from the location log and sent again in this run.",
+        "2 files recorded at the remote at another size or not there were withdrawn from the location log and sent again in this run.",
       );
+      expect(second.text).not.toContain("not sent before the run stopped");
       expect(second.text).toContain(
         `1 file withdrawn from the location log was not sent, because its content is not in this repository: fetch it with \`git annex get -- '${b}'\`, then re-run.`,
       );
@@ -572,10 +659,29 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
       expect(run).toMatchObject({ HeadObject: 0, PutObject: 1 });
       expect(standin.current(BUCKET, keyA)?.data.length).toBe(4096);
       // b stays withdrawn; a was sent again and recorded; c was never touched.
-      expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([a, c]);
+      expect((await recordedAtRemote(dir)).split("\n").sort()).toEqual([a, c, a2].sort());
     } finally {
       standin.clearFaults();
     }
+  }, 180_000);
+
+  test("writes the log cannot read back are said as such, with the fetch command, in an upload", async () => {
+    const id = "nm099972";
+    const { dir, dataFiles } = await withdrawable(id);
+    const second = await withFault("remote 1", () =>
+      upload(dir, id, dataFiles, [], readUploadProgress(dir)),
+    );
+    expect(second.status, second.text).toBe("fail");
+    expect(second.text).toContain(
+      "the location log could not be read after it was reconciled with the listing",
+    );
+    expect(second.text).toContain(
+      "This run wrote 2 withdrawals to the location log and could not read them back, so whether they took is not known; re-running reads the log again.",
+    );
+    expect(second.text).toContain(
+      "Of the files whose record may have been withdrawn, 1 has no content in this repository: fetch it with `git annex get -- 'sub-01/eeg/b.edf'`, then re-run.",
+    );
+    expect(second.text).not.toContain("Nothing was retracted");
   }, 180_000);
 
   test("a run that recorded files from the listing and then could not verify says so", async () => {
@@ -1245,6 +1351,40 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
     expect(await annexBranch(dir)).toBe(annexBefore);
     expect(dataPuts(id)).toBe(putsBefore);
     expect(await annexBranch(bare)).toBe(bareAnnexBefore);
+  }, 240_000);
+
+  test("writes the log cannot read back are said as such, with the fetch command, in a push", async () => {
+    const id = "nm099973";
+    const { dir, bare } = await withdrawable(id);
+    await sh(dir, ["git", "push", "-q", "origin", "main", "git-annex"]);
+    const bareAnnexBefore = await sh(bare, ["git", "rev-parse", "git-annex"]);
+    const r = await withFault("remote 1", () =>
+      nemar(dir, ["dataset", "push"], { PATH: `${FAULT.dir}:${env.PATH}` }),
+    );
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toContain(
+      "This run wrote 2 withdrawals to the location log and could not read them back, so whether they took is not known; re-running reads the log again.",
+    );
+    expect(r.log).toContain(
+      "Of the files whose record may have been withdrawn, 1 has no content in this repository: fetch it with `git annex get -- 'sub-01/eeg/b.edf'`, then re-run.",
+    );
+    expect(r.log).not.toContain("Nothing was retracted");
+    expect(await sh(bare, ["git", "rev-parse", "git-annex"])).toBe(bareAnnexBefore);
+  }, 240_000);
+
+  test("a push that ends incomplete and cannot read which content is here still prints the fetch command", async () => {
+    const id = "nm099974";
+    const { dir } = await withdrawable(id);
+    await sh(dir, ["git", "push", "-q", "origin", "main", "git-annex"]);
+    // The read of which files have content here, made for the incomplete verdict, fails.
+    const r = await withFault("here 2", () =>
+      nemar(dir, ["dataset", "push"], { PATH: `${FAULT.dir}:${env.PATH}` }),
+    );
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toContain("1 of 3 annexed files are not recorded at nemar-s3");
+    expect(r.log).toContain(
+      "At least 1 of them have no content in this repository; fetch them with `git annex get --not --in nemar-s3`, then re-run.",
+    );
   }, 240_000);
 
   test("with AWS keys from the environment the push says sizes were not checked, and lists nothing", async () => {
