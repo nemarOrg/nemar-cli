@@ -47,6 +47,7 @@ import {
   type ImportFailureIssueDeps,
   fileImportFailureIssueIfNeeded,
 } from "./import-failure-issue.js";
+import { mirrorGapCovered } from "./import-gap.js";
 import type { DatasetVersionIntegrityResult } from "./import-integrity.js";
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "./import-integrity.js";
 import {
@@ -58,7 +59,6 @@ import {
   notFoundUpstreamNote,
   quarantineNote,
 } from "./import-recovery.js";
-import { mirrorGapCovered } from "./import-release.js";
 
 /** ~2 weeks: the window an incomplete/failed import is retried before an
  *  upstream-inaccessible row is parked on the blocklist. */

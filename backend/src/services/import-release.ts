@@ -33,13 +33,6 @@
  * dispatch id pattern accepts `on` ids (`APPROVAL_DISPATCH_ID_RE.dev`).
  */
 
-import {
-  type ContentRecoveryReport,
-  type KeySet,
-  type MissingKeySet,
-  keySetDigestWeb,
-  recoveryCovers,
-} from "../../../shared/content-recovery-report.js";
 import { CI_PENDING_BLOCK_REASONS } from "../../../shared/contract/publication.js";
 import type { HeldCause } from "../../../shared/contract/publish-metrics.js";
 import { type ScreenState, screenGate } from "../../../shared/identifier-screen-report.js";
@@ -77,6 +70,7 @@ import {
   isActiveAdmin,
   stampHeldCause,
 } from "./import-auto-ack";
+import { partialDataCheckAllowed, readJobCheck } from "./import-gap";
 import { type ReviewGateResult, evaluateApprovalReviewGate } from "./publication-review-gate";
 import { evaluateBlockedBidsValidation } from "./publication-sweep";
 import { errorMessage } from "./repo-metadata";
@@ -85,6 +79,15 @@ import { githubRead, isObject } from "./upstream-repull-github";
 
 /** An OpenNeuro mirror's id. Only these are ever released by the server. */
 export { MIRROR_ID_RE };
+
+// The mirror's recovery report and recorded gap (ADR 0164) live in `import-gap.ts`, which loads no
+// re-pull or GitHub module so the retry engine can read them; re-exported for this module's callers.
+export {
+  isMirrorDataset,
+  mirrorGapCovered,
+  partialDataCheckAllowed,
+  readRecoveryReport,
+} from "./import-gap";
 
 /** What started a release attempt; recorded on its audit row. */
 export type ReleaseTrigger = "screen-callback" | "acknowledgment" | "sweep" | "redispatch";
@@ -163,127 +166,6 @@ export const DATA_UNVERIFIED = "data_unverified";
 
 export const DATA_UNVERIFIED_MESSAGE =
   "The data of this import was not verified: its finalize did not report the check that every annexed key of the tree has an object of its declared size in the bucket, or it reported keys missing that no content-recovery report on record covers (ADR 0164: only an OpenNeuro mirror, and only for the keys an applied recovery run reported unrecoverable). Run the import's finalize again (nemar admin import openneuro <ds id> --phase finalize), which checks the bucket and reports it; for missing keys, run nemar admin rework annex content-recovery <on id> --apply first.";
-
-/**
- * Is this dataset an OpenNeuro mirror (ADR 0164)? Its id is in the `on` band AND its row says
- * `source = 'openneuro'`: the two name the same set, and both are asked so a row that disagrees
- * with its id is never treated as a mirror.
- */
-export async function isMirrorDataset(db: D1Database, datasetId: string): Promise<boolean> {
-  if (!MIRROR_ID_RE.test(datasetId)) return false;
-  const row = await db
-    .prepare("SELECT source FROM datasets WHERE dataset_id = ?")
-    .bind(datasetId)
-    .first<{ source: string | null }>();
-  return row?.source === "openneuro";
-}
-
-/** A dataset's recorded content-recovery report (migration 0186), or null. */
-export async function readRecoveryReport(
-  db: D1Database,
-  datasetId: string,
-): Promise<ContentRecoveryReport | null> {
-  return await db
-    .prepare(
-      `SELECT dataset_id, reported_at, missing, recovered, unrecoverable, failed,
-              unrecoverable_bytes, unrecoverable_digest, tree_keys, tree_digest
-         FROM content_recovery_reports WHERE dataset_id = ?`,
-    )
-    .bind(datasetId)
-    .first<ContentRecoveryReport>();
-}
-
-/**
- * May a tree check that found `missing` keys without an object, in a tree of the keys `tree`,
- * stand for this dataset (ADR 0164)? Only for an OpenNeuro mirror, and only when content recovery
- * was attempted on that tree and reported exactly those keys unrecoverable: the recorded report
- * covers the set (`recoveryCovers`). Every other dataset, a mirror with no report, and a mirror
- * whose report names another set or another tree, are "no". Asked when finalize reports the check
- * (the import-state callback) and again at the approval, because a later recovery run replaces
- * the report.
- */
-export async function partialDataCheckAllowed(
-  db: D1Database,
-  datasetId: string,
-  missing: MissingKeySet,
-  tree: KeySet,
-): Promise<boolean> {
-  if (!(await isMirrorDataset(db, datasetId))) return false;
-  return recoveryCovers(await readRecoveryReport(db, datasetId), missing, tree);
-}
-
-/** The gap an import job's recorded tree check found (migration 0186), or null for a full check. */
-interface RecordedGap {
-  missing: MissingKeySet;
-  tree: KeySet;
-}
-
-async function readJobCheck(
-  db: D1Database,
-  datasetId: string,
-): Promise<{
-  attemptStartedAt: string | null;
-  verifiedCommit: string | null;
-  gap: RecordedGap | null;
-} | null> {
-  const job = await db
-    .prepare(
-      `SELECT attempt_started_at, data_verified_commit, data_verified_keys, data_keys_missing,
-              data_missing_digest, data_tree_digest
-         FROM import_jobs WHERE dataset_id = ?`,
-    )
-    .bind(datasetId)
-    .first<{
-      attempt_started_at: string | null;
-      data_verified_commit: string | null;
-      data_verified_keys: number | null;
-      data_keys_missing: number | null;
-      data_missing_digest: string | null;
-      data_tree_digest: string | null;
-    }>();
-  if (job === null) return null;
-  const gap =
-    job.data_keys_missing !== null && job.data_keys_missing > 0
-      ? {
-          missing: { count: job.data_keys_missing, digest: job.data_missing_digest ?? "" },
-          tree: {
-            count: (job.data_verified_keys ?? 0) + job.data_keys_missing,
-            digest: job.data_tree_digest ?? "",
-          },
-        }
-      : null;
-  return {
-    attemptStartedAt: job.attempt_started_at,
-    verifiedCommit: job.data_verified_commit,
-    gap,
-  };
-}
-
-/**
- * Is a mirror's bucket as complete as its source allows (ADR 0164)? `missingNow` is what an
- * integrity read of the published version just found missing. Yes only when all three hold: the
- * job's recorded tree check found a gap, that gap is covered by the recovery report
- * ({@link partialDataCheckAllowed}, the rule the callback and the approval apply), and the keys
- * missing NOW are exactly the recorded gap. So a key that was present and is gone (the gap grew),
- * one that came back, a dataset that is not a mirror and a mirror with no covering report are all
- * "no", and the retry engine treats them as it treats any incomplete import. The reclassify sweep,
- * the retry lanes and the forced verify ask this before reading a gap as incomplete
- * (`import-retry.ts`, `routes/admin/imports.ts`); `data_complete` and the availability report
- * still say what is missing.
- */
-export async function mirrorGapCovered(
-  db: D1Database,
-  datasetId: string,
-  missingNow: readonly string[],
-): Promise<boolean> {
-  const distinct = new Set(missingNow);
-  if (distinct.size === 0) return false;
-  const check = await readJobCheck(db, datasetId);
-  if (!check?.gap) return false;
-  // The digest is of the set, so equality is the same keys and the same number of them.
-  if (check.gap.missing.digest !== (await keySetDigestWeb(distinct))) return false;
-  return partialDataCheckAllowed(db, datasetId, check.gap.missing, check.gap.tree);
-}
 
 /**
  * Does the approval refuse this dataset as `data_unverified`?
