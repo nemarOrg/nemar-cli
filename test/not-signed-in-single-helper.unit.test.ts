@@ -55,11 +55,7 @@ const ALLOWED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     logoutAction:
       "`nemar auth logout` with nobody signed in has nothing to remove: the state it was asked for already holds, exit 0.",
     switchGitHubAuth:
-      "The line is about the GitHub CLI's own account (`gh auth login`), printed as a dim note during sign-in, not about the NEMAR account.",
-  },
-  "src/commands/sandbox.ts": {
-    sandboxAction:
-      "NOT a query: the line is about the GitHub CLI's account (`gh auth login`), and `nemar sandbox` then stops at exit 0 without having done its work. Listed so the gap is visible; remove this entry when that stop exits 1.",
+      "A dim note after `nemar auth switch` has already switched the NEMAR account: the GitHub CLI holds no such account, which the switch does not depend on, exit 0.",
   },
 };
 
@@ -168,7 +164,7 @@ describe("a not-signed-in stop under src/commands/ sets exit code 1", () => {
       expect(entry, name).toBeDefined();
       const lines = (entry?.source ?? "")
         .split("\n")
-        // A line about the GitHub CLI's own account is another matter (see the allow-list).
+        // A line about the GitHub CLI's own account is another matter; it exits 1 as well.
         .filter((line) => !isComment(line) && !line.includes("GitHub CLI"))
         .filter((line) => LITERAL.test(line) || /isAuthenticated/.test(line));
       expect(lines, name).toEqual([]);

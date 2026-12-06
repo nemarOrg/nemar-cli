@@ -26,6 +26,7 @@ import {
   YES_OPTION,
   confirm,
 } from "../lib/confirm.js";
+import { markReportedExit } from "../lib/debug-log.js";
 import { pushToGitHub, saveDataset } from "../lib/git-annex/clone-push.js";
 import {
   acceptGitHubInvitation,
@@ -162,6 +163,9 @@ async function sandboxAction(): Promise<void> {
     if (prereqs.errors.some((e) => e.includes("GitHub"))) {
       console.log(chalk.dim("    Run 'gh auth login' to authenticate with GitHub"));
     }
+    // Training did not run: exit 1, and the lines above already say what to install or do.
+    process.exitCode = 1;
+    markReportedExit();
     return;
   }
   prereqSpinner.succeed("All prerequisites met");
@@ -172,6 +176,9 @@ async function sandboxAction(): Promise<void> {
 
   if (!ghAuth.authenticated) {
     ghSpinner.fail("GitHub CLI not authenticated");
+    // Training did not run: exit 1, and the lines below say what to do.
+    process.exitCode = 1;
+    markReportedExit();
     console.log(chalk.red(`  ${ghAuth.error}`));
     console.log();
     console.log("GitHub CLI is required for sandbox training. Install and authenticate:");

@@ -31,7 +31,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
@@ -85,7 +85,7 @@ beforeEach(() => {
   mkdirSync(configDir);
 });
 
-async function run(args: string[]) {
+async function run(args: string[], over: Record<string, string> = {}) {
   // Built from nothing: no inherited key, API address or debug switch can sign the child in or
   // send it anywhere but the stand-in.
   const env: Record<string, string> = {
@@ -97,6 +97,7 @@ async function run(args: string[]) {
     NEMAR_NO_UPDATE_CHECK: "1",
     NEMAR_NO_BROWSER: "1",
     NO_COLOR: "1",
+    ...over,
   };
   const proc = spawn({
     cmd: [process.execPath, "run", CLI_ENTRY, ...args],
@@ -257,5 +258,76 @@ describe("a moved-command stub keeps its own answer", () => {
     expect(`${r.stdout}\n${r.stderr}`).not.toContain("Not authenticated");
     expect(`${r.stdout}\n${r.stderr}`).not.toContain(BUG_HINT);
     expect(requests).toEqual([]);
+  });
+});
+
+/**
+ * `nemar sandbox` with a NEMAR account signed in and the GitHub CLI not: it could not do its
+ * work, so it exits 1, in words of its own (they are about the GitHub account, not the NEMAR one).
+ *
+ * The GitHub CLI is made absent or signed out through the child's PATH alone, which holds one
+ * directory of this test's making; the real `gh` and its configuration are never run or read.
+ * The directory's `git-annex` answers a version and its `ssh` answers as an unknown key would
+ * without opening a connection, so the run gets as far as the GitHub check and no further.
+ */
+describe("nemar sandbox when the GitHub CLI is not signed in", () => {
+  const script = (dir: string, name: string, body: string): void => {
+    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  };
+
+  /** A PATH directory holding stand-ins for git-annex and ssh, and for `gh` when `gh` is given. */
+  function toolDir(name: string, gh?: string): string {
+    const dir = join(scratch, name);
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir);
+    script(dir, "git-annex", 'echo "git-annex version: 10.20251029"');
+    script(dir, "ssh", 'echo "git@github.com: Permission denied (publickey)." >&2\nexit 255');
+    if (gh) script(dir, "gh", gh);
+    return dir;
+  }
+
+  /** A stored account with a dummy key; the stand-in answers its status read with a 500. */
+  function signIn(): void {
+    writeFileSync(
+      join(configDir, "config.json"),
+      JSON.stringify({
+        activeAccount: "trainee",
+        accounts: {
+          trainee: { apiKey: "not-a-real-key", username: "trainee", githubUsername: "trainee" },
+        },
+      }),
+    );
+  }
+
+  const expectStoppedAtExit1 = (r: Awaited<ReturnType<typeof run>>): void => {
+    const all = `${r.stdout}\n${r.stderr}`;
+    expect(r.exitCode).toBe(1);
+    expect(all).toContain("gh auth login");
+    expect(all).not.toContain(BUG_HINT);
+    // It is about the GitHub account: the NEMAR sentence is not said.
+    expect(all).not.toContain("Error: Not authenticated");
+    // Training did not start: the stand-in saw reads only.
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.filter((q) => !q.startsWith("GET "))).toEqual([]);
+  };
+
+  test("gh is installed and signed out: exit 1, its own words, no hint", async () => {
+    signIn();
+    const gh = [
+      'if [ "$1 $2" = "auth token" ]; then echo "gho_not_a_real_token"; exit 0; fi',
+      'echo "To get started with GitHub CLI, please run:  gh auth login" >&2',
+      "exit 4",
+    ].join("\n");
+    const r = await run(["sandbox"], { PATH: toolDir("tools-signed-out", gh) });
+    expect(`${r.stdout}\n${r.stderr}`).toContain("GitHub CLI not authenticated");
+    expectStoppedAtExit1(r);
+  });
+
+  test("gh is not installed: exit 1 at the prerequisites, no hint", async () => {
+    signIn();
+    const r = await run(["sandbox"], { PATH: toolDir("tools-no-gh") });
+    expect(`${r.stdout}\n${r.stderr}`).toContain("GitHub authentication not configured");
+    expectStoppedAtExit1(r);
   });
 });
