@@ -25,9 +25,11 @@ export interface S3RemoteConfig {
   partsize?: string;
   /**
    * TEST ONLY: the URL of a local S3 stand-in the remote is pointed at (`host`, `port`,
-   * `protocol`, `requeststyle=path`). Never read from the environment, and never set by a
-   * production caller: where dataset content goes is decided by the code, not by a variable a
-   * user's or CI's shell may carry (`AWS_ENDPOINT_URL_S3` is ignored here, #2675).
+   * `protocol`, `requeststyle=path`). Where dataset content goes is decided by the code, not by a
+   * variable a user's or CI's shell may carry (`AWS_ENDPOINT_URL_S3` is ignored here, #2675): a
+   * production caller sets this only from {@link loopbackTestEndpoint}, which honors
+   * `NEMAR_TEST_S3_ENDPOINT` when it names a loopback host and ignores it otherwise, so content can
+   * go nowhere but Amazon or a stand-in on this machine.
    */
   testEndpoint?: string;
 }
@@ -114,6 +116,47 @@ export function buildS3RemoteArgs(config: S3RemoteConfig): string[] {
     params.push(`publicurl=${config.publicUrl}`);
   }
   return params;
+}
+
+/** The variable that names a local S3 stand-in for a test. */
+export const TEST_S3_ENDPOINT_ENV = "NEMAR_TEST_S3_ENDPOINT";
+
+/** The hosts a test endpoint may name: this machine, and nothing that only starts like it. */
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * The test endpoint a command may point a remote it sets up at: `NEMAR_TEST_S3_ENDPOINT`, honored
+ * only when it parses as an http or https URL with no user name or password and a loopback host
+ * (`127.0.0.1`, `localhost`, `[::1]`), and returned as that URL's origin. Unset gives undefined, as
+ * in every real run. Any other value is ignored with one warning that names the variable, never
+ * its value, so a stray variable cannot send content, or record a host in the git-annex branch
+ * every clone reads, anywhere but this machine.
+ */
+export function loopbackTestEndpoint(
+  raw: string | undefined = process.env[TEST_S3_ENDPOINT_ENV],
+  warn: (line: string) => void = console.warn,
+): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  let url: URL | null = null;
+  try {
+    url = new URL(value);
+  } catch {
+    url = null;
+  }
+  if (
+    url &&
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    url.username === "" &&
+    url.password === "" &&
+    LOOPBACK_HOSTS.has(url.hostname)
+  ) {
+    return url.origin;
+  }
+  warn(
+    `Warning: ${TEST_S3_ENDPOINT_ENV} is set but does not name a loopback http(s) endpoint; it is ignored.`,
+  );
+  return undefined;
 }
 
 /**
