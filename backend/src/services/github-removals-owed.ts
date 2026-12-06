@@ -390,6 +390,8 @@ export interface SettleResult {
   nothing: number;
   /** Of those, the repository itself is gone. */
   repositoryGone: number;
+  /** Records GitHub was asked about in this call, whatever it answered. */
+  asked: number;
   /** Records closed with no GitHub request because nothing is owed any more. */
   superseded: number;
   /** What this call could not finish, by repository name. Never a login. */
@@ -463,6 +465,7 @@ export async function settleOwedRemovals(
     ended: 0,
     nothing: 0,
     repositoryGone: 0,
+    asked: 0,
     superseded: 0,
     owed: [],
   };
@@ -549,6 +552,7 @@ export async function settleOwedRemovals(
         continue;
       }
       remaining -= reserve;
+      result.asked++;
       let end: RepoAccessEnd;
       try {
         end = await endRepoAccess(
@@ -685,6 +689,20 @@ export async function settleOwedRemovals(
  */
 export const OWED_WORK_DEFAULTS = { records: 50, requests: 300, deadlineMs: 25_000, pool: 4 };
 
+/**
+ * GitHub answered for none of the records a run asked about. Counts only: no repository, no login
+ * and no id of a person is in the message or on the error.
+ */
+export class OwedRemovalsUnavailableError extends Error {
+  constructor(
+    readonly examined: number,
+    readonly asked: number,
+  ) {
+    super(`GitHub removed nothing: all ${asked} record(s) asked about were unavailable`);
+    this.name = "OwedRemovalsUnavailableError";
+  }
+}
+
 /** What a run came to. `skipped` is a run outside production: nothing was read, asked or written. */
 export type OwedWorkRun = SettleResult & { examined: number; skipped: boolean };
 
@@ -698,8 +716,13 @@ export type OwedWorkRun = SettleResult & { examined: number; skipped: boolean };
  * datasets organization, which production and staging share, and the staging database holds
  * records about real people's grants.
  *
- * It resolves with what it did, GitHub down included (the records stay owed, and the log line and
- * `GET /admin/github-removals` say so); it rejects only when the database cannot be read.
+ * It resolves with what it did when it finished at least one record it asked about, had nothing
+ * to do, or stopped only on its own budget.
+ *
+ * @throws OwedRemovalsUnavailableError when at least one record was asked about and every one
+ *   asked about came back unavailable (GitHub down, a rate limit from the first request, a lost
+ *   installation permission), after those records were written, so the heartbeat ledger records a
+ *   failure. Also rejects when the database cannot be read.
  */
 export async function performOwedGithubRemovals(
   env: Bindings,
@@ -712,6 +735,7 @@ export async function performOwedGithubRemovals(
       ended: 0,
       nothing: 0,
       repositoryGone: 0,
+      asked: 0,
       superseded: 0,
       owed: [],
       examined: 0,
@@ -744,6 +768,13 @@ export async function performOwedGithubRemovals(
   console.log(
     `${TAG} examined ${records.length}, done ${settled.done} (ended ${settled.ended}, nothing ${settled.nothing}, repository gone ${settled.repositoryGone}), superseded ${settled.superseded}, still owed ${settled.owed.length}`,
   );
+  // GitHub was asked and answered for nothing: it is down, rate-limiting from the first request,
+  // or the installation lost its permission. The records are already written (attempts counted,
+  // `last_attempt_at` stamped, all still owed), so nothing is lost by rejecting, and the rejection
+  // is what makes the heartbeat ledger record a failure.
+  if (settled.asked > 0 && settled.done === 0) {
+    throw new OwedRemovalsUnavailableError(records.length, settled.asked);
+  }
   return { ...settled, examined: records.length, skipped: false };
 }
 

@@ -383,7 +383,7 @@ async function endGithubAccess(
     });
   } catch (error) {
     console.error(`GitHub removals for ${label} not attempted (they stay owed):`, error);
-    return { done: 0, ended: 0, nothing: 0, repositoryGone: 0, superseded: 0, owed: [] };
+    return { done: 0, ended: 0, nothing: 0, repositoryGone: 0, asked: 0, superseded: 0, owed: [] };
   }
 }
 
