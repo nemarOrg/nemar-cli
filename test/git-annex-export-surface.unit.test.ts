@@ -83,6 +83,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "ANNEX_REMOTE_EXISTS_RE",
     "DEFAULT_S3_PARTSIZE",
     "NEMAR_S3_REMOTE_NAME",
+    "TEST_S3_ENDPOINT_ENV",
     "annexRemoteExists",
     "annexUuidPreflightAction",
     "awsCredentialEnv",
@@ -96,6 +97,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "fetchOriginAnnexBranch",
     "getAnnexS3Remotes",
     "initOrEnableSpecialRemote",
+    "loopbackTestEndpoint",
     "markInheritedOpenNeuroRemotesIgnored",
     "preflightBucketAnnexUuid",
     "readBucketAnnexUuid",
@@ -335,6 +337,10 @@ const INTERNAL_WIRING = [
   "bucketBaseUrl",
   "signedGet",
   "xmlText",
+  // The rule that a test endpoint for a remote a command sets up must name a loopback host, and
+  // the variable it reads; postdates the split, so outside the monolith surface below.
+  "TEST_S3_ENDPOINT_ENV",
+  "loopbackTestEndpoint",
 ];
 
 /**
