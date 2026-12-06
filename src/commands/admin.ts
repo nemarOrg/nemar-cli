@@ -5503,10 +5503,7 @@ fleetCommand
   .option("--limit <n>", "Max repos to scan (default 25, max 50)", "25")
   .option("--json", "Output raw JSON")
   .action(async (options) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
     if (options.visibility && !["public", "private"].includes(options.visibility)) {
       console.log(chalk.red("Error: --visibility must be public or private"));
       process.exit(1);
@@ -5571,10 +5568,7 @@ fleetCommand
   .option("--limit <n>", "Bulk: max repos (default 25, max 50)", "25")
   .option("--json", "Output raw JSON")
   .action(async (datasetId, options) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
     if (!datasetId && !options.all) {
       console.log(chalk.red("Error: provide a dataset-id or use --all"));
       process.exit(1);
@@ -5994,10 +5988,7 @@ fleetCommand
   .option("--limit <n>", "Max repos for --all/--prefix (default 25)", "25")
   .option("--json", "Output raw JSON")
   .action(async (datasetId, options) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
     const isBulk = Boolean(options.all || (!datasetId && options.prefix));
     if (!datasetId && !isBulk) {
       console.log(chalk.red("Error: provide a dataset-id, or --all/--prefix"));
@@ -8698,10 +8689,7 @@ emailPrefsCommand
     "(owner or admin) show another user's preferences; an admin sees the community categories only",
   )
   .action(async (options: { user?: string }) => {
-    if (!isAuthenticated()) {
-      console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
 
     const spinner = ora("Fetching email preferences...").start();
     try {
@@ -8779,10 +8767,7 @@ emailPrefsCommand
       all?: string;
       user?: string;
     }) => {
-      if (!isAuthenticated()) {
-        console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-        process.exit(1);
-      }
+      if (!requireAuth()) return;
 
       if (options.announcements !== undefined) {
         console.error(
@@ -8906,10 +8891,7 @@ noticeCommand
   .command("list")
   .description("List all notices (including expired)")
   .action(async () => {
-    if (!isAuthenticated()) {
-      console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
 
     const spinner = ora("Fetching notices...").start();
     try {
@@ -8973,10 +8955,7 @@ noticeCommand
       scope: string;
       expires?: string;
     }) => {
-      if (!isAuthenticated()) {
-        console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-        process.exit(1);
-      }
+      if (!requireAuth()) return;
 
       // `info` stays accepted (the API normalizes it to `tip`, #1025) so
       // existing scripts don't break, but it isn't advertised in --help.
@@ -9018,10 +8997,7 @@ noticeCommand
   .option(YES_OPTION, YES_DESCRIPTION)
   .option(NO_OPTION, NO_DESCRIPTION)
   .action(async (idStr: string, options: ConfirmOptions) => {
-    if (!isAuthenticated()) {
-      console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
 
     const id = Number.parseInt(idStr, 10);
     if (Number.isNaN(id)) {
@@ -9230,10 +9206,7 @@ adminCommand
       yes?: boolean;
       no?: boolean;
     }) => {
-      if (!isAuthenticated()) {
-        console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-        process.exit(1);
-      }
+      if (!requireAuth()) return;
 
       if (options.status !== undefined) {
         const id = Number(options.status);
