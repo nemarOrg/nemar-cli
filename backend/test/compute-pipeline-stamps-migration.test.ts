@@ -17,7 +17,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -938,10 +938,12 @@ describe("migration 0169 over rows that exist", () => {
   ];
 
   let started: Awaited<ReturnType<typeof preMigrationEngines>>;
-  beforeAll(async () => {
+  // Per test, like the block above: a describe's beforeAll runs before the file's beforeEach, so it
+  // would read the instance before the helper's probe has replaced a dead one.
+  beforeEach(async () => {
     started = await preMigrationEngines(RERUN_FILE, RERUN_SQL);
   }, 60_000);
-  afterAll(async () => {
+  afterEach(async () => {
     await started?.dispose();
   }, 30_000);
 
