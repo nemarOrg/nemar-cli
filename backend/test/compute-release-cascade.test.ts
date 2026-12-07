@@ -775,7 +775,8 @@ describe("the compute statements are in the SAME batch as the credential revocat
   // `finalizeRevocation` orders its batch BEFORE the status write precisely so that a failure leaves
   // the account `approved` and a retry reaches the cascade again; a second batch for compute, after
   // the first, that failed would leave the account's sessions revoked and its compute live, and the
-  // route's `User already revoked` would make that unrecoverable. So when ONE statement of the batch
+  // route's already-revoked path (which finishes only the work after this batch) would make that
+  // unrecoverable. So when ONE statement of the batch
   // aborts (here, the ledger refusing the release), NOTHING of the batch is written (sessions
   // included), and the retry ends both. Run on bun:sqlite and on Miniflare's D1, the engine `wrangler
   // --local` runs, whose batch is the transaction production relies on.

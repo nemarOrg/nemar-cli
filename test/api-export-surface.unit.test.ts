@@ -193,6 +193,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "publishZarrCatalog",
     "putMailAvailability",
     "putMailQueue",
+    "readRevokeFailure",
     "reconcileCollaborators",
     "recordDispatchLease",
     "recordingStatsSweep",
@@ -362,6 +363,7 @@ const POST_SPLIT_ADDITIONS = [
   "NOTICE_LEVELS", // #1025, notice level vocabulary
   "approveUserById", // #1012, id-keyed approve for web/ORCID accounts
   "revokeUserById", // #1274, ADR 0040: id-keyed revoke, the approve twin's eraser
+  "readRevokeFailure", // #2929: what a refused revoke left, read from its 500 body
   "verifyUserById", // ADR 0103: owner force verify, POST /admin/users/by-id/:id/verify
   "backfillUsernames", // #1253, epic #1250: POST /admin/users/backfill-usernames
   "checkOrcidName", // #1255, epic #1250: GET /auth/orcid-name pre-signup lookup

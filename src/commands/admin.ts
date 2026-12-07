@@ -190,6 +190,7 @@ import {
   neurobagelRegenerate,
   neurobagelVerify,
   publishZarrCatalog,
+  readRevokeFailure,
   reconcileCollaborators,
   recordingStatsSweep,
   recordingStatsSweepReset,
@@ -1284,7 +1285,9 @@ adminUsersCommand
     console.log("  1. Invalidate all API keys for this user");
     console.log("  2. Remove them from datasets they have access to");
     console.log("  3. Revoke upload access, if they hold it");
-    console.log("  4. Send them a notification email");
+    console.log(
+      "  4. Send them a notification email (once: a repeat sends it only if the first revoke never did)",
+    );
     console.log();
 
     const result = await confirmWithInput(
@@ -1301,16 +1304,71 @@ adminUsersCommand
 
     try {
       const res = await (username ? revokeUser(username) : revokeUserById(userId));
-      spinner.succeed(`Revoked access for ${label}`);
+      // A repeat of a revoke finishes what the first one left (#2929); the server's sentence says
+      // what is true after it ran, so it is printed rather than "Revoked access".
+      if (res.already_revoked) {
+        spinner.succeed(plain(res.message ?? `${label} was already revoked`));
+      } else {
+        spinner.succeed(`Revoked access for ${label}`);
+      }
+      printOwedRemovals(res);
       // A 207: the account IS revoked and its IAM user could not be fully cleaned up. The server
       // stored one record of what is left; print its id and where the open records are listed.
       if (res.iam_cleanup !== undefined) printIamCleanupPending(res);
     } catch (error) {
-      handleCommandError(error, spinner, "Failed to revoke user", {
+      // Exit 1: a revoke that did not finish is a failure, even on an account that IS revoked.
+      failWith(error, spinner, "Failed to revoke user", {
         404: "User not found",
       });
+      // A 500 after the revocation committed: the account IS revoked, and the body names what is
+      // left and any IAM cleanup still pending. Revoking again finishes the rest.
+      const failure = readRevokeFailure(error);
+      if (failure) {
+        printRevokeLeft(failure);
+        printOwedRemovals(failure);
+        if (failure.iam_cleanup !== undefined) printIamCleanupPending(failure);
+      }
     }
   });
+
+/** Repositories whose GitHub removal a revoke could not finish; revoking again retries them. */
+function printOwedRemovals(res: RevokeUserResponse): void {
+  if (res.owed === undefined) return;
+  if (res.owed === null) {
+    console.log(
+      chalk.yellow("  The GitHub removals still owed could not be read from the answer."),
+    );
+    return;
+  }
+  if (res.owed.length === 0) return;
+  const still =
+    res.owed.length === 1 ? "1 GitHub removal is" : `${res.owed.length} GitHub removals are`;
+  console.log(
+    chalk.yellow(
+      `  ${still} still owed; the daily owed-removals job retries them, and so does revoking again:`,
+    ),
+  );
+  for (const o of res.owed) console.log(`    ${plain(o.repo)}  (${plain(o.reason)})`);
+}
+
+/** What a failed revoke left recorded, when its answer says. */
+function printRevokeLeft(res: RevokeUserResponse): void {
+  if (res.left === undefined) return;
+  if (res.left === null) {
+    console.log(chalk.yellow("  The server could not count what is left."));
+    return;
+  }
+  if (res.left === "unreadable") {
+    console.log(chalk.yellow("  What is left could not be read from the answer."));
+    return;
+  }
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  console.log(
+    chalk.yellow(
+      `  Still recorded: ${count(res.left.dataset_collaborators, "collaborator grant", "collaborator grants")}, ${count(res.left.s3_permissions, "upload permission", "upload permissions")}, ${count(res.left.github_removals_owed ?? 0, "GitHub removal", "GitHub removals")} owed`,
+    ),
+  );
+}
 
 /** The IAM half of a revoke that answered 207. */
 function printIamCleanupPending(res: RevokeUserResponse): void {

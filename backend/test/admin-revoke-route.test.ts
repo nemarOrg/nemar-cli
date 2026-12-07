@@ -134,14 +134,32 @@ describe("POST /admin/revoke/:username (real route)", () => {
     expect(targetRow().service_access).toBe(0);
   });
 
-  test("a second revoke on an already-revoked user 409s and does not touch service_access again", async () => {
+  test("a second revoke on an already-revoked user finishes what is left (nothing here) and writes no second user_revoked row", async () => {
     seedTarget({ serviceAccess: 1 });
     const first = await post("revoketarget");
     expect(first.status).toBe(200);
     expect(targetRow().service_access).toBe(0);
+    const revokedAt = targetRow().revoked_at;
 
+    // #2929: a repeat is how a revocation that stopped half way is finished, so it is not refused.
     const second = await post("revoketarget");
-    expect(second.status).toBe(409);
+    expect(second.status).toBe(200);
+    expect(await second.json()).toMatchObject({
+      already_revoked: true,
+      user: { status: "revoked" },
+      remained: { dataset_collaborators: 0, s3_permissions: 0, github_removals_owed: 0 },
+      removed: { dataset_collaborators: 0, s3_permissions: 0 },
+      email_sent: false,
+    });
+    // The revocation itself is not written again.
+    expect(targetRow().revoked_at).toBe(revokedAt);
+    const actions = db
+      .query<{ action: string }, []>(
+        "SELECT action FROM audit_log WHERE action LIKE 'user_revoke%' ORDER BY id",
+      )
+      .all()
+      .map((r) => r.action);
+    expect(actions).toEqual(["user_revoked", "user_revoke_finished"]);
   });
 
   test("404s for an unknown username, leaving no row to check", async () => {
@@ -261,10 +279,12 @@ describe("POST /admin/revoke/by-id/:id (real route)", () => {
     expect(admin?.status).toBe("approved");
   });
 
-  test("409s on a second revoke, 404s on an unknown id, 400s on a bad one", async () => {
+  test("a second revoke answers already_revoked, 404s on an unknown id, 400s on a bad one", async () => {
     const id = seedWebTarget("webtwice@example.org");
     expect((await postPath(`/admin/revoke/by-id/${id}`)).status).toBe(200);
-    expect((await postPath(`/admin/revoke/by-id/${id}`)).status).toBe(409);
+    const again = await postPath(`/admin/revoke/by-id/${id}`);
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as { already_revoked?: boolean }).already_revoked).toBe(true);
     expect((await postPath("/admin/revoke/by-id/99999")).status).toBe(404);
     expect((await postPath("/admin/revoke/by-id/nope")).status).toBe(400);
     expect((await postPath("/admin/revoke/by-id/-1")).status).toBe(400);

@@ -20,6 +20,12 @@ import {
   collaboratorReconcileResponseSchema,
 } from "../../../shared/contract/collaborators.js";
 import {
+  type GithubRemovalStillOwed,
+  type RevokeAccessCounts,
+  githubRemovalStillOwedSchema,
+  revokeAccessCountsSchema,
+} from "../../../shared/contract/github-removals.js";
+import {
   type IamCleanupListResponse,
   type IamCleanupResolveResponse,
   type IamCleanupRevokePending,
@@ -254,21 +260,66 @@ export interface RevokeUserResponse {
   warning?: string;
   security_impact?: string;
   iam_cleanup?: IamCleanupRevokePending | null;
+  /**
+   * The account was already revoked: this revoke ran what was left of the revocation (#2929) and
+   * `message` says what is true after it.
+   */
+  already_revoked?: boolean;
+  /**
+   * What a repeat found before it ran, and the rows it deleted. Each count field is absent when the
+   * answer has none, null when the server sent null (it could not count, or deleted nothing because
+   * the batch failed), and "unreadable" when what it sent does not parse.
+   */
+  remained?: RevokeAccessCounts | null | "unreadable";
+  removed?: RevokeAccessCounts | null | "unreadable";
+  /** What a failed revoke left recorded (the 500 of a failed dataset-grant batch). */
+  left?: RevokeAccessCounts | null | "unreadable";
+  /** Repositories still owed on GitHub. Absent when nothing is; null when present and unreadable. */
+  owed?: GithubRemovalStillOwed[] | null;
+  email_sent?: boolean;
 }
 
-/** Read a revoke's answer; only `iam_cleanup` is checked against a schema. */
+/** Read a revoke's answer (a success or the body of a refusal); every structured field is parsed. */
 function readRevokeResponse(raw: Record<string, unknown>): RevokeUserResponse {
   const text = (key: string) => (typeof raw[key] === "string" ? (raw[key] as string) : undefined);
+  const flag = (key: string) => (typeof raw[key] === "boolean" ? (raw[key] as boolean) : undefined);
+  const counts = (key: string) => {
+    if (raw[key] === undefined) return undefined;
+    if (raw[key] === null) return null;
+    const parsed = revokeAccessCountsSchema.safeParse(raw[key]);
+    return parsed.success ? parsed.data : ("unreadable" as const);
+  };
   const res: RevokeUserResponse = {
     message: text("message"),
     warning: text("warning"),
     security_impact: text("security_impact"),
+    already_revoked: flag("already_revoked"),
+    remained: counts("remained"),
+    removed: counts("removed"),
+    left: counts("left"),
+    email_sent: flag("email_sent"),
   };
+  if (raw.owed !== undefined) {
+    const parsed = githubRemovalStillOwedSchema.array().safeParse(raw.owed);
+    res.owed = parsed.success ? parsed.data : null;
+  }
   if (raw.iam_cleanup !== undefined) {
     const parsed = iamCleanupRevokePendingSchema.safeParse(raw.iam_cleanup);
     res.iam_cleanup = parsed.success ? parsed.data : null;
   }
   return res;
+}
+
+/**
+ * What a refused revoke's body says, when it says anything structured: the 500 of a failed
+ * dataset-grant batch names what is left and any IAM cleanup still pending. Null for any other
+ * error.
+ */
+export function readRevokeFailure(error: unknown): RevokeUserResponse | null {
+  if (!(error instanceof ApiError)) return null;
+  const body = error.rawBody;
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+  return readRevokeResponse(body as Record<string, unknown>);
 }
 
 /**
