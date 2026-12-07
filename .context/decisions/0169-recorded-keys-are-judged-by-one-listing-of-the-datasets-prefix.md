@@ -1,7 +1,8 @@
 # ADR 0169: Recorded keys are judged by one listing of the dataset's prefix
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-06
+**Accepted:** 2026-12-06
 **Owner:** Seyed Yahya Shirazi
 
 Issues #941 and #1934, epic #2911 (card S1, pull request #2953).
