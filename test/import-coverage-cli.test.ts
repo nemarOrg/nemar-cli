@@ -157,7 +157,7 @@ describe("nemar admin import coverage: auth", () => {
     const server = startCaptureServer(HEALTHY);
     try {
       const result = await runCli(["admin", "import", "coverage"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();

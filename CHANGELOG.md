@@ -13,6 +13,63 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+**What a script can observe.**
+Three changes reach a script's exit status, and one its standard output, all from the deposit-path epic (#2911):
+
+- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` on standard error; earlier releases printed a similar message and, from most of these commands, exited 0.
+  `nemar sandbox` also exits 1 when its prerequisite check fails or `gh` is not signed in.
+  It now also exits 1 when any later training step fails (creating the dataset, setting up the repository or the S3 remote, copying the data, pushing, finalizing), and when GitHub refuses the git-annex branch, where it printed "Pushed to GitHub (with warning)" and went on to mark training complete (#2919).
+  `nemar auth status` still exits 0 (#2918).
+- `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: before the commit, when the upload credentials fail with anything but a 403 or `nemar-s3` cannot be set up (no commit is made); after it, on a failed data copy, a failed size check, or a git-annex branch GitHub refused after the data was copied (#2944).
+  A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
+- An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
+- Every command that stops through the shared signed-out check now prints `Error: Not authenticated` and its `nemar auth login` line on standard error in every mode, not only under `--json`, so `nemar ... > file` no longer writes the error into the file; exit codes are unchanged (#2923). `nemar auth keys`, `nemar auth request-upload-access`, `nemar auth profile set-*`, `verify-email` and `orcid`, `nemar auth mail` and `nemar dataset list --mine` now use that check, so their signed-out wording changes to those two lines. The signed-out stops that keep a sentence of their own now write it to standard error too, with exit codes unchanged: `nemar dataset get` in a clone from an authenticated data host or on a private dataset, `nemar dataset clone` of a private dataset or with `--host`, `nemar auth profile` (which still exits 0), and the API client's own `Not authenticated` refusal wherever it reaches the shared error report; the refusals the service answers with (`nemar dataset get` and `nemar dataset clone` on a dataset it will not show, a failed download-credentials request in `nemar dataset get`, and a data host that does not accept the key) now go to standard error as well, and so do the two lines `nemar dataset clone --host` prints after a data host gave no usable answer (`Could not get an answer from ...` and `Error: Dataset ... not found on ...`); `nemar admin mail` without `--json` now says the shared check's two lines, and keeps its JSON object under `--json` (#2968).
+
+### Added
+
+- **The release workflow can sign the processing host's deploy tag (ADR 0166, proposed; amends ADR 0154; asked for by the owner on 2026-12-06).**
+  A new workflow, `sign-deploy-tag.yml`, starts when auto-tag completes on `main` and runs `scripts/ci/sign-deploy-tag.sh`, which signs `deploy/vX.Y.Z` on `vX.Y.Z^{commit}` with a dedicated SSH key, checks the tag the way the host does and pushes that one ref, never forced.
+  Nothing changes until the owner has done two things by hand: stored the key as the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment (restricted to `main` first, which `scripts/ci/check-deploy-signing-environment.sh` reads back before anything is stored, with the public half in the repository variable `DEPLOY_SIGNING_PUBKEY`), and added the key's line to the host's anchor; the commands are in `.rules/release-and-repull.md`.
+  Without the secret the run is green with a notice and the owner signs by hand as before.
+  It signs only a stable release whose tag is on origin, whose commit is on `main` with the same version in `package.json`, and whose version is above every well-formed deploy tag on origin (a version field is at most nine digits); staging `deploy-dev/` tags and rollbacks stay the owner's.
+  A deploy tag already on origin is never replaced: an SSH-signed tag object naming the release's commit is a green notice that says whether the CI key or another key signed it, and a name taken any other way (another commit, lightweight, unsigned, a tag of a tag) is a red run, since the host would never get that release.
+  One well-formed higher deploy tag on origin makes every later run red until the owner clears it.
+  The secret without the variable, a key `ssh-keygen` cannot read, or a tag that does not verify is a red run and nothing is pushed.
+  What this gives up, stated in the ADR with the measurements behind it: no review is enforced on `main`, so the CI signature means "someone who can push to `main` and push tags did this", not "the owner looked"; any push to `main` that changes the version in `package.json` is a release that reaches the host; a forged higher version raises the host's floor until the owner clears it; and a change to the workflow or script on `main`, or an administrator editing the environment, can use the key.
+  Deploy tags can no longer be updated or deleted while the tag ruleset `keep-deploy-tags` is active (created 2026-12-06); release tags `v*` have no ruleset.
+  The host's verification is unchanged; two of its messages no longer say that only the owner signs, and its tests now cover an anchor with two signers, the removal of one, and a refused tag replaced on origin under the same name.
+
+### Changed
+
+- **An upload or a push checks every annexed file's size at the S3 remote before it completes (#2924, #2940, #2953; #1934, #941).**
+  The copy lists the dataset's own prefix once before it copies, and a file the location log records at the remote that the listing shows at another size, or not at all, is withdrawn from the log and sent again, once per run.
+  If the run sent anything, the prefix is listed again after the copy; a file still not there at the size its annex key declares fails the run with `S3 upload failed the size check:` (`S3 push failed` from `nemar dataset push` and `update`), names the file with both sizes, or as not at the remote, says that a re-run lists, withdraws and sends it once more, and asks the person to write to support@nemar.org if the same file fails again.
+  Nothing is pushed to GitHub after a failed size check, and a push that stopped after it sent or recorded anything no longer offers `nemar dataset push --no-s3`.
+  After the remote is set up, the copy asks S3 only for object writes and `ListObjectsV2` of `<id>/objects/`, plus, once per clone when git-annex has not verified `nemar-s3`, a `ListObjectsV2` of `<id>/objects/annex-uuid` (`max-keys=1`) and a `GetObject` of that marker, all inside the dataset's prefix: no `HeadObject`, no `git annex copy` without `--fast`, no `fsck --from`; whether a recorded key is at the remote is decided by that one listing (ADR 0169, "Recorded keys are judged by one listing of the dataset's prefix", which replaces ADR 0094's check of recorded files and leaves its save-step skip standing).
+  A credential that may list only its own prefix is then enough for every upload and push after set-up; narrowing the session policy is ADR 0165 ("Session credentials list only their own prefix", proposed, the owner's decision), and this release does not change it.
+  The only skip is the six-hour size-check stamp, for an upload with nothing to copy; the recorded-check stamp is retired.
+  A push with AWS credentials from the environment rather than NEMAR's says that object sizes were NOT checked, and why; it too copies with `--fast`, so a file whose record an earlier run withdrew is sent again, not recorded present from a `HEAD`.
+- **`nemar dataset update` copies through the push path and stops before the pull request on failure (#2944).**
+  It asks for upload credentials, sets up `nemar-s3`, checks NEMAR vouches for it and that it stores where NEMAR lists the dataset's objects, all before it creates the branch; a failure there exits 1 with no commit made.
+  A 403 on the credentials request (a contributor without write access) still opens the pull request, without the data.
+  After the commit, a failed copy or a refused branch or git-annex branch exits 1, keeps the update committed on its branch, and prints the `nemar dataset push --pr` command that finishes it, with the title and body saved in the git directory.
+- **The update banner names the update command for the installation (#2916).**
+  `bun install -g nemar-cli@latest`, `npm install -g nemar-cli@latest` or `bunx nemar-cli@latest`, declared once in `shared/cli-update.ts` and read by the CLI and the Worker; the old `bun update -g nemar-cli` stays inside the caret range Bun recorded and never crosses a minor version.
+
+### Fixed
+
+- **A refused git-annex branch fails the upload's push step (#2917).**
+  `Main branch pushed, but the git-annex branch was not` now stops the upload with exit 1 and no stamp, so a re-run pushes the branch; a resumed upload checks that a branch an earlier run pushed is still on GitHub.
+- **A corrupt `config.json` is reported before any command runs (#2914).**
+  The two lines name the file, what is wrong with it, and how to move it aside; every command but `nemar doctor` and `nemar completion bash|zsh|fish` exits 1, and no command reports it as a network failure any more.
+- **A file that outlasts a credential lease is named (#2943).**
+  After two refusals with nothing delivered, the copy names the largest pending file with its size.
+  Only when the refusal came in the last tenth of the lease does it say the file outlasted the lease, with the lease length (`The upload credential expired during the copy twice in a row with no file delivered`).
+  An earlier refusal says how far into the lease it came, with the lease length (`refused 3 min into a 2 h lease`), and asks for the clock to be checked; credentials expired on arrival point to the clock, and a lease with no stated expiration is called of unknown length.
+  The credentials line states the lease (`Upload credentials received (expires in 2 h)`).
+
 ## 0.10.72 - 2026-12-06
 
 **Deploy note.**

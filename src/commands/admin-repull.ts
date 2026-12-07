@@ -161,7 +161,7 @@ repullCommand
       }
       const json = options.json === true;
       const out = say(json);
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (!/^[a-z]{2}\d{6}$/.test(datasetId)) {
         failMessage(`"${datasetId}" is not a dataset id (like on004362).`, {
           json,
@@ -413,7 +413,7 @@ repullCommand
         markUsageExit();
         return;
       }
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       try {
         const { row, stoppedAt } = await executeRepull({
           planPath: planFile,

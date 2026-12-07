@@ -44,7 +44,7 @@ export const autoCommand = new Command("auto")
   .addHelpText("after", AUTO_HELP)
   .action(async (options: { json?: boolean }) => {
     const json = options.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     let view: AutoView;
     try {
       view = await readAuto();

@@ -224,10 +224,13 @@ describe("nemar auth profile", () => {
     expect(`${result.stdout}${result.stderr}`).toContain("Could not fetch your profile");
   });
 
-  test("an unauthenticated config says how to authenticate", async () => {
+  test("an unauthenticated config says how to authenticate, on standard error", async () => {
     const result = await runCli(["auth", "profile"], "http://127.0.0.1:1");
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("Not authenticated");
-    expect(result.stdout).toContain("nemar auth login");
+    // Standard error like every signed-out stop (#2968); the exit code stays 0.
+    expect(result.stdout).not.toContain("Not authenticated");
+    expect(result.stdout).not.toContain("nemar auth login");
+    expect(result.stderr).toContain("Not authenticated");
+    expect(result.stderr).toContain("nemar auth login");
   });
 });

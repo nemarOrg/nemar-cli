@@ -12,7 +12,7 @@ import {
   type UploadProgress,
   initUploadProgress,
   isStepCompleted,
-  markRecordedChecked,
+  markSizeChecked,
   markStepCompleted,
   readUploadProgress,
   retainTrackingAfterSuccess,
@@ -29,6 +29,8 @@ import {
 } from "../src/lib/upload/transfer";
 import { type DatasetInfo, ok } from "../src/lib/upload/types";
 import {
+  directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -59,7 +61,11 @@ function directoryRemote(dir: string): OpenRemote {
   return async () => {
     const has = await run(["git", "config", "--get", `remote.${S3_REMOTE_NAME}.annex-uuid`], dir);
     if (has.exitCode !== 0) await initDirectoryRemote(scratch.root, dir, S3_REMOTE_NAME);
-    return ok({ remoteIdentity: `directory:${dir}:${S3_REMOTE_NAME}` });
+    return ok({
+      remoteIdentity: `directory:${dir}:${S3_REMOTE_NAME}`,
+      inventory: directoryInventory(dir, S3_REMOTE_NAME),
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
+    });
   };
 }
 
@@ -122,7 +128,7 @@ describe("a re-run after success does not re-track (#2141)", () => {
     expect(kept).not.toBeNull();
     expect(kept.completed_steps).toEqual(["tracking"]);
     expect(Object.values(kept.files).every((f) => f.status === "uploaded")).toBe(true);
-    expect(kept.remote_checked_at).toBeUndefined();
+    expect(kept.size_checked_at).toBeUndefined();
 
     const log2 = join(scratch.root, "add-2.log");
     const second = await runOnce(dir, log2);
@@ -220,13 +226,13 @@ describe("a re-run after success does not re-track (#2141)", () => {
     ] as const) {
       markStepCompleted(p, s);
     }
-    markRecordedChecked(p, 1, "f");
+    markSizeChecked(p, 1, "f");
     writeUploadProgress(dir, p);
     expect(retainTrackingAfterSuccess(dir)).toBe(true);
     const kept = readUploadProgress(dir) as UploadProgress;
     expect(kept.completed_steps).toEqual(["tracking"]);
     expect(kept.files["a.edf"]).toMatchObject({ size: 1, mtimeMs: 5 });
-    expect(kept.remote_checked_fingerprint).toBeUndefined();
+    expect(kept.size_checked_fingerprint).toBeUndefined();
   });
 
   test("no progress file: nothing is written", () => {

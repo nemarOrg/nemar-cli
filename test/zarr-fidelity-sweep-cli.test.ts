@@ -144,7 +144,8 @@ describe("nemar admin fleet sweep zarr-fidelity: auth", () => {
     const server = startCaptureServer(VERIFIED_RESPONSE);
     try {
       const result = await runCli(["admin", "fleet", "sweep", "zarr-fidelity"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
+      expect(result.stdout).toBe("");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();

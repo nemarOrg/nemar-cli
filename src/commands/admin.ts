@@ -243,7 +243,7 @@ import {
   listAdminNotices,
 } from "../lib/api/notices.js";
 import { addApplyOption } from "../lib/apply-flag.js";
-import { getConfig, isAuthenticated } from "../lib/config.js";
+import { getConfig } from "../lib/config.js";
 import {
   type ConfirmOptions,
   NO_DESCRIPTION,
@@ -355,15 +355,11 @@ Examples:
   );
 
 /**
- * Check authentication and show error if not authenticated
+ * Check authentication: when nobody is signed in, say so on standard error and set exit code 1
+ * (`requireSignedIn`), so standard output stays empty for whatever parses it.
  */
 function requireAuth(): boolean {
-  if (!isAuthenticated()) {
-    console.log(chalk.red("Error: Not authenticated"));
-    console.log(chalk.dim("  Run 'nemar auth login' first"));
-    return false;
-  }
-  return true;
+  return requireSignedIn();
 }
 
 // ============================================================================
@@ -1765,22 +1761,14 @@ Pass several paths at once: they share one documentation session, which is
 both faster and easier on the rate limit than one command per page.`,
   )
   .action(async (paths: string[], options: { headers: boolean }) => {
-    // NOT the shared `requireAuth()` / `handleCommandError()` pair every other
-    // command in this file uses, and the difference is the point. Both write
-    // their message with `console.log`, i.e. to STDOUT, and `requireAuth`
-    // returns false without setting an exit code. For a command whose whole
-    // contract is "the page goes to stdout", that combination is the worst
-    // available: `nemar admin docs x > page.md` with no credentials exited 0
-    // and wrote the words "Error: Not authenticated" into page.md, where the
-    // caller -- a script or an agent, by design -- would then read them as
-    // documentation. Found in review of #1384. Everything below reports to
-    // stderr and sets an exit code; stdout carries pages and nothing else.
-    if (!isAuthenticated()) {
-      console.error(chalk.red("Error: Not authenticated"));
-      console.error(chalk.dim("  Run 'nemar auth login' first"));
-      process.exitCode = 1;
-      return;
-    }
+    // NOT the shared `handleCommandError()` every other command in this file
+    // uses: it writes to STDOUT. For a command whose whole contract is "the
+    // page goes to stdout", `nemar admin docs x > page.md` would write an
+    // error into page.md, where the caller -- a script or an agent, by
+    // design -- would then read it as documentation. Found in review of #1384.
+    // Everything below reports to stderr and sets an exit code; stdout carries
+    // pages and nothing else. `requireSignedIn` writes to stderr (#2923).
+    if (!requireSignedIn()) return;
 
     const spinner = ora({
       text: paths.length === 1 ? "Fetching documentation..." : `Fetching ${paths.length} pages...`,
@@ -5625,10 +5613,7 @@ fleetCommand
   .option("--limit <n>", "Max repos to scan (default 25, max 50)", "25")
   .option("--json", "Output raw JSON")
   .action(async (options) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
     if (options.visibility && !["public", "private"].includes(options.visibility)) {
       console.log(chalk.red("Error: --visibility must be public or private"));
       process.exit(1);
@@ -5693,10 +5678,7 @@ fleetCommand
   .option("--limit <n>", "Bulk: max repos (default 25, max 50)", "25")
   .option("--json", "Output raw JSON")
   .action(async (datasetId, options) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
     if (!datasetId && !options.all) {
       console.log(chalk.red("Error: provide a dataset-id or use --all"));
       process.exit(1);
@@ -5907,7 +5889,7 @@ Examples:
       },
     ) => {
       const json = Boolean(options.json);
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       const refuse = (message: string, hint?: string) =>
         failMessage(message, { json, answered: true, hint });
 
@@ -6116,10 +6098,7 @@ fleetCommand
   .option("--limit <n>", "Max repos for --all/--prefix (default 25)", "25")
   .option("--json", "Output raw JSON")
   .action(async (datasetId, options) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
     const isBulk = Boolean(options.all || (!datasetId && options.prefix));
     if (!datasetId && !isBulk) {
       console.log(chalk.red("Error: provide a dataset-id, or --all/--prefix"));
@@ -8820,10 +8799,7 @@ emailPrefsCommand
     "(owner or admin) show another user's preferences; an admin sees the community categories only",
   )
   .action(async (options: { user?: string }) => {
-    if (!isAuthenticated()) {
-      console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
 
     const spinner = ora("Fetching email preferences...").start();
     try {
@@ -8901,10 +8877,7 @@ emailPrefsCommand
       all?: string;
       user?: string;
     }) => {
-      if (!isAuthenticated()) {
-        console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-        process.exit(1);
-      }
+      if (!requireAuth()) return;
 
       if (options.announcements !== undefined) {
         console.error(
@@ -9028,10 +9001,7 @@ noticeCommand
   .command("list")
   .description("List all notices (including expired)")
   .action(async () => {
-    if (!isAuthenticated()) {
-      console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
 
     const spinner = ora("Fetching notices...").start();
     try {
@@ -9095,10 +9065,7 @@ noticeCommand
       scope: string;
       expires?: string;
     }) => {
-      if (!isAuthenticated()) {
-        console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-        process.exit(1);
-      }
+      if (!requireAuth()) return;
 
       // `info` stays accepted (the API normalizes it to `tip`, #1025) so
       // existing scripts don't break, but it isn't advertised in --help.
@@ -9140,10 +9107,7 @@ noticeCommand
   .option(YES_OPTION, YES_DESCRIPTION)
   .option(NO_OPTION, NO_DESCRIPTION)
   .action(async (idStr: string, options: ConfirmOptions) => {
-    if (!isAuthenticated()) {
-      console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-      process.exit(1);
-    }
+    if (!requireAuth()) return;
 
     const id = Number.parseInt(idStr, 10);
     if (Number.isNaN(id)) {
@@ -9352,10 +9316,7 @@ adminCommand
       yes?: boolean;
       no?: boolean;
     }) => {
-      if (!isAuthenticated()) {
-        console.error(chalk.red("Not authenticated. Run: nemar auth login"));
-        process.exit(1);
-      }
+      if (!requireAuth()) return;
 
       if (options.status !== undefined) {
         const id = Number(options.status);

@@ -18,7 +18,7 @@ import chalk from "chalk";
 import type { Ora } from "ora";
 import { accountCopy } from "../../shared/contract/account-copy.js";
 import { PUBLICATION_DATASET_ID_RE } from "../../shared/publication-limits.js";
-import { ApiError, errorDetail } from "./api/errors.js";
+import { ApiError, NotAuthenticatedError, errorDetail } from "./api/errors.js";
 import { reviewErrorCode } from "./api/publish.js";
 import { isAuthenticated } from "./config.js";
 import { markReportedExit, unmarkReportedExit } from "./debug-log.js";
@@ -66,8 +66,12 @@ function report(
   spinner: Ora | null,
   defaultMsg: string,
   hints: Record<number, string> | undefined,
-  out: Sink,
+  callerSink: Sink,
 ): void {
+  // Nobody is signed in: the client refused before sending anything. Standard error in every
+  // mode, like the shared check (`requireSignedIn`), so `nemar ... > file` never writes it into
+  // the file (#2968). Every other error keeps the sink its caller chose.
+  const out = error instanceof NotAuthenticatedError ? say(true) : callerSink;
   if (error instanceof ApiError) {
     const reasonHint = error.blockReason ? BLOCK_REASON_HINTS[error.blockReason] : undefined;
     const hint =
@@ -194,16 +198,16 @@ export function checkedAfterDatasetId(raw: string, json?: boolean): string | nul
 }
 
 /**
- * Check authentication: when nobody is signed in, say so (on standard error under `--json`), set
- * the exit code to 1 and return false so the caller can `return`. A command that is not signed in
- * has done nothing, and a script has to be able to tell. The message already says what to do, so
- * the bug-report hint is suppressed.
+ * Check authentication: when nobody is signed in, say so on standard error, set the exit code to 1
+ * and return false so the caller can `return`. A command that is not signed in has done nothing,
+ * and a script has to be able to tell. The error goes to standard error in every mode, not only
+ * under `--json`, so `nemar ... > file` never writes it into the file (#2923). The message already
+ * says what to do, so the bug-report hint is suppressed.
  */
-export function requireSignedIn(json?: boolean): boolean {
+export function requireSignedIn(): boolean {
   if (isAuthenticated()) return true;
-  const out = say(json);
-  out(chalk.red("Error: Not authenticated"));
-  out(chalk.dim("  Run 'nemar auth login' first"));
+  console.error(chalk.red("Error: Not authenticated"));
+  console.error(chalk.dim("  Run 'nemar auth login' first"));
   process.exitCode = 1;
   markReportedExit();
   return false;

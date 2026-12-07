@@ -4,8 +4,9 @@
  * CI TIER: unit-pure. Hermetic: the CLI is spawned with an environment built from nothing.
  *
  * Real git and git-annex: the dataset is an unlocked adjusted-branch repository built by the
- * production init path, `origin` is a local bare repository, and the data remote is git-annex's
- * own `directory` special remote named nemar-s3. The CLI runs as a subprocess
+ * production init path, `origin` is a local bare repository, and the data remote is a real S3
+ * special remote named nemar-s3 whose host is the repository's local S3 stand-in (the push lists
+ * the dataset's prefix there for its size check, #1934). The CLI runs as a subprocess
  * (`bun run src/index.ts dataset push`) with an environment built from nothing and an isolated
  * NEMAR_CONFIG_DIR whose account points at a local stand-in API (test/helpers/isolated-cli.ts);
  * nothing reaches NEMAR, S3 or GitHub.
@@ -14,41 +15,55 @@
  * origin URL is a name no real dataset has, and the stand-in is the one backend it can ask.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { spawn } from "bun";
 import { pushToGitHub } from "../src/lib/git-annex/clone-push";
 import { gitAnnexAdd } from "../src/lib/git-annex/init";
 import { S3_REMOTE_NAME } from "../src/lib/upload/transfer";
-import {
-  initDirectoryRemote,
-  makeScratch,
-  newDatasetRepo,
-  run,
-  writeFile,
-} from "./helpers/annex-repo";
+import { makeScratch, newDatasetRepo, run, writeFile } from "./helpers/annex-repo";
 import {
   type IsolatedCli,
   type RecordedRequest,
   startIsolatedCli,
   stripAnsi,
 } from "./helpers/isolated-cli";
+import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
 
 setDefaultTimeout(180_000);
 const scratch = makeScratch("nemar-push-cli");
 let bareCounter = 0;
 
+const REGION = "us-east-2";
+const BUCKET = "standin";
+const DUMMY_AWS = {
+  AWS_ACCESS_KEY_ID: "standin-not-a-key",
+  AWS_SECRET_ACCESS_KEY: "standin-not-a-secret",
+};
+let standin: S3Standin;
+
+/** When set, the stand-in API refuses upload credentials, so the push falls back to the environment's. */
+let refuseCredentials = false;
+
 /** The stand-in API: upload credentials for any dataset; everything else is a 500. */
 function answer(req: RecordedRequest): Response {
-  if (req.method === "POST" && /^\/datasets\/[^/]+\/upload-credentials$/.test(req.path)) {
+  const id = /^\/datasets\/([^/]+)\/upload-credentials$/.exec(req.path)?.[1];
+  if (req.method === "POST" && id && !refuseCredentials) {
     return Response.json({
       credentials: {
-        access_key_id: "standin-not-a-key",
-        secret_access_key: "standin-not-a-secret",
+        access_key_id: DUMMY_AWS.AWS_ACCESS_KEY_ID,
+        secret_access_key: DUMMY_AWS.AWS_SECRET_ACCESS_KEY,
         session_token: "standin-not-a-token",
         expiration: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
       },
-      s3: { bucket: "standin", region: "us-east-1", prefix: "standin" },
+      s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
     });
   }
   return Response.json({ error: "not stood in" }, { status: 500 });
@@ -60,9 +75,11 @@ beforeAll(async () => {
     throw new Error("git-annex is required for this test file");
   }
   cli = startIsolatedCli(answer);
+  standin = startS3Standin({ region: REGION });
 });
 afterAll(() => {
   cli?.stop();
+  standin?.stop();
   scratch.cleanup();
 });
 
@@ -111,21 +128,44 @@ async function dataset(name: string, files: string[]): Promise<{ repo: string; b
 }
 
 /**
- * Register the data remote. The marker key is what makes the command's S3-remote lookup
- * (`git config --get-regexp ^remote\..*\.annex-s3`) select this remote; git-annex reads only its
- * exact keys, so the remote stays a `directory` remote (an `annex-s3` key would make it S3).
+ * Register the data remote: a real S3 special remote at the local stand-in, under the prefix the
+ * backend names for the dataset id the command reads from `origin` (the bare repository's name).
+ * git-annex refuses a loopback host unless the repository allows it.
  */
-async function dataRemote(repo: string): Promise<string> {
-  const store = await initDirectoryRemote(scratch.root, repo, S3_REMOTE_NAME);
-  await must(["git", "config", `remote.${S3_REMOTE_NAME}.annex-s3-standin`, "true"], repo);
-  return store;
+async function dataRemote(repo: string, bare: string, fileprefix?: string): Promise<string> {
+  const id = basename(bare, ".git");
+  await must(["git", "config", "annex.security.allowed-ip-addresses", "127.0.0.1"], repo);
+  const init = await run(
+    [
+      "git",
+      "annex",
+      "initremote",
+      S3_REMOTE_NAME,
+      "type=S3",
+      "encryption=none",
+      `bucket=${BUCKET}`,
+      `fileprefix=${fileprefix ?? `${id}/objects/`}`,
+      `datacenter=${REGION}`,
+      "signature=v4",
+      "protocol=http",
+      "partsize=1GiB",
+      "host=127.0.0.1",
+      `port=${new URL(standin.url).port}`,
+      "requeststyle=path",
+    ],
+    repo,
+    { env: { ...(cli.env() as Record<string, string>), ...DUMMY_AWS } },
+  );
+  if (init.exitCode !== 0) throw new Error(`initremote failed: ${init.stderr}`);
+  return fileprefix ?? `${id}/objects/`;
 }
 
-async function push(repo: string, args: string[] = []) {
+async function push(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
   const proc = spawn({
     cmd: [process.execPath, "run", cli.entry, "dataset", "push", ...args],
     cwd: repo,
-    env: cli.env(),
+    // The size check's listing goes to the stand-in, never to Amazon.
+    env: cli.env({ NEMAR_TEST_S3_ENDPOINT: standin.url, ...extraEnv }),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -193,7 +233,7 @@ describe("nemar dataset push (entry point)", () => {
   test("copies data first: the pushed git-annex branch records every copy", async () => {
     const files = ["sub-01/a.edf", "sub-01/b.edf", "sub-02/c.edf"];
     const { repo, bare } = await dataset("copy-then-git", files);
-    await dataRemote(repo);
+    const prefix = await dataRemote(repo, bare);
     const uuid = await must(["git", "config", `remote.${S3_REMOTE_NAME}.annex-uuid`], repo);
 
     // A credential cached by an earlier run: the copy must not leave it (or its own) behind.
@@ -208,13 +248,17 @@ describe("nemar dataset push (entry point)", () => {
     // The renewing copy path ran with the stand-in's credentials.
     expect(cli.requests.some((q) => q.path.endsWith("/upload-credentials"))).toBe(true);
     expect(r.output).toContain(`all ${files.length} annexed file(s) recorded at ${S3_REMOTE_NAME}`);
+    // And each was compared with a listing of the dataset's own prefix: one before the copy, to
+    // reconcile the location log, and one after it, to decide.
+    expect(r.output).toContain(`${files.length} size-checked against a listing of the remote`);
+    expect(standin.calls("ListObjectsV2").filter((c) => c.key === prefix)).toHaveLength(2);
     expect(await recordedOnOrigin(bare, uuid)).toEqual([...files].sort());
     expect(existsSync(credsDir) ? readdirSync(credsDir) : []).toEqual([]);
   });
 
   test("a failed copy exits 1 and pushes no git: remote main unchanged", async () => {
     const { repo, bare } = await dataset("copy-fails", ["sub-01/a.edf"]);
-    const store = await dataRemote(repo);
+    const prefix = await dataRemote(repo, bare);
     // A first push that succeeds, so the remote has a main to keep.
     expect((await push(repo)).exitCode).toBe(0);
     const mainBefore = await refOid(bare, "refs/heads/main");
@@ -226,17 +270,149 @@ describe("nemar dataset push (entry point)", () => {
     if (!added.success) throw new Error(added.error);
     await must(["git", "commit", "-qm", "more data"], repo);
     // The data remote refuses writes: the copy of the new file fails.
-    chmodSync(store, 0o555);
+    standin.inject("PutObject", { status: 403, code: "AccessDenied" });
+    const listedBefore = standin.calls("ListObjectsV2").filter((c) => c.key === prefix).length;
     let r: Awaited<ReturnType<typeof push>>;
     try {
       r = await push(repo);
     } finally {
-      chmodSync(store, 0o755);
+      standin.clearFaults();
     }
+    // The listing before the copy is taken; a copy that failed is not followed by another.
+    expect(standin.calls("ListObjectsV2").filter((c) => c.key === prefix)).toHaveLength(
+      listedBefore + 1,
+    );
     expect(r.exitCode).toBe(1);
     expect(r.output).toContain("S3 push failed");
     expect(r.output).toContain("Nothing was pushed to GitHub");
+    // Nothing was sent or recorded, so pushing git alone is offered.
+    expect(r.output).toContain("push git alone with 'nemar dataset push --no-s3'");
     expect(await refOid(bare, "refs/heads/main")).toBe(mainBefore);
     expect(await refOid(bare, "refs/heads/git-annex")).toBe(annexBefore);
+  });
+
+  test("a copy that sent one file and failed on another never offers to push git alone", async () => {
+    const { repo, bare } = await dataset("copy-partly-fails", ["sub-01/a.edf"]);
+    const prefix = await dataRemote(repo, bare);
+    const uuid = await must(["git", "config", `remote.${S3_REMOTE_NAME}.annex-uuid`], repo);
+    expect((await push(repo)).exitCode).toBe(0);
+    const mainBefore = await refOid(bare, "refs/heads/main");
+
+    for (const p of ["sub-02/b.edf", "sub-02/c.edf"]) writeFile(repo, p, `${p}:`.padEnd(4000, "z"));
+    const added = await gitAnnexAdd(repo, ["sub-02/b.edf", "sub-02/c.edf"]);
+    if (!added.success) throw new Error(added.error);
+    await must(["git", "commit", "-qm", "two more"], repo);
+    const refused = `${prefix}${await must(["git", "annex", "lookupkey", "sub-02/c.edf"], repo)}`;
+    standin.inject("PutObject", { status: 403, code: "AccessDenied", key: refused });
+    let r: Awaited<ReturnType<typeof push>>;
+    try {
+      r = await push(repo);
+    } finally {
+      standin.clearFaults();
+    }
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain("S3 push failed");
+    // b.edf went out and is recorded at the remote, which no size check confirmed.
+    const recorded = await must(["git", "annex", "find", "--include", "*", "--in", uuid], repo);
+    expect(recorded.split("\n")).toContain("sub-02/b.edf");
+    expect(r.output).toContain("git must not be pushed on its own");
+    expect(r.output).not.toContain("--no-s3");
+    expect(await refOid(bare, "refs/heads/main")).toBe(mainBefore);
+  });
+
+  test("the environment-credential fallback sends a withdrawn wrong-size key again, never records it from a HEAD", async () => {
+    const { repo, bare } = await dataset("fallback-withdrawn", ["sub-01/a.edf"]);
+    const prefix = await dataRemote(repo, bare);
+    const uuid = await must(["git", "config", `remote.${S3_REMOTE_NAME}.annex-uuid`], repo);
+    expect((await push(repo)).exitCode).toBe(0);
+    const key = `${prefix}${await must(["git", "annex", "lookupkey", "sub-01/a.edf"], repo)}`;
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4000);
+
+    // The object is cut short behind the location log's back.
+    standin.putObject(BUCKET, key, new Uint8Array(1000));
+    // A push with NEMAR's credentials lists it, withdraws the record, and fails to send it again:
+    // the record stays withdrawn.
+    standin.inject("PutObject", { status: 403, code: "AccessDenied" });
+    try {
+      expect((await push(repo)).exitCode).toBe(1);
+    } finally {
+      standin.clearFaults();
+    }
+    const recorded = async () =>
+      (await must(["git", "annex", "find", "--include", "*", "--in", uuid], repo))
+        .split("\n")
+        .filter(Boolean);
+    expect(await recorded()).toEqual([]);
+    expect(standin.current(BUCKET, key)?.data.length).toBe(1000);
+
+    // No NEMAR credentials this time: the push copies with the environment's AWS keys.
+    refuseCredentials = true;
+    let r: Awaited<ReturnType<typeof push>>;
+    try {
+      r = await push(repo, [], DUMMY_AWS);
+    } finally {
+      refuseCredentials = false;
+    }
+    expect(r.output).toContain("Falling back to environment credentials");
+    expect(r.output).toContain("object sizes at the remote were NOT checked");
+    expect(r.exitCode).toBe(0);
+    // Recorded present only because it was sent: the short object was overwritten in full.
+    expect(await recorded()).toEqual(["sub-01/a.edf"]);
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4000);
+  });
+
+  test("a send whose location log cannot be read back never offers to push git alone", async () => {
+    const { repo, bare } = await dataset("log-unreadable", ["sub-01/a.edf"]);
+    const prefix = await dataRemote(repo, bare);
+    const uuid = await must(["git", "config", `remote.${S3_REMOTE_NAME}.annex-uuid`], repo);
+    expect((await push(repo)).exitCode).toBe(0);
+    const mainBefore = await refOid(bare, "refs/heads/main");
+
+    writeFile(repo, "sub-02/b.edf", "b:".padEnd(4000, "z"));
+    const added = await gitAnnexAdd(repo, ["sub-02/b.edf"]);
+    if (!added.success) throw new Error(added.error);
+    await must(["git", "commit", "-qm", "one more"], repo);
+    const key = `${prefix}${await must(["git", "annex", "lookupkey", "sub-02/b.edf"], repo)}`;
+    // As b.edf's object is written, git's index is cut short: the copy finishes and git-annex
+    // records it, and the read of the location log that follows fails, as a real damaged index
+    // makes it fail (git annex find lists paths through the index).
+    const index = join(repo, ".git", "index");
+    const saved = readFileSync(index);
+    standin.beforeOp(
+      "PutObject",
+      () => writeFileSync(index, saved.subarray(0, 12)),
+      standin.opCount("PutObject") + 1,
+    );
+    let r: Awaited<ReturnType<typeof push>>;
+    try {
+      r = await push(repo);
+    } finally {
+      writeFileSync(index, saved);
+    }
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain("Could not read the annex location log after copying");
+    // b.edf went out and git-annex recorded it, which no size check confirmed.
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4000);
+    const recorded = await must(["git", "annex", "find", "--include", "*", "--in", uuid], repo);
+    expect(recorded.split("\n")).toContain("sub-02/b.edf");
+    expect(r.output).toContain("git must not be pushed on its own");
+    expect(r.output).not.toContain("--no-s3");
+    expect(await refOid(bare, "refs/heads/main")).toBe(mainBefore);
+  });
+
+  test("a remote that stores elsewhere is refused before any copy, and the stop says nothing changed", async () => {
+    const { repo, bare } = await dataset("stores-elsewhere", ["sub-01/a.edf"]);
+    // The backend lists `<id>/objects/`; this remote stores under another dataset's prefix.
+    await dataRemote(repo, bare, "nm099900/objects/");
+    const putsBefore = standin.opCount("PutObject");
+    const r = await push(repo);
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain("nothing shows that the listing of");
+    expect(standin.opCount("PutObject")).toBe(putsBefore);
+    expect(r.output).toContain(
+      "this run sent nothing and changed nothing in the location log. Once the cause above is fixed, re-run 'nemar dataset push'.",
+    );
+    expect(r.output).not.toContain("records copies whose sizes at the remote were not checked");
+    expect(await refOid(bare, "refs/heads/main")).toBeNull();
   });
 });

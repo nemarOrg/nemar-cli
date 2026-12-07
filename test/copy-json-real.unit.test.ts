@@ -18,7 +18,6 @@ import { join } from "node:path";
 import { gitAnnexAdd } from "../src/lib/git-annex/init";
 import { redactCredentials } from "../src/lib/git-annex/run-command";
 import {
-  checkRemoteHolds,
   copyPathsToAnnexRemote,
   copyToAnnexRemote,
   extractCopyJsonError,
@@ -266,7 +265,7 @@ describe("credentials never reach what is printed", () => {
   });
 });
 
-describe("checkRemoteHolds: files whose content is not in this repository", () => {
+describe("copy over files whose content is not in this repository", () => {
   /** n files copied to the store, then every local copy of their content dropped. */
   async function droppedAfterCopy(name: string, n: number) {
     const repo = await newDatasetRepo(scratch.root, name);
@@ -282,8 +281,8 @@ describe("checkRemoteHolds: files whose content is not in this repository", () =
   }
 
   test("copy cannot check them: it exits 0 with no record and never contacts the remote", async () => {
-    // The premise that makes this function necessary, measured: with the remote's object
-    // gone, a copy over the path still exits 0 and reports nothing about it.
+    // Measured: with the remote's object gone, a copy over the path still exits 0 and reports
+    // nothing about it, so only a listing of the remote can say such a file is not there.
     const { repo, store, paths } = await droppedAfterCopy("copy-skips", 2);
     chmodTreeWritable(store);
     for (const entry of readdirSync(store))
@@ -292,90 +291,6 @@ describe("checkRemoteHolds: files whose content is not in this repository", () =
     expect(result.success).toBe(true);
     expect(result.filesCopied).toBe(0);
     expect(result.output).toBe("partial");
-  });
-
-  test("a file the remote holds is present, a file it lost is reported absent and the log is corrected", async () => {
-    const { repo, store, paths } = await droppedAfterCopy("fsck-finds-loss", 3);
-    const key = (await run(["git", "annex", "lookupkey", "--", paths[1]], repo)).stdout.trim();
-    chmodTreeWritable(store);
-    const victims = (readdirSync(store, { recursive: true }) as string[]).filter(
-      (e) => e.endsWith(`/${key}`) || e.endsWith(`/${key}/${key}`),
-    );
-    expect(victims.length).toBeGreaterThan(0);
-    for (const v of victims) rmSync(join(store, v), { recursive: true, force: true });
-    // The log still says all three are there.
-    expect((await run(["git", "annex", "find", "--not", "--in", "store"], repo)).stdout).toBe("");
-
-    const outcome = await checkRemoteHolds(repo, "store", paths, 2);
-
-    expect(outcome.success).toBe(true);
-    expect(outcome.present).toBe(2);
-    expect(outcome.absent.map((a) => a.file)).toEqual([paths[1]]);
-    // git-annex wrote the loss into the location log, where the next walk sees it.
-    expect(
-      (await run(["git", "annex", "find", "--not", "--in", "store"], repo)).stdout.trim(),
-    ).toBe(paths[1]);
-  });
-
-  test("a repository that wants two copies does not fail a file the remote holds", async () => {
-    // Guards --numcopies=1 --mincopies=1. fsck also enforces the repository's numcopies:
-    // with `git annex numcopies 2` and the one copy at the store it fails a file the store
-    // DOES hold ("Only 1 of 2 trustworthy copies exist"), and no re-run can help.
-    const { repo, paths } = await droppedAfterCopy("fsck-numcopies", 2);
-    expect((await run(["git", "annex", "numcopies", "2"], repo)).exitCode).toBe(0);
-    // The premise: a bare fsck over the same files does fail them.
-    const bare = await run(
-      ["git", "annex", "fsck", "--fast", "--from", "store", "--", ...paths],
-      repo,
-    );
-    expect(bare.exitCode).not.toBe(0);
-
-    const outcome = await checkRemoteHolds(repo, "store", paths, 2);
-
-    expect(outcome).toMatchObject({
-      success: true,
-      present: 2,
-      absent: [],
-      unanswered: [],
-      output: "understood",
-    });
-  });
-
-  test("a file name with an ESCAPE in it never reaches the reasons raw", async () => {
-    // Guards `clean`. git-annex echoes the name inside its messages ("** Based on the
-    // location log, <name>"), and shortening only collapses whitespace, so an ESCAPE
-    // sequence in the name would reach the terminal through the reason.
-    const repo = await newDatasetRepo(scratch.root, "fsck-escape-name");
-    const name = "esc\x1b[31mred.edf";
-    writeFile(repo, name, "x".repeat(3_000));
-    expect((await gitAnnexAdd(repo, [name])).success).toBe(true);
-    const store = await initDirectoryRemote(scratch.root, repo, "store");
-    expect((await run(["git", "annex", "copy", "--to", "store", "--", name], repo)).exitCode).toBe(
-      0,
-    );
-    expect((await run(["git", "annex", "drop", "--force", "--", name], repo)).exitCode).toBe(0);
-    chmodTreeWritable(store);
-    for (const entry of readdirSync(store))
-      rmSync(join(store, entry), { recursive: true, force: true });
-
-    const outcome = await checkRemoteHolds(repo, "store", [name], 2);
-
-    expect(outcome.absent).toHaveLength(1);
-    // The record keeps the real path: callers match it against what they asked about.
-    expect(outcome.absent[0].file).toBe(name);
-    const reasons = outcome.absent[0].errors.join("\n");
-    expect(reasons).toContain("red.edf");
-    expect(reasons).not.toContain("\x1b");
-    expect(reasons).toContain("\\x1b[31mred.edf");
-  });
-
-  test("a remote that cannot be reached is reported per file with its reason, not as present", async () => {
-    const { repo, store, paths } = await droppedAfterCopy("fsck-unreachable", 2);
-    renameSync(store, `${store}.gone`);
-    const outcome = await checkRemoteHolds(repo, "store", paths, 2);
-    expect(outcome.present).toBe(0);
-    expect(outcome.absent.map((a) => a.file).sort()).toEqual([...paths].sort());
-    expect(outcome.absent[0]?.errors.join(" ")).toContain(store);
   });
 });
 

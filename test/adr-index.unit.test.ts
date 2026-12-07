@@ -35,11 +35,8 @@ function indexedFiles(readme: string): string[] {
  * branch, and delete it in the first change that brings the file.
  */
 // 0146: reserved for the quality-axes epic (#2524); delete this entry in its merge into dev, which brings that ADR
-// 0165: PR #2921, epic branch feature/issue-2911-epic-g4a-deposit-path
-// 0166: PR #2922, base dev
-// 0169: on dev (recorded keys are judged by one listing of the datasets prefix), not yet on this epic branch
 // Delete each entry below in the change that brings that ADR file to this branch.
-const TOLERATED_GAPS: ReadonlySet<number> = new Set([146, 165, 166, 169]);
+const TOLERATED_GAPS: ReadonlySet<number> = new Set([146]);
 
 /** The numbers missing between 1 and the highest one present, ascending. */
 function findGaps(nums: number[]): number[] {

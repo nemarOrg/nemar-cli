@@ -15,6 +15,8 @@ import { ApiError } from "../src/lib/api/errors";
 import { type CredentialLease, RENEW_ATTEMPTS } from "../src/lib/upload/s3-copy-session";
 import { copyAnnexedToRemote, listAnnexedPaths, trackDataFiles } from "../src/lib/upload/transfer";
 import {
+  directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -80,6 +82,8 @@ async function step(
   const outcome = await copyAnnexedToRemote({
     absolutePath: dir,
     remote: REMOTE,
+    inventory: directoryInventory(dir, REMOTE),
+    checkPlace: directoryPlace(dir, REMOTE),
     addTargets: targets,
     dataFiles: targets,
     jobs: 2,

@@ -122,7 +122,7 @@ export const requestAccessCommand = new Command("request-access")
   .addHelpText("after", REQUEST_HELP)
   .action(async (o: Options) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     // A prompt needs a person at a terminal, and never runs under --json.
     const canPrompt = !json && process.stdin.isTTY === true;
 

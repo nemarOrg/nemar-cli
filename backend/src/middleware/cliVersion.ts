@@ -7,9 +7,17 @@
  */
 
 import type { Context, Next } from "hono";
+import { cliUpdateCommand } from "../../../shared/cli-update.js";
 import type { Bindings, Variables } from "../types/bindings";
 
 const MIN_CLI_VERSION = "0.6.4";
+
+/**
+ * The command every refusal below ends with. The Worker cannot know how a client was installed,
+ * so it names the global Bun command, the one the shared declaration gives an unrecognized
+ * installation.
+ */
+const UPDATE_COMMAND = cliUpdateCommand("bun");
 
 /**
  * Parse a semver string into comparable parts.
@@ -56,7 +64,7 @@ export const cliVersionGuard = async (
     return c.json(
       {
         error: "CLI version too old",
-        message: `This operation requires NEMAR CLI v${MIN_CLI_VERSION} or newer. Run: bun install -g nemar@latest`,
+        message: `This operation requires NEMAR CLI v${MIN_CLI_VERSION} or newer. Run: ${UPDATE_COMMAND}`,
         minimum_version: MIN_CLI_VERSION,
       },
       426,
@@ -69,7 +77,7 @@ export const cliVersionGuard = async (
     return c.json(
       {
         error: "Invalid CLI version",
-        message: `Could not parse CLI version "${cliVersion}". Run: bun install -g nemar@latest`,
+        message: `Could not parse CLI version "${cliVersion}". Run: ${UPDATE_COMMAND}`,
         minimum_version: MIN_CLI_VERSION,
         current_version: cliVersion,
       },
@@ -81,7 +89,7 @@ export const cliVersionGuard = async (
     return c.json(
       {
         error: "CLI version too old",
-        message: `Your CLI version (${cliVersion}) is below the minimum required (${MIN_CLI_VERSION}). Run: bun install -g nemar@latest`,
+        message: `Your CLI version (${cliVersion}) is below the minimum required (${MIN_CLI_VERSION}). Run: ${UPDATE_COMMAND}`,
         minimum_version: MIN_CLI_VERSION,
         current_version: cliVersion,
       },

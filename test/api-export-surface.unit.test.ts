@@ -30,7 +30,13 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const MODULE_EXPORTS: Record<string, string[]> = {
-  errors: ["ApiError", "MaintenanceError", "errorDetail", "isRouteNotFound"],
+  errors: [
+    "ApiError",
+    "MaintenanceError",
+    "NotAuthenticatedError",
+    "errorDetail",
+    "isRouteNotFound",
+  ],
   client: [
     "API_URL_OVERRIDE_ENV",
     "IS_DEV_BUILD",
@@ -532,6 +538,7 @@ const POST_SPLIT_ADDITIONS = [
   "API_URL_OVERRIDE_ENV", // #2144: the API URL override variable, named once for the Zarr engine's allowlist
   "getMeshStatus", // epic #2731: GET /admin/mesh, `nemar admin mesh status`
   "postMeshSyncStep", // epic #2731: POST /admin/mesh/sync, `nemar admin mesh sync`
+  "NotAuthenticatedError", // #2968: the client's refusal when no key is stored, so the shared error report sends it to standard error
   "availabilitySummarySweep", // epic #2713 seam review: ?summary-passes=N, `nemar admin fleet sweep availability --all --summaries`
 ];
 

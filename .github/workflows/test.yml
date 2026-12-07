@@ -1051,6 +1051,17 @@ jobs:
       # (NEMAR_REQUIRE_PROCESS_OBSERVATION_DRIFT, NEMAR_REQUIRE_PROCESS_QUEUES and
       # NEMAR_REQUIRE_PROCESS_RECIPES below), which is
       # deliberate: a broken checkout must not quietly disable the comparison.
+      #
+      # PINNED, temporarily, to nemar-process `dev` as it stood before nemarOrg/nemar-process#175
+      # (recipes 1.0.0-b5) merged there: 186a1c9c is the head of `dev` that pull request is based on.
+      # With `ref: dev` the recipe drift test would fail on every pull request from that merge on,
+      # because this repository's registry stays at 1.0.0-b4 until the b5 image is released and
+      # repinned. The b5 registry pull request sets this back to `ref: dev` and removes this PINNED
+      # block when it merges with the released image. While pinned, the observation, queue and recipe
+      # comparisons do not see later nemar-process `dev` changes; a change there to a file listed
+      # below needs this pin moved. Once nemarOrg/nemar-process#175 has merged, any later pin includes
+      # 1.0.0-b5 and fails the recipe drift test, so a cross-repository schema or queue change must
+      # land in nemar-process before that merge or wait for the b5 registry pull request.
       - name: Check out nemar-process's observation schema and fixtures
         uses: actions/checkout@v4
         with:
@@ -1069,7 +1080,7 @@ jobs:
             recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
-          ref: dev
+          ref: 186a1c9ce2eeda0c632da176576b53b5086c2ee5
 
       # The deployed copies of onboard-openneuro.yml, run-pr-review.yml,
       # run-publication-review.yml and run-upstream-repull.yml, for the same reason
@@ -1572,8 +1583,10 @@ jobs:
   # the asset and hashing it yourself.
   annex-gate:
     runs-on: ubuntu-latest
-    # About 3.5 minutes locally for the six files, plus a 63 MB download.
-    timeout-minutes: 15
+    # About 8 minutes locally for the first fourteen files, plus a 63 MB download (the job took
+    # 386 s for them in CI run 47720338854); the six copy-path files added after them took 146 s
+    # locally under CI=true, so twenty files stay well inside this limit.
+    timeout-minutes: 20
     needs: changes
     if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.workflows == 'true'
     env:
@@ -1618,6 +1631,20 @@ jobs:
             test/git-annex-unverified-remote.test.ts
             test/download-unverified-remote.test.ts
             test/push-upload-unverified-remote.test.ts
+            test/dataset-update-copy-cli.test.ts
+            test/upload-size-check.test.ts
+            test/upload-size-check-stamp.unit.test.ts
+            test/upload-push-annex-branch.test.ts
+            test/upload-file-outlasts-lease.test.ts
+            test/annex-s3-request-shape.test.ts
+            test/upload-copy-request-shape.test.ts
+            test/upload-s3-copy-step.unit.test.ts
+            test/upload-transfer-recovery.unit.test.ts
+            test/upload-s3-resume.unit.test.ts
+            test/upload-data-steps.unit.test.ts
+            test/push-copy-renewal.test.ts
+            test/dataset-push-cli.test.ts
+            test/sts-policy-canary.test.ts
             test/import-prepare-pin.test.ts
             test/exemplar-clone.test.ts
             test/exemplar-prepare-retry.test.ts
