@@ -1,7 +1,8 @@
 # ADR 0167: A collaborator grant records what GitHub confirmed
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-06
+**Accepted:** 2026-12-07
 **Owner:** Seyed Yahya Shirazi
 
 ## Context

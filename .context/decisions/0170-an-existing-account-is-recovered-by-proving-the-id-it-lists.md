@@ -1,11 +1,12 @@
 # ADR 0170: An existing account is recovered by proving the iD it lists
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-06
+**Accepted:** 2026-12-07
 **Owner:** Seyed Yahya Shirazi
 
 Issue #2691, part of #833, epic #2910.
-The owner answered the design questions on 2026-12-06; acceptance of this ADR is still open.
+The owner answered the design questions on 2026-12-06 and accepted this ADR on 2026-12-07.
 Amends the ADR "One person, one account" (0043) and the ADR "An owner may attest an ORCID iD on an account, marked verified with no sign-in record behind it" (0106); supersedes neither.
 
 ## Context
