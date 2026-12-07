@@ -2,9 +2,11 @@
  * No command says that nobody is signed in and then returns with exit 0 (#2669).
  *
  * The sentence is said in one place, `requireSignedIn` in `src/lib/admin-command.ts`, which sets
- * exit code 1. Hand-written copies under `src/commands/` printed it and returned, so a script
- * could not tell "nobody is signed in" from success. This file reads every `.ts` file under
- * `src/commands/` and checks two things by text.
+ * exit code 1; `requireAuth` in `src/lib/cli-output.ts` calls it and exits. Hand-written copies
+ * under `src/commands/` printed it and returned, so a script could not tell "nobody is signed in"
+ * from success, and `requireAuth` carried a second wording of it. This file reads every `.ts`
+ * file under `src/commands/` and `src/lib/` and checks two things by text, then a third under
+ * `src/lib/` alone.
  *
  * 1. A string literal that says so ("not authenticated", "not signed in", "not logged in", in
  *    any case) has an exit beside it: `process.exit(1)`, `process.exitCode = 1`,
@@ -15,13 +17,19 @@
  *    has `requireSignedIn`, one of those exits, or a `throw` inside its own block, whatever it
  *    prints. This catches a copy that words the sentence differently.
  *
- * Both have one allow-list, by file and top-level function, each entry with its reason. The scan
+ * 3. Under `src/lib/`, a string literal that says so sits only in `requireSignedIn`, or in a
+ *    function the library allow-list names with its reason (another account than NEMAR's, or a
+ *    state described rather than a stop): a helper never words the sentence again.
+ *
+ * The first two have one allow-list, by file and top-level function, each entry with its reason. The scan
  * is by text, not by syntax tree: a correct guard written in an unusual shape fails here, which
  * is the cheap direction to be wrong in (use the helper).
  * `test/not-signed-in-exit.test.ts` is the behavior test; this one is the guard for the next copy.
  *
  * Mutation checks: restore the old body of `requireAuth` in `src/commands/admin.ts`, or add
  * `console.log("Not authenticated"); return;` to any action: the first test fails naming the line.
+ * Restore the old body of `requireAuth` in `src/lib/cli-output.ts` (its own two lines and
+ * `process.exit(1)`): the library test fails naming that line.
  *
  * CI TIER: unit-pure. Offline: it reads source files from disk and runs nothing.
  */
@@ -31,7 +39,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const COMMANDS_DIR = join(ROOT, "src", "commands");
+const SCAN_DIRS = [join(ROOT, "src", "commands"), join(ROOT, "src", "lib")];
 
 /** A quote, then the sentence before that literal can have closed. */
 const LITERAL = /(["'`])(?:(?!\1).)*not (?:authenticated|signed in|logged in)/i;
@@ -59,6 +67,31 @@ const ALLOWED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   },
 };
 
+/**
+ * Under `src/lib/`, the functions that may hold the words, by file and top-level function: the one
+ * declaration, and words about another account or about a state, not a stop.
+ */
+const LIB_ALLOWED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "src/lib/admin-command.ts": {
+    requireSignedIn: "The one declaration: it says so and sets exit code 1.",
+  },
+  "src/lib/api/client.ts": {
+    request:
+      "A 401 from the API, thrown as an ApiError: the command's catch reports it and exits 1.",
+  },
+  "src/lib/debug-log.ts": {
+    buildEnvironmentLines:
+      "The --debug report's environment section describes the account state; it stops nothing.",
+  },
+  "src/lib/git-annex/github.ts": {
+    verifyGitHubAuth: "The GitHub CLI's sign-in (`gh auth login`), not NEMAR's.",
+    acceptGitHubInvitation: "The GitHub CLI's sign-in (`gh auth login`), not NEMAR's.",
+  },
+  "src/lib/upload/preflight.ts": {
+    verifyGhCli: "The GitHub CLI's sign-in, not NEMAR's; the upload's preflight fails on it.",
+  },
+};
+
 interface Finding {
   file: string;
   line: number;
@@ -81,8 +114,9 @@ function eachCodeLine(
     const declared = line.match(/^(?:export )?(?:async )?function (\w+)/);
     if (declared) fn = declared[1];
     // A closing brace in the first column ends the top-level function, so a later inline
-    // `.action` callback is not labeled with the name of the function above it.
-    else if (line.startsWith("}")) fn = null;
+    // `.action` callback is not labeled with the name of the function above it. The `}> {` that
+    // closes a multi-line return type is not such a brace.
+    else if (/^\}[\s;),]*$/.test(line)) fn = null;
     if (!isComment(line)) visit(lines, i, fn);
   }
 }
@@ -126,17 +160,19 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-const FILES = sourceFiles(COMMANDS_DIR).map((path) => ({
+const FILES = SCAN_DIRS.flatMap(sourceFiles).map((path) => ({
   file: relative(ROOT, path),
   source: readFileSync(path, "utf8"),
 }));
 const LITERALS = FILES.flatMap(({ file, source }) => unguardedLiterals(file, source));
 const GUARDS = FILES.flatMap(({ file, source }) => silentGuards(file, source));
-const isAllowed = (f: Finding): boolean => f.fn !== null && ALLOWED[f.file]?.[f.fn] !== undefined;
+// Under src/lib/, the library allow-list's reasons cover the first two checks too.
+const isAllowed = (f: Finding): boolean =>
+  f.fn !== null && (ALLOWED[f.file] ?? LIB_ALLOWED[f.file])?.[f.fn] !== undefined;
 const named = (f: Finding): string =>
   `${f.file}:${f.line}${f.fn ? ` (in ${f.fn})` : ""}: ${f.text}\n    call requireSignedIn() from src/lib/admin-command.ts, which sets exit code 1`;
 
-describe("a not-signed-in stop under src/commands/ sets exit code 1", () => {
+describe("a not-signed-in stop under src/commands/ and src/lib/ sets exit code 1", () => {
   test("no literal says the sentence without an exit beside it, outside the allow-list", () => {
     expect(LITERALS.filter((f) => !isAllowed(f)).map(named)).toEqual([]);
   });
@@ -176,9 +212,31 @@ describe("a not-signed-in stop under src/commands/ sets exit code 1", () => {
     expect([...LITERALS, ...GUARDS].filter(inAdmin)).toEqual([]);
   });
 
+  test("under src/lib/ only requireSignedIn says it, outside the library allow-list", () => {
+    const inLib = FILES.filter((f) => f.file.startsWith("src/lib/"));
+    const found: Finding[] = [];
+    for (const { file, source } of inLib) {
+      eachCodeLine(source, (lines, i, fn) => {
+        if (LITERAL.test(lines[i])) found.push({ file, line: i + 1, fn, text: lines[i].trim() });
+      });
+    }
+    const allowed = (f: Finding) => f.fn !== null && LIB_ALLOWED[f.file]?.[f.fn] !== undefined;
+    expect(found.filter((f) => !allowed(f)).map(named)).toEqual([]);
+    // Every entry still matches something, and the one declaration is among them.
+    for (const [file, fns] of Object.entries(LIB_ALLOWED)) {
+      for (const fn of Object.keys(fns)) {
+        expect(
+          found.some((f) => f.file === file && f.fn === fn),
+          `${file}: ${fn}`,
+        ).toBe(true);
+      }
+    }
+  });
+
   test("the scan read the tree it claims to", () => {
     expect(FILES.length).toBeGreaterThan(20);
     expect(FILES.some((f) => f.file === "src/commands/admin.ts")).toBe(true);
+    expect(FILES.some((f) => f.file === "src/lib/cli-output.ts")).toBe(true);
     // Both shapes do occur, guarded, so "no finding" is not "nothing matched".
     const code = FILES.flatMap((f) => f.source.split("\n").filter((line) => !isComment(line)));
     expect(code.filter((line) => LITERAL.test(line)).length).toBeGreaterThan(LITERALS.length);
