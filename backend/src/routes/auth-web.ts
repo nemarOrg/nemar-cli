@@ -56,6 +56,8 @@ import { resolveActingAccount } from "../middleware/auth";
 import { webSessionMiddleware } from "../middleware/webSession";
 import {
   CODE_TTL_MINUTES,
+  EMAIL_CHANGE_PURPOSE,
+  EMAIL_VERIFY_PURPOSE,
   MAX_CODE_ATTEMPTS,
   PER_HOUR_LIMIT,
   PER_MINUTE_LIMIT,
@@ -469,9 +471,10 @@ authWebRoutes.post("/code/request", zValidator("json", emailSchema), async (c) =
 // ---------------------------------------------------------------
 
 /** The sign-in code lookup. user_id IS NULL: sign-in codes are the
- *  unauthenticated kind (0066). Email-change codes carry the requester's
- *  user_id and are consumed only by /email/change/verify — this filter keeps
- *  the two flows from ever redeeming each other's codes. Exported so the
+ *  unauthenticated kind (0066). Email-change and email-verification codes
+ *  carry the requester's user_id and are consumed only by their own route,
+ *  each matching its purpose (0192); this filter keeps sign-in from ever
+ *  redeeming either, or either from redeeming a sign-in code. Exported so the
  *  code-binding test runs the production SQL, not a copy. */
 export const SIGNIN_CODE_LOOKUP_SQL = `SELECT id, code_hash, attempts FROM auth_codes
           WHERE email = ? AND user_id IS NULL
@@ -1502,12 +1505,22 @@ async function fetchPublicUserById(
  * still goes to the new address and is still bound to that account, so a
  * token can no more redeem someone else's code than a session can.
  *
- * Purpose-mixing with sign-in codes is structurally impossible, twice over:
- * a change code is only ever issued for an address with NO users row
- * (collisions are refused here), while /code/verify requires a users row for
- * the address; and since 0066 the queries themselves are disjoint — change
- * codes carry the requester's user_id, /code/verify filters user_id IS NULL,
- * and /email/change/verify filters user_id = <session user>.
+ * A code is valid only for the purpose it was issued for.
+ *
+ * Mixing with sign-in codes is structurally impossible, twice over: a change
+ * code is only ever issued for an address with NO users row (collisions are
+ * refused here), while /code/verify requires a users row for the address; and
+ * since 0066 the queries themselves are disjoint: change codes carry the
+ * requester's user_id, /code/verify filters user_id IS NULL, and
+ * /email/change/verify filters user_id = <session user>.
+ *
+ * Mixing with email-verification codes, which carry the same user_id, is
+ * refused by purpose (0192): this route writes `email_change`,
+ * /email/verify/request writes `email_verify`, and each verify route looks up
+ * only its own. Refusing `email === session email` is not enough on its own:
+ * a verification code for the account's previous address is, after the move,
+ * a code for an address the account does not hold, and before 0192
+ * /email/change/verify redeemed it and moved the account back (#2913).
  */
 authWebRoutes.post(
   "/email/change/request",
@@ -1566,6 +1579,7 @@ authWebRoutes.post(
           codeHash,
           expiresAt,
           actor.id,
+          EMAIL_CHANGE_PURPOSE,
           email,
           PER_MINUTE_LIMIT,
           email,
@@ -1579,9 +1593,11 @@ authWebRoutes.post(
       }
       const newCodeId = insertResult.meta?.last_row_id ?? 0;
 
-      // Rotate only THIS user's earlier change codes for the address; another
-      // user's pending request must not be silently invalidated (their code
-      // is unusable by anyone else anyway, per the user_id binding).
+      // Rotate THIS user's earlier codes for the address, of any purpose (a
+      // live verification code for it is retired too: retiring more codes
+      // never revives one). Another user's pending request must not be
+      // silently invalidated (their code is unusable by anyone else anyway,
+      // per the user_id binding).
       await db
         .prepare(
           `UPDATE auth_codes SET used_at = datetime('now')
@@ -1683,7 +1699,7 @@ authWebRoutes.post(
 
       const row = await db
         .prepare(USER_BOUND_CODE_LOOKUP_SQL)
-        .bind(email, actor.id)
+        .bind(email, actor.id, EMAIL_CHANGE_PURPOSE)
         .first<{ id: number; code_hash: string; attempts: number }>();
       if (!row) {
         return c.json(CODE_EXPIRED_BODY, 401);
@@ -1922,7 +1938,7 @@ authWebRoutes.post(
 
       const row = await db
         .prepare(USER_BOUND_CODE_LOOKUP_SQL)
-        .bind(email, webUser.id)
+        .bind(email, webUser.id, EMAIL_VERIFY_PURPOSE)
         .first<{ id: number; code_hash: string; attempts: number }>();
       if (!row) {
         return c.json(CODE_EXPIRED_BODY, 401);

@@ -72,6 +72,7 @@ import { isAuthenticated } from "../lib/config.js";
 import { confirm } from "../lib/confirm.js";
 import { markReportedExit, markUsageExit, unmarkReportedExit } from "../lib/debug-log.js";
 import { terminalSafeText } from "../lib/display-name.js";
+import { USERNAME_ARG_RE } from "../lib/username-arg.js";
 
 /**
  * Every command of the group is one of these, so that what Commander itself rejects (a missing
@@ -325,7 +326,7 @@ function pad(value: string, width: number): string {
 // People: me, none, a numeric id or a username
 // ---------------------------------------------------------------------------------------------
 
-const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const USERNAME_RE = USERNAME_ARG_RE;
 
 /** Users resolved or named in one run: each is looked up once, concurrent callers sharing the lookup. */
 class People {

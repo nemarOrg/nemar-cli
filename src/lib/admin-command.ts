@@ -23,6 +23,7 @@ import { reviewErrorCode } from "./api/publish.js";
 import { isAuthenticated } from "./config.js";
 import { markReportedExit, unmarkReportedExit } from "./debug-log.js";
 import { plain } from "./terminal-text.js";
+import { isPathStep } from "./username-arg.js";
 
 /**
  * Hints keyed on a publication `block_reason`, which outrank the status-code
@@ -138,6 +139,18 @@ export function checkedDatasetId(raw: string, json?: boolean): string | null {
   if (PUBLICATION_DATASET_ID_RE.test(raw)) return raw;
   failMessage(`"${raw}" is not a dataset id (like nm000108).`, { json, answered: true });
   return null;
+}
+
+/**
+ * The username of a command that puts it into a request path: empty, `.` and `..` would address
+ * another route, so they are refused here, with a sentence and exit 1, before anything is sent.
+ * Whether any other name is an account, a collaborator or a requester is the backend's to answer.
+ * The API layer refuses the same names (`usernamePathStep`) as a backstop.
+ */
+export function refuseNonPathStep(username: string, json?: boolean): boolean {
+  if (isPathStep(username)) return true;
+  failMessage(`"${username}" is not a username.`, { json, answered: true });
+  return false;
 }
 
 /**

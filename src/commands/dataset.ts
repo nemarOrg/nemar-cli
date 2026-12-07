@@ -13,6 +13,8 @@
  * - nemar dataset request-access  - Request access to a dataset
  * - nemar dataset invite          - Invite user as collaborator
  * - nemar dataset collaborators   - List dataset collaborators
+ * - nemar dataset uninvite        - Remove a collaborator
+ * - nemar dataset invitations     - List and accept your GitHub invitations
  * - nemar dataset commit          - Stage and commit changes
  * - nemar dataset save            - Stage and commit changes (alias for commit)
  * - nemar dataset push            - Push commits and data to remotes
@@ -27,6 +29,7 @@ import { Command, Option } from "commander";
 import inquirer from "inquirer";
 import ora from "ora";
 import { formatBytesCli } from "../../shared/bytes.js";
+import { accountCopy, fillCopy } from "../../shared/contract/account-copy.js";
 import {
   describeSandboxGap,
   describeUncheckedSandboxGap,
@@ -78,11 +81,17 @@ import {
   resubmissionNoteFileUnreadable,
   resubmissionPrompt,
 } from "../../shared/resubmission-note.js";
-import { isAnswered } from "../lib/admin-command.js";
+import {
+  failMessage,
+  isAnswered,
+  isBoundedDatasetId,
+  refuseNonPathStep,
+} from "../lib/admin-command.js";
 import { addCi } from "../lib/api/admin.js";
 import { getCurrentUser } from "../lib/api/auth.js";
 import { requestDownloadCredentials, requestUploadCredentials } from "../lib/api/data.js";
 import {
+  type Collaborator,
   type Dataset,
   type DatasetSearchResult,
   type DatasetsListResponse,
@@ -100,11 +109,12 @@ import {
   listCollaborators,
   listDatasets,
   listManifestVersions,
+  removeCollaborator,
   requestDatasetAccess,
   resolveSourceId,
   searchDatasets,
 } from "../lib/api/datasets.js";
-import { ApiError, errorDetail } from "../lib/api/errors.js";
+import { ApiError, errorDetail, isRouteNotFound } from "../lib/api/errors.js";
 import {
   getPublishStatus,
   requestPublication,
@@ -187,6 +197,7 @@ import {
 import {
   acceptGitHubInvitation,
   configureGitHubRemote,
+  listDatasetInvitations,
   verifyGitHubAuth,
 } from "../lib/git-annex/github.js";
 import {
@@ -4571,6 +4582,10 @@ Examples:
     try {
       const result = await inviteCollaborator(datasetId, username);
       spinner.succeed(result.message);
+      // Only when GitHub was actually asked to send one: the accepting is the other person's.
+      if (result.code === "sent" || result.code === "resent") {
+        console.log(chalk.dim(`  ${accountCopy("cli.collaborator.invitee_hint")}`));
+      }
     } catch (error) {
       if (error instanceof ApiError) {
         spinner.fail(error.message);
@@ -4582,6 +4597,64 @@ Examples:
     }
   });
 
+/**
+ * The GitHub handle cell of a collaborator row: the handle on the profile, and beside it the login
+ * GitHub confirmed the grant for when the two differ (the profile was edited, or the account was
+ * renamed). Both are printed as data; which one is right is the owner's to ask.
+ */
+function collaboratorHandleCell(collab: Collaborator): string {
+  if (!collab.github_username) return "-";
+  const handle = `@${collab.github_username}`;
+  if (
+    collab.github_login &&
+    collab.github_login.toLowerCase() !== collab.github_username.toLowerCase()
+  ) {
+    return `${handle} (@${collab.github_login})`;
+  }
+  return handle;
+}
+
+/**
+ * What GitHub shows for a collaborator, as the declared label for the stored state. A stored state
+ * is what GitHub said and is printed whatever the profile holds now. A NULL state is "not checked
+ * yet", never "has access" or "absent", unless the profile has no handle, in which case there is
+ * nothing on GitHub to check. A state word this CLI does not know is printed as the server sent it.
+ */
+function collaboratorGithubLabel(collab: Collaborator): string {
+  const state: string | null = collab.github_state ?? null;
+  switch (state) {
+    case "accepted":
+      return accountCopy("collaborator.github.accepted");
+    case "pending":
+      // The stored time is SQLite's (`YYYY-MM-DD HH:MM:SS`, UTC); the day is its first ten
+      // characters, which is how the invite route fills the same placeholder. With no stored
+      // time the undated label is printed: a placeholder is never left unfilled.
+      return collab.github_invited_at
+        ? fillCopy(accountCopy("collaborator.github.pending"), {
+            date: collab.github_invited_at.slice(0, 10),
+          })
+        : accountCopy("collaborator.github.pending_undated");
+    case "expired":
+      return accountCopy("collaborator.github.expired");
+    case "absent":
+      return accountCopy("collaborator.github.absent");
+    case null:
+      return collab.github_username
+        ? accountCopy("collaborator.github.unchecked")
+        : accountCopy("collaborator.github.no_handle");
+    default:
+      return state;
+  }
+}
+
+/** The widest a name column grows; a longer value is cut so it cannot shift its row. */
+const COLLABORATOR_NAME_COLUMN_MAX = 40;
+
+/** `value` in exactly `width` columns: padded, or cut with an ellipsis when it is longer. */
+function fitColumn(value: string, width: number): string {
+  return value.length > width ? `${value.slice(0, width - 1)}…` : value.padEnd(width);
+}
+
 // List collaborators command
 datasetCommand
   .command("collaborators")
@@ -4592,7 +4665,8 @@ datasetCommand
     "after",
     `
 Description:
-  List all collaborators who have access to a dataset.
+  List all collaborators who have access to a dataset, with what GitHub
+  shows for each one's repository invitation.
   Only dataset owners and admins can view collaborators.
 
 Examples:
@@ -4624,8 +4698,26 @@ Examples:
         return;
       }
 
+      // The two name columns are as wide as their longest value, up to a cap.
+      const columnWidth = (label: string, values: string[]): number =>
+        Math.min(
+          COLLABORATOR_NAME_COLUMN_MAX,
+          Math.max(label.length, ...values.map((v) => v.length)),
+        );
+      const userWidth = columnWidth(
+        "Username",
+        result.collaborators.map((c) => c.username),
+      );
+      const handleWidth = columnWidth("GitHub", result.collaborators.map(collaboratorHandleCell));
+
       // Table header
-      const header = ["Username", "GitHub", "Access", "Granted"].join("  ");
+      const header = [
+        "Username".padEnd(userWidth),
+        "GitHub".padEnd(handleWidth),
+        "Access".padEnd(10),
+        "Granted".padEnd(12),
+        "On GitHub",
+      ].join("  ");
       console.log(chalk.dim(`  ${header}`));
       console.log(chalk.dim(`  ${"-".repeat(header.length)}`));
 
@@ -4633,12 +4725,17 @@ Examples:
         const grantedDate = new Date(collab.granted_at).toLocaleDateString();
         const accessType = collab.access_type === "invited" ? "invited" : "requested";
         const row = [
-          collab.username.padEnd(10),
-          `@${collab.github_username}`.padEnd(15),
+          fitColumn(collab.username, userWidth),
+          fitColumn(collaboratorHandleCell(collab), handleWidth),
           accessType.padEnd(10),
-          grantedDate,
+          grantedDate.padEnd(12),
+          collaboratorGithubLabel(collab),
         ].join("  ");
         console.log(`  ${row}`);
+      }
+      if (result.github_state_stale === true) {
+        console.log();
+        console.log(chalk.yellow(`  ${accountCopy("collaborator.github.stale_note")}`));
       }
       console.log();
     } catch (error) {
@@ -4648,6 +4745,186 @@ Examples:
         spinner.fail("Failed to fetch collaborators");
         console.log(chalk.red(`  ${(error as Error).message}`));
       }
+      process.exit(1);
+    }
+  });
+
+// Remove collaborator command
+datasetCommand
+  .command("uninvite")
+  .description("Remove a collaborator from your dataset")
+  .argument("<username>", "Username to remove")
+  .argument("<dataset-id>", "Dataset ID (e.g., nm000104)")
+  .option("-y, --yes", "Skip the confirmation prompt")
+  .addHelpText(
+    "after",
+    `
+Description:
+  Remove a collaborator from your dataset. Their upload access to the
+  dataset ends. Only dataset owners and admins can remove collaborators.
+  The username and dataset id may be given in either order.
+
+  Asks for confirmation first. Without a terminal, pass --yes; otherwise
+  nothing is removed.
+
+Requirements:
+  - NEMAR account (nemar auth login)
+  - Dataset ownership or admin status
+
+Examples:
+  $ nemar dataset uninvite johndoe nm000104
+  $ nemar dataset uninvite johndoe nm000104 --yes`,
+  )
+  .action(async (first, second, options) => {
+    requireAuth();
+
+    const args = requireUserDatasetArgs(first, second);
+    if (!args) return;
+    const { username, datasetId } = args;
+
+    if (!refuseNonPathStep(username)) return;
+
+    // Asked only at a terminal: with none there is nobody to ask, and a removal nobody confirmed
+    // is refused instead of assumed.
+    let confirmed = options.yes === true;
+    if (!confirmed) {
+      if (process.stdin.isTTY !== true) {
+        console.error(chalk.red(accountCopy("cli.collaborator.not_removed")));
+        console.error("There is no terminal to confirm at; pass --yes to remove without a prompt.");
+        markReportedExit();
+        process.exit(1);
+      }
+      confirmed = (await confirm(`Remove ${username} from ${datasetId}?`, {})) === "confirmed";
+    }
+    if (!confirmed) {
+      console.log(chalk.dim(`Canceled. ${accountCopy("cli.collaborator.not_removed")}`));
+      return;
+    }
+
+    const spinner = ora(`Removing ${username} from ${datasetId}...`).start();
+
+    try {
+      await removeCollaborator(datasetId, username);
+      spinner.succeed(accountCopy("cli.collaborator.removed"));
+    } catch (error) {
+      if (error instanceof ApiError) {
+        // The route's refusals put a word in `error` and the sentence in `message`, so the
+        // sentence is printed whenever there is one. A backend without the route is the one
+        // exception: the client has already worded that, and its `message` only names the route.
+        const sentence = (error.rawBody as { message?: unknown } | undefined)?.message;
+        spinner.fail(
+          !isRouteNotFound(error) && typeof sentence === "string" ? sentence : error.message,
+        );
+        if (isAnswered(error)) markReportedExit();
+      } else {
+        spinner.fail("Failed to remove collaborator");
+        console.log(chalk.red(`  ${(error as Error).message}`));
+      }
+      process.exit(1);
+    }
+  });
+
+// The caller's own pending GitHub invitations to dataset repositories
+datasetCommand
+  .command("invitations")
+  .description("List, and with --accept accept, your pending dataset invitations on GitHub")
+  .option("--accept", "Accept each pending invitation that has not expired")
+  .option("--dataset <dataset-id>", "Only the invitation for this dataset")
+  .addHelpText(
+    "after",
+    `
+Description:
+  When a dataset owner invites you, GitHub sends you an invitation to the
+  dataset's repository. This lists the invitations waiting for you, with
+  the day each was sent, and --accept accepts them without opening GitHub.
+
+  An expired invitation is listed but cannot be accepted. It uses your own
+  GitHub credentials (GH_TOKEN, or the account gh is signed in as) and
+  sends no GitHub credential or invitation to NEMAR.
+
+Requirements:
+  - GitHub CLI signed in as your account (gh auth login), or GH_TOKEN
+
+Examples:
+  $ nemar dataset invitations
+  $ nemar dataset invitations --accept
+  $ nemar dataset invitations --accept --dataset nm000104`,
+  )
+  .action(async (options: { accept?: boolean; dataset?: string }) => {
+    // A `--dataset` that is given must name a dataset: an empty or mistyped value is refused
+    // before anything is asked of GitHub, never read as "every invitation".
+    let only: string | undefined;
+    if (options.dataset !== undefined) {
+      only = options.dataset.trim().toLowerCase();
+      if (!isBoundedDatasetId(only)) {
+        failMessage(`--dataset: "${options.dataset}" is not a dataset id (like nm000104).`, {
+          answered: true,
+        });
+        return;
+      }
+    }
+
+    const listed = await listDatasetInvitations();
+    if (!listed.ok) {
+      console.error(chalk.red(listed.error));
+      // What to do about a refusal that is about the token. GitHub documents the classic scopes
+      // for repository invitations (`repo:invite`, or `repo`); a 403 can also be a rate limit, so
+      // the scope is offered as the thing to check, not as the cause.
+      if (listed.status === 401) {
+        console.error(
+          "GitHub rejected the token. Sign in again with 'gh auth login', or set GH_TOKEN to a valid token.",
+        );
+      } else if (listed.status === 403) {
+        console.error(
+          "Check that the token can read your repository invitations: a classic token needs the 'repo:invite' or 'repo' scope ('gh auth status' shows the scopes).",
+        );
+      }
+      // A missing token, a refusal and an unreachable GitHub are answers, not faults to report.
+      if (listed.kind !== "unreadable") markReportedExit();
+      process.exit(1);
+    }
+    const invitations =
+      only === undefined
+        ? listed.invitations
+        : listed.invitations.filter((inv) => inv.datasetId.toLowerCase() === only);
+
+    if (invitations.length === 0) {
+      console.log(
+        only === undefined
+          ? accountCopy("cli.collaborator.invitations.none")
+          : fillCopy(accountCopy("cli.collaborator.invitations.none_for_dataset"), { id: only }),
+      );
+      return;
+    }
+
+    let failed = false;
+    let open = 0;
+    for (const inv of invitations) {
+      const cells = [inv.datasetId.padEnd(10), (inv.createdAt ?? "").slice(0, 10).padEnd(10)];
+      // An expired invitation is never sent to GitHub: accepting it can only fail.
+      if (inv.expired) {
+        cells.push(accountCopy("cli.collaborator.invitations.expired"));
+      } else if (options.accept) {
+        const result = await listed.accept(inv.id);
+        if (result.accepted) {
+          cells.push(accountCopy("cli.collaborator.invitations.accepted"));
+        } else {
+          failed = true;
+          cells.push(accountCopy("cli.collaborator.invitations.accept_failed"));
+          if (result.error) cells.push(chalk.dim(`(${result.error})`));
+        }
+      } else {
+        open += 1;
+      }
+      console.log(`  ${cells.join("  ").trimEnd()}`);
+    }
+
+    if (open > 0) {
+      console.log();
+      console.log(chalk.dim(accountCopy("cli.collaborator.accept_hint")));
+    }
+    if (failed) {
+      markReportedExit();
       process.exit(1);
     }
   });
@@ -4764,6 +5041,7 @@ Examples:
     const args = requireUserDatasetArgs(first, second);
     if (!args) return;
     const { username, datasetId } = args;
+    if (!refuseNonPathStep(username)) return;
 
     const spinner = ora(`Approving ${username} for ${datasetId}...`).start();
     try {
@@ -4802,6 +5080,7 @@ Examples:
     const args = requireUserDatasetArgs(first, second);
     if (!args) return;
     const { username, datasetId } = args;
+    if (!refuseNonPathStep(username)) return;
 
     const spinner = ora(`Denying ${username} for ${datasetId}...`).start();
     try {

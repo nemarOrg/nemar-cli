@@ -18,7 +18,10 @@
  *   batchSetKeysAbsent in #1396, the counterpart that withdraws a presence
  *   claim the bucket cannot back, and of preflightBucketAnnexUuid,
  *   fetchOriginAnnexBranch and annexUuidPreflightAction in #1909, the #1320
- *   check prepare runs before configuring nemar-s3 and the Step 4b it reads.
+ *   check prepare runs before configuring nemar-s3 and the Step 4b it reads,
+ *   and of listDatasetInvitations in #2196, a person's own pending dataset
+ *   invitations on GitHub and the means to accept one
+ *   (`nemar dataset invitations`).
  *
  * INTERNAL_WIRING lists symbols exported ONLY so sibling git-annex/* modules
  * can import them (declared in #908): not part of the CLI-facing surface.
@@ -131,6 +134,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "configureGitHubRemote",
     "getGitHubToken",
     "githubTokenCredentialHelper",
+    "listDatasetInvitations",
     "resolveGitHubCloneAuth",
     "verifyGitHubAuth",
   ],
@@ -399,6 +403,7 @@ const MONOLITH_EXPORTS = [
   "isGitAnnexDataset",
   "isNonFastForwardPush",
   "isWorkingTreeDirty",
+  "listDatasetInvitations",
   "listDatasetVersions",
   "markInheritedOpenNeuroRemotesIgnored",
   "preflightBucketAnnexUuid",

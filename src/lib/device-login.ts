@@ -18,6 +18,7 @@ import chalk from "chalk";
 import {
   DEFAULT_MACHINE_NAME,
   DEVICE_CONFIRM_GRACE_SECONDS,
+  type DeviceAuthRefusalCode,
   type DeviceStartResponse,
   type DeviceTokenSuccess,
   MACHINE_NAME_MAX_CHARS,
@@ -83,8 +84,11 @@ export function pollDeadlineMs(
  *  enough for {@link describeDeviceOutcome} to render one sentence. */
 export type DeviceLoginOutcome =
   | ({ kind: "success" } & DeviceTokenSuccess)
-  | { kind: "denied"; message: string }
-  | { kind: "expired"; message: string }
+  // `reason` is the contract's refusal code when the body carried a known one, so a caller can tell
+  // a code that simply ran out (`device_code_expired`, `device_code_denied`) from an account-level
+  // refusal (`account_pending`, `too_many_keys`, ...) that shares the RFC 8628 `error`.
+  | { kind: "denied"; message: string; reason: DeviceAuthRefusalCode | undefined }
+  | { kind: "expired"; message: string; reason: DeviceAuthRefusalCode | undefined }
   | { kind: "invalid"; message: string }
   | { kind: "cancelled" }
   | { kind: "unreachable"; detail: string }
@@ -302,8 +306,12 @@ export async function pollForDeviceToken(
         return { ...result.data, kind: "success" };
       }
       // result.status === "terminal"
-      if (result.error === "expired_token") return { kind: "expired", message: result.message };
-      if (result.error === "access_denied") return { kind: "denied", message: result.message };
+      if (result.error === "expired_token") {
+        return { kind: "expired", message: result.message, reason: result.reason };
+      }
+      if (result.error === "access_denied") {
+        return { kind: "denied", message: result.message, reason: result.reason };
+      }
       return { kind: "invalid", message: result.message };
     }
   } finally {
@@ -316,6 +324,9 @@ export interface RunDeviceLoginOptions {
    *  reads the env var itself; `false` here additionally skips the attempt
    *  entirely for `--no-open`). Defaults to trying. */
   open?: boolean;
+  /** Lines printed once, after the URL/code block and before polling starts; never printed when
+   *  the device code could not be minted. */
+  afterPrompt?: readonly string[];
 }
 
 /**
@@ -343,6 +354,10 @@ export async function runDeviceLogin(
     // "Trying", not "opened": `openInBrowser` returns before a spawned
     // opener can fail (see its own docstring).
     console.log(chalk.dim("  (trying to open your browser; use the link above if it doesn't)"));
+    console.log();
+  }
+  if (options.afterPrompt && options.afterPrompt.length > 0) {
+    for (const line of options.afterPrompt) console.log(chalk.dim(`  ${line}`));
     console.log();
   }
 

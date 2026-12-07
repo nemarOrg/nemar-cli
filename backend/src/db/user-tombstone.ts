@@ -1,3 +1,4 @@
+import { ACCOUNT_CLAIMS_PURGE_SQL } from "../services/account-claim";
 import { computeReleaseStatements } from "../services/compute-release";
 import { runnerEndStatements } from "../services/compute-runners";
 import { DOCS_GRANTS_PURGE_SQL } from "../services/docs-auth";
@@ -210,6 +211,10 @@ export async function tombstoneUserCascade(
     ...oidcEndStatements(id, "account_deleted").map((s) => step(s.sql, ...s.binds)),
     step("DELETE FROM dataset_collaborators WHERE user_id = ?", id),
     step("DELETE FROM user_s3_permissions WHERE user_id = ?", id),
+    // Any open claim of the account by its listed ORCID iD (#2691). One of TWO callers of the purge
+    // (services/account-claim.ts). After the mask, like every statement here, because a guarded
+    // call needs the mask to have applied first; the batch is one transaction either way.
+    step(ACCOUNT_CLAIMS_PURGE_SQL, id),
     // Support tickets, queue references and the away window (phase 3). Each statement is
     // keyed by user_id, so under a guarded call it applies only when the mask did.
     ...mailReleaseStatements(id, "all").map((s) => step(s.sql, ...s.binds)),

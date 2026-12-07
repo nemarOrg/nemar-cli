@@ -17,6 +17,7 @@ import { configureColorHelp } from "./lib/help.js";
 
 import chalk from "chalk";
 import { Command } from "commander";
+import { accountCopy } from "../shared/contract/account-copy.js";
 import { adminCommand } from "./commands/admin.js";
 import {
   authCommand,
@@ -239,7 +240,11 @@ program.addCommand(engineCommand);
 
 program
   .command("login")
-  .description("Sign in with your browser (shortcut for 'auth login')")
+  .summary("Sign in with your browser (shortcut for 'auth login')")
+  // Same help line as `nemar auth login --help` (#2691).
+  .description(
+    `Sign in with your browser (shortcut for 'auth login')\n\n  ${accountCopy("cli.claim.help_orcid_link")}`,
+  )
   .option("-k, --key <key>", "Paste an existing API key instead (alternative: NEMAR_API_KEY)")
   .option("--no-open", "Print the sign-in link instead of trying to open a browser")
   .option(YES_OPTION, YES_DESCRIPTION)
