@@ -26,7 +26,7 @@
  * CI TIER: unit-pure. Offline: it reads source files and runs nothing.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
@@ -223,6 +223,10 @@ export const viaNamespace = (db: D1Database) => db.prepare(claims.ACCOUNT_CLAIMS
   test("a mention in a comment, or a type import, is not a use", () => {
     const scan = plant(`// db.prepare(ACCOUNT_CLAIMS_PURGE_SQL)
 import type { ClaimRow } from "../services/account-claim";
+
+// Each scan re-parses the backend source tree; a slow CI runner needs more than the default 5 seconds,
+// as in oidc-cascade-callers.test.ts.
+setDefaultTimeout(60_000);
 export const x: ClaimRow | null = null;`);
     expect(scan.uses.filter((u) => u.file === "routes/planted.ts")).toEqual([]);
     expect(planted(scan)).toEqual([]);
