@@ -60,8 +60,8 @@ const DB_COUNT = 20;
 let db: D1Database;
 
 /**
- * The file's Miniflare with twenty databases. Each test takes the next one in its `beforeEach`; the start
- * resets the count, because a replacement instance has all twenty untouched.
+ * The file's Miniflare with twenty databases. Each test takes the next one in its `beforeEach`; the
+ * start resets the count, because a replacement instance has all twenty untouched.
  */
 const kept = keepMiniflareForFile({
   start: async () => {
@@ -79,7 +79,10 @@ const kept = keepMiniflareForFile({
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
 
-/** Applying every migration to a fresh database can take well past Bun's 5 s hook default on a loaded CI runner. */
+/**
+ * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a loaded
+ * CI runner.
+ */
 const SETUP_TIMEOUT_MS = 180_000;
 let setup: Promise<void> | undefined;
 

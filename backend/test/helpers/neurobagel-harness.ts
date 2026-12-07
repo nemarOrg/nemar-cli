@@ -325,7 +325,8 @@ export async function startHarness(
           )) as unknown as Response
       : undefined,
     async reset() {
-      // The keeper's probe answers, or it starts Miniflare again and the harness takes the new bindings.
+      // The keeper's probe answers, or it starts Miniflare again and the harness takes the new
+      // bindings.
       if (await keeper.ensureAlive()) {
         const live = keeper.current;
         harness.mf = live.mf;

@@ -81,8 +81,9 @@ beforeAll(() => {
 });
 
 /**
- * The file's Miniflare: one database with every migration applied, the dataset's rows, and the committed
- * desc2026 excerpt. The start runs again on a replacement; the test reads `db` in its `beforeEach`.
+ * The file's Miniflare: one database with every migration applied, the dataset's rows, and the
+ * committed desc2026 excerpt. The start runs again on a replacement; the test reads `db` in its
+ * `beforeEach`.
  */
 const kept = keepMiniflareForFile({
   start: async () => {
