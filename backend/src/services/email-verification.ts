@@ -26,6 +26,7 @@ import { auditLogStatement } from "../db/audit-log";
 import type { Bindings } from "../types/bindings";
 import {
   CODE_TTL_MINUTES,
+  EMAIL_VERIFY_PURPOSE,
   PER_HOUR_LIMIT,
   PER_MINUTE_LIMIT,
   USER_BOUND_CODE_INSERT_SQL,
@@ -61,8 +62,11 @@ function isDevOrTest(env: Bindings): boolean {
 
 /**
  * Mint, store and deliver an email-verification code for `email`, bound to
- * `userId`. `email` must be the account's own address — the redeeming lookup
- * pairs (address, user), and proving that address is the entire point.
+ * `userId` and to the `email_verify` purpose. `email` must be the account's
+ * own address — the redeeming lookup matches (address, user, purpose), and
+ * proving that address is the entire point. The purpose is what stops the
+ * email-change route from redeeming this code once the account has moved to
+ * another address (#2913).
  *
  * Never throws for an expected outcome; the two callers want different things
  * from a failure (ORCID sign-up must not fail over an undelivered code, the
@@ -94,6 +98,7 @@ export async function issueEmailVerificationCode(
       codeHash,
       expiresAt,
       userId,
+      EMAIL_VERIFY_PURPOSE,
       email,
       PER_MINUTE_LIMIT,
       email,
