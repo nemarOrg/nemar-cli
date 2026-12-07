@@ -2884,6 +2884,8 @@ def test_a_signed_newer_deploy_tag_deploys(deploy) -> None:
         "deploy/v18446744073709551617.0.0",
         # Wraps to 2.0.0: above the record, so it would deploy and block every later tag.
         "deploy/v18446744073709551618.0.0",
+        # Ten digits: the first length past the bound.
+        "deploy/v1000000000.0.0",
     ],
 )
 def test_a_signed_deploy_tag_with_an_overlong_field_never_deploys(
@@ -2906,12 +2908,33 @@ def test_a_signed_deploy_tag_with_an_overlong_field_never_deploys(
     assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
     assert f"WARN: {absurd_name} ignored: a version field of more than nine digits" in proc.stderr
 
+    # --verify-deploy names it too, on stderr only: it writes nothing a run reads.
+    log = deploy.state_dir / ".nm-zarr.log"
+    log_before = log.read_bytes()
+    proc = deploy.run(args=["--verify-deploy"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"WARN: {absurd_name} ignored: a version field of more than nine digits" in proc.stderr
+    assert "No such file" not in proc.stderr
+    assert f"verdict: the next run deploys deploy/v1.1.0 {new}" in proc.stdout
+    assert log.read_bytes() == log_before
+
     later = commit_marker(deploy.upstream, "# the next release")
     sign_tag(deploy.upstream, "deploy/v1.2.0", later, deploy.keys["trusted"])
     proc = deploy.run()
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert deploy.head() == later
     assert deploy.deployed.read_text() == deploy.record("deploy/v1.2.0")
+
+
+def test_a_signed_deploy_tag_with_a_nine_digit_field_deploys(deploy) -> None:
+    """Nine digits is the bound itself, the largest field the release workflow signs."""
+    top = commit_marker(deploy.upstream, "# the largest signable version")
+    sign_tag(deploy.upstream, "deploy/v999999999.0.0", top, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == top
+    assert deploy.deployed.read_text() == deploy.record("deploy/v999999999.0.0")
+    assert "ignored: a version field" not in proc.stderr
 
 
 def test_a_second_signer_listed_in_the_anchor_deploys_and_an_unlisted_one_does_not(
@@ -3397,13 +3420,23 @@ def test_a_release_without_a_deploy_tag_is_named_on_every_run(deploy) -> None:
     assert "WARN: v5.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
 
 
-def test_an_overlong_release_field_does_not_hide_a_release_without_a_deploy_tag(deploy) -> None:
+@pytest.mark.parametrize("overlong", ["v18446744073709551617.0.0", "v1000000000.0.0"])
+def test_an_overlong_release_field_does_not_hide_a_release_without_a_deploy_tag(
+    deploy, overlong: str
+) -> None:
     unsigned_tag(deploy.upstream, "v5.0.0", deploy.first)
-    unsigned_tag(deploy.upstream, "v18446744073709551617.0.0", deploy.first)
+    unsigned_tag(deploy.upstream, overlong, deploy.first)
     proc = deploy.run()
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "WARN: v5.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
-    assert "v18446744073709551617.0.0 released" not in proc.stderr
+    assert f"{overlong} released" not in proc.stderr
+
+
+def test_a_nine_digit_release_without_a_deploy_tag_is_named(deploy) -> None:
+    unsigned_tag(deploy.upstream, "v999999999.0.0", deploy.first)
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "WARN: v999999999.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
 
 
 OLD_SSH_KEYGEN = """#!/bin/sh

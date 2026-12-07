@@ -317,6 +317,8 @@ DEPLOY_TAG_PREFIX="deploy"
 [[ -n "$TEST_PREPASS_SEEN" ]] && DEPLOY_TAG_PREFIX="deploy-dev"
 # A field is at most nine digits, as sign-deploy-tag.sh signs them: bash arithmetic
 # wraps above 2^63, so a longer field would read as some other, lower version.
+# Leading zeros are accepted on purpose (10# makes them harmless), though the signer
+# refuses them: do not align the two.
 DEPLOY_TAG_RE="^${DEPLOY_TAG_PREFIX}/v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})\$"
 # Any digit count: only to name a tag DEPLOY_TAG_RE drops.
 DEPLOY_TAG_ANY_RE="^${DEPLOY_TAG_PREFIX}/v[0-9]+\.[0-9]+\.[0-9]+\$"
@@ -859,7 +861,7 @@ deploy_check_tools() {
   DEPLOY_TOOLS_CHECKED=1
   local gv probe out
   gv="$(git --version 2>/dev/null)"
-  if ! [[ "$gv" =~ ([0-9]+)\.([0-9]+) ]] || version_lt "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0" "2.34.0"; then
+  if ! [[ "$gv" =~ ([0-9]{1,9})\.([0-9]{1,9}) ]] || version_lt "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0" "2.34.0"; then
     DEPLOY_TOOLS_PROBLEM="git 2.34 or later is required to verify SSH-signed tags (found: ${gv:-no git})"
     return 0
   fi
@@ -948,7 +950,7 @@ deploy_fetch() {
 # The deploy tag names repo $1 knows of (held, quarantined, recorded), highest first.
 # A name with a version field of more than nine digits is left out, and named.
 deploy_tag_names() {
-  local names name
+  local names name msg
   names="$({
     git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/tags/${DEPLOY_TAG_PREFIX}/" 2>/dev/null
     git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/${DEPLOY_TAG_PREFIX}-incoming/" 2>/dev/null |
@@ -956,8 +958,10 @@ deploy_tag_names() {
     [[ -n "$RECORDED_TAG" ]] && echo "$RECORDED_TAG"
   } | sort -u)"
   while IFS= read -r name; do
-    [[ "$name" =~ $DEPLOY_TAG_ANY_RE && ! "$name" =~ $DEPLOY_TAG_RE ]] &&
-      warn "${name} ignored: a version field of more than nine digits cannot be compared safely"
+    [[ "$name" =~ $DEPLOY_TAG_ANY_RE && ! "$name" =~ $DEPLOY_TAG_RE ]] || continue
+    msg="${name} ignored: a version field of more than nine digits cannot be compared safely"
+    # --verify-deploy writes nothing a run reads (and may run before STATE_DIR exists).
+    if [[ -n "$VERIFY_DEPLOY" ]]; then echo "WARN: $msg" >&2; else warn "$msg"; fi
   done <<<"$names"
   grep -E "$DEPLOY_TAG_RE" <<<"$names" | sort -rV
 }
