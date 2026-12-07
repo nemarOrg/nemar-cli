@@ -306,7 +306,7 @@ function allowlistEntries(allowlist: string | undefined): string[] {
 function isUndeliverableDomainEntry(entry: string): boolean {
   if (!entry.startsWith("@")) return false;
   const lastLabel = entry.slice(entry.lastIndexOf(".") + 1);
-  return entry.length > 1 && UNDELIVERABLE_TLDS.has(lastLabel);
+  return UNDELIVERABLE_TLDS.has(lastLabel);
 }
 
 /**
@@ -325,8 +325,8 @@ const NOT_ONE_ADDRESS = /\s|[,;<>"()]/;
  * only when the domain is under a reserved TLD that can never deliver
  * (`.test`, `.example`, `.invalid`, `.localhost`); a `@domain` entry for
  * any real domain admits nothing, so the allow-list can only ever name
- * real people one address at a time. The secret's value is readable by
- * the owner alone, so this rule has to live in code. A recipient that is
+ * real people one address at a time. The secret is write-only, so nobody
+ * can inspect its value, and this rule has to live in code. A recipient that is
  * not one plain address (see NOT_ONE_ADDRESS) matches nothing.
  * Exported so a test drives this exact parsing/matching instead of a
  * hand-copied re-implementation (`.rules/testing.md`).  An empty/unset
