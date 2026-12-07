@@ -4052,7 +4052,8 @@ Examples:
       // vouching for it. A stop here makes no commit and sends or pushes nothing (setting up the
       // remote may have recorded it locally), so running `nemar dataset update` again is the way
       // to try again.
-      const stopBeforeChange = (reason: string): never => {
+      // Annotated, so a call narrows like a `throw` does.
+      const stopBeforeChange: (reason: string) => never = (reason) => {
         console.log(chalk.yellow(reason));
         console.log(
           chalk.yellow(
@@ -4154,6 +4155,20 @@ Examples:
             if (!vouched.ok) {
               console.log(chalk.red(`Error: ${vouched.error}`));
               stopBeforeChange("  NEMAR did not vouch for the data remote.");
+            }
+            // The copy's size check lists where the backend says this dataset's objects are, and
+            // refuses a remote that stores anywhere else; asked here too, on every git-annex version
+            // and for a remote git-annex already verified, so that refusal comes before the commit.
+            const misplaced = await listedPlaceProblem(workDir, dataRemote, {
+              bucket: updateCreds.s3.bucket,
+              prefix: updateCreds.s3.prefix,
+              region: updateCreds.s3.region,
+            });
+            if (misplaced) {
+              console.log(chalk.red(`Error: ${misplaced}`));
+              stopBeforeChange(
+                "  The data remote does not store where NEMAR lists this dataset's objects.",
+              );
             }
           }
         } else {

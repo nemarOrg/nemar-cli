@@ -225,7 +225,7 @@ async function publishedClone(
   id: string,
   mode: CredentialMode,
   remotes: "nemar-s3" | "none" = "nemar-s3",
-  options: { recordedBucket?: string; cloneName?: string } = {},
+  options: { recordedBucket?: string; recordedPrefix?: string; cloneName?: string } = {},
 ) {
   MODE[id] = mode;
   const dummy = { AWS_ACCESS_KEY_ID: KEY_FIRST, AWS_SECRET_ACCESS_KEY: SECRET };
@@ -252,7 +252,7 @@ async function publishedClone(
   await sh(work, ["git", "add", "."]);
   await sh(work, ["git", "commit", "-q", "-m", "snapshot 1.0.0"]);
   if (remotes === "nemar-s3") {
-    await initS3Remote(work, id, options.recordedBucket ?? BUCKET, dummy);
+    await initS3Remote(work, id, options.recordedBucket ?? BUCKET, dummy, options.recordedPrefix);
     await sh(work, ["git", "annex", "copy", "--to", "nemar-s3", "."], dummy);
   }
   const bare = join(scratch.root, "gh", `${id}.git`);
@@ -270,6 +270,7 @@ async function initS3Remote(
   id: string,
   bucket: string,
   dummy: Record<string, string>,
+  prefix = `${id}/objects/`,
 ) {
   await sh(
     work,
@@ -281,7 +282,7 @@ async function initS3Remote(
       "type=S3",
       "encryption=none",
       `bucket=${bucket}`,
-      `fileprefix=${id}/objects/`,
+      `fileprefix=${prefix}`,
       `datacenter=${REGION}`,
       "signature=v4",
       "autoenable=true",
@@ -660,4 +661,33 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     },
     240_000,
   );
+
+  test("nemar-s3 records another prefix than the backend names: exit 1 before any commit, on every git-annex", async () => {
+    const id = "nm099924";
+    const { bare, out } = await publishedClone(id, "issue", "nemar-s3", {
+      recordedPrefix: "nm099900/objects/",
+    });
+    // Vouched for by hand, where git-annex has the gate, so only the place check can refuse it.
+    if (GATED) {
+      const asked = Bun.spawnSync(["git", "annex", "verifyremote", "nemar-s3"], { cwd: out, env });
+      const nonce = /--safe (\d+)/.exec(`${asked.stdout}\n${asked.stderr}`)?.[1];
+      expect(nonce, `${asked.stdout}${asked.stderr}`).toBeDefined();
+      await sh(out, ["git", "annex", "verifyremote", "nemar-s3", "--safe", nonce as string]);
+    }
+    addRecordings(out, 1);
+    const head = await sh(out, ["git", "rev-parse", "HEAD"]);
+    const prsBefore = prCreates().length;
+    const putsBefore = standin.opCount("PutObject");
+    const r = await update(out);
+    expect(prCreates(), r.log).toHaveLength(prsBefore);
+    expect(r.code, r.log).toBe(1);
+    expect(r.log).toContain(`nothing shows that the listing of s3://${BUCKET}/${id}/objects/`);
+    expect(r.log).toContain(
+      "The data remote does not store where NEMAR lists this dataset's objects.",
+    );
+    expect(r.log).toContain("No commit was made, and nothing was sent to S3 or pushed to GitHub.");
+    expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
+    expect(standin.opCount("PutObject")).toBe(putsBefore);
+    expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
+  }, 240_000);
 });
