@@ -136,6 +136,11 @@ describe("isRecipientAllowlisted", () => {
       "v@gmail.com<a@nemar.test",
       '"v@gmail.com"a@nemar.test',
       "(v@gmail.com)a@nemar.test",
+      // One "@" only, so the multiple-@ check passes them; only the
+      // not-one-address pattern refuses these.
+      "real user@nemar.test",
+      "a,b@nemar.test",
+      "x;y@nemar.test",
     ]) {
       expect([recipient, isRecipientAllowlisted(recipient, "@nemar.test")]).toEqual([
         recipient,
