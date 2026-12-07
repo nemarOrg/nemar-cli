@@ -106,3 +106,25 @@ export const GITHUB_REMOVAL_CLOSE_ERRORS = [
   "already_closed",
 ] as const;
 export type GithubRemovalCloseError = (typeof GITHUB_REMOVAL_CLOSE_ERRORS)[number];
+
+/**
+ * A repository a revoke or a deletion could not finish on GitHub, as their answers carry it (`owed`).
+ * Never a login.
+ */
+export const githubRemovalStillOwedSchema = z.object({
+  repo: z.string(),
+  reason: z.enum(GITHUB_REMOVAL_REASONS),
+});
+export type GithubRemovalStillOwed = z.infer<typeof githubRemovalStillOwedSchema>;
+
+/**
+ * What a revoke counted of an account's dataset access (#2929): `remained` (found by a repeat before
+ * it ran), `removed` (rows it deleted, without `github_removals_owed`) and `left` (still recorded
+ * when the dataset-grant batch failed). Counts, never names.
+ */
+export const revokeAccessCountsSchema = z.object({
+  dataset_collaborators: z.number().int().nonnegative(),
+  s3_permissions: z.number().int().nonnegative(),
+  github_removals_owed: z.number().int().nonnegative().optional(),
+});
+export type RevokeAccessCounts = z.infer<typeof revokeAccessCountsSchema>;
