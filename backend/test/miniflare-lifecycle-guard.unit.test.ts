@@ -26,7 +26,6 @@ const TREES = ["backend/test", "test"];
 const ALLOWLIST: Record<string, string> = {
   "backend/test/enrich-mesh-mirror-d1.test.ts": "moves in card T2 of #2859",
   "backend/test/mesh-public-route-d1.test.ts": "moves in card T2 of #2859",
-  "backend/test/mesh-validate-mirror-d1.test.ts": "moves in card T2 of #2859",
   "backend/test/helpers/neurobagel-harness.ts": "moves in card T2 of #2859",
   "backend/test/d1-guard.test.ts": "moves in card T3 of #2859",
   "backend/test/email-send-binding.test.ts": "moves in card T3 of #2859",

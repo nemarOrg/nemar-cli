@@ -9,12 +9,13 @@
  * CI TIER: unit-pure. Offline: the only network is loopback.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import type { NemarMetadataV2 } from "../../shared/datacite-constants";
 import { validateMeshTerms } from "../src/services/llm-enrich";
 import { loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const NOW = new Date("2026-12-03T12:00:00Z");
 // The mirror holds desc2026, so in 2027 it is behind the year and therefore stale.
@@ -58,47 +59,47 @@ let empty: D1Database;
 let ambiguous: D1Database;
 
 /**
- * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
- * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
- * left using a stub that `dispose` has poisoned.
+ * The file's Miniflare: three databases with every migration applied. The start runs again on a
+ * replacement, and each test reads the live handles in its `beforeEach`.
  */
-const SETUP_TIMEOUT_MS = 180_000;
-const TEARDOWN_TIMEOUT_MS = 30_000;
-let setup: Promise<void> | undefined;
-
-beforeAll(() => {
-  setup = (async () => {
-    mf = new Miniflare({
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
       modules: true,
       script: "export default { fetch() { return new Response('ok'); } }",
       d1Databases: Object.fromEntries(
         Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-validate-${i + 1}`]),
       ),
     });
-    loaded = (await mf.getD1Database("DB1")) as unknown as D1Database;
-    await applyMigrations(loaded, migrationFiles());
-    await loadMeshFixture(loaded, NOW);
-    empty = (await mf.getD1Database("DB2")) as unknown as D1Database;
-    await applyMigrations(empty, migrationFiles());
-    ambiguous = (await mf.getD1Database("DB4")) as unknown as D1Database;
-    await applyMigrations(ambiguous, migrationFiles());
-    // desc2026 has no entry term naming two descriptors, so the second owner of "EEG" is synthetic;
-    // its label holds "EEG" as a whole word, so a substring rung would have corrected to it.
-    await loadMeshFixture(ambiguous, NOW, [
-      { ui: "D999999", label: "EEG Synthetic Montage", terms: ["EEG Synthetic Montage", "EEG"] },
-    ]);
-  })();
-  return setup;
-}, SETUP_TIMEOUT_MS);
+    try {
+      const loadedDb = (await mf.getD1Database("DB1")) as unknown as D1Database;
+      await applyMigrations(loadedDb, migrationFiles());
+      await loadMeshFixture(loadedDb, NOW);
+      const emptyDb = (await mf.getD1Database("DB2")) as unknown as D1Database;
+      await applyMigrations(emptyDb, migrationFiles());
+      const ambiguousDb = (await mf.getD1Database("DB4")) as unknown as D1Database;
+      await applyMigrations(ambiguousDb, migrationFiles());
+      // desc2026 has no entry term naming two descriptors, so the second owner of "EEG" is synthetic;
+      // its label holds "EEG" as a whole word, so a substring rung would have corrected to it.
+      await loadMeshFixture(ambiguousDb, NOW, [
+        { ui: "D999999", label: "EEG Synthetic Montage", terms: ["EEG Synthetic Montage", "EEG"] },
+      ]);
+      return { mf, loaded: loadedDb, empty: emptyDb, ambiguous: ambiguousDb };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ loaded }) => selectOne(loaded),
+});
 
-afterAll(async () => {
-  await setup?.catch(() => {});
+afterAll(() => {
   nlmServer.stop(true);
   olsServer.stop(true);
-  await mf.dispose();
-}, TEARDOWN_TIMEOUT_MS);
+});
 
 beforeEach(() => {
+  ({ mf, loaded, empty, ambiguous } = kept.current);
   nlmRequests = 0;
   olsRequests = 0;
   nlmAnswer = () => json(200, []);
