@@ -3,45 +3,70 @@
  * will use is on this machine (#2935).
  *
  * The CLI's first request in every command is the pre-action notices read. With no
- * `TEST_API_URL` and a config whose active account stores no `apiUrl` (`{}`, say), that request
- * goes to the CLI's production default, and a test that meant to be hermetic has reached
- * production. One test did exactly that until #2932 fixed it. So a helper refuses the child
- * before it starts, and the test fails naming the address, instead of finding out afterwards.
+ * `TEST_API_URL` and a config the CLI reads no `apiUrl` from (`{}`, say), that request goes to
+ * the CLI's production default, and a test that meant to be hermetic has reached production. One
+ * test did exactly that until #2932 fixed it. So a helper refuses the child before it starts, and
+ * the test fails naming the address, instead of finding out afterwards.
  *
- * {@link childApiUrl} resolves the address the way `getApiUrl` in `src/lib/api/client.ts` does
- * for a source checkout: `TEST_API_URL` when it is set, otherwise the stored `apiUrl` of the
- * config's active account. Nothing else counts: no config directory means the developer's own
- * config, and a config that cannot be read confirms nothing.
+ * {@link childApiUrl} does not reimplement how the CLI picks its address: it asks the CLI's own
+ * `getApiUrl` (`src/lib/api/client.ts`), with the child's override and a copy of the child's
+ * `config.json`, so the CLI's migrations (a flat config with credentials becomes an account; a
+ * flat `apiUrl` with nothing else is dropped) run on the copy and never on the child's file. No
+ * config directory means the developer's own config, which is never read here.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getApiUrl } from "../../src/lib/api/client";
 
 /** The override `getApiUrl` prefers (`API_URL_OVERRIDE_ENV` in `src/lib/api/client.ts`). */
 const OVERRIDE = "TEST_API_URL";
 
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
 
-/**
- * Whether `url` is an http(s) address a request cannot leave this machine for: a loopback host,
- * or a name under `.invalid`, which RFC 6761 reserves so that it never resolves (a test that
- * proves the CLI refuses a foreign API before sending anything names one).
- */
-export function isLoopbackUrl(url: string): boolean {
+function hostnameOf(url: string): string | undefined {
   try {
     const parsed = new URL(url);
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      (LOOPBACK_HOSTNAMES.has(parsed.hostname) || parsed.hostname.endsWith(".invalid"))
-    );
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.hostname
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
+/** Whether `url` is an http(s) address on a loopback host. */
+export function isLoopbackUrl(url: string): boolean {
+  const host = hostnameOf(url);
+  return host !== undefined && LOOPBACK_HOSTNAMES.has(host);
+}
+
 /**
- * The API address a CLI child started with `env` would send its requests to, with where it came
- * from; `url` is undefined when nothing names one, which for the CLI means production.
+ * Whether `url` names a host under `.invalid`, which RFC 6761 reserves so that it never resolves:
+ * no direct connection to it can be made. A proxy can still receive the request, so the run-time
+ * check accepts such a name only when the child has no proxy beyond this machine. A test that
+ * proves the CLI refuses a foreign API before sending anything names one.
+ */
+export function isInvalidName(url: string): boolean {
+  return hostnameOf(url)?.endsWith(".invalid") === true;
+}
+
+/** A proxy variable in `env` that names a host beyond this machine, if any. */
+function outwardProxy(env: Record<string, string | undefined>): string | undefined {
+  for (const name of PROXY_VARIABLES) {
+    for (const key of [name, name.toLowerCase()]) {
+      const value = env[key];
+      if (value && !isLoopbackUrl(value)) return `${key}=${value}`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The API address a CLI child started with `env` would send its requests to, as the CLI's own
+ * `getApiUrl` answers it, with where it came from. Undefined when no config directory is set.
  */
 export function childApiUrl(env: Record<string, string | undefined>): {
   url: string | undefined;
@@ -52,30 +77,41 @@ export function childApiUrl(env: Record<string, string | undefined>): {
   const dir = env.NEMAR_CONFIG_DIR;
   if (!dir) return { url: undefined, from: "no NEMAR_CONFIG_DIR (the developer's own config)" };
   const file = join(dir, "config.json");
-  if (!existsSync(file)) return { url: undefined, from: `${file} (absent)` };
-  let config: { apiUrl?: unknown; activeAccount?: unknown; accounts?: unknown };
+  const copy = mkdtempSync(join(tmpdir(), "nemar-loopback-api-"));
+  // getApiUrl reads both variables on each call; this process's own values are put back before
+  // anything else can run, since the call is synchronous.
+  const saved = { dir: process.env.NEMAR_CONFIG_DIR, override: process.env[OVERRIDE] };
   try {
-    config = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    return { url: undefined, from: `${file} (not JSON)` };
+    if (existsSync(file)) copyFileSync(file, join(copy, "config.json"));
+    process.env.NEMAR_CONFIG_DIR = copy;
+    Reflect.deleteProperty(process.env, OVERRIDE);
+    try {
+      return { url: getApiUrl(), from: `${file} as the CLI reads it` };
+    } catch (error) {
+      return { url: undefined, from: `${file} (the CLI cannot read it: ${String(error)})` };
+    }
+  } finally {
+    if (saved.dir === undefined) Reflect.deleteProperty(process.env, "NEMAR_CONFIG_DIR");
+    else process.env.NEMAR_CONFIG_DIR = saved.dir;
+    if (saved.override === undefined) Reflect.deleteProperty(process.env, OVERRIDE);
+    else process.env[OVERRIDE] = saved.override;
+    rmSync(copy, { recursive: true, force: true });
   }
-  const accounts = config.accounts as Record<string, { apiUrl?: unknown }> | undefined;
-  const stored =
-    accounts && typeof config.activeAccount === "string"
-      ? accounts[config.activeAccount]?.apiUrl
-      : config.apiUrl;
-  return { url: typeof stored === "string" ? stored : undefined, from: file };
 }
 
 /**
- * Throw unless a CLI child started with `env` would reach only a loopback API. `helper` names the
- * caller in the message.
+ * Throw unless a CLI child started with `env` would reach only a loopback API (or a `.invalid`
+ * name, with no proxy beyond this machine). `helper` names the caller in the message.
  */
 export function assertLoopbackApi(env: Record<string, string | undefined>, helper: string): void {
   const { url, from } = childApiUrl(env);
-  if (url === undefined || !isLoopbackUrl(url)) {
+  const proxy = outwardProxy(env);
+  const allowed =
+    url !== undefined && (isLoopbackUrl(url) || (isInvalidName(url) && proxy === undefined));
+  if (!allowed) {
+    const why = url !== undefined && isInvalidName(url) ? `; the child has ${proxy}` : "";
     throw new Error(
-      `${helper}: refusing to start the CLI: its API address would be ${url ?? "the production default"} (from ${from}). Store a loopback apiUrl in the isolated config, or set ${OVERRIDE} to the stand-in.`,
+      `${helper}: refusing to start the CLI: its API address would be ${url ?? "unknown"} (from ${from})${why}. Store a loopback apiUrl in the isolated config's active account, or set ${OVERRIDE} to the stand-in.`,
     );
   }
 }
