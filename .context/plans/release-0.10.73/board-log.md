@@ -45,3 +45,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T15:11-08:00 | T1 #2981 merged into epic (22 pass, 6 skipping on 447f878d1) |
 | 2026-12-07T15:11-08:00 | T2 dispatched on epic 4801df4e7 with T1's review lessons |
 | 2026-12-07T15:14-08:00 | D2 CI: integration-dev shard 3/6 failed on DataCite lookup timeouts (external, not the diff); one rerun of failed jobs started |
+| 2026-12-07T15:23-08:00 | D2 #2982 merged into epic (rerun green: 22 pass, 6 skipping; first run failed on external DataCite timeouts in resolveDoi) |
+| 2026-12-07T15:23-08:00 | D3 dispatched on epic 1f437f960 |
