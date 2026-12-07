@@ -382,7 +382,7 @@ describe("a file that outlasts one credential lease", () => {
       expect(run.text).toContain("Upload credentials received (expires in 15 min)");
       expect(run.text).toMatch(/refused (\d+ s|under 1 s) into a 15 min lease during the copy/);
       expect(run.text).toContain(
-        `The largest file still pending in this batch is ${path} (2.0 KiB).`,
+        `The largest file still pending in this batch is ${path} (2 KiB).`,
       );
       expect(stamped(dir)).toBe(false);
     } finally {

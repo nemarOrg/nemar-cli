@@ -202,16 +202,23 @@ export function describePrimeSkip(reason: string, primed?: number): string {
   return `${what} will be re-read by git through git-annex filter-process (${reason})`;
 }
 
-/** "1 GiB", "512 MiB": a power-of-two size as a threshold is spoken. */
+/**
+ * A size in binary units, the one way the upload says one: "1 GiB", "512 MiB" for an exact
+ * multiple (a threshold), "48.2 GiB", "12.3 MiB" otherwise, and "512 bytes" below 1 KiB. Never
+ * "GB", so one file is never shown in two units.
+ */
 function describeBytes(bytes: number): string {
   const units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
   let value = bytes;
   let unit = 0;
-  while (value >= 1024 && Number.isInteger(value / 1024) && unit < units.length - 1) {
+  while (unit < units.length - 1 && Math.round(value * 10) / 10 >= 1024) {
     value /= 1024;
-    unit += 1;
+    unit++;
   }
-  return `${value.toLocaleString("en-US")} ${units[unit]}`;
+  if (unit === 0) return `${bytes.toLocaleString("en-US")} bytes`;
+  return Number.isInteger(value)
+    ? `${value.toLocaleString("en-US")} ${units[unit]}`
+    : `${value.toFixed(1)} ${units[unit]}`;
 }
 
 /**
@@ -1213,20 +1220,6 @@ interface PendingCopyOutcome {
   output: OutputState;
 }
 
-/** "1.5 GiB", "12.3 MiB", "512 bytes": a file size in binary units. */
-function describeFileSize(bytes: number): string {
-  const units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
-  let value = bytes;
-  let unit = 0;
-  while (unit < units.length - 1 && Math.round(value * 10) / 10 >= 1024) {
-    value /= 1024;
-    unit++;
-  }
-  return unit === 0
-    ? `${bytes.toLocaleString("en-US")} bytes`
-    : `${value.toFixed(1)} ${units[unit]}`;
-}
-
 /**
  * The share of a lease after which a refused credential counts as the lease running out: a
  * refusal in its last tenth is a transfer that outlasted it, one earlier has another cause.
@@ -1268,7 +1261,7 @@ function fruitlessRenewalMessage(args: {
       ? "unknown"
       : largestSize === undefined
         ? displayName(largest)
-        : `${displayName(largest)} (${describeFileSize(largestSize)})`;
+        : `${displayName(largest)} (${describeBytes(largestSize)})`;
   const largestIs = `The largest file still pending in this batch is ${file}`;
 
   const { leaseMs, leaseIssuedAtMs, datasetId } = args.session;
