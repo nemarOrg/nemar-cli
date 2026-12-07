@@ -10,11 +10,13 @@
  *
  * It reads every `.ts` file under `test/` that starts the CLI (names `src/index.ts`, or imports a
  * shared spawn helper) and finds each write of a `config.json`. A write passes when:
- *  - an `apiUrl` is named in the call or above it in the function that makes it (where the object
- *    or the function's parameters are built), or the file hands the override to its children,
- *    which the CLI prefers over any stored address; and
+ *  - an `apiUrl` is named where the CLI reads it, in the call or above it in the function that
+ *    makes it (where the object or the function's parameters are built): beside `activeAccount`
+ *    when the config has `accounts`, otherwise beside an `apiKey` or `username` (the flat shape
+ *    the CLI migrates into an account; a flat `apiUrl` alone is dropped). Or the file hands the
+ *    override to its children, which the CLI prefers over any stored address; and
  *  - every http(s) address written as a literal in the call, or given to the override, is
- *    loopback.
+ *    loopback or under `.invalid` (the scan sees no proxy variables; the run-time check does).
  *
  * Out of scope, by design: files that import `./setup`. That is the live tier, whose children
  * inherit the override that `test/setup.ts` decides (`test/live-target.ts`: the declared
@@ -39,10 +41,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { assertLoopbackApi, isLoopbackUrl } from "./helpers/loopback-api";
+import {
+  assertLoopbackApi,
+  childApiUrl,
+  isInvalidName,
+  isLoopbackUrl,
+} from "./helpers/loopback-api";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const WINDOW = 15;
+/** A loopback address, and the CLI's production default, for the rows where the two disagree. */
+const LOCAL = "http://127.0.0.1:9";
+const PRODUCTION = "https://api.nemar.org";
+
 
 const STARTS_CLI =
   /src\/index\.ts|["'`]src["'`]\s*,\s*["'`]index\.ts["'`]|from\s+["']\.\/helpers\/(?:isolated-cli|pending-cli|admin-publish-cli|repull-pr-world|zarr-engine-standin)["']/;
@@ -106,6 +117,23 @@ function hostOf(literal: string): string {
   return literal.replace(/\$\{[^}]*\}/g, "1");
 }
 
+/** Whether a literal address cannot take a request off this machine (the scan sees no proxies). */
+function staysHere(literal: string): boolean {
+  const url = hostOf(literal);
+  return isLoopbackUrl(url) || isInvalidName(url);
+}
+
+/**
+ * Whether the text of a config write puts an `apiUrl` where the CLI reads it: in an account that
+ * `activeAccount` names, or flat beside an `apiKey` or `username`, which the CLI migrates into an
+ * account. A flat `apiUrl` with neither is dropped by the CLI, which then uses production.
+ */
+function apiUrlWhereRead(text: string): boolean {
+  if (!/\bapiUrl\b/.test(text)) return false;
+  if (/\baccounts\b/.test(text)) return /\bactiveAccount\b/.test(text);
+  return /\b(?:apiKey|username)\b/.test(text);
+}
+
 /** What is wrong with the CLI configs `text` writes, as `file:line: reason` lines. */
 function findings(file: string, text: string): string[] {
   if (!STARTS_CLI.test(text) || LIVE_TIER.test(text)) return [];
@@ -113,7 +141,7 @@ function findings(file: string, text: string): string[] {
   const lineOf = (index: number) => text.slice(0, index).split("\n").length;
   const handsOverride = HANDS_OVERRIDE.test(text);
   for (const m of text.matchAll(OVERRIDE_LITERAL)) {
-    if (!isLoopbackUrl(hostOf(m[1]))) {
+    if (!staysHere(m[1])) {
       out.push(`${file}:${lineOf(m.index)}: ${OVERRIDE} is not loopback: ${m[1]}`);
     }
   }
@@ -129,12 +157,12 @@ function findings(file: string, text: string): string[] {
     if (!isConfig) continue;
     const line = lineOf(m.index);
     for (const u of call.matchAll(URL_LITERAL)) {
-      if (!isLoopbackUrl(hostOf(u[1]))) out.push(`${file}:${line}: the config names ${u[1]}`);
+      if (!staysHere(u[1])) out.push(`${file}:${line}: the config names ${u[1]}`);
     }
     const before = enclosingLines(lines, line - 1).join("\n");
-    if (!/\bapiUrl\b/.test(call) && !/\bapiUrl\b/.test(before) && !handsOverride) {
+    if (!apiUrlWhereRead(`${before}\n${call}`) && !handsOverride) {
       out.push(
-        `${file}:${line}: writes a CLI config with no apiUrl, and the file sets no ${OVERRIDE}`,
+        `${file}:${line}: writes a CLI config with no apiUrl where the CLI reads it, and the file sets no ${OVERRIDE}`,
       );
     }
   }
@@ -162,7 +190,7 @@ describe("spawned CLI configs", () => {
   test("the scan flags the config that reached production: {} and no override", () => {
     const text = `${SPAWN_LINE}\nwriteFileSync(join(dir, "config.json"), "{}");\n`;
     expect(findings("t.ts", text)).toEqual([
-      `t.ts:2: writes a CLI config with no apiUrl, and the file sets no ${OVERRIDE}`,
+      `t.ts:2: writes a CLI config with no apiUrl where the CLI reads it, and the file sets no ${OVERRIDE}`,
     ]);
   });
 
@@ -179,11 +207,23 @@ describe("spawned CLI configs", () => {
     ]);
   });
 
-  test("the scan passes a loopback apiUrl, an override, and a file that does not start the CLI", () => {
-    const stored = `${SPAWN_LINE}\nwriteFileSync(join(d, "config.json"), JSON.stringify({ apiUrl: "http://127.0.0.1:1" }));`;
+  test("the scan flags an apiUrl the CLI does not read: flat and alone, or in accounts no activeAccount names", () => {
+    const write = (config: string) =>
+      `${SPAWN_LINE}\nwriteFileSync(join(d, "config.json"), JSON.stringify(${config}));`;
+    const flagged = `t.ts:2: writes a CLI config with no apiUrl where the CLI reads it, and the file sets no ${OVERRIDE}`;
+    expect(findings("t.ts", write('{ apiUrl: "http://127.0.0.1:1" }'))).toEqual([flagged]);
+    expect(
+      findings("t.ts", write('{ accounts: { a: { apiKey: "k", apiUrl: "http://127.0.0.1:1" } } }')),
+    ).toEqual([flagged]);
+  });
+
+  test("the scan passes a loopback apiUrl where the CLI reads it, an override, and a file that does not start the CLI", () => {
+    const stored = `${SPAWN_LINE}\nwriteFileSync(join(d, "config.json"), JSON.stringify({ activeAccount: "a", accounts: { a: { apiUrl: "http://127.0.0.1:1" } } }));`;
+    const flat = `${SPAWN_LINE}\nwriteFileSync(join(d, "config.json"), JSON.stringify({ apiKey: "k", apiUrl: "http://127.0.0.1:1" }));`;
     const overridden = `${SPAWN_LINE}\nwriteFileSync(join(d, "config.json"), "{}");\nconst env = { ${OVERRIDE}: url };`;
     const noCli = 'writeFileSync(join(d, "config.json"), "{}");';
     expect(findings("t.ts", stored)).toEqual([]);
+    expect(findings("t.ts", flat)).toEqual([]);
     expect(findings("t.ts", overridden)).toEqual([]);
     expect(findings("t.ts", noCli)).toEqual([]);
   });
@@ -242,16 +282,81 @@ describe("assertLoopbackApi, the shared spawn helpers' check", () => {
     });
   });
 
-  test("passes a loopback account, the legacy single-account shape, and a loopback override", () => {
+  test("passes a loopback account and a loopback override", () => {
     assertLoopbackApi({ NEMAR_CONFIG_DIR: dir(account("http://localhost:4000")) }, "t");
-    assertLoopbackApi(
-      { NEMAR_CONFIG_DIR: dir(JSON.stringify({ apiUrl: "http://127.0.0.1:9" })) },
-      "t",
-    );
     assertLoopbackApi({ NEMAR_CONFIG_DIR: dir("{}"), [OVERRIDE]: "http://[::1]:5" }, "t");
-    assertLoopbackApi(
-      { NEMAR_CONFIG_DIR: dir("{}"), [OVERRIDE]: "https://api.nemar.org.x.invalid" },
-      "t",
-    );
   });
+
+  test("a .invalid override passes only with no proxy beyond this machine", () => {
+    const env = { NEMAR_CONFIG_DIR: dir("{}"), [OVERRIDE]: "https://api.nemar.org.x.invalid" };
+    assertLoopbackApi(env, "t");
+    assertLoopbackApi({ ...env, HTTPS_PROXY: "http://127.0.0.1:9" }, "t");
+    refuses({ ...env, https_proxy: "http://proxy.example.com:3128" });
+  });
+
+  test("the check reads the child's config without changing it", () => {
+    const flat = JSON.stringify({ apiKey: "k", apiUrl: "http://127.0.0.1:9" });
+    const d = dir(flat);
+    assertLoopbackApi({ NEMAR_CONFIG_DIR: d }, "t");
+    expect(readFileSync(join(d, "config.json"), "utf8")).toBe(flat);
+  });
+
+  /**
+   * The shapes where a flat `apiUrl` and the accounts disagree. Each row's answer is measured from
+   * the CLI's own `getApiUrl` in a fresh Bun process over a copy of the config (no request is made:
+   * it only reads the file), and the check must agree with it.
+   */
+  const ROWS: { name: string; config: Record<string, unknown>; cli: string }[] = [
+    { name: "a flat apiUrl alone", config: { apiUrl: LOCAL }, cli: PRODUCTION },
+    {
+      name: "a flat apiUrl and accounts with no activeAccount",
+      config: { apiUrl: LOCAL, accounts: { a: { apiKey: "k", apiUrl: LOCAL } } },
+      cli: PRODUCTION,
+    },
+    {
+      name: "an activeAccount with no accounts",
+      config: { apiUrl: LOCAL, activeAccount: "a" },
+      cli: PRODUCTION,
+    },
+    { name: "a flat apiUrl beside an apiKey", config: { apiUrl: LOCAL, apiKey: "k" }, cli: LOCAL },
+  ];
+  for (const row of ROWS) {
+    test(`agrees with the CLI on ${row.name}`, async () => {
+      const d = dir(JSON.stringify(row.config));
+      const measured = await cliApiUrl(d);
+      expect(measured).toBe(row.cli);
+      expect(childApiUrl({ NEMAR_CONFIG_DIR: d }).url).toBe(measured);
+      if (isLoopbackUrl(measured)) assertLoopbackApi({ NEMAR_CONFIG_DIR: d }, "t");
+      else refuses({ NEMAR_CONFIG_DIR: d });
+    });
+  }
 });
+
+/**
+ * The address the CLI's own `getApiUrl` answers for the config in `dir`, read in a fresh Bun
+ * process over a copy (the CLI's migrations write the file they read), with an environment built
+ * from nothing. Nothing is sent: the script only resolves the address and prints it.
+ */
+async function cliApiUrl(dir: string): Promise<string> {
+  const copy = mkdtempSync(join(tmpdir(), "nemar-loopback-cli-"));
+  try {
+    writeFileSync(join(copy, "config.json"), readFileSync(join(dir, "config.json")));
+    const script = `import { getApiUrl } from ${JSON.stringify(join(ROOT, "src", "lib", "api", "client.ts"))}; process.stdout.write(getApiUrl());`;
+    const proc = Bun.spawn({
+      cmd: [process.execPath, "-e", script],
+      env: {
+        PATH: process.env.PATH,
+        HOME: copy,
+        TMPDIR: process.env.TMPDIR,
+        NEMAR_CONFIG_DIR: copy,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    expect(code).toBe(0);
+    return out;
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
+}
