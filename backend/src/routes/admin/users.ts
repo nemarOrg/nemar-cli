@@ -671,18 +671,25 @@ async function accessRemaining(db: D1Database, userId: number): Promise<AccessRe
 }
 
 /**
- * `user_revoked`, written by a repeat only when no such row was written for the account since it
- * was revoked: the request that committed the revocation stopped after its commit (a client that
- * hung up cancels the Worker) and never reached its email or its audit row. One statement, so of
- * two repeats at once exactly one writes it, and only that one sends the email.
- * Binds: the five audit columns, then the account id and the audit resource id again.
+ * `user_revoked`, written only when no such row was written for the account since it was revoked.
+ * It is the claim on the revocation email: the committing request and every repeat run it, and only
+ * the request whose insert wrote the row sends the email. One statement, so of any two requests
+ * exactly one writes it. A repeat writes it when the committing request stopped after its commit (a
+ * client that hung up cancels the Worker) or could not write it.
+ *
+ * An existing row counts under either key the account has had: the username, which can be given to
+ * a revoked account after its revocation (`backfill-usernames`), and the numeric id, the key of a
+ * row written while it had none. Only rows written since `revoked_at` count, so the record of an
+ * earlier revocation of a re-approved account does not stand for this one.
+ * Binds: the five audit columns, then the account id.
  */
-const LATE_USER_REVOKED_SQL = `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+const CLAIM_USER_REVOKED_SQL = `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
   SELECT ?, ?, ?, ?, ?
    WHERE NOT EXISTS (
      SELECT 1 FROM audit_log a, users u
       WHERE u.id = ? AND a.action = 'user_revoked' AND a.resource_type = 'user'
-        AND a.resource_id = ? AND a.timestamp >= COALESCE(u.revoked_at, ''))`;
+        AND a.resource_id IN (u.username, CAST(u.id AS TEXT))
+        AND a.timestamp >= COALESCE(u.revoked_at, ''))`;
 
 /**
  * The IAM half of an answer, when the committing request's IAM step left something behind: the same
@@ -738,14 +745,15 @@ function iamPendingReport(committed: CommittedRevocation | null) {
  *   second time; a repeat writes a new record only for a repository the account owns whose earlier
  *   record was closed, which asks GitHub once more to remove the account's collaborator entry there.
  * - The GitHub work: the account's open records, each closed only when GitHub answered.
- * - The record of the revocation and the email, once: the committing request writes `user_revoked`
- *   and sends the email whatever happened after its commit. A repeat does both only when no
- *   `user_revoked` row was written since the account was revoked (the committing request was cut
- *   off first), and always writes `user_revoke_finished` with what it found and what it did.
+ * - The record of the revocation and the email, once: `user_revoked` is written by a conditional
+ *   insert (`CLAIM_USER_REVOKED_SQL`) that the committing request and every repeat run, and only the
+ *   request whose insert wrote the row sends the email, whatever happened after the commit. So the
+ *   committing request records and sends unless a repeat got there first (it was cut off, or is
+ *   still working), and a repeat does so only when nothing has. Every request that did not write
+ *   `user_revoked` writes `user_revoke_finished` with what it found and what it did.
  *   `mayRecordLate` is false for a request that lost the commit to a concurrent revoke, which is
- *   still running and records the revocation itself. Residual: a repeat made while the committing
- *   request is still between its commit and its audit row (its GitHub work, at most 25 seconds)
- *   records the revocation late too, and the person can get the email twice.
+ *   still running and records the revocation itself. What remains: an email that fails is not
+ *   retried by a repeat (the row is written), and is recorded as `user_revocation_email_failed`.
  *
  * A failure of the dataset-grant batch (tried twice) answers 500 on the revoked account and names
  * what is left; revoking again finishes it. GitHub is then not asked, since the batch that writes
@@ -820,6 +828,14 @@ async function finishRevocation(
   // What the revocation's own audit row says, whichever request writes it. Mirrors the approval
   // audit row: upload access is a thing that was taken away here, not something to infer from the
   // status (ADR 0040).
+  const iamDetails =
+    committed !== null
+      ? {
+          iam_revoked: committed.iamRevoked,
+          iam_cleanup_reason: committed.iam.kind === "pending" ? committed.iam.reason : undefined,
+          iam_cleanup_pending_id: committed.iamPendingId ?? undefined,
+        }
+      : {};
   const revocationDetails = {
     revoked_by: adminUser.username,
     repos_removed: reposRemoved,
@@ -827,38 +843,49 @@ async function finishRevocation(
     dataset_access_removed: removed !== null,
     dataset_access_left: left ?? undefined,
     service_access_cleared: true,
+    ...iamDetails,
+    ...(committed === null ? { recorded_late: true } : {}),
   };
 
-  // A repeat records the revocation only if the committing request never did (see the SQL). Its
-  // insert is the claim on the email: no row written, no email sent.
-  let recordedLate = false;
-  if (committed === null && mayRecordLate) {
+  // Audit log (non-blocking). By this point tokens, IAM credentials, `status` and `service_access`
+  // have all already been changed and cannot be rolled back; a throwing audit insert must not turn
+  // that completed revocation into a 500 that reads as "the user still has access". Log the gap
+  // loudly instead: an unaudited revocation is a record-keeping problem, a falsely-reported one is
+  // a security problem. `user_revoked` is written even when the dataset grants could not be removed,
+  // with what is left, so the record of the revocation never waits on them.
+  //
+  // The claim (see the SQL): its insert decides who sends the email. A request that lost the commit
+  // to a concurrent revoke does not claim; the request that won is running and claims itself.
+  let recorded = false;
+  if (committed !== null || mayRecordLate) {
     try {
       const claim = await db
-        .prepare(LATE_USER_REVOKED_SQL)
+        .prepare(CLAIM_USER_REVOKED_SQL)
         .bind(
           ...auditLogParams({
             userId: adminUser.id,
             action: "user_revoked",
             resourceType: "user",
             resourceId,
-            details: JSON.stringify({ ...revocationDetails, recorded_late: true }),
+            details: JSON.stringify(revocationDetails),
           }),
           user.id,
-          resourceId,
         )
         .run();
-      recordedLate = (claim.meta?.changes ?? 0) > 0;
+      recorded = (claim.meta?.changes ?? 0) > 0;
     } catch (error) {
-      console.error(`AUDIT GAP: a late user_revoked row could not be written for ${label}:`, error);
+      console.error(
+        `AUDIT GAP: user_revoked row not written for ${label} (the account IS revoked; a repeat writes it and sends the email):`,
+        error,
+      );
     }
   }
+  const recordedLate = committed === null && recorded;
 
-  // The revocation email, once: sent by the request that committed the revocation, whether or not
-  // the steps after the commit finished (the account is revoked), or by the repeat that recorded
-  // the revocation late.
+  // The revocation email, once: sent by the request whose insert recorded the revocation, whether or
+  // not the steps after the commit finished (the account is revoked).
   let emailSent = false;
-  if (committed !== null || recordedLate) {
+  if (recorded) {
     try {
       const { fromEmail, replyTo, isDev } = resolveEmailConfig(c.env);
       await sendRevocationEmail(
@@ -873,49 +900,54 @@ async function finishRevocation(
       emailSent = true;
     } catch (error) {
       console.error("Failed to send revocation email:", error);
+      // The row is written, so no repeat sends it: the failure is recorded instead.
+      try {
+        await auditLogStatement(db, {
+          userId: adminUser.id,
+          action: "user_revocation_email_failed",
+          resourceType: "user",
+          resourceId,
+          // The error's kind only: a provider's message can carry the recipient's address.
+          details: JSON.stringify({ error: error instanceof Error ? error.name : "unknown" }),
+        }).run();
+      } catch (auditError) {
+        console.error(
+          `AUDIT GAP: user_revocation_email_failed row not written for ${label}:`,
+          auditError,
+        );
+      }
     }
   }
 
-  // Audit log (non-blocking). By this point tokens, IAM credentials, `status` and `service_access`
-  // have all already been changed and cannot be rolled back; a throwing audit insert must not turn
-  // that completed revocation into a 500 that reads as "the user still has access". Log the gap
-  // loudly instead: an unaudited revocation is a record-keeping problem, a falsely-reported one is
-  // a security problem. The committing request writes `user_revoked` even when the dataset grants
-  // could not be removed, with what is left, so the record of the revocation never waits on them.
-  const auditAction = committed !== null ? "user_revoked" : "user_revoke_finished";
-  try {
-    await auditLogStatement(db, {
-      userId: adminUser.id,
-      action: auditAction,
-      resourceType: "user",
-      resourceId,
-      details: JSON.stringify(
-        committed !== null
-          ? {
-              ...revocationDetails,
-              email_sent: emailSent,
-              iam_revoked: committed.iamRevoked,
-              iam_cleanup_reason:
-                committed.iam.kind === "pending" ? committed.iam.reason : undefined,
-              iam_cleanup_pending_id: committed.iamPendingId ?? undefined,
-            }
-          : {
-              finished_by: adminUser.username,
-              remained,
-              removed,
-              dataset_access_left: left ?? undefined,
-              repos_removed: reposRemoved,
-              owed: github?.owed ?? [],
-              revocation_recorded_late: recordedLate,
-              email_sent: emailSent,
-            },
-      ),
-    }).run();
-  } catch (error) {
-    console.error(
-      `AUDIT GAP: ${auditAction} row not written for ${label} (the account IS revoked):`,
-      error,
-    );
+  // Every request that did not record the revocation says what it found and did: a repeat, and a
+  // committing request whose claim found the row a repeat had already written (or could not write
+  // it), so that its own facts, the IAM outcome included, are kept.
+  if (!recorded || committed === null) {
+    try {
+      await auditLogStatement(db, {
+        userId: adminUser.id,
+        action: "user_revoke_finished",
+        resourceType: "user",
+        resourceId,
+        details: JSON.stringify({
+          finished_by: adminUser.username,
+          committed_here: committed !== null,
+          remained,
+          removed,
+          dataset_access_left: left ?? undefined,
+          repos_removed: reposRemoved,
+          owed: github?.owed ?? [],
+          revocation_recorded_late: recordedLate,
+          email_sent: emailSent,
+          ...iamDetails,
+        }),
+      }).run();
+    } catch (error) {
+      console.error(
+        `AUDIT GAP: user_revoke_finished row not written for ${label} (the account IS revoked):`,
+        error,
+      );
+    }
   }
 
   const iamReport = iamPendingReport(committed);
@@ -954,7 +986,9 @@ async function finishRevocation(
         0;
     let message: string;
     if (owed !== undefined) {
-      message = `User ${label} was already revoked; the rest of the revocation was run, and ${owed.length} GitHub removal(s) are still owed`;
+      const still =
+        owed.length === 1 ? "1 GitHub removal is" : `${owed.length} GitHub removals are`;
+      message = `User ${label} was already revoked; the rest of the revocation was run, and ${still} still owed`;
     } else if (foundNothing && reposRemoved === 0) {
       message = `User ${label} was already revoked; nothing of the revocation was left`;
     } else {

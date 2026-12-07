@@ -232,7 +232,6 @@ describe("the dataset-grant batch fails after the revocation committed", () => {
               s3_permissions: 2,
               github_removals_owed: 0,
             },
-            email_sent: true,
           }),
         },
       ]);
@@ -341,7 +340,7 @@ describe("what a repeat says", () => {
 
     expect(repeat.status).toBe(200);
     expect(repeat.body.owed).toHaveLength(2);
-    expect(String(repeat.body.message)).toContain("2 GitHub removal(s) are still owed");
+    expect(String(repeat.body.message)).toContain("and 2 GitHub removals are still owed");
     expect(String(repeat.body.message)).not.toContain("finished");
   });
 
@@ -458,6 +457,107 @@ describe("the request that committed is cut off after its commit", () => {
       expect(again.body).toMatchObject({ revocation_recorded_late: false, email_sent: false });
       expect(revocationEmails(calls)).toHaveLength(1);
       expect(audits().filter((a) => a.action === "user_revoked")).toHaveLength(1);
+    });
+  });
+});
+
+/** `user_revoked` rows about the target under either key it has had (username, numeric id). */
+function userRevokedRows(): Array<Record<string, unknown>> {
+  return db
+    .query<{ details: string }, [string]>(
+      "SELECT details FROM audit_log WHERE action = 'user_revoked' AND resource_id IN ('fx2929-target', ?) ORDER BY id",
+    )
+    .all(String(targetId))
+    .map((r) => JSON.parse(r.details) as Record<string, unknown>);
+}
+
+/** Start a revoke whose dataset-grant batch never answers, and wait until it committed. */
+async function revokeCutOff(): Promise<void> {
+  let reachedGrants: () => void = () => {};
+  const cutOff = new Promise<void>((resolve) => {
+    reachedGrants = resolve;
+  });
+  const hanging = interceptingD1(
+    realD1(db),
+    () => {},
+    (statements) => {
+      if (!statements.some((s) => s.sql.includes("DELETE FROM user_s3_permissions"))) return;
+      reachedGrants();
+      return new Promise<void>(() => {});
+    },
+  );
+  void revoke(hanging);
+  await cutOff;
+}
+
+describe("the revocation email is sent once", () => {
+  test("a username given after the revoke does not make the record look missing", async () => {
+    await withFakeResend(async (calls) => {
+      // Revoked while it had no username: its row is keyed on the numeric id.
+      db.query("UPDATE users SET username = NULL WHERE id = ?").run(targetId);
+      expect((await post(`/admin/revoke/by-id/${targetId}`, OWNER_KEY)).status).toBe(200);
+      expect(revocationEmails(calls)).toHaveLength(1);
+      // Then it is given one (as backfill-usernames does for revoked accounts too).
+      db.query("UPDATE users SET username = 'fx2929-target' WHERE id = ?").run(targetId);
+
+      const repeat = await revoke();
+
+      expect(repeat.status).toBe(200);
+      expect(repeat.body).toMatchObject({ revocation_recorded_late: false, email_sent: false });
+      expect(revocationEmails(calls)).toHaveLength(1);
+      expect(userRevokedRows()).toHaveLength(1);
+    });
+  });
+
+  test("the record of an earlier revocation does not stand for a later one", async () => {
+    await withFakeResend(async (calls) => {
+      expect((await revoke()).status).toBe(200);
+      expect(revocationEmails(calls)).toHaveLength(1);
+      // Time passes; the account is approved again, then revoked again and cut off after the commit.
+      db.run(
+        "UPDATE audit_log SET timestamp = '2026-01-01 00:00:00' WHERE action = 'user_revoked'",
+      );
+      db.query("UPDATE users SET status = 'approved', service_access = 1 WHERE id = ?").run(
+        targetId,
+      );
+      await revokeCutOff();
+      expect(status()).toBe("revoked");
+      expect(revocationEmails(calls)).toHaveLength(1);
+
+      const repeat = await revoke();
+
+      expect(repeat.body).toMatchObject({ revocation_recorded_late: true, email_sent: true });
+      expect(revocationEmails(calls)).toHaveLength(2);
+      expect(userRevokedRows().map((d) => d.recorded_late ?? false)).toEqual([false, true]);
+    });
+  });
+
+  test("a repeat that lands between the commit and the email: one email in all", async () => {
+    await withFakeResend(async (calls) => {
+      // The repeat runs, through the real route, just before the committing request's claim.
+      let landed: { status: number; body: Record<string, unknown> } | null = null;
+      const racing = interceptingD1(realD1(db), async (sql) => {
+        if (landed !== null || !sql.includes("WHERE NOT EXISTS")) return;
+        landed = { status: 0, body: {} };
+        landed = await revoke();
+      });
+
+      const first = await revoke(racing);
+
+      expect(landed).toMatchObject({
+        status: 200,
+        body: { revocation_recorded_late: true, email_sent: true },
+      });
+      expect(first.status).toBe(200);
+      expect(first.body.email_sent).toBe(false);
+      expect(revocationEmails(calls)).toHaveLength(1);
+      expect(userRevokedRows()).toEqual([expect.objectContaining({ recorded_late: true })]);
+      // The committing request keeps its own facts in a finished row.
+      expect(
+        audits()
+          .filter((a) => a.action === "user_revoke_finished")
+          .map((a) => a.details.committed_here),
+      ).toEqual([false, true]);
     });
   });
 });
