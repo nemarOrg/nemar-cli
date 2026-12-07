@@ -123,7 +123,9 @@ Residuals of this amendment:
 
 - **An `accepted` row gets no invitation lookup inside a revoke or a delete.**
   An invitation the repository reconcile sent without stamping the row (#2928) stays until the owed work or the sweep reads the repository.
-- **A failure of the NEMAR-side batch in a revoke** still answers 500 on an account that is already revoked, and the retry is refused (#2929); the batch is tried twice.
+- **A failure of the NEMAR-side batch in a revoke** still answers 500 on an account that is already revoked (the batch is tried twice), but no longer strands the work (#2929):
+  the answer names what is left, that request still writes the `user_revoked` audit row (with what is left) and sends the email, and a revoke of an already revoked account runs the NEMAR-side batch and the GitHub work again and says what it found and did, with no second email and a `user_revoke_finished` audit row.
+  A repeat also writes a new record for each repository the account owns whose earlier record was closed, so GitHub is asked once more to remove the account's collaborator entry there.
 - **The installation permission is still unconfirmed** (above): without it every list read is unavailable and the work stays owed.
 - **The superseded check runs once, before the loop,** not before each record, to stay inside the invocation's D1 allowance: a grant recorded during the loop's 25 seconds by a path that does not itself close the record can still have its removal sent.
 - **Superseded means the same GitHub identity.**
