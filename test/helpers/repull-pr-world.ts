@@ -41,6 +41,7 @@ import {
   WORKER_TOKEN,
   startGitHubStandin,
 } from "./github-standin";
+import { assertLoopbackApi } from "./loopback-api";
 import {
   CONCEPT_DOI,
   type FixtureOptions,
@@ -630,6 +631,7 @@ export async function startRepullWorld(
     };
     const clean: Record<string, string> = {};
     for (const [k, v] of Object.entries(env)) if (v !== undefined) clean[k] = v;
+    assertLoopbackApi(clean, "repull-pr-world");
     return clean;
   };
   const cli = async (

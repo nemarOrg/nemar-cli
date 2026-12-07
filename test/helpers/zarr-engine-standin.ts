@@ -9,6 +9,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { assertLoopbackApi } from "./loopback-api";
 
 const MCP = new URL("../../backend/test/fixtures/mcp/", import.meta.url);
 const json = (name: string) => JSON.parse(readFileSync(new URL(name, MCP), "utf8"));
@@ -144,6 +145,7 @@ export async function runNemar(
   env: Record<string, string>,
   stdinIgnore = true,
 ): Promise<RunResult> {
+  assertLoopbackApi(env, "runNemar");
   const proc = Bun.spawn({
     cmd: [process.execPath, "run", CLI_ENTRY, ...args],
     cwd: REPO_ROOT,

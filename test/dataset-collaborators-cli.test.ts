@@ -137,13 +137,9 @@ function standinUrl(): string {
 /**
  * A config directory of its own, for a run that is signed out or points at another backend. The
  * account always stores a loopback API address: a config with none sends the CLI's first request
- * (the notices read) to the production API, so one is refused here before anything is spawned.
+ * (the notices read) to the production API, which `startIsolatedCli` refuses before it spawns.
  */
 function configDir(name: string, account: { apiUrl: string; apiKey?: string }): string {
-  const host = new URL(account.apiUrl).hostname;
-  if (host !== "127.0.0.1" && host !== "localhost") {
-    throw new Error(`configDir: the API address must be loopback, got ${account.apiUrl}`);
-  }
   const made = mkdtempSync(join(scratch, `${name}-`));
   writeFileSync(
     join(made, "config.json"),

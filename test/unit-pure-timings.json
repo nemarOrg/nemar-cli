@@ -1174,6 +1174,7 @@
     "test/semver.test.ts": 3,
     "test/session-cookie-helper.unit.test.ts": 7,
     "test/source-snapshot.unit.test.ts": 5,
+    "test/spawn-config-loopback.unit.test.ts": 120,
     "test/staleness-cron-sql.unit.test.ts": 4,
     "test/staleness.unit.test.ts": 3,
     "test/standard-edits-bidsignore.test.ts": 508,
