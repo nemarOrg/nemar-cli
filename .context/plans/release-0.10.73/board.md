@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 22 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 24 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -68,7 +68,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | M1 | [metadata.json edge cache 520](cards/M1.md) | - | simple | none | claude-worker | todo | D3 | - | - | - | 1h | after D3 |
 | P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | done | - | 2978 | r1 code+errors, tests: 0 crit/imp, 4 suggestions fixed (13804087c); no r2 | 2026-12-07T14:06 | 1h | - |
 | T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | done | - | 2981 | r1 tests+code: 2 Important + 4 suggestions fixed; r2 delta: 2 suggestions fixed (447f878d1) | 2026-12-07T14:06 | 4h | - |
-| T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | active | T1 | - | - | 2026-12-07T15:15 | 4h | after T1 (guard allowlist) |
+| T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | review | T1 | 2984 | - | 2026-12-07T15:15 | 4h | after T1 (guard allowlist) |
 | E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | done | - | 2772 | r1 code+errors+comments, tests: 0 crit/imp, 6 suggestions fixed (3e9eefb3c); no r2 (small fixes) | 2026-12-07T14:15 | 2h | - |
 | DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | todo | D2,D3,D4,D5,M1 | - | - | - | 3h | docs repo; merges with release |
 | T3 | [Lifecycle helper, remaining suites 2859](cards/T3.md) | - | simple | none | claude-worker | todo | T2,E1 | - | - | - | 5h | after T2 and E1 |
@@ -97,5 +97,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-T1 | implementer | claude-worker | Haiku max | T1 | 2026-12-07T14:06 | done |
 | impl-E1 | implementer | claude-worker | Opus medium | E1 | 2026-12-07T14:15 | done |
 | impl-D2 | implementer | claude-worker | Opus medium | D2 | 2026-12-07T15:00 | done |
-| impl-T2 | implementer | claude-worker | Haiku max | T2 | 2026-12-07T15:15 | running |
+| impl-T2 | implementer | claude-worker | Haiku max | T2 | 2026-12-07T15:15 | done |
 | impl-D3 | implementer | claude-worker | Opus high | D3 | 2026-12-07T15:45 | done |
