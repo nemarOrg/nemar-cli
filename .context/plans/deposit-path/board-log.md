@@ -18,3 +18,4 @@ The manager reads the newest rows through `status`, never the whole file.
 |---|---|
 | 2026-12-07T10:07-08:00 | reconcile: board never ticked; W1/W2/W4 steps merged via epic-dev into dev (#2956, #2971); S2/S3 held on O3; Q3 (a) came from an outdated list, re-ask after O3 |
 | 2026-12-07T10:07-08:00 | #2957: prod bucket nemar has abort-incomplete-multipart-uploads (7 days); nemar-dev has no lifecycle config; owner put prepared |
+| 2026-12-07T11:10-08:00 | tick: nemar-dev lifecycle rule still absent (Q12 open); no O3/O5 results yet; milestone unchanged |
