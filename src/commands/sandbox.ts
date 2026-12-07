@@ -17,6 +17,7 @@ import { requestUploadCredentials } from "../lib/api/data.js";
 import { createDataset, finalizeDataset } from "../lib/api/datasets.js";
 import { ApiError } from "../lib/api/errors.js";
 import { SANDBOX_ATTESTATION } from "../lib/attestation.js";
+import { printAnnexBranchRefused, printStepFailure } from "../lib/cli-output.js";
 import { deleteConfig, getConfig, setConfig } from "../lib/config.js";
 import {
   type ConfirmOptions,
@@ -102,6 +103,56 @@ export async function saveAndPush(
   const pushed = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
   if (!pushed.success) return { ok: false, step: "push", error: pushed.error ?? "unknown error" };
   return { ok: true, ...(pushed.warning ? { warning: pushed.warning } : {}) };
+}
+
+/**
+ * The training's push step: save, push, and say how it went. True only when `main` AND the
+ * git-annex branch reached GitHub. A refused git-annex branch fails the step as it fails
+ * `nemar dataset upload` (#2919): the data is in S3 and the pointers are on `main`, but nothing
+ * on GitHub says where the data is, so no clone can get it and training has not shown that the
+ * setup works. A failed step sets exit code 1; the caller cleans up and stops.
+ */
+export async function pushSandboxStep(
+  datasetPath: string,
+  author: { name: string; email: string } | undefined,
+  expectedRemotes: ExpectedRemotes,
+): Promise<boolean> {
+  const pushSpinner = ora("Saving and pushing...").start();
+  const failed = (): false => {
+    process.exitCode = 1;
+    markReportedExit();
+    return false;
+  };
+  let published: SaveAndPushResult;
+  try {
+    published = await saveAndPush(
+      datasetPath,
+      "Initial sandbox training upload",
+      author,
+      expectedRemotes,
+    );
+  } catch (error) {
+    printStepFailure(pushSpinner, "Failed to save and push", error);
+    return failed();
+  }
+  if (!published.ok) {
+    printStepFailure(
+      pushSpinner,
+      published.step === "save" ? "Failed to save the dataset" : "Failed to push to GitHub",
+      published.error,
+    );
+    return failed();
+  }
+  if (published.warning) {
+    printAnnexBranchRefused(
+      pushSpinner,
+      published.warning,
+      "Re-run 'nemar sandbox'; it starts the training again with a new sandbox dataset.",
+    );
+    return failed();
+  }
+  pushSpinner.succeed("Pushed to GitHub");
+  return true;
 }
 
 async function sandboxAction(): Promise<void> {
@@ -398,37 +449,11 @@ async function sandboxAction(): Promise<void> {
   }
   uploadSpinner.succeed(`Uploaded ${uploadResult.filesCopied} data file(s) to S3`);
 
-  // Step 8: Save and push to GitHub
+  // Step 8: Save and push to GitHub. The push vouches only for the nemar-s3 configured above,
+  // should git-annex 10.20261113 or later hold it unverified (#2675); one initialized here never is.
   console.log();
   console.log(chalk.bold("Step 6/6: Pushing to GitHub..."));
-  const pushSpinner = ora("Saving and pushing...").start();
-
-  try {
-    // The push vouches only for the nemar-s3 configured above, should git-annex 10.20261113 or
-    // later hold it unverified (#2675); one initialized here never is.
-    const published = await saveAndPush(
-      datasetPath,
-      "Initial sandbox training upload",
-      author,
-      expectedFromS3Config(remoteConfig),
-    );
-    if (!published.ok) {
-      pushSpinner.fail(
-        published.step === "save" ? "Failed to save the dataset" : "Failed to push to GitHub",
-      );
-      console.log(chalk.red(`  ${published.error}`));
-      cleanupSandboxDataset(datasetPath);
-      return;
-    }
-    if (published.warning) {
-      pushSpinner.warn("Pushed to GitHub (with warning)");
-      console.log(chalk.yellow(`  ${published.warning}`));
-    } else {
-      pushSpinner.succeed("Pushed to GitHub");
-    }
-  } catch (error) {
-    pushSpinner.fail("Failed to save and push");
-    console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
+  if (!(await pushSandboxStep(datasetPath, author, expectedFromS3Config(remoteConfig)))) {
     cleanupSandboxDataset(datasetPath);
     return;
   }

@@ -5,12 +5,26 @@
  * throwing, so the command must read both results: a save that failed closed, or a push
  * that was refused or only half worked, may not end as a plain "Pushed to GitHub", and
  * the step that failed is named.
+ *
+ * `pushSandboxStep` is the command's step as `nemar sandbox` runs it: a git-annex branch the
+ * remote refuses fails the step with exit code 1 and the recovery words `dataset upload` prints
+ * (#2919), instead of "Pushed to GitHub (with warning)" and on to finalize.
  */
 
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { saveAndPush } from "../src/commands/sandbox";
+import { pushSandboxStep, saveAndPush } from "../src/commands/sandbox";
 import { makeScratch, newDatasetRepo, run, writeFile } from "./helpers/annex-repo";
 
 setDefaultTimeout(60_000);
@@ -31,6 +45,16 @@ async function withOrigin(name: string) {
   expect((await run(["git", "init", "-q", "--bare", origin])).exitCode).toBe(0);
   expect((await run(["git", "remote", "add", "origin", origin], dir)).exitCode).toBe(0);
   return { dir, origin };
+}
+
+/** Make `origin` refuse the git-annex branch the way a protected branch would. */
+function refuseAnnexBranch(origin: string): void {
+  const hook = join(origin, "hooks", "pre-receive");
+  writeFileSync(
+    hook,
+    '#!/bin/sh\nwhile read old new ref; do [ "$ref" = "refs/heads/git-annex" ] && { echo "git-annex branch refused" >&2; exit 1; }; done\nexit 0\n',
+  );
+  chmodSync(hook, 0o755);
 }
 
 describe("saveAndPush", () => {
@@ -69,12 +93,7 @@ describe("saveAndPush", () => {
     // issues"); dropping it printed a plain success. The bare origin here refuses the
     // git-annex branch the way a protected branch would.
     const { dir, origin } = await withOrigin("annex-branch-refused");
-    const hook = join(origin, "hooks", "pre-receive");
-    writeFileSync(
-      hook,
-      '#!/bin/sh\nwhile read old new ref; do [ "$ref" = "refs/heads/git-annex" ] && { echo "git-annex branch refused" >&2; exit 1; }; done\nexit 0\n',
-    );
-    chmodSync(hook, 0o755);
+    refuseAnnexBranch(origin);
 
     const result = await saveAndPush(dir, "Initial sandbox training upload");
 
@@ -84,5 +103,65 @@ describe("saveAndPush", () => {
     expect(result.warning).toContain("git-annex branch refused");
     const pushed = await run(["git", "ls-tree", "-r", "--name-only", "main"], origin);
     expect(pushed.stdout).toContain("dataset_description.json");
+  });
+});
+
+describe("pushSandboxStep", () => {
+  /** What the step printed through console.log, captured for one call. */
+  async function step(dir: string): Promise<{ ok: boolean; printed: string }> {
+    const lines: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    try {
+      const ok = await pushSandboxStep(dir, undefined, {});
+      return { ok, printed: lines.join("\n") };
+    } finally {
+      log.mockRestore();
+    }
+  }
+
+  // The step sets the process-wide exit code on failure; each case starts from 0 and puts it back.
+  beforeEach(() => {
+    process.exitCode = 0;
+  });
+  afterEach(() => {
+    process.exitCode = 0;
+  });
+
+  test("control: a clean push passes the step and leaves the exit code alone", async () => {
+    const { dir, origin } = await withOrigin("step-control");
+    const { ok, printed } = await step(dir);
+    expect(ok).toBe(true);
+    expect(process.exitCode).toBe(0);
+    expect(printed).not.toContain("git-annex branch");
+    expect((await run(["git", "rev-parse", "--verify", "git-annex"], origin)).exitCode).toBe(0);
+  });
+
+  test("a refused git-annex branch fails the step with exit 1 and the upload's recovery words", async () => {
+    const { dir, origin } = await withOrigin("step-annex-refused");
+    refuseAnnexBranch(origin);
+
+    const { ok, printed } = await step(dir);
+
+    expect(ok).toBe(false);
+    expect(process.exitCode).toBe(1);
+    expect(printed).toContain("git-annex branch refused");
+    expect(printed).toContain(
+      "The S3 copies are not recorded on GitHub yet, so a clone cannot get this data.",
+    );
+    expect(printed).toContain("Re-run 'nemar sandbox'");
+    expect(printed).toContain("Do not push the git-annex branch by hand.");
+    // The refusal is real: main landed, the git-annex branch did not.
+    expect((await run(["git", "rev-parse", "--verify", "main"], origin)).exitCode).toBe(0);
+    expect((await run(["git", "rev-parse", "--verify", "git-annex"], origin)).exitCode).not.toBe(0);
+  });
+
+  test("a push that is refused outright fails the step with exit 1", async () => {
+    const dir = await newDatasetRepo(scratch.root, "step-no-origin");
+    writeFile(dir, "dataset_description.json", '{"Name":"sandbox"}');
+    const { ok } = await step(dir);
+    expect(ok).toBe(false);
+    expect(process.exitCode).toBe(1);
   });
 });
