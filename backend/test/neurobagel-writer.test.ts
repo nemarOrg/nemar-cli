@@ -95,6 +95,35 @@ import {
   storeKeys,
 } from "./helpers/neurobagel-harness";
 
+/**
+ * Production ignores the `S3_ENDPOINT_URL` override (`testS3EndpointOverride`, #1987), so a
+ * production-shaped run reads `https://<bucket>.s3.<region>.amazonaws.com/<key>`. This sends a
+ * request to that virtual-hosted S3 host to the stand-in at `<standin>/<key>`, with the headers
+ * and body the Worker signed; any other AWS host is refused, because a request there would be a
+ * real one; every other request passes on untouched. Returns the URLs it rerouted and the
+ * function that puts `fetch` back.
+ */
+function rerouteBucketHostToStandin(standin: string): { rerouted: string[]; restore: () => void } {
+  const real = globalThis.fetch;
+  const rerouted: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const url = new URL(href);
+    if (!url.hostname.endsWith(".amazonaws.com")) return real(input, init);
+    if (!/^[a-z0-9.-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)) {
+      throw new Error(`no stand-in for ${url.hostname}; refusing a real AWS request`);
+    }
+    rerouted.push(href);
+    return real(new Request(`${standin}${url.pathname}${url.search}`, new Request(input, init)));
+  }) as typeof fetch;
+  return {
+    rerouted,
+    restore: () => {
+      globalThis.fetch = real;
+    },
+  };
+}
+
 // These tests run a real D1 and an R2 simulator, and several loop over budgets or seed a few
 // hundred objects. The budget loop took about 9 s on a CI runner and tripped bun's 5 s default,
 // which also left a dangling process that failed the next test.
@@ -1705,8 +1734,19 @@ describe("every state the real takedown flows leave behind is ineligible, and th
       if (via === "hook") {
         await syncNeurobagelDataset(h.env(), ID, "hook:publication");
       } else {
-        const result = await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: "production" }));
-        expect(result?.removed).toEqual([ID]);
+        // Production ignores S3_ENDPOINT_URL (#1987), so the control's manifest read goes to
+        // the bucket's own host; it is sent to the stand-in where the network begins.
+        const net = rerouteBucketHostToStandin(h.standin.url);
+        try {
+          const result = await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: "production" }));
+          expect(result?.removed).toEqual([ID]);
+          // The control's manifest read went to the bucket's own host, not the override.
+          expect(net.rerouted).toEqual([
+            `https://nemar.s3.us-east-2.amazonaws.com/${CONTROL}/version/v1.0.0.json`,
+          ]);
+        } finally {
+          net.restore();
+        }
       }
       expect(
         (await storeKeys(h.bucket)).filter((k) => k.startsWith(ID)),
