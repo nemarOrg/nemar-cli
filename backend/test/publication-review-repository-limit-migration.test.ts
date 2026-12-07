@@ -10,7 +10,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -22,6 +22,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const MIGRATION = "0170_publication_review_repository_limit.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, MIGRATION), "utf8");
@@ -176,21 +177,28 @@ describe("0170 on bun:sqlite", () => {
 });
 
 describe("0170 on Miniflare D1", () => {
-  let mf: Miniflare;
-  beforeAll(() => {
-    mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: { DB: "DB" },
-    });
-  });
-  afterAll(async () => {
-    await mf?.dispose();
+  // The start has no setup of its own: the test applies the migrations before the rebuild itself.
+  const kept = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+        compatibilityDate: "2024-12-01",
+        d1Databases: { DB: "DB" },
+      });
+      try {
+        await mf.ready;
+        return { mf };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
   });
 
   test("the rebuild applies, copies rows verbatim and keeps the counter", async () => {
-    const d1 = await mf.getD1Database("DB");
+    const d1 = await kept.current.mf.getD1Database("DB");
     await applyMigrations(d1, before());
     for (const s of SEED) await d1.prepare(s).run();
     const rows = (await d1.prepare(ALL).all()).results;

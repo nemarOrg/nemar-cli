@@ -416,6 +416,7 @@
     "backend/test/metadata-json-quality.test.ts": 415,
     "backend/test/metadata-json-signal-defaults-route.test.ts": 230,
     "backend/test/migrations.test.ts": 38,
+    "backend/test/miniflare-lifecycle-guard.unit.test.ts": 326,
     "backend/test/modality-detection.test.ts": 4,
     "backend/test/modality-exact-token.test.ts": 451,
     "backend/test/modality-tokenizer-termination.test.ts": 1282,

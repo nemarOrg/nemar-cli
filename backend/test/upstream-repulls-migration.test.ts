@@ -11,10 +11,10 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
 import {
   REPULL_STATUSES,
   type RepullStatus,
@@ -30,7 +30,7 @@ import {
 } from "../src/services/upstream-repull";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb } from "./helpers/d1";
-import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { MIGRATIONS_DIR, miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { startRepullGitHub } from "./helpers/repull-github-standin";
 import { DIGEST, type Row, SHA, rowAt } from "./helpers/repull-rows";
 
@@ -76,18 +76,12 @@ function sqliteEngine(): Engine {
 }
 
 const ENGINES: Engine[] = [];
-let mf: Miniflare;
+let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
-beforeAll(async () => {
+const kept = miniflareD1ForFile();
+
+beforeAll(() => {
   ENGINES.push(sqliteEngine());
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
   ENGINES.push({
     name: "Miniflare D1",
     async run(sql, ...binds) {
@@ -115,8 +109,8 @@ beforeAll(async () => {
   });
 });
 
-afterAll(async () => {
-  await mf?.dispose();
+beforeEach(() => {
+  d1 = kept.d1;
 });
 
 /** Run `body` once per engine, with an empty table. */
@@ -398,7 +392,7 @@ describe("the service on D1", () => {
   };
 
   test("create, lineage, audit, transition and the open-slot index behave as on SQLite", async () => {
-    const d1 = await mf.getD1Database("DB");
+    const d1 = kept.d1;
     // D1 enforces foreign keys: the dataset's owner and the audit row's actor are a real user.
     await d1
       .prepare(
@@ -483,7 +477,7 @@ describe("the service on D1", () => {
     expect(list.map((r) => r.attempt)).toEqual([2]);
   });
   test("a claim to merge, the revision check and the unreconciled-merge rule behave as on SQLite", async () => {
-    const d1 = await mf.getD1Database("DB");
+    const d1 = kept.d1;
     await d1.prepare("DELETE FROM upstream_repulls").run();
     const user = await d1
       .prepare("SELECT id FROM users WHERE username = 'rplminiflare'")
