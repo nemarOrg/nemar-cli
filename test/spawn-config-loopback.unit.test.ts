@@ -2,8 +2,8 @@
  * No test that spawns the CLI writes it a config that sends it past this machine (#2935).
  *
  * The CLI's first request in every command is the pre-action notices read, sent to the API
- * override variable ({@link OVERRIDE}) when the child has it and otherwise to the stored `apiUrl` of the config's active account, whose
- * default is production. A test once spawned the CLI with an isolated config holding `{}` and no
+ * override variable ({@link OVERRIDE}) when the child has it and otherwise to the stored `apiUrl`
+ * of the config's active account, whose default is production. A test once spawned the CLI with an isolated config holding `{}` and no
  * override, and every run sent `GET /notices` to the production API. The shared spawn helpers
  * now refuse such a child at run time (`test/helpers/loopback-api.ts`); this scan holds the same
  * rule for the tests that write their own config, before anything runs.
@@ -13,7 +13,8 @@
  *  - an `apiUrl` is named where the CLI reads it, in the call or above it in the function that
  *    makes it (where the object or the function's parameters are built): beside `activeAccount`
  *    when the config has `accounts`, otherwise beside an `apiKey` or `username` (the flat shape
- *    the CLI migrates into an account; a flat `apiUrl` alone is dropped). Or the file hands the
+ *    the CLI migrates into an account; a flat `apiUrl` alone is ignored, and the CLI uses
+ *    production). Or the file hands the
  *    override to its children, which the CLI prefers over any stored address; and
  *  - every http(s) address written as a literal in the call, or given to the override, is
  *    loopback or under `.invalid` (the scan sees no proxy variables; the run-time check does).
@@ -22,7 +23,9 @@
  * inherit the override that `test/setup.ts` decides (`test/live-target.ts`: the declared
  * target, or a dead loopback address when that target is production). And a scan of text proves
  * that an address is named near the write, not what it evaluates to: the helpers' run-time check
- * is what sees the value.
+ * is what sees the value. It is a word-level check: an `activeAccount` naming a different account
+ * than the one that holds the `apiUrl`, and the `accounts: {}` shape the CLI migrates over, are
+ * outside its reach; the run-time check covers every child the shared helpers start.
  *
  * The variable's name is built, never written out in this file: the workflow routes any test file
  * that spells it to the live tier.
@@ -53,7 +56,6 @@ const WINDOW = 15;
 /** A loopback address, and the CLI's production default, for the rows where the two disagree. */
 const LOCAL = "http://127.0.0.1:9";
 const PRODUCTION = "https://api.nemar.org";
-
 
 const STARTS_CLI =
   /src\/index\.ts|["'`]src["'`]\s*,\s*["'`]index\.ts["'`]|from\s+["']\.\/helpers\/(?:isolated-cli|pending-cli|admin-publish-cli|repull-pr-world|zarr-engine-standin)["']/;
@@ -126,7 +128,7 @@ function staysHere(literal: string): boolean {
 /**
  * Whether the text of a config write puts an `apiUrl` where the CLI reads it: in an account that
  * `activeAccount` names, or flat beside an `apiKey` or `username`, which the CLI migrates into an
- * account. A flat `apiUrl` with neither is dropped by the CLI, which then uses production.
+ * account. A flat `apiUrl` with neither is ignored by the CLI, which then uses production.
  */
 function apiUrlWhereRead(text: string): boolean {
   if (!/\bapiUrl\b/.test(text)) return false;
@@ -287,11 +289,58 @@ describe("assertLoopbackApi, the shared spawn helpers' check", () => {
     assertLoopbackApi({ NEMAR_CONFIG_DIR: dir("{}"), [OVERRIDE]: "http://[::1]:5" }, "t");
   });
 
-  test("a .invalid override passes only with no proxy beyond this machine", () => {
+  // A proxy beyond this machine carries loopback requests out too, unless NO_PROXY covers the host.
+  const OUTWARD = "http://proxy.example.com:3128";
+
+  test("a loopback API with a proxy beyond this machine is refused unless NO_PROXY covers it", () => {
+    const env = { NEMAR_CONFIG_DIR: dir(account(LOCAL)) };
+    assertLoopbackApi(env, "t");
+    refuses({ ...env, HTTPS_PROXY: OUTWARD });
+    refuses({ ...env, http_proxy: OUTWARD });
+    refuses({ ...env, ALL_PROXY: OUTWARD, NO_PROXY: "localhost" });
+    assertLoopbackApi({ ...env, HTTP_PROXY: OUTWARD, NO_PROXY: "127.0.0.1,localhost" }, "t");
+    assertLoopbackApi({ ...env, HTTPS_PROXY: OUTWARD, no_proxy: "*" }, "t");
+    assertLoopbackApi({ ...env, HTTPS_PROXY: "http://127.0.0.1:1" }, "t");
+  });
+
+  test("a .invalid override follows the same proxy rule", () => {
     const env = { NEMAR_CONFIG_DIR: dir("{}"), [OVERRIDE]: "https://api.nemar.org.x.invalid" };
     assertLoopbackApi(env, "t");
     assertLoopbackApi({ ...env, HTTPS_PROXY: "http://127.0.0.1:9" }, "t");
-    refuses({ ...env, https_proxy: "http://proxy.example.com:3128" });
+    refuses({ ...env, https_proxy: OUTWARD });
+    assertLoopbackApi({ ...env, https_proxy: OUTWARD, NO_PROXY: "api.nemar.org.x.invalid" }, "t");
+  });
+
+  test("the refusal names the child's own file: absent, or one the CLI cannot read", () => {
+    const missing = dir(null);
+    expect(() => assertLoopbackApi({ NEMAR_CONFIG_DIR: missing }, "t")).toThrow(
+      `${join(missing, "config.json")} (absent)`,
+    );
+    const corrupt = dir("{garbage");
+    let message = "";
+    try {
+      assertLoopbackApi({ NEMAR_CONFIG_DIR: corrupt }, "t");
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain(`not valid JSON: ${join(corrupt, "config.json")}`);
+    expect(message).not.toContain("nemar-guard-copy-");
+  });
+
+  test("this process's own environment is as it was after a pass, a refusal and an unreadable config", () => {
+    const sentinel = "http://127.0.0.1:7/sentinel";
+    const before = { dir: process.env.NEMAR_CONFIG_DIR, override: process.env[OVERRIDE] };
+    process.env[OVERRIDE] = sentinel;
+    try {
+      assertLoopbackApi({ NEMAR_CONFIG_DIR: dir(account(LOCAL)) }, "t");
+      refuses({ NEMAR_CONFIG_DIR: dir("{}") });
+      refuses({ NEMAR_CONFIG_DIR: dir("{garbage") });
+      expect(process.env[OVERRIDE]).toBe(sentinel);
+      expect(process.env.NEMAR_CONFIG_DIR).toBe(before.dir);
+    } finally {
+      if (before.override === undefined) Reflect.deleteProperty(process.env, OVERRIDE);
+      else process.env[OVERRIDE] = before.override;
+    }
   });
 
   test("the check reads the child's config without changing it", () => {
