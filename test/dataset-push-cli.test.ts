@@ -15,7 +15,14 @@
  * origin URL is a name no real dataset has, and the stand-in is the one backend it can ask.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { spawn } from "bun";
 import { pushToGitHub } from "../src/lib/git-annex/clone-push";
@@ -352,5 +359,44 @@ describe("nemar dataset push (entry point)", () => {
     // Recorded present only because it was sent: the short object was overwritten in full.
     expect(await recorded()).toEqual(["sub-01/a.edf"]);
     expect(standin.current(BUCKET, key)?.data.length).toBe(4000);
+  });
+
+  test("a send whose location log cannot be read back never offers to push git alone", async () => {
+    const { repo, bare } = await dataset("log-unreadable", ["sub-01/a.edf"]);
+    const prefix = await dataRemote(repo, bare);
+    const uuid = await must(["git", "config", `remote.${S3_REMOTE_NAME}.annex-uuid`], repo);
+    expect((await push(repo)).exitCode).toBe(0);
+    const mainBefore = await refOid(bare, "refs/heads/main");
+
+    writeFile(repo, "sub-02/b.edf", "b:".padEnd(4000, "z"));
+    const added = await gitAnnexAdd(repo, ["sub-02/b.edf"]);
+    if (!added.success) throw new Error(added.error);
+    await must(["git", "commit", "-qm", "one more"], repo);
+    const key = `${prefix}${await must(["git", "annex", "lookupkey", "sub-02/b.edf"], repo)}`;
+    // As b.edf's object is written, git's index is cut short: the copy finishes and git-annex
+    // records it, and the read of the location log that follows fails, as a real damaged index
+    // makes it fail (git annex find lists paths through the index).
+    const index = join(repo, ".git", "index");
+    const saved = readFileSync(index);
+    standin.beforeOp(
+      "PutObject",
+      () => writeFileSync(index, saved.subarray(0, 12)),
+      standin.opCount("PutObject") + 1,
+    );
+    let r: Awaited<ReturnType<typeof push>>;
+    try {
+      r = await push(repo);
+    } finally {
+      writeFileSync(index, saved);
+    }
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain("Could not read the annex location log after copying");
+    // b.edf went out and git-annex recorded it, which no size check confirmed.
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4000);
+    const recorded = await must(["git", "annex", "find", "--include", "*", "--in", uuid], repo);
+    expect(recorded.split("\n")).toContain("sub-02/b.edf");
+    expect(r.output).toContain("git must not be pushed on its own");
+    expect(r.output).not.toContain("--no-s3");
+    expect(await refOid(bare, "refs/heads/main")).toBe(mainBefore);
   });
 });

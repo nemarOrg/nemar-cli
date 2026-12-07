@@ -920,6 +920,12 @@ export interface LogChanges {
    */
   sent: number;
   /**
+   * Files this run's copy left recorded at the remote that were not recorded before it, as the
+   * location log read after the copy showed them: a count kept apart from `sent`, which comes
+   * from git-annex's own records.
+   */
+  copied: number;
+  /**
    * False when git-annex's output for the copy could not be parsed, so which withdrawn files were
    * sent again is not known: `sentAgain` is then a floor, and nothing is said to be unsent.
    */
@@ -1036,12 +1042,13 @@ function changedNothing(changes: LogChanges): boolean {
 
 /**
  * True when a run that stopped may have changed what the location log records at the remote: a
- * record withdrawn or registered, a file sent, or git-annex output that does not say what was sent.
+ * record withdrawn or registered, a file sent or newly recorded by the copy, or git-annex output
+ * that does not say what was sent.
  * After such a run git must not be pushed on its own, because the git-annex branch would publish
  * records no size check confirmed.
  */
 function changedLocationLog(changes: LogChanges): boolean {
-  return !changedNothing(changes) || changes.sent > 0 || !changes.sendsKnown;
+  return !changedNothing(changes) || changes.sent > 0 || changes.copied > 0 || !changes.sendsKnown;
 }
 
 /**
@@ -1453,6 +1460,12 @@ async function copyPendingInBatches(args: {
         { fast: true },
       );
       recordUploadBatchDuration(args.credentialSession, Date.now() - started);
+      // Keep unique positive send records for reporting even if the location log
+      // has not caught up yet; only that log determines durable retry progress. Merged before
+      // the log is read again, so a run that cannot read it still reports what it sent.
+      for (const path of copied.sentPaths) sentPaths.add(path);
+      filesSent = sentPaths.size;
+      output = worseOutputState(output, copied.output);
 
       let pendingAfter: Set<string>;
       try {
@@ -1463,11 +1476,6 @@ async function copyPendingInBatches(args: {
       const remaining = toCopy.filter((path) => pendingAfter.has(path));
       const delivered = toCopy.length - remaining.length;
       filesCopied += delivered;
-      // Keep unique positive send records for reporting even if the location log
-      // has not caught up yet; only that log determines durable retry progress.
-      for (const path of copied.sentPaths) sentPaths.add(path);
-      filesSent = sentPaths.size;
-      output = worseOutputState(output, copied.output);
 
       // The location log wins over process status: git-annex can report an
       // expired sibling after other paths in the same batch were already sent.
@@ -1661,6 +1669,8 @@ export async function copyAnnexedToRemote(args: {
   // Keys git-annex reported transferring: a withdrawn file whose key went out under any path was
   // sent again.
   const sentOutKeys = new Set<string>();
+  // Files the copy left recorded at the remote, by the log read after each batch.
+  let copiedByRun = 0;
   let sendsKnown = true;
   const unconfirmed: LogChanges["unconfirmed"] = {
     withdrawals: 0,
@@ -1675,6 +1685,7 @@ export async function copyAnnexedToRemote(args: {
     noContentKnown,
     registered: reconciled.registered,
     sent: sentOutKeys.size,
+    copied: copiedByRun,
     sendsKnown,
     unconfirmed: { ...unconfirmed, noContent: [...unconfirmed.noContent].sort() },
   });
@@ -2041,6 +2052,7 @@ export async function copyAnnexedToRemote(args: {
     if (copy.output === "unrecognized") sendsKnown = false;
     // Noted before the keys are read again, so a run that cannot read them still counts its sends.
     noteSentOut(copy.sentPaths, keysNow);
+    copiedByRun += copy.filesCopied;
     if (!copy.success) return copyFailed(copy.error ?? "Failed to copy to remote");
     const keysAfterCopy = await readKeys();
     if ("outcome" in keysAfterCopy) return keysAfterCopy.outcome;

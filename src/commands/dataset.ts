@@ -6345,8 +6345,12 @@ Examples:
               spinner.fail("S3 push failed");
               console.log(chalk.red(`  ${s3Result.error}`));
               s3PushFailed = true;
-              // git-annex recorded what it sent; output it could not read may hide a send.
-              pushLogChanged = s3Result.filesSent > 0 || s3Result.output !== "understood";
+              // git-annex recorded what it sent or reported at the remote; output it could not read
+              // may hide either.
+              pushLogChanged =
+                s3Result.filesSent > 0 ||
+                s3Result.filesCopied > 0 ||
+                s3Result.output !== "understood";
             } else {
               // This path cannot say more than what git-annex reported: its presence check
               // accepts an object of any length, and the listing that compares sizes is taken
