@@ -1114,8 +1114,8 @@ async function fetchPrivateDatasetCreds(
     return toS3Credentials(creds.credentials);
   } catch (error) {
     spinner.fail("Failed to get download credentials");
-    console.log(chalk.red(`  ${(error as Error).message}`));
-    console.log(
+    console.error(chalk.red(`  ${(error as Error).message}`));
+    console.error(
       chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
     );
     process.exit(1);
@@ -5542,8 +5542,8 @@ async function cloneViaDataHost(
 
   const apiKey = getConfig().apiKey;
   if (!apiKey) {
-    console.log(chalk.red("Error: Reading from a data host needs your NEMAR API key."));
-    console.log(chalk.dim("  Run 'nemar auth login' first."));
+    console.error(chalk.red("Error: Reading from a data host needs your NEMAR API key."));
+    console.error(chalk.dim("  Run 'nemar auth login' first."));
     process.exit(1);
   }
   for (const entry of rejectedDataHostEntries()) {
@@ -5848,8 +5848,8 @@ Examples:
     const dataHostClone = await detectDataHostClone(cwd);
     if (dataHostClone) {
       if (!isAuthenticated()) {
-        console.log(chalk.red("Error: This dataset is on an authenticated data host."));
-        console.log(chalk.dim("Run 'nemar auth login' first."));
+        console.error(chalk.red("Error: This dataset is on an authenticated data host."));
+        console.error(chalk.dim("Run 'nemar auth login' first."));
         process.exit(1);
       }
       if (!(await declaresNemarRemote(cwd))) {
@@ -5941,8 +5941,8 @@ Examples:
 
       if (dsInfo && dsInfo.visibility !== "public") {
         if (!isAuthenticated()) {
-          console.log(chalk.red("Error: This is a private dataset. Authentication required."));
-          console.log(chalk.dim("Run 'nemar auth login' first."));
+          console.error(chalk.red("Error: This is a private dataset. Authentication required."));
+          console.error(chalk.dim("Run 'nemar auth login' first."));
           process.exit(1);
         }
         const credSpinner = ora("Requesting download credentials...").start();

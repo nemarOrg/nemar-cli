@@ -44,6 +44,7 @@ import type {
   TicketStatus,
   TicketSummary,
 } from "../../shared/contract/mail-admin.js";
+import { requireSignedIn } from "../lib/admin-command.js";
 import {
   addMailBlock,
   addMailNote,
@@ -257,7 +258,10 @@ async function run(
   replyKey?: () => string | undefined,
   kind: KeyedKind = "reply",
 ) {
-  if (!isAuthenticated()) {
+  // Nobody signed in: the shared check's two lines, on standard error like every signed-out stop
+  // (#2968). Under --json the group's own `{"error", "code"}` object, which a script parses.
+  if (!json && !requireSignedIn()) return;
+  if (json && !isAuthenticated()) {
     fail(json, {
       message: "Not authenticated. Run 'nemar auth login' first.",
       code: "not_authenticated",

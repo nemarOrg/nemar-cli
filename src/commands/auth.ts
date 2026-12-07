@@ -2134,9 +2134,10 @@ function verifiedMark(flag: boolean | undefined): string {
  */
 export async function profileAction(): Promise<void> {
   if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
+    // Standard error, like every signed-out stop (#2968); the exit code stays 0.
+    console.error(chalk.yellow("Not authenticated"));
+    console.error();
+    console.error("  Run 'nemar auth login' to authenticate");
     return;
   }
 
