@@ -4526,6 +4526,18 @@ Examples:
     }
   });
 
+/**
+ * The username of a command that puts it into a request path: empty, `.` and `..` would address
+ * another route, so they are refused here, with a sentence and exit 1, before anything is sent.
+ * Whether any other name is a collaborator or a requester is the backend's to answer. The API
+ * layer refuses the same names (`usernamePathStep`) as a backstop.
+ */
+function refuseNonPathStep(username: string): boolean {
+  if (isPathStep(username)) return true;
+  failMessage(`"${username}" is not a username.`, { answered: true });
+  return false;
+}
+
 // Remove collaborator command
 datasetCommand
   .command("uninvite")
@@ -4559,12 +4571,7 @@ Examples:
     if (!args) return;
     const { username, datasetId } = args;
 
-    // The username becomes a path step of the request: empty, `.` and `..` are refused before
-    // anything is sent. Whether any other name is a collaborator is the backend's to answer.
-    if (!isPathStep(username)) {
-      failMessage(`"${username}" is not a username.`, { answered: true });
-      return;
-    }
+    if (!refuseNonPathStep(username)) return;
 
     // Asked only at a terminal: with none there is nobody to ask, and a removal nobody confirmed
     // is refused instead of assumed.
@@ -4823,6 +4830,7 @@ Examples:
     const args = requireUserDatasetArgs(first, second);
     if (!args) return;
     const { username, datasetId } = args;
+    if (!refuseNonPathStep(username)) return;
 
     const spinner = ora(`Approving ${username} for ${datasetId}...`).start();
     try {
@@ -4861,6 +4869,7 @@ Examples:
     const args = requireUserDatasetArgs(first, second);
     if (!args) return;
     const { username, datasetId } = args;
+    if (!refuseNonPathStep(username)) return;
 
     const spinner = ora(`Denying ${username} for ${datasetId}...`).start();
     try {
