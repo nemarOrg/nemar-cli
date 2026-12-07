@@ -275,6 +275,7 @@ async function sandboxAction(): Promise<void> {
   } catch (error) {
     genSpinner.fail("Failed to generate test dataset");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
+    process.exitCode = 1;
     return;
   }
 
@@ -326,6 +327,7 @@ async function sandboxAction(): Promise<void> {
       console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
     }
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -344,6 +346,7 @@ async function sandboxAction(): Promise<void> {
     console.log();
     console.log("This may indicate a backend issue. Please contact support.");
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -385,6 +388,7 @@ async function sandboxAction(): Promise<void> {
     initSpinner.fail("Failed to initialize repository");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -400,6 +404,7 @@ async function sandboxAction(): Promise<void> {
     credsSpinner.fail("Could not get upload credentials");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -419,6 +424,7 @@ async function sandboxAction(): Promise<void> {
     console.log(chalk.red(`  ${remoteResult.error}`));
     console.log(chalk.dim("  Re-run with --verbose to see git-annex output."));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
   remoteSpinner.succeed("S3 remote configured");
@@ -430,6 +436,7 @@ async function sandboxAction(): Promise<void> {
     console.log(chalk.red(`  ${addResult.error}`));
     console.log(chalk.dim("  Re-run with --verbose to see git-annex output."));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
   addSpinner.succeed("Data files tracked by git-annex");
@@ -445,6 +452,7 @@ async function sandboxAction(): Promise<void> {
     console.log(chalk.red(`  ${uploadResult.error}`));
     console.log(chalk.dim("  Re-run with --verbose to see git-annex output."));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
   uploadSpinner.succeed(`Uploaded ${uploadResult.filesCopied} data file(s) to S3`);
@@ -474,6 +482,7 @@ async function sandboxAction(): Promise<void> {
     finalizeSpinner.fail("Failed to finalize");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 

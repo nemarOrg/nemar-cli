@@ -20,6 +20,7 @@ Three changes reach a script's exit status, all from the deposit-path epic (#291
 
 - A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` (on standard error for `nemar admin ... --json`); earlier releases printed a similar message and, from most of these commands, exited 0.
   `nemar sandbox` also exits 1 when its prerequisite check fails or `gh` is not signed in.
+  It now also exits 1 when any later training step fails (creating the dataset, setting up the repository or the S3 remote, copying the data, pushing, finalizing), and when GitHub refuses the git-annex branch, where it printed "Pushed to GitHub (with warning)" and went on to mark training complete (#2919).
   `nemar auth status` still exits 0 (#2918).
 - `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: before the commit, when the upload credentials fail with anything but a 403 or `nemar-s3` cannot be set up (no commit is made); after it, on a failed data copy, a failed size check, or a git-annex branch GitHub refused after the data was copied (#2944).
   A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
