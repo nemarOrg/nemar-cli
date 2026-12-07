@@ -196,3 +196,12 @@ describe("the numeric-id forms still address the account by id", () => {
     });
   }
 });
+
+test("compute access --json: the refusal goes to stderr, stdout stays clean, nothing is sent", async () => {
+  const r = await cli.run(["admin", "compute", "access", "grant", "--json", "--", ".."]);
+  expect(cli.requests).toEqual([]);
+  expect(r.exitCode).toBe(1);
+  expect(r.stderr).toContain('".." is not a username.');
+  expect(r.stdout).not.toContain("is not a username");
+  expect(r.stdout + r.stderr).not.toContain("attach the log");
+});
