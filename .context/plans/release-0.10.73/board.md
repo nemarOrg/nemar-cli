@@ -66,7 +66,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D4 | [Exposed headers 2401](cards/D4.md) | - | implement | none | claude-worker | todo | D3 | - | - | - | 3h | after D3 |
 | D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | todo | D4 | - | - | - | 1.5d | advisor consult first |
 | M1 | [metadata.json edge cache 520](cards/M1.md) | - | simple | none | claude-worker | todo | D3 | - | - | - | 1h | after D3 |
-| P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | review | - | 2978 | r1 code+errors, tests: 0 crit/imp, 4 suggestions fixed (13804087c); no r2 | 2026-12-07T14:06 | 1h | squash-merge into epic on green checks |
+| P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | done | - | 2978 | r1 code+errors, tests: 0 crit/imp, 4 suggestions fixed (13804087c); no r2 | 2026-12-07T14:06 | 1h | - |
 | T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | review | - | 2981 | - | 2026-12-07T14:06 | 4h | dispatch first |
 | T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | todo | T1 | - | - | - | 4h | after T1 (guard allowlist) |
 | E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | done | - | 2772 | r1 code+errors+comments, tests: 0 crit/imp, 6 suggestions fixed (3e9eefb3c); no r2 (small fixes) | 2026-12-07T14:15 | 2h | - |
