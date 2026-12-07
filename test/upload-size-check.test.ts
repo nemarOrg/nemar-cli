@@ -1166,10 +1166,42 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
       expect(r.log).toMatch(/could not verify/i);
       expect(r.log).not.toMatch(/another size|not at the remote|not there/i);
       expect(r.log).not.toContain("--no-s3");
-      expect(r.log).toContain("git must not be pushed on its own");
+      // Refused before the copy: the stop says that nothing was sent or changed, not that the
+      // git-annex branch records unchecked copies.
+      expect(r.log).toContain("this run sent nothing and changed nothing in the location log");
+      expect(r.log).not.toContain("records copies whose sizes at the remote were not checked");
       expect(r.log).toContain("Nothing was retracted");
       // The listing comes before the copy: the new file was not sent.
       expect(dataPuts(id)).toBe(putsBefore);
+      expect(await mainOf(bare)).toBe(before);
+    } finally {
+      standin.clearFaults();
+    }
+  }, 240_000);
+
+  test("a listing after the copy that answers 403: the stop says the branch records unchecked copies", async () => {
+    const id = "nm099976";
+    const { dir, bare } = await pushable(id);
+    const before = await mainOf(bare);
+    const putsBefore = dataPuts(id);
+    // The listing before the copy is answered; the one after it, which decides, is refused.
+    standin.inject("ListObjectsV2", {
+      status: 403,
+      code: "AccessDenied",
+      key: `${id}/objects/`,
+      after: 1,
+    });
+    try {
+      const r = await nemar(dir, ["dataset", "push"]);
+      expect(r.code, r.log).toBe(1);
+      expect(r.log).toMatch(/could not verify/i);
+      // c.edf went out, and the location log records it.
+      expect(dataPuts(id)).toBeGreaterThan(putsBefore);
+      expect(r.log).toContain(
+        "git must not be pushed on its own: the git-annex branch records copies whose sizes at the remote were not checked",
+      );
+      expect(r.log).not.toContain("changed nothing in the location log");
+      expect(r.log).not.toContain("--no-s3");
       expect(await mainOf(bare)).toBe(before);
     } finally {
       standin.clearFaults();
