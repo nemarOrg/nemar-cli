@@ -20,3 +20,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T10:07-08:00 | #2957: prod bucket nemar has abort-incomplete-multipart-uploads (7 days); nemar-dev has no lifecycle config; owner put prepared |
 | 2026-12-07T11:10-08:00 | tick: nemar-dev lifecycle rule still absent (Q12 open); no O3/O5 results yet; milestone unchanged |
 | 2026-12-07T12:10-08:00 | tick 12:10: no change; nemar-dev rule absent; ADR 0165 canary table still unfilled (line 95); 0.10.77 open 2957,2911,941 |
+| 2026-12-07T12:20-08:00 | nemar-dev lifecycle rule applied (owner asked in session) and read back; #2957 closed |
