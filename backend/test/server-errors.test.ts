@@ -592,10 +592,14 @@ describe("index.ts wires both recorders", () => {
   });
 
   test("the default export's queue, email and scheduled handlers all go through `recordHandlerFailures`", () => {
-    const start = source.indexOf("export default recordHandlerFailures({");
+    // The default export is `guardD1Handlers` around this object ("A transient backend condition answers
+    // 503 with Retry-After"), so the handlers' throws are still recorded exactly as before.
+    const start = source.indexOf("const workerHandlers = recordHandlerFailures({");
     expect(start).toBeGreaterThan(-1);
     const body = source.slice(start);
-    expect(body.trimEnd().endsWith("});")).toBe(true);
+    expect(body.trimEnd()).toEndWith(
+      "});\n\nexport default guardD1Handlers(heartbeatHandlers(workerHandlers));",
+    );
     for (const handler of ["async queue(", "async email(", "async scheduled("]) {
       expect(body).toContain(handler);
       expect(source.indexOf(handler)).toBeGreaterThan(start);

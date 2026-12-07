@@ -35,6 +35,7 @@ function indexedFiles(readme: string): string[] {
  * branch, and delete it in the first change that brings the file.
  */
 // 0146: reserved for the quality-axes epic (#2524); delete this entry in its merge into dev, which brings that ADR
+// Delete each entry below in the change that brings that ADR file to this branch.
 const TOLERATED_GAPS: ReadonlySet<number> = new Set([146]);
 
 /** The numbers missing between 1 and the highest one present, ascending. */

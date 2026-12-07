@@ -14,9 +14,8 @@
  * No mocks. `nemarDatasets/on099999` answered 404 to an organization administrator on 2026-10-25,
  * so no stand-in here names a real repository, and every GitHub base is the loopback stand-in.
  *
- * The CLI is this checkout's source with a release version (`release-cli.ts`): an automatic run
- * refuses any CLI that is not the release its dispatch names, which a test below shows for the
- * checkout's own development version.
+ * The CLI is this checkout's source packaged with explicit versions (`release-cli.ts`): an automatic
+ * run requires the release its dispatch names, which a test below checks with a development copy.
  *
  * The properties, each with a test that fails when its line is changed:
  *  - a clean plan reaches `pr_open` with the App's token, the record is the automatic path's, and
@@ -110,7 +109,7 @@ import {
 import { workPaths } from "../src/lib/repull/execute/workdir";
 import { planRepull } from "../src/lib/repull/plan";
 import { ADMIN_TOKEN, APP_TOKEN } from "./helpers/github-standin";
-import { type ReleaseCli, releaseCli } from "./helpers/release-cli";
+import { type ReleaseCli, developmentCli, releaseCli } from "./helpers/release-cli";
 import {
   CONCEPT_DOI,
   PATHS,
@@ -445,7 +444,7 @@ describe.skipIf(!awsInstalled)("what a run checks before it acts", () => {
   test("an API that is not production's is refused before anything is sent, and not reported", async () => {
     const c = await claimOpen();
     writeEvent(c);
-    const plan = await auto(planArgs(c), { TEST_API_URL: "https://api.nemar.org.evil.example" });
+    const plan = await auto(planArgs(c), { TEST_API_URL: "https://api.nemar.org.evil.invalid" });
     expect(plan.exitCode, plan.all).toBe(1);
     expectQuiet(plan, c, "failed");
     expect(plan.all).toContain("code=auto-api-not-production");
@@ -1072,11 +1071,16 @@ describe.skipIf(!awsInstalled)("an automatic run opens its pull request", () => 
   test("a development build is refused, and says so to the Worker", async () => {
     const c = await claimOpen();
     writeEvent(c);
-    const plan = await auto(planArgs(c), {}, SOURCE_ENTRY);
-    expect(plan.exitCode, plan.all).toBe(1);
-    expectQuiet(plan, c, "refused");
-    expect(dispatchRow(c.id)).toMatchObject({ status: "refused", code: "auto-cli-version" });
-    expect(ghWrites()).toEqual([]);
+    const development = developmentCli();
+    try {
+      const plan = await auto(planArgs(c), {}, development.entry);
+      expect(plan.exitCode, plan.all).toBe(1);
+      expectQuiet(plan, c, "refused");
+      expect(dispatchRow(c.id)).toMatchObject({ status: "refused", code: "auto-cli-version" });
+      expect(ghWrites()).toEqual([]);
+    } finally {
+      development.cleanup();
+    }
   });
 
   test("an administrator's record of the same plan is never taken up by the run", async () => {

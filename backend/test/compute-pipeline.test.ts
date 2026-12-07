@@ -42,6 +42,7 @@ import { recordKey, sha256Hex } from "../src/services/compute-records";
 import { readRecordedSpec } from "../src/services/compute-verify";
 import { deleteDatasetCascade } from "../src/services/deletion";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE,
@@ -61,6 +62,7 @@ import {
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
 import { seedUser } from "./helpers/compute-seed";
+import { nextTestDatasetId } from "./helpers/fixture-ids";
 import { logged } from "./helpers/logs";
 
 let fx: LifecycleFixture;
@@ -86,7 +88,7 @@ async function world(over: { dataset?: Parameters<typeof seedEegDataset>[2] } = 
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 const floor = findRecipe("nemar-floor");
 
@@ -716,7 +718,7 @@ describe("a race for one tuple", () => {
     await seedPipelinesAccount(env, { reuse: true });
     await fundPipelines(env);
     const owner = await seedUser(d1, {});
-    const id = `nm${String(10_000 + Math.floor(Math.random() * 80_000)).padStart(6, "0")}`;
+    const id = nextTestDatasetId();
     await seedEegDataset(env, id, { owner });
     await racing(env, id);
   });

@@ -41,7 +41,23 @@ export const USERNAME_CHARSET_RE = /^[a-zA-Z0-9_-]+$/;
  * because every comparison around a username is `COLLATE NOCASE`.
  */
 export function isReservedUsername(username: string): boolean {
-  return username.toLowerCase().startsWith(OIDC_SUBJECT_PREFIX);
+  const lower = username.toLowerCase();
+  return lower.startsWith(OIDC_SUBJECT_PREFIX) || RESERVED_USERNAMES.includes(lower);
+}
+
+/**
+ * Whole names no account may take, in lower case: each is a fixed path segment of the admin API that
+ * sits where a username does. `GET /admin/users/duplicates` and `GET /admin/users/iam-cleanup` are
+ * registered ahead of `GET /admin/users/:username`, so an account with either name could not be
+ * looked up by it. A new fixed segment under `/admin/users/` is added here in the same change.
+ */
+export const RESERVED_USERNAMES: readonly string[] = ["duplicates", "iam-cleanup"];
+
+/** Why a reserved username is one: the prefix rule names the prefix, a whole name is just reserved. */
+export function reservedUsernameReason(username: string): string {
+  return username.toLowerCase().startsWith(OIDC_SUBJECT_PREFIX)
+    ? `Usernames starting with ${OIDC_SUBJECT_PREFIX} are reserved`
+    : "That username is reserved";
 }
 
 /** Why a submitted username was refused; `null` when it is well-formed. Every consumer of this type
@@ -80,7 +96,7 @@ export function validateUsernameFormat(username: string): {
   if (isReservedUsername(username)) {
     return {
       error: "username_reserved",
-      message: `Usernames starting with ${OIDC_SUBJECT_PREFIX} are reserved; choose another`,
+      message: `${reservedUsernameReason(username)}; choose another`,
     };
   }
   return null;
@@ -134,6 +150,9 @@ export function suggestUsername(
   const base = `${given.slice(0, 1)}${family}`;
   const trimmed = base.slice(0, USERNAME_MAX_LENGTH).replace(/-+$/, "");
   if (trimmed.length < USERNAME_MIN_LENGTH) return null;
+  // A name that folds to a reserved one (a family name of "Uplicates" with the initial D) gets no
+  // suggestion, like any other name this cannot make a username from.
+  if (isReservedUsername(trimmed)) return null;
   return trimmed;
 }
 

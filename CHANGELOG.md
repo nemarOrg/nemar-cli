@@ -13,6 +13,354 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+**What a script can observe.**
+Three changes reach a script's exit status, and one its standard output, all from the deposit-path epic (#2911):
+
+- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` on standard error; earlier releases printed a similar message and, from most of these commands, exited 0.
+  `nemar sandbox` also exits 1 when its prerequisite check fails or `gh` is not signed in.
+  It now also exits 1 when any later training step fails (creating the dataset, setting up the repository or the S3 remote, copying the data, pushing, finalizing), and when GitHub refuses the git-annex branch, where it printed "Pushed to GitHub (with warning)" and went on to mark training complete (#2919).
+  `nemar auth status` still exits 0 (#2918).
+- `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: before the commit, when the upload credentials fail with anything but a 403 or `nemar-s3` cannot be set up (no commit is made); after it, on a failed data copy, a failed size check, or a git-annex branch GitHub refused after the data was copied (#2944).
+  A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
+- An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
+- Every command that stops through the shared signed-out check now prints `Error: Not authenticated` and its `nemar auth login` line on standard error in every mode, not only under `--json`, so `nemar ... > file` no longer writes the error into the file; exit codes are unchanged (#2923). `nemar auth keys`, `nemar auth request-upload-access`, `nemar auth profile set-*`, `verify-email` and `orcid`, `nemar auth mail` and `nemar dataset list --mine` now use that check, so their signed-out wording changes to those two lines. The signed-out stops that keep a sentence of their own now write it to standard error too, with exit codes unchanged: `nemar dataset get` in a clone from an authenticated data host or on a private dataset, `nemar dataset clone` of a private dataset or with `--host`, `nemar auth profile` (which still exits 0), and the API client's own `Not authenticated` refusal wherever it reaches the shared error report; the refusals the service answers with (`nemar dataset get` and `nemar dataset clone` on a dataset it will not show, a failed download-credentials request in `nemar dataset get`, and a data host that does not accept the key) now go to standard error as well, and so do the two lines `nemar dataset clone --host` prints after a data host gave no usable answer (`Could not get an answer from ...` and `Error: Dataset ... not found on ...`); `nemar admin mail` without `--json` now says the shared check's two lines, and keeps its JSON object under `--json` (#2968).
+
+From the accounts and access epic (#2910), these reach a script's exit status or its output:
+
+- `nemar admin users revoke` now exits 1 when the revoke did not finish, where it printed the failure and exited 0 (#2964).
+  Revoking an account that is already `revoked` is no longer refused with 409: it finishes what the first revoke left, prints the server's sentence instead of `Revoked access for ...`, and exits 0.
+  An admin who revokes an owner's account that is already revoked is refused with 403 (it was 409), and the system account `nemar-system` answers 404, as a missing user does.
+- `nemar dataset invite` now exits 1 when GitHub could not be reached (503, `github_unavailable`) or refused the invitation (502, `github_refused`), or when the handle on the person's profile names no GitHub account or a different one (409); earlier versions recorded the grant and exited 0 whatever GitHub answered (#2926).
+  Inviting someone already recorded no longer exits 1 on a 409 "already has access": it renews or reports the invitation and exits 0, unless GitHub already shows the person with push access (409, `already_accepted`).
+- `nemar admin users backfill-usernames` sends no mail, so its summary line drops `verify_sent=`, `verify_failed=` and `verify_rate_limited=`, an assigned row loses its `[verify: ...]` suffix, the retry list is gone, and a failed or rate-limited verification message no longer makes it exit 1 (#2939).
+  Against an older server that still mails, it prints `Warning: this server is older than this CLI and still mails accounts: it sent N verification messages during this run.` on standard error and keeps its exit code.
+- `nemar dataset access approve|deny`, `nemar admin users approve|revoke|role|kind`, `nemar admin users keys create|list|revoke` and `nemar admin compute access <decision>` refuse an empty name, `.` and `..` before any request, printing `"<name>" is not a username.` and exiting 1; any other name is percent-encoded as one path step, so `a/b` is sent as `a%2Fb` and no longer addresses another route (#2963, #2972).
+- The new commands below exit 1 without sending anything when they cannot confirm: `nemar dataset uninvite` with no terminal and no `--yes`, and `nemar admin users iam-cleanup --resolve` with no terminal and no `--yes`.
+  `nemar dataset invitations` exits 1 when an accept failed or the list could not be read.
+  `nemar admin users collaborations` exits 0 only when nothing remains after the batch, every repository it read could be read and every grant is settled, and otherwise exits 1 with a `Not settled:` line that counts the unsettled outcomes by name.
+
+**Deploy note for the accounts and access epic.**
+Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0190.
+Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.
+Neither is in `DEV_CRON_ALLOWLIST`, each refuses outside exact production on its own, and each has a heartbeat registry entry; no new binding, secret or var.
+The website's claim page (`/auth/orcid/claim`) must be on production before this release, because the ORCID callback redirects to it, and the website's copy must carry the new `collaborator.*` and `claim.*` keys and the reworded identity sentences.
+Before the release the owner reviews the existing ORCID attestations with the read-only query in ADR 0170, because from this release each one lets whoever proves that iD at ORCID sign in to the account.
+Admins update the CLI before running `nemar admin users backfill-usernames` against this backend: a CLI released before it prints `verify_sent=undefined` in its summary line.
+
+### Added
+
+- **The release workflow can sign the processing host's deploy tag (ADR 0166, proposed; amends ADR 0154; asked for by the owner on 2026-12-06).**
+  A new workflow, `sign-deploy-tag.yml`, starts when auto-tag completes on `main` and runs `scripts/ci/sign-deploy-tag.sh`, which signs `deploy/vX.Y.Z` on `vX.Y.Z^{commit}` with a dedicated SSH key, checks the tag the way the host does and pushes that one ref, never forced.
+  Nothing changes until the owner has done two things by hand: stored the key as the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment (restricted to `main` first, which `scripts/ci/check-deploy-signing-environment.sh` reads back before anything is stored, with the public half in the repository variable `DEPLOY_SIGNING_PUBKEY`), and added the key's line to the host's anchor; the commands are in `.rules/release-and-repull.md`.
+  Without the secret the run is green with a notice and the owner signs by hand as before.
+  It signs only a stable release whose tag is on origin, whose commit is on `main` with the same version in `package.json`, and whose version is above every well-formed deploy tag on origin (a version field is at most nine digits); staging `deploy-dev/` tags and rollbacks stay the owner's.
+  A deploy tag already on origin is never replaced: an SSH-signed tag object naming the release's commit is a green notice that says whether the CI key or another key signed it, and a name taken any other way (another commit, lightweight, unsigned, a tag of a tag) is a red run, since the host would never get that release.
+  One well-formed higher deploy tag on origin makes every later run red until the owner clears it.
+  The secret without the variable, a key `ssh-keygen` cannot read, or a tag that does not verify is a red run and nothing is pushed.
+  What this gives up, stated in the ADR with the measurements behind it: no review is enforced on `main`, so the CI signature means "someone who can push to `main` and push tags did this", not "the owner looked"; any push to `main` that changes the version in `package.json` is a release that reaches the host; a forged higher version raises the host's floor until the owner clears it; and a change to the workflow or script on `main`, or an administrator editing the environment, can use the key.
+  Deploy tags can no longer be updated or deleted while the tag ruleset `keep-deploy-tags` is active (created 2026-12-06); release tags `v*` have no ruleset.
+  The host's verification is unchanged; two of its messages no longer say that only the owner signs, and its tests now cover an anchor with two signers, the removal of one, and a refused tag replaced on origin under the same name.
+- **`nemar dataset collaborators` shows what GitHub shows for each collaborator (#2926, #2932, #2934; ADR 0167).**
+  The table gains an "On GitHub" column with the declared label for the recorded state: `Has access on GitHub`, `Invited on GitHub on {date}; not accepted yet` (`Invited on GitHub; not accepted yet` when no day is recorded), `The GitHub invitation expired; invite again to send a new one`, `GitHub shows no invitation and no access; invite again or remove this collaborator`, or `Not checked against GitHub yet`, and the no-handle label for a person with no GitHub handle.
+  When the login GitHub confirmed differs from the profile's handle, both are printed, and the two name columns size to their longest value up to 40 characters.
+  The listing first re-reads GitHub for rows never checked or checked more than 10 minutes ago, within 5 seconds; when GitHub could not be read, the recorded states are printed under `GitHub could not be reached; these states are from the last check.`
+  `--json` prints the server's body, which gains six fields per collaborator (`github_state`, `github_checked_at`, `github_invitation_id`, `github_invited_at`, `github_user_id`, `github_login`) and an optional `github_state_stale`.
+- **`nemar dataset uninvite USERNAME ID` removes a collaborator (#2932, #2933).**
+  The two arguments may come in either order; it asks for confirmation, `--yes` skips it, and with no terminal and no `--yes` it prints `Nothing was removed.` and `There is no terminal to confirm at; pass --yes to remove without a prompt.` on standard error and exits 1 without sending anything.
+  On success it prints `This collaborator was removed from the dataset.`
+- **`nemar dataset invitations [--accept] [--dataset ID]` lists, and accepts, your own pending GitHub invitations to dataset repositories (#2932).**
+  It reads GitHub with your own credentials (`GH_TOKEN`, else `gh auth token`), lists only invitations to `nemarDatasets` repositories named by a dataset id, with the day each was sent, and sends no GitHub credential or invitation to NEMAR.
+  An expired invitation is listed with `This invitation expired; ask the dataset owner to invite you again.` and never sent to accept; `--dataset` must be a dataset id, and an empty or mistyped value is refused before GitHub is asked.
+  After `sent` or `resent`, `nemar dataset invite` now prints the owner's hint, "The collaborator accepts from GitHub’s email, or with \`nemar dataset invitations --accept\`."
+- **An existing account can be recovered by the ORCID iD it lists (#2970, fixes #2691; ADR 0170).**
+  Signing in with ORCID as an iD that one live account lists in its profile, with no ORCID sign-in recorded for it, no longer leads to the sign-up form and an `orcid_in_use` refusal.
+  If an owner attested that iD on the account, the person is signed in at once; otherwise the callback sends them to the website's claim page, which mails a code to the account's address on record (`POST /auth/orcid/claim/request`) and redeems it (`POST /auth/orcid/claim/verify`), linking the iD and verifying the address.
+  A code lasts 10 minutes and takes 5 wrong guesses; an account is sent at most 1 code a minute and 5 an hour, and 15 wrong guesses in 24 hours across all its codes lock it out of claims (`claim_locked`) until the window passes.
+  Two accounts listing the iD redirect to `/login?error=orcid_claim_ambiguous`; an account that is not a person account, an owner account, an account flagged with an identity conflict, or one that already signs in with another iD redirect to `orcid_claim_unavailable`; each refusal carries its `claim.*` sentence, such as `More than one NEMAR account lists this ORCID iD. Write to support@nemar.org and an admin will help.`
+  A change to the account's address, iD or standing between the code and its use writes nothing and answers `claim_expired`; a revoke or a delete ends the account's open claims.
+  Every sign-in redirect's `next` path now refuses ASCII control characters and backslashes, raw or percent-decoded.
+- **`nemar admin users collaborations USERNAME` reads, and repairs, one account's collaborator grants on GitHub (#2934, #2941).**
+  A dry run by default: `--apply` records the state GitHub shows for every collaborator of each dataset read, `--reinvite` says what would be renewed, and `--reinvite --apply` renews the account's `expired` and `absent` grants (GitHub mails the account once per invitation), at most 50 renewals a call.
+  Datasets are read in dataset id order, `--limit` per call (`--dataset` narrows to one); while datasets remain it prints the next command with `--after`.
+  A `--reinvite --apply` call that gets no answer says the outcome is unknown and invitations may have been sent, prints the same batch's dry run, and says that running the same command again is safe.
+  It calls the new `POST /admin/collaborators/reconcile`, which writes one `collaborators_reconciled` audit row with counts and dataset ids.
+- **`nemar admin users iam-cleanup [--all] [--resolve ID]` lists, and resolves, deferred IAM cleanups (#2927, #2941).**
+  A revoke or a delete that could not fully remove an account's IAM user now leaves one open record of it (`GET /admin/users/iam-cleanup`, admins); `--resolve ID` (owner only, `POST /admin/users/iam-cleanup/:id/resolve`) records an owner's statement that it was cleaned up by hand, with `verified_in_aws: false`, since NEMAR asks AWS nothing for either.
+  `--resolve` asks for confirmation on standard error, needs `--yes` without a terminal, and cannot be combined with `--all`; an owner cannot resolve a record about their own account (403), and a second resolve is 409.
+  `duplicates` and `iam-cleanup` are now reserved usernames, because each is a fixed path under `/admin/users/`.
+- **GitHub removals that could not be finished are recorded and retried (#2933).**
+  `GET /admin/github-removals` (admins, `?all=1` for closed ones too) lists them; `POST /admin/github-removals/:id/close` (owner only) closes a record the daily job has marked as needing a person, as an owner's statement with `verified_on_github: false`.
+  There is no CLI command for these two routes yet.
+
+### Changed
+
+- **An upload or a push checks every annexed file's size at the S3 remote before it completes (#2924, #2940, #2953; #1934, #941).**
+  The copy lists the dataset's own prefix once before it copies, and a file the location log records at the remote that the listing shows at another size, or not at all, is withdrawn from the log and sent again, once per run.
+  If the run sent anything, the prefix is listed again after the copy; a file still not there at the size its annex key declares fails the run with `S3 upload failed the size check:` (`S3 push failed` from `nemar dataset push` and `update`), names the file with both sizes, or as not at the remote, says that a re-run lists, withdraws and sends it once more, and asks the person to write to support@nemar.org if the same file fails again.
+  Nothing is pushed to GitHub after a failed size check, and a push that stopped after it sent or recorded anything no longer offers `nemar dataset push --no-s3`.
+  After the remote is set up, the copy asks S3 only for object writes and `ListObjectsV2` of `<id>/objects/`, plus, once per clone when git-annex has not verified `nemar-s3`, a `ListObjectsV2` of `<id>/objects/annex-uuid` (`max-keys=1`) and a `GetObject` of that marker, all inside the dataset's prefix: no `HeadObject`, no `git annex copy` without `--fast`, no `fsck --from`; whether a recorded key is at the remote is decided by that one listing (ADR 0169, "Recorded keys are judged by one listing of the dataset's prefix", which replaces ADR 0094's check of recorded files and leaves its save-step skip standing).
+  A credential that may list only its own prefix is then enough for every upload and push after set-up; narrowing the session policy is ADR 0165 ("Session credentials list only their own prefix", proposed, the owner's decision), and this release does not change it.
+  The only skip is the six-hour size-check stamp, for an upload with nothing to copy; the recorded-check stamp is retired.
+  A push with AWS credentials from the environment rather than NEMAR's says that object sizes were NOT checked, and why; it too copies with `--fast`, so a file whose record an earlier run withdrew is sent again, not recorded present from a `HEAD`.
+- **`nemar dataset update` copies through the push path and stops before the pull request on failure (#2944).**
+  It asks for upload credentials, sets up `nemar-s3`, checks NEMAR vouches for it and that it stores where NEMAR lists the dataset's objects, all before it creates the branch; a failure there exits 1 with no commit made.
+  A 403 on the credentials request (a contributor without write access) still opens the pull request, without the data.
+  After the commit, a failed copy or a refused branch or git-annex branch exits 1, keeps the update committed on its branch, and prints the `nemar dataset push --pr` command that finishes it, with the title and body saved in the git directory.
+- **The update banner names the update command for the installation (#2916).**
+  `bun install -g nemar-cli@latest`, `npm install -g nemar-cli@latest` or `bunx nemar-cli@latest`, declared once in `shared/cli-update.ts` and read by the CLI and the Worker; the old `bun update -g nemar-cli` stays inside the caret range Bun recorded and never crosses a minor version.
+- **A collaborator grant records what GitHub confirmed, and inviting again renews it (#2926, #2934; ADR 0167).**
+  `POST /datasets/:id/invite` and the access-request approve route read GitHub back after asking it to invite, and record the grant only when GitHub shows an open invitation or a collaborator who can push; a refusal or an unreadable answer records nothing new.
+  An existing row no longer answers 409 "already has access": an expired invitation is deleted and a new one sent (`resent`), an open one is reported (`still_pending`, nothing sent), and only a collaborator GitHub already shows with push access is 409 (`already_accepted`).
+  Each answer carries `code`, `message` (the declared `collaborator.invite.*` sentence) and `github_state`; the success `message` is that sentence instead of "User 'x' invited to NAME", and the whole GitHub exchange is bounded at 12 seconds.
+  A grant whose recorded GitHub account id is nowhere on the repository, while the profile's handle names another account, is refused as `github_handle_changed` and sent nothing.
+  The repository reconcile run by uploads, publication, visibility changes and the fleet matches a writer with a recorded GitHub account id by that id only, so a renamed account is kept, and a writer removed by hand on GitHub is no longer re-added by those paths (#2928).
+- **Ending access cancels the open GitHub invitation too (#2933).**
+  Removing a collaborator, revoking an account and deleting one now delete the NEMAR-side grant and upload permission before asking GitHub anything, then remove the collaborator on GitHub and cancel any open invitation, which before outlived the removal and gave push when accepted.
+  What GitHub could not finish is recorded in `github_removals_owed` and worked by the daily `github-removals-owed` job.
+  The revoke and delete answers replace `failed_removals` with `owed: [{ repo, reason }]` (reasons `unavailable`, `budget`, `failed`); `nemar admin users revoke` prints the owed repositories with `still owed; the daily owed-removals job retries them, and so does revoking again:`.
+- **`nemar auth login` and `nemar auth signup` name the recovery ladder (#2973).**
+  After the URL and code they print once "If the sign-in page offers to send a code to an existing NEMAR account, accept it to finish linking your ORCID iD." followed by the key holder's hint, "On a machine where this account still has an API key, run \`nemar auth profile orcid link\`."
+  A device code that expired or was declined (`device_code_expired`, `device_code_denied`) adds those two lines and "This could not be finished here. Write to support@nemar.org from the account’s address and an admin will help."; other refusals print no ladder, and exit codes are unchanged.
+  `nemar auth login --help` and `nemar login --help` say how to add an ORCID sign-in to an account that already has an API key.
+- **The identity refusals name what works (#2915, #2970).**
+  None says "Sign in to that account instead" any more, since ORCID was often the only way to sign in.
+  `orcid_in_use` and `orcid_already_linked` now begin "That ORCID iD already belongs to a NEMAR account. If that account is yours, sign out and sign in with ORCID: NEMAR signs you in to it, or sends a code to that account's address on record to finish linking the iD."; `email_in_use` points to `nemar auth profile orcid link` on a machine where the account still has an API key, or to support@nemar.org from that address, and `github_in_use` to the account's Settings, or to support@nemar.org when the person cannot sign in to it (`IDENTITY_CONFLICT_MESSAGES` in `shared/contract/identity.ts`).
+- **`nemar admin users backfill-usernames` sends no mail (#2939, fixes #2315; ADR 0168).**
+  With or without `--apply` it assigns usernames and mails nobody, and no admin sweep selects accounts by a predicate and mails them (ADR 0168, "No admin sweep mails an account", partially superseding ADR 0042 on backfill mail).
+  `--apply` now reads "Write the usernames"; the response drops `verify_retries` and every `verify_*` count, and the `usernames_backfilled` audit row drops `verify_sent`.
+  A web account asks for a code from the dashboard and a CLI account re-requests its link with `nemar auth resend-verification`.
+- **CI's nemar-process checkout was pinned to the commit before its 1.0.0-b5 recipes (#2937) and reads `dev` again with #2945.**
+- **nemar-floor and nemar-ica 1.0.0-b5 in the registry (#2945; nemarOrg/nemar-process#175, #177; ADR 0171, amending ADR 0152).**
+  The floor cleans line noise only at the dataset's one mains, decided by a survey of its recordings and by the declared `PowerLineFrequency` only when they cannot decide (the basis recorded as `line_basis` in every row and in the dataset record's mains block), only where a line stands and only in chunks with a detected peak, and undoes a round that does not lower the line by 1.0 dB; each recording states one of nine `line_step` words, a stretch flat in every channel is annotated instead of failing the recording, and the window step runs at the pipeline's defaults.
+  `nemar-ica` scales each component to a mixing column with a root mean square (RMS) of 1 before ICLabel, as EEGLAB does, so its four stored matrices, ICLabel's probabilities and its classes can differ from b4's while the decomposition, `variance_pct` and `mir_nats` do not.
+  1.0.0-b4 is retired with its checkpoint map; the recipe version fixture is the v0.1.10 image's `nemar-recipe version`, and no memory constant moves.
+  The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.10 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:ce3b9a491646ff600e3f04485e10994f53ef9d866eb8d5e7ed12d2306064fcdd`) right after the deploy, with no registered-runner dispatch or admin `queue` run in between, and before the 03:00 UTC pipeline dispatch: a job dispatched in that window claims the b5 tuple on the b4 image and is held as `tuple_mismatch`, and the hold does not clear by time (repinning before the deploy does the same to b4 jobs).
+  Staging has its own Worker and its own secret, and needs the same repin right after the `dev` deploy of #2945; a job dispatched before the `dev` deploy is unaffected, and one dispatched between the deploy and the repin is held as `tuple_mismatch`, as in production.
+
+### Fixed
+
+- **A refused git-annex branch fails the upload's push step (#2917).**
+  `Main branch pushed, but the git-annex branch was not` now stops the upload with exit 1 and no stamp, so a re-run pushes the branch; a resumed upload checks that a branch an earlier run pushed is still on GitHub.
+- **A corrupt `config.json` is reported before any command runs (#2914).**
+  The two lines name the file, what is wrong with it, and how to move it aside; every command but `nemar doctor` and `nemar completion bash|zsh|fish` exits 1, and no command reports it as a network failure any more.
+- **A file that outlasts a credential lease is named (#2943).**
+  After two refusals with nothing delivered, the copy names the largest pending file with its size.
+  Only when the refusal came in the last tenth of the lease does it say the file outlasted the lease, with the lease length (`The upload credential expired during the copy twice in a row with no file delivered`).
+  An earlier refusal says how far into the lease it came, with the lease length (`refused 3 min into a 2 h lease`), and asks for the clock to be checked; credentials expired on arrival point to the clock, and a lease with no stated expiration is called of unknown length.
+  The credentials line states the lease (`Upload credentials received (expires in 2 h)`).
+- **A revoke whose IAM cleanup failed is recorded, not lost in a 500 (#2927, part of #1267).**
+  The cascade bound a status the `users` table refuses, so the revoke answered 500 after the keys were revoked and the IAM columns were nulled, and nothing kept the name of the IAM user still in AWS.
+  The status written is now always `revoked`, and an open `iam_cleanup_pending` record joins the same batch; the 207 body adds `iam_cleanup.reason` and `iam_cleanup.pending_id`, and `iam_revoked` is true only when no access key can remain (also for an account that never had an IAM user).
+  The owner-only delete writes the same record before the tombstone and answers `steps.iam_cleanup_pending_id`; no IAM response body or error text reaches a response, a log line or a record.
+- **A repeat revoke finishes an interrupted one (#2964, fixes #2929).**
+  When the batch that removes the account's dataset grants failed after `revoked` was committed, the route answered 500 and every later revoke was refused with 409, leaving the grants, the upload permissions and the GitHub access in place.
+  Revoking again now reruns those steps and answers 200 with `already_revoked: true`, `remained`, `removed`, `repos_removed` and `owed`; a failed grant batch answers 500 with the account shown as revoked and `left`, the counts still recorded.
+  The revocation email and the `user_revoked` audit row are written once per revocation, by whichever request writes the row first; every other request writes `user_revoke_finished`.
+- **Account-bound codes work only for the flow that issued them (#2962, fixes #2913).**
+  A verification code for an address the account had since moved away from was accepted by `POST /auth/email/change/verify` and moved the account back to it.
+  Codes now carry their purpose (`email_verify` or `email_change`), and each verify route looks up only its own; sign-in codes are unchanged.
+  A code issued before this release has no purpose and is refused as `code_expired`; the person asks for a new one.
+- **Usernames are encoded in every request path that carries one (#2963, #2972, fixes #2936, #2966).**
+  The access approve and deny calls and the admin approve, revoke, role, kind and keys calls put the typed name into the path unencoded, so `..` or a name with a slash addressed a different route; see the first section for what the commands now refuse.
+
+## 0.10.72 - 2026-12-06
+
+**Deploy note.**
+One migration, `0186_content_recovery_reports.sql` (a new `content_recovery_reports` table and three nullable `import_jobs` columns; no backfill), applied before the Worker deploys; it is the only migration on `dev` that `main` lacks.
+No new or removed binding, secret, var or cron trigger, and no image or recipe version move: `COMPUTE_RUNTIME_IMAGE` stays as it is.
+The CLI and the Worker may ship in either order: a CLI that finds no recovery-report route reads it as "no report" and refuses as before, and `content-recovery --apply` refuses every dataset that has an import job until the Worker answers the two in-flight fields.
+Right after auto-tag creates `v0.10.72`, the owner signs and pushes `deploy/v0.10.72` and confirms it with `hallu-zarr.sh --verify-deploy`.
+One operator step, required before the next `nemar-ica` dispatch in each environment: register the GPU runners again with a memory of at least 16384 MB.
+A claim is bounded by the registration, so a GPU registration of 13312 MB is never offered a 16384 MB job, which then waits unclaimed; a job dispatched before the deploy keeps its 13312 MB.
+Imports scrub FIF headers from the npm publish of 0.10.72 on, because the import workflow installs the latest CLI; updating is required for anyone running OpenNeuro imports, content recovery or the correction stages, and the hash host needs this release's `hash_stage.py`.
+Before the first large-object recovery the owner runs the #2900 canary (the command is in #2901), and before the first FIF `--execute`, canary C12 on `nm099999` (`.context/scrub-runbook.md`, "FIF recordings").
+After the deploy, the heartbeat ledger shows `heartbeat-check` ok and credential rows on the first half-hour tick at or after 12:00 UTC (#2895, #2160).
+
+### Changed
+
+- **A FIF recording's identifying subject values are replaced in place, by the import and by the correction tools (#2799, ADR 0159; part of #2713).**
+  The import's scrub-before-copy (ADR 0089) now reads every FIF recording upstream by ranged reads.
+  A first, middle or last name, or a `his_id`, that reads as a name becomes the BIDS subject label, cut or NUL-padded to the tag's size (NUL bytes alone when the path gives no label or the cut label would itself read as a name); a birthday finer than the year becomes 1 January of its year, outside files MNE-Python anonymized.
+  The replacement is size for size, with no tag size or pointer changed, and it is proven with the FIF reader before the file is uploaded under its new key.
+  A file that cannot be patched in place refuses the import as `scrub-unverified`: a `.fif.gz` that holds an identifier, a non-Julian birthday, overlapping tags, or a read that stopped before the measurement info closed.
+  A FIF header that upstream does not serve refuses it as `header-unreadable`, before anything of that run is pushed, so a first import leaves no tree in the repository for content recovery to read.
+  The ADR 0085 correction stages plan, hash, assemble and verify FIF keys; `patches.json` is version 2 (byte ranges per key, no original byte), and a version 1 file still loads.
+  An upstream re-pull scrubs FIF deltas with the same patch, so corrected keys are kept.
+  FIF measurement dates are not changed.
+  The three corrections (on007523, on004078, on007353) are the owner's, one at a time, after canary C12.
+- **`nemar-ica` asks for 16384 MB, not 13312 (ADR 0147, amendment of 2026-12-05; nemarOrg/nemar-process#170).**
+  The recipe now takes how many recordings it fits at once from the job's memory limit, at `ceil(1.25 * (1521 + 88 * channel_samples / 2^20))` MiB a fit plus 256 MiB for the job.
+  The canary dataset's largest recording (8,654,250 channel-samples) is 2810 MiB a fit, so five at once need 14306 MiB: 13312 gave a width of 4, about 980 minutes against the recipe's 840, and 16384 keeps the width at 5 with 2078 MiB to spare.
+  `memoryMb` is a job-specification value, so no recipe version, image, fixture or derivative key changes; cores (6), minutes (840) and `nemar-floor` are unchanged.
+  The memory is recipe-wide, so it is also what a Tapis job of `nemar-ica` would ask for, at the same charge; Tapis stays off.
+- **An OpenNeuro mirror passes the import tree gate after content recovery, and its availability is recorded (#2868, ADR 0164).**
+  Finalize refused to register an import with a single annexed key missing from the bucket, so a mirror that is incomplete at its source was never listed.
+  Now `nemar admin rework annex content-recovery <on id> --apply` records its report on the server (`POST /admin/imports/:id/recovery-report`, migration 0186): the counts, a digest of the set of keys it found unrecoverable from the source, and a digest of the whole tree's key set it measured.
+  The report is an administrator's recorded statement, audited, not proof that the run happened.
+  Finalize lets a mirror through only when the keys the bucket cannot back are exactly that set, in a tree of exactly those keys (so a report of an earlier snapshot never covers a later import); it registers the keys that have an object and never the missing ones, and reports the availability with its data check (`import_jobs.data_keys_missing`, beside `data_verified_keys`), 0% included ("no data is available from the source").
+  The import-state callback and the approval's `data_unverified` gate apply the same rule, so a check with keys missing stands only for a mirror whose report covers them.
+  Still refused, as before: a mirror whose recovery has not run or ran read-only, a key recovery did not reach or whose copy or probe failed, a report that could not be read, a missing object that prepare uploaded from its clone, and every dataset that is not an OpenNeuro mirror.
+  The retry engine reads such a mirror as complete while the keys missing from the bucket are exactly the gap its finalize recorded and the report covers (the reclassify sweep, the retry lanes, the blocklist re-check and `POST /admin/imports/:id/verify`), so a mirror published with a gap is not re-dispatched; a gap that has grown is reclassified as before, and `data_complete` still says what is missing.
+  The recovery itself is stricter about what it calls `unrecoverable`: a key is `failed` whenever a source this run could read was not copied (a destination that refuses the write answers `AccessDenied` exactly as an unreadable source does), every candidate source is asked, not the pin alone, and an unpinned object above 5 GB that the source holds is never counted as missing at the source.
+  The limit this left, a mirror missing an unpinned key above 5 GB that could be neither copied with proof nor recorded as absent at the source, is closed by the next entry (#2900).
+  A mirror quarantined because OpenNeuro refused its objects reaches `complete` on the finalize of its next import run, once the recovery report covers its gap, and the server then releases it as any held mirror (see "Fixed" below); no approval by hand is needed.
+  One limit stands, awaiting the owner's ruling: a mirror whose refused objects include a recording whose header the import must read (FIF, EDF or BDF) stops at prepare as `header-unreadable` (#2799, ADR 0089), before anything of that run is pushed; on a first import there is then no tree for content recovery to read.
+  "0% included" does not cover such a mirror: it is not listed.
+  An upstream re-pull keeps the full gate (ADR 0111).
+  The gate's refusal no longer cites ADR 0064's 90%, which it never enforced: its bar is every key.
+- **Content recovery copies a missing key above 5 GB from an unpinned source, and proves it before it exists (#2900, ADR 0164's note of 2026-12-05).**
+  Such a key was reported `unrecoverable` and left out of the recovery report, so its mirror could never pass the import tree gate; the owner ruled on 2026-12-05 that the copy is to be fixed.
+  Now `nemar admin rework annex content-recovery <on id> --apply` first reads the source version by ranged, signed GETs (256 MiB at a time through a temporary file on the operator's host, the version id and ETag on every range, the bytes counted, a failed range asked for up to three times) and hashes it with the key's own SHA-256 or MD5 and with CRC-64/NVME; a source of another size or hash is `failed` and nothing is copied.
+  The copy itself stays inside S3, by parts: it starts only from a version its own signed HEAD answered for, every part names that version id and carries its ETag as a condition, and the completion carries the key's size and the CRC-64/NVME of the bytes that were hashed, so S3 refuses to assemble anything else (`verification: "streamed-hash"`).
+  No object is current under the key before that: a failed copy aborts its multipart upload, SIGINT or SIGTERM aborts it and removes the temporary file, and a rerun first aborts any upload an earlier run left open for the key.
+  Because an upload open for the key may also be a running import's or re-pull's, an applied run refuses a dataset whose import or re-pull is in flight (see "Fixed" below).
+  An applied run with such a copy takes `s3://nemar/staging/content-recovery-locks/<id>.lock` (outside the dataset's prefix, so it is not anonymously readable, not counted as dataset content and not removed by an import's staging cleanup) and prints its run id; a second run of the same dataset refuses, naming the holder's host, process, run id and age, how to tell a stale lock, and the command that removes it. A lock the run could not remove is named, with its version id, at the end of the run.
+  A key above 5 GB now follows the verdict rule of every other key (`unrecoverable` only when the signed and the anonymous HEAD of every candidate are refused), with one difference: no multipart copy is started from a source that did not answer the signed HEAD, and a source that answers the HEAD and refuses the read of its bytes is `failed`.
+  An object that fails verification is deleted by its version id (a delete without one only hid it behind a delete marker), and a delete the bucket refuses is reported as left in the bucket; the read-back HEAD names the version the copy wrote.
+  `sourceHoldsUnproven` remains for one case, an unpinned object above 5 GB whose key carries no SHA-256 or MD5, which could only be taken on its size.
+  A pinned source that carries a full-object CRC64 is completed under that CRC64 without being downloaded, and no download-and-upload fallback was added.
+  A key recovered on its size and a pin alone (a pinned source with no checksum, under a key with no SHA-256 or MD5) is counted apart: `recoveredSizeOnly` in the run's outcome, "on size and pin" in the printed summary, and `recovered_size_only` in the report body, which the server checks and records in the report's audit entry (the stored row is unchanged, so there is no migration); when the pin's CRC64 could not be read at all, such a key is `failed`.
+  Before the first production use the owner runs one multipart canary under object lock on a scratch prefix of `nm099999` (the command is in #2901).
+
+### Fixed
+
+- **A mirror quarantined for an upstream refusal completes when its finalize does (release seam of #2891 and #2897; ADR 0164's note of 2026-12-05).**
+  A copy that OpenNeuro refuses quarantines the job as `upstream_inaccessible`, and the import-state callback never wrote over a quarantine.
+  So after an applied content recovery, a finalize that passed the tree gate with its gap covered could not leave the job `complete`: the server's release answered `job-not-complete`, and the retry engine dispatched the import again for its whole window.
+  The callback now accepts `complete` over `quarantined` in exactly one case: the dataset is an OpenNeuro mirror, the job's error carries the upstream marker, and finalize's data check of this attempt found nothing missing or has its gap covered by the recovery report, read when the `complete` post arrives.
+  The check is the one finalize recorded (it is posted as `finalizing`, which is recorded over a quarantine), or one the `complete` post carries.
+  Every other `complete` over a quarantine is refused as before, as is any status over `rolled_back` or `complete`; the transition is an `import_refusal_quarantine_lifted` audit row, and `last_error` is kept.
+  The audit row is written in one batch with the status, so a lift never exists without it.
+  Two cases stay quarantined, fail-closed.
+  A finalize run by hand posts no `complete`, so its job stays quarantined until the workflow's next run of the import; an administrator's approval is not blocked meanwhile.
+  A finalize that answers `already-published` (the dataset is public) posts no data check, so once a retry dispatch has cleared the recorded check, that mirror's `complete` finds none and its quarantine is not lifted.
+- **An applied content recovery refuses a dataset whose import or re-pull is in flight (release seam of #2900).**
+  A copy above 5 GB aborts every multipart upload open for its key before it starts, and the recovery lock stops only another recovery, so a recovery could abort the upload of an import copy shard or a re-pull running at the same time.
+  `nemar admin rework annex content-recovery <id> --apply` now asks the server first (`GET /admin/imports?dataset=<id>`, `GET /admin/repulls?dataset=<id>&open=1`); for a refused dataset nothing is cloned or copied, no report is recorded, and the run exits 1.
+  It refuses when the import job is `preparing`, `copying` or `finalizing`; when the job is under a dispatch lease (a run was dispatched and has not called back); when the job is `failed`, `quarantined` or `incomplete` and its attempt started less than six hours ago; and when a re-pull is `planned` or `prepared`.
+  The third case is there because the status alone does not say a run ended: a retried run reads `failed` through its prepare (the workflow posts no `preparing`), and after one copy shard fails the job is `failed` or `quarantined` while the other shards still copy.
+  Its cost is a wait: a recovery of a job that failed for good is refused until six hours after its attempt started, the stuck-import sweep's horizon.
+  `GET /admin/imports` takes a `dataset` filter and answers two new fields per job, `dispatch_leased` and `attempt_open`; a Worker that does not answer them is a refusal, so `--apply` needs this release's Worker.
+  A read that fails refuses as well, and a read-only run is not asked.
+  Not covered: an import or re-pull that starts after the read, a dataset with no import job yet, a run still copying more than six hours after its attempt started while its job reads `failed`, and whatever a re-pull writes after `copied`.
+- **The daily heartbeat check runs in production (#2895, ADR 0161).**
+  Its first production run, on 2026-12-05, failed in a second with `TypeError` and filed no issue: the check and the Worker credential probe asked `fetch` for `redirect: "error"`, which Bun accepts and workerd refuses before any request leaves.
+  Every read was reported as "could not read" and the tracking issue list rejected the whole check, so no request reached GitHub.
+  Those calls, and the Neurobagel gather's read of an annexed participants file, now use `redirect: "manual"`: a redirect is still never followed, and a 3xx is a failed read.
+  The `[heartbeat-check] tick failed:` log line now carries the error's message (one line, 200 characters, token-shaped text redacted); the ledger's `last_error` stays the class name.
+  A test runs the check in workerd on a first-run ledger, and a guard fails any Worker source that asks for `redirect: "error"`.
+
+- **A flaky case of the derivative store's suite is traced to the suite's own S3 stand-in (#2797; the same single 500 is behind #2892, whose cause is not confirmed and which stays open).**
+  Under bun the stand-in reads a bucket through Miniflare's proxy, and on a loaded machine that read has been reset (`ECONNRESET`); the stand-in answered a 500, which the store rightly took for a refused copy and left for its next pass.
+  The stand-in now reads an object again, after a pause, when the failure is the test infrastructure's and logs the cause of any 500 no test injected, and the 1,500-file case judges its pass count against the turns its passes report lost. Test-only.
+
+- **An OpenNeuro copy that upstream refuses is quarantined as `upstream_inaccessible` and retried, instead of being rolled back (#2641, ADR 0158 amendment of 2026-12-05).**
+  The copy phase prints the `[openneuro-upstream-inaccessible]` marker only when every failed object of a shard was refused (an anonymous HTTP 403, or a 404 after a signed 403); a 5xx, a timeout or a destination `AccessDenied` gets the plain failure line and the ordinary retry path.
+  A refused copy is left to the daily retry engine, never the fast first retry, and a finalize finding of a later attempt replaces an earlier attempt's marker.
+- **`bun run migrations:d1-check` keeps its catalog query in the run's own temporary directory (#2860).**
+  Two runs from different checkouts shared one file under the system temporary directory, and one could read or delete the other's query; the directory is removed when the run ends, on a failure too. A development gate only.
+
+## 0.10.71 - 2026-12-05
+
+**Deploy note.**
+Five migrations, applied before the Worker deploys: `0181_import_jobs_data_verified.sql`, `0182_publication_requests_held_cause.sql`, `0183_publish_metrics.sql`, `0184_job_heartbeats.sql` and `0185_compute_derivatives_unread_stores.sql`.
+One new production cron trigger, `"15,45 * * * *"` (the held-import release sweep), and one new Worker secret, `HEARTBEAT_PUSH_SECRET` (set by the owner on 2026-12-04), with the `HEARTBEAT_TOKEN` repository secret; `AUTO_IMPORT_MIN_INTERVAL_MIN` is removed from `[vars]`; no new binding.
+This is the first release deployed once, from auto-tag's strip commit (#2845): expect one production deploy, and `/health` answering 0.10.71.
+Right after auto-tag creates `v0.10.71`, the owner signs and pushes `deploy/v0.10.71` and confirms it with `hallu-zarr.sh --verify-deploy`; `scripts/ops/heartbeat-run.sh` first exists at this tag.
+An OpenNeuro finalize that starts between the Worker deploy and the npm publish of 0.10.71 runs the 0.10.70 CLI, which records no tree check, so its import is held as `release-gate` with the detail `data-unverified`: after the publish, `nemar admin import held` lists them, and `nemar admin import openneuro <id> --phase finalize --trust-upstream` records the check so the next sweep releases each.
+One compute change ships (#2866): the recipe registry moves `nemar-floor` and `nemar-ica` to `1.0.0-b4`.
+A stamp is keyed by recipe version, so no dataset holds a b4 floor stamp and a b3 floor does not stand in for one: each eligible dataset can be run again by hand on a runner, bounded by the runner pool's live-job cap.
+Nothing re-runs on its own, because the daily dispatcher stays off in production (`COMPUTE_PIPELINES_DISPATCH_ENABLED` is absent) and its queue reads the BIDS input on Tapis, for which production has no credential.
+The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.8 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:37826055986a844a4ebd9dcaaafb3a47a362851f1bd38f97da723e1ecce2f8e4`) right after the deploy, with no registered-runner dispatch or admin `queue` run in between (and before the 03:00 UTC pipeline dispatch, which is off in production today and is the bound if that switch is ever on): a job dispatched in that window claims the b4 tuple on the b3 image, and its `tuple_mismatch` hold does not clear by time (repinning before the deploy does the same to b3 jobs).
+Staging has its own Worker and its own secret, and needs the same repin after the `dev` deploy of #2866; a job dispatched before the move is unaffected.
+After the deploy: re-screen the held mirrors with `nemar admin dataset publish screen-batch`, run `nemar admin fleet sweep availability --all --summaries`, and wrap the processing host's Zarr and sync cron lines with `heartbeat-run.sh`.
+The daily heartbeat check runs on the first half-hour tick at or after 12:00 UTC once 0.10.71 is deployed, so the outside watcher at 15:00 UTC may file one issue if the release reaches main but the deploy lands after about 14:30 UTC (the watcher then reads the 0.10.70 Worker or a check that has not run yet); it closes the issue itself on the next healthy run.
+The CLI adds `nemar admin import held` and `nemar admin import metrics`, and finalize now records its tree check; updating is required for anyone running OpenNeuro imports and recommended for admins.
+
+### Changed
+
+- **OpenNeuro mirrors go public within 24 hours, with no person in the default path (#2838, #2851; ADRs 0156, 0157, 0158; part of #2713).**
+  The server publishes a held mirror import when its verdict arrives, behind a data gate that needs finalize's recorded tree check (`data-unverified` otherwise), and a production-only sweep at `15,45 * * * *` releases what is still held.
+  It acknowledges a mirror's identifier screen itself only for formats NEMAR cannot read and for recording dates, never for a name, a person field it did not read, a read stopped on time, or an unread recording.
+  Every held mirror names one cause (`nemar admin import held`); the importer has no pace cap and backs off only on rate signals, and quarantined imports recover by cause.
+  Time to publish and availability are measured (`nemar admin import metrics`, `/stats/openneuro-mirror`).
+- **The identifier screen reads FIF, NIfTI and MEF3 headers (#2838; #2725, #2727, #2728).**
+  New date kinds `fif-meas-date`, `nifti-dicom-date` and `mef3-start-date`, and a new finding `mef3-subject-name` that also reads text after a field's NUL and `anonymized_name`; a person field left unread is reported as `person-field-unread` and is never acknowledged.
+- **Every scheduled job reports to one heartbeat ledger (#2863; ADR 0161; part of #2804).**
+  Each `scheduled()` job, scheduled workflow and host cron line is in a registry with its cadence, and a daily check keeps one tracking issue on nemarDatasets/.github for late or failing jobs.
+  `POST /webhooks/heartbeat` takes per-source tokens from hosts and CI; credential expiry is probed daily (counts in public, detail at `GET /admin/heartbeats`); the Monday summary gains job, D1 and ticket counts; a watcher outside the Worker flags a check that has not run in 26 hours.
+- **Floor runner memory is sized from its dataset (#2852, #2855; ADR 0163).**
+  A `nemar-floor` job on the Zarr input is granted `256 + W * R` MiB, where W is the recordings it runs at once (at most 8) and R one worker's estimated peak for the largest recording, rounded up to 512 MiB and clamped between 2,048 and 16,384 MiB, instead of a fixed 16,384; a dataset with an unknown store size keeps the registry's 16,384, and `nemar admin compute pipeline run --dry-run` prints each job's memory and its basis (`memory_mb`, `memory_basis` in JSON).
+- **Zarr derivatives record the stores they did not read (#2864; ADR 0123 amended).**
+  Input digest `nemar.input-digest.v3`; a partial derivative says so (`partial: N stores in scope not read` in `nemar admin compute derivatives list|show` and `nemar admin compute pipeline quality <stamp-id>`), and promoting a partial over a whole catalog row needs `--allow-partial`.
+- **A blinded Funding entry no longer reads as naming a funder (#2865; #1515).**
+- **The CLI's default data host follows the API host (#2871, #2830; ADR 0162; #2822).**
+  `api.nemar.org` gives `private.nemar.org`, staging gives `private-test.nemar.org`, any other API gives none, and `NEMAR_DATA_HOSTS` cannot add a production host under a non-production API.
+  This closes the path by which CI sent a seeded admin key to production on 2026-12-04 (the keys were revoked that day).
+- **CI isolation and reliability (#2871, G1b, #2813; #2872).**
+  Every CI job that holds a test secret first points the production hosts at loopback; a test process may not leave an API key in the shared config; a timed-out test no longer takes Miniflare down for the rest of its file (the compute harness, the ledger, publication-review and MeSH store suites); the nightly run is sharded and alerts on a cancel; live jobs on a dev push wait for the dev deploy (#1798); a release deploys to production once (#2420); flake fixes for #2207, #2431, #2823, #2837 and #2849.
+  CI's nemar-process checkout was pinned to the commit before its 1.0.0-b4 recipes for a day (#2872) and reads `dev` again with #2866.
+- **The test helper that makes an annex tree writable no longer follows symbolic links (#2888, from #2709 by @Slayerp1; closes #2622).**
+  `chmodTreeWritable` could chmod a file outside the tree a test was cleaning, through a link; it now skips links, and one shared copy replaces the fourteen local ones. Test-only.
+- **nemar-floor and nemar-ica 1.0.0-b4 in the registry (#2866; nemarOrg/nemar-process#164).**
+  b4 is the recipe side of input digest v3: both recipes write a Zarr record's unread stores as rows of `nemar.input-digest.v3`.
+  1.0.0-b3 is retired with its checkpoint map, so a b3 run stamped or keyed after the move stores its own `checkpoint_map` and quality plugins; the recipe version fixture is the v0.1.8 image's `nemar-recipe version`.
+
+### Documentation
+
+- ADR 0164 (mirrors stay listed, with their availability) is recorded as proposed (#2867), and ADR 0064 and ADR 0005 now say that it does not yet apply (#2874): until #2868 and nemarOrg/website#646 land, a mirror under 90% available is withdrawn as before.
+
+## 0.10.70 - 2026-12-04
+
+**Deploy note.**
+One migration, `0180_mesh_mirror.sql` (the MeSH mirror's tables and an FTS5 trigram index), and one new production cron trigger, `"20 5 * * *"` (MeSH sync); no new binding and no new secret.
+The D1 backup already keeps the mirror's tables as schema only and skips its rows and FTS5 shadow tables (nemarOrg/nemar-db-backup#6, merged 2026-12-04), so 0180 can reach production.
+The owner has steps on the processing host on both sides of the release, because the host now runs only owner-signed deploy tags (ADR 0154):
+(a) before the release reaches `main`, create the deploy signing key (an `ed25519` key whose passphrase stays in the owner's macOS Keychain), check git 2.34 or later and OpenSSH 8.2 or later on the host, place `~/.config/nemar/zarr-deploy-allowed-signers`, and remove `ZARR_DRIVER_REF=main` from the production cron line (done 2026-12-04: the host's two Zarr cron lines no longer set `ZARR_DRIVER_REF`, and the host has git 2.43.0 and OpenSSH 9.6);
+(b) right after auto-tag creates `v0.10.70`, sign and push `deploy/v0.10.70` (commands in `.rules/release-and-repull.md`) and confirm it with `hallu-zarr.sh --verify-deploy`.
+Until both are done, every host run exits 77 without touching the queue.
+After the deploy:
+run the first MeSH sync with `nemar admin mesh sync` (the 05:20 UTC cron would otherwise do it over two daily runs), then `nemar admin mesh status` should show MeSH 2026, 31,110 descriptors and freshness `current`;
+the first Zarr reconcile counts every legacy failed row as stale and re-arms at most 25 unattended, so above that preview with `hallu-zarr.sh --preview-engine-bump` and release with `touch /mnt/local/zarr-state/.zarr-engine-bump-ack`;
+run `python3 scripts/zarr/find_source_drift.py --sleep 0.5 --out drift.json` once and the requeue commands it prints;
+and expect a one-time fidelity re-sweep of every stamped dataset at the normal 25 per run.
+Every Worker host gains a D1 guard: under a transient D1 condition a read can take about 1.5 s longer, and a request that still fails answers 503 with `Retry-After` instead of 500.
+The CLI adds `nemar admin mesh` and now waits out a 503 with `Retry-After` on reads; updating is recommended for admins.
+
+### Changed
+
+- **A transient D1 condition answers 503 with `Retry-After`, never a bare 500 (#2800; ADR 0153; part of #2757).**
+  One guard at the D1 binding (`backend/src/lib/d1-guard.ts`) retries a read refused by the export lock or a storage reset within 1,500 ms per request (10 s for queue, scheduled and email handlers) and never retries a write; a request that still fails answers 503 with `Retry-After` 10 (30 for an overload), `Cache-Control: no-store` and a fixed JSON body, and the error record names the cause (`d1-export`, `d1-reset`, `d1-overloaded`).
+  During a D1 failure a cookie or session request that used to answer 401 now answers 503, so a client that re-authenticates on 401 no longer does so then.
+  Every response at or above 500 now leaves with `Cache-Control: no-store` (the catalog's 500 was cacheable; #2698).
+  Per-message failures of the broadcast outbox and the email-event consumer reach the error record (`queue-retry`, `queue-give-up`, `queue-acked-after-error`; #2672), and `backend/src/lib/invocation-budget.ts` states one per-invocation budget (10,000 subrequests, 1,000 D1 queries; #2591).
+  ADR 0004 is amended: D1 Time Travel is the recovery timeline and one daily export with retries is the offline copy.
+- **The CLI waits out a 503 with `Retry-After` on a read (#2800; #1995).**
+  A GET or HEAD that gets a 503 with a numeric `Retry-After` is retried at most twice, waiting up to 30 s each time, after `NEMAR answered 503; retrying in N s (1 of 2).` on stderr; a write and a bare 5xx are never retried, and the completion refresh, the compute wait and the ORCID wait opt out.
+- **The processing host deploys only owner-signed tags (#2808; ADR 0154; #1379).**
+  `hallu-zarr.sh` converts only from a `deploy/vX.Y.Z` tag signed by the owner's key; a merge to `main` or the release tag changes nothing there, and any `ZARR_DRIVER_REF` exits 77 unless `ZARR_DEPLOY_UNVERIFIED=1`.
+- **Zarr conversion records the truth about failures (#2808; part of #2754).**
+  A host condition (the MaxShield probe, Signal-Space Separation, the EEGLAB header read) is re-raised instead of being recorded as a property of the recording (#1833, #2192).
+  A total failure that serves nothing publishes its failures, zero discovery never reports ready or removes anything, and a run that would leave a serving dataset with zero stores refuses without `--ack-remove-all-stores` (#1802).
+  Every index callback restates the index's failures (#1666), and the dataset detail's `zarr_data_failures` carries per-code counts (`codes`, at most 20, and `codes_truncated`; #1805).
+  A failed or `data_failed` dataset is retried once when the engine or biosigIO release that failed it changes, behind the requeue limit and ack (ADR 0160, partly superseding ADR 0033); fidelity verdicts carry a logic version and re-arm when it changes (#1567); the push webhook stamps `zarr_requeue_at` when a recording path changes on `main` (part of #1803).
+- **CI guards (#2801; G1a, #2755).**
+  A D1 migration numbered at or below the base's highest, or an edit, rename or delete of an applied one, fails the `lint` job (#2128).
+  Unit-pure shards run in a network namespace with only loopback (part of #2724) and behind a sentinel at `$HOME/.config/nemar` that fails the shard on any read or write (#1349).
+  The dev seed names no GitHub login a stranger holds or could register, and `scripts/setup-test-users.ts` is deleted (#1057); test dataset ids come from a counter that refuses the reserved band (#2424).
+  Also: one workerd MD5 test shim (#2679), the retired QA sync script deleted (#1764), a bounded German-locale install (#2771), an npm preview publish rerun that skips when already published, and measured budgets for the repull pipeline-run tests (#2751).
+- **The onboard-openneuro authoring copy matches the deployed workflow again (#2824).**
+  `.github/dataset-workflows/onboard-openneuro.yml` takes nemarDatasets/.github#174's per-dataset concurrency group, so `test/dataset-workflow-parity.test.ts` passes again.
+
+### Added
+
+- **A local MeSH mirror in D1 (#2807; ADR 0155; closes #2731, #2730).**
+  Migration 0180 stores NLM's yearly descriptor release; enrichment asks the mirror first, then NLM, then EBI OLS4 only when NLM is down, and an `unchecked` answer keeps the keyword's scheme instead of stripping it, so an NLM outage no longer removes valid MeSH tags.
+  `GET /mesh/lookup/descriptor` (NLM's answer shape, preferred labels, `match` of `exact`, `contains` or `startswith`) and `GET /mesh` are public on api.nemar.org, with NLM attribution and the MeSH version on every answer.
+  `nemar admin mesh sync` and `nemar admin mesh status` run and inspect the sync (`--force` loads a new year at once); a production-only daily cron at 05:20 UTC keeps it current, and the `mesh_alerts` alert category (`--mesh-alerts`) reports a stale mirror.
+
 ## 0.10.69 - 2026-12-03
 
 **Deploy note.**

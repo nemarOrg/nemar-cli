@@ -1,0 +1,47 @@
+{
+ "data_tags": [],
+ "description": "Recorded for qmarlow@example.org; notes in /Users/qmarlow/meg/notes.txt",
+ "experimenter": null,
+ "file_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "meas_date": [
+  1686140661,
+  0
+ ],
+ "meas_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "proj_id": null,
+ "proj_name": null,
+ "subject_info": {
+  "birthday": "1987-06-14",
+  "birthday_julian": 2446961,
+  "first_name": "Quillfeather",
+  "hand": 1,
+  "height": 1.6799999475479126,
+  "his_id": "Marlow87",
+  "id": 7,
+  "last_name": "Marlow",
+  "middle_name": "Ann",
+  "sex": 2,
+  "weight": 61.5
+ },
+ "versions": {
+  "biosigio": "1.2.14",
+  "mne": "1.13.2"
+ },
+ "via": "mne.io.read_info"
+}

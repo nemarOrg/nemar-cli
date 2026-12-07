@@ -15,13 +15,31 @@ import {
   adminUserShowResponseSchema,
 } from "../../../shared/contract/admin-user.js";
 import {
+  type CollaboratorReconcileRequest,
+  type CollaboratorReconcileResponse,
+  collaboratorReconcileResponseSchema,
+} from "../../../shared/contract/collaborators.js";
+import {
+  type GithubRemovalStillOwed,
+  type RevokeAccessCounts,
+  githubRemovalStillOwedSchema,
+  revokeAccessCountsSchema,
+} from "../../../shared/contract/github-removals.js";
+import {
+  type IamCleanupListResponse,
+  type IamCleanupResolveResponse,
+  type IamCleanupRevokePending,
+  iamCleanupListResponseSchema,
+  iamCleanupResolveResponseSchema,
+  iamCleanupRevokePendingSchema,
+} from "../../../shared/contract/iam-cleanup.js";
+import {
   type AccountKind,
   type AdminUserListItem,
   type AdminUsersListResponse,
   type ApiKeyCreateResponse,
   type ApiKeyListResponse,
   type BackfillUsernameOutcome,
-  type BackfillVerifyOutcome,
   type ClearIdentityConflictResponse,
   type CommunityMailPreferences,
   type DuplicateReport,
@@ -75,13 +93,18 @@ import type {
   StartReviewResponse,
   WaiveNamingResponse,
 } from "../../../shared/contract/pr-review-admin.js";
-import type { NeurobagelWeekly, RfcWeekFacts } from "../../../shared/contract/weekly-attention.js";
+import type {
+  NeurobagelWeekly,
+  RfcWeekFacts,
+  TicketWeekFacts,
+} from "../../../shared/contract/weekly-attention.js";
 import type { LineageResult } from "../../../shared/license-lineage.js";
 import type { RepullWeekFacts } from "../../../shared/repull-observability.js";
 import type {
   UpstreamFleetSummary,
   UpstreamStatusPage,
 } from "../../../shared/upstream-staleness.js";
+import { usernamePathStep } from "../username-arg.js";
 import { request } from "./client.js";
 import { ApiError } from "./errors.js";
 
@@ -204,7 +227,7 @@ export interface ApproveResponse {
  */
 export async function approveUser(username: string): Promise<ApproveResponse> {
   return request<ApproveResponse>(
-    `/admin/approve/${username}`,
+    `/admin/approve/${usernamePathStep(username)}`,
     {
       method: "POST",
     },
@@ -228,16 +251,90 @@ export async function approveUserById(id: number): Promise<ApproveResponse> {
 }
 
 /**
+ * The answer to a revoke. A 207 (the account IS revoked, and its IAM user could not be fully cleaned
+ * up) adds `iam_cleanup`, parsed with the contract's schema: its `pending_id` is the record listed by
+ * `GET /admin/users/iam-cleanup`. `iam_cleanup` is null when the answer carried one that does not
+ * parse, and absent when it carried none.
+ */
+export interface RevokeUserResponse {
+  message?: string;
+  warning?: string;
+  security_impact?: string;
+  iam_cleanup?: IamCleanupRevokePending | null;
+  /**
+   * The account was already revoked: this revoke ran what was left of the revocation (#2929) and
+   * `message` says what is true after it.
+   */
+  already_revoked?: boolean;
+  /**
+   * What a repeat found before it ran, and the rows it deleted. Each count field is absent when the
+   * answer has none, null when the server sent null (it could not count, or deleted nothing because
+   * the batch failed), and "unreadable" when what it sent does not parse.
+   */
+  remained?: RevokeAccessCounts | null | "unreadable";
+  removed?: RevokeAccessCounts | null | "unreadable";
+  /** What a failed revoke left recorded (the 500 of a failed dataset-grant batch). */
+  left?: RevokeAccessCounts | null | "unreadable";
+  /** Repositories still owed on GitHub. Absent when nothing is; null when present and unreadable. */
+  owed?: GithubRemovalStillOwed[] | null;
+  email_sent?: boolean;
+}
+
+/** Read a revoke's answer (a success or the body of a refusal); every structured field is parsed. */
+function readRevokeResponse(raw: Record<string, unknown>): RevokeUserResponse {
+  const text = (key: string) => (typeof raw[key] === "string" ? (raw[key] as string) : undefined);
+  const flag = (key: string) => (typeof raw[key] === "boolean" ? (raw[key] as boolean) : undefined);
+  const counts = (key: string) => {
+    if (raw[key] === undefined) return undefined;
+    if (raw[key] === null) return null;
+    const parsed = revokeAccessCountsSchema.safeParse(raw[key]);
+    return parsed.success ? parsed.data : ("unreadable" as const);
+  };
+  const res: RevokeUserResponse = {
+    message: text("message"),
+    warning: text("warning"),
+    security_impact: text("security_impact"),
+    already_revoked: flag("already_revoked"),
+    remained: counts("remained"),
+    removed: counts("removed"),
+    left: counts("left"),
+    email_sent: flag("email_sent"),
+  };
+  if (raw.owed !== undefined) {
+    const parsed = githubRemovalStillOwedSchema.array().safeParse(raw.owed);
+    res.owed = parsed.success ? parsed.data : null;
+  }
+  if (raw.iam_cleanup !== undefined) {
+    const parsed = iamCleanupRevokePendingSchema.safeParse(raw.iam_cleanup);
+    res.iam_cleanup = parsed.success ? parsed.data : null;
+  }
+  return res;
+}
+
+/**
+ * What a refused revoke's body says, when it says anything structured: the 500 of a failed
+ * dataset-grant batch names what is left and any IAM cleanup still pending. Null for any other
+ * error.
+ */
+export function readRevokeFailure(error: unknown): RevokeUserResponse | null {
+  if (!(error instanceof ApiError)) return null;
+  const body = error.rawBody;
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+  return readRevokeResponse(body as Record<string, unknown>);
+}
+
+/**
  * Revoke a user's access (admin only)
  */
-export async function revokeUser(username: string): Promise<{ message: string }> {
-  return request<{ message: string }>(
-    `/admin/revoke/${username}`,
+export async function revokeUser(username: string): Promise<RevokeUserResponse> {
+  const raw = await request<Record<string, unknown>>(
+    `/admin/revoke/${usernamePathStep(username)}`,
     {
       method: "POST",
     },
     true,
   );
+  return readRevokeResponse(raw);
 }
 
 /**
@@ -247,14 +344,15 @@ export async function revokeUser(username: string): Promise<{ message: string }>
  * one. Approval grants upload access to those accounts (ADR 0040), so revoke
  * has to be able to take it back from them.
  */
-export async function revokeUserById(id: number): Promise<{ message: string }> {
-  return request<{ message: string }>(
+export async function revokeUserById(id: number): Promise<RevokeUserResponse> {
+  const raw = await request<Record<string, unknown>>(
     `/admin/revoke/by-id/${id}`,
     {
       method: "POST",
     },
     true,
   );
+  return readRevokeResponse(raw);
 }
 
 /**
@@ -288,7 +386,7 @@ export async function changeUserRole(
   role: "owner" | "admin" | "member",
 ): Promise<ChangeRoleResponse> {
   return request<ChangeRoleResponse>(
-    `/admin/users/${username}/role`,
+    `/admin/users/${usernamePathStep(username)}/role`,
     {
       method: "POST",
       body: JSON.stringify({ role }),
@@ -311,7 +409,7 @@ export async function setAccountKind(
   kind: AccountKind,
 ): Promise<ChangeKindResponse> {
   return request<ChangeKindResponse>(
-    `/admin/users/${username}/kind`,
+    `/admin/users/${usernamePathStep(username)}/kind`,
     {
       method: "POST",
       body: JSON.stringify({ kind }),
@@ -337,11 +435,7 @@ export interface AdminUserDetail {
  *  404 for an unknown username, same as every other username-keyed admin
  *  route. */
 export async function getAdminUserByUsername(username: string): Promise<{ user: AdminUserDetail }> {
-  return request<{ user: AdminUserDetail }>(
-    `/admin/users/${encodeURIComponent(username)}`,
-    {},
-    true,
-  );
+  return request<{ user: AdminUserDetail }>(`/admin/users/${usernamePathStep(username)}`, {}, true);
 }
 
 /**
@@ -352,7 +446,7 @@ export async function getAdminUserByUsername(username: string): Promise<{ user: 
  */
 export async function createKeyFor(username: string, name: string): Promise<ApiKeyCreateResponse> {
   return request<ApiKeyCreateResponse>(
-    `/admin/users/${username}/keys`,
+    `/admin/users/${usernamePathStep(username)}/keys`,
     { method: "POST", body: JSON.stringify({ name }) },
     true,
     apiKeyCreateResponseSchema,
@@ -362,7 +456,7 @@ export async function createKeyFor(username: string, name: string): Promise<ApiK
 /** List a target account's live keys (owner only; any kind). */
 export async function listKeysFor(username: string): Promise<ApiKeyListResponse> {
   return request<ApiKeyListResponse>(
-    `/admin/users/${username}/keys`,
+    `/admin/users/${usernamePathStep(username)}/keys`,
     {},
     true,
     apiKeyListResponseSchema,
@@ -371,7 +465,11 @@ export async function listKeysFor(username: string): Promise<ApiKeyListResponse>
 
 /** Revoke one of a target account's keys by row id (owner only; any kind). */
 export async function revokeKeyFor(username: string, id: number): Promise<{ ok: true }> {
-  return request<{ ok: true }>(`/admin/users/${username}/keys/${id}`, { method: "DELETE" }, true);
+  return request<{ ok: true }>(
+    `/admin/users/${usernamePathStep(username)}/keys/${id}`,
+    { method: "DELETE" },
+    true,
+  );
 }
 
 // ============================================================================
@@ -888,6 +986,12 @@ export interface ImportJobRow {
   blocklist_reason: string | null;
   maintainer_notified_at: string | null;
   integrity_checked_at: string | null;
+  /** 1 while the job's source id is under a dispatch lease: a run is queued and has not called
+   *  back (ADR 0158). Absent from a backend that predates release 0.10.72. */
+  dispatch_leased?: number;
+  /** 1 while the job's attempt started less than the stuck sweep's six hours ago, whatever the
+   *  status says. Absent from a backend that predates release 0.10.72. */
+  attempt_open?: number;
 }
 
 export interface ImportStatusResponse {
@@ -906,9 +1010,11 @@ export interface ImportStatusResponse {
 export async function getImportStatus(
   status?: string,
   blocklisted?: boolean,
+  dataset?: string,
 ): Promise<ImportStatusResponse> {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
+  if (dataset) params.set("dataset", dataset);
   if (blocklisted !== undefined) params.set("blocklisted", blocklisted ? "1" : "0");
   const q = params.toString();
   return request<ImportStatusResponse>(`/admin/imports${q ? `?${q}` : ""}`, {}, true);
@@ -951,6 +1057,22 @@ export async function dispatchCooldown(datasetIds: string[]): Promise<{ updated:
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ dataset_ids: datasetIds }),
+    },
+    true,
+  );
+}
+
+/**
+ * Lease OpenNeuro ids the CLI is about to dispatch (ADR 0158): the server writes the same 3-hour
+ * lease its own tick writes, so neither the tick nor a retry lane sends one of them meanwhile.
+ */
+export async function recordDispatchLease(sourceIds: string[]): Promise<{ leased: number }> {
+  return request(
+    "/admin/imports/dispatch-lease",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_ids: sourceIds }),
     },
     true,
   );
@@ -1029,6 +1151,8 @@ export interface ReindexBulkResponse {
 export async function reindexDataset(
   datasetId: string,
   options?: ReindexOptions,
+  /** Abandon the request after this long, as a network failure (`ApiError` status 0). */
+  limits?: { timeoutMs?: number },
 ): Promise<ReindexResponse> {
   return request<ReindexResponse>(
     `/admin/datasets/${datasetId}/reindex`,
@@ -1038,6 +1162,9 @@ export async function reindexDataset(
       body: JSON.stringify(options ?? {}),
     },
     true,
+    undefined,
+    "json",
+    limits?.timeoutMs,
   );
 }
 
@@ -1334,6 +1461,35 @@ export async function availabilityReportSweep(options?: {
   );
 }
 
+/** The summary passes of `?summary-passes=N` (epic #2713): one call's totals. */
+export interface AvailabilitySummarySweepResponse {
+  summaries: {
+    passes: number;
+    examined: number;
+    written: number;
+    failed: number;
+    /** Stamped datasets still without a summary, failures included; null when not counted. */
+    remaining: number | null;
+  };
+}
+
+/** The most summary passes one call asks for; the server clamps to what one invocation allows. */
+const AVAILABILITY_SUMMARY_PASSES_PER_CALL = 8;
+
+/**
+ * Run the summary backfill several passes in one call (`?summary-passes=N`): reads each stamped
+ * dataset's committed report and stores its summary, 50 a pass, bounded by the server.
+ */
+export async function availabilitySummarySweep(
+  passes = AVAILABILITY_SUMMARY_PASSES_PER_CALL,
+): Promise<AvailabilitySummarySweepResponse> {
+  return request<AvailabilitySummarySweepResponse>(
+    `/admin/datasets/availability-report-sweep?summary-passes=${passes}`,
+    { method: "POST", headers: { "Content-Type": "application/json" } },
+    true,
+  );
+}
+
 /** Clear every stamped row so a corrected report generator can re-sweep from scratch. */
 export async function availabilityReportSweepReset(): Promise<AvailabilityReportSweepResetResponse> {
   return request<AvailabilityReportSweepResetResponse>(
@@ -1582,6 +1738,8 @@ export interface AdminAlertPreferences {
   compute_requests: boolean;
   /** #2497 (ADR 0145): bucket-policy near-cap, full and incomplete-rollback alerts. */
   storage_alerts: boolean;
+  /** The local MeSH mirror is empty, stale, cannot check NLM, or refused NLM's newest file. */
+  mesh_alerts: boolean;
 }
 
 /**
@@ -1739,7 +1897,13 @@ export type SummarySchemaState =
   | { kind: "stale"; schema_version: string }
   | { kind: "missing" }
   | { kind: "corrupt"; reason: string; preview: string }
-  | { kind: "error"; status: number; message: string };
+  | {
+      kind: "error";
+      /** How the probe failed (#632); absent from a backend that predates the kinds. */
+      error_kind?: "permission" | "transport" | "upstream_5xx" | "timeout" | "invalid";
+      status: number;
+      message: string;
+    };
 
 export interface SummaryVersionCoverage {
   dataset_id: string;
@@ -1760,6 +1924,15 @@ export interface SummaryCoverageReport {
     /** Absent from a backend that predates the corrupt state (#631). */
     corrupt?: number;
     error: number;
+    /**
+     * The failed probes by kind (#632); when present the five sum to `error`. Absent from a
+     * backend that predates the kinds.
+     */
+    error_permission?: number;
+    error_transport?: number;
+    error_upstream?: number;
+    error_timeout?: number;
+    error_invalid?: number;
   };
   versions: SummaryVersionCoverage[];
 }
@@ -2292,7 +2465,10 @@ export interface ImportCoverageResponse {
     commentError?: string;
     labelError?: string;
   } | null;
-  errors: { stage: "discovery" | "d1" | "report" | "anomaly"; error: string }[];
+  errors: {
+    stage: "discovery" | "d1" | "report" | "anomaly" | "publish-metrics";
+    error: string;
+  }[];
   ok: boolean;
   audit_failed?: string;
 }
@@ -2371,6 +2547,9 @@ export interface WeeklySummaryResponse {
     /** The RFC clock (the RFCs open or awaiting a decision; whether `rfc-clock` still runs); null
      *  when it could not be read, and absent from an older backend, which is also unknown. */
     rfcs?: RfcWeekFacts | null;
+    /** The support tickets' week as counts of the tickets every administrator may see; null when
+     *  it could not be read, and absent from an older backend, which is also unknown. */
+    tickets?: TicketWeekFacts | null;
     errors: { stage: string; error: string }[];
   } | null;
   issue: { number: number | null; action: "created" | "would-create" | "already-filed" } | null;
@@ -2406,16 +2585,7 @@ export interface BackfillUsernameResult {
   username?: string | null;
   given_name?: string | null;
   family_name?: string | null;
-  verify?: BackfillVerifyOutcome;
   error?: string;
-}
-
-/** One row of the verify-retry pass: an account that already has a username
- *  and still has an unproven inbox. */
-export interface BackfillVerifyRetry {
-  id: number;
-  email: string;
-  verify: BackfillVerifyOutcome;
 }
 
 export interface BackfillUsernamesResponse {
@@ -2428,20 +2598,12 @@ export interface BackfillUsernamesResponse {
   lookup_failed: number;
   conflict: number;
   /** Rows whose suggested base was saturated up to the suffix limit. Optional
-   *  for the same reason the verify counters are: a backend that predates the
-   *  split reports those rows inside `conflict`. */
+   *  because a backend that predates the split reports those rows inside
+   *  `conflict`. */
   exhausted?: number;
   /** Rows whose claim write threw. Optional for the same reason: a backend
    *  that predates #1274 had no such outcome -- it 500ed the whole batch. */
   write_failed?: number;
-  /** Verify-message outcomes, counted across BOTH passes. Optional so a
-   *  backend that predates the retry pass is rendered as unknown, not zero. */
-  verify_sent: number;
-  verify_failed?: number;
-  verify_rate_limited?: number;
-  verify_skipped_fence?: number;
-  verify_retried?: number;
-  verify_retries?: BackfillVerifyRetry[];
   /** Candidates still without a username after this batch; `null` when the
    *  count query itself failed (never confuse that with "nothing left"). */
   remaining: number | null;
@@ -2497,6 +2659,56 @@ export async function clearIdentityConflict(id: number): Promise<ClearIdentityCo
     { method: "POST" },
     true,
     clearIdentityConflictResponseSchema,
+  );
+}
+
+// ============================================================================
+// Collaborator reconcile (#2196; ADR "A collaborator grant records what GitHub confirmed")
+// ============================================================================
+
+/**
+ * Read, and on command stamp or renew, one account's or one dataset's collaborator grants. Without
+ * `apply` it is a dry run that writes nothing; `reinvite` sends invitations only together with
+ * `apply`, and each one makes GitHub mail a person. The body is sent as given: no field is defaulted
+ * here, so what the caller did not ask for is never asked for.
+ */
+export async function reconcileCollaborators(
+  body: CollaboratorReconcileRequest,
+): Promise<CollaboratorReconcileResponse> {
+  return request(
+    "/admin/collaborators/reconcile",
+    { method: "POST", body: JSON.stringify(body) },
+    true,
+    collaboratorReconcileResponseSchema,
+  );
+}
+
+// ============================================================================
+// Deferred IAM cleanup (#1267)
+// ============================================================================
+
+/** The open IAM cleanup records, or every record with `all`, oldest first. */
+export async function listIamCleanup(
+  options: { all?: boolean } = {},
+): Promise<IamCleanupListResponse> {
+  return request(
+    `/admin/users/iam-cleanup${options.all ? "?all=1" : ""}`,
+    {},
+    true,
+    iamCleanupListResponseSchema,
+  );
+}
+
+/**
+ * Record an owner's statement that one IAM cleanup was done by hand (owner only). NEMAR verifies
+ * nothing in AWS; the answer says so.
+ */
+export async function resolveIamCleanup(id: number): Promise<IamCleanupResolveResponse> {
+  return request(
+    `/admin/users/iam-cleanup/${id}/resolve`,
+    { method: "POST" },
+    true,
+    iamCleanupResolveResponseSchema,
   );
 }
 
@@ -2648,7 +2860,7 @@ export async function startPrReview(
 
 export async function getPrReviewAuthor(login: string): Promise<ContributorStanding> {
   return request<ContributorStanding>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "GET" },
     true,
   );
@@ -2661,7 +2873,7 @@ export async function setPrReviewAuthor(
   reason?: string,
 ): Promise<SetOverrideResponse> {
   return request<SetOverrideResponse>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "PUT", body: JSON.stringify(reason ? { mode, reason } : { mode }) },
     true,
   );
@@ -2669,7 +2881,7 @@ export async function setPrReviewAuthor(
 
 export async function clearPrReviewAuthor(login: string): Promise<ClearOverrideResponse> {
   return request<ClearOverrideResponse>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "DELETE" },
     true,
   );
@@ -2867,4 +3079,74 @@ export async function getUsernameById(id: number): Promise<string | null> {
     true,
   );
   return res.user.username;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The MeSH mirror (`GET /admin/mesh`, `POST /admin/mesh/sync`). The shapes are the backend's
+// `MeshMirrorState`, `MeshFreshness` and `MeshSyncStepResult` (backend/src/services/mesh/), written
+// here because the CLI does not import the backend.
+
+export interface MeshReleaseView {
+  generation: number;
+  meshYear: number;
+  sourceUrl: string;
+  sourceLastModified: string | null;
+  sourceEtag: string | null;
+  state: "loading" | "active" | "retired" | "abandoned";
+  cursor: number;
+  descriptorCount: number;
+  termCount: number;
+  startedAt: string;
+  activatedAt: string | null;
+  endedAt: string | null;
+  purgedAt: string | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+export interface MeshFileView {
+  year: number;
+  lastModified: string | null;
+  etag: string | null;
+}
+
+export interface MeshMirrorStateView {
+  active: MeshReleaseView | null;
+  orphanedActive: MeshReleaseView | null;
+  loading: MeshReleaseView | null;
+  unpurged: MeshReleaseView[];
+  sync: {
+    lastCheckAt: string | null;
+    lastCheckOkAt: string | null;
+    lastCheckError: string | null;
+    newestSeen: (MeshFileView & { at: string | null }) | null;
+    refused: (MeshFileView & { reason: string | null; at: string | null }) | null;
+    updatedAt: string | null;
+  };
+}
+
+export interface MeshStatusResponse {
+  state: MeshMirrorStateView;
+  freshness: { status: "empty" | "current" | "stale"; reasons: string[] };
+}
+
+export interface MeshSyncStepResponse {
+  step: string;
+  detail: string;
+  generation?: number;
+  state: MeshMirrorStateView;
+}
+
+/** `GET /admin/mesh`: the mirror's releases, its last check, and its freshness. */
+export async function getMeshStatus(): Promise<MeshStatusResponse> {
+  return request<MeshStatusResponse>("/admin/mesh", {}, true);
+}
+
+/** `POST /admin/mesh/sync`: one sync step; `force` checks now and reloads even an unchanged file. */
+export async function postMeshSyncStep(force: boolean): Promise<MeshSyncStepResponse> {
+  return request<MeshSyncStepResponse>(
+    "/admin/mesh/sync",
+    post(force ? { force: true } : {}),
+    true,
+  );
 }

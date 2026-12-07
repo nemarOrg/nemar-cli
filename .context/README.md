@@ -43,6 +43,7 @@ Trust these for how things work today.
 | [validated_workflows.md](https://docs.nemar.org/admin/operations/validated-workflows/) | Workflows proven by prototype, with the gotchas. The git-annex and staging-to-final recipes live here. | private |
 | [release-safety-playbook.md](release-safety-playbook.md) | Environments, promotion path, pre-release checks. | public |
 | [recover-runbook.md](recover-runbook.md) | Recovering 0-byte imports (epic #967 Phase 5). | public |
+| [sts-policy-canary-runbook.md](sts-policy-canary-runbook.md) | The owner's steps for the session-policy canary on the dev bucket (#941): the four candidate policies, the mint, the run and the table that goes into ADR 0165. | stays-with-code |
 | [compute-program/README.md](compute-program/README.md) | The compute program's roadmap and driver playbook: epics #2005, #2014, #2021, nemarOrg/nemar-process#1 and nemarOrg/website#493, the order, the roles and models, the loop for each phase, and when to escalate. [`compute-program/implementation-notes.md`](compute-program/implementation-notes.md) says where each pattern lives in the code. | public |
 | [access_control.md](access_control.md) | How collaborator-based access is implemented. | public |
 | [dataset_workflow.md](dataset_workflow.md) | Dataset lifecycle: IDs, upload, download, versioning. | public |
@@ -54,6 +55,7 @@ Trust these for how things work today.
 | [brainlife-indexing.md](brainlife-indexing.md) | Plan and handoff for making NEMAR an indexed source on Brainlife (#2195): decisions, verified findings, eligibility rule, next actions. Waiting on the Brainlife maintainers. | public |
 | [ideas.md](ideas.md) | Exploratory design notes. Frequently rewritten; promote settled items to an ADR. | public |
 | [research.md](research.md) | Prior art from the `nemar-tools` scripts. Describes the **pre-NEMAR** Zenodo flow; DOIs are EZID now (ADR 0007). | public |
+| [flake-quarantine.md](flake-quarantine.md) | The known flaky checks, each with its run evidence and the issue that fixes its class; `test/flake-quarantine.unit.test.ts` checks every row. | public |
 
 ## Design notes
 

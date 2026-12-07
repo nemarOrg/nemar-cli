@@ -30,15 +30,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn } from "bun";
 import { configureLargefiles, gitAnnexAdd, initDataset } from "../src/lib/git-annex/init";
@@ -53,7 +45,8 @@ import {
 } from "../src/lib/upload-progress";
 import { saveDatasetStep } from "../src/lib/upload/finalize";
 import { type UploadFileEntry, uploadDataToS3 } from "../src/lib/upload/transfer";
-import type { DatasetInfo } from "../src/lib/upload/types";
+import { type DatasetInfo, ok } from "../src/lib/upload/types";
+import { chmodTreeWritable, directoryInventory, directoryPlace } from "./helpers/annex-repo";
 
 // Every test here builds a real git-annex repository and drives the production upload
 // path against it: roughly 25 git and git-annex processes, 0.9 to 1.4 s per test on an idle
@@ -74,29 +67,6 @@ async function runCmd(
   const stderr = await new Response(proc.stderr).text();
   const exitCode = await proc.exited;
   return { stdout, stderr, exitCode };
-}
-
-// git-annex marks object files read-only; rm needs write+execute on dirs.
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
 }
 
 async function setRepoIdentity(dir: string): Promise<void> {
@@ -330,7 +300,7 @@ describe("uploadDataToS3 resume when s3_upload is already stamped complete (#107
     clearUploadProgress(dir);
   });
 
-  test("nothing new to upload: s3_upload stays complete and no git-annex add runs (fast path preserved)", async () => {
+  test("nothing new to upload: s3_upload stays complete, nothing is added or copied, and the remote is listed once", async () => {
     const dir = await newDatasetRepo("resume-s3-noop");
     const oldFile: UploadFileEntry = { path: "sub-01/eeg/a.edf", size: 4096, type: "data" };
     writeDataFile(dir, oldFile.path, "a".repeat(oldFile.size));
@@ -364,6 +334,12 @@ describe("uploadDataToS3 resume when s3_upload is already stamped complete (#107
     markFileUploaded(progress, oldFile.path, { size: oldFile.size });
     markStepCompleted(progress, "s3_upload");
 
+    const inventory = directoryInventory(dir, "nemar-s3");
+    let opened = 0;
+    const storedFiles = () =>
+      readdirSync(store, { withFileTypes: true, recursive: true }).filter((e) => e.isFile()).length;
+    const storedBefore = storedFiles();
+
     // No new files, nothing changed: filesToUpload is empty, exactly like a
     // genuinely finished dataset being re-run with no local changes.
     const dataFiles = [oldFile];
@@ -376,13 +352,53 @@ describe("uploadDataToS3 resume when s3_upload is already stamped complete (#107
       filesToUpload,
       progress,
       fakeDatasetInfo("nm000901"),
+      // The directory remote already registered above stands in for the opened S3 remote, so
+      // this never reaches the credentials route: the production opener is not used.
+      {
+        openRemote: async () => {
+          opened += 1;
+          return ok({
+            remoteIdentity: `directory:${store}`,
+            inventory,
+            checkPlace: directoryPlace(dir, "nemar-s3"),
+          });
+        },
+      },
     );
 
-    // The reconcile still runs (cheap, always-on per #1070), finds nothing
-    // to add, and the expensive path -- including any network call -- is
-    // never entered, so this succeeds with no credentials server at all.
+    // The reconcile still runs (cheap, always-on per #1070) and finds nothing to add or
+    // copy. A stamp an earlier CLI left carries no size check (#1934), so the remote is
+    // opened once and its content listed once; the stored object is the one copied above.
     expect(result.status).toBe("ok");
     expect(isStepCompleted(progress, "s3_upload")).toBe(true);
+    expect(opened).toBe(1);
+    expect(inventory.calls).toBe(1);
+    expect(typeof progress.size_checked_at).toBe("string");
+    expect(storedFiles()).toBe(storedBefore);
+
+    // Run again with that stamp fresh: opened once more, and nothing listed.
+    const again = await uploadDataToS3(
+      dir,
+      { jobs: "3" },
+      dataFiles,
+      filesToUpload,
+      progress,
+      fakeDatasetInfo("nm000901"),
+      {
+        openRemote: async () => {
+          opened += 1;
+          return ok({
+            remoteIdentity: `directory:${store}`,
+            inventory,
+            checkPlace: directoryPlace(dir, "nemar-s3"),
+          });
+        },
+      },
+    );
+    expect(again.status).toBe("ok");
+    expect(opened).toBe(2);
+    expect(inventory.calls).toBe(1);
+    expect(storedFiles()).toBe(storedBefore);
 
     clearUploadProgress(dir);
   });

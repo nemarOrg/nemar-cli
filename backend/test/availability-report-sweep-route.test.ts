@@ -83,7 +83,8 @@ function recordingD1(target: Database, calls: unknown[][]): D1Database {
       const stmt = base.prepare(sql);
       return {
         bind(...args: unknown[]) {
-          if (sql.includes("LIMIT ?")) calls.push(args);
+          // The sweep's candidate query only: the summary backfill has a LIMIT of its own.
+          if (sql.includes("LIMIT ?") && !sql.includes("dataset_availability")) calls.push(args);
           return stmt.bind(...args);
         },
         run: () => stmt.run(),
@@ -161,7 +162,13 @@ describe("POST /admin/datasets/availability-report-sweep (real route, zero real 
     const res = await post("/admin/datasets/availability-report-sweep");
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body).toEqual({ processed: 0, written: 0, errors: [], remaining: 0 });
+    expect(body).toEqual({
+      processed: 0,
+      written: 0,
+      errors: [],
+      remaining: 0,
+      summaries: { examined: 0, written: 0, failed: 0 },
+    });
   });
 
   test("a sandbox row (excluded by WHERE) still returns the empty-batch shape", async () => {

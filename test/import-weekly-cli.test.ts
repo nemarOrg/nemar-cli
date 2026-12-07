@@ -224,6 +224,21 @@ const HEALTHY = {
       },
       attention: [] as string[],
     },
+    // #1967: a quiet support ticket week, work waiting and nothing escalated and idle.
+    tickets: {
+      open: 3,
+      pending: 2,
+      escalated: 1,
+      unassigned: 4,
+      arrived: 6,
+      oldestOpenDays: 11,
+      escalatedIdle: 0,
+      filtered: { bulk: 0, auto_reply: 0, bounce: 0, rate_limited: 0 },
+      spam: 0,
+    },
+    heartbeats: { rows: [], late: 0, failing: 0, notWired: 0 },
+    d1Ticks: [],
+    credentials: { ok: 1, expiring: 0, expired: 0, rejected: 0, noExpiry: 0, stale: 0 },
     errors: [],
   },
   issue: null,
@@ -237,7 +252,7 @@ describe("nemar admin import weekly: auth", () => {
     const server = startCaptureServer(HEALTHY);
     try {
       const result = await runCli(["admin", "import", "weekly"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();
@@ -788,6 +803,11 @@ describe("nemar admin import weekly: the exit code mirrors the sibling command",
    */
   for (const [label, facts, code] of [
     ["a clean week", {}, 0],
+    [
+      "an older weekly response",
+      { heartbeats: undefined, d1Ticks: undefined, credentials: undefined },
+      1,
+    ],
     ["auto-import off", { autoImportEnabled: false }, 1],
     ["a coverage alarm", { coverageStatus: "alarm" }, 1],
     ["dispatches not landing", { dispatchLost: true }, 1],

@@ -16,8 +16,10 @@
  *    writes nothing. No compute switch is read and none is added: the binding is the switch, and the owner
  *    adds it in a reviewed change.
  *  - THE KEY IS THE CONTRACT'S. `derivativeKey` of `shared/contract/derivatives.ts`, from the stamp's own
- *    columns; the input digest of a Zarr input is RECOMPUTED here with `inputDigestV2` and never the
- *    version 1 `inputDigest`, so nothing is ever keyed under version 1. A first derivative stands: a second
+ *    columns; the input digest of a Zarr input is RECOMPUTED here with `inputDigestV2`, or `inputDigestV3` for
+ *    a record that states that scheme (ADR 0123, amendment 2026-12-04), and never the version 1 `inputDigest`,
+ *    so nothing is ever keyed under version 1. A version 3 run that left stores unread is keyed, and its row
+ *    and description say how many (`unread_stores`, `Partial`): it is a partial derivative. A first derivative stands: a second
  *    job with the same key adds nothing (`ON CONFLICT(key) DO NOTHING`), while that derivative is copying, stored,
  *    `catalog` or `published`. A key whose `canary` row FAILED or EXPIRED is not held for ever (card C2b, ADR 0148
  *    decision 10): a later stamp of it starts the same row again (`RESTORE_KEY_SQL`) once every object of the
@@ -50,6 +52,7 @@
 
 import {
   COMPUTE_RECIPES,
+  INPUT_DIGEST_SCHEME_V3,
   RECIPE_PRODUCT_OUTPUT_PREFIX,
   RECIPE_SERVING_INDEX_COMMIT_FLAG,
   RECIPE_SERVING_INDEX_DELTA_PATH_FLAG,
@@ -57,11 +60,14 @@ import {
   RECIPE_SOURCE_COMMIT_FLAG,
   type RecipeInput,
   findRecipe,
+  inputBlockWithStores,
   recipeCheckpointMap,
   recipeImageDigestArg,
   recipeKeysServingIndex,
   recipeQualityPlugins,
   recipeRequiredOutputs,
+  statesDigestScheme,
+  zarrInputV3Refusal,
 } from "../../../shared/compute-recipes.js";
 import {
   SERVING_INDEX_CONTAINER_PATH,
@@ -78,9 +84,11 @@ import {
   SERVING_PROFILE_SENTENCE,
   SUPERSEDED_GRACE_DAYS,
   type StoreRowV2,
+  type StoreUnreadRow,
   derivativeKey,
   derivativeKeyText,
   inputDigestV2,
+  inputDigestV3,
   validateDerivativeKeyFields,
 } from "../../../shared/contract/derivatives.js";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
@@ -91,6 +99,7 @@ import {
   RECORD_READ_MAX_BYTES,
   TABLE_READ_MAX_BYTES,
 } from "./compute-derivative-constants.js";
+import { readInputStores } from "./compute-input-stores.js";
 import {
   PIPELINE_ELIGIBLE_SQL,
   type PipelineEnv,
@@ -116,8 +125,10 @@ export const DERIVATIVE_DEFAULT_MAX_OBJECTS = 100;
 
 /**
  * The most an administrator may ask one call to copy. A copy makes four subrequests (the source's head, the
- * copy, the target's head and the advance of its count in D1) and a Worker invocation makes at most 1,000, so
- * 150 copies are 600 and leave room for the keying reads and the deletes.
+ * copy, the target's head and the advance of its count in D1) and a Worker invocation makes at most 10,000
+ * subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts), so 150 copies are 600 and leave room
+ * for the keying reads and the deletes; the cap was set against a figure a tenth of that, so it is
+ * conservative. The 150 counts in D1 are 150 of the 1,000 D1 queries (D1_QUERIES_PER_INVOCATION).
  */
 export const DERIVATIVE_MAX_OBJECTS = 150;
 
@@ -151,6 +162,14 @@ export const DERIVATIVE_STAMPS_PER_CALL = 20;
  *   `DERIVATIVE_TICK_SUBREQUEST_CEILING`. About 2,950 in all: inside 10,000, and over 1,000 even without this
  *   pass. While Tapis is parked (ADR 0118, amendment of 2026-11-14) the four Tapis jobs (advance,
  *   cancellations, reaper, tenant sweep) list nothing and cost a few statements, and the rest is about 1,650.
+ *
+ * Not in that sum: the held-mirror release sweep (`sweepHeldImports`, ADR 0156) runs in an invocation of its
+ * own (`HELD_IMPORT_SWEEP_CRON`, "15,45 * * * *"), never on this tick. Its own worst case, from its row caps
+ * where it states no figure (an estimate, not a measurement): 20 CI re-checks at about 15 requests each (a
+ * workflow-run list, the submission gate, a screen dispatch and their statements), 20 releases at about 40 each
+ * (an automatic acknowledgment's twenty-odd GitHub and registry reads, then `main`, a comparison, a token, the
+ * dispatch and about fifteen statements) and 10 re-dispatches at about 15 each. That is about 1,250 subrequests,
+ * inside the 10,000 of its own invocation.
  *
  * So this pass takes a small, FIXED share: `derivativeTickWorstCase()` counts it from the bounds below, a test
  * pins it at or under 300 and measures real passes against it, about a tenth of the tick's worst. Of those, the
@@ -236,14 +255,17 @@ const PROCESS_BLOCK_MAX_BYTES = 16 * 1024;
 
 /**
  * The failure codes of a recording that a rerun under the same key could differ on (ADR 0123 decision 7): a
- * memory kill, a fault of the recipe's own, the disk, the time budget. A deterministic failure (`load_failed`,
- * `ica_degenerate`) is keyed.
+ * memory kill, a fault of the recipe's own, the disk, the time budget, and (amendment 2026-12-04) a Zarr read
+ * whose retries ran out on the network, a 5xx or a 429 (`read_unavailable`; a permanent read failure is
+ * `read_failed`). A deterministic failure (`load_failed`, `ica_degenerate`, `read_failed`, `too_large`, whose
+ * limits are fixed by the recipe and not by the memory the job was granted) is keyed.
  */
 export const TRANSIENT_RECORDING_CODES: readonly string[] = Object.freeze([
   "out_of_memory",
   "internal_error",
   "disk_error",
   "time_budget",
+  "read_unavailable",
 ]);
 
 /**
@@ -269,6 +291,10 @@ export const UNKEYABLE_WORDS = [
   "recipe_unknown",
   "dataset_gone",
   "serving_index_unattested",
+  "digest_scheme_unknown",
+  "unread_rows_differ",
+  "stores_file_unreadable",
+  "stores_file_mismatch",
 ] as const;
 
 export type UnkeyableWord = (typeof UNKEYABLE_WORDS)[number];
@@ -325,11 +351,16 @@ export interface DerivativeRow {
    * stamp; null for a run that started from no parent.
    */
   parent_key: string | null;
+  /**
+   * How many stores in scope its run did not read (ADR 0123, amendment 2026-12-04, migration 0185): at least 1
+   * for a partial derivative, keyed by a version 3 input digest with unread rows; null for every other row.
+   */
+  unread_stores: number | null;
 }
 
 export const DERIVATIVE_COLUMNS = `key, dataset_id, version, recipe, recipe_version, engine, input, profile,
   input_digest, serving_index, quality_plugins, image_digest, job_id, stamp_id, state, retention, failure, copied, object_count, bytes,
-  attempts, last_attempt_at, ended_at, created_at, stored_at, superseded_at, expires_at, doi, parent_key`;
+  attempts, last_attempt_at, ended_at, created_at, stored_at, superseded_at, expires_at, doi, parent_key, unread_stores`;
 
 // --- Availability -------------------------------------------------------------------------------------------
 
@@ -456,6 +487,8 @@ type Keying =
       imageDigest: string;
       objectCount: number;
       bytes: number;
+      /** The stores a version 3 run left unread, when there are any: a partial derivative. Null otherwise. */
+      unreadStores: number | null;
     }
   | { kind: "unkeyable"; word: UnkeyableWord; field?: string }
   | { kind: "later" };
@@ -524,7 +557,9 @@ const handedSourceCommits = (args: readonly string[]): string[] =>
  * commit the spec hands as `--source-commit`, when it hands one; no row of the recordings
  * table has a transient code; for a Zarr input the record's `stores_unread` is an empty list, its
  * `stores_content` a non-empty list, the paths of its rows exactly its `stores` (each once), and the
- * RECOMPUTED `inputDigestV2` of those rows equals the record's `input_digest` and the stamp's; last, the eight
+ * RECOMPUTED `inputDigestV2` of those rows equals the record's `input_digest` and the stamp's, or, for a record
+ * that states `input_digest_scheme` (version 3), `zarrInputV3Refusal` holds, no unread row has a transient
+ * code, and the RECOMPUTED `inputDigestV3` of the read and unread rows equals both; last, the eight
  * key fields are accepted by the contract's validator. Every function of the shared contract module may throw
  * `DerivativeContractError`, and here that is one stamp's `undigestable` or `key_invalid`, never the sync's.
  * A bucket that throws is `later`: nothing is decided from what could not be read.
@@ -630,9 +665,47 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     if (recordDoc.kind !== "ok") return unkeyable("record_unreadable");
     const nemar = asObject(asObject(asObject(recordDoc.value)?.extensions)?.nemar);
 
-    // 4. A Zarr input: what the run read must be shown whole, and its digest recomputed, version 2 only.
-    if (stamp.input === "zarr") {
-      const block = asObject(nemar?.input);
+    // 4. A Zarr input: what the run read must be shown whole, and its digest recomputed. A record that states a
+    // scheme is version 3 (ADR 0123, amendment 2026-12-04): its unread stores are rows of the digest, so a
+    // partial run is keyed, marked with how many stores it lacks. A record that states none is version 2,
+    // whose rule is unchanged: any unread store leaves it unkeyed.
+    let unreadStores: number | null = null;
+    const zarrBlock = stamp.input === "zarr" ? asObject(nemar?.input) : null;
+    if (zarrBlock !== null && statesDigestScheme(zarrBlock)) {
+      if (zarrBlock.input_digest_scheme !== INPUT_DIGEST_SCHEME_V3) {
+        return unkeyable("digest_scheme_unknown");
+      }
+      // The per-store lists live in their own file, checked against the record before use.
+      const storesFile = await readInputStores(stores.results, recipe, stamp.job_id, zarrBlock);
+      if (storesFile.kind === "refused") return unkeyable(storesFile.word);
+      const v3Block = inputBlockWithStores(zarrBlock, storesFile.lists);
+      const refusal = zarrInputV3Refusal(v3Block);
+      if (refusal !== null) return unkeyable(refusal);
+      // A store a rerun could read is not a fact of the input: a transient code is never keyed.
+      const unreadRows = v3Block.stores_unread_rows as Record<string, unknown>[];
+      if (
+        unreadRows.some(
+          (row) => typeof row.code === "string" && TRANSIENT_RECORDING_CODES.includes(row.code),
+        )
+      ) {
+        return unkeyable("transient_failure");
+      }
+      let digest: string;
+      try {
+        digest = await inputDigestV3(
+          v3Block.stores_content as StoreRowV2[],
+          unreadRows as unknown as StoreUnreadRow[],
+        );
+      } catch (err) {
+        if (err instanceof DerivativeContractError) return unkeyable("undigestable", err.field);
+        throw err;
+      }
+      if (zarrBlock.input_digest !== digest || stamp.input_digest !== digest) {
+        return unkeyable("digest_mismatch");
+      }
+      unreadStores = unreadRows.length > 0 ? unreadRows.length : null;
+    } else if (stamp.input === "zarr") {
+      const block = zarrBlock;
       const unread = block?.stores_unread;
       if (!Array.isArray(unread) || unread.length !== 0) return unkeyable("stores_unread");
       const rows = block?.stores_content;
@@ -708,6 +781,7 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
       imageDigest,
       objectCount: product.files.length,
       bytes,
+      unreadStores,
     };
   } catch (err) {
     if (err instanceof DerivativeContractError) return unkeyable("key_invalid", err.field);
@@ -777,15 +851,17 @@ export const CANDIDATE_STAMPS_SQL = candidateStampsSql(PIPELINE_ELIGIBLE_SQL);
  * `?7` input, `?8` profile, `?9` input digest, `?10` image digest, `?11` job, `?12` stamp, `?13` file count,
  * `?14` bytes, `?15` the serving index of a version 2 key (null for a version 1 key), `?16` the recipe version's
  * quality plugins as a JSON array, `?17` its checkpoint map (each null when the registry does not hold that
- * version) and `?18` the parent's key the stamp records (null for none). A second job with the same key adds
+ * version), `?18` the parent's key the stamp records (null for none) and `?19` how many stores the run left
+ * unread (null for none: only a partial version 3 run has any). A second job with the same key adds
  * nothing: the first derivative stands (unless that row has failed or expired, `RESTORE_KEY_SQL`). And nothing is made
  * for a dataset that is gone or no longer eligible (a deletion or an unpublish between the scan and the insert): a derivative of a deleted dataset
  * must not outlive the deletion's dating of its rows.
  */
 const insertDerivativeSql = (eligible: string): string => `INSERT INTO compute_derivatives
   (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest, image_digest,
-   job_id, stamp_id, object_count, bytes, serving_index, quality_plugins, checkpoint_map, parent_key)
-  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
+   job_id, stamp_id, object_count, bytes, serving_index, quality_plugins, checkpoint_map, parent_key,
+   unread_stores)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
    WHERE EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = ?2 AND ${eligible})
   ON CONFLICT(key) DO NOTHING`;
 
@@ -1253,6 +1329,7 @@ async function keyNewStamps(
             qualityPluginsOf(f.recipe, f.recipe_version),
             checkpointMapOf(f.recipe, f.recipe_version),
             stamp.parent_key,
+            decision.unreadStores,
           )
           .run();
       } catch (err) {
@@ -1461,6 +1538,9 @@ async function describe(
     Profile: row.profile,
     ...(row.profile === "serving" ? { Description: SERVING_PROFILE_SENTENCE } : {}),
     Citation: citation,
+    // A partial derivative (ADR 0123, amendment 2026-12-04) says so, and how many stores it lacks; which ones
+    // and why are in the recipe's record, `stores_unread_rows`.
+    ...(row.unread_stores === null ? {} : { Partial: { unread_stores: row.unread_stores } }),
     files: files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256 })),
   };
   return `${JSON.stringify(description, null, 2)}\n`;
@@ -1842,7 +1922,12 @@ export type PromoteResult =
   | { ok: true; row: DerivativeRow; parents: string[] }
   | {
       ok: false;
-      code: "derivatives_unavailable" | "owner_only" | "derivative_not_found" | "not_promotable";
+      code:
+        | "derivatives_unavailable"
+        | "owner_only"
+        | "derivative_not_found"
+        | "not_promotable"
+        | "partial_supersedes_whole";
     }
   | {
       ok: false;
@@ -1873,6 +1958,7 @@ const promotionHoldsSql = (
   count: number,
   to: "catalog" | "published",
   eligible: string,
+  guardPartial = false,
 ): string => {
   const childDate =
     to === "catalog"
@@ -1880,7 +1966,7 @@ const promotionHoldsSql = (
       : "(c.expires_at IS NULL OR c.expires_at > datetime('now'))";
   const child = `EXISTS (SELECT 1 FROM compute_derivatives c WHERE c.key = ?2
        AND c.retention = '${to === "catalog" ? "canary" : "catalog"}' AND c.state = 'stored'
-       AND ${childDate} AND ${liveOf("c", eligible)})`;
+       AND ${childDate} AND ${liveOf("c", eligible)}${guardPartial ? ` AND ${partialGuardSql("c")}` : ""})`;
   const ancestors = Array.from(
     { length: count },
     (_, i) => `EXISTS (SELECT 1 FROM compute_derivatives a WHERE a.key = ?${i + 3}
@@ -1899,9 +1985,11 @@ const raiseAncestorSql = (
   count: number,
   to: "catalog" | "published",
   eligible: string,
+  guardPartial = false,
 ): string => `UPDATE compute_derivatives SET retention = '${to}', expires_at = NULL
  WHERE key = ?1 AND retention IN ('canary', 'catalog') AND state = 'stored'
-   ${promotionHoldsSql(count, to, eligible)}`;
+   ${guardPartial ? `AND (retention <> 'canary' OR ${partialGuardSql("compute_derivatives")})` : ""}
+   ${promotionHoldsSql(count, to, eligible, guardPartial)}`;
 
 /**
  * The child's promotion holds only if every ancestor now stands at the target class or above, stored and with no
@@ -1973,9 +2061,53 @@ const ancestorNeedsRaise = (row: Ancestor, to: "catalog" | "published"): boolean
  * row that moves between the reads and the batch leaves the batch writing nothing. Until the dispatcher records
  * parents (card C3) every row's `parent_key` is NULL and the promotion is the child's alone.
  */
+/**
+ * Whether raising `row` to `catalog` would supersede a WHOLE `catalog` row of its tuple with a partial one
+ * (ADR 0123, amendment 2026-12-04): the row lacks stores (`unread_stores`) and a current `catalog` row of the
+ * same dataset, recipe, input and profile lacks none. `SUPERSEDE_CATALOG_SQL` would date that row, so public
+ * pages would move from a derivative of every store to one of fewer; the promotion asks for that explicitly.
+ */
+export const PARTIAL_SUPERSEDES_WHOLE_SQL = `SELECT 1 AS found FROM compute_derivatives
+ WHERE dataset_id = ?1 AND recipe = ?2 AND input = ?3 AND profile = ?4 AND key <> ?5
+   AND retention = 'catalog' AND superseded_at IS NULL AND unread_stores IS NULL LIMIT 1`;
+
+/**
+ * The same rule as a condition on row `alias`, evaluated inside the promotion's batch: the row lacks no store, or
+ * no current whole `catalog` row of its tuple exists. Added to the child's promotion (and, for a canary ancestor
+ * raised to `catalog`, to that ancestor's statement and to the child condition) unless `allowPartial`, so a whole
+ * row promoted between the pre-read and the batch makes the batch change nothing: `changes()` is 0, and the
+ * supersede and the audit row that follow it write nothing.
+ */
+export const partialGuardSql = (
+  alias: string,
+): string => `(${alias}.unread_stores IS NULL OR NOT EXISTS (
+     SELECT 1 FROM compute_derivatives w
+      WHERE w.dataset_id = ${alias}.dataset_id AND w.recipe = ${alias}.recipe AND w.input = ${alias}.input
+        AND w.profile = ${alias}.profile AND w.key <> ${alias}.key AND w.retention = 'catalog'
+        AND w.superseded_at IS NULL AND w.unread_stores IS NULL))`;
+
+async function supersedesWhole(
+  db: D1Database,
+  row: Pick<DerivativeRow, "key" | "dataset_id" | "recipe" | "input" | "profile" | "unread_stores">,
+): Promise<boolean> {
+  if (row.unread_stores === null) return false;
+  const found = await db
+    .prepare(PARTIAL_SUPERSEDES_WHOLE_SQL)
+    .bind(row.dataset_id, row.recipe, row.input, row.profile, row.key)
+    .first<{ found: number }>();
+  return found !== null;
+}
+
 export async function promoteDerivative(
   env: Bindings,
-  input: { key: string; to: "catalog" | "published"; userId: number; role: string },
+  input: {
+    key: string;
+    to: "catalog" | "published";
+    userId: number;
+    role: string;
+    /** Raise a partial derivative even when it supersedes a whole `catalog` one (`partial_supersedes_whole`). */
+    allowPartial?: boolean;
+  },
 ): Promise<PromoteResult> {
   if (!derivativesBound(env)) return { ok: false, code: "derivatives_unavailable" };
   if (input.to === "published" && input.role !== "owner") return { ok: false, code: "owner_only" };
@@ -1996,6 +2128,18 @@ export async function promoteDerivative(
       parent_key: chain.key,
     };
   }
+  // A partial derivative does not silently replace a whole one: not the promoted row, and not an ancestor this
+  // promotion raises from canary to catalog (whose own supersede would date a whole row of its tuple).
+  if (input.to === "catalog" && input.allowPartial !== true) {
+    const raisedToCatalog = chain.ancestors.filter(
+      (a) => a.retention === "canary" && ancestorNeedsRaise(a, input.to),
+    );
+    for (const candidate of [row, ...raisedToCatalog]) {
+      if (await supersedesWhole(db, candidate)) {
+        return { ok: false, code: "partial_supersedes_whole" };
+      }
+    }
+  }
   const sql = derivativeSql(env);
   const audit = (key: string, details: Record<string, unknown>) =>
     db.prepare(AUDIT_IF_PREVIOUS_CHANGED_SQL).bind(
@@ -2008,13 +2152,16 @@ export async function promoteDerivative(
       }),
     );
   const keys = chain.ancestors.map((a) => a.key);
+  const guardPartial = input.to === "catalog" && input.allowPartial !== true;
   const statements: D1PreparedStatement[] = [];
   const raised: Ancestor[] = [];
   for (const a of chain.ancestors) {
     if (!ancestorNeedsRaise(a, input.to)) continue;
     raised.push(a);
     statements.push(
-      db.prepare(raiseAncestorSql(keys.length, input.to, eligible)).bind(a.key, input.key, ...keys),
+      db
+        .prepare(raiseAncestorSql(keys.length, input.to, eligible, guardPartial))
+        .bind(a.key, input.key, ...keys),
       audit(a.key, { from: a.retention, to: input.to, with_child: row.key }),
     );
   }
@@ -2022,10 +2169,16 @@ export async function promoteDerivative(
   statements.push(
     db
       .prepare(
-        `${input.to === "catalog" ? sql.promoteCatalog : sql.promotePublished} ${ancestorsRaisedSql(keys.length, input.to)}`,
+        `${input.to === "catalog" ? sql.promoteCatalog : sql.promotePublished} ${
+          guardPartial ? `AND ${partialGuardSql("compute_derivatives")}` : ""
+        } ${ancestorsRaisedSql(keys.length, input.to)}`,
       )
       .bind(input.key, ...keys),
-    audit(input.key, { from, to: input.to }),
+    audit(input.key, {
+      from,
+      to: input.to,
+      ...(input.allowPartial === true && row.unread_stores !== null ? { allow_partial: true } : {}),
+    }),
   );
   if (input.to === "catalog") {
     statements.push(
@@ -2052,7 +2205,12 @@ export async function promoteDerivative(
         `[compute-derivatives] parents_raised_without_child key=${input.key.slice(0, 12)}`,
       );
     }
-    return { ok: false, code: now === null ? "derivative_not_found" : "not_promotable" };
+    if (now === null) return { ok: false, code: "derivative_not_found" };
+    // A whole row promoted meanwhile is why the guarded batch changed nothing: say so, not not_promotable.
+    if (guardPartial && (await supersedesWhole(db, now))) {
+      return { ok: false, code: "partial_supersedes_whole" };
+    }
+    return { ok: false, code: "not_promotable" };
   }
   return { ok: true, row: now, parents: raised.map((a) => a.key) };
 }

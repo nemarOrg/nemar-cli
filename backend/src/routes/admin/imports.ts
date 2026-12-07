@@ -11,17 +11,30 @@ import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { adminMiddleware, authMiddleware } from "../../middleware/auth";
 
+import type {
+  PublishMetricsResponse,
+  SnapshotBackfillResult,
+} from "../../../../shared/contract/publish-metrics";
 import { auditLogStatement } from "../../db/audit-log";
 import { SYSTEM_USER_ID } from "../../lib/constants";
 import { stampDatasetIntegrity } from "../../services/dataset-metadata-columns";
 import { datasetIdListParam } from "../../services/dataset-search";
+import { isValidDatasetId } from "../../services/datasetId";
 import { deleteDatasetCascade } from "../../services/deletion";
 import { type GitHubRepo, createRepository, deleteRepository } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
 import type { DatasetVersionIntegrityResult } from "../../services/import-integrity";
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "../../services/import-integrity";
-import { IMPORT_STATUSES } from "../../services/import-recovery";
-import { recoverRow } from "../../services/import-retry";
+import { ATTEMPT_START_SET_SQL, IMPORT_STATUSES } from "../../services/import-recovery";
+import {
+  ATTEMPT_IN_PROGRESS_MS,
+  DISPATCH_LEASE_MS,
+  MANUAL_IMPORT_DISPATCH_ACTION,
+  judgedIntegrity,
+  leasedSourceIdsSql,
+  recoverRow,
+} from "../../services/import-retry";
+import { backfillSnapshotTimes, computePublishMetrics } from "../../services/publish-metrics";
 import { hasRole } from "../../types/bindings";
 import type { AdminRouter } from "./shared";
 
@@ -219,12 +232,15 @@ export function registerImportRoutes(admin: AdminRouter): void {
           try {
             await db
               .prepare(
-                `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at)
-               VALUES (?, ?, ?, 'prepare', 'preparing', datetime('now'), datetime('now'))
+                // The attempt starts here (ADR 0156): stamped, and any earlier data check cleared.
+                `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at,
+                                         attempt_started_at)
+               VALUES (?, ?, ?, 'prepare', 'preparing', datetime('now'), datetime('now'), datetime('now'))
                ON CONFLICT(dataset_id) DO UPDATE SET
                  source = excluded.source, source_id = excluded.source_id,
                  stage = 'prepare', status = 'preparing',
-                 last_error = NULL, completed_at = NULL, updated_at = datetime('now')`,
+                 last_error = NULL, completed_at = NULL, updated_at = datetime('now'),
+                 ${ATTEMPT_START_SET_SQL}`,
               )
               .bind(dataset_id, source || "openneuro", source_id)
               .run();
@@ -309,21 +325,75 @@ export function registerImportRoutes(admin: AdminRouter): void {
   // Import jobs (issue #754) - import state view + rollback/retry
   // ============================================================================
 
-  /** GET /admin/imports[?status=][?blocklisted=1] - list import_jobs with
+  /**
+   * GET /admin/imports/publish-metrics[?backfill=1] - time to publish and availability of the
+   * OpenNeuro mirrors (epic #2713, #2717), with every open miss of the 24-hour target and its cause.
+   * `services/publish-metrics.ts` computes it; the weekly report and the public
+   * `GET /stats/openneuro-mirror` read the same service.
+   *
+   * A plain GET writes nothing. With `backfill=1` it first reads the snapshot times of up to 50
+   * older mirrors from OpenNeuro (one request) and records them. A backfill that fails is reported
+   * in `backfill_error` and the figures are still returned: they say `unknown` for what the
+   * backfill did not reach, never zero.
+   */
+  admin.get("/imports/publish-metrics", async (c) => {
+    let backfill: SnapshotBackfillResult | null = null;
+    let backfillError: string | null = null;
+    if (c.req.query("backfill") === "1") {
+      try {
+        backfill = await backfillSnapshotTimes(c.env);
+      } catch (err) {
+        backfillError = err instanceof Error ? err.message : String(err);
+        console.error("[publish-metrics] snapshot backfill failed:", err);
+      }
+    }
+    try {
+      const metrics = await computePublishMetrics(c.env.DB);
+      const body: PublishMetricsResponse = { ...metrics, backfill, backfill_error: backfillError };
+      return c.json(body);
+    } catch (err) {
+      console.error("[publish-metrics] computing the figures failed:", err);
+      const msg = err instanceof Error ? err.message : String(err);
+      return c.json({ error: `Publish metrics could not be computed: ${msg}` }, 500);
+    }
+  });
+
+  /** GET /admin/imports[?status=][?blocklisted=1][?dataset=] - list import_jobs with
    *  by-status counts. `blocklisted` filters to (or excludes) retry-engine
-   *  blocklisted rows (#969); combinable with `status`. */
+   *  blocklisted rows (#969); `dataset` keeps one dataset's row; all combinable.
+   *
+   *  Two computed fields say whether a run of the job may be writing now, whatever its status
+   *  (the content recovery reads them before an applied run): `dispatch_leased` is 1 while the
+   *  job's source id is under a dispatch lease (ADR 0158, `leasedSourceIdsSql`: a run is queued
+   *  and has not called back), and `attempt_open` is 1 while the job's attempt started less than
+   *  the stuck sweep's horizon ago (`ATTEMPT_IN_PROGRESS_MS`). The second is wider than the retry
+   *  lanes' "attempt started after its failure": a run whose first shard failed has a failure
+   *  newer than its attempt while its other shards still copy. */
   admin.get("/imports", async (c) => {
     const db = c.env.DB;
     const status = c.req.query("status");
     const blocklistedParam = c.req.query("blocklisted");
+    const dataset = c.req.query("dataset");
+    if (dataset !== undefined && !isValidDatasetId(dataset)) {
+      return c.json({ error: "`dataset` must be a dataset id" }, 400);
+    }
     let query = `SELECT dataset_id, source, source_id, stage, status, last_error,
                       workflow_run_url, created_at, updated_at, completed_at,
                       recovery_attempts, first_incomplete_at, next_retry_at,
                       blocklisted, blocklist_reason, maintainer_notified_at,
-                      integrity_checked_at
+                      integrity_checked_at, attempt_started_at,
+                      CASE WHEN source_id IN (${leasedSourceIdsSql("datetime('now')")})
+                           THEN 1 ELSE 0 END AS dispatch_leased,
+                      CASE WHEN attempt_started_at IS NOT NULL
+                                AND attempt_started_at > datetime('now', '-${ATTEMPT_IN_PROGRESS_MS / 3_600_000} hours')
+                           THEN 1 ELSE 0 END AS attempt_open
                FROM import_jobs`;
     const conditions: string[] = [];
     const params: (string | number)[] = [];
+    if (dataset !== undefined) {
+      conditions.push("dataset_id = ?");
+      params.push(dataset);
+    }
     if (status) {
       conditions.push("status = ?");
       params.push(status);
@@ -469,7 +539,8 @@ export function registerImportRoutes(admin: AdminRouter): void {
     const res = await c.env.DB.prepare(
       `UPDATE import_jobs
        SET status = 'preparing', stage = 'prepare', last_error = NULL, completed_at = NULL,
-           blocklisted = 0, blocklist_reason = NULL, next_retry_at = NULL, updated_at = datetime('now')
+           blocklisted = 0, blocklist_reason = NULL, next_retry_at = NULL, updated_at = datetime('now'),
+           ${ATTEMPT_START_SET_SQL}
      WHERE dataset_id = ? AND status IN ('failed', 'quarantined', 'incomplete')`,
     )
       .bind(datasetId)
@@ -514,7 +585,10 @@ export function registerImportRoutes(admin: AdminRouter): void {
 
     const verified = await verifyDatasetVersionS3(c.env, datasetId);
 
-    if (verified.complete) {
+    // A mirror's covered gap is read as complete here too (ADR 0164, `judgedIntegrity`); the
+    // response and the stamp below still carry the honest per-key result.
+    const judged = await judgedIntegrity(c.env.DB, datasetId, verified);
+    if (judged.complete) {
       await recoverRow(c.env.DB, datasetId);
     } else if (job.status === "complete") {
       await c.env.DB.prepare(
@@ -560,6 +634,50 @@ export function registerImportRoutes(admin: AdminRouter): void {
       expectedCount: verified.expectedCount,
       presentCount: verified.presentCount,
     });
+  });
+
+  const dispatchLeaseSchema = z.object({
+    source_ids: z
+      .array(z.string().regex(/^ds\d{6}$/))
+      .min(1)
+      .max(200),
+  });
+
+  /**
+   * POST /admin/imports/dispatch-lease - lease OpenNeuro ids an operator's CLI is about to dispatch
+   * (`nemar admin import openneuro`, `rework recover --apply`; ADR 0158). One reservation row per
+   * id (`manual_import_dispatch`, keyed by source id, `dispatched_until` 3 hours on), the lease the
+   * tick writes for its own dispatches, so neither the tick nor a retry lane sends one of these ids
+   * while the operator's run waits in GitHub's queue. The job's run URL is cleared, as the tick
+   * clears it, so the run's first callback is what ends the lease early. A complete job keeps its
+   * URL: a lease on it only keeps the lanes away, which they already are.
+   */
+  admin.post("/imports/dispatch-lease", zValidator("json", dispatchLeaseSchema), async (c) => {
+    const { source_ids } = c.req.valid("json");
+    const db = c.env.DB;
+    const userId = c.get("user").id;
+    const until = new Date(Date.now() + DISPATCH_LEASE_MS)
+      .toISOString()
+      .replace("T", " ")
+      .replace(/\.\d+Z$/, "");
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE import_jobs SET workflow_run_url = NULL
+            WHERE source_id IN (SELECT value FROM json_each(?))
+              AND status NOT IN ('complete', 'rolled_back')`,
+        )
+        .bind(JSON.stringify(source_ids)),
+      ...source_ids.map((id) =>
+        auditLogStatement(db, {
+          userId,
+          action: MANUAL_IMPORT_DISPATCH_ACTION,
+          resourceId: id,
+          details: JSON.stringify({ dispatched_until: until }),
+        }),
+      ),
+    ]);
+    return c.json({ leased: source_ids.length });
   });
 
   const dispatchCooldownSchema = z.object({

@@ -379,9 +379,9 @@ export const MUTANTS: Mutant[] = [
     id: "H04-raw-sweep-in-the-cron",
     layer: "run",
     file: INDEX,
-    find: "        runNeurobagelVerificationSweepCron(env)\n          .then((r) => {\n            if (!r) return;\n            const line = verificationLogLine(r);",
+    find: '        beat("neurobagel-verification", () => runNeurobagelVerificationSweepCron(env))\n          .then((r) => {\n            if (!r) return;\n            const line = verificationLogLine(r);',
     replace:
-      "        runNeurobagelVerificationSweep(env)\n          .then((r) => {\n            if (!r) return;\n            const line = verificationLogLine(r);",
+      '        beat("neurobagel-verification", () => runNeurobagelVerificationSweep(env))\n          .then((r) => {\n            if (!r) return;\n            const line = verificationLogLine(r);',
     note: "the cron calls the unguarded sweep and skips the production fence",
     tests: [SCAN, WIRING],
   },

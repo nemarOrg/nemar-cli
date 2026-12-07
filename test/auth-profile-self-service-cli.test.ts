@@ -25,6 +25,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
+import { IDENTITY_CONFLICT_MESSAGES } from "../shared/contract/identity.js";
 
 const CLI_ENTRY = join(import.meta.dir, "..", "src", "index.ts");
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -224,8 +225,7 @@ describe("nemar auth profile set-email", () => {
           body: {
             error: "email_in_use",
             code: "email_in_use",
-            message:
-              "That email address already belongs to a NEMAR account. Sign in to that account instead, or change its address first (Settings, https://nemar.org/settings).",
+            message: IDENTITY_CONFLICT_MESSAGES.email_in_use,
           },
         },
       },
@@ -237,7 +237,7 @@ describe("nemar auth profile set-email", () => {
       );
       expect(result.exitCode).toBe(1);
       expect(result.out).toContain("already belongs to a NEMAR account");
-      expect(result.out).toContain("nemar.org/settings");
+      expect(result.out).toContain("support@nemar.org");
       // The machine code must not be what a person reads.
       expect(result.out).not.toContain("email_in_use");
       expect(storedAccount().pendingEmailChange).toBeUndefined();
@@ -447,8 +447,7 @@ describe("nemar auth profile set-github / set-username / set-name / set-location
           body: {
             error: "github_in_use",
             code: "github_in_use",
-            message:
-              "That GitHub account is already linked to a NEMAR account. Sign in to that account instead, or change its GitHub username first (Settings, https://nemar.org/settings).",
+            message: IDENTITY_CONFLICT_MESSAGES.github_in_use,
           },
         },
       },

@@ -407,6 +407,9 @@ exit 0`);
     expect(outcome.keys[0].action).toBe("recovered");
     expect(outcome.keys[0].verification).toBe("size-and-pin");
     expect(outcome.keys[0].verification).not.toBe("crc64-of-source");
+    // Counted apart from verified copies in the run's tally (#2900).
+    expect(outcome.recovered).toBe(1);
+    expect(outcome.recoveredSizeOnly).toBe(1);
   }, 180_000);
 
   test("without --apply it copies nothing and still says what it would do", async () => {

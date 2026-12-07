@@ -49,13 +49,21 @@ function upstreamSourceOf(attestation: string | null): string | null {
  * A dataset's lineage from its repository files at `ref` (default `main`) and its attestation, by
  * the one shared resolver. `ok: false` when a repository read failed: a lineage is never computed
  * from inputs that could not be read. Also used by the batch acknowledgment (card D3), which reads
- * at the screened commit. The decision card resolves its own lineage again with its own
+ * at the screened commit, and by the server's automatic acknowledgment of an OpenNeuro mirror
+ * (`services/import-auto-ack.ts`), which adds the mirror's own snapshot. The decision card resolves its own lineage again with its own
  * `resolved_at` (`decision-card-inputs.ts`, ADR 0142 decision 3), over the inputs the review's serve
  * used (D1's enrichment, not the repository's `.nemar/metadata.json`).
  */
 export async function readDatasetLineage(
   env: Bindings,
-  args: { datasetId: string; repo: string; attestation: string | null; ref?: string },
+  args: {
+    datasetId: string;
+    repo: string;
+    attestation: string | null;
+    ref?: string;
+    /** An `on` mirror's own snapshot DOI, for the server's automatic acknowledgment (ADR 0157). */
+    mirrorUpstream?: string | null;
+  },
 ): Promise<{ ok: true; result: LineageResult } | { ok: false }> {
   const ref = args.ref ?? "main";
   let description: string | null;
@@ -78,6 +86,7 @@ export async function readDatasetLineage(
     nemarMetadata: metadata,
     attestationUpstreamSource: upstreamSourceOf(args.attestation),
     readme,
+    mirrorUpstream: args.mirrorUpstream ?? null,
   });
   return { ok: true, result };
 }

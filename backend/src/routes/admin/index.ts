@@ -9,6 +9,7 @@
 
 import { Hono } from "hono";
 import { adminMiddleware, authMiddleware, cookieOriginGuard } from "../../middleware/auth";
+import { registerCollaboratorAdminRoutes } from "./collaborators";
 import { registerComputeAdminRoutes } from "./compute";
 import { registerComputeAccessAdminRoutes } from "./compute-access";
 import { registerComputeDerivativeAdminRoutes } from "./compute-derivatives";
@@ -20,14 +21,20 @@ import { registerDatasetLifecycleRoutes } from "./datasets-lifecycle";
 import { registerDoiRoutes } from "./doi";
 import { registerExemplarRoutes } from "./exemplar";
 import { registerFleetRoutes } from "./fleet";
+import { registerGithubRemovalRoutes } from "./github-removals";
+import { registerHeartbeatAdminRoutes } from "./heartbeats";
+import { registerIamCleanupRoutes } from "./iam-cleanup";
 import { registerIdentifierSweepAdminRoutes } from "./identifier-sweep";
 import { registerImportCoverageRoutes } from "./import-coverage";
+import { registerImportHeldRoutes } from "./import-held";
 import { registerImportIssueTriageRoutes } from "./import-issue-triage";
+import { registerImportRecoveryReportRoutes } from "./import-recovery-report";
 import { registerImportWeeklyRoutes } from "./import-weekly";
 import { registerImportRoutes } from "./imports";
 import { registerLicenseLineageRoutes } from "./license-lineage";
 import { registerLicensePermissionRoutes } from "./license-permission";
 import { registerMailRoutes } from "./mail";
+import { registerMeshAdminRoutes } from "./mesh";
 import { registerNeurobagelRoutes } from "./neurobagel";
 import { registerNewsRoutes } from "./news";
 import { registerNoticeRoutes } from "./notices";
@@ -69,18 +76,25 @@ adminRoutes.use("*", cookieOriginGuard);
 // `/users/duplicates` too -- registered second, the duplicate report would
 // never be reached, because the username lookup 404s first. (`POST
 // /users/backfill-names` has no such neighbour, which is why it can sit after.)
-// The cost is that an account literally named `duplicates` is unreachable
-// through `GET /admin/users/:username`; the same trade backfill-names makes.
+// An account literally named `duplicates` would be unreachable through
+// `GET /admin/users/:username`, so the name is a reserved username
+// (`RESERVED_USERNAMES`, services/username.ts), as is `iam-cleanup` below.
 registerUserDuplicateRoutes(adminRoutes);
+// The same for `GET /users/iam-cleanup` (#1267): before registerUsersRoutes, for the same reason.
+registerIamCleanupRoutes(adminRoutes);
+// The GitHub removals still owed after a grant ended (#2196): its own first segment, no username.
+registerGithubRemovalRoutes(adminRoutes);
 registerUsersRoutes(adminRoutes);
 registerUserEditRoutes(adminRoutes);
 registerUserKeyRoutes(adminRoutes);
 registerUserNameRoutes(adminRoutes);
 registerUserUsernameRoutes(adminRoutes);
 registerDoiRoutes(adminRoutes);
+registerCollaboratorAdminRoutes(adminRoutes);
 registerLicenseLineageRoutes(adminRoutes);
 registerLicensePermissionRoutes(adminRoutes);
 registerFleetRoutes(adminRoutes);
+registerHeartbeatAdminRoutes(adminRoutes);
 registerPublishRoutes(adminRoutes);
 registerUpstreamAckRoutes(adminRoutes);
 registerScreenBatchRoutes(adminRoutes);
@@ -90,6 +104,9 @@ registerDatasetLifecycleRoutes(adminRoutes);
 registerImportRoutes(adminRoutes);
 registerImportIssueTriageRoutes(adminRoutes);
 registerImportCoverageRoutes(adminRoutes);
+// The held OpenNeuro mirror imports and their causes (ADR 0157).
+registerImportHeldRoutes(adminRoutes);
+registerImportRecoveryReportRoutes(adminRoutes);
 registerImportWeeklyRoutes(adminRoutes);
 registerExemplarRoutes(adminRoutes);
 registerNoticeRoutes(adminRoutes);
@@ -108,6 +125,8 @@ registerUpstreamRepullRoutes(adminRoutes);
 // owner only, on the issuer's host only, behind one `use` for the whole /oidc prefix.
 registerOidcAdminRoutes(adminRoutes);
 registerMailRoutes(adminRoutes);
+// The MeSH mirror (epic #2731): its state, and one sync step per request.
+registerMeshAdminRoutes(adminRoutes);
 registerComputeAdminRoutes(adminRoutes);
 registerComputeJobAdminRoutes(adminRoutes);
 registerComputePipelineAdminRoutes(adminRoutes);

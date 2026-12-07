@@ -12,6 +12,7 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -25,6 +26,7 @@ import { dirname, join } from "node:path";
 import type { SkipContentCheckEntry } from "../../src/lib/git-annex/clone-push";
 import { configureLargefiles, gitAnnexAdd, initDataset } from "../../src/lib/git-annex/init";
 import { runCommand } from "../../src/lib/git-annex/run-command";
+import type { ListInventory, RemoteInventory } from "../../src/lib/upload/remote-inventory";
 
 /** Run a command and return its output; a thin alias so tests read like shell. */
 export async function run(
@@ -38,14 +40,23 @@ export async function run(
 
 /** git-annex marks object files read-only; rm needs write+execute on directories. */
 export function chmodTreeWritable(dir: string): void {
+  // A root that is itself a link would make every chmod below land outside the tree.
+  try {
+    if (lstatSync(dir).isSymbolicLink()) return;
+  } catch {
+    return;
+  }
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
+    let st: ReturnType<typeof lstatSync>;
     try {
-      st = statSync(full);
+      st = lstatSync(full);
     } catch {
       continue;
     }
+    // Never follow a symlink: chmod would change its target, which may be
+    // outside the scratch tree (e.g. a real git or git-annex binary).
+    if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) {
       try {
         chmodSync(full, 0o755);
@@ -125,6 +136,54 @@ export async function initDirectoryRemote(
   );
   if (init.exitCode !== 0) throw new Error(`initremote failed: ${init.stderr}`);
   return storeDir;
+}
+
+/**
+ * The inventory of a `directory` special remote: every object file in its store, by name, with
+ * its size on disk, which is what a listing of an S3 prefix gives for the S3 remote. The store is
+ * looked up from the repository's own git config (`remote.<name>.annex-directory`) at each call, so a caller needs only the
+ * repository and the remote's name; a store that cannot be found or read is `unavailable`, as an
+ * unreadable listing is. `calls` counts the listings taken.
+ */
+export function directoryInventory(repo: string, name: string): ListInventory & { calls: number } {
+  const list = async (): Promise<RemoteInventory> => {
+    list.calls += 1;
+    const configured = await run(
+      ["git", "config", "--get", `remote.${name}.annex-directory`],
+      repo,
+    );
+    const store = configured.exitCode === 0 ? configured.stdout.trim() : "";
+    if (!store || !existsSync(store)) {
+      return { status: "unavailable", reason: `the store of ${name} could not be found` };
+    }
+    const sizes = new Map<string, number>();
+    try {
+      for (const entry of readdirSync(store, { withFileTypes: true, recursive: true })) {
+        if (!entry.isFile()) continue;
+        sizes.set(entry.name, statSync(join(entry.parentPath, entry.name)).size);
+      }
+    } catch (error) {
+      return { status: "unavailable", reason: String(error) };
+    }
+    return { status: "listed", sizes, pages: 1 };
+  };
+  list.calls = 0;
+  return list;
+}
+
+/**
+ * The place check of a `directory` remote listed by {@link directoryInventory}: that lists the
+ * directory the remote itself is configured with, so the two are one place whenever the remote
+ * has a uuid and a directory; otherwise the reason.
+ */
+export function directoryPlace(repo: string, name: string): () => Promise<string | null> {
+  return async () => {
+    const uuid = await run(["git", "config", "--get", `remote.${name}.annex-uuid`], repo);
+    if (uuid.exitCode !== 0 || !uuid.stdout.trim()) return `${name} has no uuid in this clone`;
+    const store = await run(["git", "config", "--get", `remote.${name}.annex-directory`], repo);
+    if (store.exitCode !== 0 || !store.stdout.trim()) return `${name} is not a directory remote`;
+    return null;
+  };
 }
 
 /** Paths git-annex considers annexed in the working tree (present or not). */

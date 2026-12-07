@@ -18,11 +18,12 @@ import chalk from "chalk";
 import type { Ora } from "ora";
 import { accountCopy } from "../../shared/contract/account-copy.js";
 import { PUBLICATION_DATASET_ID_RE } from "../../shared/publication-limits.js";
-import { ApiError, errorDetail } from "./api/errors.js";
+import { ApiError, NotAuthenticatedError, errorDetail } from "./api/errors.js";
 import { reviewErrorCode } from "./api/publish.js";
 import { isAuthenticated } from "./config.js";
 import { markReportedExit, unmarkReportedExit } from "./debug-log.js";
 import { plain } from "./terminal-text.js";
+import { isPathStep } from "./username-arg.js";
 
 /**
  * Hints keyed on a publication `block_reason`, which outrank the status-code
@@ -65,8 +66,12 @@ function report(
   spinner: Ora | null,
   defaultMsg: string,
   hints: Record<number, string> | undefined,
-  out: Sink,
+  callerSink: Sink,
 ): void {
+  // Nobody is signed in: the client refused before sending anything. Standard error in every
+  // mode, like the shared check (`requireSignedIn`), so `nemar ... > file` never writes it into
+  // the file (#2968). Every other error keeps the sink its caller chose.
+  const out = error instanceof NotAuthenticatedError ? say(true) : callerSink;
   if (error instanceof ApiError) {
     const reasonHint = error.blockReason ? BLOCK_REASON_HINTS[error.blockReason] : undefined;
     const hint =
@@ -137,6 +142,18 @@ export function checkedDatasetId(raw: string, json?: boolean): string | null {
 }
 
 /**
+ * The username of a command that puts it into a request path: empty, `.` and `..` would address
+ * another route, so they are refused here, with a sentence and exit 1, before anything is sent.
+ * Whether any other name is an account, a collaborator or a requester is the backend's to answer.
+ * The API layer refuses the same names (`usernamePathStep`) as a backstop.
+ */
+export function refuseNonPathStep(username: string, json?: boolean): boolean {
+  if (isPathStep(username)) return true;
+  failMessage(`"${username}" is not a username.`, { json, answered: true });
+  return false;
+}
+
+/**
  * Whether `raw` is a dataset id PREFIX the review-ruleset page takes: two lowercase letters, then up
  * to six digits (`nm`, `nm0001`). The Worker's own rule (`reviewRulesetBulkSchema` in
  * backend/src/routes/admin/fleet.ts), written here because the CLI does not import the backend; a
@@ -181,16 +198,16 @@ export function checkedAfterDatasetId(raw: string, json?: boolean): string | nul
 }
 
 /**
- * Check authentication: when nobody is signed in, say so (on standard error under `--json`), set
- * the exit code to 1 and return false so the caller can `return`. A command that is not signed in
- * has done nothing, and a script has to be able to tell. The message already says what to do, so
- * the bug-report hint is suppressed.
+ * Check authentication: when nobody is signed in, say so on standard error, set the exit code to 1
+ * and return false so the caller can `return`. A command that is not signed in has done nothing,
+ * and a script has to be able to tell. The error goes to standard error in every mode, not only
+ * under `--json`, so `nemar ... > file` never writes it into the file (#2923). The message already
+ * says what to do, so the bug-report hint is suppressed.
  */
-export function requireSignedIn(json?: boolean): boolean {
+export function requireSignedIn(): boolean {
   if (isAuthenticated()) return true;
-  const out = say(json);
-  out(chalk.red("Error: Not authenticated"));
-  out(chalk.dim("  Run 'nemar auth login' first"));
+  console.error(chalk.red("Error: Not authenticated"));
+  console.error(chalk.dim("  Run 'nemar auth login' first"));
   process.exitCode = 1;
   markReportedExit();
   return false;

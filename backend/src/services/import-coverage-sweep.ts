@@ -83,6 +83,7 @@ import {
   getActiveImportSourceIds,
   getImportedSourceIds,
 } from "./openneuro-discovery.js";
+import { type PublishMetrics, computePublishMetrics } from "./publish-metrics.js";
 
 /** `import_jobs` rows keyed by upstream source id, for the partition. Exported so
  *  a test binds the real SQL rather than a copy (`.rules/testing.md`), like
@@ -93,10 +94,12 @@ export const BACKLOG_JOBS_QUERY = "SELECT source_id, status, blocklisted FROM im
  * The last dispatch row, with the id it named.
  *
  * Predicate-identical to {@link AUTO_IMPORT_GATE_QUERY} and widened by one column:
- * the gate only needs the clock, this also needs to know WHICH dataset was picked,
- * so the hand-off can be cross-checked. A test asserts both queries select the
- * same row, because a drift between them would make the sweep and the importer
- * disagree about when the importer last moved.
+ * the emergency brake reads only the clock (ADR 0158; no brake is set by default),
+ * this also needs to know WHICH dataset was picked, so the hand-off can be
+ * cross-checked. A test asserts both queries select the same row, because a drift
+ * between them would make the sweep and the importer disagree about when the
+ * importer last moved. A tick now writes one row per dataset it sends; the latest
+ * is the last one sent.
  */
 export const COVERAGE_LAST_DISPATCH_QUERY =
   "SELECT resource_id, timestamp FROM audit_log WHERE action = 'auto_import_dispatch' ORDER BY id DESC LIMIT 1";
@@ -108,15 +111,17 @@ export const COVERAGE_LAST_DISPATCH_QUERY =
  * `dispatch-lost` unreachable in the deployed configuration, which is the opposite
  * of what ADR 0053 claims for it.
  *
- * The chain: a dataset with no `import_jobs` row is ALWAYS pickable
- * (`pickNextDataset`'s `if (!j) return true; // fresh`), the audit row is written
- * BEFORE the GitHub hand-off (deliberately, so a crash cannot double-dispatch), and
- * production runs a 30-minute tick with a 25-minute gate. So a wedged dataset is
- * re-picked and re-stamped every ~30 minutes, and the age of the LATEST row is
- * always ~0 -- it can never reach {@link COVERAGE_DISPATCH_LOST_HOURS}. The two
- * conditions were mutually exclusive: "we have been picking this id for six hours"
- * and "the newest row for it is six hours old" are not the same statement, and only
- * the first is the one worth alarming on.
+ * The chain (ADR 0053's mechanism, changed by ADR 0158): a dataset with no
+ * `import_jobs` row is always eligible (`pickEligibleDatasets`'s `if (!j) return
+ * true; // fresh`) unless leased; the audit row, which is the lease, is written
+ * BEFORE the GitHub hand-off (deliberately, so a crash cannot double-dispatch); an
+ * accepted dispatch writes the job row at once (ADR 0156); and a dispatch GitHub
+ * refuses with a 4xx ends its lease. So a dataset whose hand-off keeps being refused
+ * is re-picked and re-stamped every 30-minute tick, and one whose job write keeps
+ * failing every time its 3-hour lease runs out: the age of the LATEST row stays
+ * below {@link COVERAGE_DISPATCH_LOST_HOURS} either way. "We have been picking this
+ * id for six hours" and "the newest row for it is six hours old" are not the same
+ * statement, and only the first is the one worth alarming on.
  *
  * `attempts` is reported alongside, because "picked 47 times, still untracked" is
  * the sentence that makes the fault obvious to whoever reads the issue.
@@ -186,10 +191,14 @@ export interface ImportCoverageSweepResult {
   /**
    * Which stage failed, because they mean different things: `discovery` and `d1`
    * invalidate the verdict entirely, `report` means the verdict is sound and only
-   * the GitHub write failed, and `anomaly` is a data fault worth surfacing that
-   * invalidates nothing.
+   * the GitHub write failed, `anomaly` is a data fault worth surfacing that
+   * invalidates nothing, and `publish-metrics` means the body's time-to-publish
+   * section could not be computed (it says unknown; the verdict stands).
    */
-  errors: { stage: "discovery" | "d1" | "report" | "anomaly"; error: string }[];
+  errors: {
+    stage: "discovery" | "d1" | "report" | "anomaly" | "publish-metrics";
+    error: string;
+  }[];
 }
 
 /**
@@ -485,6 +494,25 @@ function labelsForKind(issue: GitHubIssue | null, kind: ImportCoverageKind | nul
 }
 
 /**
+ * Time to publish and availability for the issue body (epic #2713, #2717). D1 only, and called only
+ * when a body is about to be written. A failure is listed in the result's `errors` (stage
+ * `publish-metrics`) and the section says unknown: it must not stop the coverage issue it rides on.
+ */
+async function gatherPublishMetrics(
+  env: Bindings,
+  now: Date,
+  result: ImportCoverageSweepResult,
+): Promise<PublishMetrics | null> {
+  try {
+    return await computePublishMetrics(env.DB, { now });
+  } catch (err) {
+    console.error("[import-coverage] publish metrics could not be computed:", err);
+    result.errors.push({ stage: "publish-metrics", error: errText(err) });
+    return null;
+  }
+}
+
+/**
  * Create, refresh or close the ONE standing coverage issue.
  *
  * Four rules. Two are inherited from phase 2, one CORRECTS it, and one came out of
@@ -536,7 +564,7 @@ async function reportCoverage(
   const existing = open.find((i) => i.title === title) ?? null;
   const nowIso = ctx.now.toISOString();
 
-  const facts: CoverageReportFacts = {
+  const facts: Omit<CoverageReportFacts, "publishMetrics"> = {
     enabled: result.enabled,
     dispatchAgeHours: result.dispatchAgeHours,
     lastDispatchAt: result.lastDispatchAt,
@@ -549,7 +577,13 @@ async function reportCoverage(
     terminal: result.terminal,
     backlog: result.backlog,
   };
-  const body = buildCoverageIssueBody({ verdict, facts, nowIso });
+  // Rendered only on a path that writes it, so a dry run or a close computes no metrics.
+  const renderBody = async (): Promise<string> =>
+    buildCoverageIssueBody({
+      verdict,
+      facts: { ...facts, publishMetrics: await gatherPublishMetrics(env, ctx.now, result) },
+      nowIso,
+    });
 
   if (verdict.status === "healthy") {
     if (!existing) return null;
@@ -567,7 +601,7 @@ async function reportCoverage(
           action: clearing.length > 0 ? "relabelled" : "refreshed",
         };
       }
-      await update(IMPORT_FAILURE_ISSUES_REPO, existing.number, { body }, pat);
+      await update(IMPORT_FAILURE_ISSUES_REPO, existing.number, { body: await renderBody() }, pat);
       if (clearing.length === 0) {
         console.log(
           `[import-coverage] refreshed ${IMPORT_FAILURE_ISSUES_REPO}#${existing.number}: still off, nothing accruing`,
@@ -626,7 +660,7 @@ async function reportCoverage(
     const created = await create(
       IMPORT_FAILURE_ISSUES_REPO,
       title,
-      body,
+      await renderBody(),
       labelsForKind(null, kind),
       pat,
     );
@@ -644,7 +678,7 @@ async function reportCoverage(
 
   // Body first: it is the authoritative statement of current state, and it is
   // idempotent, so a failure here leaves a stale body rather than a wrong one.
-  await update(IMPORT_FAILURE_ISSUES_REPO, existing.number, { body }, pat);
+  await update(IMPORT_FAILURE_ISSUES_REPO, existing.number, { body: await renderBody() }, pat);
 
   if (settled) {
     // Same problem as yesterday. The refreshed body is the whole update; a comment

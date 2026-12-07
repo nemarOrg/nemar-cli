@@ -48,6 +48,10 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "POST /mail/reprocess": 1,
   "PUT /mail/tickets/:id/summary": 1,
 
+  // Epic #2731: the MeSH mirror's state and one sync step per request. One handler each.
+  "GET /mesh": 1,
+  "POST /mesh/sync": 1,
+
   // Epic #2005 phase A2 (ADR 0118): the compute policy and the allocation pools. The owner-only
   // ones are two handlers (the owner check, then the handler); an admin's are one.
   "GET /compute/policy": 2,
@@ -166,6 +170,19 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // the first matching handler in registration order (pinned below).
   "GET /users/duplicates": 1,
   "POST /users/:id/clear-identity-conflict": 1,
+  // #1267: the records of an IAM cleanup that a revoke or a delete could not finish, and an owner's
+  // resolve of one (ownerMiddleware plus the handler). `/users/iam-cleanup` is reachable only
+  // registered before `GET /users/:username`, like the duplicate report (pinned below).
+  "GET /users/iam-cleanup": 1,
+  "POST /users/iam-cleanup/:id/resolve": 2,
+  // #2196: the GitHub removals still owed after a grant ended. Its own first segment, so no
+  // username pattern can match it and no name is reserved for it.
+  "GET /github-removals": 1,
+  // An owner's close of a record marked as needing a person (ownerMiddleware plus the handler).
+  "POST /github-removals/:id/close": 2,
+  // #2196: an administrator re-reads, and on command repairs, collaborator grants (the body
+  // validator plus the handler). Dry run unless `apply`; an invitation only with `reinvite` too.
+  "POST /collaborators/reconcile": 2,
   // ADR 0096: one account's details and an admin edit of it, keyed by id because
   // a web/ORCID account has no username. The PATCH is a single handler on
   // purpose: owner-only applies to three of its eight fields, so the
@@ -259,10 +276,19 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // OpenNeuro imports
   "POST /datasets/import": 4,
   "GET /imports": 1,
+  // Epic #2713 (#2717): time to publish and availability of the OpenNeuro mirrors.
+  "GET /imports/publish-metrics": 1,
+  // Epic #2713 (#2715, ADR 0157): the held mirror imports and their causes.
+  "GET /imports/held": 1,
+  // #2868 (ADR 0164): a mirror's content-recovery report, recorded by an applied recovery run and
+  // read by the import tree gate. One handler each: the router's admin middleware is the gate.
+  "GET /imports/:id/recovery-report": 1,
+  "POST /imports/:id/recovery-report": 1,
   "POST /imports/:id/rollback": 1,
   "POST /imports/:id/retry": 1,
   "POST /imports/:id/verify": 1,
   "POST /imports/dispatch-cooldown": 2,
+  "POST /imports/dispatch-lease": 2,
   "POST /imports/issue-triage": 1,
 
   // Staging exemplars (epic #923, Phase 5)
@@ -330,6 +356,7 @@ const EXPECTED_ENTRIES: Record<string, number> = {
 
   // Weekly import summary (issue #1312, epic #1306 phase 4)
   "POST /imports/weekly-summary": 1,
+  "GET /heartbeats": 1,
 
   // Neurobagel artifact store (epic #1586 phase 4, ADR 0084): the status read, and
   // the dry-run-by-default regeneration (zValidator + handler on the strict body).
@@ -405,6 +432,16 @@ describe("admin route inventory", () => {
     expect(dup).toBeLessThan(byUsername);
   });
 
+  // The same for the IAM cleanup records (#1267): `:username` would match "iam-cleanup" and 404.
+  test("GET /users/iam-cleanup is registered BEFORE GET /users/:username", () => {
+    const paths = adminRoutes.routes.map((r) => `${r.method} ${r.path}`);
+    const records = paths.indexOf("GET /users/iam-cleanup");
+    const byUsername = paths.indexOf("GET /users/:username");
+    expect(records).toBeGreaterThanOrEqual(0);
+    expect(byUsername).toBeGreaterThanOrEqual(0);
+    expect(records).toBeLessThan(byUsername);
+  });
+
   // `GET /repulls/switches` is reachable only registered before `GET /repulls/:id`, for the reason
   // the duplicate report above gives: `:id` would match "switches" first and answer 400.
   test("GET /repulls/switches is registered before GET /repulls/:id", () => {
@@ -435,7 +472,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(286);
+    expect(adminRoutes.routes.length).toBe(303);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

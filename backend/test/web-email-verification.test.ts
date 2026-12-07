@@ -17,11 +17,17 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { authOrcidRoutes } from "../src/routes/auth-orcid";
 import { authWebRoutes } from "../src/routes/auth-web";
-import { MAX_CODE_ATTEMPTS, hashAuthCode } from "../src/services/auth-code";
+import {
+  EMAIL_CHANGE_PURPOSE,
+  EMAIL_VERIFY_PURPOSE,
+  MAX_CODE_ATTEMPTS,
+  type UserBoundCodePurpose,
+  hashAuthCode,
+} from "../src/services/auth-code";
 import { PENDING_COOKIE_NAME, signPending } from "../src/services/orcid-auth";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
@@ -43,6 +49,27 @@ const NEW_EMAIL = "movedweb@nemar.test";
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
+
+/**
+ * Every send of this file goes to a local Resend (helpers/resend.ts), the ones a test does not
+ * assert on included; a test that reads mail opens its own `withFakeResend` inside this one, which
+ * takes its sends while it runs. Nothing leaves loopback: without this, those sends went to the
+ * real api.resend.com (#2724).
+ */
+let releaseFileResend: () => void = () => {};
+let fileResend: Promise<void> = Promise.resolve();
+beforeAll(() => {
+  fileResend = withFakeResend(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseFileResend = resolve;
+      }),
+  );
+});
+afterAll(async () => {
+  releaseFileResend();
+  await fileResend;
+});
 /**
  * ORCID's PUBLIC API. finalize kicks off a best-effort name refresh AFTER the
  * response (`afterResponse` + refreshUserName), which reads the record from
@@ -138,7 +165,9 @@ function post(path: string, cookie: string, body?: unknown): Promise<Response> {
  *  route's compare is the real one. `expiresIn` is an SQLite datetime
  *  modifier so a test can plant an EXPIRED code (nothing else in the suite
  *  does, and the TTL is otherwise unfalsifiable); `attempts` pre-loads the
- *  guess counter. */
+ *  guess counter. `purpose` is what the issuing route would have written: an
+ *  account-bound code defaults to a verification code, a sign-in code (no
+ *  user) has none. */
 async function plantCode(
   email: string,
   userId: number | null,
@@ -147,12 +176,18 @@ async function plantCode(
     expiresIn = "+10 minutes",
     attempts = 0,
     createdIn = "+0 seconds",
-  }: { expiresIn?: string; attempts?: number; createdIn?: string } = {},
+    purpose = userId === null ? null : EMAIL_VERIFY_PURPOSE,
+  }: {
+    expiresIn?: string;
+    attempts?: number;
+    createdIn?: string;
+    purpose?: UserBoundCodePurpose | null;
+  } = {},
 ): Promise<void> {
   db.run(
-    `INSERT INTO auth_codes (email, code_hash, expires_at, user_id, attempts, created_at)
-     VALUES (?, ?, datetime('now', ?), ?, ?, datetime('now', ?))`,
-    [email, await hashAuthCode(code, env()), expiresIn, userId, attempts, createdIn],
+    `INSERT INTO auth_codes (email, code_hash, expires_at, user_id, attempts, created_at, purpose)
+     VALUES (?, ?, datetime('now', ?), ?, ?, datetime('now', ?), ?)`,
+    [email, await hashAuthCode(code, env()), expiresIn, userId, attempts, createdIn, purpose],
   );
 }
 
@@ -542,7 +577,7 @@ describe("when the write after the code is consumed fails", () => {
     const cookie = await sessionCookie(id);
     // A code for the NEW address, bound to this account, exactly as
     // /email/change/request writes it.
-    await plantCode(NEW_EMAIL, id, "654321");
+    await plantCode(NEW_EMAIL, id, "654321", { purpose: EMAIL_CHANGE_PURPOSE });
     blockUserWrites();
 
     const res = await post("/auth/email/change/verify", cookie, {
@@ -571,7 +606,7 @@ describe("when the write after the code is consumed fails", () => {
     // answers already_verified and no road out of `pending` remained.
     const id = seedWebUser(USER_EMAIL);
     const cookie = await sessionCookie(id);
-    await plantCode(NEW_EMAIL, id, "654321");
+    await plantCode(NEW_EMAIL, id, "654321", { purpose: EMAIL_CHANGE_PURPOSE });
 
     const res = await post("/auth/email/change/verify", cookie, {
       email: NEW_EMAIL,
@@ -590,7 +625,7 @@ describe("when the write after the code is consumed fails", () => {
     // route itself has honoured rather than one a SELECT infers.
     const id = seedWebUser(USER_EMAIL);
     const cookie = await sessionCookie(id);
-    await plantCode(NEW_EMAIL, id, "654321");
+    await plantCode(NEW_EMAIL, id, "654321", { purpose: EMAIL_CHANGE_PURPOSE });
     blockUserWrites();
     expect(
       (await post("/auth/email/change/verify", cookie, { email: NEW_EMAIL, code: "654321" }))
@@ -687,6 +722,265 @@ describe("when the write after the code is consumed fails", () => {
         .query<{ used_at: string | null }, [number]>("SELECT used_at FROM auth_codes WHERE id = ?")
         .get(redeemed)?.used_at,
     ).not.toBeNull();
+  });
+});
+
+describe("an email change by a pending account (#1765)", () => {
+  /** Move the session's account to `to` through both change routes, redeeming
+   *  the code the request echoed. Returns the verify response. */
+  async function changeEmail(cookie: string, to: string): Promise<Response> {
+    const requested = await post("/auth/email/change/request", cookie, { email: to });
+    expect(requested.status).toBe(200);
+    const { dev_code } = (await requested.json()) as { dev_code?: string };
+    expect(dev_code).toMatch(/^\d{6}$/);
+    return post("/auth/email/change/verify", cookie, { email: to, code: dev_code });
+  }
+
+  function emailOf(id: number): string | undefined {
+    return db.query<{ email: string }, [number]>("SELECT email FROM users WHERE id = ?").get(id)
+      ?.email;
+  }
+
+  function allCodes(): number {
+    return db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM auth_codes").get()?.n ?? -1;
+  }
+
+  function verificationRoads(id: number): string[] {
+    return db
+      .query<{ details: string }, [string]>(
+        "SELECT details FROM audit_log WHERE action = 'email_verified' AND resource_id = ? ORDER BY id",
+      )
+      .all(String(id))
+      .map((r) => JSON.parse(r.details).via as string);
+  }
+
+  test("changing the address and changing it back leaves both readers agreeing", async () => {
+    // The reported sequence: sign up, change the address, change it back, ask
+    // for a verification code. The dashboard reads `status` (through
+    // /auth/me) and /email/verify/request reads `email_verified`; when the
+    // change stamped the flag without the transition, the first said
+    // "pending, verify your email" and the second said "already verified",
+    // and the account had no way out.
+    const id = seedWebUser(USER_EMAIL);
+    const cookie = await sessionCookie(id);
+
+    // Each landed change tells the address it moved away from.
+    await withFakeResend(async (calls) => {
+      const away = await changeEmail(cookie, NEW_EMAIL);
+      expect(away.status).toBe(200);
+      expect(emailOf(id)).toBe(NEW_EMAIL);
+      // Promoted by the first change already, not by the round trip.
+      expect(userRow(id).status).toBe("verified");
+
+      const back = await changeEmail(cookie, USER_EMAIL);
+      expect(back.status).toBe(200);
+      expect(emailOf(id)).toBe(USER_EMAIL);
+      expect(sendsTo(calls, USER_EMAIL).length).toBe(1);
+      expect(sendsTo(calls, NEW_EMAIL).length).toBe(1);
+    });
+
+    const row = userRow(id);
+    expect(row.status).toBe("verified");
+    expect(row.email_verified).toBe(1);
+    expect(row.service_access).toBe(0);
+
+    // Reader one: the dashboard.
+    const me = await app.request("/auth/me", { headers: { Cookie: cookie } }, env());
+    expect(me.status).toBe(200);
+    const { user } = (await me.json()) as {
+      user: { status: string; email_verified: boolean; profile_gaps: { field: string }[] };
+    };
+    expect(user.status).toBe("active");
+    expect(user.email_verified).toBe(true);
+    expect(user.profile_gaps.map((g) => g.field)).not.toContain("email_verified");
+
+    // Reader two: the code request. Same answer, and no code issued.
+    const codesBefore = allCodes();
+    const requested = await post("/auth/email/verify/request", cookie);
+    expect(requested.status).toBe(200);
+    expect((await requested.json()).already_verified).toBe(true);
+    expect(allCodes()).toBe(codesBefore);
+    expect(liveCodes(USER_EMAIL)).toBe(0);
+  });
+
+  test("a code for the old address is not redeemed by /email/verify once the address has moved", async () => {
+    const id = seedWebUser(USER_EMAIL);
+    const cookie = await sessionCookie(id);
+
+    // Mid-verification: a code for the first address is out and unredeemed.
+    const asked = await post("/auth/email/verify/request", cookie);
+    expect(asked.status).toBe(200);
+    const oldCode = ((await asked.json()) as { dev_code: string }).dev_code;
+    expect(oldCode).toMatch(/^\d{6}$/);
+    const oldCodeId = codeRow(USER_EMAIL).id;
+
+    await withFakeResend(async (calls) => {
+      expect((await changeEmail(cookie, NEW_EMAIL)).status).toBe(200);
+      // The old inbox is told its address was replaced.
+      expect(sendsTo(calls, USER_EMAIL).length).toBe(1);
+    });
+    expect(emailOf(id)).toBe(NEW_EMAIL);
+    expect(userRow(id).status).toBe("verified");
+    // The one road to `verified` this account took is the change's own code.
+    expect(verificationRoads(id)).toEqual(["email_change"]);
+
+    // The old code is presented after the move. The account is already
+    // verified, so /email/verify answers that before it looks any code up,
+    // and redeems nothing. /auth/email/change/verify refuses the same code
+    // too, since it was issued for verification (#2913; the next describe).
+    const late = await post("/auth/email/verify", cookie, { code: oldCode });
+    expect(late.status).toBe(200);
+    expect((await late.json()).already_verified).toBe(true);
+    expect(
+      db
+        .query<{ used_at: string | null }, [number]>("SELECT used_at FROM auth_codes WHERE id = ?")
+        .get(oldCodeId)?.used_at,
+    ).toBeNull();
+    expect(
+      db
+        .query<{ n: number }, [string, number]>(
+          "SELECT COUNT(*) AS n FROM auth_codes WHERE email = ? AND user_id = ? AND used_at IS NULL",
+        )
+        .get(NEW_EMAIL, id)?.n,
+    ).toBe(0);
+    expect(verificationRoads(id)).toEqual(["email_change"]);
+    expect(emailOf(id)).toBe(NEW_EMAIL);
+  });
+
+  test("a verified account cannot be written back to `pending` with its email still verified", async () => {
+    // The stuck shape from the other side: not a flag stamped on a pending
+    // row, but a status reset on a verified one.
+    const id = seedWebUser(USER_EMAIL);
+    const cookie = await sessionCookie(id);
+    expect((await changeEmail(cookie, NEW_EMAIL)).status).toBe(200);
+
+    expect(() => db.run("UPDATE users SET status = 'pending' WHERE id = ?", [id])).toThrow(
+      /pending account cannot have a verified email/,
+    );
+    expect(userRow(id).status).toBe("verified");
+    expect(userRow(id).email_verified).toBe(1);
+  });
+
+  describe("a code is redeemed only by the flow it was issued for (#2913)", () => {
+    function codeById(codeId: number) {
+      return db
+        .query<{ used_at: string | null; attempts: number }, [number]>(
+          "SELECT used_at, attempts FROM auth_codes WHERE id = ?",
+        )
+        .get(codeId);
+    }
+
+    test("a verification code for the old address cannot move the account back", async () => {
+      // The reported sequence: ask for a verification code for A, change the
+      // address to B, then present A's verification code to the CHANGE route
+      // with A as the target. Both flows used to look codes up by (address,
+      // account) alone, so this answered 200 and moved the account back to A
+      // although no change to A was ever requested.
+      const id = seedWebUser(USER_EMAIL);
+      const cookie = await sessionCookie(id);
+
+      const asked = await post("/auth/email/verify/request", cookie);
+      expect(asked.status).toBe(200);
+      const oldCode = ((await asked.json()) as { dev_code: string }).dev_code;
+      expect(oldCode).toMatch(/^\d{6}$/);
+      const oldCodeId = codeRow(USER_EMAIL).id;
+
+      await withFakeResend(async () => {
+        expect((await changeEmail(cookie, NEW_EMAIL)).status).toBe(200);
+      });
+      expect(emailOf(id)).toBe(NEW_EMAIL);
+
+      await withFakeResend(async (calls) => {
+        const back = await post("/auth/email/change/verify", cookie, {
+          email: USER_EMAIL,
+          code: oldCode,
+        });
+        expect(back.status).toBe(401);
+        // Not "wrong digits": for this route the code does not exist.
+        expect((await back.json()).error).toBe("code_expired");
+        // No change landed, so nobody is told about one.
+        expect(calls.length).toBe(0);
+      });
+
+      // The account stays on B, and the only change it made is the one it asked for.
+      expect(emailOf(id)).toBe(NEW_EMAIL);
+      expect(verificationRoads(id)).toEqual(["email_change"]);
+      expect(
+        db
+          .query<{ n: number }, [string]>(
+            "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'email_changed' AND resource_id = ?",
+          )
+          .get(String(id))?.n,
+      ).toBe(1);
+      // The refused code was never found, so nothing was spent or counted against it.
+      expect(codeById(oldCodeId)).toEqual({ used_at: null, attempts: 0 });
+    });
+
+    test("an email-change code cannot verify the address it was issued for", async () => {
+      // The other direction. No route leaves an account holding an unverified
+      // address it has a live change code for, so the state is arranged: the
+      // account's address is set to the change target directly, as any future
+      // writer of users.email might leave it. The verify route must still
+      // refuse a code that was issued to change the address, not to prove it.
+      const id = seedWebUser(USER_EMAIL);
+      const cookie = await sessionCookie(id);
+
+      const requested = await post("/auth/email/change/request", cookie, { email: NEW_EMAIL });
+      expect(requested.status).toBe(200);
+      const changeCode = ((await requested.json()) as { dev_code: string }).dev_code;
+      const changeCodeId = codeRow(NEW_EMAIL).id;
+
+      db.run("UPDATE users SET email = ? WHERE id = ?", [NEW_EMAIL, id]);
+
+      const res = await post("/auth/email/verify", cookie, { code: changeCode });
+      expect(res.status).toBe(401);
+      expect((await res.json()).error).toBe("code_expired");
+      expect(userRow(id).status).toBe("pending");
+      expect(userRow(id).email_verified).toBe(0);
+      expect(verificationRoads(id)).toEqual([]);
+      expect(codeById(changeCodeId)).toEqual({ used_at: null, attempts: 0 });
+    });
+
+    test("each flow still redeems its own code", async () => {
+      const id = seedWebUser(USER_EMAIL);
+      const cookie = await sessionCookie(id);
+
+      const asked = await post("/auth/email/verify/request", cookie);
+      expect(asked.status).toBe(200);
+      const verifyCode = ((await asked.json()) as { dev_code: string }).dev_code;
+      expect((await post("/auth/email/verify", cookie, { code: verifyCode })).status).toBe(200);
+      expect(userRow(id).status).toBe("verified");
+      expect(verificationRoads(id)).toEqual(["verify_endpoint"]);
+
+      await withFakeResend(async () => {
+        expect((await changeEmail(cookie, NEW_EMAIL)).status).toBe(200);
+      });
+      expect(emailOf(id)).toBe(NEW_EMAIL);
+    });
+
+    test("a code issued before codes carried a purpose is refused by both flows", async () => {
+      // Rows written before migration 0192 have purpose NULL. Which flow wrote
+      // one cannot be recovered, so neither redeems it; it expires within 10
+      // minutes of being issued and the user asks for a new one.
+      const id = seedWebUser(USER_EMAIL);
+      const cookie = await sessionCookie(id);
+      await plantCode(USER_EMAIL, id, "123456", { purpose: null });
+      await plantCode(NEW_EMAIL, id, "654321", { purpose: null });
+
+      const verify = await post("/auth/email/verify", cookie, { code: "123456" });
+      expect(verify.status).toBe(401);
+      expect((await verify.json()).error).toBe("code_expired");
+
+      const change = await post("/auth/email/change/verify", cookie, {
+        email: NEW_EMAIL,
+        code: "654321",
+      });
+      expect(change.status).toBe(401);
+      expect((await change.json()).error).toBe("code_expired");
+
+      expect(emailOf(id)).toBe(USER_EMAIL);
+      expect(userRow(id).status).toBe("pending");
+    });
   });
 });
 

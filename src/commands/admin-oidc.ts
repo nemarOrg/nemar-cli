@@ -125,7 +125,7 @@ async function run<T>(
   call: () => Promise<T>,
   afterNetworkError?: string,
 ): Promise<T | null> {
-  if (!requireSignedIn(json)) return null;
+  if (!requireSignedIn()) return null;
   try {
     return await call();
   } catch (err) {
@@ -632,7 +632,7 @@ clientsCommand
   .addHelpText("after", DISABLE_HELP)
   .action(async (clientId: string, options: { yes?: boolean; json?: boolean }) => {
     const json = options.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const answer = await confirm(
       `Disable ${clientId}? It can no longer authenticate, and the CLI cannot enable it again.`,
       { yes: options.yes },
@@ -730,7 +730,7 @@ keysCommand
   .addHelpText("after", KEYS_REVOKE_HELP)
   .action(async (kid: string, options: { yes?: boolean; json?: boolean }) => {
     const json = options.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const answer = await confirm(
       `Revoke signing key ${kid}? Tokens it signed stop verifying wherever the key set is read again (clients cache it for up to ${CACHE_MINUTES} minutes), and the CLI cannot undo it.`,
       { yes: options.yes },
@@ -787,7 +787,7 @@ oidcCommand
         failMessage("An account id is a whole number from 1.", { json, answered: true });
         return;
       }
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       const answer = await confirm(endAccountQuestion(userId), { yes: options.yes });
       if (answer !== "confirmed") {
         failMessage("Nothing was changed: the question was not answered yes (use --yes).", {

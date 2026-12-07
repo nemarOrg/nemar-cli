@@ -35,11 +35,13 @@ import {
   has,
   objectPath,
   readJson,
+  readPatches,
   rebindPatches,
   removeTempDirs,
   runScrub,
   sha256,
   verifyArgs,
+  withEdfPatch,
   writeJson,
 } from "./support";
 
@@ -214,11 +216,8 @@ describe("verify", () => {
         .versions(BUCKET, newKeyPath(a))
         .find((x) => x.versionId === newVersion(dir, a));
       (v as { data: Uint8Array }).data[3] = (v as { data: Uint8Array }).data[3] ^ 0xff;
-      const patches = readJson<Record<string, string>>(dir, "patches.json");
-      patches[a.oldKey] = Buffer.from((v as { data: Uint8Array }).data.subarray(0, 256)).toString(
-        "hex",
-      );
-      writeJson(dir, "patches.json", patches);
+      const header = (v as { data: Uint8Array }).data.subarray(0, 256);
+      writeJson(dir, "patches.json", withEdfPatch(readPatches(dir), a.oldKey, header));
       rebindPatches(dir);
 
       const r = await run(standin, verifyArgs(dir));

@@ -125,7 +125,7 @@ describe("nemar admin fleet sweep hed: auth", () => {
     const server = startCaptureServer([HED_SWEEP_DONE]);
     try {
       const result = await runCli(["admin", "fleet", "sweep", "hed"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();

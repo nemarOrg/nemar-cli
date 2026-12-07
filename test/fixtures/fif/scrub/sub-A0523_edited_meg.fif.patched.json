@@ -1,0 +1,49 @@
+{
+ "data_tags": [],
+ "data_tags_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+ "description": "Recorded for qmarlow@example.org; notes in /Users/qmarlow/meg/notes.txt",
+ "experimenter": null,
+ "file_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "file_sha256": "5733a5a9edf6aa773c032a5d627097287a792325138c9efd3c857441f0b48302",
+ "meas_date": [
+  1686140661,
+  0
+ ],
+ "meas_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "proj_id": null,
+ "proj_name": null,
+ "subject_info": {
+  "birthday": "1987-01-01",
+  "birthday_julian": 2446797,
+  "first_name": "A0523\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+  "hand": 1,
+  "height": 1.6799999475479126,
+  "his_id": "Marlow87",
+  "id": 7,
+  "last_name": "A0523\u0000",
+  "middle_name": "A05",
+  "sex": 2,
+  "weight": 61.5
+ },
+ "versions": {
+  "biosigio": "1.2.14",
+  "mne": "1.13.2"
+ },
+ "via": "mne.io.read_info"
+}

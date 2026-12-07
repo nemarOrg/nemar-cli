@@ -52,6 +52,11 @@ const REFUSALS = {
     error:
       "That derivative cannot be raised to that class: a canary goes to catalog and a catalog to published, and only a stored one is raised.",
   },
+  partial_supersedes_whole: {
+    status: 409,
+    error:
+      "That derivative is partial (its run could not read some stores) and raising it would supersede a catalog derivative that read every store; nothing was raised. Pass allow_partial to raise it anyway.",
+  },
   parent_not_promotable: {
     status: 409,
     error:
@@ -74,7 +79,9 @@ const listQuery = z.object({
 });
 
 /** The body of a retention change: one class, nothing else. */
-const retentionBody = z.object({ class: z.enum(["catalog", "published"]) }).strict();
+const retentionBody = z
+  .object({ class: z.enum(["catalog", "published"]), allow_partial: z.boolean().optional() })
+  .strict();
 
 /** The body of a sync: nothing, or how many objects it may copy or delete. */
 const syncBody = z
@@ -155,6 +162,7 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
         to: body.data.class,
         userId: user.id,
         role: user.role,
+        allowPartial: body.data.allow_partial === true,
       });
       if (!result.ok) {
         if (result.code === "owner_only") return refuse(c, "owner_only");

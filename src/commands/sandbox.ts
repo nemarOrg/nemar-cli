@@ -11,12 +11,14 @@ import chalk from "chalk";
 import { Command } from "commander";
 import ora from "ora";
 import { formatBytesCli } from "../../shared/bytes.js";
+import { requireSignedIn } from "../lib/admin-command.js";
 import { completeSandbox, getSandboxStatus, resetSandbox } from "../lib/api/auth.js";
 import { requestUploadCredentials } from "../lib/api/data.js";
 import { createDataset, finalizeDataset } from "../lib/api/datasets.js";
 import { ApiError } from "../lib/api/errors.js";
 import { SANDBOX_ATTESTATION } from "../lib/attestation.js";
-import { deleteConfig, getConfig, isAuthenticated, setConfig } from "../lib/config.js";
+import { printAnnexBranchRefused, printStepFailure } from "../lib/cli-output.js";
+import { deleteConfig, getConfig, setConfig } from "../lib/config.js";
 import {
   type ConfirmOptions,
   NO_DESCRIPTION,
@@ -25,6 +27,7 @@ import {
   YES_OPTION,
   confirm,
 } from "../lib/confirm.js";
+import { markReportedExit } from "../lib/debug-log.js";
 import { pushToGitHub, saveDataset } from "../lib/git-annex/clone-push.js";
 import {
   acceptGitHubInvitation,
@@ -46,6 +49,7 @@ import {
   generateSandboxDataset,
   getSandboxDatasetSize,
 } from "../lib/sandbox.js";
+import { credentialsReceivedLine } from "../lib/upload/s3-copy-session.js";
 import { setVerbose } from "../lib/verbose.js";
 
 export const sandboxCommand = new Command("sandbox")
@@ -101,6 +105,56 @@ export async function saveAndPush(
   return { ok: true, ...(pushed.warning ? { warning: pushed.warning } : {}) };
 }
 
+/**
+ * The training's push step: save, push, and say how it went. True only when `main` AND the
+ * git-annex branch reached GitHub. A refused git-annex branch fails the step as it fails
+ * `nemar dataset upload` (#2919): the data is in S3 and the pointers are on `main`, but nothing
+ * on GitHub says where the data is, so no clone can get it and training has not shown that the
+ * setup works. A failed step sets exit code 1; the caller cleans up and stops.
+ */
+export async function pushSandboxStep(
+  datasetPath: string,
+  author: { name: string; email: string } | undefined,
+  expectedRemotes: ExpectedRemotes,
+): Promise<boolean> {
+  const pushSpinner = ora("Saving and pushing...").start();
+  // Unmarked, as the upload's push step is: the exit hook's "--debug" hint stays on every one.
+  const failed = (): false => {
+    process.exitCode = 1;
+    return false;
+  };
+  let published: SaveAndPushResult;
+  try {
+    published = await saveAndPush(
+      datasetPath,
+      "Initial sandbox training upload",
+      author,
+      expectedRemotes,
+    );
+  } catch (error) {
+    printStepFailure(pushSpinner, "Failed to save and push", error);
+    return failed();
+  }
+  if (!published.ok) {
+    printStepFailure(
+      pushSpinner,
+      published.step === "save" ? "Failed to save the dataset" : "Failed to push to GitHub",
+      published.error,
+    );
+    return failed();
+  }
+  if (published.warning) {
+    printAnnexBranchRefused(
+      pushSpinner,
+      published.warning,
+      "Re-run 'nemar sandbox'; it starts the training again with a new sandbox dataset.",
+    );
+    return failed();
+  }
+  pushSpinner.succeed("Pushed to GitHub");
+  return true;
+}
+
 async function sandboxAction(): Promise<void> {
   // optsWithGlobals: `nemar sandbox -v` sets this command's own --verbose, and
   // `nemar --verbose sandbox` sets the root's (the root reads its options only
@@ -119,11 +173,7 @@ async function sandboxAction(): Promise<void> {
   console.log();
 
   // Step 1: Check authentication
-  if (!isAuthenticated()) {
-    console.log(chalk.red("Not authenticated"));
-    console.log(chalk.dim("Run 'nemar auth login' first"));
-    return;
-  }
+  if (!requireSignedIn()) return;
 
   // Step 2: Check if already completed. The local flag is a CACHE of a fact
   // the account carries (#1274), so a miss asks the backend instead of walking
@@ -165,6 +215,9 @@ async function sandboxAction(): Promise<void> {
     if (prereqs.errors.some((e) => e.includes("GitHub"))) {
       console.log(chalk.dim("    Run 'gh auth login' to authenticate with GitHub"));
     }
+    // Training did not run: exit 1, and the lines above already say what to install or do.
+    process.exitCode = 1;
+    markReportedExit();
     return;
   }
   prereqSpinner.succeed("All prerequisites met");
@@ -175,6 +228,9 @@ async function sandboxAction(): Promise<void> {
 
   if (!ghAuth.authenticated) {
     ghSpinner.fail("GitHub CLI not authenticated");
+    // Training did not run: exit 1, and the lines below say what to do.
+    process.exitCode = 1;
+    markReportedExit();
     console.log(chalk.red(`  ${ghAuth.error}`));
     console.log();
     console.log("GitHub CLI is required for sandbox training. Install and authenticate:");
@@ -219,6 +275,7 @@ async function sandboxAction(): Promise<void> {
   } catch (error) {
     genSpinner.fail("Failed to generate test dataset");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
+    process.exitCode = 1;
     return;
   }
 
@@ -270,6 +327,7 @@ async function sandboxAction(): Promise<void> {
       console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
     }
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -288,6 +346,7 @@ async function sandboxAction(): Promise<void> {
     console.log();
     console.log("This may indicate a backend issue. Please contact support.");
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -329,6 +388,7 @@ async function sandboxAction(): Promise<void> {
     initSpinner.fail("Failed to initialize repository");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -339,11 +399,12 @@ async function sandboxAction(): Promise<void> {
   let credsResponse: Awaited<ReturnType<typeof requestUploadCredentials>>;
   try {
     credsResponse = await requestUploadCredentials(datasetId);
-    credsSpinner.succeed("Upload credentials received");
+    credsSpinner.succeed(credentialsReceivedLine("Upload", credsResponse.credentials.expiration));
   } catch (error) {
     credsSpinner.fail("Could not get upload credentials");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -363,6 +424,7 @@ async function sandboxAction(): Promise<void> {
     console.log(chalk.red(`  ${remoteResult.error}`));
     console.log(chalk.dim("  Re-run with --verbose to see git-annex output."));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
   remoteSpinner.succeed("S3 remote configured");
@@ -374,6 +436,7 @@ async function sandboxAction(): Promise<void> {
     console.log(chalk.red(`  ${addResult.error}`));
     console.log(chalk.dim("  Re-run with --verbose to see git-annex output."));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
   addSpinner.succeed("Data files tracked by git-annex");
@@ -389,41 +452,16 @@ async function sandboxAction(): Promise<void> {
     console.log(chalk.red(`  ${uploadResult.error}`));
     console.log(chalk.dim("  Re-run with --verbose to see git-annex output."));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
   uploadSpinner.succeed(`Uploaded ${uploadResult.filesCopied} data file(s) to S3`);
 
-  // Step 8: Save and push to GitHub
+  // Step 8: Save and push to GitHub. The push vouches only for the nemar-s3 configured above,
+  // should git-annex 10.20261113 or later hold it unverified (#2675); one initialized here never is.
   console.log();
   console.log(chalk.bold("Step 6/6: Pushing to GitHub..."));
-  const pushSpinner = ora("Saving and pushing...").start();
-
-  try {
-    // The push vouches only for the nemar-s3 configured above, should git-annex 10.20261113 or
-    // later hold it unverified (#2675); one initialized here never is.
-    const published = await saveAndPush(
-      datasetPath,
-      "Initial sandbox training upload",
-      author,
-      expectedFromS3Config(remoteConfig),
-    );
-    if (!published.ok) {
-      pushSpinner.fail(
-        published.step === "save" ? "Failed to save the dataset" : "Failed to push to GitHub",
-      );
-      console.log(chalk.red(`  ${published.error}`));
-      cleanupSandboxDataset(datasetPath);
-      return;
-    }
-    if (published.warning) {
-      pushSpinner.warn("Pushed to GitHub (with warning)");
-      console.log(chalk.yellow(`  ${published.warning}`));
-    } else {
-      pushSpinner.succeed("Pushed to GitHub");
-    }
-  } catch (error) {
-    pushSpinner.fail("Failed to save and push");
-    console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
+  if (!(await pushSandboxStep(datasetPath, author, expectedFromS3Config(remoteConfig)))) {
     cleanupSandboxDataset(datasetPath);
     return;
   }
@@ -444,6 +482,7 @@ async function sandboxAction(): Promise<void> {
     finalizeSpinner.fail("Failed to finalize");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
     cleanupSandboxDataset(datasetPath);
+    process.exitCode = 1;
     return;
   }
 
@@ -469,11 +508,7 @@ sandboxCommand
   .description("Check sandbox training completion status")
   .option("--refresh", "Fetch latest status from server")
   .action(async (options: { refresh?: boolean }) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Not authenticated"));
-      console.log(chalk.dim("Run 'nemar auth login' first"));
-      return;
-    }
+    if (!requireSignedIn()) return;
 
     if (options.refresh) {
       // Fetch from server
@@ -529,11 +564,7 @@ sandboxCommand
   .option(YES_OPTION, YES_DESCRIPTION)
   .option(NO_OPTION, NO_DESCRIPTION)
   .action(async (options: ConfirmOptions) => {
-    if (!isAuthenticated()) {
-      console.log(chalk.red("Not authenticated"));
-      console.log(chalk.dim("Run 'nemar auth login' first"));
-      return;
-    }
+    if (!requireSignedIn()) return;
 
     const localConfig = getConfig();
     if (!localConfig.sandboxCompleted) {

@@ -25,13 +25,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 import { DataHostStandin, patternBytes } from "./helpers/data-host-standin";
 import { type EgressSpy, startEgressSpy } from "./helpers/egress-spy";
 import { gitAnnexGate } from "./helpers/git-annex-gate";
@@ -63,22 +62,6 @@ async function run(
     new Response(proc.stderr).text(),
   ]);
   return { stdout, stderr, code: await proc.exited };
-}
-
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    try {
-      chmodSync(full, st.isDirectory() ? 0o755 : 0o644);
-    } catch {}
-    if (st.isDirectory()) chmodTreeWritable(full);
-  }
 }
 
 describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end to end", () => {

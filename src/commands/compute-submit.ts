@@ -365,7 +365,7 @@ export const submitCommand = new Command("submit")
         printDryRun(prepared, json);
         return;
       }
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       await send(prepared, o, json);
     },
   );
@@ -505,7 +505,12 @@ async function waitAndReport(
   let latest: ComputeUserJobResponse | null = null;
   const outcome = await waitForJob({
     fetchJob: async (signal) => {
-      const read = await getMyComputeJob(jobId, { signal, timeoutMs: READ_TIMEOUT_MS });
+      // Sent once: waitForJob already waits out Retry-After in its own loop.
+      const read = await getMyComputeJob(jobId, {
+        signal,
+        timeoutMs: READ_TIMEOUT_MS,
+        retryTransient: false,
+      });
       latest = read;
       return read;
     },

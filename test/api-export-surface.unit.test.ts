@@ -30,8 +30,21 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const MODULE_EXPORTS: Record<string, string[]> = {
-  errors: ["ApiError", "MaintenanceError", "errorDetail", "isRouteNotFound"],
-  client: ["API_URL_OVERRIDE_ENV", "IS_DEV_BUILD", "checkHealth", "getApiUrl", "request"],
+  errors: [
+    "ApiError",
+    "MaintenanceError",
+    "NotAuthenticatedError",
+    "errorDetail",
+    "isRouteNotFound",
+  ],
+  client: [
+    "API_URL_OVERRIDE_ENV",
+    "IS_DEV_BUILD",
+    "checkHealth",
+    "getApiUrl",
+    "request",
+    "setTransientRetrySleepForTests",
+  ],
   auth: [
     "checkGitHubUsername",
     "checkOrcidName",
@@ -78,6 +91,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "listDatasets",
     "listManifestVersions",
     "recordDepositAttestation",
+    "removeCollaborator",
     "requestDatasetAccess",
     "resolveSourceId",
     "searchDatasets",
@@ -126,6 +140,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "availabilityReport",
     "availabilityReportSweep",
     "availabilityReportSweepReset",
+    "availabilitySummarySweep",
     "backfillUsernames",
     "bulkDeleteDatasets",
     "changeUserRole",
@@ -156,6 +171,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "getLicenseLineage",
     "getMailAvailability",
     "getMailTicket",
+    "getMeshStatus",
     "getNeurobagelStatus",
     "getPrReview",
     "getPrReviewAuthor",
@@ -168,6 +184,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "importDataset",
     "importIssueTriage",
     "importWeeklySummary",
+    "listIamCleanup",
     "listKeysFor",
     "listMailBlocklist",
     "listMailQueues",
@@ -177,10 +194,14 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "markMailTicketSpam",
     "neurobagelRegenerate",
     "neurobagelVerify",
+    "postMeshSyncStep",
     "publishVersionDoi",
     "publishZarrCatalog",
     "putMailAvailability",
     "putMailQueue",
+    "readRevokeFailure",
+    "reconcileCollaborators",
+    "recordDispatchLease",
     "recordingStatsSweep",
     "recordingStatsSweepReset",
     "reindexBulk",
@@ -190,6 +211,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "replyToMailTicket",
     "reprocessMail",
     "resetTestDataset",
+    "resolveIamCleanup",
     "restoreDataset",
     "retryImport",
     "revalidateDataset",
@@ -315,7 +337,9 @@ const MODULE_EXPORTS: Record<string, string[]> = {
 };
 
 /** Exported only for sibling api/* modules; never part of the CLI surface. */
-const INTERNAL_WIRING = ["request"];
+// `setTransientRetrySleepForTests` is a test seam (#1995): the wait before request() retries a
+// transient 503, replaced so no test sleeps on the wall clock. Not CLI surface.
+const INTERNAL_WIRING = ["request", "setTransientRetrySleepForTests"];
 
 /**
  * CLI-facing symbols added to lib/api/* AFTER the #908 split.
@@ -332,6 +356,11 @@ const INTERNAL_WIRING = ["request"];
  * protection every other symbol has.
  */
 const POST_SPLIT_ADDITIONS = [
+  "reconcileCollaborators", // #2196: POST /admin/collaborators/reconcile (`admin users collaborations`)
+  "listIamCleanup", // #1267: GET /admin/users/iam-cleanup (`admin users iam-cleanup`)
+  "resolveIamCleanup", // #1267: POST /admin/users/iam-cleanup/:id/resolve (owner only)
+  "removeCollaborator", // #2196: DELETE /datasets/:id/collaborators/:username (`dataset uninvite`)
+  "recordDispatchLease", // epic #2713, ADR 0158: POST /admin/imports/dispatch-lease
   "restorePublication", // epic #2182 card B5: POST /admin/publish/:id/restore (ADR 0139)
   "recordLicensePermission", // epic #2182 card B6: POST /admin/publish/:id/license-permission (ADR 0139)
   "recordDepositAttestation", // epic #1610 phase 3, ADR 0087: PUT /datasets/:id/attestation
@@ -340,6 +369,7 @@ const POST_SPLIT_ADDITIONS = [
   "NOTICE_LEVELS", // #1025, notice level vocabulary
   "approveUserById", // #1012, id-keyed approve for web/ORCID accounts
   "revokeUserById", // #1274, ADR 0040: id-keyed revoke, the approve twin's eraser
+  "readRevokeFailure", // #2929: what a refused revoke left, read from its 500 body
   "verifyUserById", // ADR 0103: owner force verify, POST /admin/users/by-id/:id/verify
   "backfillUsernames", // #1253, epic #1250: POST /admin/users/backfill-usernames
   "checkOrcidName", // #1255, epic #1250: GET /auth/orcid-name pre-signup lookup
@@ -506,6 +536,10 @@ const POST_SPLIT_ADDITIONS = [
   "lockS3Objects", // #1912 phase 6f: POST /admin/datasets/:id/s3-lock with an explicit list
   "OBJECTS_PER_EXPLICIT_LOCK", // #1912 phase 6f: the explicit lock's batch size
   "API_URL_OVERRIDE_ENV", // #2144: the API URL override variable, named once for the Zarr engine's allowlist
+  "getMeshStatus", // epic #2731: GET /admin/mesh, `nemar admin mesh status`
+  "postMeshSyncStep", // epic #2731: POST /admin/mesh/sync, `nemar admin mesh sync`
+  "NotAuthenticatedError", // #2968: the client's refusal when no key is stored, so the shared error report sends it to standard error
+  "availabilitySummarySweep", // epic #2713 seam review: ?summary-passes=N, `nemar admin fleet sweep availability --all --summaries`
 ];
 
 /**

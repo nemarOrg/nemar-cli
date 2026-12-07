@@ -44,6 +44,7 @@ import {
   objectPath,
   planArgs,
   readJson,
+  readPatches,
   rebindPatches,
   removeTempDirs,
   runScrub,
@@ -51,7 +52,9 @@ import {
   seedObject,
   sha256,
   tempDir,
+  withEdfPatch,
   withFields,
+  withoutPatch,
   writeHashes,
   writeJson,
 } from "./support";
@@ -451,9 +454,7 @@ describe("assemble", () => {
       await refuse("hashes.json-missing");
 
       writeJson(dir, "hashes.json", good);
-      const patches = readJson<Record<string, string>>(dir, "patches.json");
-      const { [a.oldKey]: _dropped, ...rest } = patches;
-      writeJson(dir, "patches.json", rest);
+      writeJson(dir, "patches.json", withoutPatch(readPatches(dir), a.oldKey));
       // A patches.json the plan does not name is refused before anything is read from it.
       expectStopped(await run(standin, assembleArgs(dir)), 3, "patches-stale");
       // Named by the plan, and still short of a key that needs a scrub.
@@ -489,7 +490,7 @@ describe("assemble: a hash is good only for the patch it was computed for", () =
     async (standin) => {
       const [a, b] = [fixtureA(), fixtureB()];
       const dir = await planned(standin, [a, b]);
-      const patches = readJson<Record<string, string>>(dir, "patches.json");
+      const patches = readPatches(dir);
       const hashes = readJson<HashesFile>(dir, "hashes.json");
 
       // patches.json now holds another scrub for A; hashes.json is still bound to the first.
@@ -499,7 +500,7 @@ describe("assemble: a hash is good only for the patch it was computed for", () =
           256,
         ),
       );
-      writeJson(dir, "patches.json", { ...patches, [a.oldKey]: other.toString("hex") });
+      writeJson(dir, "patches.json", withEdfPatch(patches, a.oldKey, other));
       rebindPatches(dir); // as the re-plan that wrote it would have
       for (const flag of [[], ["--execute"]]) {
         const r = await run(standin, ["assemble", "--dir", dir, ...flag]);

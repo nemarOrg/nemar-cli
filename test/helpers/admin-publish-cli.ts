@@ -48,6 +48,7 @@ import {
   type FakeResendOptions,
   withFakeResend,
 } from "../../backend/test/helpers/resend";
+import { assertLoopbackApi } from "./loopback-api";
 
 /** How long a command driven on a terminal may keep running once its driver has finished. */
 const EXIT_WAIT_MS = 20_000;
@@ -507,6 +508,7 @@ export function startPublishCli(): PublishCli {
     };
     const clean: Record<string, string> = {};
     for (const [k, v] of Object.entries(childEnv)) if (v !== undefined) clean[k] = v;
+    assertLoopbackApi(clean, "admin-publish-cli");
     if (opts.terminal) return runOnTerminal(args, clean, opts.terminal, opts.pipeStdout === true);
     const proc = spawn({
       cmd: [process.execPath, "run", CLI_ENTRY, ...args],

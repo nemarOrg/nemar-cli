@@ -81,6 +81,12 @@ The nemarDatasets/.github `approve-publication.yml` no longer probes `nemar admi
 Of the three callers the previous paragraph names, two still use `repo`: the website's publication queue and the docs.nemar.org pages.
 The alias may be removed once those two name `dataset`.
 
+## Amendment 2026-12-06: `users` is over the cap too
+
+The owner decided on 2026-12-06 that `users` may hold more than twelve visible children.
+It holds fourteen with `collaborations` (one account's collaborator grants on GitHub) and `iam-cleanup` (deferred IAM cleanups), kept with the other account commands because that is where an operator looks for them.
+It joins the exceptions of the amendment of 2026-11-23, and `test/admin-write-flag.unit.test.ts` lists it.
+
 ## Receipts
 
 - Owner decisions of 2026-11-21 on the admin tree.

@@ -4,8 +4,8 @@
  * pointed at an isolated temp dir (the config module resolves the dir lazily
  * per call, issue #489), and NO_COLOR=1 so chalk output is plain text.
  *
- * requireAuth must stay byte-compatible with the 14 inline guards it
- * replaced in commands/dataset.ts: two exact lines, exit code 1.
+ * requireAuth says what requireSignedIn says (the one wording of "nobody is
+ * signed in", src/lib/admin-command.ts) and exits 1 at once.
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -41,7 +41,7 @@ function runHarness(harnessSource: string, configDir: string) {
 }
 
 describe("requireAuth", () => {
-  test("unauthenticated: prints the exact two-line error and exits 1", () => {
+  test("unauthenticated: prints requireSignedIn's two lines on standard error and exits 1", () => {
     const configDir = mkdtempSync(join(tmpdir(), "nemar-cfg-empty-"));
     const result = runHarness(
       [
@@ -55,8 +55,9 @@ describe("requireAuth", () => {
     rmSync(configDir, { recursive: true, force: true });
 
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toBe("Error: Not authenticated\nRun 'nemar auth login' first\n");
-    expect(result.stdout).not.toContain("PASSED_GUARD");
+    // Standard error in every mode, so `nemar ... > file` never writes it into the file (#2923).
+    expect(result.stderr).toBe("Error: Not authenticated\n  Run 'nemar auth login' first\n");
+    expect(result.stdout).toBe("");
   });
 
   test("authenticated (real config store with apiKey): continues, exit 0", () => {

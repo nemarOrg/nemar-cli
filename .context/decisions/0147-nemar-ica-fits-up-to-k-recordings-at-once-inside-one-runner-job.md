@@ -71,3 +71,35 @@ K, the most fits at once, is 5: throughput still rose at 5, and nothing above 5 
 
 - nemarOrg/nemar-process#121 (the recipe change) and nemar-process 0.1.4, whose `docs/recipes.md` section "Recordings at once" states the rule, the limit, the events and the run facts.
 - `shared/compute-recipes.ts`, the `nemar-ica` entry: `cores` 6 (card R0's revision of the first 10, five workers and the command's process), `memoryMb` 13312 (card SZ's revision of the first 16384) and `minutes` 840, with the arithmetic above, `gpus` 1.
+
+## Amendment 2026-12-05 (nemarOrg/nemar-process#170): `memoryMb` is 16384 MiB, because the job's memory limit now sets the width
+
+Nothing above is rewritten.
+Where the text above gives `memoryMb` as 13312 MiB (Consequences and Receipts), the value in force from this amendment is 16384 MiB.
+K, `cores` (6), `minutes` (840), `gpus` (1) and every decision stand.
+
+**What changed in the recipe.**
+From nemarOrg/nemar-process#170 a `nemar-ica` job also bounds how many recordings it fits at once by its memory limit, beside decision 2's GPU rule.
+One fit is estimated at `H = ceil(1.25 * (1521 + 88 * channel_samples / 2^20))` MiB, where `channel_samples` is the recording's channels times its samples and 1521 MiB is one fit's base, measured on 2026-12-05 on a workstation with a 24 GiB GPU.
+The job itself is counted at 256 MiB, so a width w needs `256 + w * H` MiB of the limit.
+
+**The canary's arithmetic.**
+The canary dataset's largest recording has 8,654,250 channel-samples: `88 * 8654250 / 2^20` = 726.3, so `H = ceil(1.25 * 2247.3)` = 2810 MiB.
+Five fits need `256 + 5 * 2810` = 14306 MiB, and four need 11496 MiB.
+At 13312 MiB the width is therefore 4, which is `ceil(240 / 4)` = 60 slots and, by the time rule above, `need = ceil((1.5 * 60 * 646.1 + 600) / 60)` = 980 minutes, over the 840 the recipe allows.
+At 16384 MiB the width is 5, with 2078 MiB to spare, the slots are 48 and the need is the 786 minutes that 840 was sized for.
+
+**Why this is a different rule from card SZ's.**
+Card SZ sized the limit from what a job was measured to use (1.5 times an 8240 MiB peak).
+The recipe's estimate is deliberately above that measurement, and it is the estimate that now decides the width, so the limit is sized to admit width 5 by the estimate.
+The measured peaks above are unchanged and stay well under 16384 MiB.
+
+**Consequences.**
+
+- `memoryMb` is a job-specification value: no recipe version, image, launch specification, fixture or derivative key moves.
+- A claim is bounded by the registration's memory, so a GPU registration of 13312 MB is never offered a `nemar-ica` job dispatched after this change; such a job waits unclaimed.
+  Every registration that holds `nemar-ica` is registered again with at least 16384 MB, as the Consequences above already require of a revised `memoryMb`.
+- A job dispatched before the change keeps the 13312 MB written on its row.
+- `memoryMb` is recipe-wide, so it is also what a BIDS job on Tapis would ask `gpu-shared` for; the charge is unchanged, since one GPU unit covers up to 94208 MB, and Tapis is parked.
+- The value is sized for the canary's largest recording.
+  A dataset whose largest recording gives `256 + 5 * H` above 16384 MiB (more than about 12.6 million channel-samples) runs narrower than 5, and its time is checked against `minutes` before it is dispatched.

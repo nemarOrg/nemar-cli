@@ -51,6 +51,7 @@ import { UNCOPIED_TERMINAL_SQL } from "../src/services/compute-lifecycle";
 import { RUNNER_TERMINAL_TRANSITION_SQL } from "../src/services/compute-lifecycle";
 import {
   dispatchPipelineJob,
+  pipelineDryRun,
   poolOfRecipe,
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
@@ -70,6 +71,7 @@ import {
 } from "../src/services/compute-runners";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { COMPUTE_KEYS, seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE_DIGEST,
@@ -139,7 +141,7 @@ beforeEach(async () => {
   ids = await seedComputeUsers(fx.harness.db);
   env = fx.env({ ENVIRONMENT: "development", COMPUTE_RUNNERS_ENABLED: "1", API_BASE_URL: base });
   await seedPipelinesAccount(env);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   server?.stop(true);
@@ -1568,7 +1570,7 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
     return r.jobId;
   }
 
-  test("a GPU runner of poolOfRecipe(nemar-ica) claims it, with the CUDA image, one GPU, 13312 MB and no ICA option (MUTATION: gpus 0; an --ica-max-iter argument)", async () => {
+  test("a GPU runner of poolOfRecipe(nemar-ica) claims it, with the CUDA image, one GPU, 16384 MB and no ICA option (MUTATION: gpus 0; an --ica-max-iter argument)", async () => {
     const e = { ...env, COMPUTE_RUNTIME_IMAGE: CUDA_REF };
     const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
     expect(poolOfRecipe(ica)).toBe("gpu");
@@ -1581,7 +1583,7 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
       memory_mb: number;
     })[];
     expect(jobs.map((j) => [j.id, j.memory_mb, j.image.digest])).toEqual([
-      [jobId, 13312, CUDA_DIGEST],
+      [jobId, 16384, CUDA_DIGEST],
     ]);
     const decoded = decodeLaunchSpecEnv((jobs[0] as Claimed).launch_spec_env);
     if (!decoded.ok) throw new Error(`no specification: ${decoded.reason}`);
@@ -1645,6 +1647,7 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
       memory_mb: ica.memoryMb as number,
       gpus: ica.gpus,
     };
+    // This is the rule by which a registration at the earlier 13,312 MB is never offered the job, so GPU runners are re-registered at 16,384 MB or more.
     const short = await runner(e, { ...shape, memory_mb: shape.memory_mb - 1 });
     const jobId = await dispatchIca(e);
     expect(RunnerClaimResponseSchema.parse((await claim(short, 1)).body).jobs).toHaveLength(0);
@@ -2493,5 +2496,115 @@ describe("a waiting job that can never be claimed does not hold a slot", () => {
     const res = await admin("GET", "/compute/status");
     expect(res.body.attention).toMatchObject({ runner_waiting_stale: 1 });
     expect(ComputeStatusResponseSchema.safeParse(res.body).success).toBe(true);
+  });
+});
+
+// --- A floor job's memory, sized from its dataset (ADR 0163) ------------------------------------------------------
+
+describe("a floor job's memory is sized from its dataset's serving index (ADR 0163)", () => {
+  /** An index of `n` stores of 64 channels by 75,000 samples: one worker 824 MiB, three at once 3072 granted. */
+  const smallIndex = (n: number, over: Record<string, unknown> = {}) => ({
+    source_commit: COMMIT,
+    store_count: n,
+    stores: Array.from({ length: n }, (_, i) => ({
+      path: `sub-${i}/eeg/sub-${i}_task-rest_eeg.set`,
+      zarr: `sub-${i}/eeg/sub-${i}_task-rest_eeg.zarr`,
+      groups: [
+        {
+          name: "eeg_250hz",
+          modality: "EEG",
+          rate: 250,
+          n_channels: 64,
+          n_samples: 75_000,
+          ...over,
+        },
+      ],
+    })),
+  });
+
+  /** A dataset whose index lists `index`'s stores. */
+  async function sizedDataset(index: Record<string, unknown>): Promise<string> {
+    const id = await dataset();
+    github.index(id, index);
+    return id;
+  }
+
+  test("the job row, the claim's answer and the dry run carry the sized figure (MUTATION: grant the registry's figure)", async () => {
+    const id = await sizedDataset(smallIndex(3));
+    const dry = await pipelineDryRun(env, {
+      recipe: "nemar-floor",
+      datasetId: id,
+      executor: "runner",
+    });
+    expect(dry).toMatchObject({
+      ok: true,
+      would_dispatch: [
+        { dataset_id: id, version: "v1.0.0", memory_mb: 3072, memory_basis: "sized" },
+      ],
+    });
+    const jobId = await dispatch(env, id);
+    expect(await row(jobId)).toMatchObject({ memory_mb: 3072, cores_per_node: 4 });
+    const spec = JSON.parse(
+      await ((await fx.harness.records.get(recordKey(jobId, "spec.json"))) as R2ObjectBody).text(),
+    );
+    expect(spec.memory_mb).toBe(3072);
+    const entry = (await claimOne(await runner())) as Claimed & { memory_mb: number };
+    expect([entry.id, entry.memory_mb]).toEqual([jobId, 3072]);
+  });
+
+  test("the claim holds the sized figure against the registration: 8192 MB admits two jobs of 3072 and not a third, and no job of the registry's 16384 (MUTATION: hold the registry's figure)", async () => {
+    const r = await runner(env, { memory_mb: 8192 });
+    const wanted = [
+      await dispatch(env, await sizedDataset(smallIndex(3))),
+      await dispatch(env, await sizedDataset(smallIndex(3))),
+      await dispatch(env, await sizedDataset(smallIndex(3))),
+    ];
+    for (const [i, id] of wanted.entries()) await age(id, "created_at", `-${3 - i} minutes`);
+    const first = RunnerClaimResponseSchema.parse((await claim(r, 3)).body)
+      .jobs as unknown as Claimed[];
+    expect(first.map((j) => j.id)).toEqual(wanted.slice(0, 2));
+    expect(RunnerClaimResponseSchema.parse((await claim(r, 3)).body).jobs).toHaveLength(0);
+    // A dataset whose index lists no stores is granted the registry's figure, which this runner cannot hold at all.
+    const other = await runner(env, { memory_mb: 8192 });
+    const unsized = await dispatch();
+    expect((await row(unsized)).memory_mb).toBe(16384);
+    const answered = RunnerClaimResponseSchema.parse((await claim(other, 3)).body)
+      .jobs as unknown as Claimed[];
+    expect(answered.map((j) => j.id)).toEqual([wanted[2]]);
+  });
+
+  test("an index that does not state a store's size gives the registry's figure, in the row and the dry run (MUTATION: size from the stores that are known)", async () => {
+    const id = await sizedDataset(smallIndex(3, { n_samples: null }));
+    const dry = await pipelineDryRun(env, {
+      recipe: "nemar-floor",
+      datasetId: id,
+      executor: "runner",
+    });
+    expect(dry).toMatchObject({
+      would_dispatch: [{ dataset_id: id, memory_mb: 16384, memory_basis: "registry" }],
+    });
+    expect((await row(await dispatch(env, id))).memory_mb).toBe(16384);
+  });
+
+  test("a sized job whose records never landed is replayed with the same figure, so its digest matches (MUTATION: drop the sizes from the rebuilt specification)", async () => {
+    const bad = fx.env({
+      ENVIRONMENT: "development",
+      COMPUTE_RUNNERS_ENABLED: "1",
+      API_BASE_URL: base,
+      COMPUTE_RECORDS: failing(2),
+    });
+    const id = await sizedDataset(smallIndex(3));
+    const made = await dispatchPipelineJob(bad, {
+      recipe: "nemar-floor",
+      datasetId: id,
+      actor: { kind: "admin", userId: ids.admin },
+      executor: "runner",
+    });
+    expect(made.ok && made.recordsWritten).toBe(false);
+    const jobId = (made as { jobId: string }).jobId;
+    expect((await row(jobId)).memory_mb).toBe(3072);
+    await age(jobId, "created_at", "-6 minutes");
+    expect((await sweepRunnerLeases(env)).replayed).toBe(1);
+    expect((await row(jobId)).records_written_at).not.toBeNull();
   });
 });

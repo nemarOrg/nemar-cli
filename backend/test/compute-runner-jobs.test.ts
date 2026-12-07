@@ -120,6 +120,7 @@ import {
   seedComputeUsers,
 } from "./helpers/compute-app";
 import { endedJob } from "./helpers/compute-ended";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE_DIGEST,
@@ -167,7 +168,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   // Miniflare's D1 is never reset; this file empties the jobs table so every case reads absolute numbers.
   await (fx.harness.d1 as D1Database).prepare("DELETE FROM compute_jobs").run();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();
@@ -377,7 +378,7 @@ describe("the recipe registry", () => {
     const r = findRecipe("nemar-floor");
     expect(r).toMatchObject({
       name: "nemar-floor",
-      version: "1.0.0-b3",
+      version: "1.0.0-b5",
       engine: "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
       partition: "shared",
       nodes: 1,
@@ -402,11 +403,11 @@ describe("the recipe registry", () => {
     expect(r?.memoryMb).toBeLessThanOrEqual(QUEUE_MAX_MEMORY_MB.shared);
   });
 
-  test("nemar-ica reads BIDS on Tapis and Zarr on a runner, sized at 6 cores and 13312 MB with one GPU (MUTATION: leave runner out of nemar-ica; cores back to 10)", () => {
+  test("nemar-ica reads BIDS on Tapis and Zarr on a runner, sized at 6 cores and 16384 MB with one GPU (MUTATION: leave runner out of nemar-ica; cores back to 10)", () => {
     const r = findRecipe("nemar-ica");
     expect([...(r?.inputs ?? [])]).toEqual(["bids", "zarr"]);
     expect([...(r?.executors ?? [])]).toEqual(["tapis", "runner"]);
-    expect([r?.cores, r?.memoryMb, r?.gpus]).toEqual([6, 13312, 1]);
+    expect([r?.cores, r?.memoryMb, r?.gpus]).toEqual([6, 16384, 1]);
     expect(r?.memoryMb).toBeLessThanOrEqual(
       QUEUE_MAX_MEMORY_MB[r?.partition as keyof typeof QUEUE_MAX_MEMORY_MB],
     );

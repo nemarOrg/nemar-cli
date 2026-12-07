@@ -165,7 +165,7 @@ runnersCommand
   .addHelpText("after", REGISTER_HELP)
   .action(async (name: string, o: RegisterOptions) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const candidate = {
       name,
       pool: o.pool,
@@ -215,7 +215,7 @@ runnersCommand
   .addHelpText("after", LIST_HELP)
   .action(async (o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     try {
       const res = await listComputeRunners();
       if (json) {
@@ -245,7 +245,7 @@ runnersCommand
   .addHelpText("after", REVOKE_HELP)
   .action(async (id: string, o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (!RUNNER_ID_RE.test(id)) {
       failMessage(`"${id}" is not a runner id (rnr_ and 24 lowercase hex digits).`, {
         json,
@@ -278,7 +278,7 @@ runnersCommand
   .addHelpText("after", USAGE_HELP)
   .action(async (o: { from: string; to: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (!DATE_RE.test(o.from) || !DATE_RE.test(o.to)) {
       failMessage("--from and --to are dates, YYYY-MM-DD.", { json, answered: true });
       return;

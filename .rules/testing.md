@@ -131,6 +131,12 @@ CI-only checks (for example container tests that need Linux) are watched by the 
 A test run left in a worktree by an earlier agent or an earlier round holds ports and files, and makes a gate fail or pass for the wrong reason.
 List them (`pgrep -fl "bun test"`), check where each one runs (`lsof -a -d cwd -p <pid>`), and stop only the ones whose working directory is your own worktree; another session's run is not yours to kill.
 
+## Flaky checks: one rerun, then the quarantine list
+
+A flaky check gets one rerun, then a quarantine list entry in [`.context/flake-quarantine.md`](../.context/flake-quarantine.md).
+Each entry names its evidence and the issue that fixes its class, and the pull request that reports a flake adds the entry.
+`test/flake-quarantine.unit.test.ts` fails a malformed row.
+
 ## Test Data Management
 - **Sample data:** Request from user or use production samples
 - **Test databases:** Use Docker containers or test instances

@@ -37,6 +37,7 @@ import {
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -68,7 +69,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 const floor = findRecipe("nemar-floor");
 if (!floor) throw new Error("no nemar-floor");

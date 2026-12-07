@@ -15,7 +15,7 @@
  *     [--require-scopes scope1,scope2] \
  *     [--warn-days 30] \
  *     [--fail-days 14] \
- *     [--issue 1321]
+ *     [--issue 1321] [--report-file <path>]
  *
  * <ENV_VAR_NAME> names the environment variable holding the token (e.g.
  * `GH_TOKEN`); the token itself is never taken as a CLI argument, so it
@@ -39,10 +39,12 @@
  * entry point, not the piece" rule (.rules/testing.md).
  */
 
+import { appendFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
 const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
 const DEFAULT_WARN_DAYS = 30;
+const REPORT_EXPIRING_MS = 30 * 86_400_000;
 
 export interface ProbeHeaders {
   /** Raw `x-oauth-scopes` header value, or null if the header was absent. */
@@ -237,12 +239,14 @@ interface CliArgs {
   warnDays: number;
   failDays: number | null;
   issue?: number;
+  reportFile?: string;
 }
 
 function usage(): string {
   return (
     "Usage: bun run scripts/ci/probe-github-token.ts <ENV_VAR_NAME> " +
-    "--owner <login> [--require-scopes a,b] [--warn-days N] [--fail-days N] [--issue N]"
+    "--owner <login> [--require-scopes a,b] [--warn-days N] [--fail-days N] [--issue N] " +
+    "[--report-file <path>]"
   );
 }
 
@@ -256,6 +260,7 @@ export function parseCliArgs(argv: string[]): CliArgs {
       "warn-days": { type: "string", default: String(DEFAULT_WARN_DAYS) },
       "fail-days": { type: "string" },
       issue: { type: "string" },
+      "report-file": { type: "string" },
     },
   });
 
@@ -295,7 +300,22 @@ export function parseCliArgs(argv: string[]): CliArgs {
     warnDays,
     failDays,
     issue,
+    reportFile: values["report-file"],
   };
+}
+
+function reportState(
+  status: ProbeStatus,
+  headers: ProbeHeaders,
+  expiresAt: Date | null,
+  now: Date,
+): "rejected" | "no_expiry" | "expired" | "expiring" | "ok" | null {
+  if (status === 401) return "rejected";
+  if (status !== 200) return null;
+  if (headers.expiration === null) return "no_expiry";
+  if (expiresAt === null) return null;
+  const remaining = expiresAt.getTime() - now.getTime();
+  return remaining < 0 ? "expired" : remaining <= REPORT_EXPIRING_MS ? "expiring" : "ok";
 }
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -364,6 +384,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const base = process.env.GITHUB_API_BASE_URL || DEFAULT_GITHUB_API_BASE;
   const { status, headers, body } = await fetchUser(base, token);
 
+  const now = new Date();
   const verdict = evaluateTokenStatus(status, headers, body, {
     secretName: args.envVarName,
     owner: args.owner,
@@ -371,10 +392,28 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     warnDays: args.warnDays,
     failDays: args.failDays,
     issue: args.issue,
+    now,
   });
 
   for (const line of verdict.lines) {
-    console.log(line);
+    console.log(line.replaceAll(token, "[redacted]"));
+  }
+
+  if (args.reportFile !== undefined) {
+    const state = reportState(status, headers, verdict.expiresAt, now);
+    if (state !== null) {
+      const row = {
+        label: args.envVarName,
+        state,
+        expires_at: verdict.expiresAt?.toISOString() ?? null,
+      };
+      try {
+        await appendFile(args.reportFile, `${JSON.stringify(row)}\n`);
+      } catch {
+        console.log("::error::Could not append the credential heartbeat report.");
+        return 1;
+      }
+    }
   }
 
   return verdict.ok ? 0 : 1;

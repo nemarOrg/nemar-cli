@@ -16,13 +16,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
-import {
-  FINALIZE_JOB_TIMEOUT_MS,
-  FINALIZE_RESERVE_MS,
-  MIN_SCREEN_WAIT_MS,
-  SCREEN_WAIT_MS,
-  screenWaitBudget,
-} from "../src/lib/import-publication";
 
 const wf = parse(
   readFileSync(
@@ -59,26 +52,15 @@ describe("onboard-openneuro workflow", () => {
     expect(copy.if).toContain("cancelled");
   });
 
-  test("finalize's wait for the identifier screen is cut to the job's own timeout (ADR 0089)", () => {
-    // The CLI cannot see the job's clock, so it carries the timeout as a constant and this pins
-    // the two together: raise the timeout and the constant must follow, which lets the full wait
-    // apply. A job killed by its timeout while it waits reports a failure for data in place.
-    expect(wf.jobs.finalize["timeout-minutes"]).toBe(FINALIZE_JOB_TIMEOUT_MS / 60_000);
-    // Started at once, the whole wait fits only if the job has room for it and the reserve.
-    expect(screenWaitBudget(0)).toBe(
-      Math.min(SCREEN_WAIT_MS, FINALIZE_JOB_TIMEOUT_MS - FINALIZE_RESERVE_MS),
-    );
-    // A slow run gets a shorter wait, never a negative or zero one, and never past the reserve.
-    expect(screenWaitBudget(40 * 60_000)).toBe(
-      FINALIZE_JOB_TIMEOUT_MS - FINALIZE_RESERVE_MS - 40 * 60_000,
-    );
-    expect(screenWaitBudget(10 * 60 * 60_000)).toBe(MIN_SCREEN_WAIT_MS);
-    for (const elapsed of [0, 10, 20, 30, 40, 50, 60].map((m) => m * 60_000)) {
-      const total = elapsed + screenWaitBudget(elapsed) + FINALIZE_RESERVE_MS;
-      if (screenWaitBudget(elapsed) > MIN_SCREEN_WAIT_MS) {
-        expect(total).toBeLessThanOrEqual(FINALIZE_JOB_TIMEOUT_MS);
-      }
-    }
+  test("finalize can report its tree check: its step carries the webhook token (ADR 0156)", () => {
+    // Finalize posts the size-checked tree check to the import-state callback, which takes the
+    // webhook token. Without it in the step's env the check is never recorded, and the server
+    // never publishes the import by itself.
+    const steps = (
+      wf.jobs.finalize as { steps?: { name?: string; env?: Record<string, string> }[] }
+    ).steps;
+    const step = steps?.find((s) => s.name === "Finalize import");
+    expect(step?.env?.NEMAR_WEBHOOK_TOKEN).toBe("${{ secrets.NEMAR_WEBHOOK_TOKEN }}");
   });
 
   test("finalize runs per-dataset even if a copy shard failed", () => {
@@ -104,6 +86,67 @@ describe("onboard-openneuro workflow", () => {
  * is run up to the line that would start the import, against the real CLI of this checkout, so it
  * agrees with whatever that CLI's help says.
  */
+describe("onboard-openneuro runs datasets in parallel, never one dataset twice (ADR 0158)", () => {
+  const doc = parse(
+    readFileSync(
+      join(import.meta.dir, "..", ".github/dataset-workflows/onboard-openneuro.yml"),
+      "utf-8",
+    ),
+  ) as {
+    concurrency: { group: string; "cancel-in-progress": boolean };
+    jobs: Record<string, { steps: { id?: string; env?: Record<string, string> }[] }>;
+  };
+
+  /**
+   * Evaluate the group the way Actions does for the one form it uses: literal text around one
+   * `${{ a || b }}` of property paths, where `||` yields the first truthy operand and a missing
+   * property is null. Anything else in the expression fails the test rather than being guessed at.
+   */
+  function groupFor(context: Record<string, unknown>): string {
+    const m = /^([^$]*)\$\{\{\s*(.+?)\s*\}\}$/.exec(doc.concurrency.group);
+    if (!m) throw new Error(`unexpected group shape: ${doc.concurrency.group}`);
+    const value = (m[2] as string)
+      .split("||")
+      .map((path) => path.trim())
+      .map((path) => {
+        if (!/^[a-z_]+(\.[a-z_]+)*$/.test(path)) throw new Error(`unexpected operand: ${path}`);
+        return path
+          .split(".")
+          .reduce<unknown>(
+            (at, key) =>
+              at !== null && typeof at === "object" ? (at as Record<string, unknown>)[key] : null,
+            context,
+          );
+      })
+      .find((v) => Boolean(v));
+    return `${m[1]}${value ?? ""}`;
+  }
+  const automatic = (ids: string) => ({
+    github: { ref: "refs/heads/main", event: { client_payload: { openneuro_ids: ids } } },
+    inputs: {},
+  });
+  const manual = (ids: string) => ({
+    github: { ref: "refs/heads/main", event: { inputs: { openneuro_ids: ids } } },
+    inputs: { openneuro_ids: ids },
+  });
+
+  test("the group is the id list, for a repository_dispatch and a workflow_dispatch alike", () => {
+    expect(groupFor(automatic("ds000001"))).toBe("onboard-openneuro-ds000001");
+    expect(groupFor(manual("ds000001,ds000002"))).toBe("onboard-openneuro-ds000001,ds000002");
+    // The same dataset by either trigger is one group: the second run waits for the first.
+    expect(groupFor(automatic("ds000001"))).toBe(groupFor(manual("ds000001")));
+    // Two datasets are two groups: they run at once, and neither cancels the other's pending run.
+    expect(groupFor(automatic("ds000001"))).not.toBe(groupFor(automatic("ds000002")));
+    expect(doc.concurrency.group).not.toContain("github.ref");
+    expect(doc.concurrency["cancel-in-progress"]).toBe(false);
+  });
+
+  test("the group reads the ids from where parse-ids reads them", () => {
+    const parseEnv = doc.jobs["parse-ids"]?.steps.find((step) => step.id === "parse")?.env;
+    expect(doc.concurrency.group).toBe(`onboard-openneuro-${parseEnv?.INPUT_IDS}`);
+  });
+});
+
 describe("onboard-openneuro pins the upstream tag", () => {
   type Step = { name?: string; id?: string; run?: string; env?: Record<string, string> };
   const raw = readFileSync(

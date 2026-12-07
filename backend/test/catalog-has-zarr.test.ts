@@ -14,7 +14,8 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
-import { datasetDetailSchema } from "../../shared/contract/dataset";
+import type { z } from "zod";
+import { ZARR_FAILURE_CODES_MAX, datasetDetailSchema } from "../../shared/contract/dataset";
 import { registerZarrReadyRoutes } from "../src/routes/callbacks/zarr-ready";
 import {
   deriveZarrIndexUrl,
@@ -731,10 +732,307 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
       failure_count: 1,
       data_failures: [{ path: "a" }],
     });
+    // #1805: an entry with no code counts under "uncoded".
     expect((await detail()).zarr_data_failures).toEqual({
       count: 1,
       detail_ref: "zarr/index.json",
+      codes: { uncoded: 1 },
     });
+  });
+
+  // #1805: the summary says WHY recordings failed, not only how many.
+  // The rarer code comes first in the list, so `codes` order is the count
+  // ranking and not the list's order.
+  const typedFailures = [
+    {
+      path: "sub-02/eeg/b_eeg.set",
+      code: "epoched_recording",
+      reason: "The recording is epoched.",
+    },
+    { path: "sub-01/eeg/a_eeg.edf", code: "corrupt_or_truncated", reason: "The file ends early." },
+    { path: "sub-03/eeg/c_eeg.edf", code: "corrupt_or_truncated", reason: "The file ends early." },
+    { path: "sub-04/eeg/d_eeg.edf", code: "corrupt_or_truncated", reason: "The file ends early." },
+  ];
+
+  for (const status of ["ready", "failed"] as const) {
+    test(`a ${status} body's failures reach the response as per-code counts`, async () => {
+      expect(
+        (
+          await post({
+            dataset_id: DATASET,
+            status,
+            store_count: 2,
+            errors: 4,
+            failure_count: 4,
+            data_failures: typedFailures,
+            pending_count: 0,
+            discovered_count: 6,
+          })
+        ).status,
+      ).toBe(200);
+      const summary = (await detail()).zarr_data_failures;
+      expect(summary?.count).toBe(4);
+      expect(summary?.codes).toEqual({ corrupt_or_truncated: 3, epoched_recording: 1 });
+      expect(Object.keys(summary?.codes ?? {})).toEqual([
+        "corrupt_or_truncated",
+        "epoched_recording",
+      ]);
+      expect(summary?.codes_truncated).toBeUndefined();
+      // Counts and a pointer, nothing per file: the paths and reasons stay in
+      // the published index at `detail_ref`.
+      expect(summary?.detail_ref).toBe("zarr/index.json");
+      expect(JSON.stringify(summary)).not.toContain("sub-0");
+      expect(JSON.stringify(summary)).not.toContain("The file ends early.");
+    });
+  }
+
+  test("a body with no failures writes neither key", async () => {
+    await post({
+      dataset_id: DATASET,
+      status: "ready",
+      store_count: 2,
+      errors: 0,
+      data_failures: [],
+    });
+    expect((await detail()).zarr_data_failures).toBeNull();
+    // Pending recordings write a summary, but with no failure there are no codes.
+    await post({
+      dataset_id: DATASET,
+      status: "ready",
+      store_count: 2,
+      errors: 0,
+      data_failures: [],
+      pending_count: 3,
+    });
+    const summary = (await detail()).zarr_data_failures;
+    expect(summary?.pending).toBe(3);
+    expect(summary && "codes" in summary).toBe(false);
+    expect(summary && "codes_truncated" in summary).toBe(false);
+  });
+
+  test("a non-object entry is skipped and counted nowhere but in count, and a long code is cut", async () => {
+    await post({
+      dataset_id: DATASET,
+      status: "failed",
+      errors: 7,
+      data_failures: [
+        "junk",
+        null,
+        { path: "p", code: "file_read_error", reason: "r" },
+        { path: "q", code: "x".repeat(10_000), reason: "r" },
+        { path: "s", code: "zz_last_by_name", reason: "r" },
+        { path: "t", code: "zz_last_by_name", reason: "r" },
+        // A non-string code counts as "uncoded", the same as a missing one.
+        { path: "u", code: 7, reason: "r" },
+      ],
+    });
+    const summary = (await detail()).zarr_data_failures;
+    expect(summary?.count).toBe(7);
+    // A code is a key of `codes`, so it is cut too.
+    const longCode = `${"x".repeat(63)}…`;
+    expect(summary?.codes).toEqual({
+      zz_last_by_name: 2,
+      file_read_error: 1,
+      uncoded: 1,
+      [longCode]: 1,
+    });
+    // The most frequent code ranks first even though it sorts last by name.
+    expect(Object.keys(summary?.codes ?? {})).toEqual([
+      "zz_last_by_name",
+      "file_read_error",
+      "uncoded",
+      longCode,
+    ]);
+  });
+
+  // A refused run publishes nothing, so its `failed` body restates the failures
+  // of the index still served (scripts/zarr/generate_zarr.py `served_failures`)
+  // and names the refusal as a code. The row has to say both: before, it read
+  // failed, 0 failures, no codes and no reason beside an index listing one.
+  const refusal = {
+    dataset_id: DATASET,
+    status: "failed",
+    store_count: 2,
+    errors: 0,
+    failed: [],
+    failure_count: 1,
+    data_failures: [
+      { path: "sub-09/eeg/gone_eeg.vhdr", code: "companion_missing", reason: "named file absent" },
+    ],
+    deterministic: false,
+    pending_count: 0,
+    discovered_count: 0,
+    error: "would_remove_every_store",
+  };
+
+  test("a refused run's body leaves the served index's failures and the refusal code", async () => {
+    expect((await post(refusal)).status).toBe(200);
+    const row = db
+      .query(
+        "SELECT zarr_status AS s, zarr_failure_count AS n, zarr_data_failures AS j FROM datasets WHERE dataset_id = ?",
+      )
+      .get(DATASET) as { s: string; n: number; j: string };
+    expect(row.s).toBe("failed");
+    expect(row.n).toBe(1);
+    const dataset = await detail();
+    expect(dataset.zarr_failure_count).toBe(1);
+    expect(dataset.zarr_data_failures).toEqual({
+      count: 1,
+      detail_ref: "zarr/index.json",
+      pending: 0,
+      discovered: 0,
+      codes: { companion_missing: 1 },
+      last_error: "would_remove_every_store",
+    });
+  });
+
+  // Every code the converter sends as `error` (FAILED_RUN_ERRORS in
+  // scripts/zarr/generate_zarr.py) is stored as itself; its text travels in
+  // `error_detail`, which is not stored at all.
+  for (const code of [
+    "biosigio_below_floor",
+    "subject_info_refused",
+    "index_refused",
+    "manifest_refused",
+    "index_publish_conflict",
+    "index_publish_failed",
+    "invalid_scratch_setting",
+  ]) {
+    test(`a coded refusal ${code} is stored as itself, and its detail is not stored`, async () => {
+      expect(
+        (await post({ ...refusal, error: code, error_detail: "boom /some/path" })).status,
+      ).toBe(200);
+      const stored = db
+        .query("SELECT zarr_data_failures AS s FROM datasets WHERE dataset_id = ?")
+        .get(DATASET) as { s: string };
+      expect(stored.s).not.toContain("/some/path");
+      expect((await detail()).zarr_data_failures?.last_error).toBe(code);
+    });
+  }
+
+  test("a free-text error is stored as unclassified, never as the text", async () => {
+    await post({ ...refusal, error: "index refused: boom /some/path" });
+    const stored = db
+      .query("SELECT zarr_data_failures AS s FROM datasets WHERE dataset_id = ?")
+      .get(DATASET) as { s: string };
+    expect(stored.s).not.toContain("/some/path");
+    expect(stored.s).not.toContain("boom");
+    expect((await detail()).zarr_data_failures?.last_error).toBe("unclassified");
+  });
+
+  test("a ready body stores no last_error, and clears a failed run's", async () => {
+    await post(refusal);
+    expect((await detail()).zarr_data_failures?.last_error).toBe("would_remove_every_store");
+    await post({ ...refusal, status: "ready" });
+    const stored = db
+      .query("SELECT zarr_data_failures AS s FROM datasets WHERE dataset_id = ?")
+      .get(DATASET) as { s: string };
+    expect(stored.s).not.toContain("last_error");
+    const summary = (await detail()).zarr_data_failures;
+    expect(summary?.codes).toEqual({ companion_missing: 1 });
+    expect(summary && "last_error" in summary).toBe(false);
+  });
+
+  test("a stored last_error that is not a code is not served", async () => {
+    db.query(
+      "UPDATE datasets SET zarr_status = 'failed', zarr_data_failures = ? WHERE dataset_id = ?",
+    ).run(
+      JSON.stringify({ count: 0, detail_ref: "zarr/index.json", last_error: "bad value!" }),
+      DATASET,
+    );
+    const summary = (await detail()).zarr_data_failures;
+    expect(summary).toEqual({ count: 0, detail_ref: "zarr/index.json" });
+  });
+
+  test("codes_truncated appears only past ZARR_FAILURE_CODES_MAX distinct codes", async () => {
+    const names = (n: number) =>
+      Array.from({ length: n }, (_, i) => `code_${String(i).padStart(2, "0")}`);
+    const postCodes = (n: number) =>
+      post({
+        dataset_id: DATASET,
+        status: "failed",
+        errors: n,
+        data_failures: names(n).map((code) => ({ path: code, code, reason: "r" })),
+      });
+
+    await postCodes(ZARR_FAILURE_CODES_MAX);
+    const atCap = (await detail()).zarr_data_failures;
+    expect(Object.keys(atCap?.codes ?? {})).toEqual(names(ZARR_FAILURE_CODES_MAX));
+    expect(atCap && "codes_truncated" in atCap).toBe(false);
+
+    await postCodes(ZARR_FAILURE_CODES_MAX + 1);
+    const pastCap = (await detail()).zarr_data_failures;
+    // Equal counts, so the tie rule drops the last code by name.
+    expect(Object.keys(pastCap?.codes ?? {})).toEqual(names(ZARR_FAILURE_CODES_MAX));
+    expect(pastCap?.codes_truncated).toBe(true);
+  });
+
+  test("the stored summary stays bounded: 1,000 failures over 40 codes in under 4 KiB", async () => {
+    // Every code has the same count, so the 20 kept are decided by the tie rule
+    // alone (by code). The long paths and reasons must not reach the row at all.
+    const codeNames = Array.from({ length: 40 }, (_, i) => `code_${String(i).padStart(2, "0")}`);
+    const failures = Array.from({ length: 1000 }, (_, i) => ({
+      path: `sub-${i}/${"p".repeat(10_000)}`,
+      // Reverse order in the list, so only the tie rule puts code_00 first.
+      code: codeNames[39 - (i % 40)],
+      reason: "r".repeat(10_000),
+    }));
+    await post({
+      dataset_id: DATASET,
+      status: "ready",
+      store_count: 1,
+      errors: 1000,
+      failure_count: 1000,
+      data_failures: failures,
+      pending_count: 0,
+    });
+    const stored = db
+      .query("SELECT zarr_data_failures AS s FROM datasets WHERE dataset_id = ?")
+      .get(DATASET) as { s: string };
+    expect(new TextEncoder().encode(stored.s).length).toBeLessThan(4096);
+
+    const summary = (await detail()).zarr_data_failures;
+    expect(summary?.count).toBe(1000);
+    expect(Object.keys(summary?.codes ?? {})).toEqual(codeNames.slice(0, 20));
+    expect(Object.values(summary?.codes ?? {}).every((n) => n === 25)).toBe(true);
+    expect(summary?.codes_truncated).toBe(true);
+    expect(stored.s).not.toContain("sub-");
+    expect(stored.s).not.toContain("rrrr");
+  });
+});
+
+describe("the declared contract shape of zarr_data_failures.codes (#1805)", () => {
+  // The summary object is `.passthrough()`, so parsing a response proves nothing
+  // about what is DECLARED: an undeclared `codes` would round-trip unchanged.
+  // These assert the declaration itself, and that it rejects what it must.
+  const summarySchema = (
+    datasetDetailSchema._def.schema.shape.zarr_data_failures as unknown as {
+      unwrap(): { unwrap(): z.AnyZodObject };
+    }
+  )
+    .unwrap()
+    .unwrap();
+  const base = { count: 1, detail_ref: "zarr/index.json" };
+
+  test("codes, codes_truncated and last_error are declared, and nothing per file is", () => {
+    const keys = Object.keys(summarySchema.shape);
+    expect(keys).toContain("codes");
+    expect(keys).toContain("codes_truncated");
+    expect(keys).toContain("last_error");
+    // ADR "Operational rows carry counts and pointers, not per-file lists".
+    expect(keys).not.toContain("examples");
+  });
+
+  test("codes maps a string to a non-negative integer", () => {
+    expect(summarySchema.safeParse({ ...base, codes: { a: 2 } }).success).toBe(true);
+    expect(summarySchema.safeParse({ ...base, codes: { a: -1 } }).success).toBe(false);
+    expect(summarySchema.safeParse({ ...base, codes: { a: 1.5 } }).success).toBe(false);
+    expect(summarySchema.safeParse({ ...base, codes: { a: "2" } }).success).toBe(false);
+  });
+
+  test("codes_truncated is the literal true", () => {
+    expect(summarySchema.safeParse({ ...base, codes_truncated: true }).success).toBe(true);
+    expect(summarySchema.safeParse({ ...base, codes_truncated: false }).success).toBe(false);
   });
 });
 
@@ -753,6 +1051,37 @@ describe("parseZarrDataFailures: malformed input logs and returns null (PR #1201
   afterEach(() => {
     console.error = originalError;
   });
+
+  test("garbage per-code counts and a non-true codes_truncated are dropped, not served", () => {
+    const result = parseZarrDataFailures(
+      JSON.stringify({
+        count: 1,
+        detail_ref: "zarr/index.json",
+        codes: { ok: 2, neg: -1, frac: 1.5, str: "2", nul: null },
+        codes_truncated: "yes",
+      }),
+      "nm044006",
+    );
+    expect(result).toEqual({ count: 1, detail_ref: "zarr/index.json", codes: { ok: 2 } });
+    expect(datasetDetailSchema._def.schema.shape.zarr_data_failures.safeParse(result).success).toBe(
+      true,
+    );
+  });
+
+  for (const [label, codes] of [
+    ["an array", [1, 2]],
+    ["a string", "ok"],
+    ["an object with no valid entry", { neg: -1, str: "2" }],
+  ] as const) {
+    test(`codes as ${label} is absent from the projection`, () => {
+      const result = parseZarrDataFailures(
+        JSON.stringify({ count: 1, detail_ref: "zarr/index.json", codes }),
+        "nm044006",
+      );
+      expect(result).toEqual({ count: 1, detail_ref: "zarr/index.json" });
+      expect(result && "codes" in result).toBe(false);
+    });
+  }
 
   test("an unparseable non-empty string logs '[catalog] zarr_data_failures unparseable...' and returns null", () => {
     const result = parseZarrDataFailures("{not valid json", "nm044005");

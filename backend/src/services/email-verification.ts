@@ -26,6 +26,7 @@ import { auditLogStatement } from "../db/audit-log";
 import type { Bindings } from "../types/bindings";
 import {
   CODE_TTL_MINUTES,
+  EMAIL_VERIFY_PURPOSE,
   PER_HOUR_LIMIT,
   PER_MINUTE_LIMIT,
   USER_BOUND_CODE_INSERT_SQL,
@@ -61,8 +62,11 @@ function isDevOrTest(env: Bindings): boolean {
 
 /**
  * Mint, store and deliver an email-verification code for `email`, bound to
- * `userId`. `email` must be the account's own address — the redeeming lookup
- * pairs (address, user), and proving that address is the entire point.
+ * `userId` and to the `email_verify` purpose. `email` must be the account's
+ * own address; the redeeming lookup matches (address, user, purpose), and
+ * proving that address is the entire point. The purpose is what stops the
+ * email-change route from redeeming this code once the account has moved to
+ * another address (#2913).
  *
  * Never throws for an expected outcome; the two callers want different things
  * from a failure (ORCID sign-up must not fail over an undelivered code, the
@@ -94,6 +98,7 @@ export async function issueEmailVerificationCode(
       codeHash,
       expiresAt,
       userId,
+      EMAIL_VERIFY_PURPOSE,
       email,
       PER_MINUTE_LIMIT,
       email,
@@ -107,8 +112,9 @@ export async function issueEmailVerificationCode(
   }
   const newCodeId = insertResult.meta?.last_row_id ?? 0;
 
-  // Rotate this account's earlier codes for the address so a previously
-  // mailed code cannot still verify. Scoped by user_id like the email-change
+  // Rotate this account's earlier codes for the address, of any purpose, so a
+  // previously mailed code cannot still verify (retiring more codes never
+  // revives one). Scoped by user_id like the email-change
   // rotation: another account's pending code is not ours to invalidate.
   await db
     .prepare(
@@ -158,13 +164,18 @@ export async function issueEmailVerificationCode(
 }
 
 /** How the account reached `verified`, recorded in the audit row's details so
- *  the roads stay distinguishable after the fact. Three prove an inbox (the
- *  link, the sign-in code, an email change) and `owner_override` proves
- *  nothing: an owner asserted it. */
+ *  the roads stay distinguishable after the fact. Four prove an inbox (the
+ *  link, the sign-in code, an email change, and the code that recovers an
+ *  existing account by the ORCID iD it lists, `account_claim`, #2691) and
+ *  `owner_override` proves nothing: an owner asserted it. `account_claim`
+ *  writes its own promotion (services/account-claim.ts, in one statement with
+ *  the iD) and its own audit row with this word; it does not go through
+ *  `applyEmailVerification`. */
 export type EmailVerificationRoute =
   | "verify_endpoint"
   | "code_signin"
   | "email_change"
+  | "account_claim"
   | "owner_override";
 
 /** Just the half of a D1 batch result anyone here reads. D1's own types do not

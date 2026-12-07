@@ -44,6 +44,7 @@ import type {
   TicketStatus,
   TicketSummary,
 } from "../../shared/contract/mail-admin.js";
+import { requireSignedIn } from "../lib/admin-command.js";
 import {
   addMailBlock,
   addMailNote,
@@ -71,6 +72,7 @@ import { isAuthenticated } from "../lib/config.js";
 import { confirm } from "../lib/confirm.js";
 import { markReportedExit, markUsageExit, unmarkReportedExit } from "../lib/debug-log.js";
 import { terminalSafeText } from "../lib/display-name.js";
+import { USERNAME_ARG_RE } from "../lib/username-arg.js";
 
 /**
  * Every command of the group is one of these, so that what Commander itself rejects (a missing
@@ -257,7 +259,10 @@ async function run(
   replyKey?: () => string | undefined,
   kind: KeyedKind = "reply",
 ) {
-  if (!isAuthenticated()) {
+  // Nobody signed in: the shared check's two lines, on standard error like every signed-out stop
+  // (#2968). Under --json the group's own `{"error", "code"}` object, which a script parses.
+  if (!json && !requireSignedIn()) return;
+  if (json && !isAuthenticated()) {
     fail(json, {
       message: "Not authenticated. Run 'nemar auth login' first.",
       code: "not_authenticated",
@@ -321,7 +326,7 @@ function pad(value: string, width: number): string {
 // People: me, none, a numeric id or a username
 // ---------------------------------------------------------------------------------------------
 
-const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const USERNAME_RE = USERNAME_ARG_RE;
 
 /** Users resolved or named in one run: each is looked up once, concurrent callers sharing the lookup. */
 class People {

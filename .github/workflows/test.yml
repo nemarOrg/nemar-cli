@@ -167,9 +167,13 @@ jobs:
               - 'scripts/scrub/**'
               - 'test/scrub/**'
               - 'shared/identifier-*.ts'
-              # The four shared/ files scripts/scrub and test/scrub import (check with
+              # The shared/ files scripts/scrub and test/scrub import (check with
               # `grep -rh 'shared/' scripts/scrub test/scrub`); the rest of shared/ is not theirs.
+              # The FIF patch and the readers it is built on (ADR 0159) are among them.
               - 'shared/privacy-correction-text.ts'
+              - 'shared/scrub/**'
+              - 'shared/readers/**'
+              - 'shared/identifier-readers.ts'
               - 'scripts/identifier-fleet-*.ts'
               - 'test/identifier-*.test.ts'
               # Not listed on purpose: scripts/zarr/**. The zarr stage fails closed on a store
@@ -801,6 +805,49 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      # wrangler applies D1 migrations by file name in string order, so a migration numbered at or
+      # below one the base already has runs out of order, and an applied one renamed, deleted or
+      # edited diverges from every deployed database (#2128; `.rules/ci_cd.md`, "Migration
+      # numbers"). The checkout is shallow, so the trees are fetched here. On a pull request the
+      # head is the merge commit built from `pull_request.base.sha`, so that commit is `--base`,
+      # and the base branch's tip at run time is `--tip`: a number the base gained after the merge
+      # commit was built still refuses ours, with a message to merge the base in. On a push the
+      # base is the previous tip; a push that creates a branch passes without a check. Only `dev`
+      # and `main` hold migrations that a database has applied; against any other base (an epic
+      # branch) `--base-unapplied` allows edits, renames and deletes, and `--known` the `dev` tip
+      # so merging `dev` into the epic does not make `dev`'s files new. Every value comes in
+      # through `env:`, never `${{ }}` in the script.
+      - name: Migration numbers above the base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            target="$BASE_REF"
+          else
+            target="$REF_NAME"
+          fi
+          args=()
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+${BASE_SHA}:refs/remotes/origin/migration-base"
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/migration-tip"
+            args+=(--tip refs/remotes/origin/migration-tip)
+          elif [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "::notice::new branch: no previous tip to compare"
+            exit 0
+          else
+            git fetch --no-tags --depth=1 origin "+${BEFORE_SHA}:refs/remotes/origin/migration-base"
+          fi
+          if [ "$target" != "dev" ] && [ "$target" != "main" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/dev:refs/remotes/origin/migration-dev"
+            args+=(--base-unapplied --known refs/remotes/origin/migration-dev)
+          fi
+          bun run scripts/ci/migration-number-check.ts --base refs/remotes/origin/migration-base ${args[@]+"${args[@]}"}
+
   # Unit tests - runs on CLI or test changes
   # Tier 1 (REQUIRED on dev + main): pure, deterministic tests with no network.
   # Auto-classified as every non-e2e file that does NOT hit the live backend
@@ -990,7 +1037,10 @@ jobs:
       #
       # nemarOrg/nemar-process is PUBLIC, so no token is needed. Sparse, non-cone: one schema file, one
       # fixture directory and the execution-system template (a few kilobytes), the two recipes'
-      # recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py (a few kilobytes) and uv.lock (about
+      # recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py, the floor's width rule
+      # (nemar_floor/parallel.py, common/width.py), the Zarr input's constants (common/zarr_input.py)
+      # and docs/recipes.md, which states eegprep-lean's bytes per channel-sample, all of which the
+      # floor's memory grant copies (ADR 0163), a few hundred KB together, and uv.lock (about
       # 600 KB, the one large file: the eegprep version and resolved commit the image installs come from
       # it, not from pyproject.toml, whose pin text can be commented out). It lands in process-copy/
       # at the repo root, which the unit-pure file glob does not reach.
@@ -1012,6 +1062,10 @@ jobs:
             deploy/tapis/systems/exec.json.tmpl
             recipes/nemar_process/nemar_floor/steps.py
             recipes/nemar_process/nemar_ica/steps.py
+            recipes/nemar_process/nemar_floor/parallel.py
+            recipes/nemar_process/common/width.py
+            recipes/nemar_process/common/zarr_input.py
+            docs/recipes.md
             recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
@@ -1100,8 +1154,26 @@ jobs:
           ref: main
           token: ${{ secrets.DOCS_READ_TOKEN || github.token }}
 
+      # The pure tests run where egress is impossible (scripts/ci/loopback-only.sh, #2724), so what
+      # they fetch is fetched here, with the network: the environments their `uv run`
+      # calls build. test/identifier-scrub.test.ts and test/identifier-dates.test.ts read EDF files
+      # with edfio and numpy, test/identifier-scrub.test.ts runs scripts/scrub/git under
+      # git-filter-repo 2.47.0, and test/repull-pipeline-run.test.ts runs scripts/ieeg_geometry from
+      # its lock. The test step reads them with UV_OFFLINE=1, so a cache entry gone stale meanwhile is
+      # read, not revalidated over a network the namespace does not have.
+      - name: Warm the uv environments the pure tests run
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --quiet --with edfio --with numpy python -c "import edfio, numpy"
+          uv run --quiet --with git-filter-repo==2.47.0 python -c "import git_filter_repo"
+          uv sync --quiet --frozen --no-dev --project scripts/ieeg_geometry
+
       - name: Run pure unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }}, no live backend)
+        shell: bash
         env:
+          # Only what the warm-up step above cached; the namespace below has no network.
+          UV_OFFLINE: "1"
           # Names the checkout above. The parity test treats this as the
           # contract: a path that is not there FAILS rather than skipping, so a
           # broken checkout step cannot silently disable the check.
@@ -1176,8 +1248,32 @@ jobs:
               echo "$line" >> "$out/memory.txt"
             done ) &
           sampler=$!
-          # The sampler and the sleep it is waiting on.
-          trap 'pkill -P "$sampler" 2>/dev/null; kill "$sampler" 2>/dev/null || true' EXIT
+          # #1349: no pure test may touch the real ~/.config/nemar. Every test process gets a
+          # temporary NEMAR_CONFIG_DIR from test/helpers/config-dir-preload.ts (bunfig.toml preloads
+          # it) unless it set one, but a child spawned with an environment built without it, and code
+          # that falls back to homedir() (the completion cache, the update check), still land there,
+          # the latter swallowing any error. The runner has no such directory, so
+          # scripts/ci/home-sentinel.sh plants one below, before the first half (setup refuses one that
+          # already exists): config.json unreadable, so a read by code that does not swallow the error
+          # fails on the spot, and the directory writable, so a swallowed write lands where verify
+          # sees it. verify runs once, after the last half or on any earlier exit (the trap below), as
+          # soon as setup has succeeded; a changed sentinel fails the shard.
+          # loopback-only.sh keeps HOME, so the tests see this one.
+          # home-sentinel:begin
+          sentinel_state="$RUNNER_TEMP/home-sentinel.state"
+          # Set on the line after setup, so a state file lost after it reaches the script's own
+          # "state file ... is missing" error instead of skipping verify.
+          sentinel_planted=0
+          sentinel_checked=0
+          verify_sentinel() {
+            if [ "$sentinel_checked" != 0 ] || [ "$sentinel_planted" = 0 ]; then return 0; fi
+            sentinel_checked=1
+            scripts/ci/home-sentinel.sh verify "$sentinel_state"
+          }
+          # home-sentinel:end
+          # The sampler and the sleep it is waiting on, then the sentinel; a failed verify turns the
+          # step's exit status to 1 whatever it was.
+          trap 'rc=$?; pkill -P "$sampler" 2>/dev/null || true; kill "$sampler" 2>/dev/null || true; verify_sentinel || rc=1; exit "$rc"' EXIT
 
           # TWO bun processes per shard, one after the other, each running half of this shard's
           # files (#2351). A bun worker does not give back what a finished file used: on the 16 GB
@@ -1198,12 +1294,19 @@ jobs:
           halves=2
           esc=$(printf '\033')
           ran=0; tests=0; passed=0; failed=0
+          # The home sentinel (#1349, see the trap above).
+          scripts/ci/home-sentinel.sh setup "$sentinel_state"
+          sentinel_planted=1
           for half in $(seq 1 "$halves"); do
             part=$(( (shard - 1) * halves + half ))
             parts=$(( SHARD_TOTAL * halves ))
             cp test/unit-pure-timings.json "$out/timings-$half.json"
             # pipefail keeps bun's own exit status, so a failing test marks the step failed.
-            bun test --timings "$out/timings-$half.json" --update-timings --shard="$part/$parts" --parallel=2 \
+            # scripts/ci/loopback-only.sh runs bun, and everything it spawns, in a network namespace
+            # with only lo, proven before bun starts (#2724): egress is impossible there, and the
+            # checks below fail a half whose log shows an attempt. A namespace it cannot set up or
+            # prove fails the half, never runs it open.
+            scripts/ci/loopback-only.sh bun test --timings "$out/timings-$half.json" --update-timings --shard="$part/$parts" --parallel=2 \
               --reporter=junit --reporter-outfile="$out/junit-$half.xml" "${files[@]}" 2>&1 | tee "$log-$half" \
               || failed=1
 
@@ -1219,6 +1322,52 @@ jobs:
               failed=1
               continue
             fi
+            # The wrapper's proof line opens every half it ran; a half without it ran unfenced.
+            grep -q '^loopback-only: proven:' "$log-$half" || { echo "::error::part $part/$parts ran without a proven loopback-only namespace"; failed=1; }
+            # bun's own count of failed tests, read as well as its exit status.
+            failline=$(grep -E '^ *[0-9]+ fail$' <<<"$plain" | tail -1 || true)
+            h_failed=$(sed -E 's#^ *([0-9]+) fail$#\1#' <<<"$failline")
+            if [ -n "$h_failed" ] && [ "$h_failed" -gt 0 ]; then
+              echo "::error::part $part/$parts reports $h_failed failed test(s)"
+              failed=1
+            fi
+            # The namespace makes egress impossible, but code under test may catch the error and
+            # pass. An attempt shows in the log as a resolver, routing or connection error, in Bun's
+            # and Node's words and in a child process's (Python, git, curl, ssh, the aws CLI): name
+            # each host it names, less the reserved names that can never resolve (RFC 2606, RFC
+            # 6761). A refused connection counts only when it was not to loopback, where tests
+            # refuse connections on purpose. An error's `code: "ENOTFOUND"` field repeats the line
+            # that names its host, and bun's `(pass) <title>` result lines are test names, not
+            # errors, so both are skipped. test/ci-loopback-only.unit.test.ts runs this
+            # block, from the begin marker to the end marker, against sample lines.
+            # egress-check:begin
+            egress=$(grep -E 'EAI_AGAIN|ENOTFOUND|ENETUNREACH|EADDRNOTAVAIL|connect ECONNREFUSED|Network is unreachable|Temporary failure in name resolution|Name or service not known|Could not resolve host|Could not connect to the endpoint URL' <<<"$plain" | grep -vE '^[[:space:]]*code: "|^\((pass|fail|skip|todo)\) ' || true)
+            if [ -n "$egress" ]; then
+              while IFS= read -r host; do
+                case "${host,,}" in
+                  localhost | *.localhost | *.invalid | *.test | *.example) continue ;;
+                esac
+                echo "::error::part $part/$parts: a test tried to reach $host beyond loopback (the namespace refused it; see the log above)"
+                failed=1
+              done < <(while IFS= read -r line; do
+                addr=$(sed -nE 's/.*(ECONNREFUSED|EADDRNOTAVAIL)[[:space:]]+\[?([0-9A-Fa-f:.]+)\]?.*/\2/p' <<<"$line")
+                if [[ $line == *"connect ECONNREFUSED"* ]] && { [ -z "$addr" ] || [[ $addr =~ ^(127\.|::1(:[0-9]+)?$|::ffff:127\.) ]]; }; then
+                  continue
+                fi
+                host=$(sed -nE 's/.*(EAI_AGAIN|ENOTFOUND)[: ]+([A-Za-z0-9._-]+).*/\2/p' <<<"$line")
+                # Bun can print `getaddrinfo EAI_AGAIN EAI_AGAIN`: the code, not a host.
+                case "$host" in EAI_AGAIN | ENOTFOUND) host="" ;; esac
+                [ -n "$host" ] || host=$(sed -nE 's/.*[Rr]esolve hostname[[:space:]]+([A-Za-z0-9._-]+).*/\1/p' <<<"$line")
+                [ -n "$host" ] || host=$(sed -nE 's/.*([Rr]esolve host|[Hh]ost):[[:space:]]*"?([A-Za-z0-9._-]+).*/\2/p' <<<"$line")
+                [ -n "$host" ] || host=$(sed -nE 's#.*https?://([^/:[:space:]"]+).*#\1#p' <<<"$line")
+                if [ -z "$host" ] && [ -n "$addr" ]; then
+                  if [[ $addr =~ ^[0-9.]+:[0-9]+$ ]]; then host="${addr%:*}"; else host="$addr"; fi
+                fi
+                [ -n "$host" ] || host="an unnamed host (${line:0:160})"
+                echo "$host"
+              done <<<"$egress" | sort -u)
+            fi
+            # egress-check:end
             read -r h_planned h_discovered < <(sed -E 's#^--shard=[0-9]+/[0-9]+: running ([0-9]+)/([0-9]+) test files.*#\1 \2#' <<<"$header")
             read -r h_tests h_ran < <(sed -E 's#^Ran ([0-9]+) tests? across ([0-9]+) files?.*#\1 \2#' <<<"$summary")
             h_passed=$(sed -E 's#^ *([0-9]+) pass$#\1#' <<<"$passline")
@@ -1238,8 +1387,9 @@ jobs:
             ran=$((ran + h_ran))
             tests=$((tests + h_tests)); passed=$((passed + h_passed))
           done
+          verify_sentinel || failed=1
           if [ "$failed" != 0 ]; then
-            echo "::error::shard $shard/$SHARD_TOTAL failed: a test failed or a part left no summary (see above)"
+            echo "::error::shard $shard/$SHARD_TOTAL failed: a test failed, a part left no summary, or the home sentinel changed (see above)"
             exit 1
           fi
           # Every part was read, so the totals are this shard's: refuse an empty sum as well.
@@ -1408,6 +1558,138 @@ jobs:
           echo "Running ${#files[@]} process-tier test files"
           bun test "${files[@]}"
 
+  # THE SECOND GIT-ANNEX LEG (#2688). Every other job installs the distribution's git-annex
+  # (.github/actions/install-git-annex, 10.20251029 on these runners), which has no
+  # unverified-remote gate, so every test of the gate skips there and a skipped test reports
+  # green. This job installs a git-annex that has the gate and runs only those tests, and fails
+  # if any of them skips. The other legs stay as they are: they still run these files on the
+  # distribution's git-annex.
+  #
+  # The source is datalad/git-annex's standalone package for the pinned release, checked against
+  # the SHA256 below before dpkg sees it. It bundles its own libraries, so it installs on any
+  # recent Ubuntu. TO BUMP: take the new asset's digest from
+  # `gh release view <version> -R datalad/git-annex --json assets`, and confirm it by downloading
+  # the asset and hashing it yourself.
+  annex-gate:
+    runs-on: ubuntu-latest
+    # About 8 minutes locally for the first fourteen files, plus a 63 MB download (the job took
+    # 386 s for them in CI run 47720338854); the six copy-path files added after them took 146 s
+    # locally under CI=true, so twenty files stay well inside this limit.
+    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.workflows == 'true'
+    env:
+      GIT_ANNEX_VERSION: "10.20261113"
+      GIT_ANNEX_DEB_SHA256: bb10c0f85f8808a102f9a96a0472900594b49356c1d9aa4d55977238d1a11d2a
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+
+      - name: Install git-annex ${{ env.GIT_ANNEX_VERSION }} (pinned SHA256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$RUNNER_TEMP/git-annex-standalone.deb"
+          url="https://github.com/datalad/git-annex/releases/download/${GIT_ANNEX_VERSION}/git-annex-standalone_${GIT_ANNEX_VERSION}-1.ndall%2B1_amd64.deb"
+          curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$deb" "$url"
+          echo "$GIT_ANNEX_DEB_SHA256  $deb" | sha256sum -c -
+          sudo dpkg -i "$deb"
+          git --version
+          git annex version --raw && echo
+
+      - name: Install dependencies
+        run: bun install
+
+      # exemplar-clone and import-prepare-pin import backend/src, which needs backend's own packages.
+      - name: Install backend dependencies
+        run: cd backend && bun install
+
+      # The files that probe the gate (`git annex verifyremote --help`) and the exemplar tests
+      # that drive the remote check the gate relies on. test/ci-annex-gate-and-deploy-order.unit.test.ts
+      # fails when a test file probes the gate and is missing from this list.
+      - name: Run the unverified-remote gate tests (no skip allowed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(
+            test/git-annex-unverified-remote.test.ts
+            test/download-unverified-remote.test.ts
+            test/push-upload-unverified-remote.test.ts
+            test/dataset-update-copy-cli.test.ts
+            test/upload-size-check.test.ts
+            test/upload-size-check-stamp.unit.test.ts
+            test/upload-push-annex-branch.test.ts
+            test/upload-file-outlasts-lease.test.ts
+            test/annex-s3-request-shape.test.ts
+            test/upload-copy-request-shape.test.ts
+            test/upload-s3-copy-step.unit.test.ts
+            test/upload-transfer-recovery.unit.test.ts
+            test/upload-s3-resume.unit.test.ts
+            test/upload-data-steps.unit.test.ts
+            test/push-copy-renewal.test.ts
+            test/dataset-push-cli.test.ts
+            test/sts-policy-canary.test.ts
+            test/import-prepare-pin.test.ts
+            test/exemplar-clone.test.ts
+            test/exemplar-prepare-retry.test.ts
+          )
+          log="$RUNNER_TEMP/annex-gate.log"
+          # pipefail keeps bun's own exit status: a failing test fails this step.
+          bun test "${files[@]}" 2>&1 | tee "$log"
+
+          # bun exits 0 when every test skips, so read its summary: the files it ran, the tests,
+          # how many passed, and no skip or todo line at all (bun prints one only when non-zero).
+          esc=$(printf '\033')
+          plain=$(sed -E "s/${esc}\[[0-9;]*m//g" "$log")
+          summary=$(grep -E '^Ran [0-9]+ tests? across [0-9]+ files?' <<<"$plain" | tail -1 || true)
+          passline=$(grep -E '^ *[0-9]+ pass$' <<<"$plain" | tail -1 || true)
+          if [ -z "$summary" ] || [ -z "$passline" ]; then
+            echo "::error::bun printed no run summary or pass count, so what this job ran is unknown"
+            exit 1
+          fi
+          read -r tests ran < <(sed -E 's#^Ran ([0-9]+) tests? across ([0-9]+) files?.*#\1 \2#' <<<"$summary")
+          passed=$(sed -E 's#^ *([0-9]+) pass$#\1#' <<<"$passline")
+          skipped=$({ grep -E '^ *[0-9]+ (skip|todo)$' <<<"$plain" || true; } | awk '{ n += $1 } END { print n + 0 }')
+          if [ "$ran" != "${#files[@]}" ] || [ "$tests" -lt 1 ] || [ "$skipped" != "0" ] || [ "$passed" != "$tests" ]; then
+            echo "::error::git-annex $GIT_ANNEX_VERSION: $passed of $tests gate tests passed across $ran of ${#files[@]} files, $skipped skipped or todo; every one must run and pass"
+            exit 1
+          fi
+          echo "git-annex $GIT_ANNEX_VERSION: $passed of $tests gate tests passed across $ran files, none skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # THE LIVE JOBS WAIT FOR THE DEV DEPLOY (#1798). A merge into dev starts this run and, in the
+  # same minute, auto-bump-dev.yml, whose `deploy` job replaces the dev Worker; the live jobs below
+  # used to hit the Worker while it was being replaced. On a push to dev, and only when a live job
+  # is due, this job waits (at most 20 minutes) for the auto-bump-dev.yml run of the same commit
+  # to finish its dev deploy. It fails open: no run within 3 minutes, a failed or skipped deploy,
+  # or a `gh` error lets the live jobs run as before, with a warning
+  # (scripts/ci/wait-for-dev-deploy.sh). Pull requests and epic-branch pushes deploy nothing, so
+  # it is skipped there, and the live jobs' `!cancelled()` lets them run after a skipped or
+  # failed wait. test/ci-annex-gate-and-deploy-order.unit.test.ts pins the order.
+  wait-for-dev-deploy:
+    runs-on: ubuntu-latest
+    # The script gives up after 20 minutes of waiting; this is the hard stop above it.
+    timeout-minutes: 25
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && (needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true')
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Wait for this commit's dev deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: scripts/ci/wait-for-dev-deploy.sh
+
   # Tier 2 (SOFT on dev, REQUIRED on main): integration tests that hit the LIVE
   # dev backend (real AWS STS / D1 / network). These flake transiently (a
   # different ~2 of ~1600 each run), so --retry=2 rides over infra hiccups while
@@ -1433,12 +1715,14 @@ jobs:
     runs-on: ubuntu-latest
     # A shard is expected to take 4 to 6 minutes (about 21 minutes serial, split six ways).
     timeout-minutes: 20
-    needs: changes
+    # After the dev deploy on a push to dev (see wait-for-dev-deploy); `!cancelled()` runs the
+    # shards when the wait was skipped (pull requests, epic branches) or failed.
+    needs: [changes, wait-for-dev-deploy]
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
-    if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true') }}
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
       # prints one notice and succeeds instead of failing at authentication; every other step
@@ -1469,6 +1753,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'
@@ -1581,7 +1872,7 @@ jobs:
   integration-dev:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, integration-dev-shard]
+    needs: [changes, wait-for-dev-deploy, integration-dev-shard]
     if: always() && (needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true')
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
@@ -1616,8 +1907,9 @@ jobs:
     runs-on: ubuntu-latest
     # p95 0.9 min (42 green runs to 2026-10-13); 10 is the floor.
     timeout-minutes: 10
-    needs: changes
-    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true'
+    # After the dev deploy on a push to dev, as integration-dev-shard (see wait-for-dev-deploy).
+    needs: [changes, wait-for-dev-deploy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true') }}
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
       # prints one notice and succeeds instead of failing at authentication; every other step
@@ -1639,6 +1931,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'
@@ -1698,6 +1997,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'
@@ -1802,6 +2108,12 @@ jobs:
         with:
           bun-version: 1.4.3
 
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        run: scripts/ci/deny-production-hosts.sh
+
       - name: Setup Deno
         uses: denoland/setup-deno@v2
         with:
@@ -1854,8 +2166,10 @@ jobs:
     runs-on: ubuntu-latest
     # p95 0.3 min (42 green runs to 2026-10-13); 10 is the floor.
     timeout-minutes: 10
-    needs: changes
-    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true'
+    # It calls the dev Worker, so it starts after the dev deploy on a push to dev, as api-test
+    # (see wait-for-dev-deploy).
+    needs: [changes, wait-for-dev-deploy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true') }}
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
       # prints one notice and succeeds instead of failing at authentication; every other step
@@ -1877,6 +2191,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'

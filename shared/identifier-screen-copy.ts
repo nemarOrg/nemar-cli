@@ -56,8 +56,19 @@ const EEGLAB =
   "the text fields of EEGLAB .set files (classic MAT-files and v7.3), never the signal data and never the .fdt file";
 const MATLAB_TEXT =
   "every character array of a MATLAB file (EEGLAB .set, Homer .nirs or .mat), walking its structs and cells; numeric arrays only under an identifier-key name, and signal data never";
+const FIF =
+  "the subject and measurement info blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data";
+const FIF_REMEDY =
+  "Blank the field or replace it with a code (MNE-Python's raw.anonymize() does it for every field this names), save the file and upload again.";
 const MATLAB_REMEDY =
   "Blank the value or replace it with a code in the file (in MATLAB, load it, edit the field and save it again) and upload again.";
+
+const NIFTI =
+  "the header of NIfTI .nii and .nii.gz files (its text fields, its DICOM, AFNI and comment extensions, and a .nii.gz file's gzip name and comment), never the image, so a face in the image is not checked (issue #2720)";
+const NIFTI_REMEDY =
+  "Blank the field (nibabel can rewrite a header and drop an extension: header['descrip'] = b'', or img.header.extensions.clear()) and upload again.";
+const MEF3 =
+  "the universal header and the time-series metadata (sections 1 to 3) of every MEF3 .tmet file, never the signal (.tdat), the records (.rdat) or video metadata (.vmet), and never an encrypted section";
 
 const kind = (statement: string, read: string, remedy: string, name: FindingKind): Copy => ({
   statement,
@@ -313,6 +324,36 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "Scrub the field (blank it, or for a birth date keep the year only) in every file that has it, and resubmit.",
     "mat-identifier-field",
   ),
+  "fif-subject-name": kind(
+    "The subject block of a FIF file holds a first, middle or last name.",
+    FIF,
+    FIF_REMEDY,
+    "fif-subject-name",
+  ),
+  "fif-subject-id": kind(
+    "The subject block of a FIF file has a hospital id (his_id) that holds a name, or text that is neither the BIDS subject label nor a short code.",
+    FIF,
+    "Replace his_id with the BIDS subject label or another code (MNE-Python's raw.anonymize() sets it to 0), save the file and upload again.",
+    "fif-subject-id",
+  ),
+  "fif-birthday": kind(
+    "The subject block of a FIF file holds a birthday finer than the year.",
+    FIF,
+    "Remove the birthday, or keep its year only (1 January), save the file and upload again.",
+    "fif-birthday",
+  ),
+  "fif-meas-date": kind(
+    "The measurement date of a FIF file, or the time stamp of its file or measurement id, is an acquisition date finer than year and month.",
+    FIF,
+    "Remove or coarsen the date if it could identify someone.",
+    "fif-meas-date",
+  ),
+  "fif-freetext": kind(
+    "A subject comment or measurement description of a FIF file, or the file name or comment of its gzip header, holds a path into someone's home directory or contact details.",
+    FIF,
+    "Remove the path or the contact details from the field, save the file and upload again.",
+    "fif-freetext",
+  ),
   "brainvision-marker-text": kind(
     "A marker description in a BrainVision marker file, or text in a BrainVision file the reader could not place, holds an email address or a phone number.",
     BRAINVISION,
@@ -324,6 +365,66 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     NIRX,
     "Remove or coarsen the date if it could identify someone.",
     "nirx-header-date",
+  ),
+  "nifti-freetext": kind(
+    "A text field of a NIfTI header, an AFNI or comment extension, or a .nii.gz file's gzip name or comment holds an email address or a phone number.",
+    NIFTI,
+    NIFTI_REMEDY,
+    "nifti-freetext",
+  ),
+  "nifti-dicom-patient-name": kind(
+    "The DICOM extension of a NIfTI file holds a patient's name, other name or birth name, or the patient's mother's birth name.",
+    NIFTI,
+    "Drop the DICOM extension from every NIfTI file that has one (or convert again without it) and upload again.",
+    "nifti-dicom-patient-name",
+  ),
+  "nifti-dicom-patient-contact": kind(
+    "The DICOM extension of a NIfTI file holds a patient's address or telephone number.",
+    NIFTI,
+    "Drop the DICOM extension from every NIfTI file that has one (or convert again without it) and upload again.",
+    "nifti-dicom-patient-contact",
+  ),
+  "nifti-dicom-birthdate": kind(
+    "The DICOM extension of a NIfTI file holds a patient's birth date finer than the year.",
+    NIFTI,
+    "Drop the DICOM extension from every NIfTI file that has one (or convert again without it) and upload again.",
+    "nifti-dicom-birthdate",
+  ),
+  "nifti-dicom-patient-id": kind(
+    "The DICOM extension of a NIfTI file holds a patient ID that is not the BIDS subject label, and may be a record number.",
+    NIFTI,
+    "Check that it names nobody; drop the DICOM extension (or convert again without it) if in doubt.",
+    "nifti-dicom-patient-id",
+  ),
+  "nifti-dicom-date": kind(
+    "The DICOM extension of a NIfTI file holds a study or acquisition date finer than the year.",
+    NIFTI,
+    "Remove or coarsen the date if it could identify someone (drop the DICOM extension).",
+    "nifti-dicom-date",
+  ),
+  "mef3-subject-name": kind(
+    "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder, a subject name, subject ID or anonymized_name holds text after the NUL that ends it, or its subject ID, anonymized_name or session name holds a name.",
+    MEF3,
+    "Blank the whole field, every byte of it, in every .tmet file of the session (or write the BIDS subject label there) and upload again.",
+    "mef3-subject-name",
+  ),
+  "mef3-subject-id": kind(
+    "The subject ID of a MEF3 file holds text that is neither the BIDS subject label nor a short code, and may name someone.",
+    MEF3,
+    "Check that it names nobody; replace subject_ID with the BIDS subject label if in doubt.",
+    "mef3-subject-id",
+  ),
+  "mef3-freetext": kind(
+    "The recording location, session description or channel description of a MEF3 file holds a path into someone's home directory or contact details.",
+    MEF3,
+    "Remove the path or the contact details from the field in every .tmet file of the session and upload again.",
+    "mef3-freetext",
+  ),
+  "mef3-start-date": kind(
+    "The universal header of a MEF3 file holds a recording start time finer than the year, as a MEF3 reader shows it.",
+    MEF3,
+    "Remove or coarsen the date if it could identify someone (in MEF3, apply a recording time offset and do not keep the offset in the file).",
+    "mef3-start-date",
   ),
 };
 
@@ -651,6 +752,12 @@ export const INCOMPLETE_COPY: Record<IncompleteReason, Copy> = {
     "On this machine, fetch the file's content (nemar dataset get) and run the screen again; for a deposit, upload the file's content again.",
     "content-absent",
   ),
+  "person-field-unread": reason(
+    "A field of a recording that can hold a person (a name, an id, a comment or a description) was not read, or was read only in part, so whether it names someone is unknown.",
+    "the recording's header, up to its reader's limits",
+    "Check that recording's header by hand (names, ids, comments, descriptions), or report it so the reader's limit can be reviewed; no acknowledgment covers it.",
+    "person-field-unread",
+  ),
 };
 
 const failure = (statement: string, read: string, remedy: string, name: string): Copy => ({
@@ -794,6 +901,9 @@ export const READER_LABEL: Record<ReaderId, string> = {
   "homer-nirs": "Homer .nirs",
   mat: "MATLAB",
   zip: "ZIP",
+  fif: "FIF",
+  nifti: "NIfTI headers (not the image: faces unchecked)",
+  mef3: "MEF3",
 };
 
 // ---------------------------------------------------------------------------------------

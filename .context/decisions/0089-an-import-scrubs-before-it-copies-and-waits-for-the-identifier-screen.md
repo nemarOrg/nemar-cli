@@ -1,6 +1,8 @@
 # ADR 0089: An import scrubs before it copies, never copies what it replaced, and waits for the identifier screen before it approves
 
 **Status:** accepted
+**Superseded in part by:** ADR 0156 (finalize's wait)
+**Amended by:** ADR 0157 (an OpenNeuro mirror's screen may be acknowledged by the server)
 **Date:** 2026-10-06
 **Owner:** Seyed Yahya Shirazi
 

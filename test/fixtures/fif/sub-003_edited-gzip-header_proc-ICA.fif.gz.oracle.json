@@ -1,0 +1,40 @@
+{
+ "description": null,
+ "experimenter": null,
+ "file_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "gzip": {
+  "fcomment": "ICA by qmarlow@example.org",
+  "fname": "/home/qmarlow/ica/sub-003-ica.fif"
+ },
+ "meas_date": [
+  1565189580,
+  0
+ ],
+ "meas_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 1565189580,
+  "usecs": 0,
+  "version": 65540
+ },
+ "proj_id": null,
+ "proj_name": null,
+ "subject_info": {
+  "his_id": "sub-003"
+ },
+ "versions": {
+  "biosigio": "1.2.14",
+  "mne": "1.13.2"
+ },
+ "via": "mne.io.read_info"
+}

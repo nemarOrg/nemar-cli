@@ -41,6 +41,7 @@ import { logKey } from "../backend/src/services/compute-records";
 import { hashApiKey } from "../backend/src/services/token";
 import type { Bindings } from "../backend/src/types/bindings";
 import { makeComputeApp } from "../backend/test/helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   MINUTE,
   playLauncher,
@@ -76,6 +77,9 @@ let beforeRequest:
   | ((method: string, path: string) => Promise<Bindings | undefined> | undefined)
   | null = null;
 
+/** An answer the server gives instead of the Worker's, to the next request that matches. One shot. */
+let answerInstead: ((method: string, path: string) => Response | undefined) | null = null;
+
 const adminApp = makeComputeApp();
 
 /** Every CLI child `start` spawned that has not exited yet; `afterEach` kills the survivors. */
@@ -97,6 +101,11 @@ beforeAll(async () => {
       const url = new URL(req.url);
       if (url.pathname === "/notices") return Response.json({ notices: [] });
       seen.push({ method: req.method, path: url.pathname });
+      const instead = answerInstead?.(req.method, url.pathname);
+      if (instead) {
+        answerInstead = null;
+        return instead;
+      }
       let env = workerEnv;
       if (beforeRequest) {
         const hook = beforeRequest;
@@ -112,16 +121,18 @@ beforeAll(async () => {
   API = `http://127.0.0.1:${server.port}`;
 }, 120_000);
 
+// `resetWorld` replaces a Miniflare that an abandoned test took down, which needs its own budget.
 beforeEach(async () => {
   await resetWorld(w);
   workerEnv = w.env({ API_BASE_URL: API });
   seen = [];
   beforeRequest = null;
+  answerInstead = null;
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-e2e-cfg-"));
   work = mkdtempSync(join(tmpdir(), "nemar-compute-e2e-work-"));
   w.fx.harness.standin.log.length = 0;
   testScope = new AbortController();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(async () => {
   testScope.abort(new Error("the test ended"));
@@ -599,6 +610,40 @@ describe("the upload hour and a storage fault", () => {
     expect(ledger((rows[0] as { id: string }).id)).toEqual(["hold"]);
     expect(seen.filter((s) => s.method === "POST" && s.path === "/compute/jobs")).toHaveLength(2);
   }, 60_000);
+});
+
+describe("the wait's job read is sent once on a transient 503", () => {
+  test("the wait loop, not request(), waits out the 503 and its Retry-After", async () => {
+    const p = await grantedPerson();
+    script("analysis.py", HEADER);
+    const isJobRead = (method: string, path: string) =>
+      method === "GET" && /^\/compute\/me\/jobs\/[^/]+$/.test(path);
+    // Retry-After: 0, so a read that request() retried itself would be sent again at once and
+    // answered by the Worker, and the wait would print the job's state instead of its retry line.
+    answerInstead = (method, path) =>
+      isJobRead(method, path)
+        ? Response.json(
+            { error: "Service Unavailable", message: "briefly unavailable", retry_after: 0 },
+            { status: 503, headers: { "Retry-After": "0" } },
+          )
+        : undefined;
+    const proc = start(p, ["submit", "analysis.py", "--wait"]);
+    const reader = proc.stdout.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const stop = Date.now() + 60_000;
+    while (!/retrying \(1\)|\d\d:\d\d:\d\d {2}submitted/.test(text)) {
+      if (Date.now() > stop) throw new Error("the CLI never read the job");
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value);
+    }
+    const jobReads = seen.filter((s) => isJobRead(s.method, s.path)).length;
+    proc.kill("SIGKILL");
+    await proc.exited;
+    expect(text).toContain("NEMAR answered with an error (HTTP 503); retrying (1)");
+    expect(jobReads).toBe(1);
+  }, 90_000);
 });
 
 describe("Ctrl-C while waiting", () => {

@@ -13,6 +13,8 @@
  * - nemar dataset request-access  - Request access to a dataset
  * - nemar dataset invite          - Invite user as collaborator
  * - nemar dataset collaborators   - List dataset collaborators
+ * - nemar dataset uninvite        - Remove a collaborator
+ * - nemar dataset invitations     - List and accept your GitHub invitations
  * - nemar dataset commit          - Stage and commit changes
  * - nemar dataset save            - Stage and commit changes (alias for commit)
  * - nemar dataset push            - Push commits and data to remotes
@@ -27,6 +29,7 @@ import { Command, Option } from "commander";
 import inquirer from "inquirer";
 import ora from "ora";
 import { formatBytesCli } from "../../shared/bytes.js";
+import { accountCopy, fillCopy } from "../../shared/contract/account-copy.js";
 import {
   describeSandboxGap,
   describeUncheckedSandboxGap,
@@ -40,6 +43,7 @@ import {
   LICENSE_MATCHER_VERSION,
   reproduceCommands,
   scancodeRequirementsUrl,
+  shellQuote,
 } from "../../shared/license-file.js";
 import {
   DEFAULT_BASES,
@@ -77,11 +81,17 @@ import {
   resubmissionNoteFileUnreadable,
   resubmissionPrompt,
 } from "../../shared/resubmission-note.js";
-import { isAnswered } from "../lib/admin-command.js";
+import {
+  failMessage,
+  isAnswered,
+  isBoundedDatasetId,
+  refuseNonPathStep,
+} from "../lib/admin-command.js";
 import { addCi } from "../lib/api/admin.js";
 import { getCurrentUser } from "../lib/api/auth.js";
 import { requestDownloadCredentials, requestUploadCredentials } from "../lib/api/data.js";
 import {
+  type Collaborator,
   type Dataset,
   type DatasetSearchResult,
   type DatasetsListResponse,
@@ -99,11 +109,12 @@ import {
   listCollaborators,
   listDatasets,
   listManifestVersions,
+  removeCollaborator,
   requestDatasetAccess,
   resolveSourceId,
   searchDatasets,
 } from "../lib/api/datasets.js";
-import { ApiError, errorDetail } from "../lib/api/errors.js";
+import { ApiError, errorDetail, isRouteNotFound } from "../lib/api/errors.js";
 import {
   getPublishStatus,
   requestPublication,
@@ -186,6 +197,7 @@ import {
 import {
   acceptGitHubInvitation,
   configureGitHubRemote,
+  listDatasetInvitations,
   verifyGitHubAuth,
 } from "../lib/git-annex/github.js";
 import {
@@ -199,6 +211,7 @@ import { checkDownloadPrerequisites, checkPrerequisites } from "../lib/git-annex
 import {
   type ExpectedRemotes,
   expectedFromS3Config,
+  listedPlaceProblem,
   verifyExpectedRemotes,
 } from "../lib/git-annex/remote-verify.js";
 import {
@@ -220,6 +233,7 @@ import {
   configureS3Remote,
   enableS3Remote,
   getAnnexS3Remotes,
+  loopbackTestEndpoint,
   selectAnnexS3Remote,
   toS3Credentials,
 } from "../lib/git-annex/s3-remote.js";
@@ -337,13 +351,20 @@ import {
   validateBidsStep,
   verifyGhCli,
 } from "../lib/upload/preflight.js";
-import { leaseFromResponse, renewRetryLine } from "../lib/upload/s3-copy-session.js";
+import { datasetObjectsPrefix, s3Inventory } from "../lib/upload/remote-inventory.js";
+import {
+  credentialsReceivedLine,
+  leaseFromResponse,
+  renewRetryLine,
+} from "../lib/upload/s3-copy-session.js";
 import {
   DEFAULT_UPLOAD_ANNEX_JOBS,
+  UNSIZED_REASON,
   acceptRepoInvitation,
   configureRemotes,
   copyAnnexedForPush,
   createOrResumeDataset,
+  formatReconcile,
   initializeAnnexDataset,
 } from "../lib/upload/transfer.js";
 import { requireUserDatasetArgs } from "../lib/user-dataset-args.js";
@@ -1100,12 +1121,12 @@ async function fetchPrivateDatasetCreds(
   const spinner = ora("Requesting download credentials...").start();
   try {
     const creds = await requestDownloadCredentials(datasetId);
-    spinner.succeed("Download credentials received (2h expiry)");
+    spinner.succeed(credentialsReceivedLine("Download", creds.credentials.expiration));
     return toS3Credentials(creds.credentials);
   } catch (error) {
     spinner.fail("Failed to get download credentials");
-    console.log(chalk.red(`  ${(error as Error).message}`));
-    console.log(
+    console.error(chalk.red(`  ${(error as Error).message}`));
+    console.error(
       chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
     );
     process.exit(1);
@@ -2710,11 +2731,7 @@ Examples:
       process.exit(1);
     }
 
-    if (options.mine && !isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      console.log("Run 'nemar auth login' to see your datasets");
-      process.exit(1);
-    }
+    if (options.mine) requireAuth();
 
     validateLicenseTiersOrExit(options.license);
     // Epic #1144 phase 4 (#1148), D3: every facet range/enum is parsed and
@@ -3686,6 +3703,100 @@ async function settlePushPrText(options: {
  */
 const isTrunkBranch = (name: string): boolean => name === "main" || name === "master";
 
+/**
+ * The data copy of `nemar dataset push` and `nemar dataset update` when NEMAR issued upload
+ * credentials: the renewing, location-log-driven copy, renewed through the same credentials
+ * request, with the size check against a listing of the place the backend names and the check
+ * that `remoteName` stores to that place. Prints its own progress and outcome lines; the caller
+ * decides what a failure stops.
+ */
+async function copyDataWithLease(args: {
+  cwd: string;
+  remoteName: string;
+  jobs: number;
+  creds: Awaited<ReturnType<typeof requestUploadCredentials>>;
+  datasetId: string;
+}): Promise<Awaited<ReturnType<typeof copyAnnexedForPush>>> {
+  const { cwd, remoteName, creds, datasetId } = args;
+  let spinner = ora(`Copying data to S3 (${remoteName})...`).start();
+  const copied = await copyAnnexedForPush({
+    absolutePath: cwd,
+    remote: remoteName,
+    jobs: args.jobs,
+    lease: leaseFromResponse(toS3Credentials(creds.credentials), creds.credentials.expiration),
+    renewLease: async () => {
+      const fresh = await requestUploadCredentials(datasetId);
+      return leaseFromResponse(toS3Credentials(fresh.credentials), fresh.credentials.expiration);
+    },
+    onCredentialsRenewed: (count, reason) => {
+      spinner.info(`Renewed upload credentials (${reason}; renewal ${count})`);
+      spinner = ora(`Copying data to S3 (${remoteName})...`).start();
+    },
+    onRenewRetry: (attempt, delayMs, error) => {
+      spinner.info(renewRetryLine(attempt, delayMs, error));
+      spinner = ora(`Copying data to S3 (${remoteName})...`).start();
+    },
+    onPlan: (plan) => {
+      spinner.text = `Copying ${plan.pending} pending of ${plan.total} annexed file(s) to S3 (${remoteName}) in ${plan.copyBatchCount} batch(es)${plan.recorded > 0 ? `; the listing confirmed ${plan.recorded} already recorded there` : ""}...`;
+    },
+    onListing: (files, page) => {
+      spinner.text = `Listing the S3 remote to check the sizes of ${files} annexed file(s)${page > 0 ? ` (page ${page} read)` : ""}...`;
+    },
+    // The size check lists where the backend says this dataset's objects are, with the lease the
+    // copy holds: never the environment's AWS keys.
+    inventory: s3Inventory({
+      bucket: creds.s3.bucket,
+      region: creds.s3.region,
+      prefix: creds.s3.prefix,
+      expectedPrefix: datasetObjectsPrefix(datasetId),
+    }),
+    // The remote the copy selected must store to the place that is listed, or its location log
+    // would be reconciled with a listing of somewhere else.
+    checkPlace: () =>
+      listedPlaceProblem(cwd, remoteName, {
+        bucket: creds.s3.bucket,
+        prefix: creds.s3.prefix,
+        region: creds.s3.region,
+      }),
+    datasetId,
+  });
+  if (!copied.success) {
+    spinner.fail("S3 push failed");
+    console.log(chalk.red(`  ${copied.error}`));
+    if (copied.hint) console.log(chalk.yellow(`  ${copied.hint}`));
+  } else {
+    const reconciled = formatReconcile(copied.reconciled);
+    spinner.succeed(
+      `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}${reconciled ? `; ${reconciled}` : ""}; ${copied.sizeChecked} size-checked against a listing of the remote${copied.unsized > 0 ? `, ${copied.unsized} could not be (${UNSIZED_REASON})` : ""}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
+    );
+  }
+  return copied;
+}
+
+/**
+ * Why a copy that stopped must not be followed by a push of git alone, when the size check is what
+ * stopped it, naming `rerun` as the command that tries again; `null` for any other failure. After
+ * a failed size check the git-annex branch records copies the check found untrue. A check that
+ * could not verify says the same only when the run changed the location log (`logChanged`); when it
+ * changed nothing (the listing was refused before any copy), it says that instead.
+ */
+function sizeCheckStopLine(
+  kind: "size_check_failed" | "unverifiable" | null,
+  rerun: string,
+  logChanged = true,
+): string | null {
+  if (kind === "size_check_failed") {
+    return "  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records these objects as present at the remote, which is what the size check just found untrue. What can be done about each file is in the lines above.";
+  }
+  if (kind === "unverifiable" && !logChanged) {
+    return `  Nothing was pushed to GitHub, and this run sent nothing and changed nothing in the location log. Once the cause above is fixed, re-run ${rerun}.`;
+  }
+  if (kind === "unverifiable") {
+    return `  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records copies whose sizes at the remote were not checked. Re-run ${rerun}; it copies only what the remote lacks and takes the listing again.`;
+  }
+  return null;
+}
+
 // Update command - push data/metadata changes via PR
 datasetCommand
   .command("update")
@@ -3948,6 +4059,138 @@ Examples:
         return;
       }
 
+      // Everything that can stop the update before it commits is asked here, before the branch,
+      // the version bump and the commit: the upload credentials, the data remote and NEMAR's
+      // vouching for it. A stop here makes no commit and sends or pushes nothing (setting up the
+      // remote may have recorded it locally), so running `nemar dataset update` again is the way
+      // to try again.
+      // Annotated, so a call narrows like a `throw` does.
+      const stopBeforeChange: (reason: string) => never = (reason) => {
+        console.log(chalk.yellow(reason));
+        console.log(
+          chalk.yellow(
+            "  No commit was made, and nothing was sent to S3 or pushed to GitHub. Once the cause above is fixed, run 'nemar dataset update' again with the same title and description.",
+          ),
+        );
+        process.exit(1);
+      };
+
+      // What the copy and the push vouch for when git-annex 10.20261113 or later has left a special
+      // remote unverified (#2675): nemar-s3 as the backend's S3 configuration names it, once
+      // upload credentials came with one, over the remotes NEMAR expects of any clone.
+      let updateExpected: ExpectedRemotes = {};
+      // Set when NEMAR issued upload credentials: the data files then go to `dataRemote` with them.
+      let updateCreds: Awaited<ReturnType<typeof requestUploadCredentials>> | null = null;
+      let dataRemote: string | null = null;
+
+      if (dataFiles.length > 0) {
+        const annexCheck = spawn({
+          cmd: ["git", "annex", "version"],
+          cwd: workDir,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if ((await annexCheck.exited) === 0) {
+          // Get STS credentials for S3 upload
+          let s3Spinner = ora("Requesting upload credentials...").start();
+          try {
+            updateCreds = await requestUploadCredentials(datasetId);
+            s3Spinner.succeed(
+              credentialsReceivedLine("Upload", updateCreds.credentials.expiration),
+            );
+          } catch (credError) {
+            s3Spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
+            // A refusal (403) is the backend's answer to a contributor without write access, who
+            // opens the pull request without sending data. Anything else (a 5xx, no answer) is a
+            // failure to get an answer, and the update stops before it commits.
+            if (credError instanceof ApiError && credError.statusCode === 403) {
+              console.log(
+                chalk.yellow(
+                  "  Data files will not be uploaded; the pull request is opened without them.",
+                ),
+              );
+            } else {
+              stopBeforeChange("  The upload credentials could not be obtained.");
+            }
+          }
+
+          if (updateCreds) {
+            updateExpected = expectedFromS3Config(
+              updateCreds.s3,
+              awsCredentialEnv(toS3Credentials(updateCreds.credentials)),
+            );
+            // A clone of a dataset that predates the S3 remote has none: nemar-s3 is set up here.
+            if ((await getAnnexS3Remotes(workDir)).length === 0) {
+              const testEndpoint = loopbackTestEndpoint();
+              s3Spinner = ora("Configuring S3 remote...").start();
+              const s3Config = await configureS3Remote(
+                workDir,
+                {
+                  name: "nemar-s3",
+                  bucket: updateCreds.s3.bucket,
+                  prefix: `${datasetId}/objects`,
+                  region: updateCreds.s3.region,
+                  publicUrl: `https://${updateCreds.s3.bucket}.s3.${updateCreds.s3.region}.amazonaws.com`,
+                  // A local S3 stand-in, only when a test names one on this machine; unset in
+                  // every real run, where the remote is Amazon's for the bucket and region.
+                  ...(testEndpoint ? { testEndpoint } : {}),
+                },
+                toS3Credentials(updateCreds.credentials),
+              );
+              // git-annex caches the credentials it was configured with; the copy takes them from
+              // its lease, so none are left behind whatever happens next.
+              await clearAnnexCredentials(workDir);
+              if (!s3Config.success) {
+                s3Spinner.fail(`Failed to configure S3 remote: ${s3Config.error}`);
+                stopBeforeChange(
+                  "  nemar-s3 could not be set up, so the data files have no remote.",
+                );
+              }
+              s3Spinner.succeed("S3 remote configured");
+            }
+            // The remote `nemar dataset push` would choose; the copy's place check then refuses it
+            // unless it stores where the backend says this dataset's objects are. It is null only
+            // when no S3 remote is usable, which a successful set-up above rules out (enabling
+            // nemar-s3 also clears an annex-ignore on it): a guard, not a path a clone takes.
+            const s3Remotes = await getAnnexS3Remotes(workDir);
+            dataRemote = await selectAnnexS3Remote(workDir, s3Remotes);
+            if (!dataRemote) {
+              console.log(
+                chalk.red(
+                  "Error: This clone has no usable S3 remote to send the data files to; a remote marked annex-ignore is never used.",
+                ),
+              );
+              stopBeforeChange("  The data files have no remote to go to.");
+            }
+            // A remote NEMAR will not vouch for would refuse the copy and the push alike.
+            const vouched = await verifyExpectedRemotes(workDir, updateExpected);
+            if (!vouched.ok) {
+              console.log(chalk.red(`Error: ${vouched.error}`));
+              stopBeforeChange("  NEMAR did not vouch for the data remote.");
+            }
+            // The copy's size check lists where the backend says this dataset's objects are, and
+            // refuses a remote that stores anywhere else; asked here too, on every git-annex
+            // version and for a remote git-annex already verified, so that refusal comes before
+            // the commit.
+            const misplaced = await listedPlaceProblem(workDir, dataRemote, {
+              bucket: updateCreds.s3.bucket,
+              prefix: updateCreds.s3.prefix,
+              region: updateCreds.s3.region,
+            });
+            if (misplaced) {
+              console.log(chalk.red(`Error: ${misplaced}`));
+              stopBeforeChange(
+                "  The data remote does not store where NEMAR lists this dataset's objects.",
+              );
+            }
+          }
+        } else {
+          console.log(
+            chalk.yellow("  git-annex not available; data files will be committed to git."),
+          );
+        }
+      }
+
       // Create branch
       const timestamp = Date.now().toString(36);
       const branchName = options.branch || `update/${datasetId}-${timestamp}`;
@@ -4032,92 +4275,78 @@ Examples:
       }
       commitSpinner.succeed("Committed changes");
 
-      // What the copy and the push vouch for when git-annex 10.20261113 or later has left a special
-      // remote unverified (#2675): nemar-s3 as the backend's S3 configuration names it, once
-      // upload credentials came with one, over the remotes NEMAR expects of any clone.
-      let updateExpected: ExpectedRemotes = {};
+      // The pull request text is settled before anything leaves this clone, so a run that stops
+      // before the pull request can keep it for the command that finishes.
+      const prTitle = buildUpdateTitle(title, newVersion);
+      const prBody = buildUpdateBody({
+        description,
+        datasetId,
+        fromVersion: currentVersion,
+        toVersion: newVersion,
+        files: changedFiles,
+      });
 
-      // If data files exist and git-annex is available, copy to S3
-      if (dataFiles.length > 0) {
-        const annexCheck = spawn({
-          cmd: ["git", "annex", "version"],
+      // Every stop after the commit: the update stays committed on `branchName`, where running
+      // `nemar dataset update` again finds no changes. `nemar dataset push --pr` on that branch
+      // finishes it (with `--no-s3` when this run was not to send data). The title and body are
+      // written to files in the repository's git directory and read back by the printed command,
+      // so the exact text survives the shell: the body holds backticks and several lines.
+      const stopBeforePullRequest = (reason: string): never => {
+        console.log(chalk.yellow(reason));
+        const finish = ["nemar dataset push --pr", ...(updateCreds ? [] : ["--no-s3"])];
+        let saved = false;
+        try {
+          const gitDir = new TextDecoder()
+            .decode(
+              Bun.spawnSync(["git", "rev-parse", "--absolute-git-dir"], { cwd: workDir }).stdout,
+            )
+            .trim();
+          if (!gitDir) throw new Error("no git directory");
+          const titlePath = join(gitDir, "nemar-update-pr-title");
+          const bodyPath = join(gitDir, "nemar-update-pr-body");
+          writeFileSync(titlePath, prTitle);
+          writeFileSync(bodyPath, prBody);
+          finish.push(
+            `-t "$(cat ${shellQuote(titlePath)})"`,
+            `-b "$(cat ${shellQuote(bodyPath)})"`,
+          );
+          saved = true;
+        } catch {
+          finish.push("-t <title> -b <body>");
+        }
+        console.log(
+          chalk.yellow(
+            `  The update is committed on branch ${branchName}, and no pull request was opened. Running 'nemar dataset update' again finds no changes there. Once the cause above is fixed, finish from ${workDir}, on that branch, with the command below: it copies only what the remote lacks, pushes the branch and the git-annex branch, then opens the pull request.`,
+          ),
+        );
+        console.log(`    ${finish.join(" ")}`);
+        if (!saved) {
+          for (const line of describeUnopenedPullRequest(prTitle, prBody)) {
+            console.log(chalk.dim(line));
+          }
+        }
+        process.exit(1);
+      };
+      // Set once the data files are at the remote, recorded and size-checked: from then on the
+      // git-annex branch must reach GitHub before a pull request is opened.
+      let dataCopied = false;
+
+      if (updateCreds && dataRemote) {
+        // The copy `nemar dataset push` makes, with the lease, its renewal and the size check.
+        const copied = await copyDataWithLease({
           cwd: workDir,
-          stdout: "pipe",
-          stderr: "pipe",
+          remoteName: dataRemote,
+          jobs: 4,
+          creds: updateCreds,
+          datasetId,
         });
-        if ((await annexCheck.exited) === 0) {
-          // Get STS credentials for S3 upload
-          let s3Spinner = ora("Requesting upload credentials...").start();
-          let updateCreds: Awaited<ReturnType<typeof requestUploadCredentials>> | null = null;
-          try {
-            updateCreds = await requestUploadCredentials(datasetId);
-            s3Spinner.succeed("Upload credentials received");
-          } catch (credError) {
-            s3Spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
-            console.log(chalk.yellow("  Data files will not be uploaded. Push manually after PR."));
-          }
-
-          if (updateCreds) {
-            updateExpected = expectedFromS3Config(
-              updateCreds.s3,
-              awsCredentialEnv(toS3Credentials(updateCreds.credentials)),
-            );
-            // Ensure S3 remote is configured (may not exist for pre-fix datasets)
-            const s3Remotes = await getAnnexS3Remotes(workDir);
-            if (s3Remotes.length === 0) {
-              s3Spinner = ora("Configuring S3 remote...").start();
-              const s3Config = await configureS3Remote(
-                workDir,
-                {
-                  name: "nemar-s3",
-                  bucket: updateCreds.s3.bucket,
-                  prefix: `${datasetId}/objects`,
-                  region: updateCreds.s3.region,
-                  publicUrl: `https://${updateCreds.s3.bucket}.s3.${updateCreds.s3.region}.amazonaws.com`,
-                },
-                toS3Credentials(updateCreds.credentials),
-              );
-              if (!s3Config.success) {
-                s3Spinner.warn(`Failed to configure S3 remote: ${s3Config.error}`);
-                console.log(
-                  chalk.yellow("  Data files will not be uploaded. Push manually after PR."),
-                );
-              } else {
-                s3Spinner.succeed("S3 remote configured");
-              }
-            }
-
-            // Only attempt upload if S3 remote is configured
-            const s3RemotesAfterConfig = await getAnnexS3Remotes(workDir);
-            if (s3RemotesAfterConfig.includes("nemar-s3")) {
-              // Before the copy: a remote NEMAR will not vouch for would refuse the copy and the
-              // push alike, so the update stops here with nothing sent.
-              const vouched = await verifyExpectedRemotes(workDir, updateExpected);
-              if (!vouched.ok) {
-                console.log(chalk.red(`Error: ${vouched.error}`));
-                process.exit(1);
-              }
-              s3Spinner = ora("Uploading data files to S3...").start();
-              const copyResult = await copyToAnnexRemote(
-                workDir,
-                "nemar-s3",
-                4,
-                toS3Credentials(updateCreds.credentials),
-              );
-              await clearAnnexCredentials(workDir);
-              if (!copyResult.success) {
-                s3Spinner.warn(`S3 upload issue: ${copyResult.error}`);
-                console.log(chalk.yellow("  Data files may need manual upload after PR creation."));
-              } else {
-                s3Spinner.succeed(`Uploaded ${copyResult.filesCopied} data files to S3`);
-              }
-            }
-          }
-        } else {
-          console.log(
-            chalk.yellow("  git-annex not available; data files will be committed to git."),
+        if (!copied.success) {
+          stopBeforePullRequest(
+            sizeCheckStopLine(copied.kind ?? null, "the command below", copied.logChanged) ??
+              "  Nothing was pushed to GitHub.",
           );
         }
+        dataCopied = true;
       }
 
       // Push branch (and git-annex branch if it exists)
@@ -4127,13 +4356,22 @@ Examples:
       });
       if (!pushResult.success) {
         pushSpinner.fail(`Push failed: ${pushResult.error}`);
-        process.exit(1);
+        stopBeforePullRequest("  The branch was not pushed to GitHub.");
       }
 
       // Also push git-annex branch if data files were uploaded
       if (dataFiles.length > 0) {
         const annexPush = await pushAnnexBranchToGitHub(workDir, "origin");
         if (!annexPush.success) {
+          // The branch moved but the git-annex branch did not: the S3 copies are not recorded on
+          // GitHub, so a clone of the branch cannot get this data, and no pull request is opened.
+          if (dataCopied) {
+            pushSpinner.fail("Branch pushed, but the git-annex branch was not");
+            console.log(chalk.yellow(`  ${annexPush.error}`));
+            stopBeforePullRequest(
+              "  The S3 copies are not recorded on GitHub yet, so clones cannot get this data. Nothing needs to be copied again. Do not push the git-annex branch by hand.",
+            );
+          }
           console.log(
             chalk.yellow(`  Warning: Failed to push git-annex branch: ${annexPush.error}`),
           );
@@ -4144,14 +4382,6 @@ Examples:
       // Create PR via gh CLI
       let prCreated = false;
       const prSpinner = ora("Creating pull request...").start();
-      const prTitle = buildUpdateTitle(title, newVersion);
-      const prBody = buildUpdateBody({
-        description,
-        datasetId,
-        fromVersion: currentVersion,
-        toVersion: newVersion,
-        files: changedFiles,
-      });
       try {
         const prProc = spawn({
           cmd: [
@@ -4352,6 +4582,10 @@ Examples:
     try {
       const result = await inviteCollaborator(datasetId, username);
       spinner.succeed(result.message);
+      // Only when GitHub was actually asked to send one: the accepting is the other person's.
+      if (result.code === "sent" || result.code === "resent") {
+        console.log(chalk.dim(`  ${accountCopy("cli.collaborator.invitee_hint")}`));
+      }
     } catch (error) {
       if (error instanceof ApiError) {
         spinner.fail(error.message);
@@ -4363,6 +4597,64 @@ Examples:
     }
   });
 
+/**
+ * The GitHub handle cell of a collaborator row: the handle on the profile, and beside it the login
+ * GitHub confirmed the grant for when the two differ (the profile was edited, or the account was
+ * renamed). Both are printed as data; which one is right is the owner's to ask.
+ */
+function collaboratorHandleCell(collab: Collaborator): string {
+  if (!collab.github_username) return "-";
+  const handle = `@${collab.github_username}`;
+  if (
+    collab.github_login &&
+    collab.github_login.toLowerCase() !== collab.github_username.toLowerCase()
+  ) {
+    return `${handle} (@${collab.github_login})`;
+  }
+  return handle;
+}
+
+/**
+ * What GitHub shows for a collaborator, as the declared label for the stored state. A stored state
+ * is what GitHub said and is printed whatever the profile holds now. A NULL state is "not checked
+ * yet", never "has access" or "absent", unless the profile has no handle, in which case there is
+ * nothing on GitHub to check. A state word this CLI does not know is printed as the server sent it.
+ */
+function collaboratorGithubLabel(collab: Collaborator): string {
+  const state: string | null = collab.github_state ?? null;
+  switch (state) {
+    case "accepted":
+      return accountCopy("collaborator.github.accepted");
+    case "pending":
+      // The stored time is SQLite's (`YYYY-MM-DD HH:MM:SS`, UTC); the day is its first ten
+      // characters, which is how the invite route fills the same placeholder. With no stored
+      // time the undated label is printed: a placeholder is never left unfilled.
+      return collab.github_invited_at
+        ? fillCopy(accountCopy("collaborator.github.pending"), {
+            date: collab.github_invited_at.slice(0, 10),
+          })
+        : accountCopy("collaborator.github.pending_undated");
+    case "expired":
+      return accountCopy("collaborator.github.expired");
+    case "absent":
+      return accountCopy("collaborator.github.absent");
+    case null:
+      return collab.github_username
+        ? accountCopy("collaborator.github.unchecked")
+        : accountCopy("collaborator.github.no_handle");
+    default:
+      return state;
+  }
+}
+
+/** The widest a name column grows; a longer value is cut so it cannot shift its row. */
+const COLLABORATOR_NAME_COLUMN_MAX = 40;
+
+/** `value` in exactly `width` columns: padded, or cut with an ellipsis when it is longer. */
+function fitColumn(value: string, width: number): string {
+  return value.length > width ? `${value.slice(0, width - 1)}…` : value.padEnd(width);
+}
+
 // List collaborators command
 datasetCommand
   .command("collaborators")
@@ -4373,7 +4665,8 @@ datasetCommand
     "after",
     `
 Description:
-  List all collaborators who have access to a dataset.
+  List all collaborators who have access to a dataset, with what GitHub
+  shows for each one's repository invitation.
   Only dataset owners and admins can view collaborators.
 
 Examples:
@@ -4405,8 +4698,26 @@ Examples:
         return;
       }
 
+      // The two name columns are as wide as their longest value, up to a cap.
+      const columnWidth = (label: string, values: string[]): number =>
+        Math.min(
+          COLLABORATOR_NAME_COLUMN_MAX,
+          Math.max(label.length, ...values.map((v) => v.length)),
+        );
+      const userWidth = columnWidth(
+        "Username",
+        result.collaborators.map((c) => c.username),
+      );
+      const handleWidth = columnWidth("GitHub", result.collaborators.map(collaboratorHandleCell));
+
       // Table header
-      const header = ["Username", "GitHub", "Access", "Granted"].join("  ");
+      const header = [
+        "Username".padEnd(userWidth),
+        "GitHub".padEnd(handleWidth),
+        "Access".padEnd(10),
+        "Granted".padEnd(12),
+        "On GitHub",
+      ].join("  ");
       console.log(chalk.dim(`  ${header}`));
       console.log(chalk.dim(`  ${"-".repeat(header.length)}`));
 
@@ -4414,12 +4725,17 @@ Examples:
         const grantedDate = new Date(collab.granted_at).toLocaleDateString();
         const accessType = collab.access_type === "invited" ? "invited" : "requested";
         const row = [
-          collab.username.padEnd(10),
-          `@${collab.github_username}`.padEnd(15),
+          fitColumn(collab.username, userWidth),
+          fitColumn(collaboratorHandleCell(collab), handleWidth),
           accessType.padEnd(10),
-          grantedDate,
+          grantedDate.padEnd(12),
+          collaboratorGithubLabel(collab),
         ].join("  ");
         console.log(`  ${row}`);
+      }
+      if (result.github_state_stale === true) {
+        console.log();
+        console.log(chalk.yellow(`  ${accountCopy("collaborator.github.stale_note")}`));
       }
       console.log();
     } catch (error) {
@@ -4429,6 +4745,186 @@ Examples:
         spinner.fail("Failed to fetch collaborators");
         console.log(chalk.red(`  ${(error as Error).message}`));
       }
+      process.exit(1);
+    }
+  });
+
+// Remove collaborator command
+datasetCommand
+  .command("uninvite")
+  .description("Remove a collaborator from your dataset")
+  .argument("<username>", "Username to remove")
+  .argument("<dataset-id>", "Dataset ID (e.g., nm000104)")
+  .option("-y, --yes", "Skip the confirmation prompt")
+  .addHelpText(
+    "after",
+    `
+Description:
+  Remove a collaborator from your dataset. Their upload access to the
+  dataset ends. Only dataset owners and admins can remove collaborators.
+  The username and dataset id may be given in either order.
+
+  Asks for confirmation first. Without a terminal, pass --yes; otherwise
+  nothing is removed.
+
+Requirements:
+  - NEMAR account (nemar auth login)
+  - Dataset ownership or admin status
+
+Examples:
+  $ nemar dataset uninvite johndoe nm000104
+  $ nemar dataset uninvite johndoe nm000104 --yes`,
+  )
+  .action(async (first, second, options) => {
+    requireAuth();
+
+    const args = requireUserDatasetArgs(first, second);
+    if (!args) return;
+    const { username, datasetId } = args;
+
+    if (!refuseNonPathStep(username)) return;
+
+    // Asked only at a terminal: with none there is nobody to ask, and a removal nobody confirmed
+    // is refused instead of assumed.
+    let confirmed = options.yes === true;
+    if (!confirmed) {
+      if (process.stdin.isTTY !== true) {
+        console.error(chalk.red(accountCopy("cli.collaborator.not_removed")));
+        console.error("There is no terminal to confirm at; pass --yes to remove without a prompt.");
+        markReportedExit();
+        process.exit(1);
+      }
+      confirmed = (await confirm(`Remove ${username} from ${datasetId}?`, {})) === "confirmed";
+    }
+    if (!confirmed) {
+      console.log(chalk.dim(`Canceled. ${accountCopy("cli.collaborator.not_removed")}`));
+      return;
+    }
+
+    const spinner = ora(`Removing ${username} from ${datasetId}...`).start();
+
+    try {
+      await removeCollaborator(datasetId, username);
+      spinner.succeed(accountCopy("cli.collaborator.removed"));
+    } catch (error) {
+      if (error instanceof ApiError) {
+        // The route's refusals put a word in `error` and the sentence in `message`, so the
+        // sentence is printed whenever there is one. A backend without the route is the one
+        // exception: the client has already worded that, and its `message` only names the route.
+        const sentence = (error.rawBody as { message?: unknown } | undefined)?.message;
+        spinner.fail(
+          !isRouteNotFound(error) && typeof sentence === "string" ? sentence : error.message,
+        );
+        if (isAnswered(error)) markReportedExit();
+      } else {
+        spinner.fail("Failed to remove collaborator");
+        console.log(chalk.red(`  ${(error as Error).message}`));
+      }
+      process.exit(1);
+    }
+  });
+
+// The caller's own pending GitHub invitations to dataset repositories
+datasetCommand
+  .command("invitations")
+  .description("List, and with --accept accept, your pending dataset invitations on GitHub")
+  .option("--accept", "Accept each pending invitation that has not expired")
+  .option("--dataset <dataset-id>", "Only the invitation for this dataset")
+  .addHelpText(
+    "after",
+    `
+Description:
+  When a dataset owner invites you, GitHub sends you an invitation to the
+  dataset's repository. This lists the invitations waiting for you, with
+  the day each was sent, and --accept accepts them without opening GitHub.
+
+  An expired invitation is listed but cannot be accepted. It uses your own
+  GitHub credentials (GH_TOKEN, or the account gh is signed in as) and
+  sends no GitHub credential or invitation to NEMAR.
+
+Requirements:
+  - GitHub CLI signed in as your account (gh auth login), or GH_TOKEN
+
+Examples:
+  $ nemar dataset invitations
+  $ nemar dataset invitations --accept
+  $ nemar dataset invitations --accept --dataset nm000104`,
+  )
+  .action(async (options: { accept?: boolean; dataset?: string }) => {
+    // A `--dataset` that is given must name a dataset: an empty or mistyped value is refused
+    // before anything is asked of GitHub, never read as "every invitation".
+    let only: string | undefined;
+    if (options.dataset !== undefined) {
+      only = options.dataset.trim().toLowerCase();
+      if (!isBoundedDatasetId(only)) {
+        failMessage(`--dataset: "${options.dataset}" is not a dataset id (like nm000104).`, {
+          answered: true,
+        });
+        return;
+      }
+    }
+
+    const listed = await listDatasetInvitations();
+    if (!listed.ok) {
+      console.error(chalk.red(listed.error));
+      // What to do about a refusal that is about the token. GitHub documents the classic scopes
+      // for repository invitations (`repo:invite`, or `repo`); a 403 can also be a rate limit, so
+      // the scope is offered as the thing to check, not as the cause.
+      if (listed.status === 401) {
+        console.error(
+          "GitHub rejected the token. Sign in again with 'gh auth login', or set GH_TOKEN to a valid token.",
+        );
+      } else if (listed.status === 403) {
+        console.error(
+          "Check that the token can read your repository invitations: a classic token needs the 'repo:invite' or 'repo' scope ('gh auth status' shows the scopes).",
+        );
+      }
+      // A missing token, a refusal and an unreachable GitHub are answers, not faults to report.
+      if (listed.kind !== "unreadable") markReportedExit();
+      process.exit(1);
+    }
+    const invitations =
+      only === undefined
+        ? listed.invitations
+        : listed.invitations.filter((inv) => inv.datasetId.toLowerCase() === only);
+
+    if (invitations.length === 0) {
+      console.log(
+        only === undefined
+          ? accountCopy("cli.collaborator.invitations.none")
+          : fillCopy(accountCopy("cli.collaborator.invitations.none_for_dataset"), { id: only }),
+      );
+      return;
+    }
+
+    let failed = false;
+    let open = 0;
+    for (const inv of invitations) {
+      const cells = [inv.datasetId.padEnd(10), (inv.createdAt ?? "").slice(0, 10).padEnd(10)];
+      // An expired invitation is never sent to GitHub: accepting it can only fail.
+      if (inv.expired) {
+        cells.push(accountCopy("cli.collaborator.invitations.expired"));
+      } else if (options.accept) {
+        const result = await listed.accept(inv.id);
+        if (result.accepted) {
+          cells.push(accountCopy("cli.collaborator.invitations.accepted"));
+        } else {
+          failed = true;
+          cells.push(accountCopy("cli.collaborator.invitations.accept_failed"));
+          if (result.error) cells.push(chalk.dim(`(${result.error})`));
+        }
+      } else {
+        open += 1;
+      }
+      console.log(`  ${cells.join("  ").trimEnd()}`);
+    }
+
+    if (open > 0) {
+      console.log();
+      console.log(chalk.dim(accountCopy("cli.collaborator.accept_hint")));
+    }
+    if (failed) {
+      markReportedExit();
       process.exit(1);
     }
   });
@@ -4545,6 +5041,7 @@ Examples:
     const args = requireUserDatasetArgs(first, second);
     if (!args) return;
     const { username, datasetId } = args;
+    if (!refuseNonPathStep(username)) return;
 
     const spinner = ora(`Approving ${username} for ${datasetId}...`).start();
     try {
@@ -4583,6 +5080,7 @@ Examples:
     const args = requireUserDatasetArgs(first, second);
     if (!args) return;
     const { username, datasetId } = args;
+    if (!refuseNonPathStep(username)) return;
 
     const spinner = ora(`Denying ${username} for ${datasetId}...`).start();
     try {
@@ -5307,7 +5805,9 @@ async function cloneViaDataHost(
           `Error: ${clip(onlyHost, 100)} is not a data host this CLI sends your API key to.`,
         ),
       );
-      console.log(chalk.dim(`  Allowed: ${allowedDataHosts().join(", ")}`));
+      console.log(
+        chalk.dim(`  Allowed: ${allowedDataHosts().join(", ") || "none for the API in use"}`),
+      );
       console.log(chalk.dim("  NEMAR_DATA_HOSTS adds https origins (for staging)."));
       process.exit(1);
     }
@@ -5321,13 +5821,15 @@ async function cloneViaDataHost(
 
   const apiKey = getConfig().apiKey;
   if (!apiKey) {
-    console.log(chalk.red("Error: Reading from a data host needs your NEMAR API key."));
-    console.log(chalk.dim("  Run 'nemar auth login' first."));
+    console.error(chalk.red("Error: Reading from a data host needs your NEMAR API key."));
+    console.error(chalk.dim("  Run 'nemar auth login' first."));
     process.exit(1);
   }
   for (const entry of rejectedDataHostEntries()) {
     console.log(
-      chalk.yellow(`  Ignoring NEMAR_DATA_HOSTS entry ${clip(entry, 60)}: not an https origin.`),
+      chalk.yellow(
+        `  Ignoring NEMAR_DATA_HOSTS entry ${clip(entry, 60)}: not an https origin, or a production host while the API is not production.`,
+      ),
     );
   }
 
@@ -5340,12 +5842,12 @@ async function cloneViaDataHost(
   if (!lookup.found) {
     spinner.stop();
     for (const host of lookup.refused) {
-      console.log(chalk.yellow(`  ${host} did not accept your API key. Run 'nemar auth login'.`));
+      console.error(chalk.yellow(`  ${host} did not accept your API key. Run 'nemar auth login'.`));
     }
     for (const { origin, detail } of lookup.unreachable) {
-      console.log(chalk.yellow(`  Could not get an answer from ${origin} (${detail}).`));
+      console.error(chalk.yellow(`  Could not get an answer from ${origin} (${detail}).`));
     }
-    if (only) console.log(chalk.red(`Error: Dataset ${datasetId} not found on ${only}`));
+    if (only) console.error(chalk.red(`Error: Dataset ${datasetId} not found on ${only}`));
     return false;
   }
   const { origin, name } = lookup.found;
@@ -5497,8 +5999,8 @@ Examples:
         (error.statusCode === 401 || error.statusCode === 403)
       ) {
         spinner.fail("Not authorized");
-        console.log(chalk.red(`Error: Not authorized to access dataset ${datasetId}`));
-        console.log(chalk.dim("  Run 'nemar auth login' to authenticate."));
+        console.error(chalk.red(`Error: Not authorized to access dataset ${datasetId}`));
+        console.error(chalk.dim("  Run 'nemar auth login' to authenticate."));
       } else if (error instanceof ApiError) {
         spinner.fail("Failed to resolve dataset");
         console.log(chalk.red(`Error: ${error.message}`));
@@ -5625,8 +6127,8 @@ Examples:
     const dataHostClone = await detectDataHostClone(cwd);
     if (dataHostClone) {
       if (!isAuthenticated()) {
-        console.log(chalk.red("Error: This dataset is on an authenticated data host."));
-        console.log(chalk.dim("Run 'nemar auth login' first."));
+        console.error(chalk.red("Error: This dataset is on an authenticated data host."));
+        console.error(chalk.dim("Run 'nemar auth login' first."));
         process.exit(1);
       }
       if (!(await declaresNemarRemote(cwd))) {
@@ -5661,8 +6163,8 @@ Examples:
         // silencing them produced cryptic git-annex errors instead of "run nemar auth login".
         if (err instanceof ApiError && err.statusCode !== 0) {
           if (err.statusCode === 401 || err.statusCode === 403) {
-            console.log(chalk.red(`✖ ${err.message}`));
-            console.log(chalk.dim("  Run 'nemar auth login' or 'nemar auth regenerate-key'."));
+            console.error(chalk.red(`✖ ${err.message}`));
+            console.error(chalk.dim("  Run 'nemar auth login' or 'nemar auth regenerate-key'."));
             process.exit(1);
           }
           throw err;
@@ -5718,18 +6220,18 @@ Examples:
 
       if (dsInfo && dsInfo.visibility !== "public") {
         if (!isAuthenticated()) {
-          console.log(chalk.red("Error: This is a private dataset. Authentication required."));
-          console.log(chalk.dim("Run 'nemar auth login' first."));
+          console.error(chalk.red("Error: This is a private dataset. Authentication required."));
+          console.error(chalk.dim("Run 'nemar auth login' first."));
           process.exit(1);
         }
         const credSpinner = ora("Requesting download credentials...").start();
         try {
           getCreds = await requestDownloadCredentials(getDatasetId);
-          credSpinner.succeed("Download credentials received (2h expiry)");
+          credSpinner.succeed(credentialsReceivedLine("Download", getCreds.credentials.expiration));
         } catch (error) {
           credSpinner.fail("Failed to get download credentials");
-          console.log(chalk.red(`  ${(error as Error).message}`));
-          console.log(
+          console.error(chalk.red(`  ${(error as Error).message}`));
+          console.error(
             chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
           );
           process.exit(1);
@@ -5988,6 +6490,11 @@ Examples:
     // succeeds, so the pushed git-annex branch already records the copies.
     let spinner: ReturnType<typeof ora>;
     let s3PushFailed = false;
+    // Set when the copy went through and the size check is what stopped the push (#1934).
+    let sizeCheckStopped: "size_check_failed" | "unverifiable" | null = null;
+    // Set when a copy that stopped may have changed what the location log records at the remote
+    // (a file sent, a record withdrawn or registered): git alone is then not offered.
+    let pushLogChanged = false;
     // What this push vouches for when git-annex 10.20261113 or later has left a special remote
     // unverified (#2675): nemar-s3 as the backend's S3 configuration for this dataset names it,
     // once upload credentials came with one, laid over the remotes NEMAR expects of any clone of
@@ -6017,7 +6524,7 @@ Examples:
           spinner = ora("Requesting upload credentials...").start();
           try {
             pushCreds = await requestUploadCredentials(pushDatasetId);
-            spinner.succeed("Upload credentials received");
+            spinner.succeed(credentialsReceivedLine("Upload", pushCreds.credentials.expiration));
           } catch (credError) {
             // The backend returns 403 when the user is authenticated but is not
             // a NEMAR collaborator on this dataset. Detect that and call
@@ -6091,51 +6598,27 @@ Examples:
             process.exit(1);
           }
 
-          spinner = ora(`Copying data to S3 (${remoteName})...`).start();
           if (pushCreds && pushDatasetId) {
-            const datasetIdForRenewal = pushDatasetId;
-            const copied = await copyAnnexedForPush({
-              absolutePath: cwd,
-              remote: remoteName,
+            const copied = await copyDataWithLease({
+              cwd,
+              remoteName,
               jobs,
-              lease: leaseFromResponse(
-                toS3Credentials(pushCreds.credentials),
-                pushCreds.credentials.expiration,
-              ),
-              renewLease: async () => {
-                const fresh = await requestUploadCredentials(datasetIdForRenewal);
-                return leaseFromResponse(
-                  toS3Credentials(fresh.credentials),
-                  fresh.credentials.expiration,
-                );
-              },
-              onCredentialsRenewed: (count, reason) => {
-                spinner.info(`Renewed upload credentials (${reason}; renewal ${count})`);
-                spinner = ora(`Copying data to S3 (${remoteName})...`).start();
-              },
-              onRenewRetry: (attempt, delayMs, error) => {
-                spinner.info(renewRetryLine(attempt, delayMs, error));
-                spinner = ora(`Copying data to S3 (${remoteName})...`).start();
-              },
-              onPlan: (plan) => {
-                spinner.text = `Copying ${plan.pending} pending of ${plan.total} annexed file(s) to S3 (${remoteName}) in ${plan.copyBatchCount} batch(es)${plan.recorded > 0 ? `, then checking ${plan.recorded} already recorded` : ""}...`;
-              },
+              creds: pushCreds,
+              datasetId: pushDatasetId,
             });
             if (!copied.success) {
-              spinner.fail("S3 push failed");
-              console.log(chalk.red(`  ${copied.error}`));
-              if (copied.hint) console.log(chalk.yellow(`  ${copied.hint}`));
               s3PushFailed = true;
-            } else {
-              spinner.succeed(
-                `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
-              );
+              sizeCheckStopped = copied.kind ?? null;
+              pushLogChanged = copied.logChanged;
             }
           } else {
-            // No NEMAR credentials (environment AWS credentials): the original one-shot copy.
+            spinner = ora(`Copying data to S3 (${remoteName})...`).start();
+            // No NEMAR credentials (environment AWS credentials): one copy, with no listing and so
+            // no size check, but `--fast`, so a record an earlier run withdrew for a wrong-size
+            // object is sent again rather than recorded present from a HEAD (#1934).
             let s3Result: Awaited<ReturnType<typeof copyToAnnexRemote>>;
             try {
-              s3Result = await copyToAnnexRemote(cwd, remoteName, jobs, s3Creds);
+              s3Result = await copyToAnnexRemote(cwd, remoteName, jobs, s3Creds, { fast: true });
             } finally {
               if (pushCreds) await clearAnnexCredentials(cwd);
             }
@@ -6143,8 +6626,32 @@ Examples:
               spinner.fail("S3 push failed");
               console.log(chalk.red(`  ${s3Result.error}`));
               s3PushFailed = true;
+              // git-annex recorded what it sent or reported at the remote; output it could not read
+              // may hide either.
+              pushLogChanged =
+                s3Result.filesSent > 0 ||
+                s3Result.filesCopied > 0 ||
+                s3Result.output !== "understood";
             } else {
-              spinner.succeed(`Copied ${s3Result.filesCopied} file(s) to S3`);
+              // This path cannot say more than what git-annex reported: its presence check
+              // accepts an object of any length, and the listing that compares sizes is taken
+              // only with the upload credentials NEMAR's backend issues, never with AWS keys
+              // from the environment.
+              spinner.warn(
+                `git-annex reported ${s3Result.filesCopied} file(s) copied to S3 (${remoteName}); object sizes at the remote were NOT checked`,
+              );
+              // Say what happened, not a remedy that may not apply: a signed-in user whose
+              // credentials request failed does not need to sign in.
+              const why = !pushDatasetId
+                ? "no NEMAR dataset id could be read from the origin remote"
+                : isAuthenticated()
+                  ? "NEMAR's upload credentials could not be obtained (see above)"
+                  : "this shell has no NEMAR sign-in (run 'nemar auth login')";
+              console.log(
+                chalk.yellow(
+                  `  The size check lists the remote only with upload credentials from NEMAR, and this push used AWS credentials from the environment because ${why}. Run 'nemar dataset push' again once that is resolved to have the sizes checked.`,
+                ),
+              );
             }
           }
         }
@@ -6154,11 +6661,16 @@ Examples:
     }
 
     if (s3PushFailed) {
-      console.log(
-        chalk.yellow(
-          "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.",
-        ),
-      );
+      // Pushing git alone is offered only when this run changed nothing in the location log. After
+      // a size check that stopped the push, or a copy that sent or recorded anything, the git-annex
+      // branch records copies at the remote that no size check confirmed, and publishing it would
+      // tell every clone that objects are there which nothing confirmed.
+      const footer =
+        sizeCheckStopLine(sizeCheckStopped, "'nemar dataset push'", pushLogChanged) ??
+        (pushLogChanged
+          ? "  Nothing was pushed to GitHub, and git must not be pushed on its own: this run changed what the git-annex branch records at the remote, and no size check confirmed it. Re-run 'nemar dataset push'; it copies only what the remote lacks."
+          : "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.");
+      console.log(chalk.yellow(footer));
       process.exit(1);
     }
 

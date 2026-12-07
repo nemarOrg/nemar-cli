@@ -502,11 +502,11 @@ export const COMPUTE_PIPELINE_RUN_LIMIT_MAX = 100;
 /**
  * The most datasets ONE invocation dispatches, whoever asks and whatever the limit and the caps say. A
  * Worker request cannot be trusted to carry 100 dispatches: one dispatch is about 25 subrequests (the
- * dataset and version reads, the claim, the job's batch and records, the submit), so 100 are about 2,500
- * against an allowance of about 1,000 per invocation in this project's older model (ADR 0118 records
- * 10,000 for the compute crons and asks for a measurement; none has been taken for this route), and each
- * one waits on the job platform in turn. The count of about 25 treats every D1 and R2 binding call as a
- * subrequest, although whether they count is UNVERIFIED (the daily dispatcher's header says the same).
+ * dataset and version reads, the claim, the job's batch and records, the submit), so 100 are about 2,500,
+ * inside 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in backend/src/lib/invocation-budget.ts), but their
+ * D1 statements count against D1_QUERIES_PER_INVOCATION as well, and no measurement has been taken for this
+ * route; and each one waits on the job platform in turn. The count of about 25 treats every D1 and R2
+ * binding call as a subrequest, as Cloudflare's Workers limits page does.
  * It is also the daily dispatcher's bound per tick (`CRON_DISPATCH_PER_TICK` is this constant); a run
  * that wants more is asked again. Raising it needs a measurement first.
  */
@@ -741,7 +741,18 @@ export const ComputePipelineRunResponseSchema = z
       .passthrough()
       .optional(),
     would_dispatch: z
-      .array(z.object({ dataset_id: z.string(), version: z.string() }).passthrough())
+      .array(
+        z
+          .object({
+            dataset_id: z.string(),
+            version: z.string(),
+            /** A runner run's dataset: the memory its job would be granted, in MiB (ADR 0163). */
+            memory_mb: z.number().int().positive().optional(),
+            /** `sized` from the serving index, or the registry's figure. */
+            memory_basis: z.enum(["sized", "registry"]).optional(),
+          })
+          .passthrough(),
+      )
       .optional(),
     blocked: z
       .object({
@@ -1139,6 +1150,11 @@ export const ComputeRunQualityResponseSchema = z
         expires_at: nullableString,
         superseded_at: nullableString,
         serving_index: nullableString,
+        /**
+         * How many stores in scope the run left unread, for a partial derivative (ADR 0123, amendment
+         * 2026-12-04); null for one that lacks none. Absent from a Worker older than the field.
+         */
+        unread_stores: z.number().int().nullable().optional(),
       })
       .passthrough()
       .nullable(),

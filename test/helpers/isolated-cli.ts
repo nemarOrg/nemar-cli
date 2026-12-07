@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
+import { assertLoopbackApi } from "./loopback-api";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const CLI_ENTRY = join(REPO_ROOT, "src", "index.ts");
@@ -94,16 +95,22 @@ export function startIsolatedCli(
     }),
   );
 
-  const env = (extraEnv: Record<string, string> = {}): Record<string, string | undefined> => ({
-    PATH: process.env.PATH,
-    HOME: process.env.HOME,
-    TMPDIR: process.env.TMPDIR,
-    NEMAR_CONFIG_DIR: configDir,
-    NEMAR_NO_UPDATE_CHECK: "1",
-    NEMAR_NO_BROWSER: "1",
-    NO_COLOR: "1",
-    ...extraEnv,
-  });
+  // Every child gets this environment, so the API address check is made here: a test that hands
+  // in a config directory of its own must store a loopback apiUrl in it (#2935).
+  const env = (extraEnv: Record<string, string> = {}): Record<string, string | undefined> => {
+    const built = {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      TMPDIR: process.env.TMPDIR,
+      NEMAR_CONFIG_DIR: configDir,
+      NEMAR_NO_UPDATE_CHECK: "1",
+      NEMAR_NO_BROWSER: "1",
+      NO_COLOR: "1",
+      ...extraEnv,
+    };
+    assertLoopbackApi(built, "startIsolatedCli");
+    return built;
+  };
 
   async function runRaw(args: string[], extraEnv: Record<string, string> = {}): Promise<CliRun> {
     const proc = spawn({

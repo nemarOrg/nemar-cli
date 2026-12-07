@@ -99,11 +99,23 @@ describeLive("Authentication API", () => {
 
   describe("GET /auth/check-github", () => {
     test("registered github_username returns registered: true", async () => {
+      // Read test-user's handle rather than hard-coding it (#1057): the dev
+      // seed moves it off a stranger's login, and this holds before and after.
+      const me = await testRequest<{ user: { github_username: string | null } }>(
+        "/users/me",
+        {},
+        TEST_CONFIG.userApiKey,
+      );
+      expect(me.status).toBe(200);
+      const handle = me.data.user.github_username;
+      expect(typeof handle).toBe("string");
+      expect(handle).not.toBe("");
+
       const { status, data } = await testRequest<{
         valid: boolean;
         username: string;
         registered: boolean;
-      }>("/auth/check-github?username=test-user-gh");
+      }>(`/auth/check-github?username=${encodeURIComponent(handle ?? "")}`);
 
       expect(status).toBe(200);
       expect(data.valid).toBe(true);

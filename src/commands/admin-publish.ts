@@ -142,7 +142,7 @@ Examples:
   .action(
     async (options: ListFilterOptions & { search?: string; needsMe?: boolean; json?: boolean }) => {
       const json = options.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
 
       // The server cannot run a longer pattern (D1's LIKE limit); say so here
       // rather than after a round trip.
@@ -595,7 +595,7 @@ Examples:
   $ nemar admin dataset publish license-lineage nm000480 --json`,
   )
   .action(async (rawId: string, options: { json?: boolean }) => {
-    if (!requireSignedIn(options.json)) return;
+    if (!requireSignedIn()) return;
     const datasetId = checkedDatasetId(rawId, options.json);
     if (!datasetId) return;
     try {
@@ -676,7 +676,7 @@ Examples:
         json?: boolean;
       },
     ) => {
-      if (!requireSignedIn(options.json)) return;
+      if (!requireSignedIn()) return;
       const datasetId = checkedDatasetId(rawId, options.json);
       if (!datasetId) return;
       const bad = (message: string) => {
@@ -775,12 +775,16 @@ Description:
   state_moved, or not_recorded:write_failed (nothing written; repeat the run). A request is eligible only when it is a conversion of a
   public, redistributable upstream whose license was read from the source's
   own record, and its screen found nothing but unread formats and image,
-  document or tooling files. Nothing is approved.
+  document or tooling files. This command approves nothing itself, BUT an
+  acknowledged OpenNeuro mirror (an on dataset) whose import is complete and
+  whose data check is recorded is RELEASED FOR PUBLICATION AUTOMATICALLY: the
+  server dispatches its approval within 30 minutes, attributed to you.
 
   The dry run always runs and prints first. With --apply, only what it
   reported eligible is recorded, each with a reason naming the upstream, its
   license and the unread formats, linked to the policy. The acknowledgment
-  counts for your own approval only. A request that changed after the dry run
+  counts for your own approval only, and for an OpenNeuro mirror it is that
+  approval: the mirror is published without a further step. A request that changed after the dry run
   is reported as state_moved and nothing is recorded for it.
 
   ${UPSTREAM_ACK_COPY["never-acknowledged"].statement}
@@ -791,7 +795,7 @@ Examples:
   )
   .action(
     async (options: { allRequested?: boolean; ids?: string; apply?: boolean; json?: boolean }) => {
-      if (!requireSignedIn(options.json)) return;
+      if (!requireSignedIn()) return;
       if (Boolean(options.allRequested) === Boolean(options.ids)) {
         failMessage(UPSTREAM_ACK_COPY["cli:selection"].statement, {
           json: options.json,
@@ -819,9 +823,12 @@ Examples:
         } else {
           for (const line of resultLines("Dry run:", dry)) console.log(plain(line));
           for (const line of policyLines()) console.log(plain(line));
-          if (applied)
+          if (applied) {
             for (const line of resultLines("Applied:", applied)) console.log(plain(line));
-          else console.log(UPSTREAM_ACK_COPY["cli:nothing_recorded"].statement);
+            console.log(
+              "An acknowledged OpenNeuro mirror (an on dataset) whose import is complete is released for publication automatically: the server dispatches its approval within 30 minutes, attributed to you (ADR 0156).",
+            );
+          } else console.log(UPSTREAM_ACK_COPY["cli:nothing_recorded"].statement);
         }
       } catch (error) {
         failWith(error, null, UPSTREAM_ACK_COPY["cli:failed"].statement, undefined, {

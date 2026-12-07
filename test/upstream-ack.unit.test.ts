@@ -428,6 +428,26 @@ describe("UPSTREAM_ACK_COPY", () => {
   });
 });
 
+describe("the copy never promises what is never credited (ADR 0157, lead ruling 2026-12-03)", () => {
+  test("time, unread recordings and person fields are named as never covered", () => {
+    const policy = UPSTREAM_ACK_COPY["public-upstream-acknowledgment"].statement;
+    expect(policy).toContain("cut by a size limit");
+    expect(policy).toContain("stopped on time or not read at all");
+    for (const k of [
+      "never-acknowledged",
+      "not_eligible:screen_state",
+      "not_eligible:screen_incomplete",
+    ] as const) {
+      const text = UPSTREAM_ACK_COPY[k].statement;
+      expect({ k, time: text.includes("on time"), person: text.includes("person") }).toEqual({
+        k,
+        time: true,
+        person: true,
+      });
+    }
+  });
+});
+
 describe("defense in depth and robustness (review round 1)", () => {
   const images = { "image-or-document-file": 3 };
   const review = (extra: Record<string, unknown>) =>

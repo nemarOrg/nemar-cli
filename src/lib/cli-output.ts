@@ -12,22 +12,18 @@
 
 import chalk from "chalk";
 import type { Ora } from "ora";
+import { requireSignedIn } from "./admin-command.js";
 import { errorDetail } from "./api/errors.js";
-import { isAuthenticated } from "./config.js";
 import { recordStep } from "./debug-log.js";
 import type { GetDataResult } from "./git-annex/transfer.js";
 
 /**
- * Exit with the standard two-line not-authenticated error unless the active
- * account has an API key. Output and exit code are byte-compatible with the
- * inline guards this replaced.
+ * Exit 1 unless the active account has an API key. The words, and their stream (standard error),
+ * are `requireSignedIn`'s, the one place the CLI says nobody is signed in; this guard only adds
+ * the immediate exit its callers rely on.
  */
 export function requireAuth(): void {
-  if (!isAuthenticated()) {
-    console.log(chalk.red("Error: Not authenticated"));
-    console.log("Run 'nemar auth login' first");
-    process.exit(1);
-  }
+  if (!requireSignedIn()) process.exit(1);
 }
 
 /**
@@ -43,6 +39,21 @@ export function printStepFailure(spinner: Ora, title: string, detail: unknown): 
   // Feeds the "failing step" line of the --debug diagnostic bundle (#1256).
   // No-op when --debug is off.
   recordStep(title);
+}
+
+/**
+ * Report a push whose current branch reached GitHub while the git-annex branch was refused
+ * (`pushToGitHub`'s `warning`) as the failure it is: without that branch no clone can find the
+ * data. `rerun` says how the calling command recovers; the rest of the wording is shared by
+ * `nemar dataset upload` and `nemar sandbox`, so it is said once, here.
+ */
+export function printAnnexBranchRefused(spinner: Ora, warning: string, rerun: string): void {
+  printStepFailure(spinner, "Main branch pushed, but the git-annex branch was not", warning);
+  console.log(
+    chalk.yellow(
+      `  The S3 copies are not recorded on GitHub yet, so a clone cannot get this data. ${rerun} Do not push the git-annex branch by hand.`,
+    ),
+  );
 }
 
 /**

@@ -50,6 +50,7 @@ import { computeReleaseStatements } from "../src/services/compute-release";
 import { hashApiKey } from "../src/services/token";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -66,17 +67,21 @@ const OWNER_KEY = "release-owner-key-0123456789abcdef0123456789abcdef";
 let fx: LifecycleFixture;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 
-/** An owner of Miniflare's D1 (never reset) and the key its routes are called with. */
+/** Ordinary test resets preserve Miniflare D1. Replacement reruns `setup` to seed the owner and key. */
 let d1Owner = 0;
 
 beforeAll(async () => {
-  fx = await startLifecycleFixture({ withD1: true });
-  const d1 = fx.harness.d1 as D1Database;
-  d1Owner = await seedUser(d1, { role: "owner", username: "releaseowner-d1" });
-  await d1
-    .prepare("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
-    .bind(d1Owner, await hashApiKey(OWNER_KEY), OWNER_KEY.slice(0, 8))
-    .run();
+  fx = await startLifecycleFixture({
+    withD1: true,
+    setup: async ({ d1 }) => {
+      if (!d1) throw new Error("expected the Miniflare D1 binding");
+      d1Owner = await seedUser(d1, { role: "owner", username: "releaseowner-d1" });
+      await d1
+        .prepare("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
+        .bind(d1Owner, await hashApiKey(OWNER_KEY), OWNER_KEY.slice(0, 8))
+        .run();
+    },
+  });
 }, 120_000);
 
 beforeEach(async () => {
@@ -87,7 +92,7 @@ beforeEach(async () => {
     .query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
     .run(fx.ownerId, await hashApiKey(OWNER_KEY), OWNER_KEY.slice(0, 8));
   await setPolicy(fx.env().DB, fx.ownerId, { maxLiveJobsPerPerson: 10 });
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();
@@ -770,7 +775,8 @@ describe("the compute statements are in the SAME batch as the credential revocat
   // `finalizeRevocation` orders its batch BEFORE the status write precisely so that a failure leaves
   // the account `approved` and a retry reaches the cascade again; a second batch for compute, after
   // the first, that failed would leave the account's sessions revoked and its compute live, and the
-  // route's `User already revoked` would make that unrecoverable. So when ONE statement of the batch
+  // route's already-revoked path (which finishes only the work after this batch) would make that
+  // unrecoverable. So when ONE statement of the batch
   // aborts (here, the ledger refusing the release), NOTHING of the batch is written (sessions
   // included), and the retry ends both. Run on bun:sqlite and on Miniflare's D1, the engine `wrangler
   // --local` runs, whose batch is the transaction production relies on.
@@ -798,7 +804,7 @@ describe("the compute statements are in the SAME batch as the credential revocat
   async function seedOn(env: Bindings): Promise<Target> {
     const username = `samebatch${++counter}${Math.floor(Math.random() * 1e6)}`;
     const id = await seedUser(env.DB, { username });
-    // The platform budget of a database that is never reset (Miniflare's D1): generous, and added to.
+    // Fund the platform generously for this case. Ordinary resets preserve the existing D1 balance.
     await fundPlatform(env.DB, "people", 1_000_000_000);
     await fundAccount(env.DB, id, 100_000, "cpu");
     const job = await jobFor(env, id);

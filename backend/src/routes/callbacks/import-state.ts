@@ -6,15 +6,26 @@
  * intentional changes are import paths and the register-function wrapper.
  */
 
+import { KEY_SET_DIGEST_RE } from "../../../../shared/content-recovery-report.js";
+import { applyEditWithAudit } from "../../db/audit-log.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
-import { isGenericImportError, lastErrorAssignmentSql } from "../../services/import-error.js";
-import { fileImportFailureIssueIfNeeded } from "../../services/import-failure-issue.js";
 import {
+  isCascadingFinalizeError,
+  isGenericImportError,
+  lastErrorAssignmentSql,
+} from "../../services/import-error.js";
+import { fileImportFailureIssueIfNeeded } from "../../services/import-failure-issue.js";
+import { refusalQuarantineCheckStands } from "../../services/import-gap.js";
+import {
+  ATTEMPT_START_SET_SQL,
   IMPORT_STATUSES,
   type ImportStatus,
+  OPENNEURO_UPSTREAM_MARKER,
+  attemptStartedAfterFailureSql,
   runImportRecovery,
 } from "../../services/import-recovery.js";
+import { DATA_UNVERIFIED, partialDataCheckAllowed } from "../../services/import-release.js";
 import { scheduleNeurobagelSync } from "../../services/neurobagel-hooks.js";
 import type { WebhookRouter } from "../webhooks/shared.js";
 
@@ -31,7 +42,34 @@ export interface ImportStateBody {
   error_message?: string;
   workflow_run_url?: string;
   shards_total?: number;
+  /**
+   * Finalize's size-checked tree check (ADR 0156): the commit whose tree it read and how many
+   * annexed keys it proved present in the bucket. Sent together or not at all. A Worker that
+   * predates them ignores both, so the workflow and the CLI may ship before this Worker does.
+   */
+  data_verified_commit?: string;
+  data_verified_keys?: number;
+  /**
+   * The availability the check found (ADR 0164): how many annexed keys the tree names that the
+   * bucket cannot back, and the digest of their set. Sent together, only with the check, and only
+   * when keys are missing; the route records them only for an OpenNeuro mirror whose recorded
+   * content-recovery report covers exactly that set, and refuses the post otherwise.
+   */
+  data_keys_missing?: number;
+  data_missing_digest?: string;
+  /** Digest of the whole tree's annexed key set the check read: a report covers one tree. */
+  data_tree_digest?: string;
 }
+
+/**
+ * The audit action of the one transition this callback makes out of a quarantine (ADR 0164): a
+ * mirror quarantined because OpenNeuro refused its objects, left `complete` by a finalize whose
+ * data check stands.
+ */
+export const REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION = "import_refusal_quarantine_lifted";
+
+/** A full commit id, lower-case hex, as git and GitHub name it. */
+const COMMIT_RE = /^[0-9a-f]{40}$/;
 
 /** Validate the onboard-openneuro.yml import-state callback body. */
 export function validateImportStateBody(body: unknown): string | null {
@@ -58,6 +96,54 @@ export function validateImportStateBody(body: unknown): string | null {
     (typeof b.shards_total !== "number" || !Number.isInteger(b.shards_total))
   ) {
     return "shards_total must be an integer";
+  }
+  const hasCommit = b.data_verified_commit !== undefined;
+  const hasKeys = b.data_verified_keys !== undefined;
+  if (hasCommit !== hasKeys) {
+    return "data_verified_commit and data_verified_keys are sent together";
+  }
+  if (
+    hasCommit &&
+    (typeof b.data_verified_commit !== "string" || !COMMIT_RE.test(b.data_verified_commit))
+  ) {
+    return "data_verified_commit must be a full commit id (40 lower-case hex digits)";
+  }
+  if (
+    hasKeys &&
+    (typeof b.data_verified_keys !== "number" ||
+      !Number.isSafeInteger(b.data_verified_keys) ||
+      b.data_verified_keys < 0)
+  ) {
+    return "data_verified_keys must be a non-negative integer";
+  }
+  const hasMissing = b.data_keys_missing !== undefined;
+  const hasDigest = b.data_missing_digest !== undefined;
+  const hasTree = b.data_tree_digest !== undefined;
+  if (hasMissing !== hasDigest || hasMissing !== hasTree) {
+    return "data_keys_missing, data_missing_digest and data_tree_digest are sent together";
+  }
+  if (hasMissing && !hasCommit) {
+    return "data_keys_missing is sent only with the data check (data_verified_commit)";
+  }
+  if (
+    hasMissing &&
+    (typeof b.data_keys_missing !== "number" ||
+      !Number.isSafeInteger(b.data_keys_missing) ||
+      b.data_keys_missing < 1)
+  ) {
+    return "data_keys_missing must be a positive integer (leave it out when nothing is missing)";
+  }
+  if (
+    hasDigest &&
+    (typeof b.data_missing_digest !== "string" || !KEY_SET_DIGEST_RE.test(b.data_missing_digest))
+  ) {
+    return "data_missing_digest must be a SHA-256 in lower-case hex";
+  }
+  if (
+    hasTree &&
+    (typeof b.data_tree_digest !== "string" || !KEY_SET_DIGEST_RE.test(b.data_tree_digest))
+  ) {
+    return "data_tree_digest must be a SHA-256 in lower-case hex";
   }
   return null;
 }
@@ -102,40 +188,142 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
 
     const status = body.status as ImportStatus;
     const stage = body.stage;
+
+    // A check that found keys missing (ADR 0164) is decided BEFORE anything is written: it stands
+    // only for an OpenNeuro mirror whose recorded content-recovery report covers exactly those
+    // keys. Refused otherwise, and nothing of the post is recorded, so a gap the source was never
+    // asked about cannot become a recorded check that the approval or the release then trusts.
+    if (
+      status !== "preparing" &&
+      body.data_keys_missing !== undefined &&
+      body.data_missing_digest !== undefined &&
+      body.data_tree_digest !== undefined &&
+      body.data_verified_keys !== undefined
+    ) {
+      let allowed: boolean;
+      try {
+        allowed =
+          body.source === "openneuro" &&
+          (await partialDataCheckAllowed(
+            c.env.DB,
+            body.dataset_id,
+            { count: body.data_keys_missing, digest: body.data_missing_digest },
+            {
+              count: body.data_verified_keys + body.data_keys_missing,
+              digest: body.data_tree_digest,
+            },
+          ));
+      } catch (err) {
+        console.error(`[import-state] recovery-report read failed for ${body.dataset_id}:`, err);
+        return c.json({ error: "Failed to record import state" }, 500);
+      }
+      if (!allowed) {
+        return c.json(
+          {
+            error: `The data check of ${body.dataset_id} names ${body.data_keys_missing} missing key(s) that no content-recovery report on record covers. Only an OpenNeuro mirror may register with missing keys, and only the keys an applied recovery run of the same tree reported unrecoverable (ADR 0164): run nemar admin rework annex content-recovery ${body.dataset_id} --apply, then finalize again.`,
+            code: DATA_UNVERIFIED,
+          },
+          409,
+        );
+      }
+    }
+    // `complete` is accepted over `quarantined` in exactly one case (ADR 0164, #2897): the dataset
+    // is an OpenNeuro mirror, the quarantine is the upstream refusal (the job's error carries the
+    // upstream marker, which is what `classifyRecovery` reads to quarantine it as
+    // `upstream_inaccessible`), and finalize's data check of this attempt stands: it found nothing
+    // missing, or the recovery report covers its gap (`refusalQuarantineCheckStands`). The check is
+    // the one this post carries, or else the one the job recorded: finalize posts its check as
+    // `finalizing`, which is recorded over a quarantine, and the workflow's `complete` post that
+    // follows carries none. Without this the job can never complete: nothing else writes over a
+    // quarantine, the release answers `job-not-complete`, and the retry engine re-dispatches a
+    // copy only OpenNeuro can change. The mirror and the check are decided here; the cause is
+    // decided by the UPDATE's own WHERE, in the statement that writes the status.
+    let liftsRefusalQuarantine = false;
+    if (status === "complete") {
+      try {
+        const before = await c.env.DB.prepare("SELECT status FROM import_jobs WHERE dataset_id = ?")
+          .bind(body.dataset_id)
+          .first<{ status: string }>();
+        if (before?.status === "quarantined") {
+          const carried =
+            body.data_verified_commit !== undefined && body.data_verified_keys !== undefined
+              ? {
+                  gap:
+                    body.data_keys_missing !== undefined
+                      ? {
+                          missing: {
+                            count: body.data_keys_missing,
+                            digest: body.data_missing_digest ?? "",
+                          },
+                          tree: {
+                            count: body.data_verified_keys + body.data_keys_missing,
+                            digest: body.data_tree_digest ?? "",
+                          },
+                        }
+                      : null,
+                }
+              : null;
+          liftsRefusalQuarantine = await refusalQuarantineCheckStands(
+            c.env.DB,
+            body.dataset_id,
+            carried,
+          );
+        }
+      } catch (err) {
+        console.error(`[import-state] quarantine read failed for ${body.dataset_id}:`, err);
+        return c.json({ error: "Failed to record import state" }, 500);
+      }
+    }
+    let liftedRefusalQuarantine = false;
     const runUrl = body.workflow_run_url ?? null;
     const shardsTotal = body.shards_total ?? null;
     const errorMsg = body.error_message ?? null;
+    const incomingIsGeneric = isGenericImportError(errorMsg);
+    // Finalize's missing-objects line yields to a stored specific error only of the CURRENT
+    // attempt (ADR 0158, amendment of 2026-12-05); a plain generic message keeps ADR 0051's rule.
+    const incomingIsCascade = !incomingIsGeneric && isCascadingFinalizeError(stage, errorMsg);
 
     try {
       if (status === "preparing") {
         // A fresh import attempt: unconditionally (re)seed the row, clearing any
         // prior terminal state so a re-import after rollback/quarantine heals.
+        // The attempt is stamped (ADR 0156): recovery reads it to tell this attempt's
+        // publication request from an older one, and the approval's data gate applies to
+        // the jobs that carry it. The previous attempt's data check is cleared with it: it
+        // proved another run's copy.
         await c.env.DB.prepare(
           `INSERT INTO import_jobs
              (dataset_id, source, source_id, stage, status, shards_total, workflow_run_url,
-              last_error, completed_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'preparing', ?, ?, NULL, NULL, datetime('now'), datetime('now'))
+              last_error, completed_at, created_at, updated_at, attempt_started_at)
+           VALUES (?, ?, ?, ?, 'preparing', ?, ?, NULL, NULL, datetime('now'), datetime('now'),
+                   datetime('now'))
            ON CONFLICT(dataset_id) DO UPDATE SET
              source = excluded.source, source_id = excluded.source_id,
              stage = excluded.stage, status = 'preparing',
              shards_total = COALESCE(excluded.shards_total, import_jobs.shards_total),
              workflow_run_url = COALESCE(excluded.workflow_run_url, import_jobs.workflow_run_url),
-             last_error = NULL, completed_at = NULL, updated_at = datetime('now')`,
+             last_error = NULL, completed_at = NULL, updated_at = datetime('now'),
+             ${ATTEMPT_START_SET_SQL}`,
         )
           .bind(body.dataset_id, body.source, body.source_id, stage, shardsTotal, runUrl)
           .run();
       } else {
         // Monotonic: `failed` may upgrade an in-flight row; complete/rolled_back/
-        // quarantined are sticky (the WHERE refuses a regressing update). The
-        // 9th bind feeds the completed_at CASE on a fresh insert.
-        await c.env.DB.prepare(
+        // quarantined are sticky (the WHERE refuses a regressing update), but for the one
+        // lift of an upstream-refusal quarantine decided above. The 9th bind feeds the
+        // completed_at CASE on a fresh insert; the 10th and 11th are the lift's.
+        //
+        // A row this callback CREATES is an attempt nothing stamped yet (the workflow never posts
+        // `preparing`), so the insert stamps `attempt_started_at` (ADR 0156). Only the insert: an
+        // existing row's attempt began where it was stamped, and a later stage does not restart it.
+        const upsert = c.env.DB.prepare(
           `INSERT INTO import_jobs
              (dataset_id, source, source_id, stage, status, shards_total, workflow_run_url,
-              last_error, completed_at, created_at, updated_at)
+              last_error, completed_at, created_at, updated_at, attempt_started_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?,
                    CASE WHEN ? IN ('complete','failed','quarantined','rolled_back')
                         THEN datetime('now') ELSE NULL END,
-                   datetime('now'), datetime('now'))
+                   datetime('now'), datetime('now'), datetime('now'))
            ON CONFLICT(dataset_id) DO UPDATE SET
              stage = excluded.stage, status = excluded.status,
              shards_total = COALESCE(excluded.shards_total, import_jobs.shards_total),
@@ -150,33 +338,95 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
              -- keeping the specific message also keeps an upstream failure
              -- classified \`upstream_inaccessible\` regardless of POST ordering vs
              -- the async waitUntil recovery. A fresh attempt clears it via the
-             -- 'preparing' branch above.
+             -- 'preparing' branch above; a retry dispatch posts no 'preparing', so
+             -- finalize's cascading line is held back only by an error of the
+             -- attempt that is running (its failure is not older than its stamp).
              last_error = ${lastErrorAssignmentSql(
-               isGenericImportError(errorMsg),
+               incomingIsGeneric || incomingIsCascade,
                "import_jobs.last_error",
                "excluded.last_error",
+               incomingIsCascade
+                 ? `NOT ${attemptStartedAfterFailureSql("import_jobs.")}`
+                 : undefined,
              )},
              completed_at = CASE WHEN excluded.status IN ('complete','failed','quarantined','rolled_back')
                                  THEN datetime('now') ELSE import_jobs.completed_at END,
              updated_at = datetime('now')
-           WHERE import_jobs.status NOT IN ('complete','rolled_back','quarantined')`,
+           WHERE import_jobs.status NOT IN ('complete','rolled_back','quarantined')
+              OR (? = 1 AND import_jobs.status = 'quarantined'
+                  AND instr(COALESCE(import_jobs.last_error, ''), ?) > 0)`,
+        ).bind(
+          body.dataset_id,
+          body.source,
+          body.source_id,
+          stage,
+          status,
+          shardsTotal,
+          runUrl,
+          errorMsg,
+          status,
+          liftsRefusalQuarantine ? 1 : 0,
+          OPENNEURO_UPSTREAM_MARKER,
+        );
+        if (liftsRefusalQuarantine) {
+          // The lift and its audit row are one batch: the row is written only if the upsert
+          // changed the job, by the system, where recovery records its own transitions.
+          liftedRefusalQuarantine = await applyEditWithAudit(c.env.DB, upsert, {
+            userId: null,
+            action: REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION,
+            resourceId: body.dataset_id,
+            details: JSON.stringify({
+              from: "quarantined",
+              to: "complete",
+              cause: "upstream_inaccessible",
+              data_verified_commit: body.data_verified_commit,
+              data_verified_keys: body.data_verified_keys,
+              data_keys_missing: body.data_keys_missing,
+              workflow_run_url: runUrl,
+            }),
+          });
+        } else {
+          await upsert.run();
+        }
+      }
+      // Finalize's tree check (ADR 0156), recorded whatever the status did: it is a fact about
+      // the bucket at a commit, and the monotonic guard above may have refused a status that
+      // regresses (a re-run of finalize on a job already complete). Only a rolled-back job,
+      // whose data is gone, is not given one, and a `preparing` post, which starts an attempt
+      // that has copied nothing yet, records none. The availability it found (ADR 0164) is written
+      // with it, NULL for a check that found nothing missing, so a full check replaces an earlier
+      // partial one.
+      if (
+        status !== "preparing" &&
+        body.data_verified_commit !== undefined &&
+        body.data_verified_keys !== undefined
+      ) {
+        await c.env.DB.prepare(
+          `UPDATE import_jobs
+              SET data_verified_at = datetime('now'), data_verified_commit = ?,
+                  data_verified_keys = ?, data_keys_missing = ?, data_missing_digest = ?,
+                  data_tree_digest = ?, updated_at = datetime('now')
+            WHERE dataset_id = ? AND status != 'rolled_back'`,
         )
           .bind(
+            body.data_verified_commit,
+            body.data_verified_keys,
+            body.data_keys_missing ?? null,
+            body.data_missing_digest ?? null,
+            body.data_tree_digest ?? null,
             body.dataset_id,
-            body.source,
-            body.source_id,
-            stage,
-            status,
-            shardsTotal,
-            runUrl,
-            errorMsg,
-            status,
           )
           .run();
       }
     } catch (err) {
       console.error(`[import-state] upsert failed for ${body.dataset_id}:`, err);
       return c.json({ error: "Failed to record import state" }, 500);
+    }
+
+    if (liftedRefusalQuarantine) {
+      console.log(
+        `[import-state] ${body.dataset_id}: upstream-refusal quarantine lifted by a finalize whose data check stands`,
+      );
     }
 
     // On a landed terminal failure, run the rollback-or-quarantine decision. Only
@@ -187,28 +437,33 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
         .bind(body.dataset_id)
         .first<{ status: string }>();
       if (cur?.status === "failed") {
+        // Recovery first, then the triage issue (epic #967 follow-up), in one task: a job recovery
+        // leaves `complete` awaiting publication (ADR 0156) did not fail, and must not open a public
+        // failure issue. fileImportFailureIssueIfNeeded re-checks its own gate (genuine failure /
+        // prod / non-sandbox / non-exemplar) against the status it is given. Best-effort: never
+        // fails the webhook, which onboard-openneuro.yml needs to succeed.
         c.executionCtx.waitUntil(
-          runImportRecovery(c.env.DB, c.env, body.dataset_id).catch((err) =>
-            console.error(`[import-state] recovery failed for ${body.dataset_id}:`, err),
-          ),
-        );
-        // Auto-file a triage issue on nemarDatasets/.github (epic #967
-        // follow-up). fileImportFailureIssueIfNeeded re-checks its own gate
-        // (genuine failure / prod / non-sandbox / non-exemplar) against
-        // cur.status, so this call is safe even though the outer `if` above
-        // already narrows to the same condition. Best-effort: never fails
-        // the webhook, which onboard-openneuro.yml needs to succeed.
-        c.executionCtx.waitUntil(
-          fileImportFailureIssueIfNeeded(c.env.DB, c.env, {
-            datasetId: body.dataset_id,
-            sourceId: body.source_id,
-            stage,
-            errorMessage: errorMsg,
-            workflowRunUrl: runUrl,
-            resultingStatus: cur.status,
-          }).catch((err) =>
-            console.error(`[import-state] issue-filing failed for ${body.dataset_id}:`, err),
-          ),
+          (async () => {
+            let landed: Awaited<ReturnType<typeof runImportRecovery>> | null = null;
+            try {
+              landed = await runImportRecovery(c.env.DB, c.env, body.dataset_id);
+            } catch (err) {
+              console.error(`[import-state] recovery failed for ${body.dataset_id}:`, err);
+            }
+            if (landed === "awaiting_publication") return;
+            try {
+              await fileImportFailureIssueIfNeeded(c.env.DB, c.env, {
+                datasetId: body.dataset_id,
+                sourceId: body.source_id,
+                stage,
+                errorMessage: errorMsg,
+                workflowRunUrl: runUrl,
+                resultingStatus: cur.status,
+              });
+            } catch (err) {
+              console.error(`[import-state] issue-filing failed for ${body.dataset_id}:`, err);
+            }
+          })(),
         );
       }
     }

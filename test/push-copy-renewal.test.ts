@@ -8,10 +8,13 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { annexKeyFieldSize } from "../shared/annex-key";
 import { gitAnnexAdd } from "../src/lib/git-annex/init";
 import { type CredentialLease, DEFAULT_REFRESH_MARGIN_MS } from "../src/lib/upload/s3-copy-session";
-import { S3_REMOTE_NAME, annexKeySize, copyAnnexedForPush } from "../src/lib/upload/transfer";
+import { S3_REMOTE_NAME, copyAnnexedForPush } from "../src/lib/upload/transfer";
 import {
+  directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -84,6 +87,8 @@ describe("dataset push copy path (#2141)", () => {
     const result = await copyAnnexedForPush({
       absolutePath: dir,
       remote: S3_REMOTE_NAME,
+      inventory: directoryInventory(dir, S3_REMOTE_NAME),
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
       jobs: 2,
       lease,
       renewLease: async () => {
@@ -108,6 +113,8 @@ describe("dataset push copy path (#2141)", () => {
     const result = await copyAnnexedForPush({
       absolutePath: dir,
       remote: S3_REMOTE_NAME,
+      inventory: directoryInventory(dir, S3_REMOTE_NAME),
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
       jobs: 1,
       batchMaxFiles: 2,
       lease: { credentials: CREDS, expiresAtMs: Date.now() + 1_000 },
@@ -132,6 +139,8 @@ describe("dataset push copy path (#2141)", () => {
     const result = await copyAnnexedForPush({
       absolutePath: dir,
       remote: S3_REMOTE_NAME,
+      inventory: directoryInventory(dir, S3_REMOTE_NAME),
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
       jobs: 2,
       lease: { credentials: CREDS, expiresAtMs: Date.now() + 2 * 60 * 60 * 1000 },
       renewLease: async () => ({ credentials: CREDS, expiresAtMs: Date.now() + 7_200_000 }),
@@ -144,10 +153,10 @@ describe("dataset push copy path (#2141)", () => {
     expect(await pendingAtRemote(dir)).toEqual(["b.edf"]);
   });
 
-  test("annexKeySize reads the size field of a key", () => {
-    expect(annexKeySize("SHA256E-s20480--abcdef.edf")).toBe(20480);
-    expect(annexKeySize("MD5E-s0--d41d8cd98f00b204e9800998ecf8427e")).toBe(0);
-    expect(annexKeySize("WORM-s12-m1700000000--name")).toBe(12);
-    expect(annexKeySize("URL--https&c%%example.org%x")).toBeUndefined();
+  test("batch sizes come from the one key-size reader, annexKeyFieldSize", () => {
+    expect(annexKeyFieldSize("SHA256E-s20480--abcdef.edf")).toBe(20480);
+    expect(annexKeyFieldSize("MD5E-s0--d41d8cd98f00b204e9800998ecf8427e")).toBe(0);
+    expect(annexKeyFieldSize("WORM-s12-m1700000000--name")).toBe(12);
+    expect(annexKeyFieldSize("URL--https&c%%example.org%x")).toBeNull();
   });
 });

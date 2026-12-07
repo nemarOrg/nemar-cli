@@ -53,6 +53,7 @@ import {
   COMPUTE_DATASET_VERSION_RE,
   formatSu,
 } from "../../shared/contract/compute.js";
+import { partialDerivativeText } from "../../shared/contract/derivatives.js";
 import { QUALITY_RECORDING_PATH_MAX } from "../../shared/contract/quality-route.js";
 import { failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
 import {
@@ -138,7 +139,13 @@ function printRun(res: ComputePipelineRunResponse): void {
     if (res.runner_room) say(runnerRoomLine(res.runner_room, "now"));
     const would = res.would_dispatch ?? [];
     say(`  would dispatch ${would.length}:`);
-    for (const d of would) say(`    ${word(d.dataset_id)} ${word(d.version)}`);
+    for (const d of would) {
+      const memory =
+        d.memory_mb === undefined
+          ? ""
+          : `, memory ${d.memory_mb} MiB (${d.memory_basis === "sized" ? "sized from the serving index" : "the registry's figure"})`;
+      say(`    ${word(d.dataset_id)} ${word(d.version)}${memory}`);
+    }
     if (res.blocked) {
       const terms =
         res.blocked.blocked_by.length > 0
@@ -302,7 +309,7 @@ pipelineCommand
       },
     ) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (!RECIPE_RE.test(recipe)) {
         failMessage(`"${recipe}" is not a recipe name.`, { json, answered: true });
         return;
@@ -413,7 +420,7 @@ pipelineCommand
       json?: boolean;
     }) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (o.recipe !== undefined && !RECIPE_RE.test(o.recipe)) {
         failMessage(`"${o.recipe}" is not a recipe name.`, { json, answered: true });
         return;
@@ -625,7 +632,7 @@ pipelineCommand
       json?: boolean;
     }) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       const refuse = (message: string) => failMessage(message, { json, answered: true });
       if (o.state !== undefined || o.before !== undefined) {
         refuse(
@@ -751,7 +758,7 @@ pipelineCommand
   .addHelpText("after", FAILURES_HELP)
   .action(async (stamp: string, o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     // The route's own bound: a whole number of up to 16 digits that is a safe integer.
     const id = COMPUTE_PIPELINE_STAMP_ID_RE.test(stamp) ? Number(stamp) : Number.NaN;
     if (!Number.isSafeInteger(id)) {
@@ -804,6 +811,9 @@ function printRunQuality(res: ComputeRunQualityResponse): void {
     say(
       `  derivative ${word(d.key.slice(0, 12))} ${word(d.state)} ${word(d.retention)}${d.failure ? ` (${word(d.failure)})` : ""}; stored ${word(d.stored_at ?? "never")}, expires ${word(d.expires_at ?? "never")}${d.superseded_at ? `, superseded ${word(d.superseded_at)}` : ""}`,
     );
+    if (typeof d.unread_stores === "number" && d.unread_stores > 0) {
+      say(`  ${partialDerivativeText(d.unread_stores)}`);
+    }
   }
   const r = res.recordings;
   if (r.state !== "listed") {
@@ -840,7 +850,7 @@ pipelineCommand
   .addHelpText("after", QUALITY_HELP)
   .action(async (stamp: string, o: { after?: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const id = COMPUTE_PIPELINE_STAMP_ID_RE.test(stamp) ? Number(stamp) : Number.NaN;
     if (!Number.isSafeInteger(id)) {
       failMessage("<stamp-id> is a whole number from 1 (the run column of pipeline status).", {

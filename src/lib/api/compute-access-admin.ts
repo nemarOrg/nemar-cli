@@ -17,6 +17,7 @@ import {
   computeAccessDecisionResponseSchema,
   computeAccessListResponseSchema,
 } from "../../../shared/contract/compute-access.js";
+import { usernamePathStep } from "../username-arg.js";
 import { request } from "./client.js";
 import { ApiError } from "./errors.js";
 
@@ -63,7 +64,7 @@ export async function decideComputeAccess(
   const where =
     "id" in target
       ? `by-id/${target.id}`
-      : encodeURIComponent((target as { username: string }).username);
+      : usernamePathStep((target as { username: string }).username);
   return request(
     `/admin/compute/access/${decision}/${where}`,
     {

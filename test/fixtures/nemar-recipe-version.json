@@ -1,22 +1,9 @@
 {
-  "provenance": "Printed by the image: `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths <its SIF> nemar-recipe version`, run on 2026-12-03 against the SIF of the CUDA image of nemar-process v0.1.6 (the SIF is ghcr.io/nemarorg/nemar-python-sif@sha256:1c686d77c052b9602749f0db0b9f735d260c7681fc221e9330687cf4bcb6459f, signed by the image workflow and verified with cosign before the run). image is that image's digest-pinned reference and source_commit the commit it was built from (workflow run 47167758844). version is the printed object, unedited.",
-  "image": "ghcr.io/nemarorg/nemar-python@sha256:3effcd431b8c2f7d78d68d5ff7a5859fd52e816588446689c4033b182c88ce88",
-  "source_commit": "d751703d9d635a536b48ba70ec32afa3e0597c6c",
+  "provenance": "Printed by the image: `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths <its SIF> nemar-recipe version`, run on 2026-12-07 against the SIF of the CUDA image of nemar-process v0.1.10 (the SIF is ghcr.io/nemarorg/nemar-python-sif@sha256:19fe83faa7d87de80f40848aa423a3504e0e9e1b01007d86c9ab5c0dbf9af346, signed by the image workflow and verified with cosign before the run; its file SHA-256 302f60b63a8e1299eea6034df8eb05061866ce97ce26bd450ce7e95001ea115c matches the workflow's). image is that image's digest-pinned reference and source_commit the commit it was built from (workflow run 47885800924). version is the printed object, unedited.",
+  "image": "ghcr.io/nemarorg/nemar-python@sha256:ce3b9a491646ff600e3f04485e10994f53ef9d866eb8d5e7ed12d2306064fcdd",
+  "source_commit": "8df99f0e8905f55a9aec446a50a761fd17616139",
   "version": {
-    "recipes": {
-      "nemar-floor": "1.0.0-b3",
-      "nemar-ica": "1.0.0-b3"
-    },
-    "inputs": {
-      "nemar-floor": [
-        "bids",
-        "zarr"
-      ],
-      "nemar-ica": [
-        "bids",
-        "zarr"
-      ]
-    },
+    "amica15_sha256": "ada316d3cd8819a5e506b51b48eb464eccba133b81d4efbf63f977e680bb6b1a",
     "checkpoints": {
       "nemar-floor": [
         {
@@ -95,8 +82,21 @@
     "common": "1.0.0-b2",
     "eegprep": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
     "flavor": "cuda",
-    "amica15_sha256": "ada316d3cd8819a5e506b51b48eb464eccba133b81d4efbf63f977e680bb6b1a",
+    "inputs": {
+      "nemar-floor": [
+        "bids",
+        "zarr"
+      ],
+      "nemar-ica": [
+        "bids",
+        "zarr"
+      ]
+    },
+    "numpy": "2.5.4",
     "python": "3.12.16",
-    "numpy": "2.5.4"
+    "recipes": {
+      "nemar-floor": "1.0.0-b5",
+      "nemar-ica": "1.0.0-b5"
+    }
   }
 }

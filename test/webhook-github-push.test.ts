@@ -14,10 +14,13 @@
 
 import { describe, expect, test } from "bun:test";
 import "./setup";
+import { Hono } from "hono";
 import {
+  registerGithubWebhookRoutes,
   shouldDispatchEnrichment,
   shouldDispatchVersionDoi,
 } from "../backend/src/routes/webhooks/github";
+import type { Bindings } from "../backend/src/types/bindings";
 
 type PushPayload = Parameters<typeof shouldDispatchEnrichment>[0];
 
@@ -463,6 +466,86 @@ describe("shouldDispatchVersionDoi", () => {
           ? versionDoiDecision.reason
           : enrichmentDecision.reason;
       expect(surfaced).toBe("ref_not_version_tag");
+    });
+  });
+});
+
+// ─── The route's answer to a push no decision matches ──────────────────────────
+//
+// #1803 added a third decision to the push handler (the Zarr requeue stamp, see
+// webhook-zarr-dispatch.test.ts). A push that matches none of the three must keep
+// the answer it had before, so tooling keyed on that body does not change shape.
+// Real Hono app and real HMAC; such a push touches neither a database nor GitHub,
+// so the environment carries neither.
+
+const PUSH_SECRET = "test-webhook-secret";
+
+async function deliverPush(payload: unknown): Promise<{ status: number; body: unknown }> {
+  const body = JSON.stringify(payload);
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(PUSH_SECRET),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(body)));
+  const signature = `sha256=${Array.from(mac)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")}`;
+  const app = new Hono<{ Bindings: Bindings }>();
+  registerGithubWebhookRoutes(app);
+  const res = await app.fetch(
+    new Request("http://localhost/github", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "X-GitHub-Event": "push",
+        "X-GitHub-Delivery": "no-decision-push",
+        "X-Hub-Signature-256": signature,
+      },
+      body,
+    }),
+    { GITHUB_WEBHOOK_SECRET: PUSH_SECRET, ENVIRONMENT: "test" } as Bindings,
+    { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext,
+  );
+  return { status: res.status, body: await res.json() };
+}
+
+describe("a push that matches no decision keeps its answer (#1803)", () => {
+  test("a metadata file no decision reads answers exactly as before", async () => {
+    const answer = await deliverPush(
+      pushEvent({
+        repository: { name: "xx090811", owner: { login: "nemarDatasets" } },
+        commits: [{ modified: ["participants.tsv"] }],
+        head_commit: { modified: ["participants.tsv"] },
+      }),
+    );
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({
+      ok: true,
+      dispatched: false,
+      reason: "no_enrichment_paths_touched",
+    });
+  });
+
+  test("a recording pushed to a release branch matches nothing and answers as before", async () => {
+    // The Zarr decision fires on main only, so this push matches no decision at
+    // all: no stamp (there is no database to write one to) and no new field.
+    const answer = await deliverPush(
+      pushEvent({
+        ref: "refs/heads/release/1.0.0",
+        repository: { name: "xx090812", owner: { login: "nemarDatasets" } },
+        commits: [{ modified: ["sub-01/eeg/sub-01_task-x_eeg.edf"] }],
+        head_commit: { modified: ["sub-01/eeg/sub-01_task-x_eeg.edf"] },
+      }),
+    );
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({
+      ok: true,
+      dispatched: false,
+      reason: "no_enrichment_paths_touched",
     });
   });
 });

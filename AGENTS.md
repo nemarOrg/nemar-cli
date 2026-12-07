@@ -70,6 +70,7 @@ a dev job that selects users by a generic predicate can email real people, and a
   set `DEV_ADMIN_NOTIFICATIONS=1` only for a deliberate staging test.
   `DEV_EMAIL_ALLOWLIST` holds exact human addresses, never a domain (`@nemar.org` has a catch-all that becomes a production support ticket).
 - **A new daily cron job is production-only BY DEFAULT**; the dev cron is a fail-safe allowlist in `scheduled()`.
+  A new cron job or scheduled workflow also gets a heartbeat registry entry (ADR "Every scheduled job reports to one heartbeat ledger").
 - Staging auth uses `TEST_ADMIN_API_KEY` from `test/.env.test` with an isolated `NEMAR_CONFIG_DIR`, never a production key.
   Seeded account kinds and the rest: [`.rules/environments.md`](.rules/environments.md).
 
