@@ -37,3 +37,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T14:53-08:00 | T1 r1 fixes at 00f9050cd verified (typecheck clean, 5 suites 156/0 rerun by manager); r2 delta review started |
 | 2026-12-07T14:54-08:00 | T1 r2 delta: 0 crit/imp, 2 suggestions (guard subclass shape; MiniflareD1 declared 3 times) sent; no r3 |
 | 2026-12-07T14:55-08:00 | D2 #2982 verified (head 6ebbec32c, 3 files in scope, 6/0 under guard rerun by manager); review panel started |
+| 2026-12-07T14:58-08:00 | D2 r1: tests clean; code 0 crit/imp, 2 suggestions (encoded id drops mount; staging case) sent |
+| 2026-12-07T14:59-08:00 | T1 final 447f878d1 reported; manager rerun + CI watch in background |
+| 2026-12-07T15:01-08:00 | D2 final 0e6058557 reported; manager rerun + CI watch in background |
+| 2026-12-07T15:09-08:00 | tick 15:09: T1 and D2 CI pending (watchers running); D5 advisor consult started in idle time |

@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-07T14:38-08:00 |
-| Next tick | 2026-12-07T15:08-08:00 |
+| Last tick | 2026-12-07T15:09-08:00 |
+| Next tick | 2026-12-07T15:39-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-07T14:04-08:00 |
 
@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 17 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 18 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
-| Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -61,13 +61,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | D1 | [Fence the S3 endpoint override 1987](cards/D1.md) | - | implement | none | claude-worker | done | - | 2979 | r1 code+errors+comments, tests: 1 Critical + 1 suggestion fixed; r2 delta: 1 suggestion fixed (39f768a52) | 2026-12-07T14:06 | 4h | - |
-| D2 | [listing_url that works 1785](cards/D2.md) | - | implement | none | claude-worker | review | D1 | 2982 | - | 2026-12-07T15:00 | 2h | after D1 (data.ts) |
+| D2 | [listing_url that works 1785](cards/D2.md) | - | implement | none | claude-worker | review | D1 | 2982 | r1 code+errors+comments, tests: 0 crit/imp, 2 suggestions fixed (0e6058557); no r2 | 2026-12-07T15:00 | 2h | squash-merge into epic on green checks |
 | D3 | [503 for an unavailable store 1507](cards/D3.md) | - | hard | none | claude-worker | todo | D2 | - | - | - | 8h | after D2 |
 | D4 | [Exposed headers 2401](cards/D4.md) | - | implement | none | claude-worker | todo | D3 | - | - | - | 3h | after D3 |
 | D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | todo | D4 | - | - | - | 1.5d | advisor consult first |
 | M1 | [metadata.json edge cache 520](cards/M1.md) | - | simple | none | claude-worker | todo | D3 | - | - | - | 1h | after D3 |
 | P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | done | - | 2978 | r1 code+errors, tests: 0 crit/imp, 4 suggestions fixed (13804087c); no r2 | 2026-12-07T14:06 | 1h | - |
-| T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | review | - | 2981 | - | 2026-12-07T14:06 | 4h | dispatch first |
+| T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | review | - | 2981 | r1 tests+code: 2 Important + 4 suggestions fixed; r2 delta: 2 suggestions fixed (447f878d1) | 2026-12-07T14:06 | 4h | squash-merge into epic on green checks |
 | T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | todo | T1 | - | - | - | 4h | after T1 (guard allowlist) |
 | E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | done | - | 2772 | r1 code+errors+comments, tests: 0 crit/imp, 6 suggestions fixed (3e9eefb3c); no r2 (small fixes) | 2026-12-07T14:15 | 2h | - |
 | DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | todo | D2,D3,D4,D5,M1 | - | - | - | 3h | docs repo; merges with release |
