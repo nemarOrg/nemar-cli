@@ -226,7 +226,7 @@ describe("the registry", () => {
 });
 
 /**
- * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.8) reports as
+ * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.10) reports as
  * `nemar-recipe version`, as `test/fixtures/nemar-recipe-version.json` records it: versions, digests, inputs and
  * checkpoints. The image printed it (its `provenance` says how). The registry's tuple is a copy of it, and the inputs
  * the registry lists are the ones the recipe says it reads.
