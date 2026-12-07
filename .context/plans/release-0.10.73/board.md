@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 6 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -66,10 +66,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D4 | [Exposed headers 2401](cards/D4.md) | - | implement | none | claude-worker | todo | D3 | - | - | - | 3h | after D3 |
 | D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | todo | D4 | - | - | - | 1.5d | advisor consult first |
 | M1 | [metadata.json edge cache 520](cards/M1.md) | - | simple | none | claude-worker | todo | D3 | - | - | - | 1h | after D3 |
-| P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | active | - | - | - | 2026-12-07T14:06 | 1h | dispatch first |
+| P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | review | - | 2978 | - | 2026-12-07T14:06 | 1h | dispatch first |
 | T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | active | - | - | - | 2026-12-07T14:06 | 4h | dispatch first |
 | T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | todo | T1 | - | - | - | 4h | after T1 (guard allowlist) |
-| E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | todo | - | - | - | - | 2h | PR targets dev |
+| E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | active | - | 2772 | - | 2026-12-07T14:15 | 2h | PR targets dev |
 | DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | todo | D2,D3,D4,D5,M1 | - | - | - | 3h | docs repo; merges with release |
 | T3 | [Lifecycle helper, remaining suites 2859](cards/T3.md) | - | simple | none | claude-worker | todo | T2,E1 | - | - | - | 5h | after T2 and E1 |
 | GATE | [Seam review, epic to dev](cards/GATE.md) | - | hard | none | claude-worker | todo | D1,D2,D3,D4,D5,M1,P1,T1,T2,T3,DOC | - | - | - | 4h | lead merges |
@@ -92,5 +92,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-P1 Opus-medium | implementer | claude-worker |  | P1 Opus-medium | 2026-12-07T14:06 | running |
 | impl-T1 Haiku-max | implementer | claude-worker |  | T1 Haiku-max | 2026-12-07T14:06 | running |
 | impl-D1 | implementer | claude-worker | Opus medium | D1 | 2026-12-07T14:06 | running |
-| impl-P1 | implementer | claude-worker | Opus medium | P1 | 2026-12-07T14:06 | running |
+| impl-P1 | implementer | claude-worker | Opus medium | P1 | 2026-12-07T14:06 | done |
 | impl-T1 | implementer | claude-worker | Haiku max | T1 | 2026-12-07T14:06 | running |
+| impl-E1 | implementer | claude-worker | Opus medium | E1 | 2026-12-07T14:15 | running |
