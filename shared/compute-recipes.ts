@@ -369,9 +369,12 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
  * 1.0.0-b4, of both recipes, writes a Zarr record's unread stores as rows of `nemar.input-digest.v3` (ADR 0123,
  * amendment 2026-12-04; nemarOrg/nemar-process#164).
  *
- * 1.0.0-b5, of both recipes, cleans line noise at the dataset's one mains frequency, only in the chunks where a
- * peak was detected, and undoes a round that does not lower it (nemarOrg/nemar-process#175); the checkpoint maps
- * do not change.
+ * 1.0.0-b5, of both recipes, cleans line noise at one mains per dataset, decided by the recordings' survey or
+ * else the declared value with its basis recorded, only where a line stands and only in chunks with a detected
+ * peak, undoing a round that does not lower the line by 1.0 dB, with nine status words; annotates stretches flat
+ * in every channel instead of failing the recording; runs the window step at the pipeline's defaults
+ * (nemarOrg/nemar-process#175); and `nemar-ica` scales each component to a mixing column of RMS 1 before
+ * ICLabel (nemarOrg/nemar-process#177). The checkpoint maps do not change.
  *
  * THE VERSIONS AND THE ENGINE ARE COPIES. Their authoritative sources are in nemarOrg/nemar-process:
  * each recipe's `RECIPE_VERSION` in `recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py` (a
