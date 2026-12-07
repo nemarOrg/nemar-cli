@@ -34,7 +34,7 @@ import { getConfig } from "../config.js";
 import { isDebugEnabled, recordHttpExchange } from "../debug-log.js";
 import { printMaintenanceBanner } from "../maintenance-banner.js";
 import { version } from "../version.js";
-import { ApiError, MaintenanceError } from "./errors.js";
+import { ApiError, MaintenanceError, NotAuthenticatedError } from "./errors.js";
 
 const DEFAULT_API_URL = "https://api.nemar.org";
 
@@ -237,7 +237,7 @@ export async function request<T>(
   if (authenticated) {
     const config = getConfig();
     if (!config.apiKey && authenticated === true) {
-      throw new ApiError(401, "Not authenticated. Run 'nemar auth login' first.");
+      throw new NotAuthenticatedError("Not authenticated. Run 'nemar auth login' first.");
     }
     if (config.apiKey) {
       headers.Authorization = `Bearer ${config.apiKey}`;

@@ -20,6 +20,11 @@
  * dataset and rework rows exit 0); drop `process.exitCode = 1` from `requireSignedIn` (those rows
  * and every other row exit 0, since no call site sets an exit code of its own); drop `markReportedExit()` there (the hint appears);
  * write the sentence with `console.log` there again (every helper row fails on standard output).
+ * For #2968: write any one line of the `auth profile` stop with `console.log` again (its row
+ * fails; the `nemar dataset` stops are in test/not-signed-in-dataset-cli.test.ts, which needs
+ * git-annex); give `report` in `src/lib/admin-command.ts` the caller's sink for
+ * `NotAuthenticatedError` too (the two client rows fail, the control passes); drop the
+ * `requireSignedIn()` line from `run` in `src/commands/admin-mail.ts` (the mail row fails).
  *
  * CI TIER: process. It spawns the CLI and listens on a loopback port.
  */
@@ -87,7 +92,7 @@ beforeEach(() => {
   mkdirSync(configDir);
 });
 
-async function run(args: string[], over: Record<string, string> = {}) {
+async function run(args: string[], over: Record<string, string> = {}, cwd = REPO_ROOT) {
   // Built from nothing: no inherited key, API address or debug switch can sign the child in or
   // send it anywhere but the stand-in.
   const env: Record<string, string> = {
@@ -103,7 +108,7 @@ async function run(args: string[], over: Record<string, string> = {}) {
   };
   const proc = spawn({
     cmd: [process.execPath, "run", CLI_ENTRY, ...args],
-    cwd: REPO_ROOT,
+    cwd,
     env,
     stdin: "ignore",
     stdout: "pipe",
@@ -115,6 +120,19 @@ async function run(args: string[], over: Record<string, string> = {}) {
     proc.exited,
   ]);
   return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), exitCode };
+}
+
+/** A stored account with a dummy key; the stand-in answers anything it does not know with a 500. */
+function signIn(): void {
+  writeFileSync(
+    join(configDir, "config.json"),
+    JSON.stringify({
+      activeAccount: "trainee",
+      accounts: {
+        trainee: { apiKey: "not-a-real-key", username: "trainee", githubUsername: "trainee" },
+      },
+    }),
+  );
 }
 
 /**
@@ -291,19 +309,6 @@ describe("nemar sandbox when the GitHub CLI is not signed in", () => {
     return dir;
   }
 
-  /** A stored account with a dummy key; the stand-in answers its status read with a 500. */
-  function signIn(): void {
-    writeFileSync(
-      join(configDir, "config.json"),
-      JSON.stringify({
-        activeAccount: "trainee",
-        accounts: {
-          trainee: { apiKey: "not-a-real-key", username: "trainee", githubUsername: "trainee" },
-        },
-      }),
-    );
-  }
-
   const expectStoppedAtExit1 = (r: Awaited<ReturnType<typeof run>>): void => {
     const all = `${r.stdout}\n${r.stderr}`;
     expect(r.exitCode).toBe(1);
@@ -333,5 +338,126 @@ describe("nemar sandbox when the GitHub CLI is not signed in", () => {
     const r = await run(["sandbox"], { PATH: toolDir("tools-no-gh") });
     expect(`${r.stdout}\n${r.stderr}`).toContain("GitHub authentication not configured");
     expectStoppedAtExit1(r);
+  });
+});
+
+/**
+ * `nemar admin mail` keeps its JSON object under `--json` (the jsonCommands rows above), and
+ * without it says the shared check's two lines rather than a one-line wording of its own (#2968).
+ */
+describe("nemar admin mail signed out", () => {
+  test("says the shared check's two lines on standard error and exits 1", async () => {
+    const r = await run(["admin", "mail", "list"]);
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr.trim()).toBe("Error: Not authenticated\n  Run 'nemar auth login' first");
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+
+  test("with --json keeps the group's JSON object on standard error and exits 1", async () => {
+    const r = await run(["admin", "mail", "list", "--json"]);
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(JSON.parse(r.stderr.trim())).toEqual({
+      error: "Not authenticated. Run 'nemar auth login' first.",
+      code: "not_authenticated",
+    });
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+});
+
+/**
+ * `nemar auth profile` signed out answers with exit 0, as before; its sentence goes to standard
+ * error like every other signed-out stop (#2968).
+ */
+describe("nemar auth profile", () => {
+  test("says nobody is signed in on standard error and keeps exit 0", async () => {
+    const r = await run(["auth", "profile"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).not.toContain("Not authenticated");
+    expect(r.stdout).not.toContain("nemar auth login");
+    expect(r.stderr).toContain("Not authenticated");
+    expect(r.stderr).toContain("nemar auth login");
+    expect(r.stderr).not.toContain(BUG_HINT);
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+});
+
+/**
+ * The client's own refusal: a route that needs a key and none stored throws before anything is
+ * sent. Every command today asks the shared check first, so none reaches the shared error report
+ * with it; this runs the real client and the real report in a child process, as a command that
+ * forgot its check would, and reads both streams. The sentence and its hint go to standard error
+ * for `failWith` (exit 1) and `handleCommandError` (exit unchanged, 0); any other error keeps its
+ * stream, which the last row proves with a 404.
+ */
+describe("the client's not-authenticated refusal reaching the shared error report", () => {
+  const SCRIPT = `
+import ora from "ora";
+import { request } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "api", "client.ts"))};
+import { ApiError } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "api", "errors.ts"))};
+import { failWith, handleCommandError } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "admin-command.ts"))};
+const mode = process.argv[2];
+let error: unknown = new ApiError(404, "Some other refusal");
+if (mode !== "other") {
+  try {
+    await request("/anything", {}, true);
+  } catch (caught) {
+    error = caught;
+  }
+}
+const hints = { 401: "Sign in again with nemar auth login", 404: "A hint of its own" };
+if (mode === "handle") handleCommandError(error, ora().start(), "x", hints);
+else failWith(error, null, "x", hints, { json: false });
+`;
+
+  async function report(mode: "fail" | "handle" | "other") {
+    const file = join(scratch, "report.ts");
+    writeFileSync(file, SCRIPT);
+    const proc = spawn({
+      cmd: [process.execPath, "run", file, mode],
+      cwd: REPO_ROOT,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: join(scratch, "home"),
+        NEMAR_CONFIG_DIR: configDir,
+        [API_URL_OVERRIDE_ENV]: `http://127.0.0.1:${server.port}`,
+        NO_COLOR: "1",
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), exitCode };
+  }
+
+  test("failWith writes it to standard error and exits 1", async () => {
+    const r = await report("fail");
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("Not authenticated. Run 'nemar auth login' first.");
+    expect(r.stderr).toContain("Sign in again with nemar auth login");
+    expect(requests).toEqual([]);
+  });
+
+  test("handleCommandError writes it to standard error and keeps exit 0", async () => {
+    const r = await report("handle");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("Not authenticated. Run 'nemar auth login' first.");
+    expect(r.stderr).toContain("Sign in again with nemar auth login");
+    expect(requests).toEqual([]);
+  });
+
+  test("any other error keeps standard output (control)", async () => {
+    const r = await report("other");
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toContain("Some other refusal");
+    expect(r.stdout).toContain("A hint of its own");
   });
 });

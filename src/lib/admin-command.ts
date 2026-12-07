@@ -18,7 +18,7 @@ import chalk from "chalk";
 import type { Ora } from "ora";
 import { accountCopy } from "../../shared/contract/account-copy.js";
 import { PUBLICATION_DATASET_ID_RE } from "../../shared/publication-limits.js";
-import { ApiError, errorDetail } from "./api/errors.js";
+import { ApiError, NotAuthenticatedError, errorDetail } from "./api/errors.js";
 import { reviewErrorCode } from "./api/publish.js";
 import { isAuthenticated } from "./config.js";
 import { markReportedExit, unmarkReportedExit } from "./debug-log.js";
@@ -65,8 +65,12 @@ function report(
   spinner: Ora | null,
   defaultMsg: string,
   hints: Record<number, string> | undefined,
-  out: Sink,
+  callerSink: Sink,
 ): void {
+  // Nobody is signed in: the client refused before sending anything. Standard error in every
+  // mode, like the shared check (`requireSignedIn`), so `nemar ... > file` never writes it into
+  // the file (#2968). Every other error keeps the sink its caller chose.
+  const out = error instanceof NotAuthenticatedError ? say(true) : callerSink;
   if (error instanceof ApiError) {
     const reasonHint = error.blockReason ? BLOCK_REASON_HINTS[error.blockReason] : undefined;
     const hint =
