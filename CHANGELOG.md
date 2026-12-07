@@ -27,6 +27,28 @@ Three changes reach a script's exit status, and one its standard output, all fro
 - An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
 - Every command that stops through the shared signed-out check now prints `Error: Not authenticated` and its `nemar auth login` line on standard error in every mode, not only under `--json`, so `nemar ... > file` no longer writes the error into the file; exit codes are unchanged (#2923). `nemar auth keys`, `nemar auth request-upload-access`, `nemar auth profile set-*`, `verify-email` and `orcid`, `nemar auth mail` and `nemar dataset list --mine` now use that check, so their signed-out wording changes to those two lines. The signed-out stops that keep a sentence of their own now write it to standard error too, with exit codes unchanged: `nemar dataset get` in a clone from an authenticated data host or on a private dataset, `nemar dataset clone` of a private dataset or with `--host`, `nemar auth profile` (which still exits 0), and the API client's own `Not authenticated` refusal wherever it reaches the shared error report; the refusals the service answers with (`nemar dataset get` and `nemar dataset clone` on a dataset it will not show, a failed download-credentials request in `nemar dataset get`, and a data host that does not accept the key) now go to standard error as well, and so do the two lines `nemar dataset clone --host` prints after a data host gave no usable answer (`Could not get an answer from ...` and `Error: Dataset ... not found on ...`); `nemar admin mail` without `--json` now says the shared check's two lines, and keeps its JSON object under `--json` (#2968).
 
+From the accounts and access epic (#2910), these reach a script's exit status or its output:
+
+- `nemar admin users revoke` now exits 1 when the revoke did not finish, where it printed the failure and exited 0 (#2964).
+  Revoking an account that is already `revoked` is no longer refused with 409: it finishes what the first revoke left, prints the server's sentence instead of `Revoked access for ...`, and exits 0.
+  An admin who revokes an owner's account that is already revoked is refused with 403 (it was 409), and the system account `nemar-system` answers 404, as a missing user does.
+- `nemar dataset invite` now exits 1 when GitHub could not be reached (503, `github_unavailable`) or refused the invitation (502, `github_refused`), or when the handle on the person's profile names no GitHub account or a different one (409); earlier versions recorded the grant and exited 0 whatever GitHub answered (#2926).
+  Inviting someone already recorded no longer exits 1 on a 409 "already has access": it renews or reports the invitation and exits 0, unless GitHub already shows the person with push access (409, `already_accepted`).
+- `nemar admin users backfill-usernames` sends no mail, so its summary line drops `verify_sent=`, `verify_failed=` and `verify_rate_limited=`, an assigned row loses its `[verify: ...]` suffix, the retry list is gone, and a failed or rate-limited verification message no longer makes it exit 1 (#2939).
+  Against an older server that still mails, it prints `Warning: this server is older than this CLI and still mails accounts: it sent N verification messages during this run.` on standard error and keeps its exit code.
+- `nemar dataset access approve|deny`, `nemar admin users approve|revoke|role|kind`, `nemar admin users keys create|list|revoke` and `nemar admin compute access <decision>` refuse an empty name, `.` and `..` before any request, printing `"<name>" is not a username.` and exiting 1; any other name is percent-encoded as one path step, so `a/b` is sent as `a%2Fb` and no longer addresses another route (#2963, #2972).
+- The new commands below exit 1 without sending anything when they cannot confirm: `nemar dataset uninvite` with no terminal and no `--yes`, and `nemar admin users iam-cleanup --resolve` with no terminal and no `--yes`.
+  `nemar dataset invitations` exits 1 when an accept failed or the list could not be read.
+  `nemar admin users collaborations` exits 0 only when nothing remains after the batch, every repository it read could be read and every grant is settled, and otherwise exits 1 with a `Not settled:` line that counts the unsettled outcomes by name.
+
+**Deploy note for the accounts and access epic.**
+Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0190.
+Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.
+Neither is in `DEV_CRON_ALLOWLIST`, each refuses outside exact production on its own, and each has a heartbeat registry entry; no new binding, secret or var.
+The website's claim page (`/auth/orcid/claim`) must be on production before this release, because the ORCID callback redirects to it, and the website's copy must carry the new `collaborator.*` and `claim.*` keys and the reworded identity sentences.
+Before the release the owner reviews the existing ORCID attestations with the read-only query in ADR 0170, because from this release each one lets whoever proves that iD at ORCID sign in to the account.
+Admins update the CLI before running `nemar admin users backfill-usernames` against this backend: a CLI released before it prints `verify_sent=undefined` in its summary line.
+
 ### Added
 
 - **The release workflow can sign the processing host's deploy tag (ADR 0166, proposed; amends ADR 0154; asked for by the owner on 2026-12-06).**
@@ -40,6 +62,37 @@ Three changes reach a script's exit status, and one its standard output, all fro
   What this gives up, stated in the ADR with the measurements behind it: no review is enforced on `main`, so the CI signature means "someone who can push to `main` and push tags did this", not "the owner looked"; any push to `main` that changes the version in `package.json` is a release that reaches the host; a forged higher version raises the host's floor until the owner clears it; and a change to the workflow or script on `main`, or an administrator editing the environment, can use the key.
   Deploy tags can no longer be updated or deleted while the tag ruleset `keep-deploy-tags` is active (created 2026-12-06); release tags `v*` have no ruleset.
   The host's verification is unchanged; two of its messages no longer say that only the owner signs, and its tests now cover an anchor with two signers, the removal of one, and a refused tag replaced on origin under the same name.
+- **`nemar dataset collaborators` shows what GitHub shows for each collaborator (#2926, #2932, #2934; ADR 0167, proposed).**
+  The table gains an "On GitHub" column with the declared label for the recorded state: `Has access on GitHub`, `Invited on GitHub on {date}; not accepted yet` (`Invited on GitHub; not accepted yet` when no day is recorded), `The GitHub invitation expired; invite again to send a new one`, `GitHub shows no invitation and no access; invite again or remove this collaborator`, or `Not checked against GitHub yet`, and the no-handle label for a person with no GitHub handle.
+  When the login GitHub confirmed differs from the profile's handle, both are printed, and the two name columns size to their longest value up to 40 characters.
+  The listing first re-reads GitHub for rows never checked or checked more than 10 minutes ago, within 5 seconds; when GitHub could not be read, the recorded states are printed under `GitHub could not be reached; these states are from the last check.`
+  `--json` prints the server's body, which gains six fields per collaborator (`github_state`, `github_checked_at`, `github_invitation_id`, `github_invited_at`, `github_user_id`, `github_login`) and an optional `github_state_stale`.
+- **`nemar dataset uninvite USERNAME ID` removes a collaborator (#2932, #2933).**
+  The two arguments may come in either order; it asks for confirmation, `--yes` skips it, and with no terminal and no `--yes` it prints `Nothing was removed.` and `There is no terminal to confirm at; pass --yes to remove without a prompt.` on standard error and exits 1 without sending anything.
+  On success it prints `This collaborator was removed from the dataset.`
+- **`nemar dataset invitations [--accept] [--dataset ID]` lists, and accepts, your own pending GitHub invitations to dataset repositories (#2932).**
+  It reads GitHub with your own credentials (`GH_TOKEN`, else `gh auth token`), lists only invitations to `nemarDatasets` repositories named by a dataset id, with the day each was sent, and sends no GitHub credential or invitation to NEMAR.
+  An expired invitation is listed with `This invitation expired; ask the dataset owner to invite you again.` and never sent to accept; `--dataset` must be a dataset id, and an empty or mistyped value is refused before GitHub is asked.
+  After `sent` or `resent`, `nemar dataset invite` now prints the owner's hint, "The collaborator accepts from GitHub’s email, or with \`nemar dataset invitations --accept\`."
+- **An existing account can be recovered by the ORCID iD it lists (#2970, fixes #2691; ADR 0170, proposed).**
+  Signing in with ORCID as an iD that one live account lists in its profile, with no ORCID sign-in recorded for it, no longer leads to the sign-up form and an `orcid_in_use` refusal.
+  If an owner attested that iD on the account, the person is signed in at once; otherwise the callback sends them to the website's claim page, which mails a code to the account's address on record (`POST /auth/orcid/claim/request`) and redeems it (`POST /auth/orcid/claim/verify`), linking the iD and verifying the address.
+  A code lasts 10 minutes and takes 5 wrong guesses; an account is sent at most 1 code a minute and 5 an hour, and 15 wrong guesses in 24 hours across all its codes lock it out of claims (`claim_locked`) until the window passes.
+  Two accounts listing the iD redirect to `/login?error=orcid_claim_ambiguous`; an account that is not a person account, an owner account, an account flagged with an identity conflict, or one that already signs in with another iD redirect to `orcid_claim_unavailable`; each refusal carries its `claim.*` sentence, such as `More than one NEMAR account lists this ORCID iD. Write to support@nemar.org and an admin will help.`
+  A change to the account's address, iD or standing between the code and its use writes nothing and answers `claim_expired`; a revoke or a delete ends the account's open claims.
+  Every sign-in redirect's `next` path now refuses ASCII control characters and backslashes, raw or percent-decoded.
+- **`nemar admin users collaborations USERNAME` reads, and repairs, one account's collaborator grants on GitHub (#2934, #2941).**
+  A dry run by default: `--apply` records the state GitHub shows for every collaborator of each dataset read, `--reinvite` says what would be renewed, and `--reinvite --apply` renews the account's `expired` and `absent` grants (GitHub mails the account once per invitation), at most 50 renewals a call.
+  Datasets are read in dataset id order, `--limit` per call (`--dataset` narrows to one); while datasets remain it prints the next command with `--after`.
+  A `--reinvite --apply` call that gets no answer says the outcome is unknown and invitations may have been sent, prints the same batch's dry run, and says that running the same command again is safe.
+  It calls the new `POST /admin/collaborators/reconcile`, which writes one `collaborators_reconciled` audit row with counts and dataset ids.
+- **`nemar admin users iam-cleanup [--all] [--resolve ID]` lists, and resolves, deferred IAM cleanups (#2927, #2941).**
+  A revoke or a delete that could not fully remove an account's IAM user now leaves one open record of it (`GET /admin/users/iam-cleanup`, admins); `--resolve ID` (owner only, `POST /admin/users/iam-cleanup/:id/resolve`) records an owner's statement that it was cleaned up by hand, with `verified_in_aws: false`, since NEMAR asks AWS nothing for either.
+  `--resolve` asks for confirmation on standard error, needs `--yes` without a terminal, and cannot be combined with `--all`; an owner cannot resolve a record about their own account (403), and a second resolve is 409.
+  `duplicates` and `iam-cleanup` are now reserved usernames, because each is a fixed path under `/admin/users/`.
+- **GitHub removals that could not be finished are recorded and retried (#2933).**
+  `GET /admin/github-removals` (admins, `?all=1` for closed ones too) lists them; `POST /admin/github-removals/:id/close` (owner only) closes a record the daily job has marked as needing a person, as an owner's statement with `verified_on_github: false`.
+  There is no CLI command for these two routes yet.
 
 ### Changed
 
@@ -57,6 +110,27 @@ Three changes reach a script's exit status, and one its standard output, all fro
   After the commit, a failed copy or a refused branch or git-annex branch exits 1, keeps the update committed on its branch, and prints the `nemar dataset push --pr` command that finishes it, with the title and body saved in the git directory.
 - **The update banner names the update command for the installation (#2916).**
   `bun install -g nemar-cli@latest`, `npm install -g nemar-cli@latest` or `bunx nemar-cli@latest`, declared once in `shared/cli-update.ts` and read by the CLI and the Worker; the old `bun update -g nemar-cli` stays inside the caret range Bun recorded and never crosses a minor version.
+- **A collaborator grant records what GitHub confirmed, and inviting again renews it (#2926, #2934; ADR 0167, proposed).**
+  `POST /datasets/:id/invite` and the access-request approve route read GitHub back after asking it to invite, and record the grant only when GitHub shows an open invitation or a collaborator who can push; a refusal or an unreadable answer records nothing new.
+  An existing row no longer answers 409 "already has access": an expired invitation is deleted and a new one sent (`resent`), an open one is reported (`still_pending`, nothing sent), and only a collaborator GitHub already shows with push access is 409 (`already_accepted`).
+  Each answer carries `code`, `message` (the declared `collaborator.invite.*` sentence) and `github_state`; the success `message` is that sentence instead of "User 'x' invited to NAME", and the whole GitHub exchange is bounded at 12 seconds.
+  A grant whose recorded GitHub account id is nowhere on the repository, while the profile's handle names another account, is refused as `github_handle_changed` and sent nothing.
+  The repository reconcile run by uploads, publication, visibility changes and the fleet matches a writer with a recorded GitHub account id by that id only, so a renamed account is kept, and a writer removed by hand on GitHub is no longer re-added by those paths (#2928).
+- **Ending access cancels the open GitHub invitation too (#2933).**
+  Removing a collaborator, revoking an account and deleting one now delete the NEMAR-side grant and upload permission before asking GitHub anything, then remove the collaborator on GitHub and cancel any open invitation, which before outlived the removal and gave push when accepted.
+  What GitHub could not finish is recorded in `github_removals_owed` and worked by the daily `github-removals-owed` job.
+  The revoke and delete answers replace `failed_removals` with `owed: [{ repo, reason }]` (reasons `unavailable`, `budget`, `failed`); `nemar admin users revoke` prints the owed repositories with `still owed; the daily owed-removals job retries them, and so does revoking again:`.
+- **`nemar auth login` and `nemar auth signup` name the recovery ladder (#2973).**
+  After the URL and code they print once "If the sign-in page offers to send a code to an existing NEMAR account, accept it to finish linking your ORCID iD." followed by the key holder's hint, "On a machine where this account still has an API key, run \`nemar auth profile orcid link\`."
+  A device code that expired or was declined (`device_code_expired`, `device_code_denied`) adds those two lines and "This could not be finished here. Write to support@nemar.org from the account’s address and an admin will help."; other refusals print no ladder, and exit codes are unchanged.
+  `nemar auth login --help` and `nemar login --help` say how to add an ORCID sign-in to an account that already has an API key.
+- **The identity refusals name what works (#2915, #2970).**
+  None says "Sign in to that account instead" any more, since ORCID was often the only way to sign in.
+  `orcid_in_use` and `orcid_already_linked` now begin "That ORCID iD already belongs to a NEMAR account. If that account is yours, sign out and sign in with ORCID: NEMAR signs you in to it, or sends a code to that account's address on record to finish linking the iD."; `email_in_use` points to `nemar auth profile orcid link` on a machine where the account still has an API key, or to support@nemar.org from that address, and `github_in_use` to the account's Settings, or to support@nemar.org when the person cannot sign in to it (`IDENTITY_CONFLICT_MESSAGES` in `shared/contract/identity.ts`).
+- **`nemar admin users backfill-usernames` sends no mail (#2939, fixes #2315; ADR 0168).**
+  With or without `--apply` it assigns usernames and mails nobody, and no admin sweep selects accounts by a predicate and mails them (ADR 0168, "No admin sweep mails an account", partially superseding ADR 0042 on backfill mail).
+  `--apply` now reads "Write the usernames"; the response drops `verify_retries` and every `verify_*` count, and the `usernames_backfilled` audit row drops `verify_sent`.
+  A web account asks for a code from the dashboard and a CLI account re-requests its link with `nemar auth resend-verification`.
 
 ### Fixed
 
@@ -69,6 +143,20 @@ Three changes reach a script's exit status, and one its standard output, all fro
   Only when the refusal came in the last tenth of the lease does it say the file outlasted the lease, with the lease length (`The upload credential expired during the copy twice in a row with no file delivered`).
   An earlier refusal says how far into the lease it came, with the lease length (`refused 3 min into a 2 h lease`), and asks for the clock to be checked; credentials expired on arrival point to the clock, and a lease with no stated expiration is called of unknown length.
   The credentials line states the lease (`Upload credentials received (expires in 2 h)`).
+- **A revoke whose IAM cleanup failed is recorded, not lost in a 500 (#2927, part of #1267).**
+  The cascade bound a status the `users` table refuses, so the revoke answered 500 after the keys were revoked and the IAM columns were nulled, and nothing kept the name of the IAM user still in AWS.
+  The status written is now always `revoked`, and an open `iam_cleanup_pending` record joins the same batch; the 207 body adds `iam_cleanup.reason` and `iam_cleanup.pending_id`, and `iam_revoked` is true only when no access key can remain (also for an account that never had an IAM user).
+  The owner-only delete writes the same record before the tombstone and answers `steps.iam_cleanup_pending_id`; no IAM response body or error text reaches a response, a log line or a record.
+- **A repeat revoke finishes an interrupted one (#2964, fixes #2929).**
+  When the batch that removes the account's dataset grants failed after `revoked` was committed, the route answered 500 and every later revoke was refused with 409, leaving the grants, the upload permissions and the GitHub access in place.
+  Revoking again now reruns those steps and answers 200 with `already_revoked: true`, `remained`, `removed`, `repos_removed` and `owed`; a failed grant batch answers 500 with the account shown as revoked and `left`, the counts still recorded.
+  The revocation email and the `user_revoked` audit row are written once per revocation, by whichever request writes the row first; every other request writes `user_revoke_finished`.
+- **Account-bound codes work only for the flow that issued them (#2962, fixes #2913).**
+  A verification code for an address the account had since moved away from was accepted by `POST /auth/email/change/verify` and moved the account back to it.
+  Codes now carry their purpose (`email_verify` or `email_change`), and each verify route looks up only its own; sign-in codes are unchanged.
+  A code issued before this release has no purpose and is refused as `code_expired`; the person asks for a new one.
+- **Usernames are encoded in every request path that carries one (#2963, #2972, fixes #2936, #2966).**
+  The access approve and deny calls and the admin approve, revoke, role, kind and keys calls put the typed name into the path unencoded, so `..` or a name with a slash addressed a different route; see the first section for what the commands now refuse.
 
 ## 0.10.72 - 2026-12-06
 
