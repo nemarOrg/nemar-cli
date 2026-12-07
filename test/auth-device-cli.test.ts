@@ -802,6 +802,8 @@ describe("nemar auth login: terminal answers", () => {
       const result = await run(["auth", "login", "--no-open"], server.url);
       expect(result.exitCode).toBe(1);
       expect(result.out).toContain(DEVICE_GRANT_MESSAGES.expired_token);
+      // An older server sends no reason: the ladder is for the code's own refusals only.
+      expectNoLadder(result.out);
       expect(server.polls.length).toBe(1);
       expect(existsSync(configPath())).toBe(false);
     } finally {
@@ -828,6 +830,7 @@ describe("nemar auth login: terminal answers", () => {
       const result = await run(["auth", "login", "--no-open"], server.url);
       expect(result.exitCode).toBe(1);
       expect(result.out).toContain("custom sentence from the body");
+      expectNoLadder(result.out);
       expect(server.polls.length).toBe(1);
       expect(existsSync(configPath())).toBe(false);
     } finally {
