@@ -224,7 +224,9 @@ export interface Bindings {
    *  Omitted when unset/empty. */
   REPLY_TO?: string;
   /** Delivery allow-list for non-production workers (issue #957): comma-
-   *  separated exact addresses and/or `@domain` suffixes. Dev D1 is not
+   *  separated exact addresses. An `@domain` entry counts only under .test,
+   *  .example, .invalid or .localhost; a real-domain entry admits nothing
+   *  (issue #1280). Dev D1 is not
    *  purged of the `users` table (roughly 609 real emails, see AGENTS.md)
    *  and the dev worker holds a live RESEND_API_KEY, so every send in a
    *  non-production ENVIRONMENT is refused unless the recipient matches an

@@ -19,7 +19,8 @@ The catalog purge removed one blast-radius vector; it did not remove the reason 
 
 - Admin-facing notification mail (new-user approval, upload-access and publication requests, import recovery, cron digests) is production-only by default, via `getAdminEmailsForCategory`'s fence in `backend/src/services/email.ts`.
   Set `DEV_ADMIN_NOTIFICATIONS=1` only for a deliberate staging test of admin mail.
-- The dev worker's `DEV_EMAIL_ALLOWLIST` is a Worker secret holding exact human addresses, never a domain.
+- The dev worker's `DEV_EMAIL_ALLOWLIST` is a Worker secret holding exact human addresses, never a real domain;
+  an `@domain` under .test, .example, .invalid or .localhost is tolerated but never needed.
   `@nemar.org` has a catch-all that turns every message into a production support ticket (epic #1893, ADR 0112), and `@nemar.test` fixtures get their sign-in codes echoed in the response instead of delivered.
 - Support-ticket notifications are production-only with no first-admin fallback (ADR 0112).
 
