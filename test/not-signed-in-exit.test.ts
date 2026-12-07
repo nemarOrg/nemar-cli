@@ -63,6 +63,8 @@ const PRIVATE_READ = `GET /datasets/${DATASET}`;
 const REFUSED = "nm099901";
 const REFUSED_READ = `GET /datasets/${REFUSED}`;
 const REFUSED_LOOKUP = `GET /api/datasets/${REFUSED}`;
+/** A third unheld id, whose data host lookup the stand-in answers with a 500. */
+const UNANSWERED_LOOKUP = "GET /api/datasets/nm099902";
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching the escape byte is the point
 const stripAnsi = (text: string): string => text.replace(/\u001B\[[0-9;]*m/g, "");
@@ -94,6 +96,9 @@ beforeAll(() => {
       }
       if (path === REFUSED_READ.slice("GET ".length)) {
         return Response.json({ error: "Forbidden" }, { status: 403 });
+      }
+      if (path === UNANSWERED_LOOKUP.slice("GET ".length)) {
+        return Response.json({ error: "boom" }, { status: 500 });
       }
       if (path === REFUSED_LOOKUP.slice("GET ".length)) {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -550,7 +555,26 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-exit.test.ts (dataset rows)"))
       expect(r.exitCode).toBe(1);
       expect(r.stdout).not.toContain("did not accept your API key");
       expect(r.stderr).toContain("did not accept your API key");
+      // The rest of the same stop goes with it.
+      expect(r.stdout).not.toContain(`not found on ${standIn()}`);
+      expect(r.stderr).toContain(`Error: Dataset ${REFUSED} not found on ${standIn()}`);
       expect(requests).toContain(REFUSED_LOOKUP);
+    });
+
+    test("dataset clone --host when the data host does not answer", async () => {
+      signIn();
+      const out = join(scratch, "host-unanswered-out");
+      const r = await run(
+        ["dataset", "clone", "nm099902", "--host", standIn(), "-o", out],
+        dataHostEnv(),
+        scratch,
+      );
+      expect(r.exitCode).toBe(1);
+      expect(r.stdout).not.toContain("Could not get an answer");
+      expect(r.stdout).not.toContain("not found on");
+      expect(r.stderr).toContain(`Could not get an answer from ${standIn()} (status 500).`);
+      expect(r.stderr).toContain(`Error: Dataset nm099902 not found on ${standIn()}`);
+      expect(requests).toContain(UNANSWERED_LOOKUP);
     });
   },
 );

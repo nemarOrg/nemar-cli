@@ -5566,9 +5566,9 @@ async function cloneViaDataHost(
       console.error(chalk.yellow(`  ${host} did not accept your API key. Run 'nemar auth login'.`));
     }
     for (const { origin, detail } of lookup.unreachable) {
-      console.log(chalk.yellow(`  Could not get an answer from ${origin} (${detail}).`));
+      console.error(chalk.yellow(`  Could not get an answer from ${origin} (${detail}).`));
     }
-    if (only) console.log(chalk.red(`Error: Dataset ${datasetId} not found on ${only}`));
+    if (only) console.error(chalk.red(`Error: Dataset ${datasetId} not found on ${only}`));
     return false;
   }
   const { origin, name } = lookup.found;
