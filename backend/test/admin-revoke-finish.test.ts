@@ -31,6 +31,7 @@ import { type CapturedEmail, sendsTo, withFakeResend } from "./helpers/resend";
 
 const PAT = "fx2929-standin-token";
 const OWNER_KEY = "fx2929-owner-key-0123456789abcdef0123456789abcdef";
+const ADMIN_KEY = "fx2929-admin-key-0123456789abcdef0123456789abcdef";
 const TARGET_EMAIL = "fx2929-target@nemar.test";
 /** Every login ends in a hyphen, which GitHub issues to nobody. */
 const TARGET_LOGIN = "fx2929-target-";
@@ -145,14 +146,20 @@ function env(d1: D1Database = realD1(db)): Bindings {
   } as Bindings;
 }
 
-async function revoke(d1?: D1Database): Promise<{ status: number; body: Record<string, unknown> }> {
+async function post(
+  path: string,
+  key: string,
+  d1?: D1Database,
+): Promise<{ status: number; body: Record<string, unknown> }> {
   const res = await app.request(
-    "/admin/revoke/fx2929-target",
-    { method: "POST", headers: { Authorization: `Bearer ${OWNER_KEY}` } },
+    path,
+    { method: "POST", headers: { Authorization: `Bearer ${key}` } },
     env(d1),
   );
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
+
+const revoke = (d1?: D1Database) => post("/admin/revoke/fx2929-target", OWNER_KEY, d1);
 
 const revocationEmails = (calls: CapturedEmail[]) =>
   sendsTo(calls, TARGET_EMAIL).filter((s) => s.subject.includes(REVOKED_SUBJECT));
@@ -182,6 +189,12 @@ beforeEach(async () => {
     ownerId,
     await hashApiKey(OWNER_KEY),
     OWNER_KEY.slice(0, 8),
+  );
+  const adminId = addUser("fx2929-admin", "fx2929-admin@nemar.test", "fx2929-admin-", "admin");
+  db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
+    adminId,
+    await hashApiKey(ADMIN_KEY),
+    ADMIN_KEY.slice(0, 8),
   );
   addGrant("accepted");
   addGrant("pending");
@@ -319,6 +332,41 @@ describe("GitHub fails during the revoke", () => {
   });
 });
 
+describe("what a repeat says", () => {
+  test("GitHub still down: the answer names how many removals are still owed, not 'finished'", async () => {
+    github.failEverything = 500;
+    expect((await revoke()).status).toBe(200);
+
+    const repeat = await revoke();
+
+    expect(repeat.status).toBe(200);
+    expect(repeat.body.owed).toHaveLength(2);
+    expect(String(repeat.body.message)).toContain("2 GitHub removal(s) are still owed");
+    expect(String(repeat.body.message)).not.toContain("finished");
+  });
+
+  test("nothing recorded, but GitHub work done for a repository the account owns: not 'nothing was left'", async () => {
+    // The target owns a dataset; the first revoke removes its collaborator entry and closes the record.
+    const owned = nextTestDatasetId();
+    db.query(
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, visibility, status)
+       VALUES (?, 'Owned Fixture', ?, ?, 0, 'private', 'active')`,
+    ).run(owned, targetId, `nemarDatasets/${owned}`);
+    github.addCollaborator(owned, TARGET_LOGIN, "maintain");
+    expect((await revoke()).status).toBe(200);
+    expect(openOwed()).toBe(0);
+
+    const repeat = await revoke();
+
+    expect(repeat.body).toMatchObject({
+      remained: { dataset_collaborators: 0, s3_permissions: 0, github_removals_owed: 0 },
+      repos_removed: 1,
+    });
+    expect(String(repeat.body.message)).toContain("has been finished");
+    expect(String(repeat.body.message)).not.toContain("nothing");
+  });
+});
+
 describe("two revokes that both read the account as approved", () => {
   test("only the one whose status write committed sends the email and writes user_revoked", async () => {
     await withFakeResend(async (calls) => {
@@ -353,5 +401,99 @@ describe("two revokes that both read the account as approved", () => {
       expect(revocationEmails(calls)).toHaveLength(0);
       expect(audits().map((a) => a.action)).toEqual(["user_revoke_finished"]);
     });
+  });
+});
+
+describe("the request that committed is cut off after its commit", () => {
+  test("a repeat records the revocation and sends the one email the first request never sent", async () => {
+    await withFakeResend(async (calls) => {
+      // The first request commits the revocation and then never gets further: its dataset-grant
+      // batch never answers, as when the client hangs up and the Worker is cancelled.
+      let reachedGrants: () => void = () => {};
+      const cutOff = new Promise<void>((resolve) => {
+        reachedGrants = resolve;
+      });
+      const hanging = interceptingD1(
+        realD1(db),
+        () => {},
+        (statements) => {
+          if (!statements.some((s) => s.sql.includes("DELETE FROM user_s3_permissions"))) return;
+          reachedGrants();
+          return new Promise<void>(() => {});
+        },
+      );
+      void revoke(hanging);
+      await cutOff;
+      expect(status()).toBe("revoked");
+      expect(audits()).toEqual([]);
+      expect(revocationEmails(calls)).toHaveLength(0);
+
+      const repeat = await revoke();
+
+      expect(repeat.status).toBe(200);
+      expect(repeat.body).toMatchObject({
+        already_revoked: true,
+        remained: { dataset_collaborators: 2, s3_permissions: 2, github_removals_owed: 0 },
+        removed: { dataset_collaborators: 2, s3_permissions: 2 },
+        revocation_recorded_late: true,
+        email_sent: true,
+      });
+      expect(String(repeat.body.message)).toContain("the revocation email was sent");
+      expect([grantRows(), s3Rows(), openOwed()]).toEqual([0, 0, 0]);
+      expect(githubHolds()).toEqual(NOTHING_ON_GITHUB);
+      expect(revocationEmails(calls)).toHaveLength(1);
+      expect(audits().map((a) => a.action)).toEqual(["user_revoked", "user_revoke_finished"]);
+      expect(audits()[0]?.details).toMatchObject({
+        recorded_late: true,
+        dataset_access_removed: true,
+        repos_removed: 2,
+      });
+      expect(audits()[1]?.details).toMatchObject({
+        revocation_recorded_late: true,
+        email_sent: true,
+      });
+
+      // Recorded once: the next repeat neither records it nor sends anything.
+      const again = await revoke();
+      expect(again.body).toMatchObject({ revocation_recorded_late: false, email_sent: false });
+      expect(revocationEmails(calls)).toHaveLength(1);
+      expect(audits().filter((a) => a.action === "user_revoked")).toHaveLength(1);
+    });
+  });
+});
+
+describe("who may finish a revocation", () => {
+  test("an admin repeating the revoke of a revoked owner is refused and changes nothing", async () => {
+    db.query("UPDATE users SET role = 'owner', status = 'revoked' WHERE id = ?").run(targetId);
+
+    const res = await post("/admin/revoke/fx2929-target", ADMIN_KEY);
+
+    expect(res.status).toBe(403);
+    expect([grantRows(), s3Rows(), openOwed()]).toEqual([2, 2, 0]);
+    expect(githubHolds()).toEqual(STILL_ON_GITHUB);
+    expect(github.requests).toEqual([]);
+    expect(audits()).toEqual([]);
+  });
+
+  test("the system sentinel is no account: 404, and no audit row about it", async () => {
+    // It is there, and `revoked` by construction (migration 0029): the repeat path would take it.
+    expect(
+      db
+        .query<{ username: string; status: string }, []>(
+          "SELECT username, status FROM users WHERE id = -1 AND deleted_at IS NULL",
+        )
+        .get(),
+    ).toEqual({ username: "nemar-system", status: "revoked" });
+
+    const res = await post("/admin/revoke/nemar-system", OWNER_KEY);
+
+    expect(res.status).toBe(404);
+    expect(
+      db
+        .query<{ n: number }, []>(
+          "SELECT COUNT(*) AS n FROM audit_log WHERE resource_id IN ('nemar-system', '-1')",
+        )
+        .get()?.n,
+    ).toBe(0);
   });
 });

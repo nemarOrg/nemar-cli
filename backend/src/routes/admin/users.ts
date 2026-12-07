@@ -29,7 +29,7 @@ import { isOidcSubject } from "../../../../shared/oidc-subject.js";
 import { ownerMiddleware } from "../../middleware/auth";
 
 import type { MailRecipientGroup } from "../../../../shared/contract/mail-categories.js";
-import { auditLogStatement } from "../../db/audit-log";
+import { auditLogParams, auditLogStatement } from "../../db/audit-log";
 import { flag } from "../../db/flag";
 import { tombstoneUserCascade } from "../../db/user-tombstone";
 import { SYSTEM_USER_ID } from "../../lib/constants";
@@ -430,6 +430,13 @@ async function finalizeRevocation(
   const db = c.env.DB;
   const adminUser = c.get("user");
 
+  // The system sentinel (migration 0029) is `revoked` by construction and is no account: there is
+  // nothing to revoke or finish, and a repeat would write an audit row about it. Answered as the
+  // routes answer a missing user.
+  if (user.id === SYSTEM_USER_ID) {
+    return c.json({ error: "User not found" }, 404);
+  }
+
   // Prevent self-revocation. Keyed on the id rather than the username so it
   // holds for an account that has none, and so the two routes share one guard.
   if (user.id === adminUser.id) {
@@ -443,12 +450,12 @@ async function finalizeRevocation(
 
   const label = user.username ?? `id ${user.id}`;
 
-  // Already revoked: the status, the credentials and everything in the cascade batch below were
-  // committed by an earlier request, together. What can still be left is the work after that batch
+  // Already revoked: an earlier request revoked the API tokens before the cascade batch below, and
+  // committed the status with the cascade batch. What can still be left is the work after that batch
   // (#2929): the dataset grants, the upload permissions and the GitHub removals. Run it again and
   // say what was left, rather than refuse: a refusal here is what kept that work from ever running.
   if (user.status === "revoked") {
-    return finishRevocation(c, user, label, null);
+    return finishRevocation(c, user, label, null, true);
   }
 
   // Delete the account's IAM user, if it has one (accounts provisioned under the old per-user scheme).
@@ -628,10 +635,12 @@ async function finalizeRevocation(
   deferLogoutDelivery(c.env, user.id, backgroundOf(c));
 
   // Only the request whose status write changed the row committed the revocation (see above). A
-  // request that lost that race to another revoke finishes as a repeat does: no second email and no
-  // second `user_revoked` row.
+  // request that lost that race to another revoke finishes as a repeat does, and never records the
+  // revocation late: the request that won is running now and records it itself.
   const committed = (cascadeResults[cascade.length - 1]?.meta?.changes ?? 0) > 0;
-  return finishRevocation(c, user, label, committed ? { iam, iamRevoked, iamPendingId } : null);
+  return committed
+    ? finishRevocation(c, user, label, { iam, iamRevoked, iamPendingId }, false)
+    : finishRevocation(c, user, label, null, false);
 }
 
 /** What the request that committed a revocation knows about it; a repeat has none of this. */
@@ -662,6 +671,63 @@ async function accessRemaining(db: D1Database, userId: number): Promise<AccessRe
 }
 
 /**
+ * `user_revoked`, written by a repeat only when no such row was written for the account since it
+ * was revoked: the request that committed the revocation stopped after its commit (a client that
+ * hung up cancels the Worker) and never reached its email or its audit row. One statement, so of
+ * two repeats at once exactly one writes it, and only that one sends the email.
+ * Binds: the five audit columns, then the account id and the audit resource id again.
+ */
+const LATE_USER_REVOKED_SQL = `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+  SELECT ?, ?, ?, ?, ?
+   WHERE NOT EXISTS (
+     SELECT 1 FROM audit_log a, users u
+      WHERE u.id = ? AND a.action = 'user_revoked' AND a.resource_type = 'user'
+        AND a.resource_id = ? AND a.timestamp >= COALESCE(u.revoked_at, ''))`;
+
+/**
+ * The IAM half of an answer, when the committing request's IAM step left something behind: the same
+ * fields in the 207 and in the 500 of a failed dataset-grant batch, so neither hides the other.
+ */
+function iamPendingReport(committed: CommittedRevocation | null) {
+  if (committed === null || committed.iam.kind !== "pending") return null;
+  const { iam, iamRevoked, iamPendingId } = committed;
+  const resolveStep = `Then an owner resolves the record: POST /admin/users/iam-cleanup/${iamPendingId}/resolve`;
+  return {
+    warning: iamRevoked
+      ? "User revoked with partial IAM cleanup"
+      : "User revoked with IAM cleanup failure",
+    message: iamRevoked
+      ? "User's API tokens revoked. Some IAM cleanup steps failed but S3 access keys were deleted."
+      : "User's API tokens and database access revoked, but S3 credentials may still be active",
+    iam_cleanup: {
+      success: iamRevoked,
+      reason: iam.reason,
+      pending_id: iamPendingId,
+      errors: iam.detail,
+      steps_attempted: iam.steps,
+      aws_iam_username: iam.iamUsername,
+    },
+    action_required: iamRevoked
+      ? [
+          "Review IAM cleanup steps above",
+          `Check AWS console for user '${iam.iamUsername}'`,
+          "Verify no orphaned resources remain",
+          resolveStep,
+        ]
+      : [
+          `1. Manually delete IAM user '${iam.iamUsername}' in AWS console`,
+          "2. Or use AWS CLI: aws iam list-access-keys --user-name <username>",
+          "3. Delete each key: aws iam delete-access-key --user-name <username> --access-key-id <key>",
+          "4. Delete user: aws iam delete-user --user-name <username>",
+          `5. ${resolveStep}`,
+        ],
+    security_impact: iamRevoked
+      ? "Most IAM resources cleaned up. Review steps for any remaining items."
+      : "User can still upload/download S3 data until manual cleanup completes",
+  };
+}
+
+/**
  * The work after the cascade batch, for the request that committed the revocation (`committed`)
  * and for every later revoke of the same account (`committed` null), which is how a revocation
  * that stopped half way is finished (#2929). Every step is safe to repeat:
@@ -672,9 +738,14 @@ async function accessRemaining(db: D1Database, userId: number): Promise<AccessRe
  *   second time; a repeat writes a new record only for a repository the account owns whose earlier
  *   record was closed, which asks GitHub once more to remove the account's collaborator entry there.
  * - The GitHub work: the account's open records, each closed only when GitHub answered.
- * - The email: sent only by the request that committed the revocation, whatever happened after.
- * - The audit: `user_revoked` only by that request, once; a repeat writes `user_revoke_finished`
- *   with what it found and what it did.
+ * - The record of the revocation and the email, once: the committing request writes `user_revoked`
+ *   and sends the email whatever happened after its commit. A repeat does both only when no
+ *   `user_revoked` row was written since the account was revoked (the committing request was cut
+ *   off first), and always writes `user_revoke_finished` with what it found and what it did.
+ *   `mayRecordLate` is false for a request that lost the commit to a concurrent revoke, which is
+ *   still running and records the revocation itself. Residual: a repeat made while the committing
+ *   request is still between its commit and its audit row (its GitHub work, at most 25 seconds)
+ *   records the revocation late too, and the person can get the email twice.
  *
  * A failure of the dataset-grant batch (tried twice) answers 500 on the revoked account and names
  * what is left; revoking again finishes it. GitHub is then not asked, since the batch that writes
@@ -685,10 +756,14 @@ async function finishRevocation(
   user: RevocableUserRow,
   label: string,
   committed: CommittedRevocation | null,
+  mayRecordLate: boolean,
 ): Promise<Response> {
   const db = c.env.DB;
   const adminUser = c.get("user");
   const revokedUser = { id: user.id, username: user.username, status: "revoked" };
+  // Username where there is one (unchanged for CLI accounts), the stable numeric id otherwise: the
+  // same fallback the approval audit uses.
+  const resourceId = user.username ?? String(user.id);
 
   // A repeat says what it found before it changed anything.
   const remained = committed === null ? await accessRemaining(db, user.id) : null;
@@ -742,10 +817,48 @@ async function finishRevocation(
     left = await accessRemaining(db, user.id).catch(() => null);
   }
 
-  // The revocation email, once: only the request that committed the revocation sends it, and it
-  // does whether or not the steps after the commit finished, because the account is revoked.
+  // What the revocation's own audit row says, whichever request writes it. Mirrors the approval
+  // audit row: upload access is a thing that was taken away here, not something to infer from the
+  // status (ADR 0040).
+  const revocationDetails = {
+    revoked_by: adminUser.username,
+    repos_removed: reposRemoved,
+    owed: github?.owed ?? [],
+    dataset_access_removed: removed !== null,
+    dataset_access_left: left ?? undefined,
+    service_access_cleared: true,
+  };
+
+  // A repeat records the revocation only if the committing request never did (see the SQL). Its
+  // insert is the claim on the email: no row written, no email sent.
+  let recordedLate = false;
+  if (committed === null && mayRecordLate) {
+    try {
+      const claim = await db
+        .prepare(LATE_USER_REVOKED_SQL)
+        .bind(
+          ...auditLogParams({
+            userId: adminUser.id,
+            action: "user_revoked",
+            resourceType: "user",
+            resourceId,
+            details: JSON.stringify({ ...revocationDetails, recorded_late: true }),
+          }),
+          user.id,
+          resourceId,
+        )
+        .run();
+      recordedLate = (claim.meta?.changes ?? 0) > 0;
+    } catch (error) {
+      console.error(`AUDIT GAP: a late user_revoked row could not be written for ${label}:`, error);
+    }
+  }
+
+  // The revocation email, once: sent by the request that committed the revocation, whether or not
+  // the steps after the commit finished (the account is revoked), or by the repeat that recorded
+  // the revocation late.
   let emailSent = false;
-  if (committed !== null) {
+  if (committed !== null || recordedLate) {
     try {
       const { fromEmail, replyTo, isDev } = resolveEmailConfig(c.env);
       await sendRevocationEmail(
@@ -775,25 +888,16 @@ async function finishRevocation(
       userId: adminUser.id,
       action: auditAction,
       resourceType: "user",
-      // Username where there is one (unchanged for CLI accounts), the stable
-      // numeric id otherwise — the same fallback the approval audit uses.
-      resourceId: user.username ?? String(user.id),
+      resourceId,
       details: JSON.stringify(
         committed !== null
           ? {
-              revoked_by: adminUser.username,
-              repos_removed: reposRemoved,
-              owed: github?.owed ?? [],
-              dataset_access_removed: removed !== null,
-              dataset_access_left: left ?? undefined,
+              ...revocationDetails,
               email_sent: emailSent,
               iam_revoked: committed.iamRevoked,
               iam_cleanup_reason:
                 committed.iam.kind === "pending" ? committed.iam.reason : undefined,
               iam_cleanup_pending_id: committed.iamPendingId ?? undefined,
-              // Mirrors the approval audit row: upload access is a thing that was
-              // taken away here, not something to infer from the status (ADR 0040).
-              service_access_cleared: true,
             }
           : {
               finished_by: adminUser.username,
@@ -802,6 +906,8 @@ async function finishRevocation(
               dataset_access_left: left ?? undefined,
               repos_removed: reposRemoved,
               owed: github?.owed ?? [],
+              revocation_recorded_late: recordedLate,
+              email_sent: emailSent,
             },
       ),
     }).run();
@@ -812,84 +918,80 @@ async function finishRevocation(
     );
   }
 
-  // The dataset grants could not be removed: the account IS revoked, and what is left is named.
+  const iamReport = iamPendingReport(committed);
+
+  // The dataset grants could not be removed: the account IS revoked, and what is left is named,
+  // the IAM cleanup still owed included.
   if (removed === null) {
+    const iamClause = iamReport
+      ? ` Its IAM cleanup is pending too (record ${committed?.iamPendingId ?? "unknown"}): ${iamReport.security_impact}`
+      : "";
     return c.json(
       {
-        error: `User ${label} is revoked, but their dataset access could not be removed and GitHub was not asked. Revoke ${label} again to finish the revocation.`,
+        error: `User ${label} is revoked, but their dataset access could not be removed and GitHub was not asked. Revoke ${label} again to finish the revocation.${iamClause}`,
         user: revokedUser,
         already_revoked: committed === null,
         left,
         email_sent: emailSent,
         iam_revoked: committed?.iamRevoked,
-        iam_cleanup_pending_id: committed?.iamPendingId ?? undefined,
+        ...(iamReport
+          ? {
+              iam_cleanup: iamReport.iam_cleanup,
+              action_required: iamReport.action_required,
+              security_impact: iamReport.security_impact,
+            }
+          : {}),
       },
       500,
     );
   }
 
-  // A repeat: say what was left and what was done.
+  // A repeat: say what is true after it ran, and what it found before.
   if (committed === null) {
-    const nothingLeft =
+    const foundNothing =
       remained !== null &&
       remained.dataset_collaborators + remained.s3_permissions + remained.github_removals_owed ===
         0;
+    let message: string;
+    if (owed !== undefined) {
+      message = `User ${label} was already revoked; the rest of the revocation was run, and ${owed.length} GitHub removal(s) are still owed`;
+    } else if (foundNothing && reposRemoved === 0) {
+      message = `User ${label} was already revoked; nothing of the revocation was left`;
+    } else {
+      message = `User ${label} was already revoked; the rest of the revocation has been finished`;
+    }
+    if (recordedLate) {
+      message += emailSent
+        ? ". The revocation had not been recorded: it is recorded now, and the revocation email was sent"
+        : ". The revocation had not been recorded: it is recorded now, but the revocation email could not be sent";
+    }
     return c.json({
-      message: nothingLeft
-        ? `User ${label} was already revoked; nothing of the revocation was left`
-        : `User ${label} was already revoked; the rest of the revocation has been finished`,
+      message,
       already_revoked: true,
       user: revokedUser,
       remained,
       removed,
       repos_removed: reposRemoved,
       owed,
-      email_sent: false,
+      revocation_recorded_late: recordedLate,
+      email_sent: emailSent,
     });
   }
 
-  const { iam, iamRevoked, iamPendingId } = committed;
   // The IAM step left something behind: the account IS revoked, and the record says what is owed.
-  if (iam.kind === "pending") {
-    const resolveStep = `Then an owner resolves the record: POST /admin/users/iam-cleanup/${iamPendingId}/resolve`;
+  if (iamReport) {
     return c.json(
       {
-        warning: iamRevoked
-          ? "User revoked with partial IAM cleanup"
-          : "User revoked with IAM cleanup failure",
-        message: iamRevoked
-          ? "User's API tokens revoked. Some IAM cleanup steps failed but S3 access keys were deleted."
-          : "User's API tokens and database access revoked, but S3 credentials may still be active",
+        warning: iamReport.warning,
+        message: iamReport.message,
         user: revokedUser,
-        iam_cleanup: {
-          success: iamRevoked,
-          reason: iam.reason,
-          pending_id: iamPendingId,
-          errors: iam.detail,
-          steps_attempted: iam.steps,
-          aws_iam_username: iam.iamUsername,
-        },
-        action_required: iamRevoked
-          ? [
-              "Review IAM cleanup steps above",
-              `Check AWS console for user '${iam.iamUsername}'`,
-              "Verify no orphaned resources remain",
-              resolveStep,
-            ]
-          : [
-              `1. Manually delete IAM user '${iam.iamUsername}' in AWS console`,
-              "2. Or use AWS CLI: aws iam list-access-keys --user-name <username>",
-              "3. Delete each key: aws iam delete-access-key --user-name <username> --access-key-id <key>",
-              "4. Delete user: aws iam delete-user --user-name <username>",
-              `5. ${resolveStep}`,
-            ],
-        security_impact: iamRevoked
-          ? "Most IAM resources cleaned up. Review steps for any remaining items."
-          : "User can still upload/download S3 data until manual cleanup completes",
+        iam_cleanup: iamReport.iam_cleanup,
+        action_required: iamReport.action_required,
+        security_impact: iamReport.security_impact,
         repos_removed: reposRemoved,
         owed,
         email_sent: emailSent,
-        iam_revoked: iamRevoked,
+        iam_revoked: committed.iamRevoked,
       },
       207, // 207 Multi-Status: partial success
     );
@@ -902,7 +1004,7 @@ async function finishRevocation(
     repos_removed: reposRemoved,
     owed,
     email_sent: emailSent,
-    iam_revoked: iamRevoked,
+    iam_revoked: committed.iamRevoked,
   });
 }
 

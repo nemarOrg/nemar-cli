@@ -352,6 +352,41 @@ describe("revoke with an IAM user: the cleanup fails (#1267)", () => {
     });
   });
 
+  test("the dataset-grant batch fails too: the 500 still carries the IAM cleanup (#2929)", async () => {
+    const id = await seedTarget();
+    iam.setFault("DeleteAccessKey", "fail");
+    // The database refuses the delete of the account's upload permissions, which aborts the batch.
+    db.query(
+      "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, 'nm099950', 'read_write', ?)",
+    ).run(id, ownerId);
+    db.run(
+      `CREATE TRIGGER iam_cleanup_refuse BEFORE DELETE ON user_s3_permissions
+         WHEN OLD.user_id = ${id}
+       BEGIN SELECT RAISE(ABORT, 'test: the permission delete is refused'); END`,
+    );
+
+    const res = await post("/admin/revoke/iamtarget");
+
+    expect(res.status).toBe(500);
+    expect(res.body.user.status).toBe("revoked");
+    const rows = pending();
+    expect(rows).toHaveLength(1);
+    expect(res.body.left).toMatchObject({ s3_permissions: 1 });
+    expect(res.body.iam_cleanup).toMatchObject({
+      success: false,
+      reason: "failed",
+      pending_id: rows[0]?.id,
+      aws_iam_username: IAM_USER,
+    });
+    expect(res.body.security_impact).toBe(
+      "User can still upload/download S3 data until manual cleanup completes",
+    );
+    expect(res.body.action_required.at(-1)).toContain(
+      `/admin/users/iam-cleanup/${rows[0]?.id}/resolve`,
+    );
+    expect(res.body.error).toContain(`Its IAM cleanup is pending too (record ${rows[0]?.id})`);
+  });
+
   test("the by-id route is the same writer: 207, revoked, one record", async () => {
     const id = await seedTarget();
     iam.setFault("DeleteAccessKey", "fail");
