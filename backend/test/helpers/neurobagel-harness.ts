@@ -495,6 +495,51 @@ export async function storeKeys(bucket: R2Bucket): Promise<string[]> {
 }
 
 /**
+ * The bucket host a production-shaped run reads, from the bucket and region `Harness.env` sets.
+ * Production ignores the `S3_ENDPOINT_URL` override (`testS3EndpointOverride`, #1987), so a run
+ * under a production-shaped `ENVIRONMENT` reads `https://<bucket>.s3.<region>.amazonaws.com/<key>`.
+ */
+export const HARNESS_BUCKET_HOST = "nemar.s3.us-east-2.amazonaws.com";
+
+/** True for a loopback host, the only hosts a harness run may reach for real. */
+function isLoopback(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
+}
+
+/**
+ * Reach the stand-in where the network begins, for a production-shaped run: a request to the
+ * harness's bucket host goes to `<standin>/<key>` with the headers and body the Worker signed,
+ * a loopback request passes on untouched, and any other host (another AWS host, a nemar.org
+ * host, anything) is refused with a throw, because a request there would be a real one.
+ * Returns the URLs it rerouted, so a test can assert the read happened, and the function that
+ * puts the previous `fetch` back.
+ */
+export function rerouteBucketHostToStandin(standin: string): {
+  rerouted: string[];
+  restore: () => void;
+} {
+  const real = globalThis.fetch;
+  const rerouted: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const url = new URL(href);
+    if (isLoopback(url.hostname)) return real(input, init);
+    if (url.hostname !== HARNESS_BUCKET_HOST) {
+      throw new Error(`the harness has no stand-in for ${url.hostname}; refusing a real request`);
+    }
+    rerouted.push(href);
+    const signed = input instanceof Request ? new Request(input, init) : new Request(href, init);
+    return real(new Request(`${standin}${url.pathname}${url.search}`, signed));
+  }) as typeof fetch;
+  return {
+    rerouted,
+    restore: () => {
+      globalThis.fetch = real;
+    },
+  };
+}
+
+/**
  * Counts the writes a run makes to the bucket, by wrapping the REAL binding: every call
  * still reaches Miniflare's R2, and the wrapper only records it. Used to prove "a
  * second run writes nothing" and the ordering of writes against deletes.
