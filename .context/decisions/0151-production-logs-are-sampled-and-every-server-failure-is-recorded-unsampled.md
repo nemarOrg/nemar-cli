@@ -93,3 +93,11 @@ Per-message queue failures, which only the sampled logs saw, are recorded too (#
   It is written after the message's ack or retry is decided and never changes it.
   Not recorded, because nothing failed: a limit refusal that is retried (pacing; its final give-up is `queue-give-up`), a skip for a stated reason (unsubscribed and the like), a message that already has an outcome, a delivered send, and a malformed or ignored event acknowledged by design.
 - The layout and the counting formula are unchanged; readers of the dataset learn the six reasons from this amendment and from the module comment of `backend/src/middleware/server-errors.ts`.
+
+## Amendment 2026-12-07 (#1507, epic #2977): one reason for an unreadable version manifest
+
+The data plane used to answer "Version not published" (404) when S3 could not read a version manifest; it now answers 503 with `Retry-After` under the ADR "A transient backend condition answers 503 with Retry-After" (#1507).
+
+- **Reason.** `s3-manifest-unavailable` joins the vocabulary: the data plane could not read a version manifest from S3 (a 5xx, a network error, or a credentials refusal that survived the signed fallback) and answered 503 for `manifest.json`, a file, a directory listing or a HEAD (`manifestUnavailable` in `backend/src/routes/data.ts`).
+- **Cap.** It counts under the existing `response` cap of 120 points per isolate per minute; no cap is added, so the worst case is unchanged.
+  During a credentials outage it can fill that cap and push other response reasons past it: their reasons are then lost, though not their counts, which `double2` carries.
