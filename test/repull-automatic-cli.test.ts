@@ -444,7 +444,7 @@ describe.skipIf(!awsInstalled)("what a run checks before it acts", () => {
   test("an API that is not production's is refused before anything is sent, and not reported", async () => {
     const c = await claimOpen();
     writeEvent(c);
-    const plan = await auto(planArgs(c), { TEST_API_URL: "https://api.nemar.org.evil.example" });
+    const plan = await auto(planArgs(c), { TEST_API_URL: "https://api.nemar.org.evil.invalid" });
     expect(plan.exitCode, plan.all).toBe(1);
     expectQuiet(plan, c, "failed");
     expect(plan.all).toContain("code=auto-api-not-production");
