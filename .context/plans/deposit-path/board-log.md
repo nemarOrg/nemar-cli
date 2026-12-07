@@ -23,3 +23,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T12:10-08:00 | tick 12:10: no change; nemar-dev rule absent; ADR 0165 canary table still unfilled (line 95); 0.10.77 open 2957,2911,941 |
 | 2026-12-07T12:20-08:00 | nemar-dev lifecycle rule applied (owner asked in session) and read back; #2957 closed |
 | 2026-12-07T13:09-08:00 | tick 13:09: no change; ADR 0165 canary table unfilled; 0.10.77 open 2911,941 |
+| 2026-12-07T14:38-08:00 | tick 14:37: no owner event (ADR 0165 canary table still empty; Q14 open) |
