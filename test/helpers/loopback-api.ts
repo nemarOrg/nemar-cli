@@ -10,9 +10,15 @@
  *
  * {@link childApiUrl} does not reimplement how the CLI picks its address: it asks the CLI's own
  * `getApiUrl` (`src/lib/api/client.ts`), with the child's override and a copy of the child's
- * `config.json`, so the CLI's migrations (a flat config with credentials becomes an account; a
- * flat `apiUrl` with nothing else is dropped) run on the copy and never on the child's file. No
- * config directory means the developer's own config, which is never read here.
+ * `config.json`, so the CLI's migrations run on the copy and never on the child's file. Those
+ * migrations decide which `apiUrl` counts: a flat config with an `apiKey` or `username` becomes an
+ * account that keeps its `apiUrl`; a flat `apiUrl` alone is ignored (the CLI uses production); a
+ * flat `apiUrl` beside `accounts` is dropped. No config directory means the developer's own
+ * config, which is never read here.
+ *
+ * A proxy in the child's environment carries any request out, loopback ones included (Bun sends
+ * 127.0.0.1 and localhost through it unless `NO_PROXY` covers them), so a proxy beyond this
+ * machine is refused unless `NO_PROXY` covers the API's host.
  */
 
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -46,14 +52,14 @@ export function isLoopbackUrl(url: string): boolean {
 /**
  * Whether `url` names a host under `.invalid`, which RFC 6761 reserves so that it never resolves:
  * no direct connection to it can be made. A proxy can still receive the request, so the run-time
- * check accepts such a name only when the child has no proxy beyond this machine. A test that
- * proves the CLI refuses a foreign API before sending anything names one.
+ * check applies the same proxy rule to it as to a loopback host. A test that proves the CLI
+ * refuses a foreign API before sending anything names one.
  */
 export function isInvalidName(url: string): boolean {
   return hostnameOf(url)?.endsWith(".invalid") === true;
 }
 
-/** A proxy variable in `env` that names a host beyond this machine, if any. */
+/** A proxy variable in `env` that names a host beyond this machine, if any, as `NAME=value`. */
 function outwardProxy(env: Record<string, string | undefined>): string | undefined {
   for (const name of PROXY_VARIABLES) {
     for (const key of [name, name.toLowerCase()]) {
@@ -62,6 +68,25 @@ function outwardProxy(env: Record<string, string | undefined>): string | undefin
     }
   }
   return undefined;
+}
+
+/**
+ * Whether the child's `NO_PROXY` (either case) keeps requests to `url` off the proxy: an entry
+ * `*`, or an entry naming the URL's host exactly (a port on the entry is ignored).
+ */
+function noProxyCovers(env: Record<string, string | undefined>, url: string): boolean {
+  const host = hostnameOf(url)?.replace(/^\[|\]$/g, "");
+  if (host === undefined) return false;
+  const entries = [env.NO_PROXY, env.no_proxy]
+    .filter((v): v is string => typeof v === "string")
+    .flatMap((v) => v.split(","))
+    .map((e) => e.trim())
+    .filter((e) => e !== "");
+  return entries.some((entry) => {
+    if (entry === "*") return true;
+    const bare = entry.startsWith("[") ? entry.replace(/\]:\d+$/, "]") : entry.replace(/:\d+$/, "");
+    return bare.replace(/^\[|\]$/g, "") === host;
+  });
 }
 
 /**
@@ -77,20 +102,30 @@ export function childApiUrl(env: Record<string, string | undefined>): {
   const dir = env.NEMAR_CONFIG_DIR;
   if (!dir) return { url: undefined, from: "no NEMAR_CONFIG_DIR (the developer's own config)" };
   const file = join(dir, "config.json");
-  const copy = mkdtempSync(join(tmpdir(), "nemar-loopback-api-"));
+  const present = existsSync(file);
+  const copy = mkdtempSync(join(tmpdir(), "nemar-guard-copy-"));
   // getApiUrl reads both variables on each call; this process's own values are put back before
-  // anything else can run, since the call is synchronous.
+  // anything else can run, since the call is synchronous. The CLI's migrations report on
+  // console.error; that is muted for the call, the child's own run prints its own.
   const saved = { dir: process.env.NEMAR_CONFIG_DIR, override: process.env[OVERRIDE] };
+  const savedError = console.error;
   try {
-    if (existsSync(file)) copyFileSync(file, join(copy, "config.json"));
+    if (present) copyFileSync(file, join(copy, "config.json"));
     process.env.NEMAR_CONFIG_DIR = copy;
     Reflect.deleteProperty(process.env, OVERRIDE);
+    console.error = () => {};
     try {
-      return { url: getApiUrl(), from: `${file} as the CLI reads it` };
+      const url = getApiUrl();
+      return { url, from: present ? `${file} as the CLI reads it` : `${file} (absent)` };
     } catch (error) {
-      return { url: undefined, from: `${file} (the CLI cannot read it: ${String(error)})` };
+      const why = String(error instanceof Error ? error.message : error).replaceAll(
+        join(copy, "config.json"),
+        file,
+      );
+      return { url: undefined, from: `${file} (the CLI cannot read it: ${why})` };
     }
   } finally {
+    console.error = savedError;
     if (saved.dir === undefined) Reflect.deleteProperty(process.env, "NEMAR_CONFIG_DIR");
     else process.env.NEMAR_CONFIG_DIR = saved.dir;
     if (saved.override === undefined) Reflect.deleteProperty(process.env, OVERRIDE);
@@ -100,16 +135,17 @@ export function childApiUrl(env: Record<string, string | undefined>): {
 }
 
 /**
- * Throw unless a CLI child started with `env` would reach only a loopback API (or a `.invalid`
- * name, with no proxy beyond this machine). `helper` names the caller in the message.
+ * Throw unless a CLI child started with `env` would reach only a loopback API or a `.invalid`
+ * name, and no proxy beyond this machine would carry it there (one is allowed only when the
+ * child's `NO_PROXY` covers the API's host). `helper` names the caller in the message.
  */
 export function assertLoopbackApi(env: Record<string, string | undefined>, helper: string): void {
   const { url, from } = childApiUrl(env);
   const proxy = outwardProxy(env);
-  const allowed =
-    url !== undefined && (isLoopbackUrl(url) || (isInvalidName(url) && proxy === undefined));
-  if (!allowed) {
-    const why = url !== undefined && isInvalidName(url) ? `; the child has ${proxy}` : "";
+  const local = url !== undefined && (isLoopbackUrl(url) || isInvalidName(url));
+  const proxied = local && proxy !== undefined && !noProxyCovers(env, url);
+  if (!local || proxied) {
+    const why = proxied ? `; the child has ${proxy} and no NO_PROXY entry for its host` : "";
     throw new Error(
       `${helper}: refusing to start the CLI: its API address would be ${url ?? "unknown"} (from ${from})${why}. Store a loopback apiUrl in the isolated config's active account, or set ${OVERRIDE} to the stand-in.`,
     );
