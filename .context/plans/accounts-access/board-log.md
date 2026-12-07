@@ -23,3 +23,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T12:10-08:00 | tick 12:10: no change; docs#172 OPEN; Q13/Q14 open |
 | 2026-12-07T12:21-08:00 | reviewer started on docs#172 before merge |
 | 2026-12-07T12:25-08:00 | docs#172 reviewed (r1 code+comments, 0 crit/imp, 3 suggestions fixed in d21c44f), checks green, merged 56bfc99e6 per owner; still open: Q14 release window (website first), 2196 re-invite after release |
+| 2026-12-07T13:09-08:00 | tick 13:09: #2945 (compute) merged to dev, 0.10.78 milestone has 0 open; Q14 release window open; dev at 0.10.73-dev6 |
