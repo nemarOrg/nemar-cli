@@ -27,11 +27,11 @@ An existing account is recovered by the proven iD plus a second proof, on a ladd
 The account is selected by the proven iD alone, never by anything a request sends: no route selects an account from a typed address or names one in a body.
 What is not proof: a listed iD on its own, an attestation on its own, a typed address.
 An account that lists no iD has no self-service route; finalize still refuses its address with `email_in_use` and names rungs 1 and 4.
-Only `person` accounts of role member or admin are claimed; two live accounts listing one iD, a revoked account, a `service` or `test` account, an owner account, and an account that already has an ORCID sign-in record for another iD are refused with a sentence that names the next step.
+Only `person` accounts of role member or admin are claimed; two live accounts listing one iD, a revoked account, a `service` or `test` account, an owner account, an account flagged `identity_conflict`, and an account that already has an ORCID sign-in record for another iD are refused with a sentence that names the next step.
 
 A completed claim adds the sign-in record, marks the iD proven, marks the inbox proven and moves a `pending` account to `verified` in the same statement (allowed by the ADR "A pending account cannot hold a verified email"), and signs the browser in; the account id, its status, its upload grant and its datasets are unchanged.
-Every write of the redemption is conditional on the account being live, not revoked, still listing the iD, still at the address the code went to and still without a sign-in record, so a change between the code and its use writes nothing.
-The claim mail is production-only, fenced outside production to synthetic addresses (echoed, never sent), and limited to 1 a minute and 5 an hour per account behind the strict per-IP auth bucket.
+Every write of the redemption, and of the attested rung, is conditional on the account being live, not revoked, still listing the iD, still at the address the code went to, still without a sign-in record, and still a claimable kind and role with no identity conflict, so a change between the code and its use writes nothing.
+The claim mail is production-only, fenced outside production to synthetic addresses (echoed, never sent), and limited to 1 a minute and 5 an hour per account behind the strict per-IP auth bucket; a guess is taken from the code before it is compared, and an account with three codes spent on wrong guesses in 24 hours is locked out of claims for the rest of that window.
 Open claims are purged in the batch of the admin revocation and of the tombstone cascade; a key revocation and a role demotion are not callers, because a claim is not minted from a key.
 
 The amendments: under "One person, one account" a listed iD no longer dead-ends at a refusal, it is the way back into the one account; under the attestation ADR the promise that a later ORCID sign-in only adds the sign-in record now holds for a plain sign-in, not only for an explicit link.
@@ -40,7 +40,34 @@ The amendments: under "One person, one account" a listed iD no longer dead-ends 
 
 - The loop of #2691 ends for every shape of account with an iD; the shape with no iD ends at a sentence naming a working key or support, which is the owner's choice over self-service by inbox (that would reopen email-code sign-in once per account).
 - A person who controls both the iD and the account's inbox gets the account; one who controls only one of them does not. An attacker who proves iD Y never reaches an account listing iD X.
-- An owner's attestation now carries more weight: it alone, with the person's ORCID sign-in, signs in. Owners attest only after confirming the person, as the attestation ADR already asks.
+- An owner's attestation becomes a sign-in grant: whoever proves the attested iD at ORCID sign-in is signed in to the account, with no code and no email.
+  The admin edit route's note and `nemar admin users edit --help` say so; owners attest only after confirming the person, as the attestation ADR already asks.
+- The effect is retroactive: every attestation already recorded grants that sign-in from the release that carries this decision, though the owner who wrote it was told only that it marked the iD verified.
+  Before that release the owner reviews the existing ones (a live account with `orcid_verified = 1`, no ORCID sign-in record, and a newest attestation row that names its current iD), and clears or corrects any that was not confirmed for the person.
+  The read, which prints account ids and the attesting owner's id, never an address or an iD:
+
+  ```sql
+  SELECT u.id, u.role, u.status, u.account_kind, u.identity_conflict,
+         (SELECT a.user_id FROM audit_log a
+           WHERE a.resource_type = 'user' AND a.resource_id = CAST(u.id AS TEXT)
+             AND a.action = 'admin_user_edited'
+             AND json_extract(CASE WHEN json_valid(a.details) THEN a.details ELSE '{}' END,
+                              '$.orcid_attested') = 1
+           ORDER BY a.id DESC LIMIT 1) AS attested_by
+    FROM users u
+   WHERE u.deleted_at IS NULL
+     AND u.orcid_verified = 1
+     AND NOT EXISTS (SELECT 1 FROM oauth_identities oi
+                      WHERE oi.user_id = u.id AND oi.provider = 'orcid')
+     AND u.orcid = (SELECT json_extract(a.details, '$.orcid_attested_value') FROM audit_log a
+                     WHERE a.resource_type = 'user' AND a.resource_id = CAST(u.id AS TEXT)
+                       AND a.action = 'admin_user_edited'
+                       AND json_extract(CASE WHEN json_valid(a.details) THEN a.details ELSE '{}' END,
+                                        '$.orcid_attested') = 1
+                     ORDER BY a.id DESC LIMIT 1);
+  ```
+- An account flagged `identity_conflict` (the duplicate that lost an identifier to another live account under "One person, one account") is never claimed; it goes to support.
+- Guesses at a code are capped beyond the per-code five: an account with three codes spent on wrong guesses in a day is sent and redeems no more codes until the day passes, and is pointed at support.
 - The website must ship the claim page (`/auth/orcid/claim`) before the release that carries this, because the callback redirects to it.
 - A new mail kind exists, sent to one account the person's own sign-in selected, never by a predicate.
 

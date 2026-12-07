@@ -973,8 +973,8 @@ Who can change what:
 What this does NOT change (each has its own command):
   role / status / upload access   nemar admin users role | approve | revoke
   account kind                    nemar admin users kind
-  ORCID iD sign-in record         the person links it in Settings or with
-                                  'nemar auth profile orcid link'; --orcid records
+  ORCID iD sign-in record         added at the person's next ORCID sign-in, or
+                                  with 'nemar auth profile orcid link'; --orcid records
                                   an owner's attestation without that record, and
                                   never replaces an iD the person proved (ADR 0106)
   names on an ORCID-verified account: ORCID owns them and rewrites them at the
@@ -982,8 +982,10 @@ What this does NOT change (each has its own command):
 
 Safeguards:
   - An attested iD is marked verified with no sign-in record behind it, and the
-    audit row says so (orcid_attested). Use it only when the iD is confirmed for
-    that person, for example against their own message.
+    audit row says so (orcid_attested). It is a sign-in grant: whoever proves that
+    iD at ORCID sign-in is signed in to the account with no other proof, no code
+    and no email (ADR 0170). Use it only when the iD is confirmed for that person,
+    for example against their own message.
   - The account is shown with the exact changes and you confirm (-y skips the
     prompt, but only when the text names the account exactly).
   - Every edit is written to the audit log with the old and new values.
