@@ -31,7 +31,11 @@ import { ACCOUNT_COPY, fillCopy } from "../../shared/contract/account-copy";
 import { IDENTITY_CONFLICT_MESSAGES } from "../../shared/contract/identity";
 import { adminRoutes } from "../src/routes/admin";
 import { authOrcidRoutes } from "../src/routes/auth-orcid";
-import { CLAIM_COMPLETE_USER_SQL, CLAIM_CONSUME_SQL } from "../src/services/account-claim";
+import {
+  ATTESTED_CONFIRM_USER_SQL,
+  CLAIM_COMPLETE_USER_SQL,
+  CLAIM_CONSUME_SQL,
+} from "../src/services/account-claim";
 import { maskEmail } from "../src/services/auth-code";
 import { PENDING_COOKIE_NAME, signPending } from "../src/services/orcid-auth";
 import { hashApiKey } from "../src/services/token";
@@ -422,6 +426,19 @@ describe("a listed, unproven iD is completed by a code to the address on record"
     ]);
   });
 
+  test("a next path with a control character in it is dropped, not returned to the page", async () => {
+    const iD = await mintId();
+    seedAccount({ orcid: iD });
+    const cb = await signInWithOrcid(iD, "/\t/evil.example");
+    expect(cb.headers.get("Location")).toBe(`${APP}/auth/orcid/claim`);
+    const cookie = pendingCookieOf(cb) as string;
+    const sent = accountClaimRequestResponseSchema.parse(await (await claimRequest(cookie)).json());
+    const done = accountClaimVerifyResponseSchema.parse(
+      await (await claimVerify(cookie, sent.dev_code as string)).json(),
+    );
+    expect(done.next).toBe("/dashboard");
+  });
+
   test("the path the sign-in started from rides through the claim", async () => {
     const iD = await mintId();
     seedAccount({ orcid: iD });
@@ -502,6 +519,63 @@ describe("the verified flag", () => {
     expect(cb.headers.get("Location")).toBe(`${APP}/auth/orcid/claim`);
     expect(await sessionAccountOf(cb)).toBeNull();
   });
+
+  /** An attested account, through the real admin edit route. */
+  async function attestedAccount(): Promise<{ iD: string; id: number }> {
+    await seedOwner();
+    const iD = await mintId();
+    const id = seedAccount({ status: "approved" });
+    const edit = await app.request(
+      `/admin/users/by-id/${id}`,
+      {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${OWNER_KEY}`, "content-type": "application/json" },
+        body: JSON.stringify({ orcid: iD }),
+      },
+      env(),
+    );
+    expect(edit.status).toBe(200);
+    return { iD, id };
+  }
+
+  for (const [what, sql] of [
+    ["revoked", "UPDATE users SET status = 'revoked' WHERE id = ?"],
+    ["made a service account", "UPDATE users SET account_kind = 'service' WHERE id = ?"],
+    ["made an owner", "UPDATE users SET role = 'owner' WHERE id = ?"],
+    ["flagged as a conflict", "UPDATE users SET identity_conflict = 1 WHERE id = ?"],
+  ] as const) {
+    test(`an attested account ${what} between the decision and the write signs nobody in`, async () => {
+      const { iD, id } = await attestedAccount();
+      batchHook = (statements) => {
+        if (statements.some((st) => st.sql === ATTESTED_CONFIRM_USER_SQL)) db.run(sql, [id]);
+      };
+      const cb = await signInWithOrcid(iD);
+      expect(cb.status).toBe(302);
+      expect(errorOf(cb)).toBe("orcid_account");
+      expect(await sessionAccountOf(cb)).toBeNull();
+      expect(identitiesFor(iD)).toEqual([]);
+      expect(sessionsOf(id)).toBe(0);
+    });
+  }
+
+  test("an attested account revoked after the write is not given a session", async () => {
+    const { iD, id } = await attestedAccount();
+    // Lands after the batch, before the session: the read the identity branch also makes refuses.
+    let written = false;
+    batchHook = (statements) => {
+      written = statements.some((st) => st.sql === ATTESTED_CONFIRM_USER_SQL);
+    };
+    hook = (sql) => {
+      if (written && sql.startsWith("SELECT id, email, role, status FROM users WHERE id = ?")) {
+        db.run("UPDATE users SET status = 'revoked' WHERE id = ?", [id]);
+        written = false;
+      }
+    };
+    const cb = await signInWithOrcid(iD);
+    expect(errorOf(cb)).toBe("orcid_account");
+    expect(await sessionAccountOf(cb)).toBeNull();
+    expect(sessionsOf(id)).toBe(0);
+  });
 });
 
 // --------------------------------------------------------------------------------------------
@@ -550,6 +624,15 @@ describe("an account that cannot be claimed here is refused at the callback, wit
       [seedAccount({ orcid: iD, role: "owner" })],
       "orcid_claim_unavailable",
     );
+  });
+
+  test("the shape migration 0077 leaves: the canonical row unlinked, the flagged duplicate still listing the iD", async () => {
+    const iD = await mintId();
+    // The canonical holder signed in with the iD, then unlinked it (unlink clears users.orcid and
+    // the sign-in record); the duplicate that lost the iD to it is flagged and still lists it.
+    const canonical = seedAccount({ orcid: null });
+    const duplicate = seedAccount({ orcid: iD, identityConflict: 1 });
+    await refusedAtCallback(iD, [canonical, duplicate], "orcid_claim_unavailable");
   });
 
   test("an account that already signs in with another iD", async () => {
@@ -696,6 +779,102 @@ describe("the code is redeemed once, in time, in five guesses", () => {
 // The account changes under the claim
 // --------------------------------------------------------------------------------------------
 
+describe("guesses are capped across codes, and per code under parallel guessing", () => {
+  /** Ask for a new code (past the per-minute limit) and return it. */
+  async function nextCode(cookie: string, id: number): Promise<string> {
+    db.run(
+      "UPDATE account_claims SET created_at = datetime(created_at, '-2 minutes') WHERE user_id = ?",
+      [id],
+    );
+    const res = await claimRequest(cookie);
+    expect(res.status).toBe(200);
+    return accountClaimRequestResponseSchema.parse(await res.json()).dev_code as string;
+  }
+
+  const wrongFor = (code: string) => (code === "000000" ? "111111" : "000000");
+
+  async function exhaust(cookie: string, code: string): Promise<void> {
+    for (let i = 0; i < 5; i++)
+      expect((await claimVerify(cookie, wrongFor(code))).status).toBe(401);
+  }
+
+  test("three codes spent on wrong guesses in a day lock the account out of requests and verifies", async () => {
+    const iD = await mintId();
+    const id = seedAccount({ orcid: iD });
+    const cb = await signInWithOrcid(iD);
+    const cookie = pendingCookieOf(cb) as string;
+    for (let i = 0; i < 3; i++) await exhaust(cookie, await nextCode(cookie, id));
+
+    db.run(
+      "UPDATE account_claims SET created_at = datetime(created_at, '-2 minutes') WHERE user_id = ?",
+      [id],
+    );
+    const req = await claimRequest(cookie);
+    expect(req.status).toBe(429);
+    expect(accountClaimRefusalSchema.parse(await req.json())).toMatchObject({
+      error: "claim_locked",
+      message: ACCOUNT_COPY["claim.contact_support"],
+    });
+    expect(claimsOf(id)).toBe(3);
+    const ver = await claimVerify(cookie, "123456");
+    expect(ver.status).toBe(429);
+    expect(accountClaimRefusalSchema.parse(await ver.json()).error).toBe("claim_locked");
+
+    // A day later the window has passed.
+    db.run(
+      "UPDATE account_claims SET created_at = datetime(created_at, '-25 hours') WHERE user_id = ?",
+      [id],
+    );
+    expect((await claimRequest(cookie)).status).toBe(200);
+  });
+
+  test("a code redeemed on its fifth guess is not counted as spent", async () => {
+    const iD = await mintId();
+    const id = seedAccount({ orcid: iD });
+    const cookie = pendingCookieOf(await signInWithOrcid(iD)) as string;
+    await exhaust(cookie, await nextCode(cookie, id));
+    await exhaust(cookie, await nextCode(cookie, id));
+    const code = await nextCode(cookie, id);
+    for (let i = 0; i < 4; i++)
+      expect((await claimVerify(cookie, wrongFor(code))).status).toBe(401);
+    expect((await claimVerify(cookie, code)).status).toBe(200);
+    expect(
+      count("SELECT COUNT(*) AS n FROM account_claims WHERE user_id = ? AND attempts >= 5", id),
+    ).toBe(2);
+    expect(
+      db
+        .query<{ attempts: number }, [number]>(
+          "SELECT attempts FROM account_claims WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        )
+        .get(id)?.attempts,
+    ).toBe(4);
+  });
+
+  test("eight guesses in parallel take five at most", async () => {
+    const iD = await mintId();
+    const id = seedAccount({ orcid: iD });
+    const { cookie, code } = await claimUpToCode(iD);
+    // Every statement yields first, so the eight requests interleave between their statements as
+    // they would on D1.
+    hook = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => claimVerify(cookie, wrongFor(code))),
+    );
+    const errors = await Promise.all(
+      results.map(async (r) => accountClaimRefusalSchema.parse(await r.json()).error),
+    );
+    expect(errors.filter((e) => e === "code_incorrect")).toHaveLength(5);
+    expect(errors.filter((e) => e === "claim_expired")).toHaveLength(3);
+    expect(
+      db
+        .query<{ attempts: number }, [number]>(
+          "SELECT attempts FROM account_claims WHERE user_id = ?",
+        )
+        .get(id)?.attempts,
+    ).toBe(5);
+  });
+});
+
 describe("an account that changed since the code was sent gains nothing", () => {
   type Change = (id: number) => Promise<void>;
   const changes: Array<[string, Change]> = [
@@ -766,6 +945,59 @@ describe("an account that changed since the code was sent gains nothing", () => 
         }
       };
       await refused(await claimVerify(cookie, code), iD, id, 0);
+    });
+  }
+});
+
+describe("an account that stopped being claimable since the code was sent gains nothing", () => {
+  const changes: Array<[string, string]> = [
+    ["made a service account", "UPDATE users SET account_kind = 'service' WHERE id = ?"],
+    ["made an owner", "UPDATE users SET role = 'owner' WHERE id = ?"],
+    ["flagged as a conflict", "UPDATE users SET identity_conflict = 1 WHERE id = ?"],
+  ];
+
+  async function nothingLanded(res: Response, iD: string, id: number, error: string) {
+    expect(accountClaimRefusalSchema.parse(await res.json()).error).toBe(error);
+    expect(await sessionAccountOf(res)).toBeNull();
+    expect(sessionsOf(id)).toBe(0);
+    expect(identitiesFor(iD)).toEqual([]);
+    expect(account(id).orcid_verified).toBe(0);
+    expect(account(id).email_verified).toBe(0);
+  }
+
+  for (const [what, sql] of changes) {
+    test(`${what}, before verify: the re-read refuses it`, async () => {
+      const iD = await mintId();
+      const id = seedAccount({ orcid: iD, status: "verified", emailVerified: 0 });
+      const { cookie, code } = await claimUpToCode(iD);
+      db.run(sql, [id]);
+      const res = await claimVerify(cookie, code);
+      expect(res.status).toBe(403);
+      await nothingLanded(res, iD, id, "orcid_claim_unavailable");
+    });
+
+    test(`${what}, landing just before the code is spent: the guard refuses it`, async () => {
+      const iD = await mintId();
+      const id = seedAccount({ orcid: iD, status: "verified", emailVerified: 0 });
+      const { cookie, code } = await claimUpToCode(iD);
+      hook = (q) => {
+        if (q === CLAIM_CONSUME_SQL) db.run(sql, [id]);
+      };
+      const res = await claimVerify(cookie, code);
+      expect(res.status).toBe(409);
+      await nothingLanded(res, iD, id, "claim_expired");
+    });
+
+    test(`${what}, landing before the completing batch: the guard refuses it`, async () => {
+      const iD = await mintId();
+      const id = seedAccount({ orcid: iD, status: "verified", emailVerified: 0 });
+      const { cookie, code } = await claimUpToCode(iD);
+      batchHook = (statements) => {
+        if (statements.some((st) => st.sql === CLAIM_COMPLETE_USER_SQL)) db.run(sql, [id]);
+      };
+      const res = await claimVerify(cookie, code);
+      expect(res.status).toBe(409);
+      await nothingLanded(res, iD, id, "claim_expired");
     });
   }
 });
@@ -870,6 +1102,41 @@ describe("the per-account limits", () => {
       expect(stale.status).toBe(401);
     }
     expect((await claimVerify(cookie, second.dev_code as string)).status).toBe(200);
+  });
+});
+
+describe("a failed send", () => {
+  test("leaves the code already sent working", async () => {
+    environment = "production";
+    resendKey = "test-resend-key-not-real";
+    const iD = await mintId();
+    const id = seedAccount({ orcid: iD, email: "claim-failed-send-shape@example.org" });
+    const cookie = pendingCookieOf(await signInWithOrcid(iD)) as string;
+    const first = await withFakeResend(async (calls) => {
+      expect((await claimRequest(cookie)).status).toBe(200);
+      const html = sendsTo(calls, "claim-failed-send-shape@example.org")[0]?.html ?? "";
+      return /(\d{6})/.exec(html.replace(/<[^>]*>/g, " "))?.[1] as string;
+    });
+    expect(first).toMatch(/^\d{6}$/);
+    db.run(
+      "UPDATE account_claims SET created_at = datetime(created_at, '-2 minutes') WHERE user_id = ?",
+      [id],
+    );
+    await withFakeResend(
+      async () => {
+        const res = await claimRequest(cookie);
+        expect(res.status).toBe(503);
+        expect(accountClaimRefusalSchema.parse(await res.json())).toMatchObject({
+          error: "claim_send_failed",
+          message: ACCOUNT_COPY["claim.contact_support"],
+        });
+      },
+      { status: 500 },
+    );
+    expect(claimsOf(id)).toBe(1);
+    const done = await claimVerify(cookie, first);
+    expect(done.status).toBe(200);
+    expect(await sessionAccountOf(done)).toBe(id);
   });
 });
 

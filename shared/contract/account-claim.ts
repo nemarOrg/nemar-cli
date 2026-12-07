@@ -29,6 +29,14 @@ export const ACCOUNT_CLAIM_CODE_TTL_MINUTES = 10;
 /** Claim codes one account may be sent per minute, and per hour. */
 export const ACCOUNT_CLAIM_PER_MINUTE = 1;
 export const ACCOUNT_CLAIM_PER_HOUR = 5;
+/**
+ * The cumulative cap on guesses: an account with this many claim codes spent on wrong guesses
+ * (each {@link ACCOUNT_CLAIM_MAX_ATTEMPTS} of them) within {@link ACCOUNT_CLAIM_LOCK_HOURS} hours
+ * is sent no more codes and redeems none until the window passes (`claim_locked`): 15 guesses a
+ * day against a million codes, where the hourly limit alone would allow hundreds.
+ */
+export const ACCOUNT_CLAIM_EXHAUSTED_LIMIT = 3;
+export const ACCOUNT_CLAIM_LOCK_HOURS = 24;
 
 /**
  * Why a claim did not go ahead.
@@ -46,6 +54,7 @@ export const ACCOUNT_CLAIM_PER_HOUR = 5;
  * - `code_incorrect`: the code did not match; `attempts_left` says how many guesses remain.
  * - `claim_too_many`: the account was sent a code in the last minute, or five in the last hour.
  * - `claim_send_failed`: the mail could not be sent; nothing was stored.
+ * - `claim_locked`: the account spent too many codes on wrong guesses in the last day; support.
  * - `orcid_in_use`: another account took the iD while the claim was being finished.
  */
 export const accountClaimErrorCodeSchema = z.enum([
@@ -56,6 +65,7 @@ export const accountClaimErrorCodeSchema = z.enum([
   "code_incorrect",
   "claim_too_many",
   "claim_send_failed",
+  "claim_locked",
   "orcid_in_use",
 ]);
 export type AccountClaimErrorCode = z.infer<typeof accountClaimErrorCodeSchema>;
@@ -72,6 +82,7 @@ export const ACCOUNT_CLAIM_COPY_KEYS: Record<
   code_incorrect: "claim.code_incorrect",
   claim_too_many: "claim.too_many",
   claim_send_failed: "claim.contact_support",
+  claim_locked: "claim.contact_support",
 };
 
 /**

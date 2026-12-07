@@ -92,6 +92,8 @@ import { webSessionMiddleware } from "../middleware/webSession";
 import {
   type ClaimDecision,
   checkClaimCode,
+  claimLocked,
+  completeAttested,
   completeClaim,
   decideClaimFor,
   issueClaimCode,
@@ -1007,12 +1009,15 @@ authOrcidRoutes.get("/orcid/callback", webSessionMiddleware, async (c) => {
       // proof the attestation was waiting for, so it only adds the sign-in record
       // (the attestation ADR's promise), with no code and no mail. No inbox was
       // proved, so `email_verified` is left as it is.
+      // The write re-checks, in SQL, everything the decision read (the claim guard: live, same
+      // iD and address, a claimable kind and role, no conflict, no sign-in record yet), so a
+      // change in between writes nothing; and the account is read again before the session, as
+      // the identity branch reads it.
       const accountId = decision.account.id;
-      try {
-        await linkIdentity(c.env, accountId, orcid, name);
-      } catch (err) {
-        if (claimedByAnother(err)) return fail("orcid_in_use");
-        throw err;
+      const attested = await completeAttested(c.env.DB, decision.account, orcid, name);
+      if (attested === "in_use") return fail("orcid_in_use");
+      if (attested === "changed" || !(await loadActiveUser(c.env, accountId))) {
+        return fail("orcid_account");
       }
       await auditLogStatement(c.env.DB, {
         userId: accountId,
@@ -1396,6 +1401,9 @@ authOrcidRoutes.post("/orcid/claim/request", async (c) => {
     }
 
     const account = decision.account;
+    if (await claimLocked(c.env.DB, account.id)) {
+      return c.json(claimRefusal("claim_locked"), 429);
+    }
     const issued = await issueClaimCode(c.env, account, pending.orcid);
     if (!issued.ok) {
       return issued.error === "rate_limited"
@@ -1460,6 +1468,9 @@ authOrcidRoutes.post(
         return c.json(refused.body, refused.status);
       }
 
+      if (await claimLocked(c.env.DB, userId)) {
+        return c.json(claimRefusal("claim_locked"), 429);
+      }
       const guess = await checkClaimCode(
         c.env,
         userId,
