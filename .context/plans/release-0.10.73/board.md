@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 14 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 17 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -61,7 +61,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | D1 | [Fence the S3 endpoint override 1987](cards/D1.md) | - | implement | none | claude-worker | done | - | 2979 | r1 code+errors+comments, tests: 1 Critical + 1 suggestion fixed; r2 delta: 1 suggestion fixed (39f768a52) | 2026-12-07T14:06 | 4h | - |
-| D2 | [listing_url that works 1785](cards/D2.md) | - | implement | none | claude-worker | active | D1 | - | - | 2026-12-07T15:00 | 2h | after D1 (data.ts) |
+| D2 | [listing_url that works 1785](cards/D2.md) | - | implement | none | claude-worker | review | D1 | 2982 | - | 2026-12-07T15:00 | 2h | after D1 (data.ts) |
 | D3 | [503 for an unavailable store 1507](cards/D3.md) | - | hard | none | claude-worker | todo | D2 | - | - | - | 8h | after D2 |
 | D4 | [Exposed headers 2401](cards/D4.md) | - | implement | none | claude-worker | todo | D3 | - | - | - | 3h | after D3 |
 | D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | todo | D4 | - | - | - | 1.5d | advisor consult first |
@@ -95,4 +95,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-P1 | implementer | claude-worker | Opus medium | P1 | 2026-12-07T14:06 | done |
 | impl-T1 | implementer | claude-worker | Haiku max | T1 | 2026-12-07T14:06 | done |
 | impl-E1 | implementer | claude-worker | Opus medium | E1 | 2026-12-07T14:15 | done |
-| impl-D2 | implementer | claude-worker | Opus medium | D2 | 2026-12-07T15:00 | running |
+| impl-D2 | implementer | claude-worker | Opus medium | D2 | 2026-12-07T15:00 | done |

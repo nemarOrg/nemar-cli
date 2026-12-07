@@ -34,3 +34,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T14:41-08:00 | P1 #2978 merged into epic 7cc1424ab (13 pass, 10 skipping on 13804087c); #2925 closes when the release reaches main |
 | 2026-12-07T14:50-08:00 | D1 #2979 merged into epic 3173a2dc7 (22 pass, 6 skipping on 74e319a80) |
 | 2026-12-07T14:50-08:00 | D2 dispatched on epic 3173a2dc7 |
+| 2026-12-07T14:53-08:00 | T1 r1 fixes at 00f9050cd verified (typecheck clean, 5 suites 156/0 rerun by manager); r2 delta review started |
+| 2026-12-07T14:54-08:00 | T1 r2 delta: 0 crit/imp, 2 suggestions (guard subclass shape; MiniflareD1 declared 3 times) sent; no r3 |
+| 2026-12-07T14:55-08:00 | D2 #2982 verified (head 6ebbec32c, 3 files in scope, 6/0 under guard rerun by manager); review panel started |
