@@ -13,6 +13,7 @@
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -50,6 +51,8 @@ import { type DatasetInfo, FAIL, ok } from "../src/lib/upload/types";
 import {
   annexedSet,
   commitCount,
+  directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -115,16 +118,29 @@ async function dataset(name: string, files: Record<string, number | Buffer>): Pr
   return dir;
 }
 
-/** An OpenRemote that registers the directory remote once, names it, and counts how often it is asked. */
-function directoryRemote(dir: string): OpenRemote & { calls: number } {
+/**
+ * An OpenRemote that registers the directory remote once, names it, and counts how often it is
+ * asked; `inventory.calls` counts the listings of its store the size check took. `identity`
+ * replaces the destination it names, as another bucket would.
+ */
+function directoryRemote(
+  dir: string,
+  identity = `directory:${dir}:${S3_REMOTE_NAME}`,
+): OpenRemote & { calls: number; inventory: { calls: number } } {
+  const inventory = directoryInventory(dir, S3_REMOTE_NAME);
   const open = async () => {
     open.calls += 1;
     if (!(await annexRemoteExists(dir, S3_REMOTE_NAME))) {
       await initDirectoryRemote(scratch.root, dir, S3_REMOTE_NAME);
     }
-    return ok({ remoteIdentity: `directory:${dir}:${S3_REMOTE_NAME}` });
+    return ok({
+      remoteIdentity: identity,
+      inventory,
+      checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
+    });
   };
   open.calls = 0;
+  open.inventory = inventory;
   return open;
 }
 
@@ -319,7 +335,10 @@ describe("what the copy step does with each outcome", () => {
     const open: OpenRemote = async () => {
       const store = await initDirectoryRemote(scratch.root, dir, S3_REMOTE_NAME);
       renameSync(store, `${store}.gone`);
-      return ok({});
+      return ok({
+        inventory: directoryInventory(dir, S3_REMOTE_NAME),
+        checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
+      });
     };
 
     const p = await plan(dir);
@@ -348,7 +367,10 @@ describe("what the copy step does with each outcome", () => {
       // What git-annex caches when it initializes an S3 remote with keys.
       mkdirSync(join(dir, ".git", "annex", "creds"), { recursive: true });
       writeFileSync(join(dir, ".git", "annex", "creds", "cached"), "AKIAFAKE\nsecret\n");
-      return ok({});
+      return ok({
+        inventory: directoryInventory(dir, S3_REMOTE_NAME),
+        checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
+      });
     };
     const p = await plan(dir);
     const result = await uploadDataToS3(
@@ -702,11 +724,77 @@ describe("the location log decides, not the add targets", () => {
     expect(isStepCompleted(progress, "github_push")).toBe(false);
   });
 
-  test("when everything is recorded the stamp is honored and the remote is never opened", async () => {
+  test("a stamped run opens the remote once, and lists nothing while the size-check stamp is fresh", async () => {
+    // The `s3_upload` stamp is never taken on its own word (#1934). An older CLI's progress file
+    // (stamped, with no size-check stamp) is listed; after that, a stamped run with a fresh
+    // size-check stamp for the same destination, files and keys opens the remote, once, and
+    // asks it nothing: no listing and no copy.
     const { dir, open } = await claimedUploaded("all-recorded");
     expect(
       (await run(["git", "annex", "copy", "--to", S3_REMOTE_NAME, "--", "b.edf"], dir)).exitCode,
     ).toBe(0);
+    const again = async (remote: OpenRemote) => {
+      const p = await plan(dir);
+      return uploadDataToS3(
+        dir,
+        { jobs: "2" },
+        p.dataFiles,
+        p.filesToUpload,
+        p.uploadProgress,
+        info,
+        {
+          openRemote: remote,
+        },
+      );
+    };
+
+    expect(progressOf(dir).size_checked_at).toBeUndefined();
+    expect((await again(open)).status).toBe("ok");
+    expect(open.calls).toBe(1);
+    expect(open.inventory.calls).toBe(1);
+    const listed = progressOf(dir);
+    expect(typeof listed.size_checked_at).toBe("string");
+    expect(listed.size_checked_count).toBe(2);
+
+    open.calls = 0;
+    open.inventory.calls = 0;
+    expect((await again(open)).status).toBe("ok");
+    expect(open.calls).toBe(1);
+    expect(open.inventory.calls).toBe(0);
+    const honored = progressOf(dir);
+    // The remote was not listed, so the stamp did not move: it is not renewed without a listing.
+    expect(honored.size_checked_at).toBe(listed.size_checked_at);
+    expect(isStepCompleted(honored, "s3_upload")).toBe(true);
+    expect(isStepCompleted(honored, "dataset_save")).toBe(true);
+    expect(await listAnnexedPaths(dir, S3_REMOTE_NAME)).toEqual(new Set(["a.edf", "b.edf"]));
+
+    // The same files at another destination are not covered by that stamp: listed again.
+    const elsewhere = directoryRemote(dir, "directory:elsewhere");
+    expect((await again(elsewhere)).status).toBe("ok");
+    expect(elsewhere.calls).toBe(1);
+    expect(elsewhere.inventory.calls).toBe(1);
+  });
+
+  test("a stamped run whose object is at another size sends it again and stamps anew", async () => {
+    const { dir, open } = await claimedUploaded("stamped-wrong-size");
+    expect(
+      (await run(["git", "annex", "copy", "--to", S3_REMOTE_NAME, "--", "b.edf"], dir)).exitCode,
+    ).toBe(0);
+    // Truncate the stored object of b.edf behind git-annex.
+    const store = (
+      await run(["git", "config", "--get", `remote.${S3_REMOTE_NAME}.annex-directory`], dir)
+    ).stdout.trim();
+    const key = (await run(["git", "annex", "lookupkey", "b.edf"], dir)).stdout.trim();
+    const object = readdirSync(store, { withFileTypes: true, recursive: true }).find(
+      (entry) => entry.isFile() && entry.name === key,
+    );
+    expect(object).toBeDefined();
+    if (!object) return;
+    const objectPath = join(object.parentPath, object.name);
+    chmodSync(object.parentPath, 0o755);
+    chmodSync(objectPath, 0o644);
+    writeFileSync(objectPath, "short");
+
     const p = await plan(dir);
     const result = await uploadDataToS3(
       dir,
@@ -717,9 +805,14 @@ describe("the location log decides, not the add targets", () => {
       info,
       { openRemote: open },
     );
+    // The listing before the copy finds it short: its record is withdrawn, it is sent again
+    // with `--fast`, and the listing after the copy finds it whole.
     expect(result.status).toBe("ok");
-    expect(open.calls).toBe(0);
-    expect(isStepCompleted(progressOf(dir), "dataset_save")).toBe(true);
+    expect(open.inventory.calls).toBe(2);
+    expect(readFileSync(objectPath, "utf8")).toHaveLength(3_000);
+    const progress = progressOf(dir);
+    expect(isStepCompleted(progress, "s3_upload")).toBe(true);
+    expect(typeof progress.size_checked_at).toBe("string");
   });
 
   test("a file the save itself annexed fails the run, and a re-run uploads it", async () => {

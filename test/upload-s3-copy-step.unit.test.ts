@@ -3,8 +3,8 @@
  * `directory` special remote named `nemar-s3`.
  *
  * `copyAnnexedToRemote` decides what step 9 does: what to copy comes from the location
- * log, a large data file git-annex refused fails before any byte moves, git-annex
- * itself checks the files the log already records, and EVERY annexed file has to end up
+ * log, a large data file git-annex refused fails before any byte moves, a listing of the
+ * remote judges the files the log already records, and EVERY annexed file has to end up
  * recorded at the remote. Where a test guards one particular line, its first comment
  * says which.
  */
@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -26,23 +27,34 @@ import {
   type UploadProgress,
   initUploadProgress,
   isStepCompleted,
+  markSizeChecked,
   markStepCompleted,
+  readUploadProgress,
+  writeUploadProgress,
 } from "../src/lib/upload-progress";
 import {
   type BlockedRecovery,
+  type S3CopyPlan,
   type SmallNotAnnexed,
   copyAnnexedToRemote,
   describeBlockedTracking,
+  describeLostAtRemote,
+  describeRecordedCoverage,
+  dropSizeCheckStamp,
   formatUploadSummary,
+  listAnnexedPathKeys,
   listAnnexedPaths,
   listAnnexedPathsNotAt,
   listPendingAtRemote,
+  parsePathKeys,
   recoverBlockedTracking,
   trackDataFiles,
 } from "../src/lib/upload/transfer";
 import {
   annexedSet,
   chmodTreeWritable,
+  directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -90,6 +102,8 @@ const step = (
   copyAnnexedToRemote({
     absolutePath: dir,
     remote: REMOTE,
+    inventory: directoryInventory(dir, REMOTE),
+    checkPlace: directoryPlace(dir, REMOTE),
     addTargets,
     dataFiles,
     jobs: 2,
@@ -199,7 +213,7 @@ describe("copyAnnexedToRemote: what is copied", () => {
     expect(first).toMatchObject({ status: "ok", total: 3, attempted: 1, confirmed: 1 });
 
     const second = await step(dir, targets);
-    expect(second).toMatchObject({ status: "ok", total: 3, attempted: 0, confirmed: 0, resent: 0 });
+    expect(second).toMatchObject({ status: "ok", total: 3, attempted: 0, confirmed: 0 });
   });
 
   test("an annexed file from an earlier run that never reached the remote is copied too", async () => {
@@ -222,7 +236,7 @@ describe("copyAnnexedToRemote: what is copied", () => {
   });
 });
 
-describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
+describe("copyAnnexedToRemote: the remote is listed, not only the log", () => {
   /** Empty a directory remote behind git-annex's back: a reset bucket, expired objects. */
   function emptyStore(store: string): void {
     chmodTreeWritable(store);
@@ -231,9 +245,10 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
   }
 
   test("a store that lost every object is sent them again, and the result says so", async () => {
-    // Guards the non-fast check of the paths the log already records. `pending` comes
-    // from the log, so a log that still says "present" for content the store no longer
-    // holds would otherwise end in "nothing to copy" with an empty bucket.
+    // `pending` comes from the log, so a log that still says "present" for content the store no
+    // longer holds would otherwise end in "nothing to copy" with an empty bucket. The listing
+    // shows none of the recorded files; their content is all here, so this run withdraws the
+    // records, sends every file again, and the listing after the copy proves it.
     const { dir, store, targets } = await dataset("store-lost", {
       "a.edf": 3_000,
       "b.edf": 3_000,
@@ -247,7 +262,7 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
         )
       ).success,
     ).toBe(true);
-    expect(await step(dir, targets)).toMatchObject({ status: "ok", attempted: 3, resent: 0 });
+    expect(await step(dir, targets)).toMatchObject({ status: "ok", attempted: 3 });
     const objects = (): number => readdirSync(store, { recursive: true }).length;
     expect(objects()).toBeGreaterThan(0);
 
@@ -258,15 +273,14 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
 
     const outcome = await step(dir, targets);
 
-    expect(outcome).toMatchObject({ status: "ok", total: 3, attempted: 0, resent: 3 });
+    expect(outcome).toMatchObject({
+      status: "ok",
+      total: 3,
+      attempted: 3,
+      reconciled: { wrongSize: 0, absent: 3, registered: 0 },
+    });
     expect(objects()).toBeGreaterThan(0);
     expect(await listAnnexedPaths(dir, REMOTE)).toEqual(new Set(targets.map((t) => t.path)));
-    if (outcome.status !== "ok") throw new Error("unreachable");
-    const summary = formatUploadSummary(outcome.total, outcome.attempted, outcome.confirmed, {
-      resent: outcome.resent,
-    });
-    expect(summary).toContain("3 were recorded but missing at the remote and were sent again");
-    expect(summary).not.toContain("nothing to copy");
   });
 
   test("a store that lost only some objects is sent only those", async () => {
@@ -293,7 +307,61 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
     expect(victims.length).toBeGreaterThan(0);
     for (const v of victims) rmSync(join(store, v), { recursive: true, force: true });
 
-    expect(await step(dir, targets)).toMatchObject({ status: "ok", attempted: 0, resent: 1 });
+    // The listing before the copy shows it gone: its record is withdrawn and it is sent again
+    // as pending, with `--fast`.
+    expect(await step(dir, targets)).toMatchObject({
+      status: "ok",
+      attempted: 1,
+      reconciled: { wrongSize: 0, absent: 1, registered: 0 },
+    });
+  });
+
+  test("the size-check stamp is off the disk before a record is withdrawn", async () => {
+    // A run stopped between the withdrawal and the copy must not leave a stamp saying the remote
+    // was checked. The stop is the plan callback throwing: it runs after the reconcile and
+    // before anything is copied.
+    const { dir, store, targets } = await dataset("stamp-before-withdrawal", {
+      "a.edf": 3_000,
+      "b.edf": 3_000,
+    });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    expect((await step(dir, targets)).status).toBe("ok");
+    const progress = initUploadProgress(dir, "nm099969", targets);
+    markSizeChecked(progress, 2, "a-fingerprint");
+    expect(writeUploadProgress(dir, progress)).toBe(true);
+    const key = (await run(["git", "annex", "lookupkey", "b.edf"], dir)).stdout.trim();
+    chmodTreeWritable(store);
+    for (const v of (readdirSync(store, { recursive: true }) as string[]).filter((e) =>
+      e.endsWith(`/${key}`),
+    )) {
+      rmSync(join(store, v), { recursive: true, force: true });
+    }
+
+    await expect(
+      copyAnnexedToRemote({
+        absolutePath: dir,
+        remote: REMOTE,
+        inventory: directoryInventory(dir, REMOTE),
+        checkPlace: directoryPlace(dir, REMOTE),
+        addTargets: targets,
+        dataFiles: targets,
+        jobs: 2,
+        onMaySend: () => dropSizeCheckStamp(dir, progress),
+        onPlan: () => {
+          throw new Error("stopped after the withdrawal");
+        },
+      }),
+    ).rejects.toThrow("stopped after the withdrawal");
+    // The withdrawal happened, and the stamp was gone before it did.
+    expect(await listAnnexedPathsNotAt(dir, REMOTE)).toEqual(new Set(["b.edf"]));
+    expect(readUploadProgress(dir)?.size_checked_at).toBeUndefined();
   });
 
   test("when the lost objects cannot be sent again the step fails and claims nothing", async () => {
@@ -318,7 +386,7 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
     }
   });
 
-  test("the plan counts what will be copied and what will only be checked", async () => {
+  test("the plan counts what will be copied, what the listing confirmed, and what it covered", async () => {
     const { dir, targets } = await dataset("plan-counts", { "a.edf": 3_000, "b.edf": 3_000 });
     expect(
       (
@@ -331,11 +399,152 @@ describe("copyAnnexedToRemote: the remote is asked, not only the log", () => {
     expect((await run(["git", "annex", "copy", "--to", REMOTE, "--", "a.edf"], dir)).exitCode).toBe(
       0,
     );
-    const plans: Array<{ total: number; pending: number; recorded: number }> = [];
+    const plans: Array<Pick<S3CopyPlan, "total" | "pending" | "recorded" | "listedObjects">> = [];
     await step(dir, targets, (p) => {
-      plans.push({ total: p.total, pending: p.pending, recorded: p.recorded });
+      plans.push({
+        total: p.total,
+        pending: p.pending,
+        recorded: p.recorded,
+        listedObjects: p.listedObjects,
+      });
     });
-    expect(plans).toEqual([{ total: 2, pending: 1, recorded: 1 }]);
+    // The directory store holds one object, a's: the listing covered it.
+    expect(plans).toEqual([{ total: 2, pending: 1, recorded: 1, listedObjects: 1 }]);
+  });
+});
+
+describe("the size check reads a key for every annexed file, or checks nothing", () => {
+  test("paths and keys pair up, whatever is in a file name", async () => {
+    const odd = "sub-01/odd +&%\u00e9\nname.edf";
+    const { dir, targets } = await dataset("path-keys", { "a.edf": 3_000, [odd]: 3_000 });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    const keys = await listAnnexedPathKeys(dir);
+    expect([...keys.keys()].sort()).toEqual(["a.edf", odd].sort());
+    const looked = await run(["git", "annex", "lookupkey", "a.edf"], dir);
+    expect(keys.get("a.edf")).toBe(looked.stdout.trim());
+    // The odd name is one byte longer on disk (its non-ASCII letter), so its key says 3001.
+    expect(keys.get(odd)).toMatch(/^SHA256E-s3001--[0-9a-f]{64}\.edf$/);
+  });
+
+  test("an answer that does not pair up is refused, never read as a shorter dataset", () => {
+    expect(parsePathKeys("")).toEqual(new Map());
+    expect(parsePathKeys("K1\0a\0K2\0b\nc\0")).toEqual(
+      new Map([
+        ["a", "K1"],
+        ["b\nc", "K2"],
+      ]),
+    );
+    const pairing = "git annex find gave keys and paths that do not pair up";
+    // No final NUL (output cut off), an odd number of fields, and the literal-zero output of a
+    // git-annex that did not read the separator as a NUL byte.
+    expect(() => parsePathKeys("K1\0a\0K2\0b")).toThrow(pairing);
+    expect(() => parsePathKeys("K1\0a\0K2\0")).toThrow(pairing);
+    expect(() => parsePathKeys("K10a0K20b0")).toThrow(pairing);
+    const empty = "git annex find gave an empty key or path";
+    expect(() => parsePathKeys("\0a\0")).toThrow(empty);
+    expect(() => parsePathKeys("K1\0\0")).toThrow(empty);
+  });
+
+  test("a caller's fresh stamp is honored only by a run that sent nothing", async () => {
+    // The rule, held by the copy decision itself whatever its caller does with its stamp: the
+    // listing is taken after the last byte this run sent, or this run sent nothing and the
+    // stamp is fresh. `skipSizeCheck` says "fresh" throughout.
+    const { dir, targets } = await dataset("stamp-and-sent", {
+      "a.edf": 3_000,
+      "b.edf": 3_000,
+    });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    const inventory = directoryInventory(dir, REMOTE);
+    const run = (dataFiles: Target[]) =>
+      copyAnnexedToRemote({
+        absolutePath: dir,
+        remote: REMOTE,
+        checkPlace: directoryPlace(dir, REMOTE),
+        remoteIdentity: `directory:${dir}`,
+        inventory,
+        addTargets: [],
+        dataFiles,
+        jobs: 2,
+        skipSizeCheck: () => true,
+      });
+
+    // Two files pending: listed before the copy and again after it.
+    const copied = await run(targets);
+    expect(copied).toMatchObject({ status: "ok", attempted: 2, sizeCheck: { state: "listed" } });
+    expect(inventory.calls).toBe(2);
+
+    // Nothing pending, nothing asked, nothing sent: the stamp is honored.
+    const idle = await run(targets);
+    expect(idle).toMatchObject({ status: "ok", attempted: 0, sizeCheck: { state: "fresh" } });
+    expect(inventory.calls).toBe(2);
+
+    // A new file is pending, so this run sends: listed before the copy and after it again.
+    writeFile(dir, "c.edf", "c.edf:".padEnd(3_000, "x"));
+    expect((await trackDataFiles(dir, ["c.edf"])).success).toBe(true);
+    const more = await run([...targets, { path: "c.edf", size: 3_000, type: "data" }]);
+    expect(more).toMatchObject({ status: "ok", attempted: 1, sizeCheck: { state: "listed" } });
+    expect(inventory.calls).toBe(4);
+  });
+
+  test("an annexed file whose key cannot be read afterwards is not a file that passed", async () => {
+    // The file is annexed when the run starts and gone from the index by the time the keys
+    // are read for the size check. Nothing is pending, so the only thing between this run and
+    // `ok` is the rule that every file listed at the start has a key to check.
+    const { dir, targets } = await dataset("keyless", { "a.edf": 3_000, "b.edf": 3_000 });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    expect((await run(["git", "annex", "copy", "--to", REMOTE, "."], dir)).exitCode).toBe(0);
+    const inventory = directoryInventory(dir, REMOTE);
+    const outcome = await copyAnnexedToRemote({
+      absolutePath: dir,
+      remote: REMOTE,
+      checkPlace: directoryPlace(dir, REMOTE),
+      remoteIdentity: `directory:${dir}`,
+      inventory,
+      addTargets: [],
+      dataFiles: targets,
+      jobs: 2,
+      onPlan: async () => {
+        expect((await run(["git", "rm", "-q", "--cached", "--", "b.edf"], dir)).exitCode).toBe(0);
+      },
+    });
+    expect(outcome).toEqual({
+      status: "unverifiable",
+      error: "no annex key could be read for b.edf, so its size at the remote was not checked",
+      changes: {
+        withdrawn: 0,
+        sentAgain: 0,
+        noContent: [],
+        noContentKnown: true,
+        registered: 0,
+        sent: 0,
+        copied: 0,
+        sendsKnown: true,
+        unconfirmed: { withdrawals: 0, registrations: 0, noContent: [] },
+      },
+    });
+    // The listing before the plan was taken; none after it.
+    expect(inventory.calls).toBe(1);
   });
 });
 
@@ -368,9 +577,73 @@ describe("copyAnnexedToRemote: every annexed file must be recorded at the remote
       notLocal: [],
       notLocalKnown: true,
       lostAtRemote: [],
+      changes: {
+        withdrawn: 0,
+        sentAgain: 0,
+        noContent: [],
+        noContentKnown: true,
+        registered: 0,
+        sent: 2,
+        copied: 2,
+        sendsKnown: true,
+        unconfirmed: { withdrawals: 0, registrations: 0, noContent: [] },
+      },
     });
     // The two planned files did arrive; only the late one is missing.
     expect(await listAnnexedPaths(dir, REMOTE)).toEqual(new Set(["a.edf", "b.edf"]));
+  });
+
+  test("a file annexed while the run goes on is sent at most once, like any other", async () => {
+    // The file is annexed after the keys were first read and before the location log is
+    // reconciled, so it is pending and sent. The store then shortens its object before every
+    // later listing; the once-per-key bound must cover it, so it is sent once and the run fails.
+    // RUNAWAY stops the shortening, so a missing bound ends in a second send, not a hang.
+    const { dir, store, targets } = await dataset("annexed-meanwhile", {
+      "a.edf": 3_000,
+      "b.edf": 3_000,
+    });
+    expect(
+      (
+        await trackDataFiles(
+          dir,
+          targets.map((t) => t.path),
+        )
+      ).success,
+    ).toBe(true);
+    expect((await step(dir, targets)).status).toBe("ok");
+    const list = directoryInventory(dir, REMOTE);
+    const RUNAWAY = 5;
+    let listings = 0;
+    let sendsSeen = 0;
+    const outcome = await copyAnnexedToRemote({
+      absolutePath: dir,
+      remote: REMOTE,
+      checkPlace: directoryPlace(dir, REMOTE),
+      addTargets: [],
+      dataFiles: targets,
+      jobs: 2,
+      inventory: async (...args) => {
+        listings += 1;
+        if (listings === 1) {
+          writeFile(dir, "late.edf", 3_000);
+          expect((await gitAnnexAdd(dir, ["late.edf"])).success).toBe(true);
+        } else if (listings <= RUNAWAY) {
+          const key = (await run(["git", "annex", "lookupkey", "late.edf"], dir)).stdout.trim();
+          chmodTreeWritable(store);
+          for (const entry of readdirSync(store, { withFileTypes: true, recursive: true })) {
+            if (!entry.isFile() || entry.name !== key) continue;
+            const path = join(entry.parentPath, entry.name);
+            if (readFileSync(path).length === 3_000) sendsSeen += 1;
+            writeFileSync(path, "short");
+          }
+        }
+        return list(...args);
+      },
+    });
+    expect(sendsSeen).toBe(1);
+    expect(outcome).toMatchObject({ status: "size_check_failed" });
+    if (outcome.status !== "size_check_failed") throw new Error("unreachable");
+    expect(outcome.wrongSize.map((f) => f.path)).toEqual(["late.edf"]);
   });
 
   test("a file whose content is not in this repository is called what it is, not retried forever", async () => {
@@ -397,6 +670,17 @@ describe("copyAnnexedToRemote: every annexed file must be recorded at the remote
       notLocal: ["b.edf"],
       notLocalKnown: true,
       lostAtRemote: [],
+      changes: {
+        withdrawn: 0,
+        sentAgain: 0,
+        noContent: [],
+        noContentKnown: true,
+        registered: 0,
+        sent: 1,
+        copied: 1,
+        sendsKnown: true,
+        unconfirmed: { withdrawals: 0, registrations: 0, noContent: [] },
+      },
     });
     // a.edf did go.
     expect(await listAnnexedPaths(dir, REMOTE)).toEqual(new Set(["a.edf"]));
@@ -412,12 +696,27 @@ describe("copyAnnexedToRemote: every annexed file must be recorded at the remote
         )
       ).success,
     ).toBe(true);
-    renameSync(store, `${store}.gone`);
-
-    const outcome = await step(dir, targets);
+    // The store goes away after the listing that comes before the copy.
+    const list = directoryInventory(dir, REMOTE);
+    const outcome = await copyAnnexedToRemote({
+      absolutePath: dir,
+      remote: REMOTE,
+      checkPlace: directoryPlace(dir, REMOTE),
+      inventory: async (...args) => {
+        const listed = await list(...args);
+        renameSync(store, `${store}.gone`);
+        return listed;
+      },
+      addTargets: targets,
+      dataFiles: targets,
+      jobs: 2,
+    });
     expect(outcome.status).toBe("copy_failed");
     if (outcome.status !== "copy_failed") throw new Error("unreachable");
-    expect(outcome.error).toContain("is not accessible");
+    // With `--fast` git-annex does not ask whether the store is there first: its reason is the
+    // write that found no store.
+    expect(outcome.error).toContain("2 file(s) failed to copy");
+    expect(outcome.error).toContain("does not exist");
     expect(await listAnnexedPaths(dir, REMOTE)).toEqual(new Set());
   });
 
@@ -926,13 +1225,13 @@ describe("unstageTrackedPaths takes names literally", () => {
 });
 
 describe("what the step says", () => {
-  test("the summary covers every relation between sent, confirmed, present and re-sent", () => {
+  test("the summary covers every relation between sent, confirmed and present", () => {
     expect(formatUploadSummary(0, 0, 0)).toBe("No annexed data files, so nothing was copied to S3");
     expect(formatUploadSummary(1, 0, 0)).toBe(
-      "The 1 data file is already at the S3 remote (git-annex checked it; nothing to copy)",
+      "The 1 data file is already at the S3 remote (nothing to copy)",
     );
     expect(formatUploadSummary(165, 0, 0)).toBe(
-      "All 165 data files are already at the S3 remote (git-annex checked each one; nothing to copy)",
+      "All 165 data files are already at the S3 remote (nothing to copy)",
     );
     // confirmed == sent == attempted: git-annex moved every file it was given.
     expect(formatUploadSummary(10, 4, 4)).toBe(
@@ -957,92 +1256,78 @@ describe("what the step says", () => {
     expect(formatUploadSummary(3, 3, 3, { sent: 1 })).toBe(
       "3 data files not yet recorded at the S3 remote were copied (git-annex reported transferring 1); all recorded at the remote",
     );
-    // Files the log recorded but the remote had lost are said separately, and are never
-    // folded into "nothing to copy".
-    expect(formatUploadSummary(3, 0, 0, { resent: 3 })).toBe(
-      "Sent no new files to S3; 3 were recorded but missing at the remote and were sent again; all recorded at the remote",
-    );
-    expect(formatUploadSummary(1, 0, 0, { resent: 1 })).toBe(
-      "Sent no new files to S3; 1 was recorded but missing at the remote and was sent again; all recorded at the remote",
-    );
-    expect(formatUploadSummary(10, 4, 4, { resent: 2 })).toBe(
-      "Uploaded 4 data files to S3; 4 were already at the remote; 2 were recorded but missing at the remote and were sent again; all recorded at the remote",
-    );
-    // The word "verified" claims a bucket listing that the summary does not make.
+    // No word of a check git-annex made: the files already recorded are judged by the listing,
+    // which the caller states beside this line.
     for (const [t, a, c] of [
       [10, 4, 4],
       [4, 4, 0],
       [3, 2, 3],
       [165, 0, 0],
     ] as const) {
-      expect(formatUploadSummary(t, a, c)).not.toContain("verified");
+      expect(formatUploadSummary(t, a, c)).not.toMatch(/verified|checked|fsck/);
     }
   });
 
-  test("output git-annex printed that was not understood is never rounded to the good case", () => {
-    // Guards the order of checks: the state of the output is looked at BEFORE the early
-    // return for "nothing to copy", or an exit-0 run that printed plain text still says
-    // "git-annex checked each one".
-    const checkedNothing = formatUploadSummary(2, 0, 0, { recordedOutput: "unrecognized" });
-    expect(checkedNothing).toBe(
-      "All 2 data files are recorded at the S3 remote (git-annex's output was not recognized, so what its check found is unknown)",
+  test("files a fresh stamp spared from the listing are recorded and not checked again, never 'already at the remote'", () => {
+    // No listing was read in this run, so it has no evidence that the objects are there.
+    const fresh = formatUploadSummary(8, 0, 0, { sizeCheck: "fresh" });
+    expect(fresh).toBe(
+      "All 8 data files are recorded at the S3 remote and were not checked again, because these files and their annex keys passed the size check at this destination within the last 6 hours",
     );
-    expect(checkedNothing).not.toContain("checked each one");
-    expect(checkedNothing).not.toContain("already at the S3 remote");
+    expect(fresh).not.toContain("already at the remote");
+    expect(fresh).not.toContain("already at the S3 remote");
+    expect(formatUploadSummary(1, 0, 0, { sizeCheck: "fresh" })).toBe(
+      "The 1 data file is recorded at the S3 remote and was not checked again, because it and its annex key passed the size check at this destination within the last 6 hours",
+    );
+    // A listing read in this run is what lets the line say the files are there.
+    expect(formatUploadSummary(8, 0, 0, { sizeCheck: "listed" })).toBe(
+      "All 8 data files are already at the S3 remote (nothing to copy)",
+    );
+  });
 
+  test("output git-annex printed that was not understood is never rounded to the good case", () => {
     expect(formatUploadSummary(3, 3, 0, { output: "unrecognized" })).toBe(
       "3 data files not yet recorded at the S3 remote were copied (git-annex's output was not recognized, so how many it transferred is unknown; the location log is what shows them recorded); all recorded at the remote",
-    );
-    expect(formatUploadSummary(5, 2, 2, { recordedOutput: "unrecognized" })).toBe(
-      "Uploaded 2 data files to S3; 3 were already recorded at the remote (git-annex's output was not recognized, so what its check found is unknown); all recorded at the remote",
     );
   });
 
   test("output that was readable but incomplete says git-annex gave no result, not that it was unrecognized", () => {
     // Guards the third state. Fewer records than paths on a clean exit is not a format the
     // CLI failed to read; git-annex gave no answer for some files, and the wording says so.
-    const checked = formatUploadSummary(2, 0, 0, { recordedOutput: "partial" });
-    expect(checked).toBe(
-      "All 2 data files are recorded at the S3 remote (git-annex gave no result for some of them, so what its check found is unknown)",
-    );
-    expect(checked).not.toContain("not recognized");
-    expect(checked).not.toContain("checked each one");
-
     const copied = formatUploadSummary(3, 3, 1, { output: "partial" });
     expect(copied).toContain("git-annex gave no result for some of them");
     expect(copied).not.toContain("not recognized");
     expect(copied).not.toContain("Uploaded");
-    expect(formatUploadSummary(5, 2, 2, { recordedOutput: "partial" })).toBe(
-      "Uploaded 2 data files to S3; 3 were already recorded at the remote (git-annex gave no result for some of them, so what its check found is unknown); all recorded at the remote",
-    );
   });
 
-  test("files with no local content are said to be checked with fsck, never with copy", () => {
-    expect(formatUploadSummary(3, 0, 0, { recordedNoLocal: 3 })).toBe(
-      "All 3 data files are already at the S3 remote (none has local content, so git-annex fsck checked them; nothing to copy)",
+  test("the files already recorded are said to be confirmed by the listing, with its size", () => {
+    const plan = {
+      total: 1_200,
+      pending: 0,
+      copyBatchCount: 0,
+      recorded: 1_200,
+      listedObjects: 1_201,
+      smallNotAnnexed: { inGit: [], leftOut: [] },
+      reconciled: { wrongSize: 0, absent: 0, registered: 0 },
+      withdrawnNoContent: 0,
+    };
+    expect(describeRecordedCoverage(plan)).toBe(
+      "  The listing of the S3 remote covered 1,201 objects; it confirmed the 1,200 data files already recorded there, with no request per file.",
     );
-    expect(formatUploadSummary(1, 0, 0, { recordedNoLocal: 1 })).toBe(
-      "The 1 data file is already at the S3 remote (it has no local content, so it was checked with git-annex fsck; nothing to copy)",
+    expect(describeRecordedCoverage({ ...plan, recorded: 1, listedObjects: 1 })).toBe(
+      "  The listing of the S3 remote covered 1 object; it confirmed the 1 data file already recorded there, with no request per file.",
     );
-    expect(formatUploadSummary(5, 0, 0, { recordedNoLocal: 2 })).toBe(
-      "All 5 data files are already at the S3 remote (3 checked by git-annex copy, 2 without local content checked with git-annex fsck; nothing to copy)",
-    );
-    expect(formatUploadSummary(5, 1, 1, { recordedNoLocal: 2 })).toBe(
-      "Uploaded 1 data file to S3; 2 were already at the remote; 2 recorded files with no local content were checked with git-annex fsck; all recorded at the remote",
-    );
+    // Nothing recorded, or no listing taken (a fresh stamp): nothing to say.
+    expect(describeRecordedCoverage({ ...plan, recorded: 0 })).toBeNull();
+    expect(describeRecordedCoverage({ ...plan, listedObjects: null })).toBeNull();
   });
 
-  test("a check skipped because a recent one covered them says what that check was", () => {
-    // The claim is only what was checked: a check of this many recorded files, recently.
-    // It does not say the remote "confirmed them", which a merged location log could make false.
-    expect(formatUploadSummary(8, 0, 0, { recordedCheckSkipped: true })).toBe(
-      "All 8 data files are recorded at the S3 remote; not checked again, because these files and their annex keys passed a check at this destination within the last 6 hours",
+  test("a file the listing did not show is said to be so, among the missing files, with no fsck", () => {
+    expect(describeLostAtRemote(1)).toBe(
+      "The listing of the S3 remote does not show 1 of the missing files at the size its annex key declares.",
     );
-    const mixed = formatUploadSummary(8, 2, 2, { recordedCheckSkipped: true });
-    expect(mixed).toBe(
-      "Uploaded 2 data files to S3; 6 already recorded at the remote were not checked again, because these files and their annex keys passed a check at this destination within the last 6 hours; all recorded at the remote",
+    expect(describeLostAtRemote(2, "nemar-s3")).toBe(
+      "The listing of nemar-s3 does not show 2 of the missing files at the size their annex keys declare.",
     );
-    expect(mixed).not.toContain("already at the remote");
-    expect(mixed).not.toContain("confirmed");
   });
 });

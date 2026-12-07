@@ -18,6 +18,7 @@ import { runDataSteps } from "../../src/lib/upload/data-steps";
 import { computeFilesToUpload, prepareUploadProgress } from "../../src/lib/upload/plan";
 import { S3_REMOTE_NAME } from "../../src/lib/upload/transfer";
 import { ok } from "../../src/lib/upload/types";
+import { directoryInventory, directoryPlace } from "./annex-repo";
 
 const [dir, pidFile, store] = process.argv.slice(2);
 writeFileSync(pidFile, String(process.pid));
@@ -64,7 +65,11 @@ const result = await runDataSteps(
         );
         if (init.exitCode !== 0) throw new Error(init.stderr);
       }
-      return ok({ remoteIdentity: `directory:${store}` });
+      return ok({
+        remoteIdentity: `directory:${store}`,
+        inventory: directoryInventory(dir, S3_REMOTE_NAME),
+        checkPlace: directoryPlace(dir, S3_REMOTE_NAME),
+      });
     },
   },
 );

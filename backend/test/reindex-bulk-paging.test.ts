@@ -139,7 +139,9 @@ describe("POST /admin/datasets/reindex/bulk paging (#1555)", () => {
       db.prepare("DELETE FROM datasets WHERE dataset_id > ?").run(ids[n - 1] as string);
     const twelve = await bulk({});
     expect(twelve.status).toBe(409);
-    expect(twelve.page.error).toContain("update the CLI (bun update -g nemar-cli) and rerun");
+    expect(twelve.page.error).toContain(
+      "update the CLI (bun install -g nemar-cli@latest) and rerun",
+    );
     keep(6);
     expect((await bulk({})).status).toBe(409);
   });

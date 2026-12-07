@@ -12,22 +12,18 @@
 
 import chalk from "chalk";
 import type { Ora } from "ora";
+import { requireSignedIn } from "./admin-command.js";
 import { errorDetail } from "./api/errors.js";
-import { isAuthenticated } from "./config.js";
 import { recordStep } from "./debug-log.js";
 import type { GetDataResult } from "./git-annex/transfer.js";
 
 /**
- * Exit with the standard two-line not-authenticated error unless the active
- * account has an API key. Output and exit code are byte-compatible with the
- * inline guards this replaced.
+ * Exit 1 unless the active account has an API key. The words, and where they go under `--json`,
+ * are `requireSignedIn`'s, the one place the CLI says nobody is signed in; this guard only adds
+ * the immediate exit its callers rely on. A command with `--json` passes its flag.
  */
-export function requireAuth(): void {
-  if (!isAuthenticated()) {
-    console.log(chalk.red("Error: Not authenticated"));
-    console.log("Run 'nemar auth login' first");
-    process.exit(1);
-  }
+export function requireAuth(json?: boolean): void {
+  if (!requireSignedIn(json)) process.exit(1);
 }
 
 /**

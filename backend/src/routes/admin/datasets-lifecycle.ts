@@ -12,6 +12,7 @@
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 
+import { cliUpdateCommand } from "../../../../shared/cli-update.js";
 import { auditLogStatement } from "../../db/audit-log";
 import { SYSTEM_USER_ID } from "../../lib/constants";
 import {
@@ -2012,7 +2013,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     if (legacy && datasetIds.length > REINDEX_BULK_DEFAULT_LIMIT) {
       return c.json(
         {
-          error: `This server reindexes at most ${REINDEX_BULK_MAX_LIMIT} datasets per request; update the CLI (bun update -g nemar-cli) and rerun`,
+          error: `This server reindexes at most ${REINDEX_BULK_MAX_LIMIT} datasets per request; update the CLI (${cliUpdateCommand("bun")}) and rerun`,
         },
         409,
       );

@@ -26,6 +26,7 @@ import { runCommand } from "./run-command.js";
 import {
   type S3RemoteConfig,
   buildS3RemoteArgs,
+  loopbackTestEndpoint,
   readBucketAnnexUuid,
   uuidsNamedInRemoteLog,
 } from "./s3-remote.js";
@@ -168,14 +169,16 @@ const PARTSIZE = /^\d+[KMG]iB$/;
 /**
  * Where git-annex's S3 remotes are expected to point.
  *
- * TEST SEAM, keyed on `NEMAR_TEST_S3_ENDPOINT` only. Absent it, as in every production run, AWS
- * itself: no endpoint fields are pinned, and git-annex's own defaults are accepted
+ * TEST SEAM, keyed on `NEMAR_TEST_S3_ENDPOINT` only, read through `loopbackTestEndpoint` (a value
+ * whose host is not loopback is ignored, with a warning). Absent it, as in every production run,
+ * AWS itself: no endpoint fields are pinned, and git-annex's own defaults are accepted
  * ({@link S3_LOCATION_NEUTRAL_DEFAULTS}). `AWS_ENDPOINT_URL_S3`, which a user's or CI's shell may
  * carry, changes nothing here. With the test variable set (a local S3 stand-in's URL), that
  * endpoint: `host`, `port`, `requeststyle=path` and its protocol are pinned, the stand-in's bucket
  * URLs are accepted as public URLs, and a remote recording AWS's own host is refused. It decides
  * only what NEMAR vouches for, never where content goes: `configureS3Remote` points a remote at a
- * stand-in only when its caller passes `testEndpoint` explicitly.
+ * stand-in only when its caller passes `testEndpoint`, and a production caller takes that only
+ * from `loopbackTestEndpoint`, which ignores any value whose host is not loopback.
  */
 export function s3Endpoint(): {
   /** Fields pinned for the endpoint; empty for AWS. */
@@ -183,9 +186,9 @@ export function s3Endpoint(): {
   /** The stand-in's URL of a bucket, or null for AWS. */
   bucketUrl: (bucket: string) => string | null;
 } {
-  const raw = process.env.NEMAR_TEST_S3_ENDPOINT?.trim();
-  if (!raw) return { fields: {}, bucketUrl: () => null };
-  const url = new URL(raw);
+  const origin = loopbackTestEndpoint();
+  if (!origin) return { fields: {}, bucketUrl: () => null };
+  const url = new URL(origin);
   const protocol = url.protocol.replace(/:$/, "");
   const port = url.port || (protocol === "https" ? "443" : "80");
   return {
@@ -465,6 +468,45 @@ async function mismatch(
     if (read.uuid !== enabled) return `${marker} names ${read.uuid ?? "no remote"}, not ${enabled}`;
   }
   return null;
+}
+
+/**
+ * Why the S3 special remote `name` may not store its objects where a listing of `listed` looks, or
+ * null when it does. The rule is the one {@link verifyExpectedRemotes} vouches by, stated once in
+ * {@link expectedS3Remote} and applied by {@link mismatch} (marker left out): the `remote.log` line
+ * of the uuid this clone has enabled must record `type=S3`, `listed`'s bucket, its prefix as
+ * `fileprefix`, `encryption=none`, its region as `datacenter`, `signature=v4`, and the endpoint (no
+ * host or port but AWS's own; the stand-in's under the test seam); may record `autoenable`, a part
+ * size, the protocol and a public URL of that bucket; and records nothing else, so `exporttree=yes`,
+ * `importtree=yes`, a `chunk=` or another host is another remote. Every branch of the git-annex
+ * history this clone holds must agree. A remote whose configuration is another remote's
+ * (`remote.<name>.annex-config-uuid`, a `sameas` remote) is not read. Unlike
+ * {@link verifyExpectedRemotes} this asks on every git-annex version, verified remote or not. The
+ * reason names the listed place.
+ */
+export async function listedPlaceProblem(
+  path: string,
+  name: string,
+  listed: { bucket: string; prefix: string; region: string },
+): Promise<string | null> {
+  const listedAt = `s3://${listed.bucket}/${listed.prefix.replace(/\/+$/, "")}/`;
+  const notShown = (why: string) =>
+    `nothing shows that the listing of ${listedAt} is of the place ${name} stores to: ${why}`;
+  const sameas = (
+    await runCommand(["git", "config", "--get", `remote.${name}.annex-config-uuid`], { cwd: path })
+  ).stdout.trim();
+  if (sameas) {
+    return notShown(
+      `its configuration is that of another remote (${sameas}, a sameas remote), which is not read`,
+    );
+  }
+  let problem: string | null;
+  try {
+    problem = await mismatch(path, name, expectedS3Remote(listed, undefined, { marker: false }));
+  } catch (error) {
+    problem = `its configuration could not be read (${error instanceof Error ? error.message : String(error)})`;
+  }
+  return problem === null ? null : notShown(problem);
 }
 
 /**

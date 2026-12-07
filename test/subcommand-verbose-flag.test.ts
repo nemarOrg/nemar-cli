@@ -129,14 +129,25 @@ describe("the root -v is the version", () => {
   }
 });
 
+/**
+ * Where `nemar sandbox` stops in these runs, on any machine: the config directory is empty, so
+ * nobody is signed in, and the command says so and exits 1 before it looks for a tool or asks the
+ * backend anything. The verbose line is printed before that stop, which is what these cases are
+ * about; the stop is asserted too so the outcome does not depend on what the runner has installed.
+ */
+function expectSandboxStoppedSignedOut(run: { stdout: string; code: number }): void {
+  expect(run.stdout).toContain("Error: Not authenticated");
+  expect(run.code).toBe(1);
+}
+
 describe("a subcommand's own -v, --verbose reaches it", () => {
   for (const flag of ["-v", "--verbose"]) {
     test(`nemar sandbox ${flag} runs sandbox in verbose mode`, async () => {
-      const { stdout, code } = await nemar(["sandbox", flag]);
-      expect(code).toBe(0);
-      expect(stdout).toContain("NEMAR Sandbox Training");
-      expect(stdout).toContain("Verbose mode: subprocess invocations will be printed");
-      expect(stdout).not.toContain(version);
+      const run = await nemar(["sandbox", flag]);
+      expect(run.stdout).toContain("NEMAR Sandbox Training");
+      expect(run.stdout).toContain("Verbose mode: subprocess invocations will be printed");
+      expect(run.stdout).not.toContain(version);
+      expectSandboxStoppedSignedOut(run);
     });
 
     test(`nemar dataset validate ${flag} passes --verbose to the validator`, async () => {
@@ -150,6 +161,13 @@ describe("a subcommand's own -v, --verbose reaches it", () => {
     });
   }
 
+  test("nemar sandbox without the flag does not print the verbose line (control)", async () => {
+    const run = await nemar(["sandbox"]);
+    expect(run.stdout).toContain("NEMAR Sandbox Training");
+    expect(run.stdout).not.toContain("Verbose mode");
+    expectSandboxStoppedSignedOut(run);
+  });
+
   test("nemar dataset validate without the flag does not pass --verbose (control)", async () => {
     const { code } = await nemar(["dataset", "validate", dataset]);
     expect(code).toBe(0);
@@ -161,9 +179,9 @@ describe("a subcommand's own -v, --verbose reaches it", () => {
   // sandbox and validate read --verbose through optsWithGlobals, so the root's flag typed before
   // the subcommand turns their verbose mode on too.
   test("nemar --verbose sandbox runs sandbox in verbose mode", async () => {
-    const { stdout, code } = await nemar(["--verbose", "sandbox"]);
-    expect(code).toBe(0);
-    expect(stdout).toContain("Verbose mode: subprocess invocations will be printed");
+    const run = await nemar(["--verbose", "sandbox"]);
+    expect(run.stdout).toContain("Verbose mode: subprocess invocations will be printed");
+    expectSandboxStoppedSignedOut(run);
   });
 
   test("nemar --verbose dataset validate passes --verbose to the validator", async () => {
