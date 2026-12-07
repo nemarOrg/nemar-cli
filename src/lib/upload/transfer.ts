@@ -1025,7 +1025,7 @@ export const NOTHING_RETRACTED =
  * True when a run withdrew or registered nothing in the location log. Files it sent are not
  * counted here; {@link changedLocationLog} counts them.
  */
-export function changedNothing(changes: LogChanges): boolean {
+function changedNothing(changes: LogChanges): boolean {
   return (
     changes.withdrawn === 0 &&
     changes.registered === 0 &&
@@ -1040,7 +1040,7 @@ export function changedNothing(changes: LogChanges): boolean {
  * After such a run git must not be pushed on its own, because the git-annex branch would publish
  * records no size check confirmed.
  */
-export function changedLocationLog(changes: LogChanges): boolean {
+function changedLocationLog(changes: LogChanges): boolean {
   return !changedNothing(changes) || changes.sent > 0 || !changes.sendsKnown;
 }
 
@@ -1050,9 +1050,9 @@ export function changedLocationLog(changes: LogChanges): boolean {
  * the `git annex get` that fetches them; when `getHint` is false the caller prints its own line
  * saying they have no content here and how to fetch them, so this one says only that they were
  * not sent), those withdrawn and not yet sent, and those recorded from a listing without sending.
- * Empty when nothing changed. Pure; exported for the push and for unit tests.
+ * Empty when nothing changed. Pure; the upload and the push both print it.
  */
-export function describeLogChanges(
+function describeLogChanges(
   changes: LogChanges,
   remote: string,
   options: { getHint?: boolean } = {},
@@ -1197,10 +1197,9 @@ export const UNSIZED_REASON = "the size check reads no size from the annex key";
 
 /**
  * The size check's part of a success line: "" when nothing is annexed, and when a fresh stamp
- * spared the listing, because `formatUploadSummary` then says so in its own sentence. Pure;
- * exported for unit tests.
+ * spared the listing, because `formatUploadSummary` then says so in its own sentence. Pure.
  */
-export function formatSizeCheck(check: SizeCheckSummary): string {
+function formatSizeCheck(check: SizeCheckSummary): string {
   if (check.state === "nothing_annexed" || check.state === "fresh") return "";
   const files = (n: number) => (n === 1 ? "1 file" : `${n.toLocaleString()} files`);
   const unsized =
@@ -2148,9 +2147,9 @@ export async function copyAnnexedToRemote(args: {
 
 /**
  * The lines that name the files a size check failed, up to `limit` of each verdict: a wrong size
- * with both sizes, and an object that is not at the remote. Pure; exported for unit tests.
+ * with both sizes, and an object that is not at the remote. Pure.
  */
-export function describeSizeCheckFailure(
+function describeSizeCheckFailure(
   failure: { wrongSize: WrongSizeFile[]; notAtRemote: Array<{ path: string }> },
   limit = 5,
 ): string[] {
