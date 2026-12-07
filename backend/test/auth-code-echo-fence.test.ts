@@ -21,8 +21,8 @@
  * The fix has two layers, both covered here:
  *   1. wrangler-sccn.toml's dev DEV_EMAIL_ALLOWLIST was then widened to
  *      "@nemar.org,@nemar.test" for the admin/owner real-delivery path,
- *      which is echo-INELIGIBLE and still needs a real send. Since issue
- *      #1280 it is a dev Worker secret holding exact human addresses, and
+ *      which is echo-INELIGIBLE and still needs a real send. It is now a
+ *      dev Worker secret holding exact human addresses; since #1280
  *      services/email.ts ignores a `@domain` entry for a real domain, so
  *      an admin is reached only when named address by address -- see the
  *      "admin/owner" describe block below.
