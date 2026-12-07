@@ -706,11 +706,12 @@ export async function uploadManifest(
 }
 
 /**
- * Get a manifest from S3. Returns null only when S3 says it does not exist
- * (a 404); throws when S3 could not say (#1507): a 5xx, a network error, a
- * signed fallback that could not be built, or a 403 that survives it. A
- * caller that treats null as "missing" therefore never heals, regenerates or
- * reports over a manifest it merely could not read.
+ * Get a manifest from S3. Returns null when it reads as absent (see
+ * {@link fetchManifestObject}: a 404, or a 403 that survives the signed
+ * retry); throws when S3 could not say (#1507): a 5xx, a network error, or a
+ * signed retry that could not be built or sent. A caller that treats null as
+ * "missing" therefore never heals, regenerates or reports over a manifest it
+ * merely could not read because of an outage.
  *
  * Manifest objects are uploaded with public-read by the publication
  * pipeline (data.nemar.org loads them on every dataset page hit).
@@ -735,29 +736,37 @@ export async function getManifest(
 }
 
 /**
- * Why S3 could not say whether a manifest exists (#1507). Neither is
- * evidence of absence: the object may well be there.
+ * Why S3 could not say whether a manifest exists (#1507), as an outcome
+ * rather than a throw. There is one today:
  *
- * - `signed-fallback-failed`: the unsigned GET or HEAD was refused (403) and
- *   the signed retry could not be built or sent (missing or malformed
+ * - `signed-fallback-failed`: the unsigned request was refused (403) and the
+ *   signed retry could not be built or sent (missing or malformed
  *   credentials, a signing or network fault).
- * - `forbidden-after-signed-fallback`: the signed retry was refused too, so
- *   the credentials are dead or IAM lacks GetObject on the key.
+ *
+ * A 403 that survives the signed retry is NOT one of these: it reads as
+ * absent. The Worker's credentials lack `s3:ListBucket`, so S3 answers a
+ * missing key with 403, not 404 (the same fact `getZarrIndex` and ADR 0141,
+ * "The dispatcher stages the serving index and the launch specification is
+ * version 2", item 3, rest on). Reading that 403 as unavailable would turn
+ * every missing manifest into a permanent 503 that clients retry forever, and
+ * stop the manifest sweep, the doctor and the Neurobagel writer from ever
+ * seeing a manifest as missing. A surviving 403 can mean unavailable only
+ * after the owner grants a prefix-limited `s3:ListBucket`, which makes a
+ * missing key answer 404 (an open owner question).
  */
-export type ManifestUnavailableReason =
-  | "signed-fallback-failed"
-  | "forbidden-after-signed-fallback";
+export type ManifestUnavailableReason = "signed-fallback-failed";
 
 /**
  * What {@link fetchManifestObject} found. `not_modified` is only ever
- * returned for a conditional request. `absent` means S3 answered 404 and
- * nothing else does. `unavailable` means S3 refused in a way that proves
+ * returned for a conditional request. `absent` is a 404, or a 403 that
+ * survives the signed retry (see {@link ManifestUnavailableReason} for why).
+ * `unavailable` means the signed retry could not be made, which proves
  * nothing about the object (#1507); a reader answers it as a transient
  * failure ("A transient backend condition answers 503 with Retry-After"),
- * never as "not published". A 5xx or a network error is not an outcome
- * here: it throws, and a reader that wants one answer for every transient
- * failure treats that throw as `unavailable` too (the data plane's
- * `queryManifest` does).
+ * never as "not published". A 5xx or a network error on the request itself
+ * is not an outcome here: it throws, and a reader that wants one answer for
+ * every transient failure treats that throw as `unavailable` too (the data
+ * plane's `queryManifest` does).
  */
 export type ManifestObjectFetch =
   | { kind: "found"; response: Response }
@@ -767,12 +776,9 @@ export type ManifestObjectFetch =
 
 /**
  * GET a version manifest and hand back the response unread, so the caller
- * decides whether the body is streamed or buffered. Same access strategy and
- * the same access strategy as {@link getManifest}, which is built on it:
- * unsigned first, a signed retry on 403, `absent` for a 404 only,
- * `unavailable` (logged) for a signed retry that could not be made or a 403
- * that survives it, since those mean credentials rather than absence (#1507),
- * and a throw for any other failure.
+ * decides whether the body is streamed or buffered. {@link getManifest} is
+ * built on it. Unsigned first, then a signed retry on 403; the outcomes are
+ * those of {@link ManifestObjectFetch}, and any other failure throws.
  *
  * `ifNoneMatch` makes the request conditional on the object having changed
  * since the ETag the caller already holds; S3 answers 304 with no body when
@@ -800,15 +806,18 @@ export async function fetchManifestObject(
 
   let response = await fetch(url, headers ? { headers } : undefined);
   if (response.status === 403) {
-    // Object exists but is not public-read (private dataset / pre-publish).
-    // Try a signed GET as fallback. The refusal's body is never read, so
-    // release it rather than leave the connection to the collector.
+    // Object exists but is not public-read (private dataset / pre-publish),
+    // or the key is missing (no ListBucket). Try a signed GET as fallback.
+    // The refusal's body is never read, so release it rather than leave the
+    // connection to the collector.
     await response.body?.cancel().catch(() => {});
     try {
       const aws = createS3Client(options);
       const signed = await aws.sign(url, { method: "GET", headers });
       response = await fetch(signed);
     } catch (err) {
+      // The retry could not be made at all: nothing was learned about the
+      // object, so this is not absence (#1507).
       console.error(
         `[s3] getManifest signed-fallback failed dataset=${datasetId} version=${version}:`,
         err instanceof Error ? err.message : String(err),
@@ -820,16 +829,15 @@ export async function fetchManifestObject(
   if (response.status === 304 && conditional) return { kind: "not_modified" };
   if (response.status === 404) return { kind: "absent" };
   if (response.status === 403) {
-    // Still 403 after the signed fallback: credentials are dead or IAM
-    // lacks GetObject on this private manifest. Not absence (#1507): the
-    // data plane answered this "Version not published" until it was told
-    // apart, which made a credentials outage look like an unpublished
-    // dataset. Logged so an operator sees the cause.
+    // Still 403 after the signed fallback. Without s3:ListBucket that is how
+    // S3 answers a missing key, so it reads as absent; it is also what dead
+    // credentials or a missing GetObject grant look like, which is why it is
+    // logged (see ManifestUnavailableReason).
     await response.body?.cancel().catch(() => {});
     console.error(
-      `[s3] getManifest 403 after fallback (credentials/permissions) dataset=${datasetId} version=${version}`,
+      `[s3] getManifest 403 after fallback (missing key without ListBucket, or credentials/permissions) dataset=${datasetId} version=${version}`,
     );
-    return { kind: "unavailable", reason: "forbidden-after-signed-fallback" };
+    return { kind: "absent" };
   }
   if (!response.ok) {
     throw new Error(`Failed to get manifest: HTTP ${response.status}`);
@@ -839,18 +847,22 @@ export async function fetchManifestObject(
 }
 
 /**
- * What {@link headManifestObject} found. `etag` is null only when S3 answered
- * without one, which a caller that needs a fingerprint must treat as unknown.
+ * What {@link headManifestObject} found: the same `absent` and `unavailable`
+ * outcomes as {@link ManifestObjectFetch}, for the same reasons. `etag` is
+ * null only when S3 answered without one, which a caller that needs a
+ * fingerprint must treat as unknown.
  */
-export type ManifestHead = { kind: "found"; etag: string | null } | { kind: "absent" };
+export type ManifestHead =
+  | { kind: "found"; etag: string | null }
+  | { kind: "absent" }
+  | { kind: "unavailable"; reason: ManifestUnavailableReason };
 
 /**
  * HEAD a version manifest for its ETag, moving none of its bytes (epic #1586,
  * phase 4: the Neurobagel writer fingerprints a dataset by it). Same access
- * strategy as {@link fetchManifestObject}: unsigned first, a signed retry on 403,
- * `absent` for a 404 only, a throw for anything else, including a signed retry
- * that could not be made or a 403 that survives it (#1507: those mean
- * credentials, not absence, and the caller already reports a throw as transient).
+ * strategy and outcomes as {@link fetchManifestObject}: unsigned first, a
+ * signed retry on 403, `absent` for a 404 or a 403 that survives the retry,
+ * `unavailable` when the retry cannot be made, a throw for anything else.
  * `endpointUrl` is the same test-only origin override every function here honors.
  */
 export async function headManifestObject(
@@ -877,13 +889,10 @@ export async function headManifestObject(
         `[s3] headManifestObject signed-fallback failed dataset=${datasetId} version=${version}:`,
         err instanceof Error ? err.message : String(err),
       );
-      throw new Error("Failed to HEAD manifest: signed-fallback-failed");
+      return { kind: "unavailable", reason: "signed-fallback-failed" };
     }
   }
-  if (response.status === 404) return { kind: "absent" };
-  if (response.status === 403) {
-    throw new Error("Failed to HEAD manifest: forbidden-after-signed-fallback");
-  }
+  if (response.status === 404 || response.status === 403) return { kind: "absent" };
   if (!response.ok) throw new Error(`Failed to HEAD manifest: HTTP ${response.status}`);
   return { kind: "found", etag: response.headers.get("ETag") };
 }

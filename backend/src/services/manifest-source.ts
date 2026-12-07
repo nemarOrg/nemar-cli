@@ -207,12 +207,16 @@ export type ManifestRead<T> =
       memoKey: string | null;
       pathAnswerKey: string | null;
     }
-  /** S3 answered 404: the manifest does not exist. */
+  /**
+   * The manifest reads as absent: a 404, or a 403 that survived the signed
+   * fallback (without s3:ListBucket that is how S3 answers a missing key;
+   * see `ManifestUnavailableReason` in s3.ts).
+   */
   | { kind: "absent" }
   /**
-   * S3 refused in a way that proves nothing about the manifest (#1507): a
-   * signed fallback that could not be made, or a 403 that survived it
-   * (logged by s3.ts). A 5xx or a network error throws instead.
+   * The signed fallback could not be made, which proves nothing about the
+   * manifest (#1507; logged by s3.ts). A 5xx or a network error throws
+   * instead.
    */
   | { kind: "unavailable"; reason: ManifestUnavailableReason }
   | { kind: "malformed"; message: string }

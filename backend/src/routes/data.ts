@@ -97,6 +97,7 @@ import {
 } from "../services/manifest-source";
 import { buildPageBundle } from "../services/page-bundle";
 import {
+  type ManifestUnavailableReason,
   generatePresignedGetUrl,
   loadRecords,
   loadSummary,
@@ -231,9 +232,11 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
  * answer memo hit, the read never asks S3 at all.
  *
  * The answer is three-way ({@link ManifestQueryResult}, #1507): `ok`,
- * `absent` when S3 said 404 (or the document had no usable `files`, logged
- * the way it always was), and `unavailable` when S3 could not say: a 5xx, a
- * network error, or a credentials refusal. The primary answers (manifest.json,
+ * `absent` when the manifest reads as absent (a 404, or a 403 that survives
+ * the signed retry, which is how S3 answers a missing key without
+ * s3:ListBucket; or a document with no usable `files`, logged the way it
+ * always was), and `unavailable` when S3 could not say: a 5xx, a network
+ * error, or a signed retry that could not be made. The primary answers (manifest.json,
  * a file, a directory, HEAD) turn `unavailable` into {@link manifestUnavailable}'s
  * 503; the hot secondary call sites (the tombstone walk fans out up to 10
  * reads per 404, the "removed since" footer reads the prior version on every
@@ -275,12 +278,17 @@ async function queryManifest<T>(
   } catch (err) {
     // A 5xx or a network error: S3 could not say, which is not absence.
     console.error(
-      `[data] manifest fetch failed dataset=${datasetId} version=${version}:`,
+      `[data] manifest unavailable dataset=${datasetId} version=${version} reason=read-failed:`,
       err instanceof Error ? err.message : String(err),
     );
-    return MANIFEST_UNAVAILABLE;
+    return { kind: "unavailable", reason: "read-failed" };
   }
-  if (read.kind === "unavailable") return MANIFEST_UNAVAILABLE;
+  if (read.kind === "unavailable") {
+    console.error(
+      `[data] manifest unavailable dataset=${datasetId} version=${version} reason=${read.reason}`,
+    );
+    return { kind: "unavailable", reason: read.reason };
+  }
   if (read.kind === "absent") return MANIFEST_ABSENT;
   if (read.kind === "malformed") {
     console.error(
@@ -322,14 +330,17 @@ async function queryManifest<T>(
  * happened:
  *
  * - `ok`: the manifest was read and `answer` is the query's answer.
- * - `absent`: S3 said 404, or the document had no usable `files` (logged).
- *   The route's answer is a 404 ("Version not published" for the primary
- *   answers).
- * - `unavailable`: S3 could not say (a 5xx, a network error, a signed
- *   fallback that could not be made, a 403 that survived it). The manifest
- *   may well exist, so a primary answer is {@link manifestUnavailable}'s 503,
- *   never a 404 a client would treat as final; a secondary read (a hint, a
- *   footer) may treat it as "no hint" instead.
+ * - `absent`: S3 said 404, or a 403 survived the signed retry (how S3
+ *   answers a missing key without s3:ListBucket; see
+ *   `ManifestUnavailableReason` in s3.ts), or the document had no usable
+ *   `files` (logged). The route's answer is a 404 ("Version not published"
+ *   for the primary answers).
+ * - `unavailable`: S3 could not say. `reason` is `read-failed` for a 5xx or
+ *   a network error (a throw), or the s3.ts reason (`signed-fallback-failed`:
+ *   the signed retry could not be made). The manifest may well exist, so a
+ *   primary answer is {@link manifestUnavailable}'s 503, never a 404 a client
+ *   would treat as final; a secondary read (a hint, a footer) may treat it
+ *   as "no hint" instead.
  */
 export type ManifestQueryResult<T> =
   | {
@@ -340,10 +351,9 @@ export type ManifestQueryResult<T> =
       source: ManifestReadSource;
     }
   | { kind: "absent" }
-  | { kind: "unavailable" };
+  | { kind: "unavailable"; reason: ManifestUnavailableReason | "read-failed" };
 
 const MANIFEST_ABSENT = { kind: "absent" } as const;
-const MANIFEST_UNAVAILABLE = { kind: "unavailable" } as const;
 
 /** Seconds a client waits before asking again after {@link manifestUnavailable}. */
 export const MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
@@ -396,7 +406,9 @@ async function loadManifestDigest(
   datasetId: string,
   version: string,
   defer: Defer | undefined,
-): Promise<{ kind: "ok"; digest: ManifestDigest } | { kind: "absent" } | { kind: "unavailable" }> {
+): Promise<
+  Exclude<ManifestQueryResult<unknown>, { kind: "ok" }> | { kind: "ok"; digest: ManifestDigest }
+> {
   const read = await queryManifest(
     env,
     request,

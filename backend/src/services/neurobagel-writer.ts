@@ -378,6 +378,8 @@ async function prepareDataset(
       error: `manifest HEAD failed: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
+  if (head.kind === "unavailable")
+    return { kind: "transient", error: `manifest HEAD failed: ${head.reason}` };
   if (head.kind === "absent") return { kind: "refused", code: "manifest_absent" };
   if (!head.etag) return { kind: "refused", code: "manifest_etag_unavailable" };
 
