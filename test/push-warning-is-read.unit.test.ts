@@ -15,7 +15,9 @@
  * Nothing is exempt: the allow-list is empty, and a caller that needs an exemption needs a fix.
  *
  * The scan proves that the warning is read, not that it is treated as a failure: a caller that
- * reads it, prints it and carries on passes (the sandbox's push does exactly that, #2919).
+ * reads it, prints it and carries on passes. Every caller in `src/` today fails on it, the sandbox
+ * since #2919 (its step is tested in `test/sandbox-save-push.unit.test.ts`); a new caller that
+ * only warns has to be caught in review.
  *
  * CI TIER: unit-pure. Offline: it reads source files from disk and runs nothing.
  */

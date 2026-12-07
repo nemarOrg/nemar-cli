@@ -42,6 +42,21 @@ export function printStepFailure(spinner: Ora, title: string, detail: unknown): 
 }
 
 /**
+ * Report a push whose current branch reached GitHub while the git-annex branch was refused
+ * (`pushToGitHub`'s `warning`) as the failure it is: without that branch no clone can find the
+ * data. `rerun` says how the calling command recovers; the rest of the wording is shared by
+ * `nemar dataset upload` and `nemar sandbox`, so it is said once, here.
+ */
+export function printAnnexBranchRefused(spinner: Ora, warning: string, rerun: string): void {
+  printStepFailure(spinner, "Main branch pushed, but the git-annex branch was not", warning);
+  console.log(
+    chalk.yellow(
+      `  The S3 copies are not recorded on GitHub yet, so a clone cannot get this data. ${rerun} Do not push the git-annex branch by hand.`,
+    ),
+  );
+}
+
+/**
  * Report the result of a partially-successful data retrieval (#1038).
  *
  * Some NEMAR datasets are imported from upstream archives that no longer hold

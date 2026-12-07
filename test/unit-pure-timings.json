@@ -1148,6 +1148,7 @@
     "test/s3-remote-partsize.test.ts": 9,
     "test/s3-summary.test.ts": 1,
     "test/sandbox-save-push.unit.test.ts": 1658,
+    "test/sandbox-step-exit.test.ts": 11500,
     "test/scancode-requirements.unit.test.ts": 15,
     "test/scheduled-heartbeat-wiring.unit.test.ts": 130,
     "test/schema-check-contract.unit.test.ts": 1500,
