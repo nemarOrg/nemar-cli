@@ -29,7 +29,11 @@ function answer(req: RecordedRequest): Response {
   const decided = /^\/datasets\/[^/]+\/access-requests\/([^/]+)\/(approve|deny)$/.exec(req.path);
   if (req.method === "POST" && decided) {
     const username = decodeURIComponent(decided[1]);
-    return Response.json({ message: `${decided[2]}d ${username}`, dataset_id: DATASET, username });
+    return Response.json({
+      message: `stand-in: ${decided[2]} recorded for ${username}`,
+      dataset_id: DATASET,
+      username,
+    });
   }
   return Response.json({ error: "not stood in" }, { status: 500 });
 }
@@ -46,6 +50,7 @@ for (const verb of ["approve", "deny"] as const) {
     test("control: a plain username is sent as is and the server's sentence is printed", async () => {
       const r = await cli.run(["dataset", "access", verb, "alice", DATASET]);
       expect(r.exitCode).toBe(0);
+      expect(r.stdout + r.stderr).toContain(`stand-in: ${verb} recorded for alice`);
       expect(cli.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
         `POST /datasets/${DATASET}/access-requests/alice/${verb}`,
       ]);
@@ -65,6 +70,9 @@ for (const verb of ["approve", "deny"] as const) {
         const r = await cli.run(["dataset", "access", verb, "--", bad, DATASET]);
         expect(r.exitCode).toBe(1);
         expect(cli.requests).toEqual([]);
+        // Refused as the command's own answer, not reported as a failure that may be a bug.
+        expect(r.stdout + r.stderr).toContain(`${JSON.stringify(bad)} is not a username.`);
+        expect(r.stdout + r.stderr).not.toContain("attach the log");
       });
     }
   });
