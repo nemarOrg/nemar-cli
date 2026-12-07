@@ -1583,8 +1583,9 @@ jobs:
   # the asset and hashing it yourself.
   annex-gate:
     runs-on: ubuntu-latest
-    # About 8 minutes locally for the fourteen files, plus a 63 MB download; the six
-    # deposit-path files after upload-size-check take 2.7 of them and raised this by that plus half.
+    # About 8 minutes locally for the first fourteen files, plus a 63 MB download (the job took
+    # 386 s for them in CI run 47720338854); the six copy-path files added after them took 146 s
+    # locally under CI=true, so twenty files stay well inside this limit.
     timeout-minutes: 20
     needs: changes
     if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.workflows == 'true'
@@ -1637,6 +1638,12 @@ jobs:
             test/upload-file-outlasts-lease.test.ts
             test/annex-s3-request-shape.test.ts
             test/upload-copy-request-shape.test.ts
+            test/upload-s3-copy-step.unit.test.ts
+            test/upload-transfer-recovery.unit.test.ts
+            test/upload-s3-resume.unit.test.ts
+            test/upload-data-steps.unit.test.ts
+            test/push-copy-renewal.test.ts
+            test/dataset-push-cli.test.ts
             test/sts-policy-canary.test.ts
             test/import-prepare-pin.test.ts
             test/exemplar-clone.test.ts

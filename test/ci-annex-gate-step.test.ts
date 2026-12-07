@@ -104,8 +104,8 @@ function filesWith(last?: string, count = LISTED): Record<string, string> {
 }
 
 describe("annex-gate's test step on real bun output", () => {
-  test("the list has the fourteen files the job runs", () => {
-    expect(LISTED).toBe(14);
+  test("the list has the twenty files the job runs", () => {
+    expect(LISTED).toBe(20);
   });
 
   test("every file ran and every test passed: it passes and says so", () => {
