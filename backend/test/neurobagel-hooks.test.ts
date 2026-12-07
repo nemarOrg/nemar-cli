@@ -35,6 +35,7 @@ import { SCREENED_HEAD, markDatasetScreensClean } from "./helpers/identifier-scr
 import {
   type Harness,
   recordWrites,
+  rerouteBucketHostToStandin,
   seedSynthetic,
   startHarness,
   storeKeys,
@@ -86,19 +87,13 @@ function collector() {
 
 const API = "https://api.nemar.org";
 
-/** Send the S3 HEADs the manifest callback makes (to an amazonaws.com host) to the stand-in. */
-function routeS3ToStandin(): void {
-  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.hostname.endsWith(".amazonaws.com")) {
-      const headers = input instanceof Request ? input.headers : new Headers(init?.headers);
-      return realFetch(`${h.standin.url}${url.pathname}`, {
-        method: input instanceof Request ? input.method : (init?.method ?? "GET"),
-        headers,
-      });
-    }
-    return realFetch(input, init);
-  }) as typeof fetch;
+/**
+ * Send the S3 HEADs a production-shaped run makes (to the bucket's own host, because production
+ * ignores `S3_ENDPOINT_URL`) to the stand-in, and refuse any other non-loopback host. The
+ * `afterEach` above puts the real `fetch` back. Returns the URLs it rerouted.
+ */
+function routeS3ToStandin(): string[] {
+  return rerouteBucketHostToStandin(h.standin.url).rerouted;
 }
 
 const objectsAfter = async () => (await storeKeys(h.bucket)).filter((k) => k !== "index.json");
@@ -917,14 +912,19 @@ describe("the reconcile cron wrapper", () => {
     for (const environment of [undefined, "prod", ""] as const) {
       await h.reset();
       seedSynthetic(h, "nm000995");
+      const rerouted = routeS3ToStandin();
       const result = await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: environment as never }));
       expect(result?.status).toBe("ok");
+      // "ok" holds even when the manifest HEAD fails, so prove the read reached the stand-in.
+      expect(rerouted.length, String(environment)).toBeGreaterThan(0);
+      globalThis.fetch = realFetch;
     }
   });
 
   test("in production it reconciles, bounded and in order, and an exemplar is never federated", async () => {
     for (const id of ["nm000995", "nm000996", "nm000997"]) seedSynthetic(h, id);
     seedSynthetic(h, "xx099903", { isExemplar: 1, isSandbox: 1 });
+    const rerouted = routeS3ToStandin();
     const env = h.env({ ENVIRONMENT: "production", NEUROBAGEL_RECONCILE_MAX: "2" });
     const t1 = await runNeurobagelReconcileCron(env);
     expect(t1?.status).toBe("ok");
@@ -938,6 +938,7 @@ describe("the reconcile cron wrapper", () => {
         .flatMap((id) => [`${id}.jsonld`, `${id}_annotated.json`, `${id}_dataset_description.json`])
         .sort(),
     );
+    expect(rerouted.length).toBeGreaterThan(0);
   });
 
   test("an exemplar is not federated outside production either: nothing is written, nothing re-written each run", async () => {
@@ -959,6 +960,7 @@ describe("the reconcile cron wrapper", () => {
 
   test("with the writer off it does nothing even in production", async () => {
     seedSynthetic(h, "nm000995");
+    const rerouted = routeS3ToStandin();
     const rec = recordWrites(h.bucket);
     const result = await runNeurobagelReconcileCron(
       h.env({
@@ -969,11 +971,14 @@ describe("the reconcile cron wrapper", () => {
     );
     expect(result?.status).toBe("disabled");
     expect(rec.log).toEqual([]);
+    expect(rerouted).toEqual([]);
   });
 
   test("it records one run row, which status reads as the last reconcile", async () => {
     seedSynthetic(h, "nm000995");
+    const rerouted = routeS3ToStandin();
     await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: "production" }));
+    expect(rerouted.length).toBeGreaterThan(0);
     const rows = h.db
       .query<{ resource_id: string; details: string }, []>(
         "SELECT resource_id, details FROM audit_log WHERE action = 'neurobagel_run'",

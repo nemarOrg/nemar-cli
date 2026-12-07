@@ -99,7 +99,7 @@ import {
   serializeIndex,
   sha256OfBytes,
 } from "./neurobagel-store.js";
-import { BOUNDED_LIST_MAX_PAGES, headManifestObject } from "./s3.js";
+import { BOUNDED_LIST_MAX_PAGES, headManifestObject, s3OptionsFromEnv } from "./s3.js";
 
 // ----------------------------------------------------------------------------
 // Configuration
@@ -309,16 +309,6 @@ function clip(text: string, n = 300): string {
   return text.length > n ? `${text.slice(0, n)}...` : text;
 }
 
-function s3Options(env: Bindings) {
-  return {
-    bucket: env.S3_BUCKET,
-    region: env.AWS_REGION,
-    accessKeyId: env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-    endpointUrl: env.S3_ENDPOINT_URL,
-  };
-}
-
 // ----------------------------------------------------------------------------
 // One dataset
 // ----------------------------------------------------------------------------
@@ -381,7 +371,7 @@ async function prepareDataset(
   let head: Awaited<ReturnType<typeof headManifestObject>>;
   try {
     ops.add("http");
-    head = await headManifestObject(s3Options(env), id, latestVersion);
+    head = await headManifestObject(s3OptionsFromEnv(env), id, latestVersion);
   } catch (err) {
     return {
       kind: "transient",

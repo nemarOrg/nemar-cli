@@ -88,6 +88,7 @@ import {
   golden,
   recordOps,
   recordWrites,
+  rerouteBucketHostToStandin,
   seedDatasetRow,
   seedFromFixture,
   seedSynthetic,
@@ -1705,8 +1706,19 @@ describe("every state the real takedown flows leave behind is ineligible, and th
       if (via === "hook") {
         await syncNeurobagelDataset(h.env(), ID, "hook:publication");
       } else {
-        const result = await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: "production" }));
-        expect(result?.removed).toEqual([ID]);
+        // Production ignores S3_ENDPOINT_URL (#1987), so the control's manifest read goes to
+        // the bucket's own host; it is sent to the stand-in where the network begins.
+        const net = rerouteBucketHostToStandin(h.standin.url);
+        try {
+          const result = await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: "production" }));
+          expect(result?.removed).toEqual([ID]);
+          // The control's manifest read went to the bucket's own host, not the override.
+          expect(net.rerouted).toEqual([
+            `https://nemar.s3.us-east-2.amazonaws.com/${CONTROL}/version/v1.0.0.json`,
+          ]);
+        } finally {
+          net.restore();
+        }
       }
       expect(
         (await storeKeys(h.bucket)).filter((k) => k.startsWith(ID)),
