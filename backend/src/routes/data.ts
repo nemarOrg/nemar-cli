@@ -471,16 +471,15 @@ function withChunkGetUsage(request: Request, response: Response, used: number): 
  * The public base a dataset's data-plane URLs hang off, for links this route
  * writes into a body. On the data host the worker fork rewrites the path to
  * `/data/<rest>` before this route sees it, so `request.url` carries a mount the
- * public URL does not have: the base is the bare origin. Anywhere else (the
- * `/data` mount on the api host, or `/nemar/data`), the base keeps the mount,
- * which is everything in the path before the dataset id's segment.
+ * public URL does not have: the base is the bare origin. Anywhere else the base
+ * keeps the mount the api serves the data routes under (`/data`, or `/nemar/data`
+ * through the api's second mount), read from the path's shape rather than by
+ * locating the id, which the path may carry percent-encoded.
  */
-function publicDataBase(request: Request, env: Bindings, datasetId: string): string {
+function publicDataBase(request: Request, env: Bindings): string {
   const url = new URL(request.url);
   if (resolveHostRoute(url.hostname, env) === "data") return url.origin;
-  const segments = url.pathname.split("/");
-  const at = segments.indexOf(datasetId);
-  return at > 0 ? `${url.origin}${segments.slice(0, at).join("/")}` : url.origin;
+  return `${url.origin}${url.pathname.match(/^(\/nemar)?\/data(?=\/)/)?.[0] ?? ""}`;
 }
 
 /** Maximum entries held while one manifest response is built and serialized. */
@@ -499,7 +498,7 @@ function manifestJsonTooLarge(
   version: string,
   limit: number,
 ): Response {
-  const listing = `${publicDataBase(request, env, datasetId)}/${datasetId}/${encodeURIComponent(version)}/?format=json`;
+  const listing = `${publicDataBase(request, env)}/${datasetId}/${encodeURIComponent(version)}/?format=json`;
   return new Response(
     JSON.stringify({
       error: `This version has more than ${limit} files, which is more than manifest.json can list in one response. Enumerate it one directory at a time instead: ${listing} lists the top level, and each directory's URL with ?format=json lists that directory's own files and subdirectories.`,
@@ -1443,7 +1442,7 @@ async function fileOrIndexHandler(
       },
     });
     const lastSeenHref = lastSeen
-      ? `${publicDataBase(request, env, datasetId)}/${datasetId}/${encodeURIComponent(lastSeen.version)}/${encodeBidsPath(rawPath.replace(/^\/+/, ""))}`
+      ? `${publicDataBase(request, env)}/${datasetId}/${encodeURIComponent(lastSeen.version)}/${encodeBidsPath(rawPath.replace(/^\/+/, ""))}`
       : null;
     return fileNotFound({
       request,
