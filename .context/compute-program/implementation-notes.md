@@ -16,8 +16,8 @@ Those live in the gated docs page `admin/design/compute-gateway` and in secrets.
   Admin subgroups follow `src/commands/admin-repull.ts` (`new Command("repull")` with `.command(...)` children in sibling files),
   registered by `adminCommand.addCommand(...)` near the end of `src/commands/admin.ts`.
   Do not import `admin.ts` from a subgroup file (import cycle); shared plumbing is `src/lib/admin-command.ts`.
-- **Output.** Use `requireSignedIn(json)`, `failWith(...)`, `failMessage(...)` and `say(json)` from `src/lib/admin-command.ts`:
-  they exit 1 on failure and keep stdout pure JSON under `--json`.
+- **Output.** Use `requireSignedIn()`, `failWith(...)`, `failMessage(...)` and `say(json)` from `src/lib/admin-command.ts`:
+  they exit 1 on failure and keep stdout pure JSON under `--json`; the signed-out stop always writes to standard error.
   Wrap every network-derived string in `plain()` (`src/lib/terminal-text.ts`).
   Every command takes `--json`.
   Help text is a `const X_HELP` template with an "Exit codes:" block; examples show only under `--help-all` (`src/lib/help.ts`).
