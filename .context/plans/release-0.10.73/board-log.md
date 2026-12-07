@@ -16,6 +16,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T15:35-08:00 | D3: server-errors.ts and ADR 0151 amendment accepted (reason vocabulary); s3-manifest-unavailable gets its own response cap like d1; the API-host manifest route answers 503 on a credentials failure in this PR | lead |  |
 | 2026-12-07T15:37-08:00 | D3 r1 Critical accepted: the Worker lacks s3:ListBucket, so a missing key answers 403; a 403 that survives the signed retry stays absent (404) in this PR; only 5xx, network errors and a throwing fallback become unavailable (503). Supersedes the earlier ruling that the API-host manifest route answers 503 on a credentials 403. A 403 can mean unavailable only after the owner grants the Worker list on <id>/version/ (ADR 0141): owner question. | lead |  |
 | 2026-12-07T15:42-08:00 | T2: no repo-level MeSH replacement test needed (the helper's own test covers replacement); harness any-probe-failure replacement pending the review's judgment | lead |  |
+| 2026-12-07T15:48-08:00 | T2: harness any-probe-failure replacement kept (code reviewer: probe runs after the verdict, reset wipes the bucket, lasting failures still throw) | lead |  |
 
 ## Log
 
@@ -55,3 +56,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T15:38-08:00 | D3 r1 tests: 0 crit, 2 Important (second read untested; signed-fallback-failed untested), 1 suggestion; combined round sent with the 403 ruling |
 | 2026-12-07T15:41-08:00 | tick 15:41: T2 opened #2984 (report pending); D3 in round-1 fixes; nothing dispatchable (D4, M1 wait on D3; T3 on T2) |
 | 2026-12-07T15:42-08:00 | T2 #2984 verified (head 28d1c1b1e, typecheck clean, 4 files 94/0 under guard rerun by manager); panel started |
+| 2026-12-07T15:48-08:00 | T2 r1: tests clean; code 1 Important (reset hooks under bun's 5 s default vs 18 s recovery budget) + 2 suggestions; sent back |
