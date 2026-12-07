@@ -48,6 +48,7 @@ import {
   generateSandboxDataset,
   getSandboxDatasetSize,
 } from "../lib/sandbox.js";
+import { credentialsReceivedLine } from "../lib/upload/s3-copy-session.js";
 import { setVerbose } from "../lib/verbose.js";
 
 export const sandboxCommand = new Command("sandbox")
@@ -343,7 +344,7 @@ async function sandboxAction(): Promise<void> {
   let credsResponse: Awaited<ReturnType<typeof requestUploadCredentials>>;
   try {
     credsResponse = await requestUploadCredentials(datasetId);
-    credsSpinner.succeed("Upload credentials received");
+    credsSpinner.succeed(credentialsReceivedLine("Upload", credsResponse.credentials.expiration));
   } catch (error) {
     credsSpinner.fail("Could not get upload credentials");
     console.log(chalk.red(`  ${error instanceof Error ? error.message : "Unknown error"}`));
