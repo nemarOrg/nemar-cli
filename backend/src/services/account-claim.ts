@@ -23,11 +23,11 @@
 
 import {
   ACCOUNT_CLAIM_CODE_TTL_MINUTES,
-  ACCOUNT_CLAIM_EXHAUSTED_LIMIT,
   ACCOUNT_CLAIM_LOCK_HOURS,
   ACCOUNT_CLAIM_MAX_ATTEMPTS,
   ACCOUNT_CLAIM_PER_HOUR,
   ACCOUNT_CLAIM_PER_MINUTE,
+  ACCOUNT_CLAIM_WRONG_GUESSES_PER_DAY,
 } from "../../../shared/contract/account-claim.js";
 import type { Bindings } from "../types/bindings";
 import { generateAuthCode, hashAuthCode, maskEmail, nonProdCodeEchoAllowed } from "./auth-code";
@@ -223,30 +223,27 @@ export const CLAIM_TAKE_GUESS_SQL = `UPDATE account_claims SET attempts = attemp
 
 /**
  * Spend the code, once, and only while the guard holds. The guess that matched is handed back
- * (`attempts - 1`), so `attempts` counts wrong guesses only and a code spent on five of them is
- * told apart from one redeemed on its fifth try ({@link CLAIM_LOCK_SQL}). Binds: claim id, max
- * attempts, guard.
+ * (`attempts - 1`), so `attempts` counts wrong guesses only, which is what {@link CLAIM_LOCK_SQL}
+ * adds up. Binds: claim id, max attempts, guard.
  */
 export const CLAIM_CONSUME_SQL = `UPDATE account_claims SET used_at = datetime('now'), attempts = MAX(attempts - 1, 0)
  WHERE id = ? AND used_at IS NULL AND expires_at > datetime('now') AND attempts <= ?
    AND ${CLAIM_GUARD_SQL}`;
 
 /**
- * How many of the account's codes in the last {@link ACCOUNT_CLAIM_LOCK_HOURS} hours were spent on
- * wrong guesses. At {@link ACCOUNT_CLAIM_EXHAUSTED_LIMIT} the account is locked out of claims until
- * the window passes. Binds: user_id, max attempts.
+ * The wrong guesses the account's codes took, in total, in the last
+ * {@link ACCOUNT_CLAIM_LOCK_HOURS} hours, whether or not any one code ran out. At
+ * {@link ACCOUNT_CLAIM_WRONG_GUESSES_PER_DAY} the account is locked out of claims until the window
+ * passes. Binds: user_id.
  */
-export const CLAIM_LOCK_SQL = `SELECT COUNT(*) AS n FROM account_claims
- WHERE user_id = ? AND attempts >= ?
+export const CLAIM_LOCK_SQL = `SELECT COALESCE(SUM(attempts), 0) AS n FROM account_claims
+ WHERE user_id = ?
    AND created_at > datetime('now', '-${ACCOUNT_CLAIM_LOCK_HOURS} hours')`;
 
-/** Whether the account has spent too many codes on wrong guesses to be sent or redeem another. */
+/** Whether the account's codes took too many wrong guesses to be sent or redeem another. */
 export async function claimLocked(db: D1Database, userId: number): Promise<boolean> {
-  const row = await db
-    .prepare(CLAIM_LOCK_SQL)
-    .bind(userId, ACCOUNT_CLAIM_MAX_ATTEMPTS)
-    .first<{ n: number }>();
-  return (row?.n ?? 0) >= ACCOUNT_CLAIM_EXHAUSTED_LIMIT;
+  const row = await db.prepare(CLAIM_LOCK_SQL).bind(userId).first<{ n: number }>();
+  return (row?.n ?? 0) >= ACCOUNT_CLAIM_WRONG_GUESSES_PER_DAY;
 }
 
 /** Put a spent code back after the batch it was spent for failed. Binds: claim id. */

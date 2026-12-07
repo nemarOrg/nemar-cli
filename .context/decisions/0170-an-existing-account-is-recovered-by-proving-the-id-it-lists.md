@@ -31,7 +31,7 @@ Only `person` accounts of role member or admin are claimed; two live accounts li
 
 A completed claim adds the sign-in record, marks the iD proven, marks the inbox proven and moves a `pending` account to `verified` in the same statement (allowed by the ADR "A pending account cannot hold a verified email"), and signs the browser in; the account id, its status, its upload grant and its datasets are unchanged.
 Every write of the redemption, and of the attested rung, is conditional on the account being live, not revoked, still listing the iD, still at the address the code went to, still without a sign-in record, and still a claimable kind and role with no identity conflict, so a change between the code and its use writes nothing.
-The claim mail is production-only, fenced outside production to synthetic addresses (echoed, never sent), and limited to 1 a minute and 5 an hour per account behind the strict per-IP auth bucket; a guess is taken from the code before it is compared, and an account with three codes spent on wrong guesses in 24 hours is locked out of claims for the rest of that window.
+The claim mail is production-only, fenced outside production to synthetic addresses (echoed, never sent), and limited to 1 a minute and 5 an hour per account behind the strict per-IP auth bucket; a guess is taken from the code before it is compared, and an account with 15 wrong guesses in 24 hours, counted across all its codes (so asking for a new code does not reset the count), is locked out of claims for the rest of that window.
 Open claims are purged in the batch of the admin revocation and of the tombstone cascade; a key revocation and a role demotion are not callers, because a claim is not minted from a key.
 
 The amendments: under "One person, one account" a listed iD no longer dead-ends at a refusal, it is the way back into the one account; under the attestation ADR the promise that a later ORCID sign-in only adds the sign-in record now holds for a plain sign-in, not only for an explicit link.
@@ -67,7 +67,7 @@ The amendments: under "One person, one account" a listed iD no longer dead-ends 
                      ORDER BY a.id DESC LIMIT 1);
   ```
 - An account flagged `identity_conflict` (the duplicate that lost an identifier to another live account under "One person, one account") is never claimed; it goes to support.
-- Guesses at a code are capped beyond the per-code five: an account with three codes spent on wrong guesses in a day is sent and redeems no more codes until the day passes, and is pointed at support.
+- Guesses at a code are capped beyond the per-code five: an account with 15 wrong guesses in a day, in total across all its codes, is sent and redeems no more codes until the day passes, and is pointed at support; a new code asked for before one runs out does not reset the count.
 - The website must ship the claim page (`/auth/orcid/claim`) before the release that carries this, because the callback redirects to it.
 - A new mail kind exists, sent to one account the person's own sign-in selected, never by a predicate.
 

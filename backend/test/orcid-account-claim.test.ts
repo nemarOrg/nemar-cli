@@ -798,7 +798,7 @@ describe("guesses are capped across codes, and per code under parallel guessing"
       expect((await claimVerify(cookie, wrongFor(code))).status).toBe(401);
   }
 
-  test("three codes spent on wrong guesses in a day lock the account out of requests and verifies", async () => {
+  test("fifteen wrong guesses in a day (three codes run out) lock the account out of requests and verifies", async () => {
     const iD = await mintId();
     const id = seedAccount({ orcid: iD });
     const cb = await signInWithOrcid(iD);
@@ -826,6 +826,37 @@ describe("guesses are capped across codes, and per code under parallel guessing"
       [id],
     );
     expect((await claimRequest(cookie)).status).toBe(200);
+  });
+
+  test("four wrong guesses on each of four codes lock the account too: a new code does not reset the count", async () => {
+    const iD = await mintId();
+    const id = seedAccount({ orcid: iD });
+    const cookie = pendingCookieOf(await signInWithOrcid(iD)) as string;
+    for (let c = 0; c < 4; c++) {
+      const code = await nextCode(cookie, id);
+      for (let i = 0; i < 4; i++) {
+        const res = await claimVerify(cookie, wrongFor(code));
+        // The sixteenth guess would be refused; fifteen are taken here before the lock.
+        if (c * 4 + i < 15) expect(res.status).toBe(401);
+        else expect(res.status).toBe(429);
+      }
+    }
+    expect(
+      count("SELECT COUNT(*) AS n FROM account_claims WHERE user_id = ? AND attempts >= 5", id),
+    ).toBe(0);
+    db.run(
+      "UPDATE account_claims SET created_at = datetime(created_at, '-2 minutes') WHERE user_id = ?",
+      [id],
+    );
+    const req = await claimRequest(cookie);
+    expect(req.status).toBe(429);
+    expect(accountClaimRefusalSchema.parse(await req.json())).toMatchObject({
+      error: "claim_locked",
+      message: ACCOUNT_COPY["claim.contact_support"],
+    });
+    const ver = await claimVerify(cookie, "123456");
+    expect(ver.status).toBe(429);
+    expect(accountClaimRefusalSchema.parse(await ver.json()).error).toBe("claim_locked");
   });
 
   test("a code redeemed on its fifth guess is not counted as spent", async () => {

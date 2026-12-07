@@ -30,12 +30,13 @@ export const ACCOUNT_CLAIM_CODE_TTL_MINUTES = 10;
 export const ACCOUNT_CLAIM_PER_MINUTE = 1;
 export const ACCOUNT_CLAIM_PER_HOUR = 5;
 /**
- * The cumulative cap on guesses: an account with this many claim codes spent on wrong guesses
- * (each {@link ACCOUNT_CLAIM_MAX_ATTEMPTS} of them) within {@link ACCOUNT_CLAIM_LOCK_HOURS} hours
- * is sent no more codes and redeems none until the window passes (`claim_locked`): 15 guesses a
- * day against a million codes, where the hourly limit alone would allow hundreds.
+ * The cumulative cap on guesses: an account whose claim codes took this many wrong guesses in
+ * total, across every code, within {@link ACCOUNT_CLAIM_LOCK_HOURS} hours is sent no more codes and
+ * redeems none until the window passes (`claim_locked`): 15 guesses a day against a million codes,
+ * where the hourly limit alone would allow hundreds. Counted per guess, not per spent code, so
+ * asking for a new code before the fifth wrong guess does not reset anything.
  */
-export const ACCOUNT_CLAIM_EXHAUSTED_LIMIT = 3;
+export const ACCOUNT_CLAIM_WRONG_GUESSES_PER_DAY = 15;
 export const ACCOUNT_CLAIM_LOCK_HOURS = 24;
 
 /**
@@ -54,7 +55,7 @@ export const ACCOUNT_CLAIM_LOCK_HOURS = 24;
  * - `code_incorrect`: the code did not match; `attempts_left` says how many guesses remain.
  * - `claim_too_many`: the account was sent a code in the last minute, or five in the last hour.
  * - `claim_send_failed`: the mail could not be sent; nothing was stored.
- * - `claim_locked`: the account spent too many codes on wrong guesses in the last day; support.
+ * - `claim_locked`: the account's codes took too many wrong guesses in the last day; support.
  * - `orcid_in_use`: another account took the iD while the claim was being finished.
  */
 export const accountClaimErrorCodeSchema = z.enum([
