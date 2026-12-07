@@ -60,14 +60,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| D1 | [Fence the S3 endpoint override 1987](cards/D1.md) | - | implement | none | claude-worker | todo | - | - | - | - | 4h | dispatch first |
+| D1 | [Fence the S3 endpoint override 1987](cards/D1.md) | - | implement | none | claude-worker | active | - | - | - | 2026-12-07T14:06 | 4h | dispatch first |
 | D2 | [listing_url that works 1785](cards/D2.md) | - | implement | none | claude-worker | todo | D1 | - | - | - | 2h | after D1 (data.ts) |
 | D3 | [503 for an unavailable store 1507](cards/D3.md) | - | hard | none | claude-worker | todo | D2 | - | - | - | 8h | after D2 |
 | D4 | [Exposed headers 2401](cards/D4.md) | - | implement | none | claude-worker | todo | D3 | - | - | - | 3h | after D3 |
 | D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | todo | D4 | - | - | - | 1.5d | advisor consult first |
 | M1 | [metadata.json edge cache 520](cards/M1.md) | - | simple | none | claude-worker | todo | D3 | - | - | - | 1h | after D3 |
-| P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | todo | - | - | - | - | 1h | dispatch first |
-| T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | todo | - | - | - | - | 4h | dispatch first |
+| P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | active | - | - | - | 2026-12-07T14:06 | 1h | dispatch first |
+| T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | active | - | - | - | 2026-12-07T14:06 | 4h | dispatch first |
 | T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | todo | T1 | - | - | - | 4h | after T1 (guard allowlist) |
 | E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | todo | - | - | - | - | 2h | PR targets dev |
 | DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | todo | D2,D3,D4,D5,M1 | - | - | - | 3h | docs repo; merges with release |
@@ -91,3 +91,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-D1 Opus-medium | implementer | claude-worker |  | D1 Opus-medium | 2026-12-07T14:06 | running |
 | impl-P1 Opus-medium | implementer | claude-worker |  | P1 Opus-medium | 2026-12-07T14:06 | running |
 | impl-T1 Haiku-max | implementer | claude-worker |  | T1 Haiku-max | 2026-12-07T14:06 | running |
+| impl-D1 | implementer | claude-worker | Opus medium | D1 | 2026-12-07T14:06 | running |
+| impl-P1 | implementer | claude-worker | Opus medium | P1 | 2026-12-07T14:06 | running |
+| impl-T1 | implementer | claude-worker | Haiku max | T1 | 2026-12-07T14:06 | running |
