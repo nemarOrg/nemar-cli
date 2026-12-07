@@ -1114,8 +1114,8 @@ async function fetchPrivateDatasetCreds(
     return toS3Credentials(creds.credentials);
   } catch (error) {
     spinner.fail("Failed to get download credentials");
-    console.log(chalk.red(`  ${(error as Error).message}`));
-    console.log(
+    console.error(chalk.red(`  ${(error as Error).message}`));
+    console.error(
       chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
     );
     process.exit(1);
@@ -2720,12 +2720,7 @@ Examples:
       process.exit(1);
     }
 
-    if (options.mine && !isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      console.log("Run 'nemar auth login' to see your datasets");
-      markReportedExit();
-      process.exit(1);
-    }
+    if (options.mine) requireAuth();
 
     validateLicenseTiersOrExit(options.license);
     // Epic #1144 phase 4 (#1148), D3: every facet range/enum is parsed and
@@ -5547,8 +5542,8 @@ async function cloneViaDataHost(
 
   const apiKey = getConfig().apiKey;
   if (!apiKey) {
-    console.log(chalk.red("Error: Reading from a data host needs your NEMAR API key."));
-    console.log(chalk.dim("  Run 'nemar auth login' first."));
+    console.error(chalk.red("Error: Reading from a data host needs your NEMAR API key."));
+    console.error(chalk.dim("  Run 'nemar auth login' first."));
     process.exit(1);
   }
   for (const entry of rejectedDataHostEntries()) {
@@ -5568,12 +5563,12 @@ async function cloneViaDataHost(
   if (!lookup.found) {
     spinner.stop();
     for (const host of lookup.refused) {
-      console.log(chalk.yellow(`  ${host} did not accept your API key. Run 'nemar auth login'.`));
+      console.error(chalk.yellow(`  ${host} did not accept your API key. Run 'nemar auth login'.`));
     }
     for (const { origin, detail } of lookup.unreachable) {
-      console.log(chalk.yellow(`  Could not get an answer from ${origin} (${detail}).`));
+      console.error(chalk.yellow(`  Could not get an answer from ${origin} (${detail}).`));
     }
-    if (only) console.log(chalk.red(`Error: Dataset ${datasetId} not found on ${only}`));
+    if (only) console.error(chalk.red(`Error: Dataset ${datasetId} not found on ${only}`));
     return false;
   }
   const { origin, name } = lookup.found;
@@ -5725,8 +5720,8 @@ Examples:
         (error.statusCode === 401 || error.statusCode === 403)
       ) {
         spinner.fail("Not authorized");
-        console.log(chalk.red(`Error: Not authorized to access dataset ${datasetId}`));
-        console.log(chalk.dim("  Run 'nemar auth login' to authenticate."));
+        console.error(chalk.red(`Error: Not authorized to access dataset ${datasetId}`));
+        console.error(chalk.dim("  Run 'nemar auth login' to authenticate."));
       } else if (error instanceof ApiError) {
         spinner.fail("Failed to resolve dataset");
         console.log(chalk.red(`Error: ${error.message}`));
@@ -5853,8 +5848,8 @@ Examples:
     const dataHostClone = await detectDataHostClone(cwd);
     if (dataHostClone) {
       if (!isAuthenticated()) {
-        console.log(chalk.red("Error: This dataset is on an authenticated data host."));
-        console.log(chalk.dim("Run 'nemar auth login' first."));
+        console.error(chalk.red("Error: This dataset is on an authenticated data host."));
+        console.error(chalk.dim("Run 'nemar auth login' first."));
         process.exit(1);
       }
       if (!(await declaresNemarRemote(cwd))) {
@@ -5889,8 +5884,8 @@ Examples:
         // silencing them produced cryptic git-annex errors instead of "run nemar auth login".
         if (err instanceof ApiError && err.statusCode !== 0) {
           if (err.statusCode === 401 || err.statusCode === 403) {
-            console.log(chalk.red(`✖ ${err.message}`));
-            console.log(chalk.dim("  Run 'nemar auth login' or 'nemar auth regenerate-key'."));
+            console.error(chalk.red(`✖ ${err.message}`));
+            console.error(chalk.dim("  Run 'nemar auth login' or 'nemar auth regenerate-key'."));
             process.exit(1);
           }
           throw err;
@@ -5946,8 +5941,8 @@ Examples:
 
       if (dsInfo && dsInfo.visibility !== "public") {
         if (!isAuthenticated()) {
-          console.log(chalk.red("Error: This is a private dataset. Authentication required."));
-          console.log(chalk.dim("Run 'nemar auth login' first."));
+          console.error(chalk.red("Error: This is a private dataset. Authentication required."));
+          console.error(chalk.dim("Run 'nemar auth login' first."));
           process.exit(1);
         }
         const credSpinner = ora("Requesting download credentials...").start();
@@ -5956,8 +5951,8 @@ Examples:
           credSpinner.succeed(credentialsReceivedLine("Download", getCreds.credentials.expiration));
         } catch (error) {
           credSpinner.fail("Failed to get download credentials");
-          console.log(chalk.red(`  ${(error as Error).message}`));
-          console.log(
+          console.error(chalk.red(`  ${(error as Error).message}`));
+          console.error(
             chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
           );
           process.exit(1);

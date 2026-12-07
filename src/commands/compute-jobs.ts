@@ -156,7 +156,7 @@ export const logsCommand = new Command("logs")
         return;
       }
     }
-    if (!requireSignedIn(o.json)) return;
+    if (!requireSignedIn()) return;
     try {
       // Without --tail no tail_bytes is sent: the answer is the beginning, as before #2094.
       const log = await getComputeLogs(job, tail === undefined ? undefined : COMPUTE_LOG_MAX_BYTES);
@@ -252,7 +252,7 @@ export const resultsCommand = new Command("results")
     ) => {
       const job = checkedJob(raw);
       if (job === null) return;
-      if (!requireSignedIn(o.json)) return;
+      if (!requireSignedIn()) return;
       let results: ComputeResultsResponse;
       try {
         results = await fetchAllResults(job, o.renew === true);
@@ -349,7 +349,7 @@ export const cancelCommand = new Command("cancel")
         return;
       }
     }
-    if (!requireSignedIn(o.json)) return;
+    if (!requireSignedIn()) return;
     if (o.yes !== true) {
       const { confirmed } = await inquirer.prompt<{ confirmed: boolean }>([
         { type: "confirm", name: "confirmed", message: `Cancel job ${job}?`, default: false },

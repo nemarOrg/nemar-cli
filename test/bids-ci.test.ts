@@ -127,11 +127,12 @@ describe("bids-ci - help output", () => {
 describe("bids-ci - auth requirements", () => {
   test("dataset ci requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout, exitCode } = await runCli(["dataset", "ci", "nm000104"], {
+    const { stdout, stderr, exitCode } = await runCli(["dataset", "ci", "nm000104"], {
       configDir: ctx.configDir,
     });
     expect(exitCode).toBe(1);
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("dataset ci without dataset-id fails outside dataset dir", async () => {

@@ -87,7 +87,7 @@ const listCommand = new Command("list")
   .addHelpText("after", LIST_HELP)
   .action(async (o: { state?: string; limit?: string; after?: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (o.state !== undefined && !(LISTED_STATES as readonly string[]).includes(o.state)) {
       failMessage(`"${o.state}" is not a state to list (${LISTED_STATES.join(", ")}).`, {
         json,
@@ -249,7 +249,7 @@ function decisionCommand(decision: ComputeAccessDecision): Command {
         o: { id?: string; reason?: string; notice?: string; json?: boolean },
       ) => {
         const json = o.json === true;
-        if (!requireSignedIn(json)) return;
+        if (!requireSignedIn()) return;
         if ((username === undefined) === (o.id === undefined)) {
           failMessage("Name the account with exactly one of <username> and --id <n>.", {
             json,

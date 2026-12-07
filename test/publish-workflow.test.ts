@@ -93,47 +93,62 @@ describe("publish workflow - help output", () => {
 describe("publish workflow - auth requirements", () => {
   test("dataset publish request requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout, exitCode } = await runCli(["dataset", "publish", "request", "nm000104"], ctx);
+    const { stdout, stderr, exitCode } = await runCli(
+      ["dataset", "publish", "request", "nm000104"],
+      ctx,
+    );
     expect(exitCode).toBe(1);
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("dataset publish status requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout, exitCode } = await runCli(["dataset", "publish", "status", "nm000104"], ctx);
+    const { stdout, stderr, exitCode } = await runCli(
+      ["dataset", "publish", "status", "nm000104"],
+      ctx,
+    );
     expect(exitCode).toBe(1);
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("dataset publish resend requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout, exitCode } = await runCli(["dataset", "publish", "resend", "nm000104"], ctx);
+    const { stdout, stderr, exitCode } = await runCli(
+      ["dataset", "publish", "resend", "nm000104"],
+      ctx,
+    );
     expect(exitCode).toBe(1);
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("admin dataset publish list requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout } = await runCli(["admin", "dataset", "publish", "list"], ctx);
-    expect(stdout).toContain("Not authenticated");
+    const { stdout, stderr } = await runCli(["admin", "dataset", "publish", "list"], ctx);
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("admin dataset publish deny requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout } = await runCli(
+    const { stdout, stderr } = await runCli(
       ["admin", "dataset", "publish", "deny", "nm000104", "-r", "test", "-y"],
       ctx,
     );
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("admin dataset publish approve requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout } = await runCli(
+    const { stdout, stderr } = await runCli(
       ["admin", "dataset", "publish", "approve", "nm000104", "-y"],
       ctx,
     );
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 });
 

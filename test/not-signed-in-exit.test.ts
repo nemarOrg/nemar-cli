@@ -5,8 +5,9 @@
  * script could not tell "did nothing" from "done". Each row below runs the real entry point
  * (`bun run src/index.ts ...`) with an environment built from nothing and an empty configuration
  * directory, against a `Bun.serve` stand-in that records every request. What is asserted is what
- * a shell sees: exit 1, the sentence, no bug-report hint (the sentence already says what to do),
- * and no request other than the notices read every command starts with.
+ * a shell sees: exit 1, the sentence on standard error with standard output empty in every mode
+ * (#2923), no bug-report hint (the sentence already says what to do), and no request other than
+ * the notices read every command starts with.
  *
  * The notices read doubles as the positive control: a run that did not reach the stand-in at all
  * would also show "no other request", so each row requires that one read to have arrived.
@@ -17,7 +18,13 @@
  *
  * Mutation checks: restore the old body of `requireAuth` in `src/commands/admin.ts` (the users,
  * dataset and rework rows exit 0); drop `process.exitCode = 1` from `requireSignedIn` (those rows
- * and every other row exit 0, since no call site sets an exit code of its own); drop `markReportedExit()` there (the hint appears).
+ * and every other row exit 0, since no call site sets an exit code of its own); drop `markReportedExit()` there (the hint appears);
+ * write the sentence with `console.log` there again (every helper row fails on standard output).
+ * For #2968: write any one line of the `auth profile` stop with `console.log` again (its row
+ * fails; the `nemar dataset` stops are in test/not-signed-in-dataset-cli.test.ts, which needs
+ * git-annex); give `report` in `src/lib/admin-command.ts` the caller's sink for
+ * `NotAuthenticatedError` too (the two client rows fail, the control passes); drop the
+ * `requireSignedIn()` line from `run` in `src/commands/admin-mail.ts` (the mail row fails).
  *
  * CI TIER: process. It spawns the CLI and listens on a loopback port.
  */
@@ -85,7 +92,7 @@ beforeEach(() => {
   mkdirSync(configDir);
 });
 
-async function run(args: string[], over: Record<string, string> = {}) {
+async function run(args: string[], over: Record<string, string> = {}, cwd = REPO_ROOT) {
   // Built from nothing: no inherited key, API address or debug switch can sign the child in or
   // send it anywhere but the stand-in.
   const env: Record<string, string> = {
@@ -101,7 +108,7 @@ async function run(args: string[], over: Record<string, string> = {}) {
   };
   const proc = spawn({
     cmd: [process.execPath, "run", CLI_ENTRY, ...args],
-    cwd: REPO_ROOT,
+    cwd,
     env,
     stdin: "ignore",
     stdout: "pipe",
@@ -115,68 +122,83 @@ async function run(args: string[], over: Record<string, string> = {}) {
   return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), exitCode };
 }
 
-interface Row {
-  args: string[];
-  /** Where the sentence goes: standard error under `--json`, and for `admin docs`. */
-  stream: "stdout" | "stderr";
+/** A stored account with a dummy key; the stand-in answers anything it does not know with a 500. */
+function signIn(): void {
+  writeFileSync(
+    join(configDir, "config.json"),
+    JSON.stringify({
+      activeAccount: "trainee",
+      accounts: {
+        trainee: { apiKey: "not-a-real-key", username: "trainee", githubUsername: "trainee" },
+      },
+    }),
+  );
 }
 
 /**
- * At least one command per group. The last block is the commands that say the sentence in words
- * of their own: they exit 1 and print no hint too.
+ * At least one command per group, each with standard output empty (#2923). The last block is the
+ * commands that stop on a path of their own, or did before they called the helper: they exit 1,
+ * on standard error, and print no hint too.
  */
-const SIGNED_OUT: readonly Row[] = [
-  { args: ["admin", "users"], stream: "stdout" },
-  { args: ["admin", "users", "show", "nobody"], stream: "stdout" },
-  { args: ["admin", "dataset", "ci", "check", DATASET], stream: "stdout" },
-  { args: ["admin", "dataset", "unpublish", DATASET, "--yes"], stream: "stdout" },
-  { args: ["admin", "rework", "revert", DATASET, "--list"], stream: "stdout" },
-  { args: ["admin", "pr-reviews", "list"], stream: "stdout" },
-  { args: ["admin", "pr-reviews", "list", "--json"], stream: "stderr" },
-  { args: ["admin", "pr-reviews", "show", DATASET, "1", "--json"], stream: "stderr" },
-  { args: ["admin", "notice", "list"], stream: "stdout" },
-  { args: ["admin", "notice", "set", "--message", "x"], stream: "stdout" },
-  { args: ["admin", "notice", "clear", "1", "--yes"], stream: "stdout" },
-  { args: ["admin", "users", "email-preferences", "show"], stream: "stdout" },
-  { args: ["admin", "users", "email-preferences", "update", "--news", "true"], stream: "stdout" },
-  { args: ["admin", "fleet", "drift"], stream: "stdout" },
-  { args: ["admin", "fleet", "drift", "--json"], stream: "stderr" },
-  { args: ["admin", "fleet", "enforce", DATASET], stream: "stdout" },
-  { args: ["admin", "fleet", "revalidate", DATASET], stream: "stdout" },
-  { args: ["admin", "notify", "--status", "1"], stream: "stdout" },
-  { args: ["admin", "notify", "--status", "1", "--json"], stream: "stderr" },
-  { args: ["auth", "setup-ssh"], stream: "stdout" },
-  { args: ["sandbox"], stream: "stdout" },
-  { args: ["sandbox", "status"], stream: "stdout" },
-  { args: ["sandbox", "reset", "--yes"], stream: "stdout" },
+const SIGNED_OUT: readonly string[][] = [
+  ["admin", "users"],
+  ["admin", "users", "show", "nobody"],
+  ["admin", "dataset", "ci", "check", DATASET],
+  ["admin", "dataset", "unpublish", DATASET, "--yes"],
+  ["admin", "rework", "revert", DATASET, "--list"],
+  ["admin", "pr-reviews", "list"],
+  ["admin", "pr-reviews", "list", "--json"],
+  ["admin", "pr-reviews", "show", DATASET, "1", "--json"],
+  ["admin", "notice", "list"],
+  ["admin", "notice", "set", "--message", "x"],
+  ["admin", "notice", "clear", "1", "--yes"],
+  ["admin", "users", "email-preferences", "show"],
+  ["admin", "users", "email-preferences", "update", "--news", "true"],
+  ["admin", "fleet", "drift"],
+  ["admin", "fleet", "drift", "--json"],
+  ["admin", "fleet", "enforce", DATASET],
+  ["admin", "fleet", "revalidate", DATASET],
+  ["admin", "notify", "--status", "1"],
+  ["admin", "notify", "--status", "1", "--json"],
+  ["auth", "setup-ssh"],
+  ["sandbox"],
+  ["sandbox", "status"],
+  ["sandbox", "reset", "--yes"],
   // Words of their own, exit 1, no hint.
-  { args: ["admin", "docs", "admin/operations/systems-inventory"], stream: "stderr" },
-  { args: ["admin", "import", "held"], stream: "stdout" },
-  { args: ["admin", "import", "held", "--json"], stream: "stderr" },
-  { args: ["admin", "import", "metrics", "--json"], stream: "stderr" },
-  { args: ["admin", "repull", "upstream-status", "--json"], stream: "stderr" },
-  { args: ["dataset", "list", "--mine"], stream: "stdout" },
-  { args: ["dataset", "collaborators", DATASET], stream: "stdout" },
-  { args: ["auth", "keys", "list"], stream: "stdout" },
-  { args: ["auth", "keys", "create", "laptop"], stream: "stdout" },
-  { args: ["auth", "keys", "revoke", "current"], stream: "stdout" },
-  {
-    args: ["auth", "request-upload-access", "--why", "A reason of twenty characters or more"],
-    stream: "stdout",
-  },
-  { args: ["auth", "profile", "set-email", "nobody@example.invalid"], stream: "stdout" },
+  ["admin", "docs", "admin/operations/systems-inventory"],
+  ["admin", "import", "held"],
+  ["admin", "import", "held", "--json"],
+  ["admin", "import", "metrics", "--json"],
+  ["admin", "repull", "upstream-status", "--json"],
+  ["dataset", "list", "--mine"],
+  ["dataset", "collaborators", DATASET],
+  ["dataset", "collaborators", DATASET, "--json"],
+  ["auth", "keys", "list"],
+  ["auth", "keys", "create", "laptop"],
+  ["auth", "keys", "revoke", "current"],
+  ["auth", "request-upload-access", "--why", "A reason of twenty characters or more"],
+  ["auth", "profile", "set-email", "nobody@example.invalid"],
 ];
 
+/** Commands whose own heading is on standard output before they ask who is signed in. */
+const PRINTS_A_HEADING = new Set(["sandbox"]);
+
 describe("nobody is signed in", () => {
-  for (const { args, stream } of SIGNED_OUT) {
-    test(`nemar ${args.join(" ")} says so, exits 1 and sends nothing`, async () => {
+  for (const args of SIGNED_OUT) {
+    test(`nemar ${args.join(" ")} says so on standard error, exits 1 and sends nothing`, async () => {
       const r = await run(args);
       expect(r.exitCode).toBe(1);
-      expect(r[stream]).toContain("Not authenticated");
-      expect(`${r.stdout}\n${r.stderr}`).toContain("nemar auth login");
-      expect(`${r.stdout}\n${r.stderr}`).not.toContain(BUG_HINT);
-      // Under --json, standard output stays empty so a parser never reads half a sentence.
-      if (args.includes("--json")) expect(r.stdout).toBe("");
+      // Standard error in every mode, not only under --json: `nemar ... > file` must not write
+      // the sentence into the file, and a parser never reads half a sentence (#2923).
+      expect(r.stderr).toContain("Not authenticated");
+      expect(r.stderr).toContain("nemar auth login");
+      expect(r.stderr).not.toContain(BUG_HINT);
+      if (PRINTS_A_HEADING.has(args.join(" "))) {
+        expect(r.stdout).not.toContain("Not authenticated");
+        expect(r.stdout).not.toContain("nemar auth login");
+      } else {
+        expect(r.stdout).toBe("");
+      }
       // Exactly the notices read: it proves the child reached the stand-in, and nothing else did.
       expect(requests).toEqual([NOTICES_READ]);
     });
@@ -287,19 +309,6 @@ describe("nemar sandbox when the GitHub CLI is not signed in", () => {
     return dir;
   }
 
-  /** A stored account with a dummy key; the stand-in answers its status read with a 500. */
-  function signIn(): void {
-    writeFileSync(
-      join(configDir, "config.json"),
-      JSON.stringify({
-        activeAccount: "trainee",
-        accounts: {
-          trainee: { apiKey: "not-a-real-key", username: "trainee", githubUsername: "trainee" },
-        },
-      }),
-    );
-  }
-
   const expectStoppedAtExit1 = (r: Awaited<ReturnType<typeof run>>): void => {
     const all = `${r.stdout}\n${r.stderr}`;
     expect(r.exitCode).toBe(1);
@@ -329,5 +338,126 @@ describe("nemar sandbox when the GitHub CLI is not signed in", () => {
     const r = await run(["sandbox"], { PATH: toolDir("tools-no-gh") });
     expect(`${r.stdout}\n${r.stderr}`).toContain("GitHub authentication not configured");
     expectStoppedAtExit1(r);
+  });
+});
+
+/**
+ * `nemar admin mail` keeps its JSON object under `--json` (the jsonCommands rows above), and
+ * without it says the shared check's two lines rather than a one-line wording of its own (#2968).
+ */
+describe("nemar admin mail signed out", () => {
+  test("says the shared check's two lines on standard error and exits 1", async () => {
+    const r = await run(["admin", "mail", "list"]);
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr.trim()).toBe("Error: Not authenticated\n  Run 'nemar auth login' first");
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+
+  test("with --json keeps the group's JSON object on standard error and exits 1", async () => {
+    const r = await run(["admin", "mail", "list", "--json"]);
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(JSON.parse(r.stderr.trim())).toEqual({
+      error: "Not authenticated. Run 'nemar auth login' first.",
+      code: "not_authenticated",
+    });
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+});
+
+/**
+ * `nemar auth profile` signed out answers with exit 0, as before; its sentence goes to standard
+ * error like every other signed-out stop (#2968).
+ */
+describe("nemar auth profile", () => {
+  test("says nobody is signed in on standard error and keeps exit 0", async () => {
+    const r = await run(["auth", "profile"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).not.toContain("Not authenticated");
+    expect(r.stdout).not.toContain("nemar auth login");
+    expect(r.stderr).toContain("Not authenticated");
+    expect(r.stderr).toContain("nemar auth login");
+    expect(r.stderr).not.toContain(BUG_HINT);
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+});
+
+/**
+ * The client's own refusal: a route that needs a key and none stored throws before anything is
+ * sent. Every command today asks the shared check first, so none reaches the shared error report
+ * with it; this runs the real client and the real report in a child process, as a command that
+ * forgot its check would, and reads both streams. The sentence and its hint go to standard error
+ * for `failWith` (exit 1) and `handleCommandError` (exit unchanged, 0); any other error keeps its
+ * stream, which the last row proves with a 404.
+ */
+describe("the client's not-authenticated refusal reaching the shared error report", () => {
+  const SCRIPT = `
+import ora from "ora";
+import { request } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "api", "client.ts"))};
+import { ApiError } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "api", "errors.ts"))};
+import { failWith, handleCommandError } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "admin-command.ts"))};
+const mode = process.argv[2];
+let error: unknown = new ApiError(404, "Some other refusal");
+if (mode !== "other") {
+  try {
+    await request("/anything", {}, true);
+  } catch (caught) {
+    error = caught;
+  }
+}
+const hints = { 401: "Sign in again with nemar auth login", 404: "A hint of its own" };
+if (mode === "handle") handleCommandError(error, ora().start(), "x", hints);
+else failWith(error, null, "x", hints, { json: false });
+`;
+
+  async function report(mode: "fail" | "handle" | "other") {
+    const file = join(scratch, "report.ts");
+    writeFileSync(file, SCRIPT);
+    const proc = spawn({
+      cmd: [process.execPath, "run", file, mode],
+      cwd: REPO_ROOT,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: join(scratch, "home"),
+        NEMAR_CONFIG_DIR: configDir,
+        [API_URL_OVERRIDE_ENV]: `http://127.0.0.1:${server.port}`,
+        NO_COLOR: "1",
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), exitCode };
+  }
+
+  test("failWith writes it to standard error and exits 1", async () => {
+    const r = await report("fail");
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("Not authenticated. Run 'nemar auth login' first.");
+    expect(r.stderr).toContain("Sign in again with nemar auth login");
+    expect(requests).toEqual([]);
+  });
+
+  test("handleCommandError writes it to standard error and keeps exit 0", async () => {
+    const r = await report("handle");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("Not authenticated. Run 'nemar auth login' first.");
+    expect(r.stderr).toContain("Sign in again with nemar auth login");
+    expect(requests).toEqual([]);
+  });
+
+  test("any other error keeps standard output (control)", async () => {
+    const r = await report("other");
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toContain("Some other refusal");
+    expect(r.stdout).toContain("A hint of its own");
   });
 });

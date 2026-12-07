@@ -1779,14 +1779,7 @@ const requestUploadAccessCmd = authCommand
     // 401: this is an action, not a query, so it exits non-zero, and a script
     // must not see "Submitting upload access request..." for a request that was
     // never going to be sent.
-    if (!isAuthenticated()) {
-      console.log(chalk.yellow("Not authenticated"));
-      console.log();
-      console.log("  Run 'nemar auth login' to authenticate");
-      process.exitCode = 1;
-      markReportedExit();
-      return;
-    }
+    if (!requireSignedIn()) return;
 
     let why = (options.why ?? "").trim();
     if (!why) {
@@ -1852,14 +1845,7 @@ export function formatKeyRow(key: ApiKeySummary): string {
 
 /** `nemar auth keys` (also the group's default action -- no subcommand). */
 export async function keysListAction(): Promise<void> {
-  if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
-    process.exitCode = 1;
-    markReportedExit();
-    return;
-  }
+  if (!requireSignedIn()) return;
   const spinner = ora("Fetching keys...").start();
   try {
     const { keys } = await listApiKeys();
@@ -1877,14 +1863,7 @@ export async function keysListAction(): Promise<void> {
 /** `nemar auth keys create <name>`: the paste-key fallback for a machine
  *  that cannot run the device flow's browser half. */
 export async function keysCreateAction(name: string): Promise<void> {
-  if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
-    process.exitCode = 1;
-    markReportedExit();
-    return;
-  }
+  if (!requireSignedIn()) return;
   const spinner = ora(`Creating key "${name}"...`).start();
   try {
     const result = await createApiKey(name);
@@ -1918,14 +1897,7 @@ export function parseKeyRevokeTarget(raw: string): KeyRevokeTarget {
 
 /** `nemar auth keys revoke <id|current>`. */
 export async function keysRevokeAction(target: KeyRevokeTarget): Promise<void> {
-  if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
-    process.exitCode = 1;
-    markReportedExit();
-    return;
-  }
+  if (!requireSignedIn()) return;
   const spinner = ora(
     target === "current" ? "Revoking this machine's key..." : `Revoking key ${target}...`,
   ).start();
@@ -2162,9 +2134,10 @@ function verifiedMark(flag: boolean | undefined): string {
  */
 export async function profileAction(): Promise<void> {
   if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
+    // Standard error, like every signed-out stop (#2968); the exit code stays 0.
+    console.error(chalk.yellow("Not authenticated"));
+    console.error();
+    console.error("  Run 'nemar auth login' to authenticate");
     return;
   }
 
@@ -2314,13 +2287,7 @@ const SETTINGS_HINT = "Also changeable in Settings on https://nemar.org/settings
  * profile` itself is a query and exits 0).
  */
 function requireAuthenticatedForChange(): boolean {
-  if (isAuthenticated()) return true;
-  console.log(chalk.yellow("Not authenticated"));
-  console.log();
-  console.log("  Run 'nemar auth login' to authenticate");
-  process.exitCode = 1;
-  markReportedExit();
-  return false;
+  return requireSignedIn();
 }
 
 /**

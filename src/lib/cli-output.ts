@@ -18,12 +18,12 @@ import { recordStep } from "./debug-log.js";
 import type { GetDataResult } from "./git-annex/transfer.js";
 
 /**
- * Exit 1 unless the active account has an API key. The words, and where they go under `--json`,
+ * Exit 1 unless the active account has an API key. The words, and their stream (standard error),
  * are `requireSignedIn`'s, the one place the CLI says nobody is signed in; this guard only adds
- * the immediate exit its callers rely on. A command with `--json` passes its flag.
+ * the immediate exit its callers rely on.
  */
-export function requireAuth(json?: boolean): void {
-  if (!requireSignedIn(json)) process.exit(1);
+export function requireAuth(): void {
+  if (!requireSignedIn()) process.exit(1);
 }
 
 /**
@@ -39,6 +39,21 @@ export function printStepFailure(spinner: Ora, title: string, detail: unknown): 
   // Feeds the "failing step" line of the --debug diagnostic bundle (#1256).
   // No-op when --debug is off.
   recordStep(title);
+}
+
+/**
+ * Report a push whose current branch reached GitHub while the git-annex branch was refused
+ * (`pushToGitHub`'s `warning`) as the failure it is: without that branch no clone can find the
+ * data. `rerun` says how the calling command recovers; the rest of the wording is shared by
+ * `nemar dataset upload` and `nemar sandbox`, so it is said once, here.
+ */
+export function printAnnexBranchRefused(spinner: Ora, warning: string, rerun: string): void {
+  printStepFailure(spinner, "Main branch pushed, but the git-annex branch was not", warning);
+  console.log(
+    chalk.yellow(
+      `  The S3 copies are not recorded on GitHub yet, so a clone cannot get this data. ${rerun} Do not push the git-annex branch by hand.`,
+    ),
+  );
 }
 
 /**

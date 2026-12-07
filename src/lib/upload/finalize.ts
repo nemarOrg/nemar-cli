@@ -20,7 +20,7 @@ import {
 import { addCi } from "../api/admin.js";
 import type { NemarMetadataPayload } from "../api/datasets.js";
 import { ApiError, errorDetail } from "../api/errors.js";
-import { printStepFailure } from "../cli-output.js";
+import { printAnnexBranchRefused, printStepFailure } from "../cli-output.js";
 import { updateLastUpload } from "../dataset-config.js";
 import { displayNames } from "../display-name.js";
 import { type SkipContentCheckEntry, pushToGitHub, saveDataset } from "../git-annex/clone-push.js";
@@ -392,15 +392,10 @@ export async function pushMetadata(
     // Main moved but the git-annex branch did not: the step is not done, so it is not stamped.
     if (githubPushResult.warning) {
       writeUploadProgress(absolutePath, progress);
-      printStepFailure(
+      printAnnexBranchRefused(
         spinner,
-        "Main branch pushed, but the git-annex branch was not",
         githubPushResult.warning,
-      );
-      console.log(
-        chalk.yellow(
-          "  The S3 copies are not recorded on GitHub yet, so a clone cannot get this data. Re-run the same command (nothing is copied again; it pushes the git-annex branch). Do not push the git-annex branch by hand.",
-        ),
+        "Re-run the same command (nothing is copied again; it pushes the git-annex branch).",
       );
       return FAIL;
     }
