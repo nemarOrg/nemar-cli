@@ -5563,7 +5563,7 @@ async function cloneViaDataHost(
   if (!lookup.found) {
     spinner.stop();
     for (const host of lookup.refused) {
-      console.log(chalk.yellow(`  ${host} did not accept your API key. Run 'nemar auth login'.`));
+      console.error(chalk.yellow(`  ${host} did not accept your API key. Run 'nemar auth login'.`));
     }
     for (const { origin, detail } of lookup.unreachable) {
       console.log(chalk.yellow(`  Could not get an answer from ${origin} (${detail}).`));
@@ -5720,8 +5720,8 @@ Examples:
         (error.statusCode === 401 || error.statusCode === 403)
       ) {
         spinner.fail("Not authorized");
-        console.log(chalk.red(`Error: Not authorized to access dataset ${datasetId}`));
-        console.log(chalk.dim("  Run 'nemar auth login' to authenticate."));
+        console.error(chalk.red(`Error: Not authorized to access dataset ${datasetId}`));
+        console.error(chalk.dim("  Run 'nemar auth login' to authenticate."));
       } else if (error instanceof ApiError) {
         spinner.fail("Failed to resolve dataset");
         console.log(chalk.red(`Error: ${error.message}`));
@@ -5884,8 +5884,8 @@ Examples:
         // silencing them produced cryptic git-annex errors instead of "run nemar auth login".
         if (err instanceof ApiError && err.statusCode !== 0) {
           if (err.statusCode === 401 || err.statusCode === 403) {
-            console.log(chalk.red(`✖ ${err.message}`));
-            console.log(chalk.dim("  Run 'nemar auth login' or 'nemar auth regenerate-key'."));
+            console.error(chalk.red(`✖ ${err.message}`));
+            console.error(chalk.dim("  Run 'nemar auth login' or 'nemar auth regenerate-key'."));
             process.exit(1);
           }
           throw err;
@@ -5951,8 +5951,8 @@ Examples:
           credSpinner.succeed(credentialsReceivedLine("Download", getCreds.credentials.expiration));
         } catch (error) {
           credSpinner.fail("Failed to get download credentials");
-          console.log(chalk.red(`  ${(error as Error).message}`));
-          console.log(
+          console.error(chalk.red(`  ${(error as Error).message}`));
+          console.error(
             chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
           );
           process.exit(1);

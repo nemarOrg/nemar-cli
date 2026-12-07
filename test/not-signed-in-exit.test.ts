@@ -59,6 +59,10 @@ const NOTICES_READ = "GET /notices";
 const DATASET = "nm099900";
 /** The stand-in's dataset read, answered with a private dataset for the rows that need one. */
 const PRIVATE_READ = `GET /datasets/${DATASET}`;
+/** Another unheld id, which the stand-in refuses: 403 from the main service, 401 as a data host. */
+const REFUSED = "nm099901";
+const REFUSED_READ = `GET /datasets/${REFUSED}`;
+const REFUSED_LOOKUP = `GET /api/datasets/${REFUSED}`;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching the escape byte is the point
 const stripAnsi = (text: string): string => text.replace(/\u001B\[[0-9;]*m/g, "");
@@ -84,6 +88,12 @@ beforeAll(() => {
             visibility: "private",
           },
         });
+      }
+      if (path === REFUSED_READ.slice("GET ".length)) {
+        return Response.json({ error: "Forbidden" }, { status: 403 });
+      }
+      if (path === REFUSED_LOOKUP.slice("GET ".length)) {
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
       return Response.json({ error: "nobody is signed in: no request expected" }, { status: 500 });
     },
@@ -134,6 +144,19 @@ async function run(args: string[], over: Record<string, string> = {}, cwd = REPO
   return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), exitCode };
 }
 
+/** A stored account with a dummy key; the stand-in answers anything it does not know with a 500. */
+function signIn(): void {
+  writeFileSync(
+    join(configDir, "config.json"),
+    JSON.stringify({
+      activeAccount: "trainee",
+      accounts: {
+        trainee: { apiKey: "not-a-real-key", username: "trainee", githubUsername: "trainee" },
+      },
+    }),
+  );
+}
+
 /**
  * At least one command per group, each with standard output empty (#2923). The last block is the
  * commands that stop on a path of their own, or did before they called the helper: they exit 1,
@@ -177,7 +200,6 @@ const SIGNED_OUT: readonly string[][] = [
   ["auth", "keys", "revoke", "current"],
   ["auth", "request-upload-access", "--why", "A reason of twenty characters or more"],
   ["auth", "profile", "set-email", "nobody@example.invalid"],
-  ["admin", "mail", "list"],
 ];
 
 /** Commands whose own heading is on standard output before they ask who is signed in. */
@@ -309,19 +331,6 @@ describe("nemar sandbox when the GitHub CLI is not signed in", () => {
     return dir;
   }
 
-  /** A stored account with a dummy key; the stand-in answers its status read with a 500. */
-  function signIn(): void {
-    writeFileSync(
-      join(configDir, "config.json"),
-      JSON.stringify({
-        activeAccount: "trainee",
-        accounts: {
-          trainee: { apiKey: "not-a-real-key", username: "trainee", githubUsername: "trainee" },
-        },
-      }),
-    );
-  }
-
   const expectStoppedAtExit1 = (r: Awaited<ReturnType<typeof run>>): void => {
     const all = `${r.stdout}\n${r.stderr}`;
     expect(r.exitCode).toBe(1);
@@ -358,12 +367,23 @@ describe("nemar sandbox when the GitHub CLI is not signed in", () => {
  * `nemar admin mail` keeps its JSON object under `--json` (the jsonCommands rows above), and
  * without it says the shared check's two lines rather than a one-line wording of its own (#2968).
  */
-describe("nemar admin mail without --json", () => {
+describe("nemar admin mail signed out", () => {
   test("says the shared check's two lines on standard error and exits 1", async () => {
     const r = await run(["admin", "mail", "list"]);
     expect(r.exitCode).toBe(1);
     expect(r.stdout).toBe("");
     expect(r.stderr.trim()).toBe("Error: Not authenticated\n  Run 'nemar auth login' first");
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+
+  test("with --json keeps the group's JSON object on standard error and exits 1", async () => {
+    const r = await run(["admin", "mail", "list", "--json"]);
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(JSON.parse(r.stderr.trim())).toEqual({
+      error: "Not authenticated. Run 'nemar auth login' first.",
+      code: "not_authenticated",
+    });
     expect(requests).toEqual([NOTICES_READ]);
   });
 });
@@ -480,6 +500,50 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-exit.test.ts (dataset rows)"))
       );
       expectOwnSentence(r, "Reading from a data host needs your NEMAR API key.");
       expect(requests).toEqual([NOTICES_READ]);
+    });
+
+    // The server's refusals: reached signed out (no key sent, 403) or with a stored key the
+    // service does not accept. Standard error too, with the same exit code.
+    test("dataset get on a dataset the service refuses", async () => {
+      const dir = await annexRepo(
+        "refused-clone",
+        `https://github.com/nemarDatasets/${REFUSED}.git`,
+      );
+      const r = await run(["dataset", "get"], GIT_ENV, dir);
+      expectOwnSentence(r, "nemar auth regenerate-key");
+      expect(requests).toEqual([NOTICES_READ, REFUSED_READ]);
+    });
+
+    test("dataset clone of a dataset the service refuses", async () => {
+      const out = join(scratch, "refused-out");
+      const r = await run(["dataset", "clone", REFUSED, "-o", out], GIT_ENV, scratch);
+      expectOwnSentence(r, `Not authorized to access dataset ${REFUSED}`);
+      expect(requests).toEqual([NOTICES_READ, REFUSED_READ]);
+    });
+
+    test("dataset get on a private dataset when the credentials request fails", async () => {
+      signIn();
+      const dir = await annexRepo(
+        "private-creds",
+        `https://github.com/nemarDatasets/${DATASET}.git`,
+      );
+      const r = await run(["dataset", "get"], GIT_ENV, dir);
+      expectOwnSentence(r, "Private datasets require authentication.");
+      expect(requests).toContain(`POST /datasets/${DATASET}/download-credentials`);
+    });
+
+    test("dataset clone --host when the data host refuses the key", async () => {
+      signIn();
+      const out = join(scratch, "host-refused-out");
+      const r = await run(
+        ["dataset", "clone", REFUSED, "--host", standIn(), "-o", out],
+        dataHostEnv(),
+        scratch,
+      );
+      expect(r.exitCode).toBe(1);
+      expect(r.stdout).not.toContain("did not accept your API key");
+      expect(r.stderr).toContain("did not accept your API key");
+      expect(requests).toContain(REFUSED_LOOKUP);
     });
   },
 );
