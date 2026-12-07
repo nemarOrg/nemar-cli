@@ -4,6 +4,7 @@
 **Date:** 2026-12-01
 **Accepted:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
+**Amended by:** [ADR 0171](0171-line-noise-is-cleaned-only-at-the-datasets-mains-where-a-line-stands.md) (from `1.0.0-b5`: line noise is cleaned only at the dataset's mains, where a line stands, with no extra pass)
 
 Partially supersedes [ADR 0137](0137-quality-views-are-declared-data-drawn-in-the-browser-and-no-figure-image-is-stored.md):
 its decision 5's line-noise method, a conditional band-stop at 50 or 60 Hz with ZapLine-plus to come as the GPL-3.0 extension package `eegprep-ext-zapline-plus`.

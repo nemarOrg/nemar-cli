@@ -1051,17 +1051,6 @@ jobs:
       # (NEMAR_REQUIRE_PROCESS_OBSERVATION_DRIFT, NEMAR_REQUIRE_PROCESS_QUEUES and
       # NEMAR_REQUIRE_PROCESS_RECIPES below), which is
       # deliberate: a broken checkout must not quietly disable the comparison.
-      #
-      # PINNED, temporarily, to nemar-process `dev` as it stood before nemarOrg/nemar-process#175
-      # (recipes 1.0.0-b5) merged there: 186a1c9c is the head of `dev` that pull request is based on.
-      # With `ref: dev` the recipe drift test would fail on every pull request from that merge on,
-      # because this repository's registry stays at 1.0.0-b4 until the b5 image is released and
-      # repinned. The b5 registry pull request sets this back to `ref: dev` and removes this PINNED
-      # block when it merges with the released image. While pinned, the observation, queue and recipe
-      # comparisons do not see later nemar-process `dev` changes; a change there to a file listed
-      # below needs this pin moved. Once nemarOrg/nemar-process#175 has merged, any later pin includes
-      # 1.0.0-b5 and fails the recipe drift test, so a cross-repository schema or queue change must
-      # land in nemar-process before that merge or wait for the b5 registry pull request.
       - name: Check out nemar-process's observation schema and fixtures
         uses: actions/checkout@v4
         with:
@@ -1080,7 +1069,7 @@ jobs:
             recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
-          ref: 186a1c9ce2eeda0c632da176576b53b5086c2ee5
+          ref: dev
 
       # The deployed copies of onboard-openneuro.yml, run-pr-review.yml,
       # run-publication-review.yml and run-upstream-repull.yml, for the same reason

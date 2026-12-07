@@ -131,6 +131,13 @@ Admins update the CLI before running `nemar admin users backfill-usernames` agai
   With or without `--apply` it assigns usernames and mails nobody, and no admin sweep selects accounts by a predicate and mails them (ADR 0168, "No admin sweep mails an account", partially superseding ADR 0042 on backfill mail).
   `--apply` now reads "Write the usernames"; the response drops `verify_retries` and every `verify_*` count, and the `usernames_backfilled` audit row drops `verify_sent`.
   A web account asks for a code from the dashboard and a CLI account re-requests its link with `nemar auth resend-verification`.
+- **CI's nemar-process checkout was pinned to the commit before its 1.0.0-b5 recipes (#2937) and reads `dev` again with #2945.**
+- **nemar-floor and nemar-ica 1.0.0-b5 in the registry (#2945; nemarOrg/nemar-process#175, #177; ADR 0171, amending ADR 0152).**
+  The floor cleans line noise only at the dataset's one mains, decided by a survey of its recordings and by the declared `PowerLineFrequency` only when they cannot decide (the basis recorded as `line_basis` in every row and in the dataset record's mains block), only where a line stands and only in chunks with a detected peak, and undoes a round that does not lower the line by 1.0 dB; each recording states one of nine `line_step` words, a stretch flat in every channel is annotated instead of failing the recording, and the window step runs at the pipeline's defaults.
+  `nemar-ica` scales each component to a mixing column with a root mean square (RMS) of 1 before ICLabel, as EEGLAB does, so its four stored matrices, ICLabel's probabilities and its classes can differ from b4's while the decomposition, `variance_pct` and `mir_nats` do not.
+  1.0.0-b4 is retired with its checkpoint map; the recipe version fixture is the v0.1.10 image's `nemar-recipe version`, and no memory constant moves.
+  The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.10 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:ce3b9a491646ff600e3f04485e10994f53ef9d866eb8d5e7ed12d2306064fcdd`) right after the deploy, with no registered-runner dispatch or admin `queue` run in between, and before the 03:00 UTC pipeline dispatch: a job dispatched in that window claims the b5 tuple on the b4 image and is held as `tuple_mismatch`, and the hold does not clear by time (repinning before the deploy does the same to b4 jobs).
+  Staging has its own Worker and its own secret, and needs the same repin right after the `dev` deploy of #2945; a job dispatched before the `dev` deploy is unaffected, and one dispatched between the deploy and the repin is held as `tuple_mismatch`, as in production.
 
 ### Fixed
 

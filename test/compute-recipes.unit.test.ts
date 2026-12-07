@@ -226,7 +226,7 @@ describe("the registry", () => {
 });
 
 /**
- * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.8) reports as
+ * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.10) reports as
  * `nemar-recipe version`, as `test/fixtures/nemar-recipe-version.json` records it: versions, digests, inputs and
  * checkpoints. The image printed it (its `provenance` says how). The registry's tuple is a copy of it, and the inputs
  * the registry lists are the ones the recipe says it reads.
@@ -1149,6 +1149,19 @@ describe("a retired recipe version keeps its checkpoint map (nemar-cli #2864)", 
       expect([name, b3]).not.toEqual([name, null]);
       // b3 declared the map the current version declares.
       expect(b3).toEqual(recipe.checkpoints);
+    }
+  });
+
+  test("1.0.0-b4 is retired with its map for nemar-floor and nemar-ica (MUTATION: drop either recipe's retired b4)", () => {
+    for (const name of ["nemar-floor", "nemar-ica"]) {
+      const recipe = COMPUTE_RECIPES.find(
+        (r) => r.name === name,
+      ) as (typeof COMPUTE_RECIPES)[number];
+      expect([name, recipe.version]).not.toEqual([name, "1.0.0-b4"]);
+      const b4 = recipeCheckpointMap(name, "1.0.0-b4");
+      expect([name, b4]).not.toEqual([name, null]);
+      // b4 declared the map the current version declares.
+      expect(b4).toEqual(recipe.checkpoints);
     }
   });
 });
