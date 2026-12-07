@@ -924,7 +924,7 @@ describe("the reconcile cron wrapper", () => {
   test("in production it reconciles, bounded and in order, and an exemplar is never federated", async () => {
     for (const id of ["nm000995", "nm000996", "nm000997"]) seedSynthetic(h, id);
     seedSynthetic(h, "xx099903", { isExemplar: 1, isSandbox: 1 });
-    routeS3ToStandin();
+    const rerouted = routeS3ToStandin();
     const env = h.env({ ENVIRONMENT: "production", NEUROBAGEL_RECONCILE_MAX: "2" });
     const t1 = await runNeurobagelReconcileCron(env);
     expect(t1?.status).toBe("ok");
@@ -938,6 +938,7 @@ describe("the reconcile cron wrapper", () => {
         .flatMap((id) => [`${id}.jsonld`, `${id}_annotated.json`, `${id}_dataset_description.json`])
         .sort(),
     );
+    expect(rerouted.length).toBeGreaterThan(0);
   });
 
   test("an exemplar is not federated outside production either: nothing is written, nothing re-written each run", async () => {
@@ -959,7 +960,7 @@ describe("the reconcile cron wrapper", () => {
 
   test("with the writer off it does nothing even in production", async () => {
     seedSynthetic(h, "nm000995");
-    routeS3ToStandin();
+    const rerouted = routeS3ToStandin();
     const rec = recordWrites(h.bucket);
     const result = await runNeurobagelReconcileCron(
       h.env({
@@ -970,12 +971,14 @@ describe("the reconcile cron wrapper", () => {
     );
     expect(result?.status).toBe("disabled");
     expect(rec.log).toEqual([]);
+    expect(rerouted).toEqual([]);
   });
 
   test("it records one run row, which status reads as the last reconcile", async () => {
     seedSynthetic(h, "nm000995");
-    routeS3ToStandin();
+    const rerouted = routeS3ToStandin();
     await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: "production" }));
+    expect(rerouted.length).toBeGreaterThan(0);
     const rows = h.db
       .query<{ resource_id: string; details: string }, []>(
         "SELECT resource_id, details FROM audit_log WHERE action = 'neurobagel_run'",
