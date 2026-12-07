@@ -742,6 +742,19 @@ export async function listAccessRequests(
   );
 }
 
+/**
+ * A username as one step of a request path. Empty, `.` and `..` would name another route, not a
+ * person, so they throw before any request; everything else is percent-encoded (a `/` stays inside
+ * the step) and is the route's to judge. Every route in this file that takes a username in its path
+ * builds the step here.
+ */
+function usernamePathStep(username: string): string {
+  if (!isPathStep(username)) {
+    throw new Error(`Not a username: ${JSON.stringify(username)}`);
+  }
+  return encodeURIComponent(username);
+}
+
 export interface DecideAccessRequestResponse {
   message: string;
   dataset_id: string;
@@ -756,7 +769,7 @@ export async function approveAccessRequest(
   username: string,
 ): Promise<DecideAccessRequestResponse> {
   return request<DecideAccessRequestResponse>(
-    `/datasets/${datasetId}/access-requests/${username}/approve`,
+    `/datasets/${datasetId}/access-requests/${usernamePathStep(username)}/approve`,
     { method: "POST" },
     true,
   );
@@ -770,7 +783,7 @@ export async function denyAccessRequest(
   username: string,
 ): Promise<DecideAccessRequestResponse> {
   return request<DecideAccessRequestResponse>(
-    `/datasets/${datasetId}/access-requests/${username}/deny`,
+    `/datasets/${datasetId}/access-requests/${usernamePathStep(username)}/deny`,
     { method: "POST" },
     true,
   );
@@ -822,13 +835,8 @@ export async function listCollaborators(datasetId: string): Promise<ListCollabor
  * so the success is read as text; a refusal is still the JSON `ApiError`.
  */
 export async function removeCollaborator(datasetId: string, username: string): Promise<void> {
-  // The username becomes a path step: empty, `.` and `..` would name another route, not a
-  // person. Everything else is percent-encoded below and is the route's to judge.
-  if (!isPathStep(username)) {
-    throw new Error(`Not a username: ${JSON.stringify(username)}`);
-  }
   await request<{ text: string }>(
-    `/datasets/${datasetId}/collaborators/${encodeURIComponent(username)}`,
+    `/datasets/${datasetId}/collaborators/${usernamePathStep(username)}`,
     { method: "DELETE" },
     true,
     undefined,
