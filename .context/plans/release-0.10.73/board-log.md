@@ -13,6 +13,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T14:12-08:00 | D1 question: staging keeps honoring S3_ENDPOINT_URL (testS3EndpointOverride counts staging as non-production by design; staging holds no such secret, lead read 2026-12-07); D1's goal reads 'no production environment' | lead |  |
 | 2026-12-07T14:29-08:00 | T1 questions: quarantine cell 'fixed (#2821)' accepted; whether heartbeat-check-workerd stays off the helper is T3's call (allowlist reason required) | lead |  |
 | 2026-12-07T15:17-08:00 | D5 ruling: lazy build in the route, key <id>/version/<tag>-files.json.gz, source-etag freshness, 300 s signed 302 no-store, scrub discoverTags must accept the file; card revised (research/d5-advisor-ruling.md) | lead |  |
+| 2026-12-07T15:35-08:00 | D3: server-errors.ts and ADR 0151 amendment accepted (reason vocabulary); s3-manifest-unavailable gets its own response cap like d1; the API-host manifest route answers 503 on a credentials failure in this PR | lead |  |
+| 2026-12-07T15:37-08:00 | D3 r1 Critical accepted: the Worker lacks s3:ListBucket, so a missing key answers 403; a 403 that survives the signed retry stays absent (404) in this PR; only 5xx, network errors and a throwing fallback become unavailable (503). Supersedes the earlier ruling that the API-host manifest route answers 503 on a credentials 403. A 403 can mean unavailable only after the owner grants the Worker list on <id>/version/ (ADR 0141): owner question. | lead |  |
 
 ## Log
 
@@ -47,3 +49,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T15:14-08:00 | D2 CI: integration-dev shard 3/6 failed on DataCite lookup timeouts (external, not the diff); one rerun of failed jobs started |
 | 2026-12-07T15:23-08:00 | D2 #2982 merged into epic (rerun green: 22 pass, 6 skipping; first run failed on external DataCite timeouts in resolveDoi) |
 | 2026-12-07T15:23-08:00 | D3 dispatched on epic 1f437f960 |
+| 2026-12-07T15:35-08:00 | D3 #2983 verified (head a667b8141, 69/0 under guard rerun by manager); panel started |
+| 2026-12-07T15:37-08:00 | D3 r1 code: 1 Critical (403 is ambiguous without ListBucket), 2 Important, 2 suggestions; waiting on tests lens |

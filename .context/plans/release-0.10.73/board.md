@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 20 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 22 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -62,7 +62,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | D1 | [Fence the S3 endpoint override 1987](cards/D1.md) | - | implement | none | claude-worker | done | - | 2979 | r1 code+errors+comments, tests: 1 Critical + 1 suggestion fixed; r2 delta: 1 suggestion fixed (39f768a52) | 2026-12-07T14:06 | 4h | - |
 | D2 | [listing_url that works 1785](cards/D2.md) | - | implement | none | claude-worker | done | D1 | 2982 | r1 code+errors+comments, tests: 0 crit/imp, 2 suggestions fixed (0e6058557); no r2 | 2026-12-07T15:00 | 2h | - |
-| D3 | [503 for an unavailable store 1507](cards/D3.md) | - | hard | none | claude-worker | active | D2 | - | - | 2026-12-07T15:45 | 8h | after D2 |
+| D3 | [503 for an unavailable store 1507](cards/D3.md) | - | hard | none | claude-worker | review | D2 | 2983 | - | 2026-12-07T15:45 | 8h | after D2 |
 | D4 | [Exposed headers 2401](cards/D4.md) | - | implement | none | claude-worker | todo | D3 | - | - | - | 3h | after D3 |
 | D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | todo | D2,D3,D4 | - | - | - | 1.5d | advisor consult done; card revised; after D4 |
 | M1 | [metadata.json edge cache 520](cards/M1.md) | - | simple | none | claude-worker | todo | D3 | - | - | - | 1h | after D3 |
@@ -78,6 +78,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
+| Q1 | - | Grant the Worker IAM users s3:ListBucket limited to the prefix <id>/version/ (ADR 0141), so a missing manifest answers 404 and a 403 can then mean a real credentials failure (503)? | Yes, prefix-limited list (Recommended) / No, keep 403 as absent | none | 2026-12-10T17:00 | open |  |
 
 ## Proposals
 
@@ -97,4 +98,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-E1 | implementer | claude-worker | Opus medium | E1 | 2026-12-07T14:15 | done |
 | impl-D2 | implementer | claude-worker | Opus medium | D2 | 2026-12-07T15:00 | done |
 | impl-T2 | implementer | claude-worker | Haiku max | T2 | 2026-12-07T15:15 | running |
-| impl-D3 | implementer | claude-worker | Opus high | D3 | 2026-12-07T15:45 | running |
+| impl-D3 | implementer | claude-worker | Opus high | D3 | 2026-12-07T15:45 | done |
