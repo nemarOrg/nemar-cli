@@ -543,6 +543,7 @@ describe("the verified flag", () => {
     ["made a service account", "UPDATE users SET account_kind = 'service' WHERE id = ?"],
     ["made an owner", "UPDATE users SET role = 'owner' WHERE id = ?"],
     ["flagged as a conflict", "UPDATE users SET identity_conflict = 1 WHERE id = ?"],
+    ["cleared of its verified flag", "UPDATE users SET orcid_verified = 0 WHERE id = ?"],
   ] as const) {
     test(`an attested account ${what} between the decision and the write signs nobody in`, async () => {
       const { iD, id } = await attestedAccount();

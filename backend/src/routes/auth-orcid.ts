@@ -1010,9 +1010,10 @@ authOrcidRoutes.get("/orcid/callback", webSessionMiddleware, async (c) => {
       // (the attestation ADR's promise), with no code and no mail. No inbox was
       // proved, so `email_verified` is left as it is.
       // The write re-checks, in SQL, everything the decision read (the claim guard: live, same
-      // iD and address, a claimable kind and role, no conflict, no sign-in record yet), so a
-      // change in between writes nothing; and the account is read again before the session, as
-      // the identity branch reads it.
+      // iD and address, a claimable kind and role, no conflict, no sign-in record yet, and the
+      // verified flag, in BOTH the UPDATE and the INSERT of the sign-in record), so a change in
+      // between writes nothing; and the account is read again before the session, as the
+      // identity branch reads it.
       const accountId = decision.account.id;
       const attested = await completeAttested(c.env.DB, decision.account, orcid, name);
       if (attested === "in_use") return fail("orcid_in_use");

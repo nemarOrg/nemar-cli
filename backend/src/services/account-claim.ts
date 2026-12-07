@@ -278,11 +278,17 @@ export const CLAIM_INSERT_IDENTITY_SQL = `INSERT INTO oauth_identities
  * The attested rung's write: the sign-in record for an iD an owner attested, written only while
  * the account is still the one {@link decideClaim} chose (the guard, at the address it was read
  * with) and still carries the verified flag. The UPDATE is the decision (its `changes`), and the
- * INSERT follows it because the guard requires that no sign-in record exists yet.
- * Binds: id, guard (UPDATE); user_id, orcid, display name, guard (INSERT).
+ * INSERT follows it because the guard requires that no sign-in record exists yet. Both statements
+ * check the flag, so a flag cleared in between writes neither: the INSERT is not left to trust the
+ * UPDATE's answer, which the batch does not pass from one statement to the next.
+ * Binds: id, guard (UPDATE); user_id, orcid, display name, guard, id (INSERT).
  */
 export const ATTESTED_CONFIRM_USER_SQL = `UPDATE users SET orcid_verified = 1, updated_at = datetime('now')
  WHERE id = ? AND orcid_verified = 1 AND ${CLAIM_GUARD_SQL}`;
+
+/** {@link CLAIM_INSERT_IDENTITY_SQL}, also conditional on the verified flag the attestation set. */
+export const ATTESTED_INSERT_IDENTITY_SQL = `${CLAIM_INSERT_IDENTITY_SQL}
+     AND EXISTS (SELECT 1 FROM users v WHERE v.id = ? AND v.orcid_verified = 1)`;
 
 /** Complete an attested iD on the ORCID sign-in alone. */
 export async function completeAttested(
@@ -296,7 +302,9 @@ export async function completeAttested(
   try {
     results = await db.batch([
       db.prepare(ATTESTED_CONFIRM_USER_SQL).bind(account.id, ...guard),
-      db.prepare(CLAIM_INSERT_IDENTITY_SQL).bind(account.id, orcid, displayName, ...guard),
+      db
+        .prepare(ATTESTED_INSERT_IDENTITY_SQL)
+        .bind(account.id, orcid, displayName, ...guard, account.id),
     ]);
   } catch (err) {
     if (isOrcidIdentityUniqueViolation(err) || isUniqueViolationOn(err, "orcid")) return "in_use";
