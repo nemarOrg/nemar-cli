@@ -3021,7 +3021,8 @@ export async function uploadDataToS3(
   // whenever the dataset has an annexed file the remote is opened, once, and the copy decision
   // runs. With nothing pending and a fresh size-check stamp for the same destination, files and
   // keys, that decision asks the remote nothing more; a stamp without one (every progress file an
-  // older CLI wrote) is checked again and the remote listed. "No data files" is said only of a dataset with no annexed file.
+  // older CLI wrote) is checked again and the remote listed. "No data files" is said only of a
+  // dataset with no annexed file.
   if (needsCopy || hasAnnexed) {
     if (needsCopy) {
       // Track data files with git-annex before anything else: the add can
@@ -3147,9 +3148,9 @@ export type PushCopyResult =
       /**
        * Set when the copy itself went through and the size check is what stopped the push: a
        * verdict (`size_check_failed`) or a listing that could not be read (`unverifiable`). The
-       * command must not offer to push git alone after a verdict, nor after a listing that could not
-       * be read once this run changed the location log (`logChanged`): the git-annex branch then
-       * records copies no size check confirmed.
+       * command must not offer to push git alone after a verdict, nor after a listing that could
+       * not be read once this run changed the location log (`logChanged`): the git-annex branch
+       * then records copies no size check confirmed.
        */
       kind?: "size_check_failed" | "unverifiable";
     };

@@ -170,8 +170,8 @@ const PARTSIZE = /^\d+[KMG]iB$/;
  * Where git-annex's S3 remotes are expected to point.
  *
  * TEST SEAM, keyed on `NEMAR_TEST_S3_ENDPOINT` only, read through `loopbackTestEndpoint` (a value
- * whose host is not loopback is ignored, with a warning). Absent it, as in every production run, AWS
- * itself: no endpoint fields are pinned, and git-annex's own defaults are accepted
+ * whose host is not loopback is ignored, with a warning). Absent it, as in every production run,
+ * AWS itself: no endpoint fields are pinned, and git-annex's own defaults are accepted
  * ({@link S3_LOCATION_NEUTRAL_DEFAULTS}). `AWS_ENDPOINT_URL_S3`, which a user's or CI's shell may
  * carry, changes nothing here. With the test variable set (a local S3 stand-in's URL), that
  * endpoint: `host`, `port`, `requeststyle=path` and its protocol are pinned, the stand-in's bucket

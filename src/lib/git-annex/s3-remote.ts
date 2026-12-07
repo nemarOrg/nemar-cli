@@ -927,8 +927,9 @@ export async function signedGet(
  *
  * The CLI makes both requests itself, signed with Signature Version 4 (`aws4fetch`), so no `aws`
  * CLI is needed (owner, 2026-12-03). `env` carries the credentials (see `markerCredentials`) and,
- * for a test, `NEMAR_TEST_S3_ENDPOINT`, honored only as {@link loopbackTestEndpoint} honors it. Each request is bounded by `timeoutMs` (default 30
- * seconds) and a body cap, and is never retried or redirected.
+ * for a test, `NEMAR_TEST_S3_ENDPOINT`, honored only as {@link loopbackTestEndpoint} honors it.
+ * Each request is bounded by `timeoutMs` (default 30 seconds) and a body cap, and is never retried
+ * or redirected.
  */
 export async function readBucketAnnexUuid(args: {
   bucket: string;

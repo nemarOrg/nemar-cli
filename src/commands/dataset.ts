@@ -4163,8 +4163,9 @@ Examples:
               stopBeforeChange("  NEMAR did not vouch for the data remote.");
             }
             // The copy's size check lists where the backend says this dataset's objects are, and
-            // refuses a remote that stores anywhere else; asked here too, on every git-annex version
-            // and for a remote git-annex already verified, so that refusal comes before the commit.
+            // refuses a remote that stores anywhere else; asked here too, on every git-annex
+            // version and for a remote git-annex already verified, so that refusal comes before
+            // the commit.
             const misplaced = await listedPlaceProblem(workDir, dataRemote, {
               bucket: updateCreds.s3.bucket,
               prefix: updateCreds.s3.prefix,
