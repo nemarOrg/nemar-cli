@@ -15,13 +15,14 @@
  * CI TIER: unit-pure. Offline: the only network is the loopback stand-in.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { type FakeGithubServer, json, startFakeGithub } from "../../test/helpers/fetch-counter";
 import { enrichDataset } from "../src/services/enrich-dataset";
 import type { Bindings } from "../src/types/bindings";
 import { loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const REPO = "nm099991";
 const COMMIT_SHA = "c0".repeat(20);
@@ -37,90 +38,94 @@ const blob = (text: string) =>
   json(200, { content: Buffer.from(text).toString("base64"), encoding: "base64" });
 
 let fake: FakeGithubServer;
-let mf: Miniflare;
 let db: D1Database;
 let messagesCalls = 0;
 
-/**
- * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
- * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
- * left using a stub that `dispose` has poisoned.
- */
-const SETUP_TIMEOUT_MS = 180_000;
-const TEARDOWN_TIMEOUT_MS = 30_000;
-let setup: Promise<void> | undefined;
-
 beforeAll(() => {
-  setup = (async () => {
-    fake = startFakeGithub({
-      [`GET /repos/nemarDatasets/${REPO}`]: () => json(200, { default_branch: "main" }),
-      [`GET /repos/nemarDatasets/${REPO}/commits/main`]: () =>
-        json(200, { sha: COMMIT_SHA, commit: { tree: { sha: TREE_SHA } } }),
-      [`GET /repos/nemarDatasets/${REPO}/git/trees/${TREE_SHA}`]: () =>
-        json(200, {
-          sha: TREE_SHA,
-          truncated: false,
-          tree: ["README.md", "dataset_description.json", "participants.tsv"].map((path) => ({
-            path,
-            mode: "100644",
-            type: "blob",
-            sha: `blob-${path}`,
-            size: 10,
-          })),
-        }),
-      [`GET /repos/nemarDatasets/${REPO}/git/blobs/blob-README.md`]: () => blob(README),
-      [`GET /repos/nemarDatasets/${REPO}/git/blobs/blob-dataset_description.json`]: () =>
-        blob(JSON.stringify(DESCRIPTION)),
-      [`GET /repos/nemarDatasets/${REPO}/git/blobs/blob-participants.tsv`]: () =>
-        blob("participant_id\nsub-01\n"),
-      // The first model call is Stage 2's extraction; any later one is Stage 3's validation, refused
-      // so the run ends with Stage 2b's metadata.
-      "POST /v1/messages": () => {
-        messagesCalls++;
-        if (messagesCalls > 1) return json(500, { error: "the test stops validation here" });
-        return json(200, {
-          content: [{ type: "text", text: JSON.stringify(MODEL_OUTPUT) }],
-          stop_reason: "end_turn",
-          usage: { input_tokens: 1, output_tokens: 1 },
-        });
-      },
-      "GET /mesh/lookup/descriptor": () => new Response("down", { status: 503 }),
-      "GET /api/search": () => new Response("down", { status: 503 }),
-    });
-    (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = fake.url;
+  fake = startFakeGithub({
+    [`GET /repos/nemarDatasets/${REPO}`]: () => json(200, { default_branch: "main" }),
+    [`GET /repos/nemarDatasets/${REPO}/commits/main`]: () =>
+      json(200, { sha: COMMIT_SHA, commit: { tree: { sha: TREE_SHA } } }),
+    [`GET /repos/nemarDatasets/${REPO}/git/trees/${TREE_SHA}`]: () =>
+      json(200, {
+        sha: TREE_SHA,
+        truncated: false,
+        tree: ["README.md", "dataset_description.json", "participants.tsv"].map((path) => ({
+          path,
+          mode: "100644",
+          type: "blob",
+          sha: `blob-${path}`,
+          size: 10,
+        })),
+      }),
+    [`GET /repos/nemarDatasets/${REPO}/git/blobs/blob-README.md`]: () => blob(README),
+    [`GET /repos/nemarDatasets/${REPO}/git/blobs/blob-dataset_description.json`]: () =>
+      blob(JSON.stringify(DESCRIPTION)),
+    [`GET /repos/nemarDatasets/${REPO}/git/blobs/blob-participants.tsv`]: () =>
+      blob("participant_id\nsub-01\n"),
+    // The first model call is Stage 2's extraction; any later one is Stage 3's validation, refused
+    // so the run ends with Stage 2b's metadata.
+    "POST /v1/messages": () => {
+      messagesCalls++;
+      if (messagesCalls > 1) return json(500, { error: "the test stops validation here" });
+      return json(200, {
+        content: [{ type: "text", text: JSON.stringify(MODEL_OUTPUT) }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 1, output_tokens: 1 },
+      });
+    },
+    "GET /mesh/lookup/descriptor": () => new Response("down", { status: 503 }),
+    "GET /api/search": () => new Response("down", { status: 503 }),
+  });
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = fake.url;
+});
 
-    mf = new Miniflare({
+/**
+ * The file's Miniflare: one database with every migration applied, the dataset's rows, and the committed
+ * desc2026 excerpt. The start runs again on a replacement; the test reads `db` in its `beforeEach`.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
       modules: true,
       script: "export default { fetch() { return new Response('ok'); } }",
       d1Databases: { DB: "enrich-mesh-mirror" },
     });
-    db = (await mf.getD1Database("DB")) as unknown as D1Database;
-    await applyMigrations(db, migrationFiles());
-    await loadMeshFixture(db, new Date());
-    await db
-      .prepare(
-        `INSERT INTO users (id, username, email, github_username, status, role)
-         VALUES (7, 'owner', 'owner@example.org', 'owner-gh', 'approved', 'user')`,
-      )
-      .run();
-    await db
-      .prepare(
-        `INSERT INTO datasets (dataset_id, name, description, owner_user_id, status, visibility,
-                               is_sandbox, github_repo)
-         VALUES (?, 'A study', 'description', 7, 'active', 'public', 0, ?)`,
-      )
-      .bind(REPO, `nemarDatasets/${REPO}`)
-      .run();
-  })();
-  return setup;
-}, SETUP_TIMEOUT_MS);
+    try {
+      const mirrorDb = (await mf.getD1Database("DB")) as unknown as D1Database;
+      await applyMigrations(mirrorDb, migrationFiles());
+      await loadMeshFixture(mirrorDb, new Date());
+      await mirrorDb
+        .prepare(
+          `INSERT INTO users (id, username, email, github_username, status, role)
+           VALUES (7, 'owner', 'owner@example.org', 'owner-gh', 'approved', 'user')`,
+        )
+        .run();
+      await mirrorDb
+        .prepare(
+          `INSERT INTO datasets (dataset_id, name, description, owner_user_id, status, visibility,
+                                 is_sandbox, github_repo)
+           VALUES (?, 'A study', 'description', 7, 'active', 'public', 0, ?)`,
+        )
+        .bind(REPO, `nemarDatasets/${REPO}`)
+        .run();
+      return { mf, db: mirrorDb };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ db }) => selectOne(db),
+});
 
-afterAll(async () => {
-  await setup?.catch(() => {});
+beforeEach(() => {
+  db = kept.current.db;
+});
+
+afterAll(() => {
   fake.stop();
   Reflect.deleteProperty(globalThis, "NEMAR_GITHUB_API_URL");
-  await mf.dispose();
-}, TEARDOWN_TIMEOUT_MS);
+});
 
 /** Run `fn` while collecting what it writes through console.log. */
 async function captureLog<T>(fn: () => Promise<T>): Promise<{ result: T; lines: string[] }> {
