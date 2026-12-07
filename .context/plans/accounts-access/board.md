@@ -16,11 +16,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Plan | plan.md |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2910-epic-g5a-accounts-access (the manager creates the epic for milestone 0.10.78 with /project:epic-dev) |
-| Manager id | - |
-| State | paused |
+| Manager id | mba-claude-opus |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | - |
-| Next tick | - |
+| Last tick | 2026-12-07T10:07-08:00 |
+| Next tick | 2026-12-07T11:07-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-05T16:20-08:00 |
 
@@ -55,46 +55,46 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Wave | Goal | Agents | State | Exit gate |
 |---|---|---|---|---|
-| W0 | pre-screen, sentences, the #1765 pin | 3 | planned | PS verdicts in; K1 merged; the lead has the six reads |
-| W1 | grant after read-back, IAM record, no backfill mail | 3 | planned | C1, R1 and B1 merged into the epic branch |
-| W2 | sweep, dataset commands, cancel on removal, recovery ladder | 4 | planned | C2, C3, C4 and L1 merged; Q4 to Q9 answered before L1 starts |
-| W3 | admin commands, CLI recovery, the gate | 3 | planned | X1 and L2 merged; seam review converged; full CI green on the epic-to-dev PR |
+| W0 | pre-screen, sentences, the #1765 pin | 3 | done | PS verdicts in; K1 merged; the lead has the six reads |
+| W1 | grant after read-back, IAM record, no backfill mail | 3 | done | C1, R1 and B1 merged into the epic branch |
+| W2 | sweep, dataset commands, cancel on removal, recovery ladder | 4 | done | C2, C3, C4 and L1 merged; Q4 to Q9 answered before L1 starts |
+| W3 | admin commands, CLI recovery, the gate | 3 | done | X1 and L2 merged; seam review converged; full CI green on the epic-to-dev PR |
 
 ## Steps
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| PS | [Pre-screen and the lead's reads](cards/PS.md) | W0 | implement | none | claude-worker | todo | - | - | - | - | 2h | read-only; closes 1765 with read 1 |
-| K1 | [Account sentences declared once](cards/K1.md) | W0 | implement | none | claude-worker | todo | - | - | - | - | 3h | holds the account-copy token; website transcription is the lead's |
-| E1 | [Pin the 1765 sequence](cards/E1.md) | W0 | simple | none | claude-worker | todo | - | - | - | - | 2h | test only |
-| C1 | [Grant after GitHub read-back](cards/C1.md) | W1 | hard | none | claude-worker | todo | K1 | - | - | - | 2d | advisor read first; needs read 6 from the lead |
-| R1 | [IAM cleanup is a record](cards/R1.md) | W1 | hard | none | claude-worker | todo | - | - | - | - | 1d | Q10 default: a table |
-| B1 | [Backfill sends no mail](cards/B1.md) | W1 | implement | none | claude-worker | owner | - | - | - | - | 4h | waits on Q11; holds the admin.ts token in W1 |
-| C2 | [Reconcile sweep and admin route](cards/C2.md) | W2 | hard | none | claude-worker | todo | C1 | - | - | - | 2d | holds the index.ts token |
-| C3 | [Dataset collaborator commands](cards/C3.md) | W2 | implement | none | claude-worker | todo | C1 | - | - | - | 6h | beside C2 |
-| C4 | [Cancel an open invitation on removal](cards/C4.md) | W2 | hard | none | claude-worker | todo | C1, R1 | - | - | - | 1d | never beside R1 or L1 |
-| L1 | [Account recovery ladder](cards/L1.md) | W2 | hard | none | claude-worker | owner | K1, R1, C4 | - | - | - | 2d | waits on Q4 to Q9; advisor consult before dispatch |
-| L2 | [CLI recovery and device sign-in](cards/L2.md) | W3 | implement | none | claude-worker | todo | L1 | - | - | - | 5h | - |
-| X1 | [Admin collaborations and IAM cleanup commands](cards/X1.md) | W3 | implement | none | claude-worker | todo | C2, R1, B1 | - | - | - | 6h | holds the admin.ts token in W3; writes the 2196 runbook |
-| L4 | [Legacy import](cards/L4.md) | - | hard | none | claude-worker | outline | L1 | - | - | - | 1d | not dispatchable; Q12 |
-| GATE | Epic-to-dev seam review | W3 | reviewer | none | - | todo | PS, K1, E1, C1, R1, B1, C2, C3, C4, L1, L2, X1 | - | - | - | 1d | plan section 7; renumber migrations; then report to the lead |
+| PS | [Pre-screen and the lead's reads](cards/PS.md) | W0 | implement | none | claude-worker | done | - | - | - | - | 2h | - |
+| K1 | [Account sentences declared once](cards/K1.md) | W0 | implement | none | claude-worker | done | - | 2915 | reviewed on PR | - | 3h | - |
+| E1 | [Pin the 1765 sequence](cards/E1.md) | W0 | simple | none | claude-worker | done | - | 2912 | reviewed on PR | - | 2h | - |
+| C1 | [Grant after GitHub read-back](cards/C1.md) | W1 | hard | none | claude-worker | done | K1 | 2926 | reviewed on PR | - | 2d | - |
+| R1 | [IAM cleanup is a record](cards/R1.md) | W1 | hard | none | claude-worker | done | - | 2927 | reviewed on PR | - | 1d | - |
+| B1 | [Backfill sends no mail](cards/B1.md) | W1 | implement | none | claude-worker | done | - | 2939 | reviewed on PR | - | 4h | - |
+| C2 | [Reconcile sweep and admin route](cards/C2.md) | W2 | hard | none | claude-worker | done | C1 | 2934 | reviewed on PR | - | 2d | - |
+| C3 | [Dataset collaborator commands](cards/C3.md) | W2 | implement | none | claude-worker | done | C1 | 2932 | reviewed on PR | - | 6h | - |
+| C4 | [Cancel an open invitation on removal](cards/C4.md) | W2 | hard | none | claude-worker | done | C1, R1 | 2933 | reviewed on PR; +2964 | - | 1d | - |
+| L1 | [Account recovery ladder](cards/L1.md) | W2 | hard | none | claude-worker | done | K1, R1, C4 | 2970 | reviewed on PR; +2962 | - | 2d | - |
+| L2 | [CLI recovery and device sign-in](cards/L2.md) | W3 | implement | none | claude-worker | done | L1 | 2973 | reviewed on PR | - | 5h | - |
+| X1 | [Admin collaborations and IAM cleanup commands](cards/X1.md) | W3 | implement | none | claude-worker | done | C2, R1, B1 | 2941 | reviewed on PR; +2963,2972 | - | 6h | - |
+| L4 | [Legacy import](cards/L4.md) | - | hard | none | claude-worker | dropped | L1 | - | - | - | 1d | Q12: 833 closed as superseded; import only when an export exists |
+| GATE | Epic-to-dev seam review | W3 | reviewer | none | - | done | PS, K1, E1, C1, R1, B1, C2, C3, C4, L1, L2, X1 | 2974 | seam review on PR; +2965 | - | 1d | - |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| Q1 | C1 | Does the NEMAR-side grant stay active while the GitHub invitation is pending or expired, as today? | Yes, unchanged (Recommended) / Wait for acceptance | Yes, unchanged | 2026-12-08T17:00 | open | |
-| Q2 | C2 | May the sweep re-invite or remove grants by itself? | No, read and record only (Recommended) / Re-invite expired / Remove absent | No, read and record only | 2026-12-08T17:00 | open | |
-| Q3 | X1 | After release, will the owner run the prepared re-invite for the collaborator of 2196 (322 datasets, batches of 50)? Program Q10. | Yes, after the lead's read 3 (Recommended) / No, clear the records | Yes, after the lead's read 3 | 2026-12-12T17:00 | open | |
-| Q4 | L1 | May a listed, unproven iD be completed by ORCID sign-in plus a code to the account's address on record? | Yes (Recommended) / No, support only | none: who may sign in is the owner's | 2026-12-09T17:00 | open | |
-| Q5 | L1 | May an owner-attested iD complete on the ORCID sign-in alone, with no code? | Yes (Recommended) / Also require the code | none: who may sign in is the owner's | 2026-12-09T17:00 | open | |
-| Q6 | L1 | An existing account with no iD: self-service by inbox code, or support plus attestation? | Support plus attestation (Recommended) / Self-service code | none: who may sign in is the owner's | 2026-12-09T17:00 | open | |
-| Q7 | L1 | Approve the claim-code mail (production only, fenced elsewhere, 1 a minute and 5 an hour per account) and its wording? | Yes (Recommended) / No | none: mail to real people is the owner's | 2026-12-09T17:00 | open | |
-| Q8 | L1 | Which accounts may be claimed? | Person accounts, role member or admin (Recommended) / Members only / Every role | none: access is the owner's | 2026-12-09T17:00 | open | |
-| Q9 | C1 | Accept two ADRs as drafted in the PRs of C1 and L1 (grant records what GitHub confirmed; account recovery by the listed iD)? | Accept after reading (Recommended) / Change | none: an ADR is the owner's | 2026-12-10T17:00 | open | |
-| Q10 | R1 | Record a deferred IAM cleanup in its own table and keep revoked the only revoked status? Program Q12, as a table. | Table (Recommended) / Column on users / Widen the CHECK | Table | 2026-12-08T17:00 | open | |
-| Q11 | B1 | Remove all mail from backfill-usernames (the retry pass and the message per assigned row)? | Remove all (Recommended) / Keep as a named flag with its own dry run | none: mail to real people is the owner's | 2026-12-08T17:00 | open | |
-| Q12 | L4 | Close 833 as superseded and take up an import only when the export exists, as a new issue? | Yes (Recommended) / Import now | Yes | 2026-12-12T17:00 | open | |
+| Q1 | C1 | Does the NEMAR-side grant stay active while the GitHub invitation is pending or expired, as today? | Yes, unchanged (Recommended) / Wait for acceptance | Yes, unchanged | 2026-12-08T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q2 | C2 | May the sweep re-invite or remove grants by itself? | No, read and record only (Recommended) / Re-invite expired / Remove absent | No, read and record only | 2026-12-08T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q3 | X1 | After release, will the owner run the prepared re-invite for the collaborator of 2196 (322 datasets, batches of 50)? Program Q10. | Yes, after the lead's read 3 (Recommended) / No, clear the records | Yes, after the lead's read 3 | 2026-12-12T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q4 | L1 | May a listed, unproven iD be completed by ORCID sign-in plus a code to the account's address on record? | Yes (Recommended) / No, support only | none: who may sign in is the owner's | 2026-12-09T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q5 | L1 | May an owner-attested iD complete on the ORCID sign-in alone, with no code? | Yes (Recommended) / Also require the code | none: who may sign in is the owner's | 2026-12-09T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q6 | L1 | An existing account with no iD: self-service by inbox code, or support plus attestation? | Support plus attestation (Recommended) / Self-service code | none: who may sign in is the owner's | 2026-12-09T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q7 | L1 | Approve the claim-code mail (production only, fenced elsewhere, 1 a minute and 5 an hour per account) and its wording? | Yes (Recommended) / No | none: mail to real people is the owner's | 2026-12-09T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q8 | L1 | Which accounts may be claimed? | Person accounts, role member or admin (Recommended) / Members only / Every role | none: access is the owner's | 2026-12-09T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q9 | C1 | Accept two ADRs as drafted in the PRs of C1 and L1 (grant records what GitHub confirmed; account recovery by the listed iD)? | Accept after reading (Recommended) / Change | none: an ADR is the owner's | 2026-12-10T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q10 | R1 | Record a deferred IAM cleanup in its own table and keep revoked the only revoked status? Program Q12, as a table. | Table (Recommended) / Column on users / Widen the CHECK | Table | 2026-12-08T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q11 | B1 | Remove all mail from backfill-usernames (the retry pass and the message per assigned row)? | Remove all (Recommended) / Keep as a named flag with its own dry run | none: mail to real people is the owner's | 2026-12-08T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q12 | L4 | Close 833 as superseded and take up an import only when the export exists, as a new issue? | Yes (Recommended) / Import now | Yes | 2026-12-12T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
 
 ## Proposals
 
