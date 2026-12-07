@@ -12,7 +12,8 @@ The recipe side is nemarOrg/nemar-process#175 (the floor) and #177 (the scale of
 
 Through `1.0.0-b4` the floor's line-noise step let ZapLine-plus search 47 to 63 Hz for noise frequencies on its own, then ran one extra pass wherever more than 3 dB of a line was left (ADR 0152, decision 2).
 On data notch-filtered at acquisition that search finds the shoulder of the notch, and the method then removes spatial components in every chunk, whether or not the chunk shows a peak.
-Card Z1 of the canary-to-production plan measured this on 2026-12-06: the shipped step and five candidate designs on 25 recordings of the `1.0.0-b4` canary (16 of them with a line) and 21 synthetic recordings.
+The line-noise experiment of 2026-12-06 on 25 recordings of the `1.0.0-b4` canary and 21 synthetic recordings measured this (card Z1 of the canary-to-production plan, a planning document kept outside this repository and not the portable-compute plan's Z1); its reproduction on the recipe's code is in nemarOrg/nemar-process#175.
+It ran the shipped step and five candidate designs; 16 of the 25 recordings have a line.
 The shipped step cleaned a frequency that is not the mains in 17 of the 25 recordings and removed components without a detected peak in 5,176 chunks; the design chosen, "D2", did neither in any of the 46 cases and left untouched all 21 cases that have nothing to clean.
 The same canary failed whole recordings as `all_channels_flat` when every channel paused at once, and its window step flagged windows for too little power.
 
@@ -74,5 +75,5 @@ The decomposition, the back-projection, `variance_pct` and `mir_nats` are unchan
 ## Receipts
 
 - nemarOrg/nemar-process#175 (merged as `64f802d8`) and #177 (merged as `8f542b96`); `docs/recipes.md` there, the sections on `nemar-floor` 1.0.0-b5 and "The components' scale".
-- Card Z1 of the canary-to-production plan (2026-12-06), whose numbers are given inline above.
+- The line-noise experiment of 2026-12-06 (card Z1 of the canary-to-production plan, a planning document kept outside this repository and not the portable-compute plan's Z1), whose numbers are given inline above; its reproduction on the recipe's code is in nemarOrg/nemar-process#175.
 - nemar-cli #2945 (the registry move to `1.0.0-b5`).
