@@ -10,6 +10,8 @@ The manager reads the newest rows through `status`, never the whole file.
 
 | Time | Decision | By | Reason |
 |---|---|---|---|
+| 2026-12-07T12:20-08:00 | Q13 attestation gate approved by owner in session 2026-12-07 | owner |  |
+| 2026-12-07T12:21-08:00 | owner: merge docs#172 now, ahead of the release (2026-12-07) | owner |  |
 
 ## Log
 
@@ -19,3 +21,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T10:07-08:00 | reconcile: board never ticked; every step merged via epic-dev, epic to dev in #2974; L4 dropped per Q12; owner steps left: ADR 0170 attestation review, website promotion first, docs#172, 2196 re-invite after release |
 | 2026-12-07T11:10-08:00 | tick: Q13/Q14 open; docs#172 OPEN and mergeable; #2945 (compute draft PR, not G5a scope) milestoned 0.10.78 by owner 2026-12-06, reconcile at release cut |
 | 2026-12-07T12:10-08:00 | tick 12:10: no change; docs#172 OPEN; Q13/Q14 open |
+| 2026-12-07T12:21-08:00 | reviewer started on docs#172 before merge |
