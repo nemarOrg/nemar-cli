@@ -35,8 +35,7 @@ import {
 } from "../src/services/upstream-repull-dispatch";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
-import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { MIGRATIONS_DIR, miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { startRepullGitHub } from "./helpers/repull-github-standin";
 import { type Row, rowAt } from "./helpers/repull-rows";
 
@@ -104,24 +103,7 @@ function sqliteEngine(): Engine {
 const ENGINES: Engine[] = [];
 let d1: D1Database;
 
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
-});
+const kept = miniflareD1ForFile();
 
 beforeAll(() => {
   ENGINES.push(sqliteEngine());
@@ -153,8 +135,8 @@ beforeAll(() => {
   });
 });
 
-beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+beforeEach(() => {
+  d1 = kept.d1;
 });
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {

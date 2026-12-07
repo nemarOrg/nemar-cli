@@ -20,12 +20,11 @@ import { Database } from "bun:sqlite";
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
 import { IAM_CLEANUP_REASONS, IAM_CLEANUP_SOURCES } from "../../shared/contract/iam-cleanup.js";
 import { iamCleanupInsert, iamCleanupOpenId } from "../src/routes/admin/iam-cleanup";
 import { realD1 } from "./helpers/d1";
-import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { MIGRATIONS_DIR, migrationFiles, miniflareD1ForFile } from "./helpers/miniflare-d1";
 
 const INSERT =
   "INSERT INTO iam_cleanup_pending (user_id, iam_username, source, reason, detail) VALUES (?, ?, ?, ?, ?)";
@@ -42,24 +41,7 @@ interface Engine {
 const engines: Engine[] = [];
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
-});
+const kept = miniflareD1ForFile();
 
 beforeAll(() => {
   const db = new Database(":memory:");
@@ -105,10 +87,10 @@ beforeAll(() => {
       return res.results;
     },
   });
-}, 60_000);
+});
 
-beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+beforeEach(() => {
+  d1 = kept.d1;
 });
 
 test("exactly one migration creates the table", () => {

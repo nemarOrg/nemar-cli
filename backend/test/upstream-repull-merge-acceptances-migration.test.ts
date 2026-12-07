@@ -14,7 +14,7 @@ import type { Database } from "bun:sqlite";
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
 import {
   ACKNOWLEDGMENT_MAX_LENGTH,
   ACKNOWLEDGMENT_MIN_LENGTH,
@@ -23,8 +23,7 @@ import { REPULL_PULL_REQUESTS } from "../../shared/repull-state";
 import { deleteDatasetCascade } from "../src/services/deletion";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
-import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { MIGRATIONS_DIR, miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { type Row, SHA, rowAt } from "./helpers/repull-rows";
 
 const FILE = "0113_upstream_repull_merge_acceptances.sql";
@@ -93,24 +92,7 @@ function sqliteEngine(): Engine {
 const ENGINES: Engine[] = [];
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
-});
+const kept = miniflareD1ForFile();
 
 beforeAll(() => {
   ENGINES.push(sqliteEngine());
@@ -143,8 +125,8 @@ beforeAll(() => {
   });
 });
 
-beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+beforeEach(() => {
+  d1 = kept.d1;
 });
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {

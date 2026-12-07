@@ -6,36 +6,18 @@
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
 import {
   ETHICS_CLAIM_SQL,
   ETHICS_CLAIM_STALE_MINUTES,
 } from "../src/services/ethics-recommendation";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
-});
+const kept = miniflareD1ForFile();
 
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
-beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+beforeEach(() => {
+  d1 = kept.d1;
 });
 
 const CLAIM = ETHICS_CLAIM_SQL;

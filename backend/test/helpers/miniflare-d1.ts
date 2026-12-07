@@ -14,7 +14,8 @@
 
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Miniflare } from "miniflare";
+import { Miniflare } from "miniflare";
+import { keepMiniflareForFile, selectOne } from "./miniflare-lifecycle";
 
 /**
  * The D1 binding Miniflare hands out. Named from Miniflare rather than the Workers global, so a
@@ -49,4 +50,37 @@ export async function applyMigrations(d1: MiniflareD1, files: string[]): Promise
       throw new Error(`migration ${file} failed on Miniflare D1: ${err}`);
     }
   }
+}
+
+/**
+ * The file's Miniflare D1: one `DB` with every migration applied, kept by `keepMiniflareForFile`, so a
+ * test abandoned at its timeout takes workerd with it and the next test gets a new instance with every
+ * migration applied again. Read `d1` in each test (or in a `beforeEach` registered after this call),
+ * never once in `beforeAll`.
+ */
+export function miniflareD1ForFile(): { readonly d1: MiniflareD1 } {
+  const kept = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+        compatibilityDate: "2024-12-01",
+        d1Databases: ["DB"],
+      });
+      try {
+        const d1 = await mf.getD1Database("DB");
+        await applyMigrations(d1, migrationFiles());
+        return { mf, d1 };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: ({ d1 }) => selectOne(d1),
+  });
+  return {
+    get d1() {
+      return kept.current.d1;
+    },
+  };
 }

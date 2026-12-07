@@ -19,11 +19,10 @@
 
 import type { Database } from "bun:sqlite";
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
 import { OIDC_MAX_ALLOWED_SCOPES, OIDC_SCOPE_NAMES } from "../../shared/oidc";
 import { freshDb } from "./helpers/d1";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 
 interface Engine {
   name: string;
@@ -36,24 +35,7 @@ const engines: Engine[] = [];
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 let sqlite: Database;
 
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
-});
+const kept = miniflareD1ForFile();
 
 beforeAll(() => {
   sqlite = freshDb();
@@ -94,10 +76,10 @@ beforeAll(() => {
       ).results;
     },
   });
-}, 180_000);
+});
 
-beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+beforeEach(() => {
+  d1 = kept.d1;
 });
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
