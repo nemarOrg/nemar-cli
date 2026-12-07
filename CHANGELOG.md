@@ -16,14 +16,16 @@ earlier releases are described only by their generated notes.
 ## Unreleased
 
 **What a script can observe.**
-Three changes reach a script's exit status, all from the deposit-path epic (#2911):
+Three changes reach a script's exit status, and one its standard output, all from the deposit-path epic (#2911):
 
-- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` (on standard error for `nemar admin ... --json`); earlier releases printed a similar message and, from most of these commands, exited 0.
+- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` on standard error; earlier releases printed a similar message and, from most of these commands, exited 0.
   `nemar sandbox` also exits 1 when its prerequisite check fails or `gh` is not signed in.
   `nemar auth status` still exits 0 (#2918).
 - `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: before the commit, when the upload credentials fail with anything but a 403 or `nemar-s3` cannot be set up (no commit is made); after it, on a failed data copy, a failed size check, or a git-annex branch GitHub refused after the data was copied (#2944).
   A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
 - An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
+- Every command that stops because nobody is signed in now prints `Error: Not authenticated` and its `nemar auth login` line on standard error in every mode, not only under `--json`, so `nemar ... > file` no longer writes the error into the file; exit codes are unchanged (#2923).
+  The `nemar auth keys`, `nemar auth request-upload-access`, `nemar auth profile set-*` and `nemar dataset list --mine` stops now use the same two lines in place of their own wording.
 
 ### Added
 
