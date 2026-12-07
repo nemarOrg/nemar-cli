@@ -20,6 +20,10 @@
  * dataset and rework rows exit 0); drop `process.exitCode = 1` from `requireSignedIn` (those rows
  * and every other row exit 0, since no call site sets an exit code of its own); drop `markReportedExit()` there (the hint appears);
  * write the sentence with `console.log` there again (every helper row fails on standard output).
+ * For #2968: write any one line of a dataset or `auth profile` stop with `console.log` again (its
+ * row fails); give `report` in `src/lib/admin-command.ts` the caller's sink for
+ * `NotAuthenticatedError` too (the two client rows fail, the control passes); drop the
+ * `requireSignedIn()` line from `run` in `src/commands/admin-mail.ts` (the mail row fails).
  *
  * CI TIER: process. It spawns the CLI and listens on a loopback port.
  */
