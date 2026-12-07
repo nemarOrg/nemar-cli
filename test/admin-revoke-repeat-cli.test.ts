@@ -45,7 +45,7 @@ const revoke = () => cli.run(["admin", "users", "revoke", "repeat-tester", "--ye
 describe("admin users revoke: a repeat", () => {
   test("prints the server's sentence and the removals still owed, never 'Revoked access'", async () => {
     const message =
-      "User repeat-tester was already revoked; the rest of the revocation was run, and 1 GitHub removal(s) are still owed";
+      "User repeat-tester was already revoked; the rest of the revocation was run, and 1 GitHub removal is still owed";
     revokeReply = () =>
       Response.json({
         message,
@@ -71,7 +71,7 @@ describe("admin users revoke: a repeat", () => {
     ]);
     expect(out).toContain(message);
     expect(out).not.toContain("Revoked access for");
-    expect(out).toContain("1 GitHub removal(s) still owed");
+    expect(out).toContain("1 GitHub removal is still owed");
     expect(out).toContain("nm099950  (unavailable)");
     expect(r.exitCode).toBe(0);
   });
@@ -107,7 +107,7 @@ describe("admin users revoke: a first revoke", () => {
     const r = await revoke();
     const out = r.stdout + r.stderr;
     expect(out).toContain("Revoked access for repeat-tester");
-    expect(out).toContain("1 GitHub removal(s) still owed");
+    expect(out).toContain("1 GitHub removal is still owed");
     expect(out).toContain("nm099950  (unavailable)");
     expect(r.exitCode).toBe(0);
   });
@@ -161,11 +161,52 @@ describe("admin users revoke: the dataset-grant batch failed", () => {
 
     expect(out).toContain("Revoke repeat-tester again to finish the revocation");
     expect(out).toContain(
-      "Still recorded: 2 collaborator grant(s), 3 upload permission(s), 0 GitHub removal(s) owed",
+      "Still recorded: 2 collaborator grants, 3 upload permissions, 0 GitHub removals owed",
     );
     expect(out).toContain("Pending IAM cleanup record: 12");
     expect(out).toContain("IAM user: nemar-user-repeat-tester  reason: failed");
     expect(out).toContain("User can still upload/download S3 data until manual cleanup completes");
     expect(out).not.toContain("Revoked access for");
+    // A revoke that did not finish is a failure, even though the account IS revoked.
+    expect(r.exitCode).toBe(1);
+  });
+
+  test("the server could not count what is left: says so, and exits 1", async () => {
+    revokeReply = () =>
+      Response.json(
+        {
+          error:
+            "User repeat-tester is revoked, but their dataset access could not be removed and GitHub was not asked. Revoke repeat-tester again to finish the revocation.",
+          user: USER,
+          already_revoked: true,
+          left: null,
+          email_sent: false,
+        },
+        { status: 500 },
+      );
+    const r = await revoke();
+    expect(r.stdout).toContain("The server could not count what is left.");
+    expect(r.stdout).not.toContain("could not be read from the answer");
+    expect(r.exitCode).toBe(1);
+  });
+
+  test("a count of one is singular", async () => {
+    revokeReply = () =>
+      Response.json(
+        {
+          error: "User repeat-tester is revoked, but their dataset access could not be removed.",
+          user: USER,
+          left: revokeAccessCountsSchema.parse({
+            dataset_collaborators: 1,
+            s3_permissions: 1,
+            github_removals_owed: 1,
+          }),
+        },
+        { status: 500 },
+      );
+    const r = await revoke();
+    expect(r.stdout).toContain(
+      "Still recorded: 1 collaborator grant, 1 upload permission, 1 GitHub removal owed",
+    );
   });
 });

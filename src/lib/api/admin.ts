@@ -265,11 +265,15 @@ export interface RevokeUserResponse {
    * `message` says what is true after it.
    */
   already_revoked?: boolean;
-  /** What a repeat found before it ran, and the rows it deleted. Null when present and unreadable. */
-  remained?: RevokeAccessCounts | null;
-  removed?: RevokeAccessCounts | null;
+  /**
+   * What a repeat found before it ran, and the rows it deleted. Each count field is absent when the
+   * answer has none, null when the server sent null (it could not count, or deleted nothing because
+   * the batch failed), and "unreadable" when what it sent does not parse.
+   */
+  remained?: RevokeAccessCounts | null | "unreadable";
+  removed?: RevokeAccessCounts | null | "unreadable";
   /** What a failed revoke left recorded (the 500 of a failed dataset-grant batch). */
-  left?: RevokeAccessCounts | null;
+  left?: RevokeAccessCounts | null | "unreadable";
   /** Repositories still owed on GitHub. Absent when nothing is; null when present and unreadable. */
   owed?: GithubRemovalStillOwed[] | null;
   email_sent?: boolean;
@@ -281,8 +285,9 @@ function readRevokeResponse(raw: Record<string, unknown>): RevokeUserResponse {
   const flag = (key: string) => (typeof raw[key] === "boolean" ? (raw[key] as boolean) : undefined);
   const counts = (key: string) => {
     if (raw[key] === undefined) return undefined;
+    if (raw[key] === null) return null;
     const parsed = revokeAccessCountsSchema.safeParse(raw[key]);
-    return parsed.success ? parsed.data : null;
+    return parsed.success ? parsed.data : ("unreadable" as const);
   };
   const res: RevokeUserResponse = {
     message: text("message"),

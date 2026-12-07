@@ -1316,7 +1316,8 @@ adminUsersCommand
       // stored one record of what is left; print its id and where the open records are listed.
       if (res.iam_cleanup !== undefined) printIamCleanupPending(res);
     } catch (error) {
-      handleCommandError(error, spinner, "Failed to revoke user", {
+      // Exit 1: a revoke that did not finish is a failure, even on an account that IS revoked.
+      failWith(error, spinner, "Failed to revoke user", {
         404: "User not found",
       });
       // A 500 after the revocation committed: the account IS revoked, and the body names what is
@@ -1340,9 +1341,11 @@ function printOwedRemovals(res: RevokeUserResponse): void {
     return;
   }
   if (res.owed.length === 0) return;
+  const still =
+    res.owed.length === 1 ? "1 GitHub removal is" : `${res.owed.length} GitHub removals are`;
   console.log(
     chalk.yellow(
-      `  ${res.owed.length} GitHub removal(s) still owed; the daily owed-removals job retries them, and so does revoking again:`,
+      `  ${still} still owed; the daily owed-removals job retries them, and so does revoking again:`,
     ),
   );
   for (const o of res.owed) console.log(`    ${plain(o.repo)}  (${plain(o.reason)})`);
@@ -1352,12 +1355,17 @@ function printOwedRemovals(res: RevokeUserResponse): void {
 function printRevokeLeft(res: RevokeUserResponse): void {
   if (res.left === undefined) return;
   if (res.left === null) {
+    console.log(chalk.yellow("  The server could not count what is left."));
+    return;
+  }
+  if (res.left === "unreadable") {
     console.log(chalk.yellow("  What is left could not be read from the answer."));
     return;
   }
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   console.log(
     chalk.yellow(
-      `  Still recorded: ${res.left.dataset_collaborators} collaborator grant(s), ${res.left.s3_permissions} upload permission(s), ${res.left.github_removals_owed ?? 0} GitHub removal(s) owed`,
+      `  Still recorded: ${count(res.left.dataset_collaborators, "collaborator grant", "collaborator grants")}, ${count(res.left.s3_permissions, "upload permission", "upload permissions")}, ${count(res.left.github_removals_owed ?? 0, "GitHub removal", "GitHub removals")} owed`,
     ),
   );
 }
