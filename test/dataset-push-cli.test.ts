@@ -132,7 +132,7 @@ async function dataset(name: string, files: string[]): Promise<{ repo: string; b
  * backend names for the dataset id the command reads from `origin` (the bare repository's name).
  * git-annex refuses a loopback host unless the repository allows it.
  */
-async function dataRemote(repo: string, bare: string): Promise<string> {
+async function dataRemote(repo: string, bare: string, fileprefix?: string): Promise<string> {
   const id = basename(bare, ".git");
   await must(["git", "config", "annex.security.allowed-ip-addresses", "127.0.0.1"], repo);
   const init = await run(
@@ -144,7 +144,7 @@ async function dataRemote(repo: string, bare: string): Promise<string> {
       "type=S3",
       "encryption=none",
       `bucket=${BUCKET}`,
-      `fileprefix=${id}/objects/`,
+      `fileprefix=${fileprefix ?? `${id}/objects/`}`,
       `datacenter=${REGION}`,
       "signature=v4",
       "protocol=http",
@@ -157,7 +157,7 @@ async function dataRemote(repo: string, bare: string): Promise<string> {
     { env: { ...(cli.env() as Record<string, string>), ...DUMMY_AWS } },
   );
   if (init.exitCode !== 0) throw new Error(`initremote failed: ${init.stderr}`);
-  return `${id}/objects/`;
+  return fileprefix ?? `${id}/objects/`;
 }
 
 async function push(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
@@ -398,5 +398,21 @@ describe("nemar dataset push (entry point)", () => {
     expect(r.output).toContain("git must not be pushed on its own");
     expect(r.output).not.toContain("--no-s3");
     expect(await refOid(bare, "refs/heads/main")).toBe(mainBefore);
+  });
+
+  test("a remote that stores elsewhere is refused before any copy, and the stop says nothing changed", async () => {
+    const { repo, bare } = await dataset("stores-elsewhere", ["sub-01/a.edf"]);
+    // The backend lists `<id>/objects/`; this remote stores under another dataset's prefix.
+    await dataRemote(repo, bare, "nm099900/objects/");
+    const putsBefore = standin.opCount("PutObject");
+    const r = await push(repo);
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain("nothing shows that the listing of");
+    expect(standin.opCount("PutObject")).toBe(putsBefore);
+    expect(r.output).toContain(
+      "this run sent nothing and changed nothing in the location log. Once the cause above is fixed, re-run 'nemar dataset push'.",
+    );
+    expect(r.output).not.toContain("records copies whose sizes at the remote were not checked");
+    expect(await refOid(bare, "refs/heads/main")).toBeNull();
   });
 });

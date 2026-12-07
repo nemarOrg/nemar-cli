@@ -3769,15 +3769,21 @@ async function copyDataWithLease(args: {
 
 /**
  * Why a copy that stopped must not be followed by a push of git alone, when the size check is what
- * stopped it, naming `rerun` as the command that tries again; `null` for any other failure. After either kind, the git-annex branch already
- * records the copies as present at the remote.
+ * stopped it, naming `rerun` as the command that tries again; `null` for any other failure. After
+ * a failed size check the git-annex branch records copies the check found untrue. A check that
+ * could not verify says the same only when the run changed the location log (`logChanged`); when it
+ * changed nothing (the listing was refused before any copy), it says that instead.
  */
 function sizeCheckStopLine(
   kind: "size_check_failed" | "unverifiable" | null,
   rerun: string,
+  logChanged = true,
 ): string | null {
   if (kind === "size_check_failed") {
     return "  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records these objects as present at the remote, which is what the size check just found untrue. What can be done about each file is in the lines above.";
+  }
+  if (kind === "unverifiable" && !logChanged) {
+    return `  Nothing was pushed to GitHub, and this run sent nothing and changed nothing in the location log. Once the cause above is fixed, re-run ${rerun}.`;
   }
   if (kind === "unverifiable") {
     return `  Nothing was pushed to GitHub, and git must not be pushed on its own: the git-annex branch records copies whose sizes at the remote were not checked. Re-run ${rerun}; it copies only what the remote lacks and takes the listing again.`;
@@ -4329,7 +4335,7 @@ Examples:
         });
         if (!copied.success) {
           stopBeforePullRequest(
-            sizeCheckStopLine(copied.kind ?? null, "the command below") ??
+            sizeCheckStopLine(copied.kind ?? null, "the command below", copied.logChanged) ??
               "  Nothing was pushed to GitHub.",
           );
         }
@@ -6385,7 +6391,7 @@ Examples:
       // branch records copies at the remote that no size check confirmed, and publishing it would
       // tell every clone that objects are there which nothing confirmed.
       const footer =
-        sizeCheckStopLine(sizeCheckStopped, "'nemar dataset push'") ??
+        sizeCheckStopLine(sizeCheckStopped, "'nemar dataset push'", pushLogChanged) ??
         (pushLogChanged
           ? "  Nothing was pushed to GitHub, and git must not be pushed on its own: this run changed what the git-annex branch records at the remote, and no size check confirmed it. Re-run 'nemar dataset push'; it copies only what the remote lacks."
           : "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.");

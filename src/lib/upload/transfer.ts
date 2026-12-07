@@ -3147,8 +3147,9 @@ export type PushCopyResult =
       /**
        * Set when the copy itself went through and the size check is what stopped the push: a
        * verdict (`size_check_failed`) or a listing that could not be read (`unverifiable`). The
-       * command must not offer to push git alone after either, because the git-annex branch
-       * already records these copies as present.
+       * command must not offer to push git alone after a verdict, nor after a listing that could not
+       * be read once this run changed the location log (`logChanged`): the git-annex branch then
+       * records copies no size check confirmed.
        */
       kind?: "size_check_failed" | "unverifiable";
     };
@@ -3260,7 +3261,9 @@ export async function copyAnnexedForPush(args: {
         success: false,
         error: `Could not verify the copy: ${outcome.error}`,
         hint: `${describeLogAfterUnverified(outcome.changes, args.remote)} Re-run the same command to retry.`,
-        logChanged: true,
+        // What the run changed before it could not verify: nothing when the listing was refused
+        // before any copy (a remote that stores elsewhere), and true whenever it is not known.
+        logChanged: changedLocationLog(outcome.changes),
         kind: "unverifiable",
       };
     case "copy_failed":
