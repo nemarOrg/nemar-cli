@@ -3013,10 +3013,9 @@ export async function uploadDataToS3(
 
   // The `s3_upload` stamp means "size-checked", and it is never taken on its own word (#1934):
   // whenever the dataset has an annexed file the remote is opened, once, and the copy decision
-  // runs. With nothing pending, a fresh recorded-check stamp and a fresh size-check stamp for
-  // the same destination, files and keys, that decision asks the remote nothing more; a stamp
-  // without them (every progress file an older CLI wrote) is checked again and the remote
-  // listed. "No data files" is said only of a dataset with no annexed file.
+  // runs. With nothing pending and a fresh size-check stamp for the same destination, files and
+  // keys, that decision asks the remote nothing more; a stamp without one (every progress file an
+  // older CLI wrote) is checked again and the remote listed. "No data files" is said only of a dataset with no annexed file.
   if (needsCopy || hasAnnexed) {
     if (needsCopy) {
       // Track data files with git-annex before anything else: the add can
