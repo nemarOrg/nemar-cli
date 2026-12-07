@@ -228,6 +228,7 @@
     "backend/test/data-qa-unpresignable-key.test.ts": 369,
     "backend/test/data-route-manifest-stream.test.ts": 15393,
     "backend/test/data-route-path-answer-cache.test.ts": 9410,
+    "backend/test/data-route-public-links.test.ts": 555,
     "backend/test/data-route-s3-endpoint-fence.test.ts": 226,
     "backend/test/dataset-create-explicit-id.test.ts": 368,
     "backend/test/dataset-create-policy-rollback.test.ts": 300,
