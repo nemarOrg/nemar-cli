@@ -10,6 +10,7 @@ The manager reads the newest rows through `status`, never the whole file.
 
 | Time | Decision | By | Reason |
 |---|---|---|---|
+| 2026-12-07T10:10-08:00 | Q12, Q13, Q5, Q6 answered in session 2026-12-07 | owner |  |
 
 ## Log
 
