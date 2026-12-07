@@ -41,6 +41,7 @@ import type { Command } from "commander";
 import { adminCommand } from "../src/commands/admin";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
 import { MOVED_COMMANDS, isMovedCommandStub, stubMessage } from "../src/lib/moved-commands";
+import { gitAnnexGate } from "./helpers/git-annex-gate";
 
 setDefaultTimeout(60_000);
 
@@ -52,6 +53,8 @@ const BUG_HINT = "Run again with --debug";
 const NOTICES_READ = "GET /notices";
 /** An id from the reserved fixture band that no dataset holds; no row sends it anywhere. */
 const DATASET = "nm099900";
+/** The stand-in's dataset read, answered with a private dataset for the rows that need one. */
+const PRIVATE_READ = `GET /datasets/${DATASET}`;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching the escape byte is the point
 const stripAnsi = (text: string): string => text.replace(/\u001B\[[0-9;]*m/g, "");
@@ -68,6 +71,16 @@ beforeAll(() => {
       const path = new URL(req.url).pathname;
       requests.push(`${req.method} ${path}`);
       if (path === "/notices") return Response.json({ notices: [] });
+      // Only the private-dataset rows read this; every other row asserts it was not asked.
+      if (path === PRIVATE_READ.slice("GET ".length)) {
+        return Response.json({
+          dataset: {
+            name: "A private stand-in",
+            github_repo: `nemarDatasets/${DATASET}`,
+            visibility: "private",
+          },
+        });
+      }
       return Response.json({ error: "nobody is signed in: no request expected" }, { status: 500 });
     },
   });
@@ -87,7 +100,7 @@ beforeEach(() => {
   mkdirSync(configDir);
 });
 
-async function run(args: string[], over: Record<string, string> = {}) {
+async function run(args: string[], over: Record<string, string> = {}, cwd = REPO_ROOT) {
   // Built from nothing: no inherited key, API address or debug switch can sign the child in or
   // send it anywhere but the stand-in.
   const env: Record<string, string> = {
@@ -103,7 +116,7 @@ async function run(args: string[], over: Record<string, string> = {}) {
   };
   const proc = spawn({
     cmd: [process.execPath, "run", CLI_ENTRY, ...args],
-    cwd: REPO_ROOT,
+    cwd,
     env,
     stdin: "ignore",
     stdout: "pipe",
@@ -160,6 +173,7 @@ const SIGNED_OUT: readonly string[][] = [
   ["auth", "keys", "revoke", "current"],
   ["auth", "request-upload-access", "--why", "A reason of twenty characters or more"],
   ["auth", "profile", "set-email", "nobody@example.invalid"],
+  ["admin", "mail", "list"],
 ];
 
 /** Commands whose own heading is on standard output before they ask who is signed in. */
@@ -333,5 +347,214 @@ describe("nemar sandbox when the GitHub CLI is not signed in", () => {
     const r = await run(["sandbox"], { PATH: toolDir("tools-no-gh") });
     expect(`${r.stdout}\n${r.stderr}`).toContain("GitHub authentication not configured");
     expectStoppedAtExit1(r);
+  });
+});
+
+/**
+ * `nemar admin mail` keeps its JSON object under `--json` (the jsonCommands rows above), and
+ * without it says the shared check's two lines rather than a one-line wording of its own (#2968).
+ */
+describe("nemar admin mail without --json", () => {
+  test("says the shared check's two lines on standard error and exits 1", async () => {
+    const r = await run(["admin", "mail", "list"]);
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr.trim()).toBe("Error: Not authenticated\n  Run 'nemar auth login' first");
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+});
+
+/**
+ * `nemar auth profile` signed out answers with exit 0, as before; its sentence goes to standard
+ * error like every other signed-out stop (#2968).
+ */
+describe("nemar auth profile", () => {
+  test("says nobody is signed in on standard error and keeps exit 0", async () => {
+    const r = await run(["auth", "profile"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).not.toContain("Not authenticated");
+    expect(r.stdout).not.toContain("nemar auth login");
+    expect(r.stderr).toContain("Not authenticated");
+    expect(r.stderr).toContain("nemar auth login");
+    expect(r.stderr).not.toContain(BUG_HINT);
+    expect(requests).toEqual([NOTICES_READ]);
+  });
+});
+
+/**
+ * The `nemar dataset` stops that keep a sentence of their own (a private dataset, an authenticated
+ * data host) and write it to standard error (#2968). They need a git-annex repository, built in
+ * the scratch directory with git's global and system configuration shut out; its origin is the
+ * stand-in or a GitHub address no row contacts (the stop comes first, and every request is
+ * recorded). The exit code is 1, as before.
+ */
+describe.skipIf(!gitAnnexGate("test/not-signed-in-exit.test.ts (dataset rows)"))(
+  "nemar dataset stops with a sentence of their own",
+  () => {
+    const GIT_ENV: Record<string, string> = {
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.org",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.org",
+    };
+
+    async function git(args: string[], cwd?: string): Promise<void> {
+      const proc = spawn({
+        cmd: ["git", ...args],
+        cwd,
+        env: { PATH: process.env.PATH ?? "", HOME: join(scratch, "home"), ...GIT_ENV },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const stderr = await new Response(proc.stderr).text();
+      if ((await proc.exited) !== 0) throw new Error(`git ${args.join(" ")}: ${stderr}`);
+    }
+
+    /** A git-annex repository whose origin is `origin`. */
+    async function annexRepo(name: string, origin: string): Promise<string> {
+      const dir = join(scratch, name);
+      rmSync(dir, { recursive: true, force: true });
+      await git(["init", "-q", dir]);
+      await git(["-C", dir, "remote", "add", "origin", origin]);
+      await git(["-C", dir, "annex", "init", "-q", "fixture"]);
+      return dir;
+    }
+
+    const standIn = () => `http://127.0.0.1:${server.port}`;
+    /** The stand-in listed as the only data host, so a loopback origin counts as one. */
+    const dataHostEnv = () => ({
+      ...GIT_ENV,
+      NEMAR_DATA_HOSTS: standIn(),
+      NEMAR_DATA_HOSTS_ONLY: "1",
+    });
+
+    const expectOwnSentence = (r: Awaited<ReturnType<typeof run>>, sentence: string): void => {
+      expect(r.exitCode).toBe(1);
+      expect(r.stdout).not.toContain(sentence);
+      expect(r.stdout).not.toContain("nemar auth login");
+      expect(r.stderr).toContain(sentence);
+      expect(r.stderr).toContain("nemar auth login");
+    };
+
+    test("dataset get in a clone from an authenticated data host", async () => {
+      const dir = await annexRepo("data-host-clone", `${standIn()}/git/${DATASET}.git`);
+      const r = await run(["dataset", "get"], dataHostEnv(), dir);
+      expectOwnSentence(r, "This dataset is on an authenticated data host.");
+      expect(requests).toEqual([NOTICES_READ]);
+    });
+
+    test("dataset get on a private dataset", async () => {
+      const dir = await annexRepo(
+        "private-clone",
+        `https://github.com/nemarDatasets/${DATASET}.git`,
+      );
+      const r = await run(["dataset", "get"], GIT_ENV, dir);
+      expectOwnSentence(r, "This is a private dataset. Authentication required.");
+      expect(requests).toEqual([NOTICES_READ, PRIVATE_READ]);
+    });
+
+    test("dataset clone of a private dataset", async () => {
+      const out = join(scratch, "private-out");
+      rmSync(out, { recursive: true, force: true });
+      const r = await run(["dataset", "clone", DATASET, "-o", out], GIT_ENV, scratch);
+      // The client refuses before sending: no credentials request reaches the stand-in.
+      expectOwnSentence(r, "Not authenticated. Run 'nemar auth login' first.");
+      expect(r.stdout).not.toContain("Private datasets require authentication");
+      expect(r.stderr).toContain("Private datasets require authentication");
+      expect(requests).toEqual([NOTICES_READ, PRIVATE_READ]);
+    });
+
+    test("dataset clone --host", async () => {
+      const out = join(scratch, "host-out");
+      const r = await run(
+        ["dataset", "clone", DATASET, "--host", standIn(), "-o", out],
+        dataHostEnv(),
+        scratch,
+      );
+      expectOwnSentence(r, "Reading from a data host needs your NEMAR API key.");
+      expect(requests).toEqual([NOTICES_READ]);
+    });
+  },
+);
+
+/**
+ * The client's own refusal: a route that needs a key and none stored throws before anything is
+ * sent. Every command today asks the shared check first, so none reaches the shared error report
+ * with it; this runs the real client and the real report in a child process, as a command that
+ * forgot its check would, and reads both streams. The sentence and its hint go to standard error
+ * for `failWith` (exit 1) and `handleCommandError` (exit unchanged, 0); any other error keeps its
+ * stream, which the last row proves with a 404.
+ */
+describe("the client's not-authenticated refusal reaching the shared error report", () => {
+  const SCRIPT = `
+import ora from "ora";
+import { request } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "api", "client.ts"))};
+import { ApiError } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "api", "errors.ts"))};
+import { failWith, handleCommandError } from ${JSON.stringify(join(REPO_ROOT, "src", "lib", "admin-command.ts"))};
+const mode = process.argv[2];
+let error: unknown = new ApiError(404, "Some other refusal");
+if (mode !== "other") {
+  try {
+    await request("/anything", {}, true);
+  } catch (caught) {
+    error = caught;
+  }
+}
+const hints = { 401: "Sign in again with nemar auth login", 404: "A hint of its own" };
+if (mode === "handle") handleCommandError(error, ora().start(), "x", hints);
+else failWith(error, null, "x", hints, { json: false });
+`;
+
+  async function report(mode: "fail" | "handle" | "other") {
+    const file = join(scratch, "report.ts");
+    writeFileSync(file, SCRIPT);
+    const proc = spawn({
+      cmd: [process.execPath, "run", file, mode],
+      cwd: REPO_ROOT,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: join(scratch, "home"),
+        NEMAR_CONFIG_DIR: configDir,
+        [API_URL_OVERRIDE_ENV]: `http://127.0.0.1:${server.port}`,
+        NO_COLOR: "1",
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), exitCode };
+  }
+
+  test("failWith writes it to standard error and exits 1", async () => {
+    const r = await report("fail");
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("Not authenticated. Run 'nemar auth login' first.");
+    expect(r.stderr).toContain("Sign in again with nemar auth login");
+    expect(requests).toEqual([]);
+  });
+
+  test("handleCommandError writes it to standard error and keeps exit 0", async () => {
+    const r = await report("handle");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("Not authenticated. Run 'nemar auth login' first.");
+    expect(r.stderr).toContain("Sign in again with nemar auth login");
+    expect(requests).toEqual([]);
+  });
+
+  test("any other error keeps standard output (control)", async () => {
+    const r = await report("other");
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toContain("Some other refusal");
+    expect(r.stdout).toContain("A hint of its own");
   });
 });
