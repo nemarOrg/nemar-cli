@@ -68,6 +68,7 @@ import {
 import { ORG_NAME } from "../services/github";
 import { getDatasetsToken } from "../services/github-auth";
 import { fetchGitTrackedFile } from "../services/github/git-file-broker";
+import { resolveHostRoute } from "../services/host-routing";
 import { type ManifestFile, repairStoredChecksum } from "../services/manifest";
 import {
   type ManifestJsonCacheHit,
@@ -466,6 +467,22 @@ function withChunkGetUsage(request: Request, response: Response, used: number): 
   });
 }
 
+/**
+ * The public base a dataset's data-plane URLs hang off, for links this route
+ * writes into a body. On the data host the worker fork rewrites the path to
+ * `/data/<rest>` before this route sees it, so `request.url` carries a mount the
+ * public URL does not have: the base is the bare origin. Anywhere else (the
+ * `/data` mount on the api host, or `/nemar/data`), the base keeps the mount,
+ * which is everything in the path before the dataset id's segment.
+ */
+function publicDataBase(request: Request, env: Bindings, datasetId: string): string {
+  const url = new URL(request.url);
+  if (resolveHostRoute(url.hostname, env) === "data") return url.origin;
+  const segments = url.pathname.split("/");
+  const at = segments.indexOf(datasetId);
+  return at > 0 ? `${url.origin}${segments.slice(0, at).join("/")}` : url.origin;
+}
+
 /** Maximum entries held while one manifest response is built and serialized. */
 export const MAX_MANIFEST_JSON_ENTRIES = 38_000;
 
@@ -477,11 +494,12 @@ export const MAX_MANIFEST_JSON_ENTRIES = 38_000;
  */
 function manifestJsonTooLarge(
   request: Request,
+  env: Bindings,
   datasetId: string,
   version: string,
   limit: number,
 ): Response {
-  const listing = new URL(`../${encodeURIComponent(version)}/?format=json`, request.url).toString();
+  const listing = `${publicDataBase(request, env, datasetId)}/${datasetId}/${encodeURIComponent(version)}/?format=json`;
   return new Response(
     JSON.stringify({
       error: `This version has more than ${limit} files, which is more than manifest.json can list in one response. Enumerate it one directory at a time instead: ${listing} lists the top level, and each directory's URL with ?format=json lists that directory's own files and subdirectories.`,
@@ -616,7 +634,7 @@ async function manifestJsonHandler(
   );
   if (!counted) return notFound("Version not published");
   if (counted.answer.kind === "count" && counted.answer.count > bound) {
-    return manifestJsonTooLarge(request, datasetId, resolved.version, bound);
+    return manifestJsonTooLarge(request, env, datasetId, resolved.version, bound);
   }
 
   if (hit && counted.etag !== null && counted.etag === hit.etag) {
@@ -639,7 +657,7 @@ async function manifestJsonHandler(
   );
   if (!read) return notFound("Version not published");
   if (read.answer.kind === "over_limit") {
-    return manifestJsonTooLarge(request, datasetId, resolved.version, bound);
+    return manifestJsonTooLarge(request, env, datasetId, resolved.version, bound);
   }
 
   const entries = buildManifestEntries(env, datasetId, resolved.version, read.answer.files);
@@ -1424,9 +1442,8 @@ async function fileOrIndexHandler(
         return found ? found.answer : null;
       },
     });
-    const urlObj = new URL(request.url);
     const lastSeenHref = lastSeen
-      ? `${urlObj.protocol}//${urlObj.host}/${datasetId}/${encodeURIComponent(lastSeen.version)}/${encodeBidsPath(rawPath.replace(/^\/+/, ""))}`
+      ? `${publicDataBase(request, env, datasetId)}/${datasetId}/${encodeURIComponent(lastSeen.version)}/${encodeBidsPath(rawPath.replace(/^\/+/, ""))}`
       : null;
     return fileNotFound({
       request,
