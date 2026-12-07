@@ -493,6 +493,7 @@
     "backend/test/openneuro-discovery.test.ts": 10,
     "backend/test/openneuro-snapshots.test.ts": 233,
     "backend/test/optional-auth-api-key.test.ts": 352,
+    "backend/test/orcid-account-claim.test.ts": 500,
     "backend/test/orcid-callback-sign-in.test.ts": 319,
     "backend/test/orcid-link-intents-migration.test.ts": 192,
     "backend/test/orcid-name-route.test.ts": 19,

@@ -10,6 +10,9 @@
  *   GET  /auth/orcid/callback             - verify state, exchange code, then
  *                                           sign in / link / collect an email
  *   POST /auth/orcid/finalize             - finish a new ORCID signup
+ *   POST /auth/orcid/claim/request        - mail a code to the existing account
+ *                                           that lists the iD (#2691)
+ *   POST /auth/orcid/claim/verify         - redeem it: link the iD, sign in
  *   POST /auth/orcid/unlink               - (token or cookie) remove the link
  *
  * CLI parity (#1266, ADR 0044): ORCID stays a browser flow, because a consent
@@ -74,13 +77,30 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
+import {
+  type AccountClaimErrorCode,
+  type AccountClaimRefusal,
+  accountClaimMessage,
+  accountClaimVerifyRequestSchema,
+} from "../../../shared/contract/account-claim.js";
+import { ACCOUNT_COPY, fillCopy } from "../../../shared/contract/account-copy.js";
 import { auditLogStatement } from "../db/audit-log";
 import { timingSafeEqual } from "../lib/constant-time";
 import { escapeHtml } from "../lib/escape";
 import { authMiddleware, resolveActingAccount } from "../middleware/auth";
 import { webSessionMiddleware } from "../middleware/webSession";
+import {
+  type ClaimDecision,
+  checkClaimCode,
+  completeClaim,
+  decideClaimFor,
+  issueClaimCode,
+} from "../services/account-claim";
 import { maskEmail } from "../services/auth-code";
-import { issueEmailVerificationCode } from "../services/email-verification";
+import {
+  issueEmailVerificationCode,
+  notifyAdminsOfVerifiedAccount,
+} from "../services/email-verification";
 import { appBase } from "../services/environment";
 import {
   emailFieldSchema,
@@ -99,6 +119,7 @@ import {
   type CliOauthState,
   type OauthMode,
   type OauthState,
+  type PendingClaim,
   RELINK_DELETE_IDENTITY_SQL,
   RELINK_INSERT_IDENTITY_SQL,
   RELINK_UPDATE_USER_SQL,
@@ -947,31 +968,93 @@ authOrcidRoutes.get("/orcid/callback", webSessionMiddleware, async (c) => {
     // with a fresh session whatever cookie the browser already holds, or hand a
     // brand-new ORCID off to email collection (ORCID returns no email;
     // users.email is NOT NULL).
-    if (ident) {
-      const user = await loadActiveUser(c.env, ident.user_id);
-      if (!user) return fail("orcid_account");
+    const signIn = async (userId: number): Promise<Response> => {
       const { cookieIdRaw, maxAgeSeconds } = await issueSession(
         c.env,
-        user.id,
+        userId,
         false,
         c.req.header("User-Agent") ?? null,
         clientIp(c),
         "orcid",
       );
       await touchIdentityLogin(c.env, orcid);
-      afterResponse(c, refreshNameThenAssignUsername(c.env, user.id, orcid, "orcid_signin"));
+      afterResponse(c, refreshNameThenAssignUsername(c.env, userId, orcid, "orcid_signin"));
       const session = sessionCookieHeaders(c.env, cookieIdRaw, {
         maxAgeSeconds,
         cookieHeader: c.req.header("Cookie"),
       });
       const next = state.next !== "/" ? state.next : "/dashboard";
       return redirect(`${frontend}${next}`, [...clearState, ...session]);
+    };
+    if (ident) {
+      const user = await loadActiveUser(c.env, ident.user_id);
+      if (!user) return fail("orcid_account");
+      return signIn(user.id);
+    }
+
+    // No sign-in record names the iD. Before a sign-up is offered, an existing
+    // account that LISTS it is recovered by a second proof (#2691; the ADR "An
+    // existing account is recovered by proving the iD it lists"), because
+    // finalize would only refuse the sign-up and send the person back here.
+    // The account is selected by the proven iD alone, never by anything the
+    // browser sends; services/account-claim.ts decides.
+    const decision = await decideClaimFor(c.env.DB, orcid);
+    if (decision.kind === "ambiguous") return fail("orcid_claim_ambiguous");
+    if (decision.kind === "revoked") return fail("orcid_account");
+    if (decision.kind === "unavailable") return fail("orcid_claim_unavailable");
+    if (decision.kind === "attested") {
+      // An owner attested this very iD on this account: the ORCID sign-in is the
+      // proof the attestation was waiting for, so it only adds the sign-in record
+      // (the attestation ADR's promise), with no code and no mail. No inbox was
+      // proved, so `email_verified` is left as it is.
+      const accountId = decision.account.id;
+      try {
+        await linkIdentity(c.env, accountId, orcid, name);
+      } catch (err) {
+        if (claimedByAnother(err)) return fail("orcid_in_use");
+        throw err;
+      }
+      await auditLogStatement(c.env.DB, {
+        userId: accountId,
+        action: "orcid_claim_completed",
+        resourceType: "user",
+        resourceId: String(accountId),
+        details: JSON.stringify({ via: "attested" }),
+      })
+        .run()
+        .catch((err) =>
+          console.error(`AUDIT GAP: orcid_claim_completed not written for id=${accountId}`, err),
+        );
+      return signIn(accountId);
     }
 
     if (!c.env.ENCRYPTION_KEY) {
       console.error("[auth-orcid] ENCRYPTION_KEY unset; cannot issue pending-signup token");
       return fail("orcid_unavailable");
     }
+
+    if (decision.kind === "claim") {
+      // The iD is listed and unproven: the claim page offers a code to the
+      // account's address on record. The pending cookie names the account the
+      // iD selected, inside the signature, and carries `next` for the claim's
+      // end, exactly as a sign-up's carries it to the complete page.
+      const claimToken = await signPending(
+        {
+          orcid,
+          name,
+          exp: Date.now() + PENDING_TTL_MS,
+          claim: { userId: decision.account.id, next: state.next },
+        },
+        c.env.ENCRYPTION_KEY,
+      );
+      const claimCookie = oauth.pending(claimToken, Math.floor(PENDING_TTL_MS / 1000));
+      const claimUrl =
+        state.next !== "/"
+          ? `${frontend}/auth/orcid/claim?next=${encodeURIComponent(state.next)}`
+          : `${frontend}/auth/orcid/claim`;
+      return redirect(claimUrl, [...clearState, claimCookie]);
+    }
+
     const pending = await signPending(
       { orcid, name, exp: Date.now() + PENDING_TTL_MS },
       c.env.ENCRYPTION_KEY,
@@ -1223,6 +1306,254 @@ authOrcidRoutes.post("/orcid/finalize", zValidator("json", finalizeSchema), asyn
     return c.json({ error: "Sign-up failed" }, 500);
   }
 });
+
+// ----------------------------------------------------------------------------------------------
+// Recovering an existing account by the iD it lists (#2691; the ADR "An existing account is
+// recovered by proving the iD it lists"). The website's claim page calls these two; both act on
+// the account the callback selected by the proven iD and put inside the signed pending cookie, and
+// neither reads an account or an address from the request. Shapes: shared/contract/account-claim.ts.
+// ----------------------------------------------------------------------------------------------
+
+function claimRefusal(
+  code: AccountClaimErrorCode,
+  extra: { attempts_left?: number } = {},
+): AccountClaimRefusal {
+  const values: Record<string, string> =
+    extra.attempts_left === undefined ? {} : { count: String(extra.attempts_left) };
+  return { error: code, message: accountClaimMessage(code, values), ...extra };
+}
+
+/** The pending cookie, when it is valid and names a claim; else null. */
+async function readClaimCookie(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  pendingName: string,
+  key: string,
+): Promise<{ orcid: string; name: string | null; claim: PendingClaim } | null> {
+  const pending = await verifyPending(
+    parseCookieHeader(c.req.header("Cookie"), pendingName),
+    key,
+    Date.now(),
+  );
+  if (!pending?.claim) return null;
+  return { orcid: pending.orcid, name: pending.name, claim: pending.claim };
+}
+
+/**
+ * The eligibility decision again, at the moment of the request: the cookie is up to fifteen
+ * minutes old. Null when the claim may go on (the iD still selects the one claimable account the
+ * cookie names); otherwise the refusal and its status.
+ */
+function claimStillOpen(
+  decision: ClaimDecision,
+  userId: number,
+): { body: AccountClaimRefusal; status: 403 | 409 } | null {
+  if (decision.kind === "claim" && decision.account.id === userId) return null;
+  if (decision.kind === "ambiguous") {
+    return { body: claimRefusal("orcid_claim_ambiguous"), status: 409 };
+  }
+  // An account that has gained a sign-in record since (a replay after the claim completed, or a
+  // link that landed meanwhile) is not "cannot be recovered here": signing in with ORCID again works.
+  if (
+    decision.kind === "unavailable" &&
+    decision.account.id === userId &&
+    decision.account.has_orcid_identity === 0
+  ) {
+    return { body: claimRefusal("orcid_claim_unavailable"), status: 403 };
+  }
+  return { body: claimRefusal("claim_expired"), status: 409 };
+}
+
+/**
+ * Send a claim code to the address on record of the account the pending cookie names.
+ *
+ * No body: whatever a request sends is never read, so it cannot name an account or an address.
+ * Limits: 1 a minute and 5 an hour per account (counted in `account_claims`), behind the strict
+ * per-IP auth bucket. Outside production the code goes only to a synthetic address, echoed as
+ * `dev_code`; any other address gets nothing and the answer says `dev_skip`.
+ */
+authOrcidRoutes.post("/orcid/claim/request", async (c) => {
+  if (!isAllowedOrigin(c.req.header("Origin"))) {
+    return c.json({ error: "Origin not allowed" }, 403);
+  }
+  if (!c.env.ENCRYPTION_KEY) {
+    console.error("[auth-orcid] ENCRYPTION_KEY unset; cannot verify the pending claim");
+    return c.json({ error: "ORCID sign-in unavailable" }, 503);
+  }
+  const oauth = oauthCookies(c.req.url, cookieDomain(c.env));
+  const clearPending = () => {
+    for (const ck of oauth.clearPending()) c.header("Set-Cookie", ck, { append: true });
+  };
+  try {
+    const pending = await readClaimCookie(c, oauth.pendingName, c.env.ENCRYPTION_KEY);
+    if (!pending) {
+      return c.json(claimRefusal("orcid_pending_expired"), 401);
+    }
+    const decision = await decideClaimFor(c.env.DB, pending.orcid);
+    const refused = claimStillOpen(decision, pending.claim.userId);
+    if (refused || decision.kind !== "claim") {
+      clearPending();
+      return c.json(refused?.body ?? claimRefusal("claim_expired"), refused?.status ?? 409);
+    }
+
+    const account = decision.account;
+    const issued = await issueClaimCode(c.env, account, pending.orcid);
+    if (!issued.ok) {
+      return issued.error === "rate_limited"
+        ? c.json(claimRefusal("claim_too_many"), 429)
+        : c.json(claimRefusal("claim_send_failed"), 503);
+    }
+    const masked = maskEmail(account.email);
+    const codeSent = !issued.skipped;
+    const body: Record<string, unknown> = {
+      ok: true,
+      masked_email: masked,
+      code_sent: codeSent,
+      message: codeSent ? fillCopy(ACCOUNT_COPY["claim.code_sent"], { label: masked }) : null,
+    };
+    if (issued.skipped) body.dev_skip = "not_allowlisted";
+    if (issued.devCode) body.dev_code = issued.devCode;
+    // The sibling code routes' belt and braces: a misconfigured ENVIRONMENT turns a leak into a
+    // 500, never a shipped code.
+    if (c.env.ENVIRONMENT === "production" && "dev_code" in body) {
+      console.error(
+        "[auth-orcid] FATAL: dev_code present in production response — refusing to ship the response",
+      );
+      return c.json({ error: "Claim failed" }, 500);
+    }
+    return c.json(body);
+  } catch (err) {
+    console.error("[auth-orcid] claim request failed", err);
+    return c.json({ error: "Claim failed" }, 500);
+  }
+});
+
+/**
+ * Redeem a claim code: the account the pending cookie names gains the ORCID sign-in record, its
+ * iD and its inbox are marked proven, a `pending` account becomes `verified`, and the browser is
+ * signed in to it. Every write carries the guard of services/account-claim.ts, so an account whose
+ * address, iD or standing changed since the code was sent gains nothing (`claim_expired`).
+ */
+authOrcidRoutes.post(
+  "/orcid/claim/verify",
+  zValidator("json", accountClaimVerifyRequestSchema),
+  async (c) => {
+    if (!isAllowedOrigin(c.req.header("Origin"))) {
+      return c.json({ error: "Origin not allowed" }, 403);
+    }
+    if (!c.env.ENCRYPTION_KEY) {
+      console.error("[auth-orcid] ENCRYPTION_KEY unset; cannot verify the pending claim");
+      return c.json({ error: "ORCID sign-in unavailable" }, 503);
+    }
+    const oauth = oauthCookies(c.req.url, cookieDomain(c.env));
+    const clearPending = () => {
+      for (const ck of oauth.clearPending()) c.header("Set-Cookie", ck, { append: true });
+    };
+    try {
+      const pending = await readClaimCookie(c, oauth.pendingName, c.env.ENCRYPTION_KEY);
+      if (!pending) {
+        return c.json(claimRefusal("orcid_pending_expired"), 401);
+      }
+      const { userId } = pending.claim;
+      const refused = claimStillOpen(await decideClaimFor(c.env.DB, pending.orcid), userId);
+      if (refused) {
+        clearPending();
+        return c.json(refused.body, refused.status);
+      }
+
+      const guess = await checkClaimCode(
+        c.env,
+        userId,
+        pending.orcid,
+        c.req.valid("json").code,
+        timingSafeEqual,
+      );
+      if (guess.kind === "none") {
+        clearPending();
+        return c.json(claimRefusal("claim_expired"), 409);
+      }
+      if (guess.kind === "wrong") {
+        return c.json(claimRefusal("code_incorrect", { attempts_left: guess.attemptsLeft }), 401);
+      }
+
+      const done = await completeClaim(c.env.DB, guess.claim, pending.name);
+      if (done.kind !== "completed") {
+        clearPending();
+        return done.kind === "in_use"
+          ? c.json(claimRefusal("orcid_in_use"), 409)
+          : c.json(claimRefusal("claim_expired"), 409);
+      }
+
+      // The claim has committed; what follows records it and signs the browser in.
+      const audit = (action: string, details: Record<string, unknown>) =>
+        auditLogStatement(c.env.DB, {
+          userId,
+          action,
+          resourceType: "user",
+          resourceId: String(userId),
+          details: JSON.stringify(details),
+        })
+          .run()
+          .catch((err) => console.error(`AUDIT GAP: ${action} not written for id=${userId}`, err));
+      await audit("orcid_claim_completed", { via: "inbox_code" });
+      const account = await c.env.DB.prepare(
+        "SELECT id, email, role, status, github_username FROM users WHERE id = ? LIMIT 1",
+      )
+        .bind(userId)
+        .first<{
+          id: number;
+          email: string;
+          role: string | null;
+          status: string;
+          github_username: string | null;
+        }>();
+      if (done.promoted) {
+        // The other roads to `verified` write this row and send this notice; so does this one.
+        await audit("email_verified", { via: "account_claim", status: "verified" });
+        if (account) {
+          await notifyAdminsOfVerifiedAccount(c.env, {
+            id: userId,
+            email: account.email,
+            github_username: account.github_username,
+            description:
+              "Existing account recovered by its listed ORCID iD; verified its email address.",
+          });
+        }
+      }
+
+      const { cookieIdRaw, maxAgeSeconds } = await issueSession(
+        c.env,
+        userId,
+        false,
+        c.req.header("User-Agent") ?? null,
+        clientIp(c),
+        "orcid",
+      );
+      afterResponse(c, refreshNameThenAssignUsername(c.env, userId, pending.orcid, "orcid_signin"));
+      clearPending();
+      for (const cookie of sessionCookieHeaders(c.env, cookieIdRaw, {
+        maxAgeSeconds,
+        cookieHeader: c.req.header("Cookie"),
+      })) {
+        c.header("Set-Cookie", cookie, { append: true });
+      }
+      const next = pending.claim.next !== "/" ? pending.claim.next : "/dashboard";
+      return c.json({
+        ok: true,
+        user: {
+          id: userId,
+          email: account?.email ?? guess.claim.email,
+          role: account?.role ?? "member",
+          status: account?.status ?? done.status,
+        },
+        next,
+        message: ACCOUNT_COPY["claim.completed"],
+      });
+    } catch (err) {
+      console.error("[auth-orcid] claim verify failed", err);
+      return c.json({ error: "Claim failed" }, 500);
+    }
+  },
+);
 
 /**
  * Remove the account's ORCID link completely, in ONE batch: the identity row, `orcid_verified` and
