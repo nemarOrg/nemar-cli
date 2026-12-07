@@ -164,13 +164,18 @@ export async function issueEmailVerificationCode(
 }
 
 /** How the account reached `verified`, recorded in the audit row's details so
- *  the roads stay distinguishable after the fact. Three prove an inbox (the
- *  link, the sign-in code, an email change) and `owner_override` proves
- *  nothing: an owner asserted it. */
+ *  the roads stay distinguishable after the fact. Four prove an inbox (the
+ *  link, the sign-in code, an email change, and the code that recovers an
+ *  existing account by the ORCID iD it lists, `account_claim`, #2691) and
+ *  `owner_override` proves nothing: an owner asserted it. `account_claim`
+ *  writes its own promotion (services/account-claim.ts, in one statement with
+ *  the iD) and its own audit row with this word; it does not go through
+ *  `applyEmailVerification`. */
 export type EmailVerificationRoute =
   | "verify_endpoint"
   | "code_signin"
   | "email_change"
+  | "account_claim"
   | "owner_override";
 
 /** Just the half of a D1 batch result anyone here reads. D1's own types do not

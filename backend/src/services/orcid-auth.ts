@@ -482,6 +482,20 @@ export interface PendingOrcid {
   name: string | null;
   /** Epoch ms after which the token is rejected. */
   exp: number;
+  /**
+   * Set only when the iD is LISTED on one existing account with no ORCID sign-in record behind it
+   * (#2691; the ADR "An existing account is recovered by proving the iD it lists"): the account the
+   * callback selected by the proven iD, and the path the sign-in started from. Covered by the
+   * signature like the rest, so the claim routes act on the account the callback chose and never on
+   * one a request names. A token without it is a sign-up's and the claim routes refuse it.
+   */
+  claim?: PendingClaim;
+}
+
+/** The account a pending ORCID sign-in may claim, as the callback selected it. */
+export interface PendingClaim {
+  userId: number;
+  next: string;
 }
 
 async function hmacHex(secret: string, message: string): Promise<string> {
@@ -521,7 +535,27 @@ export async function verifyPending(
     const p = JSON.parse(b64urlDecode(payload)) as Partial<PendingOrcid>;
     if (!isValidOrcidId(p.orcid) || typeof p.exp !== "number") return null;
     if (nowMs > p.exp) return null;
-    return { orcid: p.orcid, name: typeof p.name === "string" ? p.name : null, exp: p.exp };
+    const out: PendingOrcid = {
+      orcid: p.orcid,
+      name: typeof p.name === "string" ? p.name : null,
+      exp: p.exp,
+    };
+    const claim = p.claim as Partial<PendingClaim> | undefined;
+    if (claim !== undefined) {
+      // A claim field that is present but malformed is a token this code never signed: refuse it
+      // whole rather than read it as a sign-up's.
+      if (
+        typeof claim !== "object" ||
+        claim === null ||
+        typeof claim.userId !== "number" ||
+        !Number.isSafeInteger(claim.userId) ||
+        typeof claim.next !== "string"
+      ) {
+        return null;
+      }
+      out.claim = { userId: claim.userId, next: safeNextPath(claim.next) };
+    }
+    return out;
   } catch {
     return null;
   }

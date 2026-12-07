@@ -3,6 +3,7 @@
     "backend/test/access-log.test.ts": 26,
     "backend/test/access-metrics.test.ts": 1,
     "backend/test/access-requests-migration.test.ts": 8,
+    "backend/test/account-claims-migration.test.ts": 800,
     "backend/test/account-kind-migration.test.ts": 589,
     "backend/test/admin-credential-cascade.test.ts": 343,
     "backend/test/admin-keys-routes.test.ts": 358,
