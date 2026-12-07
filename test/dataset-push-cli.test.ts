@@ -278,8 +278,39 @@ describe("nemar dataset push (entry point)", () => {
     expect(r.exitCode).toBe(1);
     expect(r.output).toContain("S3 push failed");
     expect(r.output).toContain("Nothing was pushed to GitHub");
+    // Nothing was sent or recorded, so pushing git alone is offered.
+    expect(r.output).toContain("push git alone with 'nemar dataset push --no-s3'");
     expect(await refOid(bare, "refs/heads/main")).toBe(mainBefore);
     expect(await refOid(bare, "refs/heads/git-annex")).toBe(annexBefore);
+  });
+
+  test("a copy that sent one file and failed on another never offers to push git alone", async () => {
+    const { repo, bare } = await dataset("copy-partly-fails", ["sub-01/a.edf"]);
+    const prefix = await dataRemote(repo, bare);
+    const uuid = await must(["git", "config", `remote.${S3_REMOTE_NAME}.annex-uuid`], repo);
+    expect((await push(repo)).exitCode).toBe(0);
+    const mainBefore = await refOid(bare, "refs/heads/main");
+
+    for (const p of ["sub-02/b.edf", "sub-02/c.edf"]) writeFile(repo, p, `${p}:`.padEnd(4000, "z"));
+    const added = await gitAnnexAdd(repo, ["sub-02/b.edf", "sub-02/c.edf"]);
+    if (!added.success) throw new Error(added.error);
+    await must(["git", "commit", "-qm", "two more"], repo);
+    const refused = `${prefix}${await must(["git", "annex", "lookupkey", "sub-02/c.edf"], repo)}`;
+    standin.inject("PutObject", { status: 403, code: "AccessDenied", key: refused });
+    let r: Awaited<ReturnType<typeof push>>;
+    try {
+      r = await push(repo);
+    } finally {
+      standin.clearFaults();
+    }
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain("S3 push failed");
+    // b.edf went out and is recorded at the remote, which no size check confirmed.
+    const recorded = await must(["git", "annex", "find", "--include", "*", "--in", uuid], repo);
+    expect(recorded.split("\n")).toContain("sub-02/b.edf");
+    expect(r.output).toContain("git must not be pushed on its own");
+    expect(r.output).not.toContain("--no-s3");
+    expect(await refOid(bare, "refs/heads/main")).toBe(mainBefore);
   });
 
   test("the environment-credential fallback sends a withdrawn wrong-size key again, never records it from a HEAD", async () => {

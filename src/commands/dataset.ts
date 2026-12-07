@@ -6211,6 +6211,9 @@ Examples:
     let s3PushFailed = false;
     // Set when the copy went through and the size check is what stopped the push (#1934).
     let sizeCheckStopped: "size_check_failed" | "unverifiable" | null = null;
+    // Set when a copy that stopped may have changed what the location log records at the remote
+    // (a file sent, a record withdrawn or registered): git alone is then not offered.
+    let pushLogChanged = false;
     // What this push vouches for when git-annex 10.20261113 or later has left a special remote
     // unverified (#2675): nemar-s3 as the backend's S3 configuration for this dataset names it,
     // once upload credentials came with one, laid over the remotes NEMAR expects of any clone of
@@ -6325,6 +6328,7 @@ Examples:
             if (!copied.success) {
               s3PushFailed = true;
               sizeCheckStopped = copied.kind ?? null;
+              pushLogChanged = copied.logChanged;
             }
           } else {
             spinner = ora(`Copying data to S3 (${remoteName})...`).start();
@@ -6341,6 +6345,8 @@ Examples:
               spinner.fail("S3 push failed");
               console.log(chalk.red(`  ${s3Result.error}`));
               s3PushFailed = true;
+              // git-annex recorded what it sent; output it could not read may hide a send.
+              pushLogChanged = s3Result.filesSent > 0 || s3Result.output !== "understood";
             } else {
               // This path cannot say more than what git-annex reported: its presence check
               // accepts an object of any length, and the listing that compares sizes is taken
@@ -6370,12 +6376,15 @@ Examples:
     }
 
     if (s3PushFailed) {
-      // After a size check that stopped the push, pushing git alone is not offered: the
-      // git-annex branch already records these copies as present at the remote, and publishing
-      // it would tell every clone that objects are there which the check did not confirm.
+      // Pushing git alone is offered only when this run changed nothing in the location log. After
+      // a size check that stopped the push, or a copy that sent or recorded anything, the git-annex
+      // branch records copies at the remote that no size check confirmed, and publishing it would
+      // tell every clone that objects are there which nothing confirmed.
       const footer =
         sizeCheckStopLine(sizeCheckStopped, "'nemar dataset push'") ??
-        "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.";
+        (pushLogChanged
+          ? "  Nothing was pushed to GitHub, and git must not be pushed on its own: this run changed what the git-annex branch records at the remote, and no size check confirmed it. Re-run 'nemar dataset push'; it copies only what the remote lacks."
+          : "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.");
       console.log(chalk.yellow(footer));
       process.exit(1);
     }

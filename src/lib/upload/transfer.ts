@@ -908,6 +908,11 @@ export interface LogChanges {
   /** Files recorded at the remote, without sending, from a listing that showed their declared size. */
   registered: number;
   /**
+   * Files git-annex reported sending in this run, new ones and ones sent again alike: each is
+   * recorded at the remote, and a run that stopped did not confirm its size.
+   */
+  sent: number;
+  /**
    * False when git-annex's output for the copy could not be parsed, so which withdrawn files were
    * sent again is not known: `sentAgain` is then a floor, and nothing is said to be unsent.
    */
@@ -1009,7 +1014,10 @@ export type S3CopyOutcome =
 export const NOTHING_RETRACTED =
   "Nothing was retracted: the location log records what git-annex recorded, including any file this run copied.";
 
-/** True when a run changed nothing in the location log. */
+/**
+ * True when a run withdrew or registered nothing in the location log. Files it sent are not
+ * counted here; {@link changedLocationLog} counts them.
+ */
 export function changedNothing(changes: LogChanges): boolean {
   return (
     changes.withdrawn === 0 &&
@@ -1017,6 +1025,16 @@ export function changedNothing(changes: LogChanges): boolean {
     changes.unconfirmed.withdrawals === 0 &&
     changes.unconfirmed.registrations === 0
   );
+}
+
+/**
+ * True when a run that stopped may have changed what the location log records at the remote: a
+ * record withdrawn or registered, a file sent, or git-annex output that does not say what was sent.
+ * After such a run git must not be pushed on its own, because the git-annex branch would publish
+ * records no size check confirmed.
+ */
+export function changedLocationLog(changes: LogChanges): boolean {
+  return !changedNothing(changes) || changes.sent > 0 || !changes.sendsKnown;
 }
 
 /**
@@ -1664,6 +1682,7 @@ export async function copyAnnexedToRemote(args: {
     noContent: [...withdrawnNoContent].sort(),
     noContentKnown,
     registered: reconciled.registered,
+    sent: sentOutKeys.size,
     sendsKnown,
     unconfirmed: { ...unconfirmed, noContent: [...unconfirmed.noContent].sort() },
   });
@@ -2028,10 +2047,9 @@ export async function copyAnnexedToRemote(args: {
     // Unparsed output says nothing about which files went. A missing record ("partial") is a path
     // git-annex skipped, which it did not send (a path with no content here).
     if (copy.output === "unrecognized") sendsKnown = false;
-    if (!copy.success) {
-      noteSentOut(copy.sentPaths, keysNow);
-      return copyFailed(copy.error ?? "Failed to copy to remote");
-    }
+    // Noted before the keys are read again, so a run that cannot read them still counts its sends.
+    noteSentOut(copy.sentPaths, keysNow);
+    if (!copy.success) return copyFailed(copy.error ?? "Failed to copy to remote");
     const keysAfterCopy = await readKeys();
     if ("outcome" in keysAfterCopy) return keysAfterCopy.outcome;
     noteSent(copy.attemptedPaths, keysAfterCopy.keys);
@@ -3117,6 +3135,11 @@ export type PushCopyResult =
       error: string;
       hint?: string;
       /**
+       * Whether this run may have changed what the location log records at the remote
+       * ({@link changedLocationLog}); when it did, git must not be pushed on its own.
+       */
+      logChanged: boolean;
+      /**
        * Set when the copy itself went through and the size check is what stopped the push: a
        * verdict (`size_check_failed`) or a listing that could not be read (`unverifiable`). The
        * command must not offer to push git alone after either, because the git-annex branch
@@ -3165,7 +3188,11 @@ export async function copyAnnexedForPush(args: {
   try {
     keys = await listAnnexedKeys(args.absolutePath);
   } catch (error) {
-    return { success: false, error: `Could not list annexed files: ${errorDetail(error)}` };
+    return {
+      success: false,
+      error: `Could not list annexed files: ${errorDetail(error)}`,
+      logChanged: false,
+    };
   }
   const dataFiles: Array<{ path: string; size: number }> = [];
   for (const [path, key] of keys) {
@@ -3220,6 +3247,7 @@ export async function copyAnnexedForPush(args: {
           ...describeLogChanges(outcome.changes, args.remote),
           ...sizeCheckFailureAdvice(outcome, args.datasetId),
         ].join(" "),
+        logChanged: true,
         kind: "size_check_failed",
       };
     case "unverifiable":
@@ -3227,6 +3255,7 @@ export async function copyAnnexedForPush(args: {
         success: false,
         error: `Could not verify the copy: ${outcome.error}`,
         hint: `${describeLogAfterUnverified(outcome.changes, args.remote)} Re-run the same command to retry.`,
+        logChanged: true,
         kind: "unverifiable",
       };
     case "copy_failed":
@@ -3237,6 +3266,7 @@ export async function copyAnnexedForPush(args: {
           ...describeLogChanges(outcome.changes, args.remote),
           "Re-run the same command to retry.",
         ].join(" "),
+        logChanged: changedLocationLog(outcome.changes),
       };
     case "incomplete": {
       const shown = previewPaths(outcome.missing).join("\n");
@@ -3254,13 +3284,24 @@ export async function copyAnnexedForPush(args: {
         success: false,
         error: `${outcome.missing.length} of ${outcome.total} annexed files are not recorded at ${args.remote}:\n${shown}`,
         hint,
+        logChanged: changedLocationLog(outcome.changes),
       };
     }
     case "blocked":
       // Not reachable from here: `blocked` names add targets git-annex declined, and a push
       // passes none (`addTargets: []`). Kept so the switch covers every outcome.
-      return { success: false, error: "git-annex declined some data files (not annexed)" };
+      return {
+        success: false,
+        error: "git-annex declined some data files (not annexed)",
+        logChanged: false,
+      };
     default:
-      return { success: false, error: outcome.error, hint: "Re-run the same command to retry." };
+      // `unreadable`: the location log could not be read, so nothing was changed in it.
+      return {
+        success: false,
+        error: outcome.error,
+        hint: "Re-run the same command to retry.",
+        logChanged: false,
+      };
   }
 }
