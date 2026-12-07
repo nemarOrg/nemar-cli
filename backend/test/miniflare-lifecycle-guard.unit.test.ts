@@ -25,7 +25,6 @@ const TREES = ["backend/test", "test"];
 /** Files that still construct a Miniflare outside a helper start, each with the card that moves it. */
 const ALLOWLIST: Record<string, string> = {
   "backend/test/enrich-mesh-mirror-d1.test.ts": "moves in card T2 of #2859",
-  "backend/test/mesh-lookup-d1.test.ts": "moves in card T2 of #2859",
   "backend/test/mesh-public-route-d1.test.ts": "moves in card T2 of #2859",
   "backend/test/mesh-validate-mirror-d1.test.ts": "moves in card T2 of #2859",
   "backend/test/helpers/neurobagel-harness.ts": "moves in card T2 of #2859",
