@@ -1236,6 +1236,35 @@ describe("failures never replace a good artifact with a worse one", () => {
     expect(await storeKeys(h.bucket)).toEqual([]);
   });
 
+  test("a missing manifest the bucket answers 403 for (no ListBucket) is still manifest_absent (#1507)", async () => {
+    seedSynthetic(h, "nm000676");
+    h.standin.remove("/nm000676/version/v1.0.0.json");
+    h.standin.setMissingKeyStatus(403);
+    try {
+      const result = await run({ only: ["nm000676"] });
+      expect(result.results[0]).toMatchObject({ outcome: "refused", code: "manifest_absent" });
+    } finally {
+      h.standin.setMissingKeyStatus(404);
+    }
+  });
+
+  test("a 403 whose signed retry cannot be built is an error of the run, not manifest_absent (#1507)", async () => {
+    seedSynthetic(h, "nm000677");
+    h.standin.setFixedStatus("/nm000677/version/v1.0.0.json", 403);
+    console.error = () => {};
+    try {
+      const result = await run(
+        { only: ["nm000677"] },
+        h.env({ AWS_ACCESS_KEY_ID: undefined, AWS_SECRET_ACCESS_KEY: undefined }),
+      );
+      expect(result.results[0]?.outcome).toBe("error");
+      expect(await storeKeys(h.bucket)).toEqual([]);
+    } finally {
+      console.error = quiet.error;
+      h.standin.setFixedStatus("/nm000677/version/v1.0.0.json", null);
+    }
+  });
+
   test("an absent participants file is null to the transform, and a failed one is NOT", async () => {
     seedSynthetic(h, "nm000673", { tsv: null });
     const ok = await run({ only: ["nm000673"] });
