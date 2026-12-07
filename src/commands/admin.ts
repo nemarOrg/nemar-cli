@@ -224,7 +224,7 @@ import {
   listAdminNotices,
 } from "../lib/api/notices.js";
 import { addApplyOption } from "../lib/apply-flag.js";
-import { getConfig, isAuthenticated } from "../lib/config.js";
+import { getConfig } from "../lib/config.js";
 import {
   type ConfirmOptions,
   NO_DESCRIPTION,
