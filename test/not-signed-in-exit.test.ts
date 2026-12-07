@@ -89,6 +89,9 @@ beforeAll(() => {
           },
         });
       }
+      if (path === `/datasets/${DATASET}/download-credentials`) {
+        return Response.json({ error: "Credentials refused" }, { status: 403 });
+      }
       if (path === REFUSED_READ.slice("GET ".length)) {
         return Response.json({ error: "Forbidden" }, { status: 403 });
       }
@@ -511,6 +514,8 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-exit.test.ts (dataset rows)"))
       );
       const r = await run(["dataset", "get"], GIT_ENV, dir);
       expectOwnSentence(r, "nemar auth regenerate-key");
+      expect(r.stdout).not.toContain("Forbidden");
+      expect(r.stderr).toContain("Forbidden");
       expect(requests).toEqual([NOTICES_READ, REFUSED_READ]);
     });
 
@@ -529,6 +534,8 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-exit.test.ts (dataset rows)"))
       );
       const r = await run(["dataset", "get"], GIT_ENV, dir);
       expectOwnSentence(r, "Private datasets require authentication.");
+      expect(r.stdout).not.toContain("Credentials refused");
+      expect(r.stderr).toContain("Credentials refused");
       expect(requests).toContain(`POST /datasets/${DATASET}/download-credentials`);
     });
 
