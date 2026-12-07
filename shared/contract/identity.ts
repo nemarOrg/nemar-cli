@@ -61,17 +61,20 @@ export const IDENTITY_SETTINGS_URL = "https://nemar.org/settings";
  * What a person does about an iD that already belongs to an account. One
  * sentence for both ORCID codes, which differ only in how the holder holds the
  * iD (a `users.orcid` value, or a sign-in record). It used to say "sign in to
- * that account", which is a loop for the holder with no ORCID sign-in record:
- * ORCID is the only way in, and it lands on this refusal (#2691).
+ * that account", which was a loop for the holder with no ORCID sign-in record:
+ * ORCID is the only way in, and it landed on this refusal (#2691).
+ *
+ * The working route now exists (the ADR "An existing account is recovered by
+ * proving the iD it lists"): signing in with ORCID reaches the account the iD
+ * names, either at once (a sign-in record, or an owner's attestation) or after a
+ * code mailed to that account's address on record. The sentence names that
+ * route first, then the key holder's command, then support.
  *
  * The same codes answer a signed-in person who links an iD another account
- * holds, so the sentence covers both readers. It names only what works today.
- * The recovery ladder (a code mailed to the existing account's address) adds
- * its own offer in the pull request that builds that route; until then this
- * sentence must not promise it.
+ * holds, so the sentence covers both readers: "sign out" is for that reader.
  */
 const ORCID_HELD_MESSAGE =
-  "That ORCID iD already belongs to a NEMAR account. If that account is yours, run 'nemar auth profile orcid link' on a machine where it still has an API key. To use the iD on a different account, unlink it there first. Otherwise, write to support@nemar.org.";
+  "That ORCID iD already belongs to a NEMAR account. If that account is yours, sign out and sign in with ORCID: NEMAR signs you in to it, or sends a code to that account's address on record to finish linking the iD. On a machine where that account still has an API key, 'nemar auth profile orcid link' also works. To use the iD on a different account, unlink it there first. Otherwise, write to support@nemar.org.";
 
 /**
  * The "what to do about it" half of every identity refusal.

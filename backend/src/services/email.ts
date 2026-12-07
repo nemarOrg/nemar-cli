@@ -3549,6 +3549,64 @@ export async function sendEmailChangeCodeEmail(
 }
 
 /**
+ * The code that finishes linking an ORCID iD to the existing account that lists it (#2691; the
+ * ADR "An existing account is recovered by proving the iD it lists"). Sent only to the account's
+ * own address on record, only when the person who signed in with that iD asks for it on the claim
+ * page; services/account-claim.ts fences it outside production. Same code hygiene as the other
+ * code mails: the code is kept out of the subject line.
+ */
+export async function sendAccountClaimCodeEmail(
+  to: string,
+  code: string,
+  resendApiKey: string,
+  fromEmail: string,
+  replyTo?: string,
+  isDev?: boolean,
+  deliveryEnv?: EmailDeliveryEnv,
+): Promise<void> {
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <h1 style="color: #2563eb;">Link your ORCID iD to your NEMAR account</h1>
+
+  <p>Someone signed in to NEMAR with the ORCID iD this account lists and asked to link it to this account. Enter the code below on NEMAR to finish linking your ORCID iD; after that you sign in with ORCID.</p>
+
+  <p style="text-align: center; margin: 30px 0;">
+    <span style="display: inline-block; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 32px; letter-spacing: 8px; padding: 16px 24px; background-color: #f4f4f5; border-radius: 8px; color: #111;">
+      ${escapeHtml(code)}
+    </span>
+  </p>
+
+  <p style="color: #666; font-size: 14px;">This code expires in 10 minutes. After 5 incorrect attempts the code is invalidated; sign in with ORCID again to ask for a new one.</p>
+
+  <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
+
+  <p style="color: #999; font-size: 12px;">
+    <a href="https://nemar.org" style="color: #999;">NEMAR</a> - Neuroelectromagnetic Data Archive and Tools Resource<br>
+    Didn't request this? Do not share the code, and write to support@nemar.org. Your account has not been changed.
+  </p>
+</body>
+</html>
+  `;
+
+  await sendEmail(
+    to,
+    "Link your ORCID iD to your NEMAR account",
+    html,
+    resendApiKey,
+    fromEmail,
+    replyTo,
+    isDev,
+    deliveryEnv,
+  );
+}
+
+/**
  * Tell the PREVIOUS address that an account's sign-in email was changed
  * (#1054; ADR 0044).
  *

@@ -1008,6 +1008,10 @@ const AUTH_PATHS = [
   "/auth/orcid/cli-start",
   "/auth/orcid/cli-handoff",
   "/auth/orcid/unlink",
+  // Recovering an existing account by the iD it lists (#2691): `claim/request` mails a code and
+  // `claim/verify` guesses at one, so both sit in the strict floor like the email-code routes; the
+  // prefix covers the two. The per-account limits (1 a minute, 5 an hour) are the route's own.
+  "/auth/orcid/claim",
   // Device authorization grant (RFC 8628; epic #1272 phase 1, #1281; ADR
   // 0047). A person starts, looks up, confirms, or denies a sign-in a
   // handful of times, not in a loop, so all four -- plus /auth/keys, the

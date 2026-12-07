@@ -108,6 +108,23 @@ describe("safeNextPath", () => {
     expect(safeNextPath("/%2F%2Fevil.com")).toBe("/"); // decodes to //evil.com
     expect(safeNextPath("/valid%20path")).toBe("/valid%20path"); // raw value preserved
   });
+  test("rejects every ASCII control character, raw or encoded, which a browser strips before resolving", () => {
+    // `/<TAB>/evil.com` becomes `//evil.com` once a browser drops the tab.
+    expect(safeNextPath("/\t/evil.com")).toBe("/");
+    expect(safeNextPath("/%09/evil.com")).toBe("/");
+    for (let code = 0; code <= 0x1f; code++) {
+      const ch = String.fromCharCode(code);
+      expect(safeNextPath(`/a${ch}b`), `U+${code.toString(16)}`).toBe("/");
+      expect(
+        safeNextPath(`/a%${code.toString(16).padStart(2, "0")}b`),
+        `%${code.toString(16)}`,
+      ).toBe("/");
+    }
+    expect(safeNextPath("/a\u007fb")).toBe("/");
+    expect(safeNextPath("/a%7Fb")).toBe("/");
+    expect(safeNextPath("/a%5Cb")).toBe("/"); // an encoded backslash
+    expect(safeNextPath("/cli/authorize?code=ABCD-EFGH")).toBe("/cli/authorize?code=ABCD-EFGH");
+  });
 });
 
 describe("decideLinkOutcome", () => {
