@@ -4,11 +4,15 @@
  *
  * CI TIER: unit-pure. The helper is called with its value and a warning sink; the once-per-process
  * warning and `s3Endpoint` run in a child process with an environment built from nothing, which
- * sends no request.
+ * sends no request. The marker read and the size check's listing run in a child whose every
+ * request goes to a loopback proxy that records the request line and closes the connection
+ * (`HTTP_PROXY`, `HTTPS_PROXY`), so nothing leaves this machine; a first child proves the proxy is
+ * honored before the second one sends anything.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { type Server, createServer } from "node:net";
 import { join } from "node:path";
-import { spawnSync } from "bun";
+import { spawn, spawnSync } from "bun";
 import { TEST_S3_ENDPOINT_ENV, loopbackTestEndpoint } from "../src/lib/git-annex/s3-remote";
 
 const ROOT = join(import.meta.dir, "..");
@@ -74,5 +78,86 @@ describe("loopbackTestEndpoint", () => {
       fields: { host: "127.0.0.1", port: "9000", protocol: "http", requeststyle: "path" },
     });
     expect(honored.err).toBe("");
+  });
+});
+
+describe("the marker read and the size check's listing ignore a non-loopback test endpoint", () => {
+  const REJECTED = "http://nemar-rejected-endpoint.invalid:9";
+  let proxy: Server;
+  let proxyPort = 0;
+  const seen: string[] = [];
+
+  beforeAll(async () => {
+    proxy = createServer((socket) => {
+      socket.once("data", (data) => {
+        seen.push(data.toString("latin1").split("\r\n")[0] ?? "");
+        socket.destroy();
+      });
+      socket.on("error", () => {});
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", () => resolve()));
+    proxyPort = (proxy.address() as { port: number }).port;
+  });
+  afterAll(() => {
+    proxy.close();
+  });
+
+  async function child(script: string): Promise<string> {
+    const proc = spawn([process.execPath, "-e", script], {
+      cwd: ROOT,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+        HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+        [TEST_S3_ENDPOINT_ENV]: REJECTED,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return `${out}${err}`;
+  }
+
+  test("every request goes to Amazon's host, through the loopback proxy, and none to the value", async () => {
+    // The proxy is honored for http and https, or nothing below is sent.
+    seen.length = 0;
+    await child(`
+      for (const url of ["http://nemar-proxy-check.invalid/", "https://nemar-proxy-check.invalid/"]) {
+        try { await fetch(url, { signal: AbortSignal.timeout(5000) }); } catch {}
+      }
+    `);
+    expect(seen).toEqual([
+      "GET http://nemar-proxy-check.invalid/ HTTP/1.1",
+      "CONNECT nemar-proxy-check.invalid:443 HTTP/1.1",
+    ]);
+
+    seen.length = 0;
+    const printed = await child(`
+      import { readBucketAnnexUuid } from "./src/lib/git-annex/s3-remote";
+      import { listS3Inventory } from "./src/lib/upload/remote-inventory";
+      const env = {
+        AWS_ACCESS_KEY_ID: "standin-not-a-key",
+        AWS_SECRET_ACCESS_KEY: "standin-not-a-secret",
+        ${TEST_S3_ENDPOINT_ENV}: ${JSON.stringify(REJECTED)},
+      };
+      console.log(JSON.stringify(await readBucketAnnexUuid({
+        bucket: "standin", prefix: "nm099900/objects", region: "us-east-2", env, timeoutMs: 5000,
+      })));
+      console.log(JSON.stringify(await listS3Inventory({
+        bucket: "standin", region: "us-east-2", prefix: "nm099900/objects/",
+        credentials: { accessKeyId: env.AWS_ACCESS_KEY_ID, secretAccessKey: env.AWS_SECRET_ACCESS_KEY },
+        timeoutMs: 5000, retryWaitsMs: [0, 0],
+      })));
+    `);
+    // Both readers asked, and failed at the proxy, which answers nothing.
+    expect(printed).toContain("failed");
+    expect(printed).toContain('"status":"unavailable"');
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(seen.filter((line) => line.includes("nemar-rejected-endpoint"))).toEqual([]);
+    expect(seen.every((line) => /^CONNECT [a-z0-9.-]+\.amazonaws\.com:443 /.test(line))).toBe(true);
   });
 });

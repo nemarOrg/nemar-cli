@@ -953,7 +953,7 @@
     "test/llm-enrich-ref-validation.test.ts": 11,
     "test/llm-guards.test.ts": 7,
     "test/loopback-serve.unit.test.ts": 5,
-    "test/loopback-test-endpoint.unit.test.ts": 5,
+    "test/loopback-test-endpoint.unit.test.ts": 100,
     "test/mail-categories.unit.test.ts": 21,
     "test/manifest-callback-body-validation.test.ts": 34,
     "test/manifest-callback-token.test.ts": 9,
