@@ -41,3 +41,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T14:59-08:00 | T1 final 447f878d1 reported; manager rerun + CI watch in background |
 | 2026-12-07T15:01-08:00 | D2 final 0e6058557 reported; manager rerun + CI watch in background |
 | 2026-12-07T15:09-08:00 | tick 15:09: T1 and D2 CI pending (watchers running); D5 advisor consult started in idle time |
+| 2026-12-07T15:11-08:00 | T1 #2981 merged into epic (22 pass, 6 skipping on 447f878d1) |
+| 2026-12-07T15:11-08:00 | T2 dispatched on epic 4801df4e7 with T1's review lessons |
