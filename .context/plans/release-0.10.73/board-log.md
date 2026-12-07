@@ -30,3 +30,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T14:30-08:00 | P1 final 13804087c verified (22 passed rerun by manager); waiting on CI |
 | 2026-12-07T14:31-08:00 | T1 r1: 0 crit, 2 Important (dead-instance beforeAll in pipeline-stamps; hand-copied D1 start in 11 files), 4 suggestions; sent back |
 | 2026-12-07T14:35-08:00 | E1 #2772 merged into dev a360a9f04 (22 pass, 6 skipping on 3e9eefb3c); #1280 closed |
+| 2026-12-07T14:38-08:00 | D1 CI red (diff): new pure test missing from test/unit-pure-timings.json; sent back (fix attempt 1 of 2) |
