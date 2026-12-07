@@ -1,10 +1,17 @@
 /**
- * Which values of NEMAR_TEST_S3_ENDPOINT a command may point a remote it sets up at.
+ * Which values of NEMAR_TEST_S3_ENDPOINT the CLI honors: for a remote a command sets up, for what
+ * NEMAR vouches for (`s3Endpoint`), for the marker read and for the size check's listing.
  *
- * CI TIER: unit-pure. Pure: the helper is called with its value and a warning sink.
+ * CI TIER: unit-pure. The helper is called with its value and a warning sink; the once-per-process
+ * warning and `s3Endpoint` run in a child process with an environment built from nothing, which
+ * sends no request.
  */
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { spawnSync } from "bun";
 import { TEST_S3_ENDPOINT_ENV, loopbackTestEndpoint } from "../src/lib/git-annex/s3-remote";
+
+const ROOT = join(import.meta.dir, "..");
 
 function judge(raw: string | undefined): { value: string | undefined; warnings: string[] } {
   const warnings: string[] = [];
@@ -40,5 +47,32 @@ describe("loopbackTestEndpoint", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain(TEST_S3_ENDPOINT_ENV);
     expect(warnings[0]).not.toContain(raw.trim());
+  });
+
+  test("the default warning is printed once per process, and s3Endpoint ignores what it ignores", () => {
+    const script = `
+      import { loopbackTestEndpoint } from "./src/lib/git-annex/s3-remote";
+      import { s3Endpoint } from "./src/lib/git-annex/remote-verify";
+      const seen = [loopbackTestEndpoint(), loopbackTestEndpoint(), loopbackTestEndpoint()];
+      console.log(JSON.stringify({ seen, fields: s3Endpoint().fields }));
+    `;
+    const run = (value: string) => {
+      const r = spawnSync([process.execPath, "-e", script], {
+        cwd: ROOT,
+        env: { PATH: process.env.PATH ?? "", [TEST_S3_ENDPOINT_ENV]: value },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { out: JSON.parse(r.stdout.toString()), err: r.stderr.toString() };
+    };
+    const ignored = run("https://s3.us-east-2.amazonaws.com");
+    expect(ignored.out).toEqual({ seen: [null, null, null], fields: {} });
+    expect(ignored.err.split(TEST_S3_ENDPOINT_ENV)).toHaveLength(2);
+    const honored = run("http://127.0.0.1:9000");
+    expect(honored.out).toEqual({
+      seen: ["http://127.0.0.1:9000", "http://127.0.0.1:9000", "http://127.0.0.1:9000"],
+      fields: { host: "127.0.0.1", port: "9000", protocol: "http", requeststyle: "path" },
+    });
+    expect(honored.err).toBe("");
   });
 });

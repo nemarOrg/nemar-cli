@@ -21,7 +21,13 @@
 
 import { AwsClient } from "aws4fetch";
 import { annexKeyDeclaredSize, isKeyPresentAtDeclaredSize } from "../../../shared/annex-key.js";
-import { type S3Credentials, bucketBaseUrl, signedGet, xmlText } from "../git-annex/s3-remote.js";
+import {
+  type S3Credentials,
+  bucketBaseUrl,
+  loopbackTestEndpoint,
+  signedGet,
+  xmlText,
+} from "../git-annex/s3-remote.js";
 import { isExpiredCredentialError } from "./s3-copy-session.js";
 
 /** What follows a dataset id in the prefix its annexed objects are stored and listed under. */
@@ -159,9 +165,9 @@ function parsePage(body: string): Page {
  *
  * The credentials are the caller's argument and nothing else: never the environment's AWS keys, a
  * profile or instance metadata. The endpoint is Amazon's for the bucket and region, except for a
- * test's stand-in, named by `testEndpoint` or by `NEMAR_TEST_S3_ENDPOINT` exactly as
- * `readBucketAnnexUuid` honors it; the signed request follows that variable, so it must name
- * nothing but a local stand-in. A redirect is never followed.
+ * test's stand-in, named by `testEndpoint` or by `NEMAR_TEST_S3_ENDPOINT` read through
+ * `loopbackTestEndpoint`, as `readBucketAnnexUuid` reads it: a value whose host is not loopback is
+ * ignored, so the signed request goes to Amazon or to this machine. A redirect is never followed.
  */
 export async function listS3Inventory(args: {
   bucket: string;
@@ -192,7 +198,7 @@ export async function listS3Inventory(args: {
   if (!credentials?.accessKeyId || !credentials.secretAccessKey) {
     return unavailable("there are no upload credentials to list the remote with");
   }
-  const testEndpoint = args.testEndpoint ?? process.env.NEMAR_TEST_S3_ENDPOINT;
+  const testEndpoint = args.testEndpoint ?? loopbackTestEndpoint();
   const bucketUrl = bucketBaseUrl({ bucket: args.bucket, region: args.region, testEndpoint });
   const client = new AwsClient({
     accessKeyId: credentials.accessKeyId,

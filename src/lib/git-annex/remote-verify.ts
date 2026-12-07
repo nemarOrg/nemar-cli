@@ -26,6 +26,7 @@ import { runCommand } from "./run-command.js";
 import {
   type S3RemoteConfig,
   buildS3RemoteArgs,
+  loopbackTestEndpoint,
   readBucketAnnexUuid,
   uuidsNamedInRemoteLog,
 } from "./s3-remote.js";
@@ -168,7 +169,8 @@ const PARTSIZE = /^\d+[KMG]iB$/;
 /**
  * Where git-annex's S3 remotes are expected to point.
  *
- * TEST SEAM, keyed on `NEMAR_TEST_S3_ENDPOINT` only. Absent it, as in every production run, AWS
+ * TEST SEAM, keyed on `NEMAR_TEST_S3_ENDPOINT` only, read through `loopbackTestEndpoint` (a value
+ * whose host is not loopback is ignored, with a warning). Absent it, as in every production run, AWS
  * itself: no endpoint fields are pinned, and git-annex's own defaults are accepted
  * ({@link S3_LOCATION_NEUTRAL_DEFAULTS}). `AWS_ENDPOINT_URL_S3`, which a user's or CI's shell may
  * carry, changes nothing here. With the test variable set (a local S3 stand-in's URL), that
@@ -184,9 +186,9 @@ export function s3Endpoint(): {
   /** The stand-in's URL of a bucket, or null for AWS. */
   bucketUrl: (bucket: string) => string | null;
 } {
-  const raw = process.env.NEMAR_TEST_S3_ENDPOINT?.trim();
-  if (!raw) return { fields: {}, bucketUrl: () => null };
-  const url = new URL(raw);
+  const origin = loopbackTestEndpoint();
+  if (!origin) return { fields: {}, bucketUrl: () => null };
+  const url = new URL(origin);
   const protocol = url.protocol.replace(/:$/, "");
   const port = url.port || (protocol === "https" ? "443" : "80");
   return {
