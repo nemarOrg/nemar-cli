@@ -15,3 +15,4 @@ The manager reads the newest rows through `status`, never the whole file.
 
 | Time | Event |
 |---|---|
+| 2026-12-07T14:05-08:00 | W start: D1, P1, T1 dispatched; E1 waits for a slot; plan pack f26e1b6c6 |

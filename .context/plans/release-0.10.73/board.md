@@ -16,11 +16,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Plan | plan.md |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2977-epic-0.10.73-closeout |
-| Manager id | - |
-| State | paused |
+| Manager id | mba-claude-opus |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | - |
-| Next tick | - |
+| Last tick | 2026-12-07T14:05-08:00 |
+| Next tick | 2026-12-07T14:35-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-07T14:04-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -88,3 +88,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
+| impl-D1 Opus-medium | implementer | claude-worker |  | D1 Opus-medium | 2026-12-07T14:06 | running |
+| impl-P1 Opus-medium | implementer | claude-worker |  | P1 Opus-medium | 2026-12-07T14:06 | running |
+| impl-T1 Haiku-max | implementer | claude-worker |  | T1 Haiku-max | 2026-12-07T14:06 | running |
