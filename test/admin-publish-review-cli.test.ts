@@ -671,14 +671,14 @@ describe("show", () => {
     expect(h.requests).toEqual([]);
   });
 
-  test("signed out exits 1 and says so on standard output, or on standard error under --json", async () => {
+  test("signed out exits 1 and says so on standard error, with or without --json", async () => {
     seedScreenedRequest(h.db, { datasetId: "nm000480" });
 
     const text = await h.cli(["admin", "dataset", "publish", "show", "nm000480"], {
       signedOut: true,
     });
     expect(text.exitCode).toBe(1);
-    expect(text.stdout).toContain("Not authenticated");
+    expect(text.stderr).toContain("Not authenticated");
 
     const json = await h.cli(["admin", "dataset", "publish", "show", "nm000480", "--json"], {
       signedOut: true,
@@ -916,7 +916,7 @@ describe("start", () => {
     const r = await h.cli([...START, "nm000480"], { signedOut: true });
 
     expect(r.exitCode).toBe(1);
-    expect(r.stdout).toContain("Not authenticated");
+    expect(r.stderr).toContain("Not authenticated");
     expect(h.requests).toEqual([]);
   });
 

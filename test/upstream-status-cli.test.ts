@@ -185,7 +185,8 @@ describe("nemar admin repull upstream-status: auth and arguments", () => {
     const server = startServer([{ body: page([CURRENT]) }]);
     try {
       const result = await runCli(["admin", "repull", "upstream-status"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
+      expect(result.stdout).toBe("");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();

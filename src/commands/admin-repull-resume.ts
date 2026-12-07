@@ -76,7 +76,7 @@ export const statusCommand = new Command("status")
   .option("--json", "Print the records and the newest one's screens as JSON")
   .action(async (datasetId: string, options: { json?: boolean }) => {
     const json = options.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (!datasetArg(datasetId, json)) return;
     try {
       const { repulls } = await listRepulls({ dataset: datasetId, limit: 5 });
@@ -241,7 +241,7 @@ export const resumeCommand = new Command("resume")
       }
       const json = options.json === true;
       const out = say(json);
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (!datasetArg(datasetId, json)) return;
       let result: ResumeResult;
       try {

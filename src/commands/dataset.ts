@@ -2720,12 +2720,7 @@ Examples:
       process.exit(1);
     }
 
-    if (options.mine && !isAuthenticated()) {
-      console.log(chalk.red("Error: Not authenticated"));
-      console.log("Run 'nemar auth login' to see your datasets");
-      markReportedExit();
-      process.exit(1);
-    }
+    if (options.mine) requireAuth();
 
     validateLicenseTiersOrExit(options.license);
     // Epic #1144 phase 4 (#1148), D3: every facet range/enum is parsed and

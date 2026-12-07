@@ -41,7 +41,7 @@ function runHarness(harnessSource: string, configDir: string) {
 }
 
 describe("requireAuth", () => {
-  test("unauthenticated: prints requireSignedIn's two lines and exits 1", () => {
+  test("unauthenticated: prints requireSignedIn's two lines on standard error and exits 1", () => {
     const configDir = mkdtempSync(join(tmpdir(), "nemar-cfg-empty-"));
     const result = runHarness(
       [
@@ -55,8 +55,9 @@ describe("requireAuth", () => {
     rmSync(configDir, { recursive: true, force: true });
 
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toBe("Error: Not authenticated\n  Run 'nemar auth login' first\n");
-    expect(result.stdout).not.toContain("PASSED_GUARD");
+    // Standard error in every mode, so `nemar ... > file` never writes it into the file (#2923).
+    expect(result.stderr).toBe("Error: Not authenticated\n  Run 'nemar auth login' first\n");
+    expect(result.stdout).toBe("");
   });
 
   test("authenticated (real config store with apiKey): continues, exit 0", () => {

@@ -938,7 +938,7 @@ describe("which requests are shown, and in what order", () => {
     const r = await next("q\n", [], { signedOut: true });
 
     expect(r.exitCode).toBe(1);
-    expect(r.stdout).toContain("Not authenticated");
+    expect(r.stderr).toContain("Not authenticated");
     expect(h.requests).toEqual([]);
   });
 });

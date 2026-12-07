@@ -134,7 +134,7 @@ const statusCommand = new Command("status")
   .option("--json", "Print the state as JSON")
   .action(async (options: { json?: boolean }) => {
     const json = options.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     let res: MeshStatusResponse;
     try {
       res = await getMeshStatus();
@@ -163,7 +163,7 @@ Exit codes: 0 when the last step is idle, checked_unchanged or activated; 1 othe
   .action(async (options: { force?: boolean; json?: boolean }) => {
     const json = options.json === true;
     const out = say(json);
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const steps: MeshSyncStepResponse[] = [];
     let last: MeshSyncStepResponse | null = null;
     const printJson = () => {

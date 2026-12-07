@@ -372,7 +372,7 @@ describe("the account and the configuration a command runs under", () => {
   test("signed out, the command is stopped before it reaches the backend", async () => {
     const r = await h.cli(["admin", "dataset", "publish", "list"], { signedOut: true });
 
-    expect(r.stdout).toContain("Not authenticated");
+    expect(r.stderr).toContain("Not authenticated");
     expect(h.requests).toEqual([]);
   });
 
@@ -519,7 +519,7 @@ describe("input and isolation", () => {
     expect(h.env().PUBLICATION_REVIEW_ENABLED).toBeUndefined();
     // With the accounts gone the command is signed out, and the old account cannot be named.
     const r = await h.cli(["admin", "dataset", "publish", "list"]);
-    expect(r.stdout).toContain("Not authenticated");
+    expect(r.stderr).toContain("Not authenticated");
     await expect(
       h.cli(["admin", "dataset", "publish", "list"], { as: "harnessadmin" }),
     ).rejects.toThrow('no account "harnessadmin"');

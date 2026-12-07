@@ -135,8 +135,8 @@ describe("the root -v is the version", () => {
  * backend anything. The verbose line is printed before that stop, which is what these cases are
  * about; the stop is asserted too so the outcome does not depend on what the runner has installed.
  */
-function expectSandboxStoppedSignedOut(run: { stdout: string; code: number }): void {
-  expect(run.stdout).toContain("Error: Not authenticated");
+function expectSandboxStoppedSignedOut(run: { stderr: string; code: number }): void {
+  expect(run.stderr).toContain("Error: Not authenticated");
   expect(run.code).toBe(1);
 }
 
