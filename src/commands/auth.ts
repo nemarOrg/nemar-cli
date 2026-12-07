@@ -528,6 +528,15 @@ export async function loginAction(
     return;
   }
 
+  // The browser half is where an account with no ORCID sign-in record is recovered (#2691): the
+  // sign-in page offers a code, and the terminal can only point at that, or at a machine that
+  // still holds this account's key. Printed once, before the prompt, never per poll.
+  console.log(
+    chalk.dim(
+      `  ${accountCopy("cli.claim.page_offer_hint")} ${accountCopy("cli.claim.key_holder_hint")}`,
+    ),
+  );
+  console.log();
   const outcome = await runDeviceLogin({ open: options.open });
   if (outcome.kind === "success") {
     await writeSignedInAccount(
@@ -539,6 +548,22 @@ export async function loginAction(
     return;
   }
   printDeviceOutcomeFailure(outcome);
+  // An expired or declined code may be a browser that could not finish the recovery: name the
+  // ladder after the contract sentence. The exit code is the one printDeviceOutcomeFailure set.
+  if (outcome.kind === "expired" || outcome.kind === "denied") printRecoveryLadder();
+}
+
+/** The recovery ladder `nemar auth login` prints when its device code ends without a key: the key
+ *  holder's command, the sign-in page's code offer, then support. */
+function printRecoveryLadder(): void {
+  console.log();
+  for (const key of [
+    "cli.claim.key_holder_hint",
+    "cli.claim.page_offer_hint",
+    "claim.unavailable",
+  ] as const) {
+    console.log(chalk.dim(`  ${accountCopy(key)}`));
+  }
 }
 
 /** The `--key`/`NEMAR_API_KEY` path: validate a pasted key with the backend
@@ -583,7 +608,11 @@ async function loginWithPastedKey(apiKey: string, oldKeyKnownDead: boolean): Pro
 
 const loginCmd = authCommand
   .command("login")
-  .description("Sign in with your browser (opens NEMAR's device sign-in page)")
+  .summary("Sign in with your browser (opens NEMAR's device sign-in page)")
+  // The own-help description also names the key holder's way to add an ORCID sign-in (#2691).
+  .description(
+    `Sign in with your browser (opens NEMAR's device sign-in page)\n\n  ${accountCopy("cli.claim.key_holder_hint")}`,
+  )
   .option("-k, --key <key>", "Paste an existing API key instead (alternative: NEMAR_API_KEY)")
   .option("--no-open", "Print the sign-in link instead of trying to open a browser")
   .option(YES_OPTION, YES_DESCRIPTION)

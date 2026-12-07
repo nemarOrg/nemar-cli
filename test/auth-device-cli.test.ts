@@ -25,6 +25,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
+import { accountCopy } from "../shared/contract/account-copy";
 import {
   type ApiKeySummary,
   DEVICE_AUTH_MESSAGES,
@@ -421,6 +422,28 @@ async function markerAppears(marker: string): Promise<boolean> {
 // 1-2: printed URL/code, the browser attempt
 // ---------------------------------------------------------------------------
 
+/** The one line `nemar auth login` prints before its prompt (#2691): both rungs a browser that
+ *  hits an existing account can take, from K1's sentences. */
+const WAITING_RECOVERY_LINE = `${accountCopy("cli.claim.page_offer_hint")} ${accountCopy("cli.claim.key_holder_hint")}`;
+
+/** The ladder printed after an expired or declined code, in order. */
+const RECOVERY_LADDER = [
+  accountCopy("cli.claim.key_holder_hint"),
+  accountCopy("cli.claim.page_offer_hint"),
+  accountCopy("claim.unavailable"),
+] as const;
+
+/** Each ladder sentence appears, as its own line, after `anchor` and in ladder order. */
+function expectLadderAfter(out: string, anchor: string): void {
+  let cursor = out.indexOf(anchor);
+  expect(cursor).toBeGreaterThan(-1);
+  for (const sentence of RECOVERY_LADDER) {
+    const at = out.indexOf(`  ${sentence}\n`, cursor);
+    expect(at).toBeGreaterThan(cursor);
+    cursor = at;
+  }
+}
+
 describe("nemar auth login: an empty --key is refused, not a silent browser sign-in", () => {
   /**
    * `-k ""` used to be indistinguishable from no `-k` at all
@@ -577,15 +600,17 @@ describe("nemar switch: an empty account name is refused, not the interactive pi
 });
 
 describe("nemar auth login: the device-flow prompt", () => {
-  test("--no-open: URL line, then the code line, then the 'if the page asks' note", async () => {
+  test("--no-open: the recovery line, then the URL line, the code line, the 'if the page asks' note", async () => {
     const server = startDeviceServer({ token: [{ kind: "success" }] });
     try {
       const result = await run(["auth", "login", "--no-open"], server.url);
       expect(result.exitCode).toBe(0);
+      const recoveryLine = result.stdout.indexOf(WAITING_RECOVERY_LINE);
       const urlLine = result.stdout.indexOf("https://app.nemar.org/cli/authorize");
       const codeLine = result.stdout.indexOf("Code:");
       const noteLine = result.stdout.indexOf("if the page asks for it");
-      expect(urlLine).toBeGreaterThan(-1);
+      expect(recoveryLine).toBeGreaterThan(-1);
+      expect(urlLine).toBeGreaterThan(recoveryLine);
       expect(codeLine).toBeGreaterThan(urlLine);
       expect(noteLine).toBeGreaterThan(codeLine);
     } finally {
@@ -824,6 +849,82 @@ describe("nemar auth login: terminal answers", () => {
 // ---------------------------------------------------------------------------
 // 5: success writes the account
 // ---------------------------------------------------------------------------
+
+describe("nemar auth login: the recovery ladder (#2691)", () => {
+  test("a code approved only after a delay (a browser that finished a claim first) stores the key", async () => {
+    const server = startDeviceServer({
+      interval: 1,
+      token: [{ kind: "pending" }, { kind: "pending" }, { kind: "pending" }, { kind: "success" }],
+      user: defaultUser({ username: "claimed-ada", email: "claimed@example.org" }),
+      apiKey: "nemar_claimed_key",
+    });
+    try {
+      const result = await run(["auth", "login", "--no-open"], server.url);
+      expect(result.exitCode).toBe(0);
+      expect(server.polls.length).toBe(4);
+      expect(result.out).toContain("Welcome, claimed-ada!");
+      const account = activeAccount();
+      expect(account.apiKey).toBe("nemar_claimed_key");
+      expect(account.username).toBe("claimed-ada");
+      // A success is not a dead end: no ladder after it.
+      expect(result.out).not.toContain(accountCopy("claim.unavailable"));
+    } finally {
+      server.stop();
+    }
+  }, 40000);
+
+  test("the waiting line is printed once, not once per poll", async () => {
+    const server = startDeviceServer({
+      interval: 1,
+      token: [{ kind: "pending" }, { kind: "pending" }, { kind: "pending" }, { kind: "success" }],
+    });
+    try {
+      const result = await run(["auth", "login", "--no-open"], server.url);
+      expect(result.exitCode).toBe(0);
+      expect(server.polls.length).toBe(4);
+      expect(result.out.split(WAITING_RECOVERY_LINE).length - 1).toBe(1);
+    } finally {
+      server.stop();
+    }
+  }, 40000);
+
+  test("an expired code prints the ladder after its own sentence and still exits 1", async () => {
+    const server = startDeviceServer({
+      interval: 1,
+      token: [{ kind: "pending" }, { kind: "expired", reason: "device_code_expired" }],
+    });
+    try {
+      const result = await run(["auth", "login", "--no-open"], server.url);
+      expect(result.exitCode).toBe(1);
+      expectLadderAfter(result.out, DEVICE_AUTH_MESSAGES.device_code_expired);
+      expect(existsSync(configPath())).toBe(false);
+    } finally {
+      server.stop();
+    }
+  }, 40000);
+
+  test("a declined code prints the ladder after its own sentence and still exits 1", async () => {
+    const server = startDeviceServer({
+      interval: 1,
+      token: [{ kind: "denied", reason: "device_code_denied" }],
+    });
+    try {
+      const result = await run(["auth", "login", "--no-open"], server.url);
+      expect(result.exitCode).toBe(1);
+      expectLadderAfter(result.out, DEVICE_AUTH_MESSAGES.device_code_denied);
+      expect(existsSync(configPath())).toBe(false);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("--help names the key holder's command", async () => {
+    const result = await run(["auth", "login", "--help"], "http://127.0.0.1:1");
+    expect(result.exitCode).toBe(0);
+    expect(result.out).toContain("nemar auth profile orcid link");
+    expect(result.out).toContain(accountCopy("cli.claim.key_holder_hint"));
+  });
+});
 
 describe("nemar auth login: success writes the account", () => {
   test("username: null is keyed by email, keySource device, mode 0600", async () => {
