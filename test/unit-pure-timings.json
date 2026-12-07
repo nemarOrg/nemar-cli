@@ -1223,6 +1223,7 @@
     "test/user-dataset-args.unit.test.ts": 56,
     "test/user-soft-delete.unit.test.ts": 268,
     "test/user-status-vocabulary.unit.test.ts": 120,
+    "test/username-arg.unit.test.ts": 5,
     "test/validation-filter-copy.unit.test.ts": 80,
     "test/verbose.test.ts": 13,
     "test/verify-github-app.test.ts": 468,
