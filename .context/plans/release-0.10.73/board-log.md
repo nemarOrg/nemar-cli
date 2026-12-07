@@ -32,3 +32,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T14:35-08:00 | E1 #2772 merged into dev a360a9f04 (22 pass, 6 skipping on 3e9eefb3c); #1280 closed |
 | 2026-12-07T14:38-08:00 | D1 CI red (diff): new pure test missing from test/unit-pure-timings.json; sent back (fix attempt 1 of 2) |
 | 2026-12-07T14:41-08:00 | P1 #2978 merged into epic 7cc1424ab (13 pass, 10 skipping on 13804087c); #2925 closes when the release reaches main |
+| 2026-12-07T14:50-08:00 | D1 #2979 merged into epic 3173a2dc7 (22 pass, 6 skipping on 74e319a80) |
+| 2026-12-07T14:50-08:00 | D2 dispatched on epic 3173a2dc7 |
