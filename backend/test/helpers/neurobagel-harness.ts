@@ -29,13 +29,20 @@ import type { Bindings } from "../../src/types/bindings";
 import { DrainingCache, keyFor } from "./cache";
 import { freshDb, realD1 } from "./d1";
 import { applyMigrations, migrationFiles } from "./miniflare-d1";
-import { MiniflareKeeper } from "./miniflare-lifecycle";
+import { MINIFLARE_RECOVERY_BUDGET_MS, MiniflareKeeper } from "./miniflare-lifecycle";
 import { type S3ManifestStandin, startS3ManifestStandin } from "./s3-manifest-standin";
 
 const REPO_ROOT = join(import.meta.dir, "../../..");
 export const FIXTURE_DIR = join(REPO_ROOT, "test/neurobagel/fixtures");
 export const GOLDEN_DIR = join(REPO_ROOT, "test/neurobagel/golden");
 const MANIFEST_FIXTURE = join(import.meta.dir, "../fixtures/manifest-nm000132-v1.1.1.json");
+
+/**
+ * The budget of a hook or test that calls `reset`. A reset can replace the Miniflare instance (see
+ * `MiniflareKeeper`), which takes up to the recovery budget; bun's default 5 s would kill workerd
+ * mid-replacement and fail every test after it in the file.
+ */
+export const NEUROBAGEL_RESET_BUDGET_MS = MINIFLARE_RECOVERY_BUDGET_MS;
 
 export function gitBlobSha(bytes: Uint8Array): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");

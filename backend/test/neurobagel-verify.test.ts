@@ -51,6 +51,7 @@ import type { Bindings } from "../src/types/bindings";
 import { realD1, wrapD1 } from "./helpers/d1";
 import {
   type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
   seedDatasetRow,
   seedSynthetic,
   startHarness,
@@ -151,7 +152,7 @@ beforeEach(async () => {
   await h.reset();
   resetWorld();
   seen.length = 0;
-});
+}, NEUROBAGEL_RESET_BUDGET_MS);
 
 const realConsoleError = console.error;
 afterEach(() => {

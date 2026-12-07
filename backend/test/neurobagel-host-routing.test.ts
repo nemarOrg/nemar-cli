@@ -13,7 +13,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import worker from "../src/index";
 import { runNeurobagelWriter } from "../src/services/neurobagel-writer";
-import { type Harness, seedSynthetic, startHarness } from "./helpers/neurobagel-harness";
+import {
+  type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
+  seedSynthetic,
+  startHarness,
+} from "./helpers/neurobagel-harness";
 
 const TOKEN = "nb-host-token-0123456789abcdef0123456789abcdef";
 const ctx = {
@@ -34,7 +39,7 @@ beforeEach(async () => {
   await h.reset();
   seedSynthetic(h, "nm000900");
   await runNeurobagelWriter(h.env(), { trigger: "admin", execute: true });
-});
+}, NEUROBAGEL_RESET_BUDGET_MS);
 
 const fetchFrom = (url: string, over = {}) =>
   worker.fetch(
