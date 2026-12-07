@@ -25,6 +25,7 @@ import {
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pushSandboxStep, saveAndPush } from "../src/commands/sandbox";
+import { resetReportedExit, wasReportedExit } from "../src/lib/debug-log";
 import { makeScratch, newDatasetRepo, run, writeFile } from "./helpers/annex-repo";
 
 setDefaultTimeout(60_000);
@@ -124,9 +125,11 @@ describe("pushSandboxStep", () => {
   // The step sets the process-wide exit code on failure; each case starts from 0 and puts it back.
   beforeEach(() => {
     process.exitCode = 0;
+    resetReportedExit();
   });
   afterEach(() => {
     process.exitCode = 0;
+    resetReportedExit();
   });
 
   test("control: a clean push passes the step and leaves the exit code alone", async () => {
@@ -146,6 +149,8 @@ describe("pushSandboxStep", () => {
 
     expect(ok).toBe(false);
     expect(process.exitCode).toBe(1);
+    // Unmarked, as the upload's refused branch is: the exit hook keeps its "--debug" hint.
+    expect(wasReportedExit()).toBe(false);
     expect(printed).toContain("git-annex branch refused");
     expect(printed).toContain(
       "The S3 copies are not recorded on GitHub yet, so a clone cannot get this data.",
@@ -157,11 +162,12 @@ describe("pushSandboxStep", () => {
     expect((await run(["git", "rev-parse", "--verify", "git-annex"], origin)).exitCode).not.toBe(0);
   });
 
-  test("a push that is refused outright fails the step with exit 1", async () => {
+  test("a push with no origin to push to fails the step with exit 1", async () => {
     const dir = await newDatasetRepo(scratch.root, "step-no-origin");
     writeFile(dir, "dataset_description.json", '{"Name":"sandbox"}');
     const { ok } = await step(dir);
     expect(ok).toBe(false);
     expect(process.exitCode).toBe(1);
+    expect(wasReportedExit()).toBe(false);
   });
 });

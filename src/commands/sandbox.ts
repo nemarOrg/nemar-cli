@@ -118,9 +118,9 @@ export async function pushSandboxStep(
   expectedRemotes: ExpectedRemotes,
 ): Promise<boolean> {
   const pushSpinner = ora("Saving and pushing...").start();
+  // Unmarked, as the upload's push step is: the exit hook's "--debug" hint stays on every one.
   const failed = (): false => {
     process.exitCode = 1;
-    markReportedExit();
     return false;
   };
   let published: SaveAndPushResult;
