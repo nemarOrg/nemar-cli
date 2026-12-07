@@ -315,7 +315,11 @@ TRUST_FILE="${ZARR_TRUST_FILE:-${HOME}/.config/nemar/zarr-deploy-allowed-signers
 # --test deploys `deploy-dev/` tags, under the same anchor and the same rules.
 DEPLOY_TAG_PREFIX="deploy"
 [[ -n "$TEST_PREPASS_SEEN" ]] && DEPLOY_TAG_PREFIX="deploy-dev"
-DEPLOY_TAG_RE="^${DEPLOY_TAG_PREFIX}/v([0-9]+)\.([0-9]+)\.([0-9]+)\$"
+# A field is at most nine digits, as sign-deploy-tag.sh signs them: bash arithmetic
+# wraps above 2^63, so a longer field would read as some other, lower version.
+DEPLOY_TAG_RE="^${DEPLOY_TAG_PREFIX}/v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})\$"
+# Any digit count: only to name a tag DEPLOY_TAG_RE drops.
+DEPLOY_TAG_ANY_RE="^${DEPLOY_TAG_PREFIX}/v[0-9]+\.[0-9]+\.[0-9]+\$"
 # One line, `<tag> <tag object sha> <commit sha>`: the tag this node last deployed,
 # judged again by its object sha on every run. A tag below it is refused as a
 # downgrade.
@@ -942,13 +946,20 @@ deploy_fetch() {
 }
 
 # The deploy tag names repo $1 knows of (held, quarantined, recorded), highest first.
+# A name with a version field of more than nine digits is left out, and named.
 deploy_tag_names() {
-  {
+  local names name
+  names="$({
     git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/tags/${DEPLOY_TAG_PREFIX}/" 2>/dev/null
     git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/${DEPLOY_TAG_PREFIX}-incoming/" 2>/dev/null |
       sed "s#^#${DEPLOY_TAG_PREFIX}/#"
     [[ -n "$RECORDED_TAG" ]] && echo "$RECORDED_TAG"
-  } | grep -E "$DEPLOY_TAG_RE" | sort -u | sort -rV
+  } | sort -u)"
+  while IFS= read -r name; do
+    [[ "$name" =~ $DEPLOY_TAG_ANY_RE && ! "$name" =~ $DEPLOY_TAG_RE ]] &&
+      warn "${name} ignored: a version field of more than nine digits cannot be compared safely"
+  done <<<"$names"
+  grep -E "$DEPLOY_TAG_RE" <<<"$names" | sort -rV
 }
 
 # The object that stands for tag $2 in repo $1: the recorded object for the recorded
@@ -1355,7 +1366,7 @@ deploy_freshness() {
   [[ -n "$TEST_PREPASS_SEEN" ]] && return 0
   local newest
   newest="$(git -C "$DRIVER_REPO" ls-remote --refs origin 'refs/tags/v*' 2>/dev/null | cut -f2 |
-    sed 's#^refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
+    sed 's#^refs/tags/##' | grep -E '^v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$' | sort -V | tail -n1)"
   [[ -n "$newest" ]] || return 0
   if version_lt "$(deploy_version "$DEPLOYED_TAG")" "${newest#v}"; then
     warn "${newest} released, no signed deploy tag; running ${DEPLOYED_TAG}"

@@ -2877,6 +2877,43 @@ def test_a_signed_newer_deploy_tag_deploys(deploy) -> None:
     assert "# a reviewed change" in deploy.uv_log.read_text()
 
 
+@pytest.mark.parametrize(
+    "absurd_name",
+    [
+        # Wraps to 1.0.0: below the record, so it would only be refused as a downgrade.
+        "deploy/v18446744073709551617.0.0",
+        # Wraps to 2.0.0: above the record, so it would deploy and block every later tag.
+        "deploy/v18446744073709551618.0.0",
+    ],
+)
+def test_a_signed_deploy_tag_with_an_overlong_field_never_deploys(
+    deploy, absurd_name: str
+) -> None:
+    """A version field of more than nine digits wraps in bash arithmetic, so the host
+    ignores such a tag (the release workflow never signs one), names it, and a later
+    ordinary tag still deploys."""
+    new = commit_marker(deploy.upstream, "# a reviewed change")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
+
+    absurd = commit_marker(deploy.upstream, "# an overlong version")
+    sign_tag(deploy.upstream, absurd_name, absurd, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == new
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
+    assert f"WARN: {absurd_name} ignored: a version field of more than nine digits" in proc.stderr
+
+    later = commit_marker(deploy.upstream, "# the next release")
+    sign_tag(deploy.upstream, "deploy/v1.2.0", later, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == later
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.2.0")
+
+
 def test_a_second_signer_listed_in_the_anchor_deploys_and_an_unlisted_one_does_not(
     deploy,
 ) -> None:
@@ -3358,6 +3395,15 @@ def test_a_release_without_a_deploy_tag_is_named_on_every_run(deploy) -> None:
     proc = deploy.run()
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "WARN: v5.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
+
+
+def test_an_overlong_release_field_does_not_hide_a_release_without_a_deploy_tag(deploy) -> None:
+    unsigned_tag(deploy.upstream, "v5.0.0", deploy.first)
+    unsigned_tag(deploy.upstream, "v18446744073709551617.0.0", deploy.first)
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "WARN: v5.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
+    assert "v18446744073709551617.0.0 released" not in proc.stderr
 
 
 OLD_SSH_KEYGEN = """#!/bin/sh
