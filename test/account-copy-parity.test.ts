@@ -225,6 +225,7 @@ describe("the copy table's own rules", () => {
       "claim.ambiguous": [],
       "claim.contact_support": [],
       "cli.claim.key_holder_hint": [],
+      "cli.claim.help_orcid_link": [],
       "cli.claim.page_offer_hint": [],
       "cli.collaborator.accept_hint": [],
       "cli.collaborator.invitee_hint": [],
