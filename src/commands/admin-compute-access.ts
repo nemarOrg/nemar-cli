@@ -35,7 +35,7 @@ import {
   computeAccessNoticeProblem,
 } from "../../shared/contract/compute-access.js";
 import { formatSu } from "../../shared/contract/compute.js";
-import { failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
+import { failMessage, failWith, refuseNonPathStep, requireSignedIn } from "../lib/admin-command.js";
 import { decideComputeAccess, listComputeAccess } from "../lib/api/compute-access-admin.js";
 import { plain } from "../lib/terminal-text.js";
 
@@ -268,6 +268,8 @@ function decisionCommand(decision: ComputeAccessDecision): Command {
           }
           target = { id: Number(o.id) };
         } else {
+          // A step of the request path: empty, `.` and `..` are refused before anything is sent.
+          if (!refuseNonPathStep(username as string, json)) return;
           target = { username: username as string };
         }
         if (o.reason !== undefined && [...o.reason].length > COMPUTE_ACCESS_REASON_MAX_CHARS) {

@@ -80,7 +80,12 @@ import {
   resubmissionNoteFileUnreadable,
   resubmissionPrompt,
 } from "../../shared/resubmission-note.js";
-import { failMessage, isAnswered, isBoundedDatasetId } from "../lib/admin-command.js";
+import {
+  failMessage,
+  isAnswered,
+  isBoundedDatasetId,
+  refuseNonPathStep,
+} from "../lib/admin-command.js";
 import { addCi } from "../lib/api/admin.js";
 import { getCurrentUser } from "../lib/api/auth.js";
 import { requestDownloadCredentials, requestUploadCredentials } from "../lib/api/data.js";
@@ -353,7 +358,6 @@ import {
   initializeAnnexDataset,
 } from "../lib/upload/transfer.js";
 import { requireUserDatasetArgs } from "../lib/user-dataset-args.js";
-import { isPathStep } from "../lib/username-arg.js";
 import { isMirror, refuseMirrorMajor } from "../lib/version-policy.js";
 import { version as cliVersion } from "../lib/version.js";
 
@@ -4525,18 +4529,6 @@ Examples:
       process.exit(1);
     }
   });
-
-/**
- * The username of a command that puts it into a request path: empty, `.` and `..` would address
- * another route, so they are refused here, with a sentence and exit 1, before anything is sent.
- * Whether any other name is a collaborator or a requester is the backend's to answer. The API
- * layer refuses the same names (`usernamePathStep`) as a backstop.
- */
-function refuseNonPathStep(username: string): boolean {
-  if (isPathStep(username)) return true;
-  failMessage(`"${username}" is not a username.`, { answered: true });
-  return false;
-}
 
 // Remove collaborator command
 datasetCommand

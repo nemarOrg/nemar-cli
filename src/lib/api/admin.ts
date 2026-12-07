@@ -104,6 +104,7 @@ import type {
   UpstreamFleetSummary,
   UpstreamStatusPage,
 } from "../../../shared/upstream-staleness.js";
+import { usernamePathStep } from "../username-arg.js";
 import { request } from "./client.js";
 import { ApiError } from "./errors.js";
 
@@ -226,7 +227,7 @@ export interface ApproveResponse {
  */
 export async function approveUser(username: string): Promise<ApproveResponse> {
   return request<ApproveResponse>(
-    `/admin/approve/${username}`,
+    `/admin/approve/${usernamePathStep(username)}`,
     {
       method: "POST",
     },
@@ -327,7 +328,7 @@ export function readRevokeFailure(error: unknown): RevokeUserResponse | null {
  */
 export async function revokeUser(username: string): Promise<RevokeUserResponse> {
   const raw = await request<Record<string, unknown>>(
-    `/admin/revoke/${username}`,
+    `/admin/revoke/${usernamePathStep(username)}`,
     {
       method: "POST",
     },
@@ -385,7 +386,7 @@ export async function changeUserRole(
   role: "owner" | "admin" | "member",
 ): Promise<ChangeRoleResponse> {
   return request<ChangeRoleResponse>(
-    `/admin/users/${username}/role`,
+    `/admin/users/${usernamePathStep(username)}/role`,
     {
       method: "POST",
       body: JSON.stringify({ role }),
@@ -408,7 +409,7 @@ export async function setAccountKind(
   kind: AccountKind,
 ): Promise<ChangeKindResponse> {
   return request<ChangeKindResponse>(
-    `/admin/users/${username}/kind`,
+    `/admin/users/${usernamePathStep(username)}/kind`,
     {
       method: "POST",
       body: JSON.stringify({ kind }),
@@ -434,11 +435,7 @@ export interface AdminUserDetail {
  *  404 for an unknown username, same as every other username-keyed admin
  *  route. */
 export async function getAdminUserByUsername(username: string): Promise<{ user: AdminUserDetail }> {
-  return request<{ user: AdminUserDetail }>(
-    `/admin/users/${encodeURIComponent(username)}`,
-    {},
-    true,
-  );
+  return request<{ user: AdminUserDetail }>(`/admin/users/${usernamePathStep(username)}`, {}, true);
 }
 
 /**
@@ -449,7 +446,7 @@ export async function getAdminUserByUsername(username: string): Promise<{ user: 
  */
 export async function createKeyFor(username: string, name: string): Promise<ApiKeyCreateResponse> {
   return request<ApiKeyCreateResponse>(
-    `/admin/users/${username}/keys`,
+    `/admin/users/${usernamePathStep(username)}/keys`,
     { method: "POST", body: JSON.stringify({ name }) },
     true,
     apiKeyCreateResponseSchema,
@@ -459,7 +456,7 @@ export async function createKeyFor(username: string, name: string): Promise<ApiK
 /** List a target account's live keys (owner only; any kind). */
 export async function listKeysFor(username: string): Promise<ApiKeyListResponse> {
   return request<ApiKeyListResponse>(
-    `/admin/users/${username}/keys`,
+    `/admin/users/${usernamePathStep(username)}/keys`,
     {},
     true,
     apiKeyListResponseSchema,
@@ -468,7 +465,11 @@ export async function listKeysFor(username: string): Promise<ApiKeyListResponse>
 
 /** Revoke one of a target account's keys by row id (owner only; any kind). */
 export async function revokeKeyFor(username: string, id: number): Promise<{ ok: true }> {
-  return request<{ ok: true }>(`/admin/users/${username}/keys/${id}`, { method: "DELETE" }, true);
+  return request<{ ok: true }>(
+    `/admin/users/${usernamePathStep(username)}/keys/${id}`,
+    { method: "DELETE" },
+    true,
+  );
 }
 
 // ============================================================================
@@ -2859,7 +2860,7 @@ export async function startPrReview(
 
 export async function getPrReviewAuthor(login: string): Promise<ContributorStanding> {
   return request<ContributorStanding>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "GET" },
     true,
   );
@@ -2872,7 +2873,7 @@ export async function setPrReviewAuthor(
   reason?: string,
 ): Promise<SetOverrideResponse> {
   return request<SetOverrideResponse>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "PUT", body: JSON.stringify(reason ? { mode, reason } : { mode }) },
     true,
   );
@@ -2880,7 +2881,7 @@ export async function setPrReviewAuthor(
 
 export async function clearPrReviewAuthor(login: string): Promise<ClearOverrideResponse> {
   return request<ClearOverrideResponse>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "DELETE" },
     true,
   );

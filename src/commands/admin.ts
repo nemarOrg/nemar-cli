@@ -84,6 +84,7 @@ import {
   failWith,
   handleCommandError,
   isBoundedDatasetId,
+  refuseNonPathStep,
   requireSignedIn,
   say,
 } from "../lib/admin-command.js";
@@ -1132,16 +1133,18 @@ adminUsersCommand
     // Validated before the auth gate: argv errors should surface (exit 1)
     // even when the caller is not logged in.
     const byId = options.id !== undefined;
-    if (!byId && !username) {
+    if (!byId && username === undefined) {
       console.error(chalk.red("Error: provide a username or --id <id>"));
       console.error(chalk.dim("Web/ORCID accounts have no username; find their id with:"));
       console.error(chalk.dim("  nemar admin users --pending"));
       process.exit(1);
     }
-    if (byId && username) {
+    if (byId && username !== undefined) {
       console.error(chalk.red("Error: username and --id are mutually exclusive; provide one"));
       process.exit(1);
     }
+    // The username is a step of the request path: empty, `.` and `..` are refused before anything.
+    if (username !== undefined && !refuseNonPathStep(username)) return;
     let userId = 0;
     if (byId) {
       userId = Number.parseInt(options.id ?? "", 10);
@@ -1175,7 +1178,8 @@ adminUsersCommand
     const spinner = ora(`Approving ${label}...`).start();
 
     try {
-      const result = username ? await approveUser(username) : await approveUserById(userId);
+      const result =
+        username !== undefined ? await approveUser(username) : await approveUserById(userId);
       spinner.succeed(`Approved ${result.user.username ?? label}`);
       console.log();
       console.log(`  Email: ${result.user.email}`);
@@ -1246,16 +1250,18 @@ adminUsersCommand
     // Validated before the auth gate, like approve's, so an argv mistake
     // surfaces (exit 1) even when the caller is not logged in.
     const byId = options.id !== undefined;
-    if (!byId && !username) {
+    if (!byId && username === undefined) {
       console.error(chalk.red("Error: provide a username or --id <id>"));
       console.error(chalk.dim("Web/ORCID accounts have no username; find their id with:"));
       console.error(chalk.dim("  nemar admin users"));
       process.exit(1);
     }
-    if (byId && username) {
+    if (byId && username !== undefined) {
       console.error(chalk.red("Error: username and --id are mutually exclusive; provide one"));
       process.exit(1);
     }
+    // The username is a step of the request path: empty, `.` and `..` are refused before anything.
+    if (username !== undefined && !refuseNonPathStep(username)) return;
     let userId = 0;
     if (byId) {
       userId = Number.parseInt(options.id ?? "", 10);
@@ -1305,7 +1311,7 @@ adminUsersCommand
     const spinner = ora(`Revoking ${label}...`).start();
 
     try {
-      const res = await (username ? revokeUser(username) : revokeUserById(userId));
+      const res = await (username !== undefined ? revokeUser(username) : revokeUserById(userId));
       // A repeat of a revoke finishes what the first one left (#2929); the server's sentence says
       // what is true after it ran, so it is printed rather than "Revoked access".
       if (res.already_revoked) {
@@ -1427,6 +1433,7 @@ Examples:
   $ nemar admin users role jane_doe owner -y # Promote to owner (skip confirm)`,
   )
   .action(async (username: string, role: string, options: { yes?: boolean }) => {
+    if (!refuseNonPathStep(username)) return;
     if (!requireAuth()) return;
 
     if (!["owner", "admin", "member"].includes(role)) {
@@ -1578,6 +1585,7 @@ Examples:
   $ nemar admin users kind cool-vibers person -y # Revert (skip confirm)`,
   )
   .action(async (username: string, kindArg: string, options: ConfirmOptions) => {
+    if (!refuseNonPathStep(username)) return;
     if (!requireAuth()) return;
 
     if (!isAccountKind(kindArg)) {
@@ -1629,6 +1637,7 @@ adminKeysCommand
   .argument("<username>", "Username of the service/test account")
   .argument("<name>", "Name for the key (e.g. the machine or job it authenticates)")
   .action(async (username: string, name: string) => {
+    if (!refuseNonPathStep(username)) return;
     if (!requireAuth()) return;
 
     const spinner = ora(`Minting a key for ${username}...`).start();
@@ -1662,6 +1671,7 @@ adminKeysCommand
   .description("List a target account's live keys")
   .argument("<username>", "Username of the account")
   .action(async (username: string) => {
+    if (!refuseNonPathStep(username)) return;
     if (!requireAuth()) return;
 
     const spinner = ora(`Fetching keys for ${username}...`).start();
@@ -1696,6 +1706,7 @@ adminKeysCommand
   .argument("<username>", "Username of the account")
   .argument("<id>", "Key row id (from 'nemar admin users keys list')")
   .action(async (username: string, idStr: string) => {
+    if (!refuseNonPathStep(username)) return;
     if (!requireAuth()) return;
 
     const id = Number.parseInt(idStr, 10);

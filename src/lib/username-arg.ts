@@ -15,3 +15,17 @@ export const USERNAME_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export function isPathStep(raw: string): boolean {
   return raw !== "" && raw !== "." && raw !== "..";
 }
+
+/**
+ * A username as one step of a request path. Empty, `.` and `..` would name another route, not a
+ * person, so they throw before any request; everything else is percent-encoded (a `/` stays inside
+ * the step) and is the route's to judge. Every route in `lib/api` that takes a username in its path
+ * builds the step here; the commands refuse the same names first (`refuseNonPathStep`), so this is
+ * the backstop.
+ */
+export function usernamePathStep(username: string): string {
+  if (!isPathStep(username)) {
+    throw new Error(`Not a username: ${JSON.stringify(username)}`);
+  }
+  return encodeURIComponent(username);
+}
