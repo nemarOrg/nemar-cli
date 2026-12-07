@@ -8,6 +8,10 @@
  */
 
 import {
+  ACCOUNT_CLAIM_CODE_TTL_MINUTES,
+  ACCOUNT_CLAIM_MAX_ATTEMPTS,
+} from "../../../shared/contract/account-claim.js";
+import {
   COMMUNITY_MAIL_CATEGORIES,
   type CommunityMailPreferences,
 } from "../../../shared/contract/mail-categories.js";
@@ -3582,7 +3586,7 @@ export async function sendAccountClaimCodeEmail(
     </span>
   </p>
 
-  <p style="color: #666; font-size: 14px;">This code expires in 10 minutes. After 5 incorrect attempts the code is invalidated; sign in with ORCID again to ask for a new one.</p>
+  <p style="color: #666; font-size: 14px;">This code expires in ${ACCOUNT_CLAIM_CODE_TTL_MINUTES} minutes. After ${ACCOUNT_CLAIM_MAX_ATTEMPTS} incorrect attempts the code is invalidated; sign in with ORCID again to ask for a new one.</p>
 
   <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
 

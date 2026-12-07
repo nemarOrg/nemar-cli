@@ -23,6 +23,8 @@ import type { Database } from "bun:sqlite";
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import {
+  ACCOUNT_CLAIM_CODE_TTL_MINUTES,
+  ACCOUNT_CLAIM_MAX_ATTEMPTS,
   accountClaimRefusalSchema,
   accountClaimRequestResponseSchema,
   accountClaimVerifyResponseSchema,
@@ -1201,6 +1203,11 @@ describe("the mail fence", () => {
       const mails = sendsTo(calls, "claim-production-shape@example.org");
       expect(mails).toHaveLength(1);
       expect(mails[0]?.subject).toBe("Link your ORCID iD to your NEMAR account");
+      // The lifetime and the guess limit the mail states are the ones the routes enforce.
+      const text = (mails[0]?.html ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+      expect(text).toContain(
+        `This code expires in ${ACCOUNT_CLAIM_CODE_TTL_MINUTES} minutes. After ${ACCOUNT_CLAIM_MAX_ATTEMPTS} incorrect attempts the code is invalidated;`,
+      );
       const code = /(\d{6})/.exec((mails[0]?.html ?? "").replace(/<[^>]*>/g, " "))?.[1];
       if (!code) throw new Error("no code in the mail");
       const done = await claimVerify(cookie, code);
