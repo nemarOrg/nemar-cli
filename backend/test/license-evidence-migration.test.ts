@@ -9,13 +9,13 @@
  * for one request, and still refuses the same permission twice.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0165_license_evidence_before_request.sql";
 
-let mf: Miniflare;
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
 /** Null when the statement ran, else the error's text. */
@@ -31,37 +31,46 @@ async function refusal(sql: string, ...binds: unknown[]): Promise<string | null>
   }
 }
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(
-    d1,
-    migrationFiles().filter((f) => f < FILE),
-  );
-  // A request on record before the migration, and the account that made it.
-  await d1
-    .prepare(
-      "INSERT INTO users (id, username, email, password_hash, status, role) VALUES (1, 'u', 'u@example.org', 'x', 'approved', 'member')",
-    )
-    .run();
-  await d1
-    .prepare(
-      "INSERT INTO publication_requests (id, dataset_id, requested_by, status) VALUES (1, 'nm000901', 1, 'denied')",
-    )
-    .run();
-  await applyMigrations(
-    d1,
-    migrationFiles().filter((f) => f >= FILE),
-  );
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      d1 = await mf.getD1Database("DB");
+      await applyMigrations(
+        d1,
+        migrationFiles().filter((f) => f < FILE),
+      );
+      // A request on record before the migration, and the account that made it.
+      await d1
+        .prepare(
+          "INSERT INTO users (id, username, email, password_hash, status, role) VALUES (1, 'u', 'u@example.org', 'x', 'approved', 'member')",
+        )
+        .run();
+      await d1
+        .prepare(
+          "INSERT INTO publication_requests (id, dataset_id, requested_by, status) VALUES (1, 'nm000901', 1, 'denied')",
+        )
+        .run();
+      await applyMigrations(
+        d1,
+        migrationFiles().filter((f) => f >= FILE),
+      );
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
 });
 
-afterAll(async () => {
-  await mf.dispose();
+beforeEach(async () => {
+  d1 = await kept.current.mf.getD1Database("DB");
 });
 
 const permission = (dataset: string, request: number, sources: string) =>

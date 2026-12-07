@@ -18,7 +18,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -34,6 +34,7 @@ import {
   CLAIM_ISSUE_SQL,
 } from "../src/services/account-claim";
 import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const ORCID = "synthetic-orcid-a";
 const OTHER_ORCID = "synthetic-orcid-b";
@@ -48,9 +49,28 @@ interface Engine {
 }
 
 const engines: Engine[] = [];
-let mf: Miniflare;
+let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
-beforeAll(async () => {
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+});
+
+beforeAll(() => {
   const db = new Database(":memory:");
   for (const file of migrationFiles()) db.exec(readFileSync(join(MIGRATIONS_DIR, file), "utf-8"));
   engines.push({
@@ -71,14 +91,6 @@ beforeAll(async () => {
     },
   });
 
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
   engines.push({
     name: "Miniflare D1",
     async run(sql, ...binds) {
@@ -109,8 +121,8 @@ beforeAll(async () => {
   });
 }, 60_000);
 
-afterAll(async () => {
-  await mf?.dispose();
+beforeEach(async () => {
+  d1 = await kept.current.mf.getD1Database("DB");
 });
 
 test("exactly one migration creates the table, and it does not alter users", () => {

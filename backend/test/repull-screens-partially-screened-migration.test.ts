@@ -10,11 +10,12 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { type Row, SHA, rowAt } from "./helpers/repull-rows";
 
 const TARGET = "0155_repull_screens_partially_screened.sql";
@@ -91,19 +92,11 @@ function sqliteEngine(): Engine {
 }
 
 const ENGINES: Engine[] = [];
-let mf: Miniflare;
+let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
-beforeAll(async () => {
-  ENGINES.push(sqliteEngine());
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, BEFORE);
-  ENGINES.push({
+/** The D1 engine over `d1`, which the start and `beforeEach` keep pointed at the live instance. */
+function miniflareEngine(): Engine {
+  return {
     name: "Miniflare D1",
     foreignKeys: true,
     async run(sql, ...binds) {
@@ -128,42 +121,70 @@ beforeAll(async () => {
     async migrate() {
       await applyMigrations(d1, [TARGET, ...AFTER]);
     },
-  });
-
-  // Before the migration, on both engines: rows of every kind the old table holds, and the new
-  // word refused.
-  for (const e of ENGINES) {
-    const id = await repull(e);
-    const rows: Row[] = [
-      screen(id, "clean", { sha: sha(1) }),
-      screen(id, "clean-edf-only-others-unscreened", { sha: sha(2), ...ACK }),
-      screen(id, "review", { sha: sha(3), pr: "n1" }),
-      screen(id, "pending", { sha: sha(4) }),
-    ];
-    for (const row of rows) {
-      const err = await insert(e, "upstream_repull_screens", row);
-      if (err) throw new Error(`${e.name}: ${err}`);
-    }
-    BEFORE_STATE.set(e.name, {
-      repullId: id,
-      rows: await e.all<Row>("SELECT * FROM upstream_repull_screens ORDER BY id"),
-      refusedBefore: await insert(
-        e,
-        "upstream_repull_screens",
-        screen(id, "partially-screened", { sha: sha(9) }),
-      ),
-    });
-    await e.migrate();
-  }
-});
+  };
+}
 
 const BEFORE_STATE = new Map<
   string,
   { repullId: number; rows: Row[]; refusedBefore: string | null }
 >();
 
-afterAll(async () => {
-  await mf?.dispose();
+/** Before the migration, on one engine: rows of every kind the old table holds, and the new word refused. */
+async function seedBeforeMigration(e: Engine): Promise<void> {
+  const id = await repull(e);
+  const rows: Row[] = [
+    screen(id, "clean", { sha: sha(1) }),
+    screen(id, "clean-edf-only-others-unscreened", { sha: sha(2), ...ACK }),
+    screen(id, "review", { sha: sha(3), pr: "n1" }),
+    screen(id, "pending", { sha: sha(4) }),
+  ];
+  for (const row of rows) {
+    const err = await insert(e, "upstream_repull_screens", row);
+    if (err) throw new Error(`${e.name}: ${err}`);
+  }
+  BEFORE_STATE.set(e.name, {
+    repullId: id,
+    rows: await e.all<Row>("SELECT * FROM upstream_repull_screens ORDER BY id"),
+    refusedBefore: await insert(
+      e,
+      "upstream_repull_screens",
+      screen(id, "partially-screened", { sha: sha(9) }),
+    ),
+  });
+  await e.migrate();
+}
+
+// The seed and the migration are part of the start, so a replacement reaches the same state.
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      d1 = await mf.getD1Database("DB");
+      await applyMigrations(d1, BEFORE);
+      await seedBeforeMigration(miniflareEngine());
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+});
+
+beforeAll(async () => {
+  const sqlite = sqliteEngine();
+  ENGINES.push(sqlite);
+  await seedBeforeMigration(sqlite);
+  ENGINES.push(miniflareEngine());
+});
+
+beforeEach(async () => {
+  d1 = await kept.current.mf.getD1Database("DB");
 });
 
 function onEveryEngine(name: string, body: (e: Engine, repullId: number) => Promise<void>) {

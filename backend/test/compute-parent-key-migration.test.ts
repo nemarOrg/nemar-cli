@@ -11,7 +11,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -21,6 +21,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0171_compute_parent_key.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
@@ -36,19 +37,14 @@ interface Engine {
   migrate(): Promise<string | null>;
 }
 
-/** Both engines, migrated up to (not including) 0171. */
-async function engines(): Promise<{ engines: Engine[]; dispose(): Promise<void> }> {
+/** The Miniflare D1 binding of the live instance, refreshed before each test. */
+let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
+
+/** Both engines, migrated up to (not including) 0171 by the keeper's start. */
+async function engines(): Promise<{ engines: Engine[] }> {
   const before = migrationFiles().filter((f) => f < FILE);
   const db = new Database(":memory:");
   for (const f of before) db.exec(readFileSync(join(MIGRATIONS_DIR, f), "utf-8"));
-  const mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, before);
   const guarded = async (body: () => unknown): Promise<string | null> => {
     try {
       await body();
@@ -85,7 +81,6 @@ async function engines(): Promise<{ engines: Engine[]; dispose(): Promise<void> 
         migrate: () => guarded(() => d1.prepare(migrationCall(SQL)).run()),
       },
     ],
-    dispose: () => mf.dispose(),
   };
 }
 
@@ -130,13 +125,38 @@ const derivative = (n: number, over: Row = {}): Row => ({
   ...over,
 });
 
+// The start migrates the instance up to 0171, so a replacement is in the same state as the first.
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      d1 = await mf.getD1Database("DB");
+      await applyMigrations(
+        d1,
+        migrationFiles().filter((f) => f < FILE),
+      );
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+});
+
 let started: Awaited<ReturnType<typeof engines>>;
 beforeAll(async () => {
   started = await engines();
 }, 60_000);
-afterAll(async () => {
-  await started?.dispose();
-}, 30_000);
+
+beforeEach(async () => {
+  d1 = await kept.current.mf.getD1Database("DB");
+});
 
 describe("the file", () => {
   test("no GLOB pattern is longer than D1 takes (50 characters), and nothing is a foreign key", () => {

@@ -14,14 +14,14 @@
  * Each turned a named test red.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { SERVED_METADATA_MAX } from "../src/services/decision-card";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0163_publication_review_served_metadata.sql";
 
-let mf: Miniflare;
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
 /** Null when the statement ran, else the error's text. */
@@ -37,45 +37,54 @@ async function refusal(sql: string, ...binds: unknown[]): Promise<string | null>
   }
 }
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(
-    d1,
-    migrationFiles().filter((f) => f < FILE),
-  );
-  // Rows already on record: one served and reported, one dispatched and never served.
-  await d1
-    .prepare(
-      `INSERT INTO publication_reviews
-         (id, request_id, dataset_id, head_sha, anonymous, requested_by, state, verdict, report,
-          decided_at, claimed_at, inputs_served_at)
-       VALUES (1, 1, 'nm000901', ?, 0, 1, 'reported', 'pass', '{}', datetime('now'),
-               datetime('now'), datetime('now'))`,
-    )
-    .bind("a".repeat(40))
-    .run();
-  await d1
-    .prepare(
-      `INSERT INTO publication_reviews
-         (id, request_id, dataset_id, head_sha, anonymous, requested_by, state, nonce, claimed_at)
-       VALUES (2, 2, 'nm000902', ?, 0, 1, 'dispatched', 'n', datetime('now'))`,
-    )
-    .bind("b".repeat(40))
-    .run();
-  await applyMigrations(
-    d1,
-    migrationFiles().filter((f) => f >= FILE),
-  );
-}, 60_000);
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      d1 = await mf.getD1Database("DB");
+      await applyMigrations(
+        d1,
+        migrationFiles().filter((f) => f < FILE),
+      );
+      // Rows already on record: one served and reported, one dispatched and never served.
+      await d1
+        .prepare(
+          `INSERT INTO publication_reviews
+             (id, request_id, dataset_id, head_sha, anonymous, requested_by, state, verdict, report,
+              decided_at, claimed_at, inputs_served_at)
+           VALUES (1, 1, 'nm000901', ?, 0, 1, 'reported', 'pass', '{}', datetime('now'),
+                   datetime('now'), datetime('now'))`,
+        )
+        .bind("a".repeat(40))
+        .run();
+      await d1
+        .prepare(
+          `INSERT INTO publication_reviews
+             (id, request_id, dataset_id, head_sha, anonymous, requested_by, state, nonce, claimed_at)
+           VALUES (2, 2, 'nm000902', ?, 0, 1, 'dispatched', 'n', datetime('now'))`,
+        )
+        .bind("b".repeat(40))
+        .run();
+      await applyMigrations(
+        d1,
+        migrationFiles().filter((f) => f >= FILE),
+      );
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+});
 
-afterAll(async () => {
-  await mf?.dispose();
+beforeEach(async () => {
+  d1 = await kept.current.mf.getD1Database("DB");
 });
 
 describe("migration 0163 on Miniflare D1", () => {

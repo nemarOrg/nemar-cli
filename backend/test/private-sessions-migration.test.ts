@@ -27,7 +27,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -37,6 +37,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const TARGET = "0089_private_site_sessions.sql";
 const TARGET_SQL = readFileSync(join(MIGRATIONS_DIR, TARGET), "utf-8");
@@ -444,13 +445,32 @@ describe("migration 0089: private_grants", () => {
 // --------------------------------------------------------------------------
 
 describe("migration 0089 on Miniflare D1", () => {
-  let mf: Miniflare;
+  // One instance for the file, with a database per test; the helper replaces it if it dies.
+  const kept = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+        compatibilityDate: "2024-12-01",
+        // One fresh database per test below.
+        d1Databases: ["DB1", "DB2", "DB3", "DB4"],
+      });
+      try {
+        await mf.ready;
+        return { mf };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+  });
 
   /** A fresh database per test, migrated to 0088 and seeded. */
   let counter = 0;
   async function seededD1(): Promise<D1Database> {
     counter += 1;
-    const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+    const d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
     await applyMigrations(d1, BEFORE_TARGET);
     for (const statement of seedStatements()) await d1.prepare(statement).run();
     return d1;
@@ -459,20 +479,6 @@ describe("migration 0089 on Miniflare D1", () => {
   async function rows(d1: D1Database): Promise<unknown[]> {
     return (await d1.prepare("SELECT * FROM web_sessions ORDER BY id").all()).results;
   }
-
-  beforeAll(async () => {
-    mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      // One fresh database per test below.
-      d1Databases: ["DB1", "DB2", "DB3", "DB4"],
-    });
-  });
-
-  afterAll(async () => {
-    await mf?.dispose();
-  });
 
   for (const [what, injection] of [
     ["a short", "DELETE FROM web_sessions_new WHERE cookie_id_hash = 'h-app-revoked';"],

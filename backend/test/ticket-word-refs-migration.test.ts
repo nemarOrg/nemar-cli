@@ -9,11 +9,12 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { MIGRATIONS_DIR, applyMigrations } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0109_ticket_word_refs.sql";
 const before = () =>
@@ -78,19 +79,36 @@ const snapshot = async (e: Engine) => ({
   ),
 });
 
-function suite(name: string, make: () => Promise<Engine>, dispose?: () => Promise<void>) {
+type Snapshot = Awaited<ReturnType<typeof snapshot>>;
+
+/** Seeds an engine, snapshots it and migrates it: the state the tests of a suite compare with. */
+async function prepare(e: Engine): Promise<{ e: Engine; pre: Snapshot }> {
+  await seed(e);
+  const pre = await snapshot(e);
+  await e.migrate();
+  return { e, pre };
+}
+
+/** Runs `make` on the first call only; later calls return its result. */
+function once<T>(make: () => Promise<T>): () => Promise<T> {
+  let made: Promise<T> | undefined;
+  return () => {
+    made ??= make();
+    return made;
+  };
+}
+
+/**
+ * The suite's engine and snapshot, read before each test: the Miniflare suite reads the live
+ * instance, which the helper may have replaced, and the bun:sqlite suite reads the one it made.
+ */
+function suite(name: string, subject: () => Promise<{ e: Engine; pre: Snapshot }>) {
   describe(name, () => {
     let e: Engine;
-    let pre: Awaited<ReturnType<typeof snapshot>>;
-    beforeAll(async () => {
-      e = await make();
-      await seed(e);
-      pre = await snapshot(e);
-      await e.migrate();
+    let pre: Snapshot;
+    beforeEach(async () => {
+      ({ e, pre } = await subject());
     }, 60_000);
-    afterAll(async () => {
-      await dispose?.();
-    });
 
     test("every ticket, child row, id, index, trigger and sequence survives", async () => {
       const post = await snapshot(e);
@@ -179,7 +197,7 @@ function suite(name: string, make: () => Promise<Engine>, dispose?: () => Promis
   });
 }
 
-suite("0109 on bun:sqlite with foreign keys on", async () => {
+async function sqliteEngine(): Promise<Engine> {
   const db = new Database(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   for (const f of before()) db.exec(readFileSync(join(MIGRATIONS_DIR, f), "utf-8"));
@@ -194,41 +212,62 @@ suite("0109 on bun:sqlite with foreign keys on", async () => {
       db.exec(readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8"));
     },
   };
-});
+}
 
-let mf: Miniflare | undefined;
 suite(
-  "0109 on Miniflare D1",
-  async () => {
-    mf = new Miniflare({
+  "0109 on bun:sqlite with foreign keys on",
+  once(async () => prepare(await sqliteEngine())),
+);
+
+/** The Miniflare D1 engine over one database. */
+function miniflareEngine(d1: D1Database): Engine {
+  return {
+    async run(sql, ...p) {
+      await d1
+        .prepare(sql)
+        .bind(...p)
+        .run();
+    },
+    async all(sql, ...p) {
+      return (
+        await d1
+          .prepare(sql)
+          .bind(...p)
+          .all<Row>()
+      ).results;
+    },
+    async migrate() {
+      await applyMigrations(d1, [FILE]);
+    },
+  };
+}
+
+// The start builds the instance, migrates it to the file's predecessor, then runs the seed and the
+// migration, so a replacement is in the same state as the first.
+let d1Pre: Snapshot | undefined;
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
       modules: true,
       script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
       compatibilityDate: "2024-12-01",
       d1Databases: ["DB1"],
     });
-    const d1 = (await mf.getD1Database("DB1")) as unknown as D1Database;
-    await applyMigrations(d1, before());
-    return {
-      async run(sql, ...p) {
-        await d1
-          .prepare(sql)
-          .bind(...p)
-          .run();
-      },
-      async all(sql, ...p) {
-        return (
-          await d1
-            .prepare(sql)
-            .bind(...p)
-            .all<Row>()
-        ).results;
-      },
-      async migrate() {
-        await applyMigrations(d1, [FILE]);
-      },
-    };
+    try {
+      const d1 = (await mf.getD1Database("DB1")) as unknown as D1Database;
+      await applyMigrations(d1, before());
+      d1Pre = (await prepare(miniflareEngine(d1))).pre;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
   },
-  async () => {
-    await mf?.dispose();
-  },
-);
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+});
+
+suite("0109 on Miniflare D1", async () => {
+  const d1 = (await kept.current.mf.getD1Database("DB1")) as unknown as D1Database;
+  if (!d1Pre) throw new Error("the Miniflare instance has no snapshot: its start did not run");
+  return { e: miniflareEngine(d1), pre: d1Pre };
+});

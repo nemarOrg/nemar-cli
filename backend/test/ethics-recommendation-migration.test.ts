@@ -5,16 +5,38 @@
  * bun:sqlite is more lenient than D1, so the statements the service runs are run here.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import {
   ETHICS_CLAIM_SQL,
   ETHICS_CLAIM_STALE_MINUTES,
 } from "../src/services/ethics-recommendation";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
-let mf: Miniflare;
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+});
+
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
+beforeEach(async () => {
+  d1 = await kept.current.mf.getD1Database("DB");
+});
 
 const CLAIM = ETHICS_CLAIM_SQL;
 
@@ -29,21 +51,6 @@ async function refusal(sql: string, ...binds: unknown[]): Promise<string | null>
     return String(err);
   }
 }
-
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
-});
-
-afterAll(async () => {
-  await mf.dispose();
-});
 
 describe("0166 on D1", () => {
   test("the claim is one row per dataset: a second insert changes nothing", async () => {

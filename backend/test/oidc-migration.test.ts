@@ -18,11 +18,12 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { OIDC_MAX_ALLOWED_SCOPES, OIDC_SCOPE_NAMES } from "../../shared/oidc";
 import { freshDb } from "./helpers/d1";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 interface Engine {
   name: string;
@@ -32,10 +33,29 @@ interface Engine {
 }
 
 const engines: Engine[] = [];
-let mf: Miniflare;
+let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 let sqlite: Database;
 
-beforeAll(async () => {
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+});
+
+beforeAll(() => {
   sqlite = freshDb();
   engines.push({
     name: "bun:sqlite",
@@ -52,14 +72,6 @@ beforeAll(async () => {
     },
   });
 
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
   engines.push({
     name: "Miniflare D1",
     async run(sql, ...binds) {
@@ -84,8 +96,8 @@ beforeAll(async () => {
   });
 }, 180_000);
 
-afterAll(async () => {
-  await mf?.dispose();
+beforeEach(async () => {
+  d1 = await kept.current.mf.getD1Database("DB");
 });
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {

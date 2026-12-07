@@ -12,7 +12,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -29,6 +29,7 @@ import { LINEAGE_AT_RELEASE_SQL, STAMPS_REARM_SQL } from "../src/services/upstre
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { startRepullGitHub } from "./helpers/repull-github-standin";
 import { type Row, SHA, rowAt } from "./helpers/repull-rows";
 
@@ -106,18 +107,29 @@ function sqliteEngine(): Engine {
 }
 
 const ENGINES: Engine[] = [];
-let mf: Miniflare;
+let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
-beforeAll(async () => {
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+});
+
+beforeAll(() => {
   ENGINES.push(sqliteEngine());
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
   ENGINES.push({
     name: "Miniflare D1",
     foreignKeys: true,
@@ -147,8 +159,8 @@ beforeAll(async () => {
   });
 });
 
-afterAll(async () => {
-  await mf?.dispose();
+beforeEach(async () => {
+  d1 = await kept.current.mf.getD1Database("DB");
 });
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
@@ -361,7 +373,7 @@ describe("the service's own statements on D1", () => {
   const HEAD = "0123456789abcdef0123456789abcdef01234567";
 
   test("the dispatch claim, the gate, the cap and the release batch run on D1 as on SQLite", async () => {
-    const d1 = await mf.getD1Database("DB");
+    const d1 = await kept.current.mf.getD1Database("DB");
     await d1.prepare("DELETE FROM upstream_repull_screens").run();
     await d1.prepare("DELETE FROM upstream_repulls").run();
     await d1
