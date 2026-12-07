@@ -88,11 +88,12 @@ beforeEach(() => {
   resetManifestAnswerMemo();
 });
 
-function env(): Bindings {
+function env(dataHostname?: string): Bindings {
   return {
     DB: realD1(db),
     ENVIRONMENT: "test",
     DATA_BASE_URL: "https://data.nemar.org",
+    ...(dataHostname ? { DATA_HOSTNAME: dataHostname } : {}),
     S3_ENDPOINT_URL: s3.url,
     S3_BUCKET: "nemar",
     AWS_REGION: "us-east-2",
@@ -101,32 +102,55 @@ function env(): Bindings {
   } as Bindings;
 }
 
-async function call(url: string, init: RequestInit = {}): Promise<Response> {
+async function call(url: string, dataHostname?: string, init: RequestInit = {}): Promise<Response> {
   resetManifestAnswerMemo();
   const headers = { "CF-Connecting-IP": "192.0.2.1" };
-  return worker.fetch(new Request(url, { redirect: "manual", headers, ...init }), env(), ctx);
+  const request = new Request(url, { redirect: "manual", headers, ...init });
+  return worker.fetch(request, env(dataHostname), ctx);
 }
 
-/** The three public bases the data routes answer on, and the link base each must produce. */
-const BASES = [
-  "https://data.nemar.org",
-  "https://api.nemar.org/data",
-  "https://api.nemar.org/nemar/data",
+/** Percent-encode the id's first letter: the route decodes it, the raw path keeps it. */
+function encodedId(id: string): string {
+  return `%${id.charCodeAt(0).toString(16).toUpperCase()}${id.slice(1)}`;
+}
+
+interface Case {
+  /** The public base the request is made on, and the base each link must carry. */
+  base: string;
+  /** The staging worker answers the data plane on its own host (`DATA_HOSTNAME`). */
+  dataHostname?: string;
+  /** Request the dataset by a percent-encoded id. */
+  encoded?: boolean;
+}
+
+const CASES: Case[] = [
+  { base: "https://data.nemar.org" },
+  { base: "https://api.nemar.org/data" },
+  { base: "https://api.nemar.org/nemar/data" },
+  { base: "https://data-test.nemar.org", dataHostname: "data-test.nemar.org" },
+  { base: "https://data.nemar.org", encoded: true },
+  { base: "https://api.nemar.org/data", encoded: true },
+  { base: "https://api.nemar.org/nemar/data", encoded: true },
 ];
 
+function label(c: Case): string {
+  return `${c.base}${c.encoded ? " (percent-encoded id)" : ""}`;
+}
+
 describe("the over-bound manifest.json names a listing that answers on its own host", () => {
-  for (const base of BASES) {
+  for (const c of CASES) {
     test(
-      `${base}`,
+      label(c),
       async () => {
         expect(largeManifestEntryCount(BIG_OPTS)).toBeGreaterThan(MAX_MANIFEST_JSON_ENTRIES);
-        const res = await call(`${base}/${BIG}/latest/manifest.json`);
+        const id = c.encoded ? encodedId(BIG) : BIG;
+        const res = await call(`${c.base}/${id}/latest/manifest.json`, c.dataHostname);
         expect(res.status).toBe(413);
         const body = (await res.json()) as { listing_url: string; error: string };
-        expect(body.listing_url).toBe(`${base}/${BIG}/v1.0.3/?format=json`);
+        expect(body.listing_url).toBe(`${c.base}/${BIG}/v1.0.3/?format=json`);
         expect(body.error).toContain(body.listing_url);
 
-        const listing = await call(body.listing_url);
+        const listing = await call(body.listing_url, c.dataHostname);
         expect(listing.status).toBe(200);
         expect(listing.headers.get("Content-Type")).toContain("application/json");
       },
@@ -136,15 +160,16 @@ describe("the over-bound manifest.json names a listing that answers on its own h
 });
 
 describe("a tombstone's last_seen_url answers on its own host", () => {
-  for (const base of BASES) {
-    test(`${base}`, async () => {
-      const res = await call(`${base}/${SMALL}/v1.1.0/${REMOVED}`);
+  for (const c of CASES) {
+    test(label(c), async () => {
+      const id = c.encoded ? encodedId(SMALL) : SMALL;
+      const res = await call(`${c.base}/${id}/v1.1.0/${REMOVED}`, c.dataHostname);
       expect(res.status).toBe(404);
       const body = (await res.json()) as { reason: string; last_seen_url: string };
       expect(body.reason).toBe("removed");
-      expect(body.last_seen_url).toBe(`${base}/${SMALL}/v1.0.0/${REMOVED}`);
+      expect(body.last_seen_url).toBe(`${c.base}/${SMALL}/v1.0.0/${REMOVED}`);
 
-      const follow = await call(body.last_seen_url, { method: "HEAD" });
+      const follow = await call(body.last_seen_url, c.dataHostname, { method: "HEAD" });
       expect(follow.status).toBe(200);
     });
   }
