@@ -1051,10 +1051,6 @@ jobs:
       # (NEMAR_REQUIRE_PROCESS_OBSERVATION_DRIFT, NEMAR_REQUIRE_PROCESS_QUEUES and
       # NEMAR_REQUIRE_PROCESS_RECIPES below), which is
       # deliberate: a broken checkout must not quietly disable the comparison.
-      #
-      # DRAFT ONLY: this branch reads nemarOrg/nemar-process#175's branch (recipes 1.0.0-b5), which the
-      # registry here names, in place of `dev`. It is set back to `ref: dev` before this branch is finished,
-      # once that pull request has merged and the b5 image is released.
       - name: Check out nemar-process's observation schema and fixtures
         uses: actions/checkout@v4
         with:
@@ -1073,7 +1069,7 @@ jobs:
             recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
-          ref: feature/z2-floor-b5-line-noise
+          ref: dev
 
       # The deployed copies of onboard-openneuro.yml, run-pr-review.yml,
       # run-publication-review.yml and run-upstream-repull.yml, for the same reason
