@@ -95,6 +95,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q10 | R1 | Record a deferred IAM cleanup in its own table and keep revoked the only revoked status? Program Q12, as a table. | Table (Recommended) / Column on users / Widen the CHECK | Table | 2026-12-08T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
 | Q11 | B1 | Remove all mail from backfill-usernames (the retry pass and the message per assigned row)? | Remove all (Recommended) / Keep as a named flag with its own dry run | none: mail to real people is the owner's | 2026-12-08T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
 | Q12 | L4 | Close 833 as superseded and take up an import only when the export exists, as a new issue? | Yes (Recommended) / Import now | Yes | 2026-12-12T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
+| Q13 | - | Release gate for 0.10.78 (next dev to main promotion): has the owner reviewed the existing ORCID attestations with the query in ADR 0170? | Done / Not yet / Put recovery behind a switch first | none | 2026-12-10T17:00 | open |  |
+| Q14 | - | Release window for 0.10.78: website to production first, then docs#172 merged with the CLI release; ready to schedule? | Yes, same window (Recommended) / Later | none | 2026-12-10T17:00 | open |  |
 
 ## Proposals
 
