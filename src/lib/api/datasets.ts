@@ -16,7 +16,7 @@ import {
   datasetSearchEnvelopeSchema,
 } from "../../../shared/contract/index.js";
 import type { UploaderPreflight } from "../../../shared/identifier-screen-report.js";
-import { isPathStep } from "../username-arg.js";
+import { usernamePathStep } from "../username-arg.js";
 import { type RequestOptions, request } from "./client.js";
 import { ApiError, isRouteNotFound } from "./errors.js";
 
@@ -740,19 +740,6 @@ export async function listAccessRequests(
     {},
     true,
   );
-}
-
-/**
- * A username as one step of a request path. Empty, `.` and `..` would name another route, not a
- * person, so they throw before any request; everything else is percent-encoded (a `/` stays inside
- * the step) and is the route's to judge. Every route in this file that takes a username in its path
- * builds the step here.
- */
-function usernamePathStep(username: string): string {
-  if (!isPathStep(username)) {
-    throw new Error(`Not a username: ${JSON.stringify(username)}`);
-  }
-  return encodeURIComponent(username);
 }
 
 export interface DecideAccessRequestResponse {
