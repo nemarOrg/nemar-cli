@@ -140,7 +140,8 @@ describe("nemar admin fleet sweep recording-stats: auth", () => {
     const server = startCaptureServer([RECORDING_STATS_DONE]);
     try {
       const result = await runCli(["admin", "fleet", "sweep", "recording-stats"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
+      expect(result.stdout).toBe("");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();
@@ -307,7 +308,8 @@ describe("nemar admin fleet sweep signal-defaults: auth", () => {
     const server = startCaptureServer([SIGNAL_DEFAULTS_DONE]);
     try {
       const result = await runCli(["admin", "fleet", "sweep", "signal-defaults"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
+      expect(result.stdout).toBe("");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();

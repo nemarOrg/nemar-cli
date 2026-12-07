@@ -302,11 +302,12 @@ describe("manifest - help output", () => {
 describe("manifest - auth and detection", () => {
   test("dataset manifest requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout, exitCode } = await runCli(["dataset", "manifest"], {
+    const { stdout, stderr, exitCode } = await runCli(["dataset", "manifest"], {
       configDir: ctx.configDir,
     });
     expect(exitCode).toBe(1);
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("dataset manifest without dataset-id fails outside dataset dir", async () => {

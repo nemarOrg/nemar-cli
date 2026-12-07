@@ -122,7 +122,7 @@ export const mergeCommand = new Command("merge")
     ) => {
       const json = options.json === true;
       const out = say(json);
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (!datasetArg(datasetId, json)) return;
       const reason = options.bidsFailureReason?.trim();
       if (

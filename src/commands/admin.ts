@@ -335,12 +335,11 @@ Examples:
   );
 
 /**
- * Check authentication: when nobody is signed in, say so and set exit code 1 (`requireSignedIn`).
- * A command with `--json` passes its flag, so the sentence goes to standard error and standard
- * output stays empty for whatever parses it.
+ * Check authentication: when nobody is signed in, say so on standard error and set exit code 1
+ * (`requireSignedIn`), so standard output stays empty for whatever parses it.
  */
-function requireAuth(json?: boolean): boolean {
-  return requireSignedIn(json);
+function requireAuth(): boolean {
+  return requireSignedIn();
 }
 
 // ============================================================================
@@ -1645,23 +1644,14 @@ Pass several paths at once: they share one documentation session, which is
 both faster and easier on the rate limit than one command per page.`,
   )
   .action(async (paths: string[], options: { headers: boolean }) => {
-    // NOT the shared `requireAuth()` / `handleCommandError()` pair every other
-    // command in this file uses, and the difference is the point. Both write
-    // their message with `console.log`, i.e. to STDOUT, and `requireAuth`
-    // returns false without setting an exit code. For a command whose whole
-    // contract is "the page goes to stdout", that combination is the worst
-    // available: `nemar admin docs x > page.md` with no credentials exited 0
-    // and wrote the words "Error: Not authenticated" into page.md, where the
-    // caller -- a script or an agent, by design -- would then read them as
-    // documentation. Found in review of #1384. Everything below reports to
-    // stderr and sets an exit code; stdout carries pages and nothing else.
-    if (!isAuthenticated()) {
-      console.error(chalk.red("Error: Not authenticated"));
-      console.error(chalk.dim("  Run 'nemar auth login' first"));
-      process.exitCode = 1;
-      markReportedExit();
-      return;
-    }
+    // NOT the shared `handleCommandError()` every other command in this file
+    // uses: it writes to STDOUT. For a command whose whole contract is "the
+    // page goes to stdout", `nemar admin docs x > page.md` would write an
+    // error into page.md, where the caller -- a script or an agent, by
+    // design -- would then read it as documentation. Found in review of #1384.
+    // Everything below reports to stderr and sets an exit code; stdout carries
+    // pages and nothing else. `requireSignedIn` writes to stderr (#2923).
+    if (!requireSignedIn()) return;
 
     const spinner = ora({
       text: paths.length === 1 ? "Fetching documentation..." : `Fetching ${paths.length} pages...`,
@@ -3694,7 +3684,7 @@ Examples:
       datasetId: string,
       options: { reason?: string; apply?: boolean; json?: boolean } & ConfirmOptions,
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       const dryRun = !options.apply;
       if (!dryRun && !options.reason) {
@@ -3770,7 +3760,7 @@ addApplyOption(
         json?: boolean;
       } & ConfirmOptions,
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (ids.length === 0 && !options.all) {
         console.log(chalk.red("Error: provide dataset id(s) or use --all"));
@@ -3882,7 +3872,7 @@ addApplyOption(
         json?: boolean;
       } & ConfirmOptions,
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (ids.length === 0 && !options.all) {
         console.log(chalk.red("Error: provide dataset id(s) or use --all"));
@@ -4885,7 +4875,7 @@ Description:
         json?: boolean;
       } & ConfirmOptions,
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (ids.length === 0 && !options.all) {
         console.log(chalk.red("Error: provide dataset id(s) or use --all"));
@@ -5138,7 +5128,7 @@ recoverStatusCommand.action(async (ids: string[]) => {
     recoverFile?: string;
     json?: boolean;
   };
-  if (!requireAuth(options.json)) return;
+  if (!requireAuth()) return;
 
   if (ids.length === 0 && !options.all) {
     console.log(chalk.red("Error: provide dataset id(s) or use --all"));
@@ -5506,7 +5496,7 @@ fleetCommand
   .option("--limit <n>", "Max repos to scan (default 25, max 50)", "25")
   .option("--json", "Output raw JSON")
   .action(async (options) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
     if (options.visibility && !["public", "private"].includes(options.visibility)) {
       console.log(chalk.red("Error: --visibility must be public or private"));
       process.exit(1);
@@ -5571,7 +5561,7 @@ fleetCommand
   .option("--limit <n>", "Bulk: max repos (default 25, max 50)", "25")
   .option("--json", "Output raw JSON")
   .action(async (datasetId, options) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
     if (!datasetId && !options.all) {
       console.log(chalk.red("Error: provide a dataset-id or use --all"));
       process.exit(1);
@@ -5782,7 +5772,7 @@ Examples:
       },
     ) => {
       const json = Boolean(options.json);
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       const refuse = (message: string, hint?: string) =>
         failMessage(message, { json, answered: true, hint });
 
@@ -5991,7 +5981,7 @@ fleetCommand
   .option("--limit <n>", "Max repos for --all/--prefix (default 25)", "25")
   .option("--json", "Output raw JSON")
   .action(async (datasetId, options) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
     const isBulk = Boolean(options.all || (!datasetId && options.prefix));
     if (!datasetId && !isBulk) {
       console.log(chalk.red("Error: provide a dataset-id, or --all/--prefix"));
@@ -7004,7 +6994,7 @@ reindexCommand
         json?: boolean;
       },
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       const bulkFlags = [options.all, options.missingMetadata, options.stale].filter(
         Boolean,
@@ -7288,7 +7278,7 @@ const availabilityReportCommand = addApplyOption(
         json?: boolean;
       },
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (!datasetId && !options.all) {
         console.error(chalk.red("Provide a dataset-id or --all"));
@@ -7570,7 +7560,7 @@ hedSweepCommand
   .option("--json", "Output raw JSON instead of the human summary")
   .action(
     async (options: { limit?: string; reset?: boolean; verbose?: boolean; json?: boolean }) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (options.reset) {
         const spinner = ora("Resetting HED sweep state...").start();
@@ -7652,7 +7642,7 @@ recordingStatsSweepCommand
   .option("--json", "Output raw JSON instead of the human summary")
   .action(
     async (options: { limit?: string; reset?: boolean; verbose?: boolean; json?: boolean }) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (options.reset) {
         const spinner = ora("Resetting recording-stats sweep state...").start();
@@ -7734,7 +7724,7 @@ signalDefaultsSweepCommand
   .option("--json", "Output raw JSON instead of the human summary")
   .action(
     async (options: { limit?: string; reset?: boolean; verbose?: boolean; json?: boolean }) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (options.reset) {
         const spinner = ora("Resetting signal-defaults sweep state...").start();
@@ -7921,7 +7911,7 @@ dataIntegritySweepCommand
       verbose?: boolean;
       json?: boolean;
     }) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (options.reset) {
         const spinner = ora("Resetting data-integrity sweep state...").start();
@@ -8039,7 +8029,7 @@ zarrFidelitySweepCommand
   .option("--limit <n>", "Datasets per batch (server clamps to [1,25])", "25")
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (options: { limit?: string; json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     const limit = Number.parseInt(options.limit ?? "25", 10) || 25;
     const spinner = ora("Verifying Zarr store fidelity...").start();
@@ -8126,7 +8116,7 @@ addApplyOption(upstreamBackfillCommand, "Write the results; without it nothing i
       maxBatches?: string;
       json?: boolean;
     }) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       const limit = Number.parseInt(options.limit ?? "25", 10) || 25;
       const maxBatches = Number.parseInt(options.maxBatches ?? "200", 10) || 200;
@@ -8281,7 +8271,7 @@ anonymitySweepCommand
   .option("--reset", "Re-arm every anonymous deposit, then exit")
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (options: { limit?: string; reset?: boolean; json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     if (options.reset) {
       const spinner = ora("Re-arming anonymous deposits...").start();
@@ -8396,7 +8386,7 @@ datasetDoctorCommand
   .option("--check <name>", "Run a single check (default: all checks)")
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (datasetId: string | undefined, options: { check?: string; json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
     const spinner = ora(
       "Running doctor checks (read-only; a full-catalog scan can take ~1 minute)...",
     ).start();
@@ -8440,7 +8430,7 @@ addApplyOption(
       datasetId: string | undefined,
       options: { apply?: boolean; dryRun?: boolean; json?: boolean },
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (options.apply && options.dryRun) {
         console.error(chalk.red("Error: pass --apply or --dry-run, not both"));
@@ -9209,7 +9199,7 @@ adminCommand
       yes?: boolean;
       no?: boolean;
     }) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       if (options.status !== undefined) {
         const id = Number(options.status);
@@ -9533,7 +9523,7 @@ addApplyOption(
         json?: boolean;
       } & ConfirmOptions,
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       const spinner = ora("Building coverage report...").start();
       let report: Awaited<ReturnType<typeof getSummaryCoverage>>;
@@ -9759,7 +9749,7 @@ importIssueTriageCommand
   .option("--limit <n>", "Issues per batch (server clamps to [1,30])", "15")
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (options: { apply?: boolean; limit?: string; json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     // Refused rather than coerced. `parseInt(...) || 15` turned `--limit abc` and
     // `--limit 0` into 15 and `--limit -5` into a server-clamped 1, silently: the
@@ -10005,7 +9995,7 @@ importCoverageCommand
   .option("--apply", "File, update or close the tracking issue (production only)")
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (options: { apply?: boolean; json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     const apply = options.apply === true;
     const spinner = ora("Checking import coverage...").start();
@@ -10201,7 +10191,7 @@ importWeeklyCommand
   .option("--json", "Output raw JSON instead of the human summary")
   .option("--body", "Also print the issue body exactly as it would be posted")
   .action(async (options: { apply?: boolean; json?: boolean; body?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     const apply = options.apply === true;
     const spinner = ora("Building the weekly import summary...").start();
@@ -10423,7 +10413,7 @@ backfillUsernamesCommand
   .option("--limit <n>", "Users per batch (server clamps to [1,100])", "25")
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (options: { apply?: boolean; limit?: string; json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     const limit = Number.parseInt(options.limit ?? "25", 10) || 25;
     const apply = options.apply === true;
@@ -10598,7 +10588,7 @@ duplicatesCommand
     "Clear one account's identity-conflict flag (refuses while the collision remains)",
   )
   .action(async (options: { json?: boolean; clear?: string }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     if (options.clear !== undefined) {
       const id = Number.parseInt(options.clear, 10);
@@ -10836,7 +10826,7 @@ addApplyOption(
       force?: boolean;
       json?: boolean;
     }) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
 
       // A whole positive number, exactly: parseInt would read "1.5" as 1 and "5x" as 5.
       const limit =
@@ -10910,7 +10900,7 @@ neurobagelCommand
   )
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (options: { json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     const spinner = ora("Reading the Neurobagel store...").start();
     let s: NeurobagelStatus;
@@ -11018,7 +11008,7 @@ neurobagelCommand
   )
   .option("--json", "Output raw JSON instead of the human summary")
   .action(async (options: { json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
 
     const spinner = ora("Verifying the Neurobagel federation...").start();
     let res: NeurobagelVerifyResult;

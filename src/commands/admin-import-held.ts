@@ -70,7 +70,7 @@ export const importHeldCommand = new Command("held")
   .description("The held OpenNeuro mirror imports, with each one's cause and hours held")
   .option("--json", "Output the route's JSON as it came")
   .action(async (options: { json?: boolean }) => {
-    requireAuth(options.json);
+    requireAuth();
     let res: HeldImportsResponse;
     try {
       res = await request<HeldImportsResponse>("/admin/imports/held", {}, true);

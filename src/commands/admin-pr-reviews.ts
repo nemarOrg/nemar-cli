@@ -590,8 +590,8 @@ export function standingLines(s: ContributorStanding): string[] {
 // Shared command plumbing
 // ---------------------------------------------------------------------------------------------
 
-function requireAuth(json?: boolean): boolean {
-  return requireSignedIn(json);
+function requireAuth(): boolean {
+  return requireSignedIn();
 }
 
 function die(message: string, hint?: string, json?: boolean): never {
@@ -770,7 +770,7 @@ prReviewsCommand
       needsMe?: boolean;
       json?: boolean;
     }) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
       const verdicts = options.verdict.map((v) => v.toLowerCase().replaceAll("-", "_"));
       for (const v of verdicts) {
         if (!(QUEUE_VERDICTS as readonly string[]).includes(v)) {
@@ -868,7 +868,7 @@ prReviewsCommand
   .description("Show the stored automated review of a pull request, in the words of its PR comment")
   .option("--json", "Output the raw JSON instead of the report")
   .action(async (datasetArg: string, prArg: string, options: { json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
     const dataset = checkDataset(datasetArg, options.json);
     const pr = checkPr(prArg, options.json);
     const spinner = options.json ? null : ora("Reading the review...").start();
@@ -1343,7 +1343,7 @@ any other and declined by the Worker, which says so; after 'allow', the same com
         json?: boolean;
       },
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
       const out = say(options.json);
       let concurrency: number | undefined;
       if (options.concurrency !== undefined) {
@@ -2991,7 +2991,7 @@ allow <dataset> <pr> --admin
       prArg: string | undefined,
       options: { admin?: boolean; reason?: string; commit?: string; json?: boolean },
     ) => {
-      if (!requireAuth(options.json)) return;
+      if (!requireAuth()) return;
       if (options.reason && options.reason.length > MAX_REASON) {
         die(
           `The reason is ${options.reason.length} characters; ${MAX_REASON} is the most that is kept.`,
@@ -3048,7 +3048,7 @@ Blocks and allows apply to owners and administrators too. Author role does not s
 `,
   )
   .action(async (loginArg: string, options: { reason?: string; json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
     if (options.reason && options.reason.length > MAX_REASON) {
       die(
         `The reason is ${options.reason.length} characters; ${MAX_REASON} is the most that is kept.`,
@@ -3064,7 +3064,7 @@ prReviewsCommand
   .description("Remove an allow or block (a contributor with neither is reviewed automatically)")
   .option("--json", "Output the raw JSON")
   .action(async (loginArg: string, options: { json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
     const login = checkLogin(loginArg, options.json);
     const spinner = options.json ? null : ora(`Clearing ${login}...`).start();
     try {
@@ -3100,7 +3100,7 @@ prReviewsCommand
   )
   .option("--json", "Output the raw JSON")
   .action(async (loginArg: string, options: { json?: boolean }) => {
-    if (!requireAuth(options.json)) return;
+    if (!requireAuth()) return;
     const login = checkLogin(loginArg, options.json);
     const spinner = options.json ? null : ora(`Reading ${login}...`).start();
     try {

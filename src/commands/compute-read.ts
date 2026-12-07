@@ -116,7 +116,7 @@ const JSON_FLAG = ["--json", "Print the Worker's answer as JSON"] as const;
 /** Run a read: signed in first, then the body; any failure prints once and exits 1. */
 async function run(o: JsonOption, failure: string, body: () => Promise<void>): Promise<void> {
   const json = o.json === true;
-  if (!requireSignedIn(json)) return;
+  if (!requireSignedIn()) return;
   try {
     await body();
   } catch (err) {

@@ -180,26 +180,36 @@ describe("admin command restructure - help output", () => {
 describe("admin commands - auth requirements", () => {
   test("admin dataset unpublish requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout } = await runCli(["admin", "dataset", "unpublish", "nm000104", "-y"], ctx);
-    expect(stdout).toContain("Not authenticated");
+    const { stdout, stderr } = await runCli(
+      ["admin", "dataset", "unpublish", "nm000104", "-y"],
+      ctx,
+    );
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("admin repo unpublish (the alias) requires auth the same way", async () => {
     const ctx = createTestContext();
-    const { stdout } = await runCli(["admin", "repo", "unpublish", "nm000104", "-y"], ctx);
-    expect(stdout).toContain("Not authenticated");
+    const { stdout, stderr } = await runCli(["admin", "repo", "unpublish", "nm000104", "-y"], ctx);
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("admin dataset ci check requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout } = await runCli(["admin", "dataset", "ci", "check", "nm000104"], ctx);
-    expect(stdout).toContain("Not authenticated");
+    const { stdout, stderr } = await runCli(["admin", "dataset", "ci", "check", "nm000104"], ctx);
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test("admin dataset ci add requires auth", async () => {
     const ctx = createTestContext();
-    const { stdout } = await runCli(["admin", "dataset", "ci", "add", "nm000104", "-y"], ctx);
-    expect(stdout).toContain("Not authenticated");
+    const { stdout, stderr } = await runCli(
+      ["admin", "dataset", "ci", "add", "nm000104", "-y"],
+      ctx,
+    );
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 });
 

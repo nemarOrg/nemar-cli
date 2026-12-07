@@ -214,7 +214,7 @@ derivativesCommand
   .addHelpText("after", LIST_HELP)
   .action(async (o: { dataset?: string; limit?: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (o.dataset !== undefined && !COMPUTE_DATASET_ID_RE.test(o.dataset)) {
       failMessage(`"${o.dataset}" is not a dataset id (like nm000104).`, { json, answered: true });
       return;
@@ -247,7 +247,7 @@ derivativesCommand
   .addHelpText("after", SHOW_HELP)
   .action(async (key: string, o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (!KEY_RE.test(key)) {
       failMessage("A derivative key is 64 lowercase hexadecimal digits.", { json, answered: true });
       return;
@@ -290,7 +290,7 @@ derivativesCommand
       o: { to?: string; yes?: boolean; json?: boolean; allowPartial?: boolean },
     ) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       const klass = o.to ?? "catalog";
       if (klass !== "catalog" && klass !== "published") {
         failMessage("--to is catalog or published.", { json, answered: true });
@@ -354,7 +354,7 @@ derivativesCommand
   .addHelpText("after", SYNC_HELP)
   .action(async (o: { maxObjects?: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const body: { max_objects?: number } = {};
     if (o.maxObjects !== undefined) {
       const n = wholeNumber(o.maxObjects, "--max-objects", 1, MAX_OBJECTS, json);

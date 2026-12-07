@@ -5,8 +5,9 @@
  * script could not tell "did nothing" from "done". Each row below runs the real entry point
  * (`bun run src/index.ts ...`) with an environment built from nothing and an empty configuration
  * directory, against a `Bun.serve` stand-in that records every request. What is asserted is what
- * a shell sees: exit 1, the sentence, no bug-report hint (the sentence already says what to do),
- * and no request other than the notices read every command starts with.
+ * a shell sees: exit 1, the sentence on standard error with standard output empty in every mode
+ * (#2923), no bug-report hint (the sentence already says what to do), and no request other than
+ * the notices read every command starts with.
  *
  * The notices read doubles as the positive control: a run that did not reach the stand-in at all
  * would also show "no other request", so each row requires that one read to have arrived.
@@ -17,7 +18,8 @@
  *
  * Mutation checks: restore the old body of `requireAuth` in `src/commands/admin.ts` (the users,
  * dataset and rework rows exit 0); drop `process.exitCode = 1` from `requireSignedIn` (those rows
- * and every other row exit 0, since no call site sets an exit code of its own); drop `markReportedExit()` there (the hint appears).
+ * and every other row exit 0, since no call site sets an exit code of its own); drop `markReportedExit()` there (the hint appears);
+ * write the sentence with `console.log` there again (every helper row fails on standard output).
  *
  * CI TIER: process. It spawns the CLI and listens on a loopback port.
  */
@@ -115,68 +117,70 @@ async function run(args: string[], over: Record<string, string> = {}) {
   return { stdout: stripAnsi(stdout), stderr: stripAnsi(stderr), exitCode };
 }
 
-interface Row {
-  args: string[];
-  /** Where the sentence goes: standard error under `--json`, and for `admin docs`. */
-  stream: "stdout" | "stderr";
-}
-
 /**
- * At least one command per group. The last block is the commands that say the sentence in words
- * of their own: they exit 1 and print no hint too.
+ * At least one command per group, each with standard output empty (#2923). The last block is the
+ * commands that stop on a path of their own, or did before they called the helper: they exit 1,
+ * on standard error, and print no hint too.
  */
-const SIGNED_OUT: readonly Row[] = [
-  { args: ["admin", "users"], stream: "stdout" },
-  { args: ["admin", "users", "show", "nobody"], stream: "stdout" },
-  { args: ["admin", "dataset", "ci", "check", DATASET], stream: "stdout" },
-  { args: ["admin", "dataset", "unpublish", DATASET, "--yes"], stream: "stdout" },
-  { args: ["admin", "rework", "revert", DATASET, "--list"], stream: "stdout" },
-  { args: ["admin", "pr-reviews", "list"], stream: "stdout" },
-  { args: ["admin", "pr-reviews", "list", "--json"], stream: "stderr" },
-  { args: ["admin", "pr-reviews", "show", DATASET, "1", "--json"], stream: "stderr" },
-  { args: ["admin", "notice", "list"], stream: "stdout" },
-  { args: ["admin", "notice", "set", "--message", "x"], stream: "stdout" },
-  { args: ["admin", "notice", "clear", "1", "--yes"], stream: "stdout" },
-  { args: ["admin", "users", "email-preferences", "show"], stream: "stdout" },
-  { args: ["admin", "users", "email-preferences", "update", "--news", "true"], stream: "stdout" },
-  { args: ["admin", "fleet", "drift"], stream: "stdout" },
-  { args: ["admin", "fleet", "drift", "--json"], stream: "stderr" },
-  { args: ["admin", "fleet", "enforce", DATASET], stream: "stdout" },
-  { args: ["admin", "fleet", "revalidate", DATASET], stream: "stdout" },
-  { args: ["admin", "notify", "--status", "1"], stream: "stdout" },
-  { args: ["admin", "notify", "--status", "1", "--json"], stream: "stderr" },
-  { args: ["auth", "setup-ssh"], stream: "stdout" },
-  { args: ["sandbox"], stream: "stdout" },
-  { args: ["sandbox", "status"], stream: "stdout" },
-  { args: ["sandbox", "reset", "--yes"], stream: "stdout" },
+const SIGNED_OUT: readonly string[][] = [
+  ["admin", "users"],
+  ["admin", "users", "show", "nobody"],
+  ["admin", "dataset", "ci", "check", DATASET],
+  ["admin", "dataset", "unpublish", DATASET, "--yes"],
+  ["admin", "rework", "revert", DATASET, "--list"],
+  ["admin", "pr-reviews", "list"],
+  ["admin", "pr-reviews", "list", "--json"],
+  ["admin", "pr-reviews", "show", DATASET, "1", "--json"],
+  ["admin", "notice", "list"],
+  ["admin", "notice", "set", "--message", "x"],
+  ["admin", "notice", "clear", "1", "--yes"],
+  ["admin", "users", "email-preferences", "show"],
+  ["admin", "users", "email-preferences", "update", "--news", "true"],
+  ["admin", "fleet", "drift"],
+  ["admin", "fleet", "drift", "--json"],
+  ["admin", "fleet", "enforce", DATASET],
+  ["admin", "fleet", "revalidate", DATASET],
+  ["admin", "notify", "--status", "1"],
+  ["admin", "notify", "--status", "1", "--json"],
+  ["auth", "setup-ssh"],
+  ["sandbox"],
+  ["sandbox", "status"],
+  ["sandbox", "reset", "--yes"],
   // Words of their own, exit 1, no hint.
-  { args: ["admin", "docs", "admin/operations/systems-inventory"], stream: "stderr" },
-  { args: ["admin", "import", "held"], stream: "stdout" },
-  { args: ["admin", "import", "held", "--json"], stream: "stderr" },
-  { args: ["admin", "import", "metrics", "--json"], stream: "stderr" },
-  { args: ["admin", "repull", "upstream-status", "--json"], stream: "stderr" },
-  { args: ["dataset", "list", "--mine"], stream: "stdout" },
-  { args: ["dataset", "collaborators", DATASET], stream: "stdout" },
-  { args: ["auth", "keys", "list"], stream: "stdout" },
-  { args: ["auth", "keys", "create", "laptop"], stream: "stdout" },
-  { args: ["auth", "keys", "revoke", "current"], stream: "stdout" },
-  {
-    args: ["auth", "request-upload-access", "--why", "A reason of twenty characters or more"],
-    stream: "stdout",
-  },
-  { args: ["auth", "profile", "set-email", "nobody@example.invalid"], stream: "stdout" },
+  ["admin", "docs", "admin/operations/systems-inventory"],
+  ["admin", "import", "held"],
+  ["admin", "import", "held", "--json"],
+  ["admin", "import", "metrics", "--json"],
+  ["admin", "repull", "upstream-status", "--json"],
+  ["dataset", "list", "--mine"],
+  ["dataset", "collaborators", DATASET],
+  ["dataset", "collaborators", DATASET, "--json"],
+  ["auth", "keys", "list"],
+  ["auth", "keys", "create", "laptop"],
+  ["auth", "keys", "revoke", "current"],
+  ["auth", "request-upload-access", "--why", "A reason of twenty characters or more"],
+  ["auth", "profile", "set-email", "nobody@example.invalid"],
 ];
 
+/** Commands whose own heading is on standard output before they ask who is signed in. */
+const PRINTS_A_HEADING = new Set(["sandbox"]);
+
 describe("nobody is signed in", () => {
-  for (const { args, stream } of SIGNED_OUT) {
-    test(`nemar ${args.join(" ")} says so, exits 1 and sends nothing`, async () => {
+  for (const args of SIGNED_OUT) {
+    test(`nemar ${args.join(" ")} says so on standard error, exits 1 and sends nothing`, async () => {
       const r = await run(args);
       expect(r.exitCode).toBe(1);
-      expect(r[stream]).toContain("Not authenticated");
-      expect(`${r.stdout}\n${r.stderr}`).toContain("nemar auth login");
-      expect(`${r.stdout}\n${r.stderr}`).not.toContain(BUG_HINT);
-      // Under --json, standard output stays empty so a parser never reads half a sentence.
-      if (args.includes("--json")) expect(r.stdout).toBe("");
+      // Standard error in every mode, not only under --json: `nemar ... > file` must not write
+      // the sentence into the file, and a parser never reads half a sentence (#2923).
+      expect(r.stderr).toContain("Not authenticated");
+      expect(r.stderr).toContain("nemar auth login");
+      expect(r.stderr).not.toContain(BUG_HINT);
+      if (PRINTS_A_HEADING.has(args.join(" "))) {
+        expect(r.stdout).not.toContain("Not authenticated");
+        expect(r.stdout).not.toContain("nemar auth login");
+      } else {
+        expect(r.stdout).toBe("");
+      }
       // Exactly the notices read: it proves the child reached the stand-in, and nothing else did.
       expect(requests).toEqual([NOTICES_READ]);
     });

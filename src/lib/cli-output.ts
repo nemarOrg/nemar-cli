@@ -18,12 +18,12 @@ import { recordStep } from "./debug-log.js";
 import type { GetDataResult } from "./git-annex/transfer.js";
 
 /**
- * Exit 1 unless the active account has an API key. The words, and where they go under `--json`,
+ * Exit 1 unless the active account has an API key. The words, and their stream (standard error),
  * are `requireSignedIn`'s, the one place the CLI says nobody is signed in; this guard only adds
- * the immediate exit its callers rely on. A command with `--json` passes its flag.
+ * the immediate exit its callers rely on.
  */
-export function requireAuth(json?: boolean): void {
-  if (!requireSignedIn(json)) process.exit(1);
+export function requireAuth(): void {
+  if (!requireSignedIn()) process.exit(1);
 }
 
 /**

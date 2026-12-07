@@ -206,7 +206,7 @@ jobsCommand
   .addHelpText("after", CANCEL_HELP)
   .action(async (id: string, o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const jobId = jobIdArg(id, json);
     if (jobId === null) return;
     try {
@@ -225,7 +225,7 @@ jobsCommand
   .addHelpText("after", ADVANCE_HELP)
   .action(async (id: string, o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const jobId = jobIdArg(id, json);
     if (jobId === null) return;
     try {
@@ -322,7 +322,7 @@ jobsCommand
       json?: boolean;
     }) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (o.flag !== undefined && !(COMPUTE_JOB_FLAGS as readonly string[]).includes(o.flag)) {
         failMessage(`--flag is one of ${COMPUTE_JOB_FLAGS.join(", ")}.`, { json, answered: true });
         return;
@@ -449,7 +449,7 @@ jobsCommand
       o: { identity?: boolean; spec?: boolean; reason?: string; json?: boolean },
     ) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (o.identity === true && o.spec === true) {
         failMessage("Choose --identity or --spec, not both.", { json, answered: true });
         return;
@@ -574,7 +574,7 @@ jobsCommand
   .action(
     async (o: { account: string; from: string; to: string; csv?: boolean; json?: boolean }) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (!formatChoice(o)) return;
       if (!ACCOUNT_RE.test(o.account)) {
         failMessage("--account is an account number.", { json, answered: true });
@@ -729,7 +729,7 @@ jobsCommand
   .addHelpText("after", ACCESS_REPORT_HELP)
   .action(async (o: { quarter: string; csv?: boolean; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (!formatChoice(o)) return;
     if (!QUARTER_RE.test(o.quarter)) {
       failMessage("--quarter is a year and a quarter, for example 2026Q4.", {
@@ -800,7 +800,7 @@ jobsCommand
   .addHelpText("after", HOLD_HELP)
   .action(async (target: string, o: { reason: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const t = holdTarget(target, json);
     if (t === null) return;
     if (!COMPUTE_WORD_RE.test(o.reason)) {
@@ -836,7 +836,7 @@ jobsCommand
   .addHelpText("after", RELEASE_HELP)
   .action(async (target: string, o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const t = holdTarget(target, json);
     if (t === null) return;
     try {
@@ -860,7 +860,7 @@ jobsCommand
   .option("--json", "Print the Worker's answer as JSON")
   .action(async (o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     try {
       const res = await listComputeHolds();
       if (json) {
@@ -908,7 +908,7 @@ jobsCommand
   .addHelpText("after", ACCESS_REPORTS_HELP)
   .action(async (o: { state: string; limit: string; after?: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (!(COMPUTE_ACCESS_REPORT_STATES as readonly string[]).includes(o.state)) {
       failMessage(`--state is one of ${COMPUTE_ACCESS_REPORT_STATES.join(", ")}.`, {
         json,
@@ -963,7 +963,7 @@ jobsCommand
   .addHelpText("after", REQUEUE_HELP)
   .action(async (id: string, o: { confirmedNotRecorded?: boolean; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const jobId = jobIdArg(id, json);
     if (jobId === null) return;
     if (o.confirmedNotRecorded !== true) {
@@ -1008,7 +1008,7 @@ observerCommand
   .addHelpText("after", OBSERVER_HELP)
   .action(async (o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     try {
       const res = await mintComputeObserverRun();
       if (json) {
@@ -1052,7 +1052,7 @@ const moveChargeCommand = new Command("move-charge")
   .addHelpText("after", MOVE_CHARGE_HELP)
   .action(async (id: string, o: { to: string; json?: boolean; confirmUnprovenOwner?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const jobId = jobIdArg(id, json);
     if (jobId === null) return;
     const account = /^[1-9][0-9]{0,15}$/.test(o.to) ? Number(o.to) : Number.NaN;
