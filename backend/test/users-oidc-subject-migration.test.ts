@@ -24,7 +24,12 @@ import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { OIDC_SUBJECT_PREFIX, isOidcSubject } from "../../shared/oidc-subject";
 import { USER_TOMBSTONE_MASK_SQL, maskedDeletedEmail } from "../src/db/user-tombstone";
-import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import {
+  MIGRATIONS_DIR,
+  type MiniflareD1,
+  applyMigrations,
+  migrationFiles,
+} from "./helpers/miniflare-d1";
 import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const TARGET = "0120_users_oidc_subject.sql";
@@ -63,7 +68,6 @@ const TOMBSTONE_SQL = `INSERT INTO users (email, status, signup_source, email_ve
                        VALUES (?, 'revoked', 'web', 0, datetime('now'))`;
 
 const scenarios: Scenario[] = [];
-type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 let d1Backfill: Scenario["backfill"] | undefined;
 
 /** The Miniflare D1 engine over the file's live database. */

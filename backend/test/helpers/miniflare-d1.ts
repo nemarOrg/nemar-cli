@@ -21,7 +21,7 @@ import { keepMiniflareForFile, selectOne } from "./miniflare-lifecycle";
  * The D1 binding Miniflare hands out. Named from Miniflare rather than the Workers global, so a
  * test is type-checked under the root configuration (Bun types) as well as the backend's.
  */
-type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
+export type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
 export const MIGRATIONS_DIR = join(import.meta.dir, "../../src/db/migrations");
 

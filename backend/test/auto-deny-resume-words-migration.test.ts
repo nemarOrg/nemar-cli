@@ -12,7 +12,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { AUTO_DENY_RESUME_WHY } from "../../shared/publication-auto-deny";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { type MiniflareD1, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
 import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0168_publication_auto_deny_resume_words.sql";
@@ -41,8 +41,6 @@ async function shapeOf(on: MiniflareD1 = d1): Promise<Shape> {
   ).results;
   return { columns, indexes };
 }
-
-type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
 let before: Shape;
 let d1: MiniflareD1;

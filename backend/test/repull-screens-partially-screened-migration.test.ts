@@ -14,7 +14,12 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
-import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import {
+  MIGRATIONS_DIR,
+  type MiniflareD1,
+  applyMigrations,
+  migrationFiles,
+} from "./helpers/miniflare-d1";
 import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { type Row, SHA, rowAt } from "./helpers/repull-rows";
 
@@ -92,7 +97,6 @@ function sqliteEngine(): Engine {
 }
 
 const ENGINES: Engine[] = [];
-type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
 /** The D1 engine over the binding `d1()` returns: a getter, so each call reads the live database. */
 function miniflareEngine(d1: () => MiniflareD1): Engine {
