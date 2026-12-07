@@ -473,7 +473,7 @@ authWebRoutes.post("/code/request", zValidator("json", emailSchema), async (c) =
 /** The sign-in code lookup. user_id IS NULL: sign-in codes are the
  *  unauthenticated kind (0066). Email-change and email-verification codes
  *  carry the requester's user_id and are consumed only by their own route,
- *  each matching its purpose (0192) — this filter keeps sign-in from ever
+ *  each matching its purpose (0192); this filter keeps sign-in from ever
  *  redeeming either, or either from redeeming a sign-in code. Exported so the
  *  code-binding test runs the production SQL, not a copy. */
 export const SIGNIN_CODE_LOOKUP_SQL = `SELECT id, code_hash, attempts FROM auth_codes
@@ -1510,7 +1510,7 @@ async function fetchPublicUserById(
  * Mixing with sign-in codes is structurally impossible, twice over: a change
  * code is only ever issued for an address with NO users row (collisions are
  * refused here), while /code/verify requires a users row for the address; and
- * since 0066 the queries themselves are disjoint — change codes carry the
+ * since 0066 the queries themselves are disjoint: change codes carry the
  * requester's user_id, /code/verify filters user_id IS NULL, and
  * /email/change/verify filters user_id = <session user>.
  *
@@ -1593,9 +1593,11 @@ authWebRoutes.post(
       }
       const newCodeId = insertResult.meta?.last_row_id ?? 0;
 
-      // Rotate only THIS user's earlier change codes for the address; another
-      // user's pending request must not be silently invalidated (their code
-      // is unusable by anyone else anyway, per the user_id binding).
+      // Rotate THIS user's earlier codes for the address, of any purpose (a
+      // live verification code for it is retired too: retiring more codes
+      // never revives one). Another user's pending request must not be
+      // silently invalidated (their code is unusable by anyone else anyway,
+      // per the user_id binding).
       await db
         .prepare(
           `UPDATE auth_codes SET used_at = datetime('now')

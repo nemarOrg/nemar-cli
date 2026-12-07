@@ -63,7 +63,7 @@ function isDevOrTest(env: Bindings): boolean {
 /**
  * Mint, store and deliver an email-verification code for `email`, bound to
  * `userId` and to the `email_verify` purpose. `email` must be the account's
- * own address — the redeeming lookup matches (address, user, purpose), and
+ * own address; the redeeming lookup matches (address, user, purpose), and
  * proving that address is the entire point. The purpose is what stops the
  * email-change route from redeeming this code once the account has moved to
  * another address (#2913).
@@ -112,8 +112,9 @@ export async function issueEmailVerificationCode(
   }
   const newCodeId = insertResult.meta?.last_row_id ?? 0;
 
-  // Rotate this account's earlier codes for the address so a previously
-  // mailed code cannot still verify. Scoped by user_id like the email-change
+  // Rotate this account's earlier codes for the address, of any purpose, so a
+  // previously mailed code cannot still verify (retiring more codes never
+  // revives one). Scoped by user_id like the email-change
   // rotation: another account's pending code is not ours to invalidate.
   await db
     .prepare(
