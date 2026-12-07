@@ -430,8 +430,13 @@ const WAITING_RECOVERY_LINE = `${accountCopy("cli.claim.page_offer_hint")} ${acc
 const RECOVERY_LADDER = [
   accountCopy("cli.claim.key_holder_hint"),
   accountCopy("cli.claim.page_offer_hint"),
-  accountCopy("claim.unavailable"),
+  accountCopy("claim.contact_support"),
 ] as const;
+
+/** No ladder sentence appears as a line of its own (the waiting line holds two of them inline). */
+function expectNoLadder(out: string): void {
+  for (const sentence of RECOVERY_LADDER) expect(out).not.toContain(`  ${sentence}\n`);
+}
 
 /** Each ladder sentence appears, as its own line, after `anchor` and in ladder order. */
 function expectLadderAfter(out: string, anchor: string): void {
@@ -600,19 +605,19 @@ describe("nemar switch: an empty account name is refused, not the interactive pi
 });
 
 describe("nemar auth login: the device-flow prompt", () => {
-  test("--no-open: the recovery line, then the URL line, the code line, the 'if the page asks' note", async () => {
+  test("--no-open: URL line, then the code line, the 'if the page asks' note, then the recovery line", async () => {
     const server = startDeviceServer({ token: [{ kind: "success" }] });
     try {
       const result = await run(["auth", "login", "--no-open"], server.url);
       expect(result.exitCode).toBe(0);
-      const recoveryLine = result.stdout.indexOf(WAITING_RECOVERY_LINE);
       const urlLine = result.stdout.indexOf("https://app.nemar.org/cli/authorize");
       const codeLine = result.stdout.indexOf("Code:");
       const noteLine = result.stdout.indexOf("if the page asks for it");
-      expect(recoveryLine).toBeGreaterThan(-1);
-      expect(urlLine).toBeGreaterThan(recoveryLine);
+      const recoveryLine = result.stdout.indexOf(WAITING_RECOVERY_LINE);
+      expect(urlLine).toBeGreaterThan(-1);
       expect(codeLine).toBeGreaterThan(urlLine);
       expect(noteLine).toBeGreaterThan(codeLine);
+      expect(recoveryLine).toBeGreaterThan(noteLine);
     } finally {
       server.stop();
     }
@@ -867,7 +872,7 @@ describe("nemar auth login: the recovery ladder (#2691)", () => {
       expect(account.apiKey).toBe("nemar_claimed_key");
       expect(account.username).toBe("claimed-ada");
       // A success is not a dead end: no ladder after it.
-      expect(result.out).not.toContain(accountCopy("claim.unavailable"));
+      expectNoLadder(result.out);
     } finally {
       server.stop();
     }
@@ -918,12 +923,54 @@ describe("nemar auth login: the recovery ladder (#2691)", () => {
     }
   });
 
-  test("--help names the key holder's command", async () => {
-    const result = await run(["auth", "login", "--help"], "http://127.0.0.1:1");
-    expect(result.exitCode).toBe(0);
-    expect(result.out).toContain("nemar auth profile orcid link");
-    expect(result.out).toContain(accountCopy("cli.claim.key_holder_hint"));
+  for (const reason of ["account_pending", "too_many_keys"] as const) {
+    test(`a ${reason} refusal prints its own sentence and no ladder`, async () => {
+      const server = startDeviceServer({ interval: 1, token: [{ kind: "denied", reason }] });
+      try {
+        const result = await run(["auth", "login", "--no-open"], server.url);
+        expect(result.exitCode).toBe(1);
+        expect(result.out).toContain(DEVICE_AUTH_MESSAGES[reason]);
+        expectNoLadder(result.out);
+      } finally {
+        server.stop();
+      }
+    });
+  }
+
+  test("a code that could not be minted prints no waiting line", async () => {
+    // Nothing listens on port 1, so `/auth/device/start` fails before any prompt.
+    const result = await run(["auth", "login", "--no-open"], "http://127.0.0.1:1");
+    expect(result.exitCode).toBe(1);
+    expect(result.out).toContain("Could not start sign-in");
+    expect(result.out).not.toContain(WAITING_RECOVERY_LINE);
   });
+
+  test("signup: an expired code prints the waiting line and the ladder, and exits 1", async () => {
+    const server = startDeviceServer({
+      interval: 1,
+      token: [{ kind: "expired", reason: "device_code_expired" }],
+    });
+    try {
+      const result = await run(["auth", "signup", "--no-open"], server.url);
+      expect(result.exitCode).toBe(1);
+      expect(result.out.split(WAITING_RECOVERY_LINE).length - 1).toBe(1);
+      expectLadderAfter(result.out, DEVICE_AUTH_MESSAGES.device_code_expired);
+    } finally {
+      server.stop();
+    }
+  });
+
+  for (const args of [
+    ["auth", "login", "--help"],
+    ["login", "--help"],
+  ]) {
+    test(`\`nemar ${args.join(" ")}\` names the key holder's command`, async () => {
+      const result = await run(args, "http://127.0.0.1:1");
+      expect(result.exitCode).toBe(0);
+      expect(result.out).toContain("nemar auth profile orcid link");
+      expect(result.out).toContain(accountCopy("cli.claim.help_orcid_link"));
+    });
+  }
 });
 
 describe("nemar auth login: success writes the account", () => {

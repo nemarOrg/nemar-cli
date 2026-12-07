@@ -717,6 +717,10 @@ export const ACCOUNT_COPY = {
   // the existing account can link the iD directly. The website has no terminal to send anyone to.
   "cli.claim.key_holder_hint":
     "On a machine where this account still has an API key, run `nemar auth profile orcid link`.",
+  // `nemar auth login --help` and `nemar login --help`: the way to add an ORCID sign-in to an
+  // account that already has a key, without going through the browser's recovery at all.
+  "cli.claim.help_orcid_link":
+    "To add an ORCID sign-in to an account that already has an API key, run `nemar auth profile orcid link` on a machine that holds that key.",
   // What `nemar auth login` says about the browser half of the same recovery: the offer of a code
   // is made by the sign-in page, so the terminal can only point at it.
   "cli.claim.page_offer_hint":
