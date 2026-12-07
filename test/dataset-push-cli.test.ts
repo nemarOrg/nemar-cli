@@ -42,10 +42,13 @@ const DUMMY_AWS = {
 };
 let standin: S3Standin;
 
+/** When set, the stand-in API refuses upload credentials, so the push falls back to the environment's. */
+let refuseCredentials = false;
+
 /** The stand-in API: upload credentials for any dataset; everything else is a 500. */
 function answer(req: RecordedRequest): Response {
   const id = /^\/datasets\/([^/]+)\/upload-credentials$/.exec(req.path)?.[1];
-  if (req.method === "POST" && id) {
+  if (req.method === "POST" && id && !refuseCredentials) {
     return Response.json({
       credentials: {
         access_key_id: DUMMY_AWS.AWS_ACCESS_KEY_ID,
@@ -150,12 +153,12 @@ async function dataRemote(repo: string, bare: string): Promise<string> {
   return `${id}/objects/`;
 }
 
-async function push(repo: string, args: string[] = []) {
+async function push(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
   const proc = spawn({
     cmd: [process.execPath, "run", cli.entry, "dataset", "push", ...args],
     cwd: repo,
     // The size check's listing goes to the stand-in, never to Amazon.
-    env: cli.env({ NEMAR_TEST_S3_ENDPOINT: standin.url }),
+    env: cli.env({ NEMAR_TEST_S3_ENDPOINT: standin.url, ...extraEnv }),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -277,5 +280,46 @@ describe("nemar dataset push (entry point)", () => {
     expect(r.output).toContain("Nothing was pushed to GitHub");
     expect(await refOid(bare, "refs/heads/main")).toBe(mainBefore);
     expect(await refOid(bare, "refs/heads/git-annex")).toBe(annexBefore);
+  });
+
+  test("the environment-credential fallback sends a withdrawn wrong-size key again, never records it from a HEAD", async () => {
+    const { repo, bare } = await dataset("fallback-withdrawn", ["sub-01/a.edf"]);
+    const prefix = await dataRemote(repo, bare);
+    const uuid = await must(["git", "config", `remote.${S3_REMOTE_NAME}.annex-uuid`], repo);
+    expect((await push(repo)).exitCode).toBe(0);
+    const key = `${prefix}${await must(["git", "annex", "lookupkey", "sub-01/a.edf"], repo)}`;
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4000);
+
+    // The object is cut short behind the location log's back.
+    standin.putObject(BUCKET, key, new Uint8Array(1000));
+    // A push with NEMAR's credentials lists it, withdraws the record, and fails to send it again:
+    // the record stays withdrawn.
+    standin.inject("PutObject", { status: 403, code: "AccessDenied" });
+    try {
+      expect((await push(repo)).exitCode).toBe(1);
+    } finally {
+      standin.clearFaults();
+    }
+    const recorded = async () =>
+      (await must(["git", "annex", "find", "--include", "*", "--in", uuid], repo))
+        .split("\n")
+        .filter(Boolean);
+    expect(await recorded()).toEqual([]);
+    expect(standin.current(BUCKET, key)?.data.length).toBe(1000);
+
+    // No NEMAR credentials this time: the push copies with the environment's AWS keys.
+    refuseCredentials = true;
+    let r: Awaited<ReturnType<typeof push>>;
+    try {
+      r = await push(repo, [], DUMMY_AWS);
+    } finally {
+      refuseCredentials = false;
+    }
+    expect(r.output).toContain("Falling back to environment credentials");
+    expect(r.output).toContain("object sizes at the remote were NOT checked");
+    expect(r.exitCode).toBe(0);
+    // Recorded present only because it was sent: the short object was overwritten in full.
+    expect(await recorded()).toEqual(["sub-01/a.edf"]);
+    expect(standin.current(BUCKET, key)?.data.length).toBe(4000);
   });
 });

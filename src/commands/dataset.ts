@@ -6313,10 +6313,12 @@ Examples:
             }
           } else {
             spinner = ora(`Copying data to S3 (${remoteName})...`).start();
-            // No NEMAR credentials (environment AWS credentials): the original one-shot copy.
+            // No NEMAR credentials (environment AWS credentials): one copy, with no listing and so
+            // no size check, but `--fast`, so a record an earlier run withdrew for a wrong-size
+            // object is sent again rather than recorded present from a HEAD (#1934).
             let s3Result: Awaited<ReturnType<typeof copyToAnnexRemote>>;
             try {
-              s3Result = await copyToAnnexRemote(cwd, remoteName, jobs, s3Creds);
+              s3Result = await copyToAnnexRemote(cwd, remoteName, jobs, s3Creds, { fast: true });
             } finally {
               if (pushCreds) await clearAnnexCredentials(cwd);
             }

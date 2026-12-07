@@ -1024,12 +1024,18 @@ async function runJsonCopy(
  * confirmed are at the remote after this run (whether transferred now or
  * already there). It is a number for the operator, not proof of availability;
  * ask the location log for that (`listAnnexedPaths(path, remote)`).
+ *
+ * `fast` passes `--fast`: git-annex trusts the location log and sends every key it does not
+ * record at the remote, with no HEAD first. Without it, a key whose record was withdrawn because
+ * the object is at the wrong size is recorded present again from a HEAD that accepts any length
+ * (#1934), so a caller that copies to a dataset's data remote passes it.
  */
 export async function copyToAnnexRemote(
   datasetPath: string,
   remoteName: string,
   jobs = 4,
   credentials?: S3Credentials,
+  options: { fast?: boolean } = {},
 ): Promise<CopyOutcome> {
   try {
     // As in getDatasetData: a remote NEMAR expects of this dataset is vouched for before git-annex
@@ -1040,7 +1046,15 @@ export async function copyToAnnexRemote(
       await expectedForCopy(datasetPath, env),
     );
     return explainUnverified(
-      await runJsonCopy(datasetPath, remoteName, jobs, ["."], env),
+      await runJsonCopy(
+        datasetPath,
+        remoteName,
+        jobs,
+        ["."],
+        env,
+        undefined,
+        options.fast === true,
+      ),
       remoteName,
       vouched.skipped,
     );
