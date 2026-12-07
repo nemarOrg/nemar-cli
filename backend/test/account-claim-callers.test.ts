@@ -41,6 +41,10 @@ import {
   resolveImport,
 } from "./helpers/ts-scan";
 
+// Each scan re-parses the backend source tree; a slow CI runner needs more than the default 5 seconds,
+// as in oidc-cascade-callers.test.ts.
+setDefaultTimeout(60_000);
+
 const MODULE = join(SRC, "services/account-claim.ts");
 const CONSTANT = "ACCOUNT_CLAIMS_PURGE_SQL";
 
@@ -224,9 +228,6 @@ export const viaNamespace = (db: D1Database) => db.prepare(claims.ACCOUNT_CLAIMS
     const scan = plant(`// db.prepare(ACCOUNT_CLAIMS_PURGE_SQL)
 import type { ClaimRow } from "../services/account-claim";
 
-// Each scan re-parses the backend source tree; a slow CI runner needs more than the default 5 seconds,
-// as in oidc-cascade-callers.test.ts.
-setDefaultTimeout(60_000);
 export const x: ClaimRow | null = null;`);
     expect(scan.uses.filter((u) => u.file === "routes/planted.ts")).toEqual([]);
     expect(planted(scan)).toEqual([]);
