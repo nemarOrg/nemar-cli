@@ -35,7 +35,11 @@ import {
 } from "../src/services/mesh/store";
 import type { Bindings } from "../src/types/bindings";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import {
+  MINIFLARE_START_BUDGET_MS,
+  keepMiniflareForFile,
+  selectOne,
+} from "./helpers/miniflare-lifecycle";
 import {
   type NlmMeshDownloadStandin,
   startNlmMeshDownloadStandin,
@@ -57,13 +61,6 @@ const DB_COUNT = 12;
 let db: D1Database;
 const realFetch = globalThis.fetch;
 const refusedHosts: string[] = [];
-
-/**
- * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a loaded
- * CI runner.
- */
-const SETUP_TIMEOUT_MS = 180_000;
-let setup: Promise<void> | undefined;
 
 beforeAll(() => {
   // Loopback only: the stand-in, Miniflare's D1 proxy. Anything else is recorded and refused.
@@ -98,27 +95,23 @@ const kept = keepMiniflareForFile({
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
 
-afterAll(async () => {
-  await setup?.catch(() => {});
+afterAll(() => {
   nlm.stop();
   globalThis.fetch = realFetch;
 });
 
-beforeEach(() => {
-  setup = (async () => {
-    counter += 1;
-    if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-    db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
-    await applyMigrations(db, migrationFiles());
-    nlm.files.clear();
-    nlm.headStatus.clear();
-    nlm.getOverride = null;
-    nlm.log.length = 0;
-    refusedHosts.length = 0;
-    nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
-  })();
-  return setup;
-}, SETUP_TIMEOUT_MS);
+beforeEach(async () => {
+  counter += 1;
+  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+  db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  await applyMigrations(db, migrationFiles());
+  nlm.files.clear();
+  nlm.headStatus.clear();
+  nlm.getOverride = null;
+  nlm.log.length = 0;
+  refusedHosts.length = 0;
+  nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
+}, MINIFLARE_START_BUDGET_MS);
 
 /** No credential of any kind, and every MeSH origin at the stand-in. */
 function env(environment: string): Bindings {

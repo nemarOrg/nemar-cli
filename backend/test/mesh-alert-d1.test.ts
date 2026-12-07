@@ -36,7 +36,11 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { MESH_SOURCE_2026, loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import {
+  MINIFLARE_START_BUDGET_MS,
+  keepMiniflareForFile,
+  selectOne,
+} from "./helpers/miniflare-lifecycle";
 import {
   type CapturedEmail,
   type FakeResendOptions,
@@ -79,31 +83,21 @@ const kept = keepMiniflareForFile({
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
 
-/**
- * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a loaded
- * CI runner.
- */
-const SETUP_TIMEOUT_MS = 180_000;
-let setup: Promise<void> | undefined;
-
-beforeEach(() => {
-  setup = (async () => {
-    counter += 1;
-    if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-    db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
-    await applyMigrations(db, migrationFiles());
-    for (const email of [ADMIN_A, ADMIN_B]) {
-      await db
-        .prepare(
-          `INSERT INTO users (username, email, password_hash, status, role, email_verified)
-           VALUES (?, ?, 'x', 'approved', 'admin', 1)`,
-        )
-        .bind(email.split("@")[0], email)
-        .run();
-    }
-  })();
-  return setup;
-}, SETUP_TIMEOUT_MS);
+beforeEach(async () => {
+  counter += 1;
+  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+  db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  await applyMigrations(db, migrationFiles());
+  for (const email of [ADMIN_A, ADMIN_B]) {
+    await db
+      .prepare(
+        `INSERT INTO users (username, email, password_hash, status, role, email_verified)
+         VALUES (?, ?, 'x', 'approved', 'admin', 1)`,
+      )
+      .bind(email.split("@")[0], email)
+      .run();
+  }
+}, MINIFLARE_START_BUDGET_MS);
 
 function env(extra: Partial<Bindings> = {}): Bindings {
   return {

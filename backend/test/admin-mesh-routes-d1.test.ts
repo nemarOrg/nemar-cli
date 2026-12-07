@@ -16,7 +16,11 @@ import worker from "../src/index";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import {
+  MINIFLARE_START_BUDGET_MS,
+  keepMiniflareForFile,
+  selectOne,
+} from "./helpers/miniflare-lifecycle";
 import {
   type NlmMeshDownloadStandin,
   startNlmMeshDownloadStandin,
@@ -101,7 +105,7 @@ beforeEach(async () => {
     lastModified: "Wed, 12 Aug 2026 18:33:47 GMT",
     etag: '"1008a44-658ddd3fe86cb"',
   });
-});
+}, MINIFLARE_START_BUDGET_MS);
 
 function call(method: "GET" | "POST", path: string, key: string, body?: string): Promise<Response> {
   return worker.fetch(

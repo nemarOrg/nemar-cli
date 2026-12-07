@@ -21,7 +21,11 @@ import {
   runMeshSyncStep,
 } from "../src/services/mesh/sync";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import {
+  MINIFLARE_START_BUDGET_MS,
+  keepMiniflareForFile,
+  selectOne,
+} from "./helpers/miniflare-lifecycle";
 import {
   type NlmMeshDownloadStandin,
   startNlmMeshDownloadStandin,
@@ -43,13 +47,6 @@ let nlm: NlmMeshDownloadStandin;
 let counter = 0;
 const DB_COUNT = 30;
 let db: D1Database;
-
-/**
- * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a loaded
- * CI runner.
- */
-const SETUP_TIMEOUT_MS = 180_000;
-let setup: Promise<void> | undefined;
 
 beforeAll(() => {
   nlm = startNlmMeshDownloadStandin();
@@ -75,26 +72,22 @@ const kept = keepMiniflareForFile({
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
 
-afterAll(async () => {
-  await setup?.catch(() => {});
+afterAll(() => {
   nlm.stop();
 });
 
-beforeEach(() => {
-  setup = (async () => {
-    counter += 1;
-    if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-    db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
-    await applyMigrations(db, migrationFiles());
-    nlm.releaseStalled();
-    nlm.files.clear();
-    nlm.headStatus.clear();
-    nlm.getOverride = null;
-    nlm.log.length = 0;
-    nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
-  })();
-  return setup;
-}, SETUP_TIMEOUT_MS);
+beforeEach(async () => {
+  counter += 1;
+  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+  db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  await applyMigrations(db, migrationFiles());
+  nlm.releaseStalled();
+  nlm.files.clear();
+  nlm.headStatus.clear();
+  nlm.getOverride = null;
+  nlm.log.length = 0;
+  nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
+}, MINIFLARE_START_BUDGET_MS);
 
 function step(opts: MeshSyncOptions = {}): Promise<MeshSyncStepResult> {
   return runMeshSyncStep(
