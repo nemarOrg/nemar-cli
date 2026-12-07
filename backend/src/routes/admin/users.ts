@@ -33,6 +33,7 @@ import { auditLogParams, auditLogStatement } from "../../db/audit-log";
 import { flag } from "../../db/flag";
 import { tombstoneUserCascade } from "../../db/user-tombstone";
 import { SYSTEM_USER_ID } from "../../lib/constants";
+import { ACCOUNT_CLAIMS_PURGE_SQL } from "../../services/account-claim";
 import {
   type RecipientGroupOrUser,
   broadcastRequestSchema,
@@ -608,6 +609,11 @@ async function finalizeRevocation(
     // In this batch for the same reason as the rest: a revoked account that is approved again must
     // come back with nothing, and a cascade outside the batch could fail alone.
     ...oidcEndStatements(user.id, "account_revoked").map((s) => db.prepare(s.sql).bind(...s.binds)),
+    // Any open claim of the account by its listed ORCID iD (#2691): a code that could still attach a
+    // sign-in record and sign in. One of TWO callers of the purge (services/account-claim.ts).
+    db
+      .prepare(ACCOUNT_CLAIMS_PURGE_SQL)
+      .bind(user.id),
     // The record of an IAM cleanup that is still owed (#1267), then the IAM columns it was read from.
     ...(iamRecord && iamRecordId ? [iamRecord, iamRecordId] : []),
     db
