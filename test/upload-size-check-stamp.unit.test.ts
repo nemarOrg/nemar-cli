@@ -13,7 +13,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   SIZE_CHECK_VALID_MS,
@@ -22,6 +22,7 @@ import {
   isSizeCheckFresh,
   markSizeChecked,
   readUploadProgress,
+  retainTrackingAfterSuccess,
   writeUploadProgress,
 } from "../src/lib/upload-progress";
 import {
@@ -53,6 +54,34 @@ beforeAll(async () => {
   if (probe.exitCode !== 0) throw new Error("git-annex is required for this test file");
 });
 afterAll(() => scratch.cleanup());
+
+describe("an older CLI's recorded-check stamp", () => {
+  test("is dropped from the file with the size-check stamp", async () => {
+    const dir = await newDatasetRepo(scratch.root, "retired-stamp");
+    // What 0.10.76 wrote: its recorded-check stamp beside the steps, no size-check stamp.
+    const file = join(dir, ".nemar", "upload-progress.json");
+    mkdirSync(join(dir, ".nemar"), { recursive: true });
+    writeFileSync(
+      file,
+      JSON.stringify({
+        dataset_id: "nm099927",
+        started_at: "2026-12-01T00:00:00.000Z",
+        updated_at: "2026-12-01T00:00:00.000Z",
+        files: {},
+        completed_steps: ["tracking", "s3_upload"],
+        remote_checked_at: "2026-12-01T00:00:00.000Z",
+        remote_checked_count: 3,
+        remote_checked_fingerprint: "abc",
+      }),
+    );
+    expect(readUploadProgress(dir)).not.toBeNull();
+    expect(retainTrackingAfterSuccess(dir)).toBe(true);
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    expect(Object.keys(raw).filter((k) => k.startsWith("remote_checked"))).toEqual([]);
+    expect(Object.keys(raw).filter((k) => k.startsWith("size_checked"))).toEqual([]);
+    expect(raw.completed_steps).toEqual(["tracking"]);
+  });
+});
 
 describe("isSizeCheckFresh trusts only a recent stamp for the same files and destination", () => {
   const FP = "listed-path-key-set";

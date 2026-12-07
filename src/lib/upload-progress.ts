@@ -111,15 +111,24 @@ export function markSizeChecked(
   progress.size_checked_fingerprint = fingerprint;
 }
 
+/** The keys of the stamp an older CLI wrote, for a check this one no longer makes. */
+const RETIRED_STAMP_KEYS = [
+  "remote_checked_at",
+  "remote_checked_count",
+  "remote_checked_fingerprint",
+] as const;
+
 /**
  * Forget the size check: before a run sends anything to the remote, and whenever a run fails. A
  * stamp is only as good as the last listing, and bytes sent or a failure after it are exactly
- * what it does not cover.
+ * what it does not cover. An older CLI's `remote_checked_*` keys go with it: nothing reads them,
+ * and the file should not keep a stamp that looks like a check.
  */
 export function clearSizeChecked(progress: UploadProgress): void {
   progress.size_checked_at = undefined;
   progress.size_checked_count = undefined;
   progress.size_checked_fingerprint = undefined;
+  for (const key of RETIRED_STAMP_KEYS) Reflect.deleteProperty(progress, key);
 }
 
 const PROGRESS_DIR = ".nemar";
