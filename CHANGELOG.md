@@ -137,7 +137,7 @@ Admins update the CLI before running `nemar admin users backfill-usernames` agai
   `nemar-ica` scales each component to a mixing column with a root mean square (RMS) of 1 before ICLabel, as EEGLAB does, so its four stored matrices, ICLabel's probabilities and its classes can differ from b4's while the decomposition, `variance_pct` and `mir_nats` do not.
   1.0.0-b4 is retired with its checkpoint map; the recipe version fixture is the v0.1.10 image's `nemar-recipe version`, and no memory constant moves.
   The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.10 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:ce3b9a491646ff600e3f04485e10994f53ef9d866eb8d5e7ed12d2306064fcdd`) right after the deploy, with no registered-runner dispatch or admin `queue` run in between, and before the 03:00 UTC pipeline dispatch: a job dispatched in that window claims the b5 tuple on the b4 image and is held as `tuple_mismatch`, and the hold does not clear by time (repinning before the deploy does the same to b4 jobs).
-  Staging has its own Worker and its own secret, and needs the same repin right after the `dev` deploy of #2945; a job dispatched before the move is unaffected.
+  Staging has its own Worker and its own secret, and needs the same repin right after the `dev` deploy of #2945; a job dispatched before the `dev` deploy is unaffected, and one dispatched between the deploy and the repin is held as `tuple_mismatch`, as in production.
 
 ### Fixed
 
