@@ -86,7 +86,12 @@ import type { ManifestFile } from "./manifest";
 import { ManifestAnswerMemo } from "./manifest-answer-memo";
 import { type ManifestQuery, ResolvePathQuery } from "./manifest-queries";
 import { type ManifestHeader, type ScanResult, scanManifestStream } from "./manifest-scan";
-import { type ManifestObjectFetch, type PresignedUrlOptions, fetchManifestObject } from "./s3";
+import {
+  type ManifestObjectFetch,
+  type ManifestUnavailableReason,
+  type PresignedUrlOptions,
+  fetchManifestObject,
+} from "./s3";
 
 /** The two Cache API methods this uses; `caches.default` in a Worker. */
 export type ManifestCache = Pick<Cache, "match" | "put">;
@@ -202,8 +207,14 @@ export type ManifestRead<T> =
       memoKey: string | null;
       pathAnswerKey: string | null;
     }
-  /** 404, or a 403 the signed fallback could not get past (both logged by s3.ts). */
+  /** S3 answered 404: the manifest does not exist. */
   | { kind: "absent" }
+  /**
+   * S3 refused in a way that proves nothing about the manifest (#1507): a
+   * signed fallback that could not be made, or a 403 that survived it
+   * (logged by s3.ts). A 5xx or a network error throws instead.
+   */
+  | { kind: "unavailable"; reason: ManifestUnavailableReason }
   | { kind: "malformed"; message: string }
   | { kind: "no_files" };
 
@@ -1113,6 +1124,7 @@ async function fromS3<T>(
   },
   now: number,
 ): Promise<ManifestRead<T>> {
+  if (fetched.kind === "unavailable") return { kind: "unavailable", reason: fetched.reason };
   if (fetched.kind !== "found") return { kind: "absent" };
   const { response } = fetched;
   const body = response.body;

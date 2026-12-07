@@ -706,7 +706,11 @@ export async function uploadManifest(
 }
 
 /**
- * Get a manifest from S3. Returns null if not found.
+ * Get a manifest from S3. Returns null only when S3 says it does not exist
+ * (a 404); throws when S3 could not say (#1507): a 5xx, a network error, a
+ * signed fallback that could not be built, or a 403 that survives it. A
+ * caller that treats null as "missing" therefore never heals, regenerates or
+ * reports over a manifest it merely could not read.
  *
  * Manifest objects are uploaded with public-read by the publication
  * pipeline (data.nemar.org loads them on every dataset page hit).
@@ -724,25 +728,51 @@ export async function getManifest(
   version: string,
 ): Promise<string | null> {
   const fetched = await fetchManifestObject(options, datasetId, version);
+  if (fetched.kind === "unavailable") {
+    throw new Error(`Failed to get manifest: ${fetched.reason}`);
+  }
   return fetched.kind === "found" ? fetched.response.text() : null;
 }
 
 /**
+ * Why S3 could not say whether a manifest exists (#1507). Neither is
+ * evidence of absence: the object may well be there.
+ *
+ * - `signed-fallback-failed`: the unsigned GET or HEAD was refused (403) and
+ *   the signed retry could not be built or sent (missing or malformed
+ *   credentials, a signing or network fault).
+ * - `forbidden-after-signed-fallback`: the signed retry was refused too, so
+ *   the credentials are dead or IAM lacks GetObject on the key.
+ */
+export type ManifestUnavailableReason =
+  | "signed-fallback-failed"
+  | "forbidden-after-signed-fallback";
+
+/**
  * What {@link fetchManifestObject} found. `not_modified` is only ever
- * returned for a conditional request.
+ * returned for a conditional request. `absent` means S3 answered 404 and
+ * nothing else does. `unavailable` means S3 refused in a way that proves
+ * nothing about the object (#1507); a reader answers it as a transient
+ * failure ("A transient backend condition answers 503 with Retry-After"),
+ * never as "not published". A 5xx or a network error is not an outcome
+ * here: it throws, and a reader that wants one answer for every transient
+ * failure treats that throw as `unavailable` too (the data plane's
+ * `queryManifest` does).
  */
 export type ManifestObjectFetch =
   | { kind: "found"; response: Response }
   | { kind: "not_modified" }
-  | { kind: "absent" };
+  | { kind: "absent" }
+  | { kind: "unavailable"; reason: ManifestUnavailableReason };
 
 /**
  * GET a version manifest and hand back the response unread, so the caller
  * decides whether the body is streamed or buffered. Same access strategy and
- * the same outcomes as {@link getManifest}, which is built on it: unsigned
- * first, a signed retry on 403, `absent` for a 404 or a 403 that survives the
- * retry (logged, since that one means credentials rather than absence), and
- * a throw for any other failure.
+ * the same access strategy as {@link getManifest}, which is built on it:
+ * unsigned first, a signed retry on 403, `absent` for a 404 only,
+ * `unavailable` (logged) for a signed retry that could not be made or a 403
+ * that survives it, since those mean credentials rather than absence (#1507),
+ * and a throw for any other failure.
  *
  * `ifNoneMatch` makes the request conditional on the object having changed
  * since the ETag the caller already holds; S3 answers 304 with no body when
@@ -783,7 +813,7 @@ export async function fetchManifestObject(
         `[s3] getManifest signed-fallback failed dataset=${datasetId} version=${version}:`,
         err instanceof Error ? err.message : String(err),
       );
-      return { kind: "absent" };
+      return { kind: "unavailable", reason: "signed-fallback-failed" };
     }
   }
 
@@ -791,13 +821,15 @@ export async function fetchManifestObject(
   if (response.status === 404) return { kind: "absent" };
   if (response.status === 403) {
     // Still 403 after the signed fallback: credentials are dead or IAM
-    // lacks GetObject on this private manifest. Preserves the legacy
-    // contract by returning null, but logs so an operator can tell
-    // "credentials regression" from "never published" in prod logs.
+    // lacks GetObject on this private manifest. Not absence (#1507): the
+    // data plane answered this "Version not published" until it was told
+    // apart, which made a credentials outage look like an unpublished
+    // dataset. Logged so an operator sees the cause.
+    await response.body?.cancel().catch(() => {});
     console.error(
       `[s3] getManifest 403 after fallback (credentials/permissions) dataset=${datasetId} version=${version}`,
     );
-    return { kind: "absent" };
+    return { kind: "unavailable", reason: "forbidden-after-signed-fallback" };
   }
   if (!response.ok) {
     throw new Error(`Failed to get manifest: HTTP ${response.status}`);
@@ -816,7 +848,9 @@ export type ManifestHead = { kind: "found"; etag: string | null } | { kind: "abs
  * HEAD a version manifest for its ETag, moving none of its bytes (epic #1586,
  * phase 4: the Neurobagel writer fingerprints a dataset by it). Same access
  * strategy as {@link fetchManifestObject}: unsigned first, a signed retry on 403,
- * `absent` for a 404 or a 403 that survives the retry, a throw for anything else.
+ * `absent` for a 404 only, a throw for anything else, including a signed retry
+ * that could not be made or a 403 that survives it (#1507: those mean
+ * credentials, not absence, and the caller already reports a throw as transient).
  * `endpointUrl` is the same test-only origin override every function here honors.
  */
 export async function headManifestObject(
@@ -843,10 +877,13 @@ export async function headManifestObject(
         `[s3] headManifestObject signed-fallback failed dataset=${datasetId} version=${version}:`,
         err instanceof Error ? err.message : String(err),
       );
-      return { kind: "absent" };
+      throw new Error("Failed to HEAD manifest: signed-fallback-failed");
     }
   }
-  if (response.status === 404 || response.status === 403) return { kind: "absent" };
+  if (response.status === 404) return { kind: "absent" };
+  if (response.status === 403) {
+    throw new Error("Failed to HEAD manifest: forbidden-after-signed-fallback");
+  }
   if (!response.ok) throw new Error(`Failed to HEAD manifest: HTTP ${response.status}`);
   return { kind: "found", etag: response.headers.get("ETag") };
 }

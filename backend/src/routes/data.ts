@@ -230,11 +230,15 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
  * (`services/manifest-source.ts`); inside that window, and on a per-isolate
  * answer memo hit, the read never asks S3 at all.
  *
- * Every failure still collapses to `null`, logged the way it always was:
- * the hot call sites (the tombstone walk fans out up to 10 reads per 404,
- * the "removed since" footer reads the prior version on every directory
- * render) must degrade to "no hint / no footer" on a transient S3 blip,
- * not 500 the whole response.
+ * The answer is three-way ({@link ManifestQueryResult}, #1507): `ok`,
+ * `absent` when S3 said 404 (or the document had no usable `files`, logged
+ * the way it always was), and `unavailable` when S3 could not say: a 5xx, a
+ * network error, or a credentials refusal. The primary answers (manifest.json,
+ * a file, a directory, HEAD) turn `unavailable` into {@link manifestUnavailable}'s
+ * 503; the hot secondary call sites (the tombstone walk fans out up to 10
+ * reads per 404, the "removed since" footer reads the prior version on every
+ * directory render) still degrade to "no hint / no footer" on a transient S3
+ * blip, not 503 a response whose own manifest was read.
  *
  * `queryDescriptor` names WHICH question is being asked (a path, a fixed word
  * for the whole-manifest digest), so a warm isolate can skip re-scanning the
@@ -258,12 +262,7 @@ async function queryManifest<T>(
   queryDescriptor: string,
   defer: Defer | undefined,
   lookup?: PathAnswerLookup<T>,
-): Promise<{
-  header: ManifestHeader;
-  answer: T;
-  etag: string | null;
-  source: ManifestReadSource;
-} | null> {
+): Promise<ManifestQueryResult<T>> {
   const source: ManifestSource = {
     s3: s3OptionsFromEnv(env),
     cache: edgeCache(),
@@ -274,23 +273,25 @@ async function queryManifest<T>(
   try {
     read = await readManifest(source, datasetId, version, makeQuery, queryDescriptor, lookup);
   } catch (err) {
+    // A 5xx or a network error: S3 could not say, which is not absence.
     console.error(
       `[data] manifest fetch failed dataset=${datasetId} version=${version}:`,
       err instanceof Error ? err.message : String(err),
     );
-    return null;
+    return MANIFEST_UNAVAILABLE;
   }
-  if (read.kind === "absent") return null;
+  if (read.kind === "unavailable") return MANIFEST_UNAVAILABLE;
+  if (read.kind === "absent") return MANIFEST_ABSENT;
   if (read.kind === "malformed") {
     console.error(
       `[data] malformed manifest JSON dataset=${datasetId} version=${version}:`,
       read.message,
     );
-    return null;
+    return MANIFEST_ABSENT;
   }
   if (read.kind === "no_files") {
     console.error(`[data] manifest missing 'files' object dataset=${datasetId} version=${version}`);
-    return null;
+    return MANIFEST_ABSENT;
   }
   // Outside the try on purpose: an exception from ANSWERING (a manifest entry
   // that is `null`, say) is not a failed read, and it reaches the app's error
@@ -312,7 +313,69 @@ async function queryManifest<T>(
   if (read.pathAnswerKey !== null && lookup) {
     await rememberPathAnswer(source, read.pathAnswerKey, read.header, lookup, answer);
   }
-  return { header: read.header, answer, etag: read.etag, source: read.source };
+  return { kind: "ok", header: read.header, answer, etag: read.etag, source: read.source };
+}
+
+/**
+ * What {@link queryManifest} found (#1507), for any data-plane route that
+ * reads a version manifest and has to tell its client which of three things
+ * happened:
+ *
+ * - `ok`: the manifest was read and `answer` is the query's answer.
+ * - `absent`: S3 said 404, or the document had no usable `files` (logged).
+ *   The route's answer is a 404 ("Version not published" for the primary
+ *   answers).
+ * - `unavailable`: S3 could not say (a 5xx, a network error, a signed
+ *   fallback that could not be made, a 403 that survived it). The manifest
+ *   may well exist, so a primary answer is {@link manifestUnavailable}'s 503,
+ *   never a 404 a client would treat as final; a secondary read (a hint, a
+ *   footer) may treat it as "no hint" instead.
+ */
+export type ManifestQueryResult<T> =
+  | {
+      kind: "ok";
+      header: ManifestHeader;
+      answer: T;
+      etag: string | null;
+      source: ManifestReadSource;
+    }
+  | { kind: "absent" }
+  | { kind: "unavailable" };
+
+const MANIFEST_ABSENT = { kind: "absent" } as const;
+const MANIFEST_UNAVAILABLE = { kind: "unavailable" } as const;
+
+/** Seconds a client waits before asking again after {@link manifestUnavailable}. */
+export const MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * The answer for a manifest S3 could not read ({@link ManifestQueryResult}'s
+ * `unavailable`, #1507), following "A transient backend condition answers 503
+ * with Retry-After": 503, `Retry-After`, `Cache-Control: no-store`, a JSON body
+ * of the same shape as the D1 guard's, and the reason
+ * `s3-manifest-unavailable` for `recordServerErrors`. Built fresh on every call
+ * (a `Response` is single-use) and never written to the Cache API.
+ */
+export function manifestUnavailable(): Response {
+  const retryAfter = MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS;
+  return withErrorReason(
+    new Response(
+      JSON.stringify({
+        error: "Service Unavailable",
+        message: "The version's file list could not be read from storage. Try again shortly.",
+        retry_after: retryAfter,
+      }),
+      {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "Retry-After": String(retryAfter),
+        },
+      },
+    ),
+    "s3-manifest-unavailable",
+  );
 }
 
 /**
@@ -322,6 +385,10 @@ async function queryManifest<T>(
  * for them; the BIDS index and sessions are exact either way. Both departures
  * from a clean manifest are logged, because a manifest that triggers them is
  * one the pipeline did not write the usual way.
+ *
+ * `unavailable` (S3 could not say, #1507) is kept apart from `absent` so
+ * metadata.json, which still serves without a digest (ADR 0005), can mark
+ * that answer uncacheable.
  */
 async function loadManifestDigest(
   env: Bindings,
@@ -329,7 +396,7 @@ async function loadManifestDigest(
   datasetId: string,
   version: string,
   defer: Defer | undefined,
-): Promise<ManifestDigest | null> {
+): Promise<{ kind: "ok"; digest: ManifestDigest } | { kind: "absent" } | { kind: "unavailable" }> {
   const read = await queryManifest(
     env,
     request,
@@ -339,7 +406,7 @@ async function loadManifestDigest(
     "digest",
     defer,
   );
-  if (!read) return null;
+  if (read.kind !== "ok") return read;
   const { digest, unproven, excludedSizes } = read.answer;
   if (unproven !== null) {
     console.warn(
@@ -351,7 +418,7 @@ async function loadManifestDigest(
       `[data] metadata.json: ${excludedSizes} manifest entries have a size that is not a non-negative integer; counted in total_files, left out of size_bytes dataset=${datasetId} version=${version}`,
     );
   }
-  return digest;
+  return { kind: "ok", digest };
 }
 
 /**
@@ -631,7 +698,8 @@ async function manifestJsonHandler(
     "count",
     defer,
   );
-  if (!counted) return notFound("Version not published");
+  if (counted.kind === "unavailable") return manifestUnavailable();
+  if (counted.kind === "absent") return notFound("Version not published");
   if (counted.answer.kind === "count" && counted.answer.count > bound) {
     return manifestJsonTooLarge(request, env, datasetId, resolved.version, bound);
   }
@@ -654,7 +722,8 @@ async function manifestJsonHandler(
     `entries:${bound}`,
     defer,
   );
-  if (!read) return notFound("Version not published");
+  if (read.kind === "unavailable") return manifestUnavailable();
+  if (read.kind === "absent") return notFound("Version not published");
   if (read.answer.kind === "over_limit") {
     return manifestJsonTooLarge(request, env, datasetId, resolved.version, bound);
   }
@@ -1367,8 +1436,9 @@ async function fileOrIndexHandler(
     resolveRead.lookup,
   );
   timing.manifest = performance.now() - manifestStart;
-  if (read) timing.manifestDesc = read.source;
-  if (!read) return notFound("Version not published");
+  if (read.kind === "unavailable") return manifestUnavailable();
+  if (read.kind === "absent") return notFound("Version not published");
+  timing.manifestDesc = read.source;
 
   const result = read.answer;
   const createdIso = read.header.created;
@@ -1438,7 +1508,8 @@ async function fileOrIndexHandler(
           `contains:${tombstonePath}`,
           defer,
         );
-        return found ? found.answer : null;
+        // Silent degrade: an unreadable older manifest only costs the hint.
+        return found.kind === "ok" ? found.answer : null;
       },
     });
     const lastSeenHref = lastSeen
@@ -1625,7 +1696,7 @@ async function fileOrIndexHandler(
         defer,
         priorRead.lookup,
       );
-      if (prior) {
+      if (prior.kind === "ok") {
         const removed = diffRemovedSinceResolved(result.children, prior.answer);
         if (removed.length > 0) {
           removedSinceNote = { lastSeenVersion: priorVersion, names: removed };
@@ -1870,10 +1941,15 @@ async function metadataJsonHandler(
   }
 
   let manifestDigest: ManifestDigest | null = null;
+  // ADR 0005 keeps serving without the digest; when S3 could not say (#1507)
+  // the degraded document must not be cached as if it were the answer.
+  let digestUnavailable = false;
   if (versions.length > 0) {
     const latest = versions[0];
     const versionTag = toVersionTag(latest.version);
-    manifestDigest = await loadManifestDigest(env, request, datasetId, versionTag, defer);
+    const loaded = await loadManifestDigest(env, request, datasetId, versionTag, defer);
+    if (loaded.kind === "ok") manifestDigest = loaded.digest;
+    else digestUnavailable = loaded.kind === "unavailable";
     if (!manifestDigest) {
       console.warn(
         `[data] metadata.json: latest manifest unavailable dataset=${datasetId} version=${versionTag}; bids_index will be null`,
@@ -1938,7 +2014,7 @@ async function metadataJsonHandler(
   return new Response(JSON.stringify(payload), {
     headers: {
       "Content-Type": "application/json",
-      "Cache-Control": "public, max-age=60",
+      "Cache-Control": digestUnavailable ? "no-store" : "public, max-age=60",
     },
   });
 }

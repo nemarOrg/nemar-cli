@@ -65,6 +65,9 @@
  *   annex-chunks       the chunked fallback could not serve: no chunk prefix, an incomplete or oversized
  *                      chunk set or listing, a spent chunk-request budget, or a bad first chunk answer
  *   annex-missing      neither the plain object nor any chunk exists (`delivery.kind === "missing"`)
+ *   s3-manifest-unavailable  the data plane could not read a version manifest from S3 (a 5xx, a network
+ *                      error, or a credentials refusal that survived the signed fallback) and answered 503
+ *                      with `Retry-After` rather than "Version not published" (`manifestUnavailable`, #1507)
  *   maintenance        the maintenance mode refused the request (`respond503`)
  *   d1-export          D1 refused a statement while a long-running export held it, and the request's
  *                      failure became a 503 (`lib/d1-guard.ts`, "A transient backend condition answers
@@ -156,6 +159,7 @@ export type QueueMessageFailureReason = "queue-retry" | "queue-give-up" | "queue
 export type ErrorReason =
   | AnnexUnavailableCode
   | "annex-missing"
+  | "s3-manifest-unavailable"
   | "maintenance"
   | D1UnavailableReason
   | QueueMessageFailureReason
@@ -193,6 +197,7 @@ const FIXED_REASONS: ReadonlySet<string> = new Set<ErrorReason>([
   "annex-mismatch",
   "annex-chunks",
   "annex-missing",
+  "s3-manifest-unavailable",
   "maintenance",
   "d1-export",
   "d1-reset",
