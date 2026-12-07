@@ -25,6 +25,20 @@ Three changes reach a script's exit status, all from the deposit-path epic (#291
   A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
 - An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
 
+### Added
+
+- **The release workflow can sign the processing host's deploy tag (ADR 0166, proposed; amends ADR 0154; asked for by the owner on 2026-12-06).**
+  A new workflow, `sign-deploy-tag.yml`, starts when auto-tag completes on `main` and runs `scripts/ci/sign-deploy-tag.sh`, which signs `deploy/vX.Y.Z` on `vX.Y.Z^{commit}` with a dedicated SSH key, checks the tag the way the host does and pushes that one ref, never forced.
+  Nothing changes until the owner has done two things by hand: stored the key as the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment (restricted to `main` first, which `scripts/ci/check-deploy-signing-environment.sh` reads back before anything is stored, with the public half in the repository variable `DEPLOY_SIGNING_PUBKEY`), and added the key's line to the host's anchor; the commands are in `.rules/release-and-repull.md`.
+  Without the secret the run is green with a notice and the owner signs by hand as before.
+  It signs only a stable release whose tag is on origin, whose commit is on `main` with the same version in `package.json`, and whose version is above every well-formed deploy tag on origin (a version field is at most nine digits); staging `deploy-dev/` tags and rollbacks stay the owner's.
+  A deploy tag already on origin is never replaced: an SSH-signed tag object naming the release's commit is a green notice that says whether the CI key or another key signed it, and a name taken any other way (another commit, lightweight, unsigned, a tag of a tag) is a red run, since the host would never get that release.
+  One well-formed higher deploy tag on origin makes every later run red until the owner clears it.
+  The secret without the variable, a key `ssh-keygen` cannot read, or a tag that does not verify is a red run and nothing is pushed.
+  What this gives up, stated in the ADR with the measurements behind it: no review is enforced on `main`, so the CI signature means "someone who can push to `main` and push tags did this", not "the owner looked"; any push to `main` that changes the version in `package.json` is a release that reaches the host; a forged higher version raises the host's floor until the owner clears it; and a change to the workflow or script on `main`, or an administrator editing the environment, can use the key.
+  Deploy tags can no longer be updated or deleted while the tag ruleset `keep-deploy-tags` is active (created 2026-12-06); release tags `v*` have no ruleset.
+  The host's verification is unchanged; two of its messages no longer say that only the owner signs, and its tests now cover an anchor with two signers, the removal of one, and a refused tag replaced on origin under the same name.
+
 ### Changed
 
 - **An upload or a push checks every annexed file's size at the S3 remote before it completes (#2924, #2940, #2953; #1934, #941).**
