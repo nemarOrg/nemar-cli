@@ -10,7 +10,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -92,16 +92,16 @@ function sqliteEngine(): Engine {
 }
 
 const ENGINES: Engine[] = [];
-let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
+type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
-/** The D1 engine over `d1`, which the start and `beforeEach` keep pointed at the live instance. */
-function miniflareEngine(): Engine {
+/** The D1 engine over the binding `d1()` returns: a getter, so each call reads the live database. */
+function miniflareEngine(d1: () => MiniflareD1): Engine {
   return {
     name: "Miniflare D1",
     foreignKeys: true,
     async run(sql, ...binds) {
       try {
-        await d1
+        await d1()
           .prepare(sql)
           .bind(...binds)
           .run();
@@ -112,14 +112,14 @@ function miniflareEngine(): Engine {
     },
     async all<T>(sql: string, ...binds: unknown[]) {
       return (
-        await d1
+        await d1()
           .prepare(sql)
           .bind(...binds)
           .all<T>()
       ).results;
     },
     async migrate() {
-      await applyMigrations(d1, [TARGET, ...AFTER]);
+      await applyMigrations(d1(), [TARGET, ...AFTER]);
     },
   };
 }
@@ -164,27 +164,23 @@ const kept = keepMiniflareForFile({
       d1Databases: ["DB"],
     });
     try {
-      d1 = await mf.getD1Database("DB");
+      const d1 = await mf.getD1Database("DB");
       await applyMigrations(d1, BEFORE);
-      await seedBeforeMigration(miniflareEngine());
-      return { mf };
+      await seedBeforeMigration(miniflareEngine(() => d1));
+      return { mf, d1 };
     } catch (err) {
       await mf.dispose().catch(() => {});
       throw err;
     }
   },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+  probe: ({ d1 }) => selectOne(d1),
 });
 
 beforeAll(async () => {
   const sqlite = sqliteEngine();
   ENGINES.push(sqlite);
   await seedBeforeMigration(sqlite);
-  ENGINES.push(miniflareEngine());
-});
-
-beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+  ENGINES.push(miniflareEngine(() => kept.current.d1));
 });
 
 function onEveryEngine(name: string, body: (e: Engine, repullId: number) => Promise<void>) {

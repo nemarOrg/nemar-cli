@@ -24,16 +24,16 @@ interface Shape {
   indexes: { name: string; sql: string | null }[];
 }
 
-async function shapeOf(): Promise<Shape> {
+async function shapeOf(on: MiniflareD1 = d1): Promise<Shape> {
   const columns = (
-    await d1
+    await on
       .prepare(
         "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('publication_reviews')",
       )
       .all<Shape["columns"][number]>()
   ).results;
   const indexes = (
-    await d1
+    await on
       .prepare(
         "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'publication_reviews' ORDER BY name",
       )
@@ -42,12 +42,14 @@ async function shapeOf(): Promise<Shape> {
   return { columns, indexes };
 }
 
+type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
+
 let before: Shape;
-let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
+let d1: MiniflareD1;
 
 /** A reported first run (or a confirming one), ended `not_eligible` with `why`. */
-function insert(id: number, why: string | null, confirmOf: number | null = null) {
-  return d1
+function insert(on: MiniflareD1, id: number, why: string | null, confirmOf: number | null = null) {
+  return on
     .prepare(
       `INSERT INTO publication_reviews (id, request_id, dataset_id, head_sha, anonymous, requested_by,
                                         state, verdict, report, decided_at, confirm_of,
@@ -69,7 +71,7 @@ function insert(id: number, why: string | null, confirmOf: number | null = null)
 
 async function refused(id: number, why: string, confirmOf: number | null = null) {
   try {
-    await insert(id, why, confirmOf);
+    await insert(d1, id, why, confirmOf);
     return false;
   } catch {
     return true;
@@ -85,28 +87,28 @@ const kept = keepMiniflareForFile({
       d1Databases: ["DB"],
     });
     try {
-      d1 = await mf.getD1Database("DB");
+      const d1 = await mf.getD1Database("DB");
       await applyMigrations(
         d1,
         migrationFiles().filter((f) => f < FILE),
       );
       // A row the resume ended under 0167, and one with no word.
-      await insert(1, "decided");
-      await insert(2, null);
-      before = await shapeOf();
+      await insert(d1, 1, "decided");
+      await insert(d1, 2, null);
+      before = await shapeOf(d1);
       // This migration alone: a later one (0169 rebuilds the table and adds an index) is not 0168's.
       await applyMigrations(d1, [FILE]);
-      return { mf };
+      return { mf, d1 };
     } catch (err) {
       await mf.dispose().catch(() => {});
       throw err;
     }
   },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+  probe: ({ d1 }) => selectOne(d1),
 });
 
 beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+  d1 = kept.current.d1;
 });
 
 describe("0168 on D1", () => {

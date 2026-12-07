@@ -46,7 +46,7 @@ const kept = keepMiniflareForFile({
       d1Databases: ["DB"],
     });
     try {
-      d1 = await mf.getD1Database("DB");
+      const d1 = await mf.getD1Database("DB");
       await applyMigrations(
         d1,
         migrationFiles().filter((f) => f < FILE),
@@ -74,17 +74,17 @@ const kept = keepMiniflareForFile({
         d1,
         migrationFiles().filter((f) => f >= FILE),
       );
-      return { mf };
+      return { mf, d1 };
     } catch (err) {
       await mf.dispose().catch(() => {});
       throw err;
     }
   },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+  probe: ({ d1 }) => selectOne(d1),
 });
 
-beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+beforeEach(() => {
+  d1 = kept.current.d1;
 });
 
 describe("migration 0163 on Miniflare D1", () => {

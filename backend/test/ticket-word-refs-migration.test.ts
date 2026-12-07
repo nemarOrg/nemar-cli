@@ -108,7 +108,7 @@ function suite(name: string, subject: () => Promise<{ e: Engine; pre: Snapshot }
     let pre: Snapshot;
     beforeEach(async () => {
       ({ e, pre } = await subject());
-    }, 60_000);
+    });
 
     test("every ticket, child row, id, index, trigger and sequence survives", async () => {
       const post = await snapshot(e);
@@ -257,17 +257,17 @@ const kept = keepMiniflareForFile({
       const d1 = (await mf.getD1Database("DB1")) as unknown as D1Database;
       await applyMigrations(d1, before());
       d1Pre = (await prepare(miniflareEngine(d1))).pre;
-      return { mf };
+      return { mf, d1 };
     } catch (err) {
       await mf.dispose().catch(() => {});
       throw err;
     }
   },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+  probe: ({ d1 }) => selectOne(d1),
 });
 
 suite("0109 on Miniflare D1", async () => {
-  const d1 = (await kept.current.mf.getD1Database("DB1")) as unknown as D1Database;
+  const d1 = kept.current.d1;
   if (!d1Pre) throw new Error("the Miniflare instance has no snapshot: its start did not run");
   return { e: miniflareEngine(d1), pre: d1Pre };
 });

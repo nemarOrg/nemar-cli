@@ -18,7 +18,7 @@
 
 import type { Database } from "bun:sqlite";
 import { Database as SqliteDatabase } from "bun:sqlite";
-import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -63,16 +63,16 @@ const TOMBSTONE_SQL = `INSERT INTO users (email, status, signup_source, email_ve
                        VALUES (?, 'revoked', 'web', 0, datetime('now'))`;
 
 const scenarios: Scenario[] = [];
-let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
+type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 let d1Backfill: Scenario["backfill"] | undefined;
 
 /** The Miniflare D1 engine over the file's live database. */
-function miniflareEngine(): Engine {
+function miniflareEngine(d1: () => MiniflareD1): Engine {
   return {
     name: "Miniflare D1",
     async run(sql, ...binds) {
       try {
-        await d1
+        await d1()
           .prepare(sql)
           .bind(...binds)
           .run();
@@ -83,7 +83,7 @@ function miniflareEngine(): Engine {
     },
     async all<T>(sql: string, ...binds: unknown[]) {
       return (
-        await d1
+        await d1()
           .prepare(sql)
           .bind(...binds)
           .all<T>()
@@ -103,28 +103,31 @@ const kept = keepMiniflareForFile({
       d1Databases: ["DB"],
     });
     try {
-      d1 = await mf.getD1Database("DB");
+      const d1 = await mf.getD1Database("DB");
       await applyMigrations(d1, preTargetFiles());
-      const scenario = await runScenario(miniflareEngine(), async () => {
-        try {
-          await applyMigrations(d1, [TARGET]);
-          return null;
-        } catch (err) {
-          return String(err);
-        }
-      });
+      const scenario = await runScenario(
+        miniflareEngine(() => d1),
+        async () => {
+          try {
+            await applyMigrations(d1, [TARGET]);
+            return null;
+          } catch (err) {
+            return String(err);
+          }
+        },
+      );
       d1Backfill = scenario.backfill;
       await applyMigrations(
         d1,
         migrationFiles().filter((f) => f > TARGET),
       );
-      return { mf };
+      return { mf, d1 };
     } catch (err) {
       await mf.dispose().catch(() => {});
       throw err;
     }
   },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+  probe: ({ d1 }) => selectOne(d1),
 });
 
 /** Every migration before the target, the seed, then the target. Returns what the backfill did. */
@@ -192,11 +195,7 @@ beforeAll(async () => {
 
   // Miniflare D1: the scenario ran in the start, on the same steps as bun:sqlite above.
   if (!d1Backfill) throw new Error("the Miniflare start did not run the scenario");
-  scenarios.push({ engine: miniflareEngine(), backfill: d1Backfill });
-}, 120_000);
-
-beforeEach(async () => {
-  d1 = await kept.current.mf.getD1Database("DB");
+  scenarios.push({ engine: miniflareEngine(() => kept.current.d1), backfill: d1Backfill });
 });
 
 function onEveryEngine(name: string, body: (s: Scenario) => Promise<void>) {
