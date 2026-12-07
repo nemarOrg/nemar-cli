@@ -29,6 +29,7 @@ import type { Bindings } from "../../src/types/bindings";
 import { DrainingCache, keyFor } from "./cache";
 import { freshDb, realD1 } from "./d1";
 import { applyMigrations, migrationFiles } from "./miniflare-d1";
+import { MiniflareKeeper } from "./miniflare-lifecycle";
 import { type S3ManifestStandin, startS3ManifestStandin } from "./s3-manifest-standin";
 
 const REPO_ROOT = join(import.meta.dir, "../../..");
@@ -189,43 +190,6 @@ export async function retryInfrastructure<T>(
   );
 }
 
-/**
- * Miniflare, started and PROVEN reachable: a bucket call goes through its platform proxy
- * before anything else relies on it, and an instance whose proxy refuses is disposed and
- * started again.
- */
-async function startMiniflare(
-  rw?: RouteWorkerOptions,
-): Promise<{ mf: Miniflare; bucket: R2Bucket; workerD1?: D1Database }> {
-  return retryInfrastructure("miniflare", async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: rw?.script ?? "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["NEUROBAGEL"],
-      ...(rw
-        ? {
-            d1Databases: ["DB"],
-            bindings: { NEUROBAGEL_READ_TOKEN: rw.token, ENVIRONMENT: "test", ...rw.bindings },
-          }
-        : {}),
-    });
-    try {
-      const bucket = (await mf.getR2Bucket("NEUROBAGEL")) as unknown as R2Bucket;
-      await bucket.list({ limit: 1 });
-      let workerD1: D1Database | undefined;
-      if (rw) {
-        workerD1 = (await mf.getD1Database("DB")) as unknown as D1Database;
-        await applyMigrations(workerD1, migrationFiles());
-      }
-      return { mf, bucket, workerD1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  });
-}
-
 function installEdgeCache(): void {
   // The Workers Cache API the data plane's manifest and git-file caches and the rate
   // limiter use. A `DrainingCache`, which READS the body it is handed as the real API
@@ -255,13 +219,57 @@ export async function bundleRouteWorker(): Promise<string> {
   return output.text();
 }
 
+/**
+ * What the keeper holds for the harness: the Miniflare instance and the bindings read from it.
+ */
+interface NeurobagelInfra {
+  mf: Miniflare;
+  bucket: R2Bucket;
+  workerD1?: D1Database;
+}
+
 export async function startHarness(
   opts: { routeWorker?: RouteWorkerOptions } = {},
 ): Promise<Harness> {
   installEdgeCache();
   const standin = await startReachableStandin();
   const rw = opts.routeWorker;
-  const infra = await startMiniflare(rw);
+  // Miniflare, started and PROVEN reachable: a bucket call goes through its platform proxy before
+  // anything else relies on it. An instance whose proxy refuses is disposed and started again, here
+  // by `retryInfrastructure` at start and by the keeper's probe in `reset`.
+  const start = () =>
+    retryInfrastructure("miniflare", async (): Promise<NeurobagelInfra> => {
+      const mf = new Miniflare({
+        modules: true,
+        script: rw?.script ?? "export default { fetch() { return new Response('ok') } }",
+        compatibilityDate: "2024-12-01",
+        r2Buckets: ["NEUROBAGEL"],
+        ...(rw
+          ? {
+              d1Databases: ["DB"],
+              bindings: { NEUROBAGEL_READ_TOKEN: rw.token, ENVIRONMENT: "test", ...rw.bindings },
+            }
+          : {}),
+      });
+      try {
+        const bucket = (await mf.getR2Bucket("NEUROBAGEL")) as unknown as R2Bucket;
+        await bucket.list({ limit: 1 });
+        let workerD1: D1Database | undefined;
+        if (rw) {
+          workerD1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+          await applyMigrations(workerD1, migrationFiles());
+        }
+        return { mf, bucket, workerD1 };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    });
+  const keeper = await MiniflareKeeper.start({
+    start,
+    probe: (live) => live.bucket.list({ limit: 1 }),
+  });
+  const infra = keeper.current;
   const harness: Harness = {
     db: freshDb(),
     standin,
@@ -317,13 +325,12 @@ export async function startHarness(
           )) as unknown as Response
       : undefined,
     async reset() {
-      // The platform proxy answers, or Miniflare is started again (see startMiniflare).
-      try {
-        await harness.bucket.list({ limit: 1 });
-      } catch (err) {
-        if (!isInfrastructureError(err)) throw err;
-        await harness.mf.dispose().catch(() => {});
-        Object.assign(harness, await startMiniflare(rw));
+      // The keeper's probe answers, or it starts Miniflare again and the harness takes the new bindings.
+      if (await keeper.ensureAlive()) {
+        const live = keeper.current;
+        harness.mf = live.mf;
+        harness.bucket = live.bucket;
+        harness.workerD1 = live.workerD1;
       }
       installEdgeCache();
       harness.db.close();
@@ -346,7 +353,7 @@ export async function startHarness(
     },
     async dispose() {
       (globalThis as { caches?: unknown }).caches = undefined;
-      await harness.mf.dispose();
+      await keeper.dispose();
       harness.standin.stop();
     },
   };
