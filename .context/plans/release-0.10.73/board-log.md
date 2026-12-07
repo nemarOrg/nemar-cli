@@ -12,6 +12,7 @@ The manager reads the newest rows through `status`, never the whole file.
 |---|---|---|---|
 | 2026-12-07T14:12-08:00 | D1 question: staging keeps honoring S3_ENDPOINT_URL (testS3EndpointOverride counts staging as non-production by design; staging holds no such secret, lead read 2026-12-07); D1's goal reads 'no production environment' | lead |  |
 | 2026-12-07T14:29-08:00 | T1 questions: quarantine cell 'fixed (#2821)' accepted; whether heartbeat-check-workerd stays off the helper is T3's call (allowlist reason required) | lead |  |
+| 2026-12-07T15:17-08:00 | D5 ruling: lazy build in the route, key <id>/version/<tag>-files.json.gz, source-etag freshness, 300 s signed 302 no-store, scrub discoverTags must accept the file; card revised (research/d5-advisor-ruling.md) | lead |  |
 
 ## Log
 
@@ -43,3 +44,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T15:09-08:00 | tick 15:09: T1 and D2 CI pending (watchers running); D5 advisor consult started in idle time |
 | 2026-12-07T15:11-08:00 | T1 #2981 merged into epic (22 pass, 6 skipping on 447f878d1) |
 | 2026-12-07T15:11-08:00 | T2 dispatched on epic 4801df4e7 with T1's review lessons |
+| 2026-12-07T15:14-08:00 | D2 CI: integration-dev shard 3/6 failed on DataCite lookup timeouts (external, not the diff); one rerun of failed jobs started |
