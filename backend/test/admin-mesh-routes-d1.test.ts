@@ -16,6 +16,7 @@ import worker from "../src/index";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import {
   type NlmMeshDownloadStandin,
   startNlmMeshDownloadStandin,
@@ -35,7 +36,6 @@ const ctx = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
-let mf: Miniflare;
 let nlm: NlmMeshDownloadStandin;
 let db: D1Database;
 let counter = 0;
@@ -43,18 +43,30 @@ const DB_COUNT = 6;
 
 beforeAll(() => {
   nlm = startNlmMeshDownloadStandin();
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `admin-mesh-${i + 1}`]),
-    ),
-  });
 });
 
-afterAll(async () => {
+/**
+ * The file's Miniflare with six databases. Each test takes the next one in its `beforeEach`; the start
+ * resets the count, because a replacement instance has all six untouched.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    return {
+      mf: new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok'); } }",
+        d1Databases: Object.fromEntries(
+          Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `admin-mesh-${i + 1}`]),
+        ),
+      }),
+    };
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+});
+
+afterAll(() => {
   nlm.stop();
-  await mf.dispose();
 });
 
 async function seedKeyed(username: string, role: "admin" | "member", key: string): Promise<number> {
@@ -78,7 +90,7 @@ let adminId: number;
 beforeEach(async () => {
   counter += 1;
   if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-  db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(db, migrationFiles());
   adminId = await seedKeyed("meshadmin", "admin", ADMIN_KEY);
   await seedKeyed("meshmember", "member", MEMBER_KEY);
