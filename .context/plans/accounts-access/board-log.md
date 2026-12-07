@@ -12,6 +12,7 @@ The manager reads the newest rows through `status`, never the whole file.
 |---|---|---|---|
 | 2026-12-07T12:20-08:00 | Q13 attestation gate approved by owner in session 2026-12-07 | owner |  |
 | 2026-12-07T12:21-08:00 | owner: merge docs#172 now, ahead of the release (2026-12-07) | owner |  |
+| 2026-12-07T13:32-08:00 | fold G4a and G5a into milestone 0.10.73 (next release); numbers 0.10.77/0.10.78 skipped and closed; #941 to 0.10.80; epic titles say 0.10.73 | owner |  |
 
 ## Log
 
