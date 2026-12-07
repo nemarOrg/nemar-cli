@@ -309,7 +309,7 @@ pipelineCommand
       },
     ) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (!RECIPE_RE.test(recipe)) {
         failMessage(`"${recipe}" is not a recipe name.`, { json, answered: true });
         return;
@@ -420,7 +420,7 @@ pipelineCommand
       json?: boolean;
     }) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (o.recipe !== undefined && !RECIPE_RE.test(o.recipe)) {
         failMessage(`"${o.recipe}" is not a recipe name.`, { json, answered: true });
         return;
@@ -632,7 +632,7 @@ pipelineCommand
       json?: boolean;
     }) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       const refuse = (message: string) => failMessage(message, { json, answered: true });
       if (o.state !== undefined || o.before !== undefined) {
         refuse(
@@ -758,7 +758,7 @@ pipelineCommand
   .addHelpText("after", FAILURES_HELP)
   .action(async (stamp: string, o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     // The route's own bound: a whole number of up to 16 digits that is a safe integer.
     const id = COMPUTE_PIPELINE_STAMP_ID_RE.test(stamp) ? Number(stamp) : Number.NaN;
     if (!Number.isSafeInteger(id)) {
@@ -850,7 +850,7 @@ pipelineCommand
   .addHelpText("after", QUALITY_HELP)
   .action(async (stamp: string, o: { after?: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const id = COMPUTE_PIPELINE_STAMP_ID_RE.test(stamp) ? Number(stamp) : Number.NaN;
     if (!Number.isSafeInteger(id)) {
       failMessage("<stamp-id> is a whole number from 1 (the run column of pipeline status).", {

@@ -169,7 +169,8 @@ describe("nemar auth mail", () => {
     try {
       const result = await runCli(["auth", "mail"], standIn.url);
       expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
+      expect(result.stdout).toBe("");
       expect(standIn.requests).toEqual([]);
     } finally {
       standIn.stop();

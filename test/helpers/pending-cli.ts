@@ -29,6 +29,7 @@ import { SUBMISSION_POLICY_URL } from "../../backend/src/services/submission-min
 import { OWNER_NAME_MISSING_MESSAGE } from "../../backend/src/services/uploader-identity";
 import { describeScreen } from "../../shared/identifier-screen-report";
 import { ciPendingHint } from "../../src/lib/publish-pending";
+import { assertLoopbackApi } from "./loopback-api";
 
 export { OWNER_NAME_MISSING_MESSAGE, SUBMISSION_POLICY_URL };
 
@@ -277,6 +278,7 @@ export async function spawnBun(
   if (opts.color) env.FORCE_COLOR = "1";
   else env.NO_COLOR = "1";
   Object.assign(env, opts.env);
+  assertLoopbackApi(env, "spawnBun");
   const proc = spawn({
     cmd,
     cwd: REPO_ROOT,

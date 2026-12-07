@@ -685,3 +685,143 @@ describe("the ACCESS reporter refuses outside exact production (#2013)", () => {
     expect(p.touched()).toBe(true);
   });
 });
+
+describe("the collaborator reconcile refuses outside exact production (#2196)", () => {
+  // The job reads repositories of the nemarDatasets organization, which production and development
+  // share, for collaborator rows of real people in the development database. It tests `ENVIRONMENT`
+  // for the exact string `production`, so an unset or misspelled binding leaves it off. A D1 that
+  // throws on first use proves nothing was read or written, and a fetch that throws proves GitHub
+  // was not asked.
+  const untouched = () => {
+    let touched = false;
+    const db = {
+      prepare() {
+        touched = true;
+        throw new Error("reached-d1");
+      },
+      batch() {
+        touched = true;
+        throw new Error("reached-d1");
+      },
+    } as unknown as D1Database;
+    return { db, touched: () => touched };
+  };
+
+  for (const environment of [
+    "development",
+    "staging",
+    "test",
+    "",
+    undefined,
+    "prod",
+    "Production",
+    " production",
+  ]) {
+    test(`ENVIRONMENT=${JSON.stringify(environment)}: it is skipped with D1 and the network untouched`, async () => {
+      const { runCollaboratorReconcile } = await import("../src/services/collaborator-reconcile");
+      const p = untouched();
+      const realFetch = globalThis.fetch;
+      let fetched = 0;
+      globalThis.fetch = (() => {
+        fetched++;
+        throw new Error("reached-the-network");
+      }) as unknown as typeof fetch;
+      try {
+        const e = {
+          ENVIRONMENT: environment,
+          DB: p.db,
+          GITHUB_ADMIN_PAT: "cron-dev-safety-token",
+        } as unknown as Bindings;
+        expect(await runCollaboratorReconcile(e)).toMatchObject({ status: "skipped" });
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+      expect(p.touched()).toBe(false);
+      expect(fetched).toBe(0);
+    });
+  }
+
+  test("in production it reaches D1, so the probe above is not vacuous", async () => {
+    const { runCollaboratorReconcile } = await import("../src/services/collaborator-reconcile");
+    const db = realD1(freshDb());
+    expect(
+      await runCollaboratorReconcile({ ENVIRONMENT: "production", DB: db } as unknown as Bindings),
+    ).toMatchObject({ status: "ok", datasets: 0 });
+    const p = untouched();
+    await runCollaboratorReconcile({
+      ENVIRONMENT: "production",
+      DB: p.db,
+    } as unknown as Bindings).catch(() => {});
+    expect(p.touched()).toBe(true);
+  });
+});
+
+describe("the owed GitHub removals refuse outside exact production (#2196)", () => {
+  // The job removes collaborators and deletes invitations on repositories of the nemarDatasets
+  // organization, which production and development share, from records about real people in the
+  // development database. It tests `ENVIRONMENT` for the exact string `production`, so an unset or
+  // misspelled binding leaves it off. A D1 that throws on first use proves nothing was read or
+  // written, and a fetch that throws proves GitHub was not asked.
+  const untouched = () => {
+    let touched = false;
+    const db = {
+      prepare() {
+        touched = true;
+        throw new Error("reached-d1");
+      },
+      batch() {
+        touched = true;
+        throw new Error("reached-d1");
+      },
+    } as unknown as D1Database;
+    return { db, touched: () => touched };
+  };
+
+  for (const environment of [
+    "development",
+    "staging",
+    "test",
+    "",
+    undefined,
+    "prod",
+    "Production",
+    " production",
+  ]) {
+    test(`ENVIRONMENT=${JSON.stringify(environment)}: it is skipped with D1 and the network untouched`, async () => {
+      const { performOwedGithubRemovals } = await import("../src/services/github-removals-owed");
+      const p = untouched();
+      const realFetch = globalThis.fetch;
+      let fetched = 0;
+      globalThis.fetch = (() => {
+        fetched++;
+        throw new Error("reached-the-network");
+      }) as unknown as typeof fetch;
+      try {
+        const e = {
+          ENVIRONMENT: environment,
+          DB: p.db,
+          GITHUB_ADMIN_PAT: "cron-dev-safety-token",
+        } as unknown as Bindings;
+        expect(await performOwedGithubRemovals(e)).toMatchObject({ skipped: true, examined: 0 });
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+      expect(p.touched()).toBe(false);
+      expect(fetched).toBe(0);
+    });
+  }
+
+  test("in production it reaches D1, so the probe above is not vacuous", async () => {
+    const { performOwedGithubRemovals } = await import("../src/services/github-removals-owed");
+    const db = realD1(freshDb());
+    expect(
+      await performOwedGithubRemovals({ ENVIRONMENT: "production", DB: db } as unknown as Bindings),
+    ).toMatchObject({ skipped: false, examined: 0 });
+    const p = untouched();
+    await performOwedGithubRemovals({
+      ENVIRONMENT: "production",
+      DB: p.db,
+    } as unknown as Bindings).catch(() => {});
+    expect(p.touched()).toBe(true);
+  });
+});

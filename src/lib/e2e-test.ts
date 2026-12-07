@@ -18,12 +18,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resetTestDataset } from "./api/admin.js";
 import { requestUploadCredentials } from "./api/data.js";
-import {
-  cloneDataset,
-  pushAnnexBranchToGitHub,
-  pushToGitHub,
-  saveDataset,
-} from "./git-annex/clone-push.js";
+import { cloneDataset, pushToGitHub, saveDataset } from "./git-annex/clone-push.js";
 import { configureGitHubRemote } from "./git-annex/github.js";
 import { configureLargefiles, gitAnnexAdd, initDataset } from "./git-annex/init.js";
 import {
@@ -246,8 +241,9 @@ export async function runE2ETest(options: {
           expectedRemotes: expectedNemarS3(ctx),
         });
         assertOk(pushResult, "pushToGitHub");
+        // Main pushed, git-annex branch refused: the fresh clone that follows could not get the data.
         if (pushResult.warning) {
-          log(ctx, `Warning: ${pushResult.warning}`);
+          throw new Error(`pushToGitHub: ${pushResult.warning}`);
         }
         log(ctx, "Pushed to GitHub (main + git-annex branches)");
       },
@@ -355,10 +351,9 @@ export async function runE2ETest(options: {
           expectedRemotes: expectedNemarS3(ctx),
         });
         assertOk(pushResult, "pushToGitHub (update branch)");
-
-        const annexPush = await pushAnnexBranchToGitHub(cloneDir, "origin");
-        if (!annexPush.success) {
-          throw new Error(`Failed to push git-annex branch: ${annexPush.error}`);
+        // pushToGitHub pushes the git-annex branch itself; its warning says that push was refused.
+        if (pushResult.warning) {
+          throw new Error(`pushToGitHub (update branch): ${pushResult.warning}`);
         }
 
         log(ctx, `Update pushed to branch: ${branchName}`);

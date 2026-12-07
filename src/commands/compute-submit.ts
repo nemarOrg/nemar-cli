@@ -365,7 +365,7 @@ export const submitCommand = new Command("submit")
         printDryRun(prepared, json);
         return;
       }
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       await send(prepared, o, json);
     },
   );

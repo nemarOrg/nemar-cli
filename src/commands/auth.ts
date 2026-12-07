@@ -44,6 +44,7 @@ import {
   printProfileGaps,
   signupAffiliationStep,
 } from "../lib/account-gaps.js";
+import { requireSignedIn } from "../lib/admin-command.js";
 import {
   type ProfilePatchRequest,
   type UploadAccessRequestResponse,
@@ -397,9 +398,39 @@ async function writeSignedInAccount(
   });
 }
 
+/**
+ * The browser half is where an account with no ORCID sign-in record is recovered (#2691): the
+ * sign-in page offers a code, and the terminal can only point at that, or at a machine that still
+ * holds this account's key. `login` and `signup` print it once, after the URL and code, never per
+ * poll.
+ */
+const RECOVERY_WAITING_LINES = [
+  `${accountCopy("cli.claim.page_offer_hint")} ${accountCopy("cli.claim.key_holder_hint")}`,
+] as const;
+
+/**
+ * After a device code that simply ran out or was declined on the authorize page, the browser may
+ * have been unable to finish a recovery: name the ladder (the key holder's command, the sign-in
+ * page's code offer, then support). Gated on the refusal code, never on the RFC 8628 `error` alone:
+ * `access_denied` also carries account-level refusals (`account_pending`, `too_many_keys`, ...)
+ * whose own sentence is the whole answer, and a body with no known reason says nothing either way.
+ */
+function printRecoveryLadder(outcome: Exclude<DeviceLoginOutcome, { kind: "success" }>): void {
+  if (outcome.kind !== "expired" && outcome.kind !== "denied") return;
+  if (outcome.reason !== "device_code_expired" && outcome.reason !== "device_code_denied") return;
+  console.log();
+  for (const key of [
+    "cli.claim.key_holder_hint",
+    "cli.claim.page_offer_hint",
+    "claim.contact_support",
+  ] as const) {
+    console.log(chalk.dim(`  ${accountCopy(key)}`));
+  }
+}
+
 /** Print a non-success device-flow outcome and set the exit code (130 for a
  *  cancel, 1 for anything else). `login` and `signup` both funnel through
- *  this so a failure reads identically. */
+ *  this so a failure reads identically, recovery ladder included. */
 function printDeviceOutcomeFailure(
   outcome: Exclude<DeviceLoginOutcome, { kind: "success" }>,
 ): void {
@@ -411,6 +442,7 @@ function printDeviceOutcomeFailure(
   // `nemar auth login` again for a new one"), not a crash, so the exit hook's "attach the log to a
   // new issue" nudge would only read as if the timeout were a bug (#1299).
   if (outcome.kind === "expired" || outcome.kind === "denied") markReportedExit();
+  printRecoveryLadder(outcome);
   process.exitCode = exitCode;
 }
 
@@ -528,7 +560,10 @@ export async function loginAction(
     return;
   }
 
-  const outcome = await runDeviceLogin({ open: options.open });
+  const outcome = await runDeviceLogin({
+    open: options.open,
+    afterPrompt: RECOVERY_WAITING_LINES,
+  });
   if (outcome.kind === "success") {
     await writeSignedInAccount(
       outcome.user,
@@ -583,7 +618,11 @@ async function loginWithPastedKey(apiKey: string, oldKeyKnownDead: boolean): Pro
 
 const loginCmd = authCommand
   .command("login")
-  .description("Sign in with your browser (opens NEMAR's device sign-in page)")
+  .summary("Sign in with your browser (opens NEMAR's device sign-in page)")
+  // The own-help description also names the key holder's way to add an ORCID sign-in (#2691).
+  .description(
+    `Sign in with your browser (opens NEMAR's device sign-in page)\n\n  ${accountCopy("cli.claim.help_orcid_link")}`,
+  )
   .option("-k, --key <key>", "Paste an existing API key instead (alternative: NEMAR_API_KEY)")
   .option("--no-open", "Print the sign-in link instead of trying to open a browser")
   .option(YES_OPTION, YES_DESCRIPTION)
@@ -822,7 +861,10 @@ export async function signupAction(
   // users (especially on Windows) learn what to install before they get there.
   await warnMissingPrerequisites();
 
-  const outcome = await runDeviceLogin({ open: options.open });
+  const outcome = await runDeviceLogin({
+    open: options.open,
+    afterPrompt: RECOVERY_WAITING_LINES,
+  });
   if (outcome.kind !== "success") {
     printDeviceOutcomeFailure(outcome);
     return;
@@ -1404,13 +1446,8 @@ authCommand
 
 /** Exported setup-ssh action handler for use in root-level shortcuts */
 export async function setupSSHAction(options: { force?: boolean }): Promise<void> {
-  // Check authentication
-  if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' first to authenticate");
-    return;
-  }
+  // Nothing can be set up for nobody: say so and exit 1.
+  if (!requireSignedIn()) return;
 
   const config = getConfig();
 
@@ -1783,13 +1820,7 @@ const requestUploadAccessCmd = authCommand
     // 401: this is an action, not a query, so it exits non-zero, and a script
     // must not see "Submitting upload access request..." for a request that was
     // never going to be sent.
-    if (!isAuthenticated()) {
-      console.log(chalk.yellow("Not authenticated"));
-      console.log();
-      console.log("  Run 'nemar auth login' to authenticate");
-      process.exitCode = 1;
-      return;
-    }
+    if (!requireSignedIn()) return;
 
     let why = (options.why ?? "").trim();
     if (!why) {
@@ -1855,13 +1886,7 @@ export function formatKeyRow(key: ApiKeySummary): string {
 
 /** `nemar auth keys` (also the group's default action -- no subcommand). */
 export async function keysListAction(): Promise<void> {
-  if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
-    process.exitCode = 1;
-    return;
-  }
+  if (!requireSignedIn()) return;
   const spinner = ora("Fetching keys...").start();
   try {
     const { keys } = await listApiKeys();
@@ -1879,13 +1904,7 @@ export async function keysListAction(): Promise<void> {
 /** `nemar auth keys create <name>`: the paste-key fallback for a machine
  *  that cannot run the device flow's browser half. */
 export async function keysCreateAction(name: string): Promise<void> {
-  if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
-    process.exitCode = 1;
-    return;
-  }
+  if (!requireSignedIn()) return;
   const spinner = ora(`Creating key "${name}"...`).start();
   try {
     const result = await createApiKey(name);
@@ -1919,13 +1938,7 @@ export function parseKeyRevokeTarget(raw: string): KeyRevokeTarget {
 
 /** `nemar auth keys revoke <id|current>`. */
 export async function keysRevokeAction(target: KeyRevokeTarget): Promise<void> {
-  if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
-    process.exitCode = 1;
-    return;
-  }
+  if (!requireSignedIn()) return;
   const spinner = ora(
     target === "current" ? "Revoking this machine's key..." : `Revoking key ${target}...`,
   ).start();
@@ -2162,9 +2175,10 @@ function verifiedMark(flag: boolean | undefined): string {
  */
 export async function profileAction(): Promise<void> {
   if (!isAuthenticated()) {
-    console.log(chalk.yellow("Not authenticated"));
-    console.log();
-    console.log("  Run 'nemar auth login' to authenticate");
+    // Standard error, like every signed-out stop (#2968); the exit code stays 0.
+    console.error(chalk.yellow("Not authenticated"));
+    console.error();
+    console.error("  Run 'nemar auth login' to authenticate");
     return;
   }
 
@@ -2314,12 +2328,7 @@ const SETTINGS_HINT = "Also changeable in Settings on https://nemar.org/settings
  * profile` itself is a query and exits 0).
  */
 function requireAuthenticatedForChange(): boolean {
-  if (isAuthenticated()) return true;
-  console.log(chalk.yellow("Not authenticated"));
-  console.log();
-  console.log("  Run 'nemar auth login' to authenticate");
-  process.exitCode = 1;
-  return false;
+  return requireSignedIn();
 }
 
 /**

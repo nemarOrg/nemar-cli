@@ -25,9 +25,13 @@ export interface S3RemoteConfig {
   partsize?: string;
   /**
    * TEST ONLY: the URL of a local S3 stand-in the remote is pointed at (`host`, `port`,
-   * `protocol`, `requeststyle=path`). Never read from the environment, and never set by a
-   * production caller: where dataset content goes is decided by the code, not by a variable a
-   * user's or CI's shell may carry (`AWS_ENDPOINT_URL_S3` is ignored here, #2675).
+   * `protocol`, `requeststyle=path`). Where dataset content goes is decided by the code, not by a
+   * variable a user's or CI's shell may carry (`AWS_ENDPOINT_URL_S3` is ignored here, #2675): a
+   * production caller sets this only from {@link loopbackTestEndpoint}, which honors
+   * `NEMAR_TEST_S3_ENDPOINT` when it names a loopback host and ignores it otherwise. Every other
+   * reader of that variable (the vouching rule's `s3Endpoint`, `readBucketAnnexUuid` and the size
+   * check's listing) takes it through the same function, so neither content nor a signed request
+   * goes anywhere but Amazon or a stand-in on this machine.
    */
   testEndpoint?: string;
 }
@@ -114,6 +118,58 @@ export function buildS3RemoteArgs(config: S3RemoteConfig): string[] {
     params.push(`publicurl=${config.publicUrl}`);
   }
   return params;
+}
+
+/** The variable that names a local S3 stand-in for a test. */
+export const TEST_S3_ENDPOINT_ENV = "NEMAR_TEST_S3_ENDPOINT";
+
+/** The hosts a test endpoint may name: this machine, and nothing that only starts like it. */
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+let warnedTestEndpoint = false;
+
+/** `console.warn`, once per process: every reader asks, and one warning says it all. */
+function warnOnce(line: string): void {
+  if (warnedTestEndpoint) return;
+  warnedTestEndpoint = true;
+  console.warn(line);
+}
+
+/**
+ * The test endpoint, the one way the CLI reads `NEMAR_TEST_S3_ENDPOINT`: for a remote a command
+ * sets up, for what NEMAR vouches for, for the marker read and for the size check's listing. The
+ * value is honored only when it parses as an http or https URL with no user name or password and a
+ * loopback host (`127.0.0.1`, `localhost`, `[::1]`), and returned as that URL's origin. Unset gives
+ * undefined, as in every real run. Any other value is ignored with a warning that names the
+ * variable, never its value, at most once per process (a caller's own `warn` hears every one), so
+ * a stray variable cannot send content or a signed request, or record a host in the git-annex
+ * branch every clone reads, anywhere but this machine.
+ */
+export function loopbackTestEndpoint(
+  raw: string | undefined = process.env[TEST_S3_ENDPOINT_ENV],
+  warn: (line: string) => void = warnOnce,
+): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  let url: URL | null = null;
+  try {
+    url = new URL(value);
+  } catch {
+    url = null;
+  }
+  if (
+    url &&
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    url.username === "" &&
+    url.password === "" &&
+    LOOPBACK_HOSTS.has(url.hostname)
+  ) {
+    return url.origin;
+  }
+  warn(
+    `Warning: ${TEST_S3_ENDPOINT_ENV} is set but does not name a loopback http(s) endpoint; it is ignored.`,
+  );
+  return undefined;
 }
 
 /**
@@ -755,6 +811,25 @@ function markerCredentials(
 }
 
 /**
+ * The URL a bucket's requests go to, with no trailing slash: the test stand-in path-style when
+ * `testEndpoint` is set (a trailing slash dropped), else AWS's virtual host
+ * (`<bucket>.s3.<region>.amazonaws.com`), or path-style for a name with a dot, which a virtual
+ * host's certificate does not cover. Pure.
+ */
+export function bucketBaseUrl(args: {
+  bucket: string;
+  region: string;
+  testEndpoint?: string;
+}): string {
+  const { bucket, region, testEndpoint } = args;
+  return testEndpoint
+    ? `${testEndpoint.replace(/\/+$/, "")}/${encodeURIComponent(bucket)}`
+    : bucket.includes(".")
+      ? `https://s3.${region}.amazonaws.com/${encodeURIComponent(bucket)}`
+      : `https://${bucket}.s3.${region}.amazonaws.com`;
+}
+
+/**
  * Where the annex-uuid marker of `prefix` in `bucket` is read: its key, the listing that tells
  * whether it is there, and the object itself. The bucket is the test stand-in path-style when
  * `testEndpoint` is set (a trailing slash dropped), else AWS's virtual host
@@ -769,13 +844,8 @@ export function bucketMarkerUrls(args: {
   region: string;
   testEndpoint?: string;
 }): { key: string; list: string; object: string } {
-  const { bucket, region, testEndpoint } = args;
   const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
-  const bucketUrl = testEndpoint
-    ? `${testEndpoint.replace(/\/+$/, "")}/${encodeURIComponent(bucket)}`
-    : bucket.includes(".")
-      ? `https://s3.${region}.amazonaws.com/${encodeURIComponent(bucket)}`
-      : `https://${bucket}.s3.${region}.amazonaws.com`;
+  const bucketUrl = bucketBaseUrl(args);
   const query = new URLSearchParams({ "list-type": "2", prefix: key, "max-keys": "1" });
   return {
     key,
@@ -785,7 +855,7 @@ export function bucketMarkerUrls(args: {
 }
 
 /** XML text as S3 escapes it, back to the characters. */
-function xmlText(s: string): string {
+export function xmlText(s: string): string {
   return s
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -799,14 +869,16 @@ function xmlText(s: string): string {
  * (no answer within `timeoutMs`, a network failure, a redirect, a status other than 2xx with S3's
  * error code when it sent one, or a body over the cap). A redirect is never followed, so the signed
  * headers go to no other host; it is answered at once, naming its status and, when S3 says so, the
- * bucket's region. Never retried and never throws.
+ * bucket's region. Never retried and never throws. A failure that had an HTTP answer carries its
+ * `status`; one without (no answer, a network failure) carries none, which is how a caller tells
+ * an answer from the lack of one.
  */
-async function signedGet(
+export async function signedGet(
   client: AwsClient,
   url: string,
   maxBytes: number,
   timeoutMs: number,
-): Promise<{ status: number; body: string } | { error: string }> {
+): Promise<{ status: number; body: string } | { error: string; status?: number }> {
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     const res = await fetch(await client.sign(url, { method: "GET", signal, redirect: "manual" }));
@@ -815,6 +887,7 @@ async function signedGet(
       const region = res.headers.get("x-amz-bucket-region");
       return {
         error: `HTTP ${res.status}, a redirect, not followed${region ? ` (the bucket is in ${region})` : ""}`,
+        status: res.status,
       };
     }
     const reader = res.body?.getReader();
@@ -835,9 +908,9 @@ async function signedGet(
     const body = new TextDecoder().decode(Buffer.concat(chunks));
     if (!res.ok) {
       const code = /<Code>([^<]{1,100})<\/Code>/.exec(body)?.[1];
-      return { error: `HTTP ${res.status}${code ? ` ${code}` : ""}` };
+      return { error: `HTTP ${res.status}${code ? ` ${code}` : ""}`, status: res.status };
     }
-    if (over) return { error: `the answer is larger than ${maxBytes} bytes` };
+    if (over) return { error: `the answer is larger than ${maxBytes} bytes`, status: res.status };
     return { status: res.status, body };
   } catch (err) {
     if (signal.aborted) return { error: `no answer within ${timeoutMs} ms` };
@@ -854,8 +927,9 @@ async function signedGet(
  *
  * The CLI makes both requests itself, signed with Signature Version 4 (`aws4fetch`), so no `aws`
  * CLI is needed (owner, 2026-12-03). `env` carries the credentials (see `markerCredentials`) and,
- * for a test, `NEMAR_TEST_S3_ENDPOINT`. Each request is bounded by `timeoutMs` (default 30
- * seconds) and a body cap, and is never retried or redirected.
+ * for a test, `NEMAR_TEST_S3_ENDPOINT`, honored only as {@link loopbackTestEndpoint} honors it.
+ * Each request is bounded by `timeoutMs` (default 30 seconds) and a body cap, and is never retried
+ * or redirected.
  */
 export async function readBucketAnnexUuid(args: {
   bucket: string;
@@ -865,9 +939,11 @@ export async function readBucketAnnexUuid(args: {
   /** Per request; a test shortens it. */
   timeoutMs?: number;
 }): Promise<{ uuid: string | null } | { error: string }> {
-  // Never an endpoint a user's or CI's shell carries (AWS_ENDPOINT_URL*): only a test's stand-in,
-  // named in NEMAR_TEST_S3_ENDPOINT (#2675).
-  const testEndpoint = args.env?.NEMAR_TEST_S3_ENDPOINT ?? process.env.NEMAR_TEST_S3_ENDPOINT;
+  // Never an endpoint a user's or CI's shell carries (AWS_ENDPOINT_URL*): only a test's stand-in
+  // on this machine, named in NEMAR_TEST_S3_ENDPOINT (#2675).
+  const testEndpoint = loopbackTestEndpoint(
+    args.env?.[TEST_S3_ENDPOINT_ENV] ?? process.env[TEST_S3_ENDPOINT_ENV],
+  );
   const urls = bucketMarkerUrls({ ...args, testEndpoint });
   const key = urls.key;
   const uuidObject = `s3://${args.bucket}/${key}`;

@@ -26,6 +26,8 @@ import {
 import { FAIL, ok } from "../src/lib/upload/types";
 import {
   annexedSet,
+  directoryInventory,
+  directoryPlace,
   initDirectoryRemote,
   makeScratch,
   newDatasetRepo,
@@ -99,7 +101,11 @@ const transfer = (
   targets: Target[],
   progress = initUploadProgress(dir, "nm000996", targets),
   openRemote: Parameters<typeof transferAnnexedData>[0]["openRemote"] = async () =>
-    ok({ remoteIdentity: `directory:${dir}:${REMOTE}` }),
+    ok({
+      remoteIdentity: `directory:${dir}:${REMOTE}`,
+      inventory: directoryInventory(dir, REMOTE),
+      checkPlace: directoryPlace(dir, REMOTE),
+    }),
 ) =>
   captured(() =>
     transferAnnexedData({
@@ -211,7 +217,12 @@ describe("local annex workers stay separate from S3 copy workers", () => {
     try {
       const { value } = await captured(() =>
         uploadDataToS3(dir, { jobs: "2", annexJobs: "8" }, targets, targets, null, INFO, {
-          openRemote: async () => ok({ remoteIdentity: `directory:${dir}:${REMOTE}` }),
+          openRemote: async () =>
+            ok({
+              remoteIdentity: `directory:${dir}:${REMOTE}`,
+              inventory: directoryInventory(dir, REMOTE),
+              checkPlace: directoryPlace(dir, REMOTE),
+            }),
         }),
       );
       status = value.status;
@@ -243,7 +254,11 @@ describe("local annex workers stay separate from S3 copy workers", () => {
         uploadDataToS3(dir, { jobs: "2", annexJobs: "8" }, targets, targets, null, INFO, {
           openRemote: async () => {
             rmSync(join(dir, ".gitattributes"));
-            return ok({ remoteIdentity: `directory:${dir}:${REMOTE}` });
+            return ok({
+              remoteIdentity: `directory:${dir}:${REMOTE}`,
+              inventory: directoryInventory(dir, REMOTE),
+              checkPlace: directoryPlace(dir, REMOTE),
+            });
           },
         }),
       );
@@ -317,7 +332,11 @@ describe("the remote's configuration", () => {
         uploadDataToS3(dir, { jobs: "2" }, [], [], null, INFO, {
           openRemote: async () => {
             opened = true;
-            return ok({ remoteIdentity: `directory:${dir}:${REMOTE}` });
+            return ok({
+              remoteIdentity: `directory:${dir}:${REMOTE}`,
+              inventory: directoryInventory(dir, REMOTE),
+              checkPlace: directoryPlace(dir, REMOTE),
+            });
           },
         }),
       );
@@ -356,7 +375,11 @@ describe("the remote's configuration", () => {
       uploadDataToS3(dir, { jobs: "2" }, files, [], progress, INFO, {
         openRemote: async () => {
           const store = await initDirectoryRemote(scratch.root, dir, REMOTE);
-          return ok({ remoteIdentity: `directory:${store}` });
+          return ok({
+            remoteIdentity: `directory:${store}`,
+            inventory: directoryInventory(dir, REMOTE),
+            checkPlace: directoryPlace(dir, REMOTE),
+          });
         },
       }),
     );
@@ -433,7 +456,7 @@ describe("file names that are printed", () => {
     const { dir, targets } = await stranded("get-hint-many", ["a.edf", "b.edf"]);
     const { text } = await transfer(dir, targets);
     expect(text).toContain(
-      "2 of them have no content in this repository, so they cannot be uploaded from here",
+      "2 of the missing files have no content in this repository, so they cannot be uploaded from here",
     );
     expect(text).toContain("Fetch them with `git annex get --not --in nemar-s3`, then re-run");
     // And that command, run for real, selects those two files and no other. Nothing can be
@@ -455,7 +478,7 @@ describe("file names that are printed", () => {
     const { dir, targets } = await stranded("get-hint-one", ["it's a file.edf"]);
     const { text } = await transfer(dir, targets);
     expect(text).toContain(
-      "1 of them has no content in this repository, so it cannot be uploaded from here",
+      "1 of the missing files has no content in this repository, so it cannot be uploaded from here",
     );
     expect(text).toContain("Fetch it with `git annex get -- 'it'\\''s a file.edf'`, then re-run");
   });
@@ -480,8 +503,9 @@ describe("file names that are printed", () => {
 });
 
 describe("what the step says while it works", () => {
-  test("one recorded file is checked with a spinner that counts it correctly", async () => {
-    // Guards the wording for a single file: "1 data file", not "1 data files" or "are".
+  test("one recorded file is confirmed by the listing in words that count it correctly", async () => {
+    // Guards the wording for a single file: "1 data file", not "1 data files" or "are", and
+    // that the remote is not asked about it file by file.
     const { dir, targets } = await dataset("one-file", { "a.edf": 3_000 });
     expect(
       (
@@ -496,8 +520,11 @@ describe("what the step says while it works", () => {
     const { value, text } = await transfer(dir, targets);
 
     expect(value.status).toBe("ok");
-    expect(text).toContain("Checking the S3 remote for 1 data file...");
+    expect(text).toContain(
+      "The listing of the S3 remote covered 1 object; it confirmed the 1 data file already recorded there, with no request per file.",
+    );
     expect(text).not.toContain("1 data file are");
+    expect(text).not.toContain("Checking the S3 remote");
   });
 
   test("with nothing annexed there is no spinner at all", async () => {
@@ -531,7 +558,10 @@ describe("credentials from an earlier run", () => {
     let presentWhenOpened: string[] = ["not opened"];
     const { value } = await transfer(dir, targets, undefined, async () => {
       presentWhenOpened = existsSync(credsDir) ? readdirSync(credsDir) : [];
-      return ok({});
+      return ok({
+        inventory: directoryInventory(dir, REMOTE),
+        checkPlace: directoryPlace(dir, REMOTE),
+      });
     });
 
     expect(value.status).toBe("ok");

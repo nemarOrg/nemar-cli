@@ -125,7 +125,8 @@ describe("nemar admin repull upstream-backfill: auth", () => {
     const server = startServer([{ body: batch() }]);
     try {
       const result = await runCli(["admin", "repull", "upstream-backfill"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
+      expect(result.stdout).toBe("");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();

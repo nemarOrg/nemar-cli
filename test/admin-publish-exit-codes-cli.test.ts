@@ -89,8 +89,8 @@ describe("not signed in", () => {
       const r = await h.cli(args, { signedOut: true });
       expect(r.exitCode).toBe(1);
       expect(output(r)).not.toContain(BUG_HINT);
-      expect(r.stdout).toContain("Error: Not authenticated");
-      expect(r.stdout).toContain("nemar auth login");
+      expect(r.stderr).toContain("Error: Not authenticated");
+      expect(r.stderr).toContain("nemar auth login");
       expect(h.requests).toEqual([]);
     });
   }

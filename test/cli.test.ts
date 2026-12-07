@@ -256,9 +256,10 @@ describe("CLI Admin Commands", () => {
     test("requires authentication", async () => {
       const ctx = createTestContext();
 
-      const { stdout, exitCode } = await runCli(["admin", "users"], ctx);
+      const { stdout, stderr, exitCode } = await runCli(["admin", "users"], ctx);
 
-      expect(stdout).toContain("Not authenticated");
+      expect(stderr).toContain("Not authenticated");
+      expect(stdout).toBe("");
     });
 
     test.skipIf(LIVE_TARGET_BLOCKED)("lists users when authenticated as admin", async () => {
@@ -675,10 +676,11 @@ describe("CLI Dataset Upload", () => {
   test("nemar dataset upload requires authentication", async () => {
     const ctx = createTestContext();
 
-    const { stdout, exitCode } = await runCli(["dataset", "upload", "/tmp/test"], ctx);
+    const { stdout, stderr, exitCode } = await runCli(["dataset", "upload", "/tmp/test"], ctx);
 
-    expect(stdout).toContain("Not authenticated");
-    expect(stdout).toContain("nemar auth login");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
+    expect(stderr).toContain("nemar auth login");
   });
 
   test("nemar dataset upload requires sandbox completion", async () => {
@@ -918,9 +920,10 @@ describe("CLI Dataset List", () => {
   test("nemar dataset list --mine requires authentication", async () => {
     const ctx = createTestContext();
 
-    const { stdout, exitCode } = await runCli(["dataset", "list", "--mine"], ctx);
+    const { stdout, stderr, exitCode } = await runCli(["dataset", "list", "--mine"], ctx);
 
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 });
 
@@ -941,9 +944,13 @@ describe("CLI Admin Revert", () => {
   test("nemar admin rework revert without auth shows error", async () => {
     const ctx = createTestContext();
 
-    const { stdout, exitCode } = await runCli(["admin", "rework", "revert", "nm000104"], ctx);
+    const { stdout, stderr, exitCode } = await runCli(
+      ["admin", "rework", "revert", "nm000104"],
+      ctx,
+    );
 
-    expect(stdout).toContain("Not authenticated");
+    expect(stderr).toContain("Not authenticated");
+    expect(stdout).toBe("");
   });
 
   test.skipIf(LIVE_TARGET_BLOCKED)(
@@ -992,9 +999,13 @@ describe("CLI Dataset Collaborator Commands", () => {
     test("requires authentication", async () => {
       const ctx = createTestContext();
 
-      const { stdout, exitCode } = await runCli(["dataset", "request-access", "nm000001"], ctx);
+      const { stdout, stderr, exitCode } = await runCli(
+        ["dataset", "request-access", "nm000001"],
+        ctx,
+      );
 
-      expect(stdout).toContain("Not authenticated");
+      expect(stderr).toContain("Not authenticated");
+      expect(stdout).toBe("");
     });
 
     test.skipIf(LIVE_TARGET_BLOCKED)("non-existent dataset shows error", async () => {
@@ -1045,9 +1056,10 @@ describe("CLI Dataset Collaborator Commands", () => {
     test("list requires authentication", async () => {
       const ctx = createTestContext();
 
-      const { stdout } = await runCli(["dataset", "access", "list", "nm000001"], ctx);
+      const { stdout, stderr } = await runCli(["dataset", "access", "list", "nm000001"], ctx);
 
-      expect(stdout).toContain("Not authenticated");
+      expect(stderr).toContain("Not authenticated");
+      expect(stdout).toBe("");
     });
 
     test("list rejects an invalid --status value before any network call", async () => {
@@ -1082,9 +1094,13 @@ describe("CLI Dataset Collaborator Commands", () => {
     test("requires authentication", async () => {
       const ctx = createTestContext();
 
-      const { stdout, exitCode } = await runCli(["dataset", "invite", "someuser", "nm000001"], ctx);
+      const { stdout, stderr, exitCode } = await runCli(
+        ["dataset", "invite", "someuser", "nm000001"],
+        ctx,
+      );
 
-      expect(stdout).toContain("Not authenticated");
+      expect(stderr).toContain("Not authenticated");
+      expect(stdout).toBe("");
     });
 
     test.skipIf(LIVE_TARGET_BLOCKED)("non-admin non-owner cannot invite", async () => {
@@ -1123,9 +1139,13 @@ describe("CLI Dataset Collaborator Commands", () => {
     test("requires authentication", async () => {
       const ctx = createTestContext();
 
-      const { stdout, exitCode } = await runCli(["dataset", "collaborators", "nm000001"], ctx);
+      const { stdout, stderr, exitCode } = await runCli(
+        ["dataset", "collaborators", "nm000001"],
+        ctx,
+      );
 
-      expect(stdout).toContain("Not authenticated");
+      expect(stderr).toContain("Not authenticated");
+      expect(stdout).toBe("");
     });
 
     test.skipIf(LIVE_TARGET_BLOCKED)("non-admin non-owner cannot list collaborators", async () => {

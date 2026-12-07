@@ -35,7 +35,7 @@ import {
   computeAccessNoticeProblem,
 } from "../../shared/contract/compute-access.js";
 import { formatSu } from "../../shared/contract/compute.js";
-import { failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
+import { failMessage, failWith, refuseNonPathStep, requireSignedIn } from "../lib/admin-command.js";
 import { decideComputeAccess, listComputeAccess } from "../lib/api/compute-access-admin.js";
 import { plain } from "../lib/terminal-text.js";
 
@@ -87,7 +87,7 @@ const listCommand = new Command("list")
   .addHelpText("after", LIST_HELP)
   .action(async (o: { state?: string; limit?: string; after?: string; json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (o.state !== undefined && !(LISTED_STATES as readonly string[]).includes(o.state)) {
       failMessage(`"${o.state}" is not a state to list (${LISTED_STATES.join(", ")}).`, {
         json,
@@ -249,7 +249,7 @@ function decisionCommand(decision: ComputeAccessDecision): Command {
         o: { id?: string; reason?: string; notice?: string; json?: boolean },
       ) => {
         const json = o.json === true;
-        if (!requireSignedIn(json)) return;
+        if (!requireSignedIn()) return;
         if ((username === undefined) === (o.id === undefined)) {
           failMessage("Name the account with exactly one of <username> and --id <n>.", {
             json,
@@ -268,6 +268,8 @@ function decisionCommand(decision: ComputeAccessDecision): Command {
           }
           target = { id: Number(o.id) };
         } else {
+          // A step of the request path: empty, `.` and `..` are refused before anything is sent.
+          if (!refuseNonPathStep(username as string, json)) return;
           target = { username: username as string };
         }
         if (o.reason !== undefined && [...o.reason].length > COMPUTE_ACCESS_REASON_MAX_CHARS) {

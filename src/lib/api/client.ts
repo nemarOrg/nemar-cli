@@ -13,6 +13,7 @@
 
 import type { ZodType } from "zod";
 import { ADMIN_USER_ERROR_CODES } from "../../../shared/contract/admin-user.js";
+import { COLLABORATOR_INVITE_REFUSAL_CODES } from "../../../shared/contract/collaborators.js";
 import { COMPUTE_ACCESS_ERROR_CODES } from "../../../shared/contract/compute-access.js";
 import {
   DEVICE_AUTH_REFUSAL_CODES,
@@ -34,7 +35,7 @@ import { getConfig } from "../config.js";
 import { isDebugEnabled, recordHttpExchange } from "../debug-log.js";
 import { printMaintenanceBanner } from "../maintenance-banner.js";
 import { version } from "../version.js";
-import { ApiError, MaintenanceError } from "./errors.js";
+import { ApiError, MaintenanceError, NotAuthenticatedError } from "./errors.js";
 
 const DEFAULT_API_URL = "https://api.nemar.org";
 
@@ -237,7 +238,7 @@ export async function request<T>(
   if (authenticated) {
     const config = getConfig();
     if (!config.apiKey && authenticated === true) {
-      throw new ApiError(401, "Not authenticated. Run 'nemar auth login' first.");
+      throw new NotAuthenticatedError("Not authenticated. Run 'nemar auth login' first.");
     }
     if (config.apiKey) {
       headers.Authorization = `Bearer ${config.apiKey}`;
@@ -466,8 +467,16 @@ export async function request<T>(
     // `field`, the sentence in `message`.
     const isMailPreferenceCode =
       typeof data.error === "string" && SELF_MAIL_PREFERENCE_ERROR_CODES.includes(data.error);
+    // The collaborator invite and approve refusals (#2196): the word is in `code`, the sentence in
+    // `message`, and `error` repeats the sentence for a CLI released before this rule. Keyed on
+    // `code` for that reason, and on `error` too because `user_no_github` has always put its word
+    // there.
+    const isCollaboratorInviteCode = [data.code, data.error].some(
+      (word) => typeof word === "string" && COLLABORATOR_INVITE_REFUSAL_CODES.includes(word),
+    );
     const prefersMessage =
       hasBlockReason ||
+      isCollaboratorInviteCode ||
       isMailPreferenceCode ||
       isPublicationRefusalCode ||
       isApprovalRefusalCode ||

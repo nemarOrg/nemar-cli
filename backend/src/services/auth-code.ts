@@ -27,19 +27,35 @@ export const PER_MINUTE_LIMIT = 1;
 export const PER_HOUR_LIMIT = 5;
 
 /**
+ * What an account-bound code was issued for (`auth_codes.purpose`, migration
+ * 0192). A code is valid only for its purpose: the lookup below matches on it,
+ * so one flow cannot redeem the other's code.
+ *
+ *   - `email_verify`: a web account proving its OWN address (ADR 0040 phase
+ *     2), issued by /email/verify/request or an ORCID sign-up, redeemed only by
+ *     /email/verify.
+ *   - `email_change`: the self-service email change (#911), issued by
+ *     /email/change/request for the address to move to, redeemed only by
+ *     /email/change/verify.
+ *
+ * Sign-in codes carry no purpose and no `user_id`; they stay separated by
+ * `user_id IS NULL` (SIGNIN_CODE_LOOKUP_SQL in routes/auth-web.ts).
+ */
+export type UserBoundCodePurpose = "email_verify" | "email_change";
+export const EMAIL_VERIFY_PURPOSE: UserBoundCodePurpose = "email_verify";
+export const EMAIL_CHANGE_PURPOSE: UserBoundCodePurpose = "email_change";
+
+/**
  * Atomic rate-limited INSERT for a code BOUND TO AN ACCOUNT (`user_id`, added
- * by migration 0066). Two flows use it and neither can redeem the other's
- * codes:
+ * by migration 0066) and to its purpose (`purpose`, 0192). Both account-bound
+ * flows use it, the email change and the email verification.
  *
- *   - the self-service email change (#911), whose target address is one with
- *     no users row, and
- *   - a web account verifying its OWN address (ADR 0040 phase 2).
- *
- * Those two populations are disjoint by construction, which is what makes one
- * statement safe for both: /email/change/{request,verify} refuse
- * `email === session email` outright, so a change code is never for the
- * account's own address, and a verification code is only ever for exactly
- * that address.
+ * The purpose is what keeps them apart. The address alone does not: a change
+ * code is never for the address the account holds when it is issued, and a
+ * verification code always is, but the account's address moves. A
+ * verification code for address A, issued before the account moved to B, is
+ * for an address the account no longer holds, which is exactly what a change
+ * code looks like (#2913).
  *
  * SELECT-then-INSERT had a race window where two concurrent requests both
  * passed the gate before either wrote a row; `INSERT … SELECT … WHERE (count
@@ -51,12 +67,16 @@ export const PER_HOUR_LIMIT = 5;
  * ACCOUNT's requests per hour across all addresses, so a single session
  * cannot cycle distinct targets to spray codes faster than the per-IP floor.
  *
- * Binds: email, code_hash, expires_at, user_id, email, PER_MINUTE_LIMIT,
- * email, PER_HOUR_LIMIT, user_id, PER_HOUR_LIMIT. Exported so the
- * rate-bucket and code-binding tests run the production SQL, not a copy.
+ * The buckets count codes of every purpose: they throttle mail to an address
+ * and requests by an account, whichever flow asks.
+ *
+ * Binds: email, code_hash, expires_at, user_id, purpose, email,
+ * PER_MINUTE_LIMIT, email, PER_HOUR_LIMIT, user_id, PER_HOUR_LIMIT. Exported
+ * so the rate-bucket and code-binding tests run the production SQL, not a
+ * copy.
  */
-export const USER_BOUND_CODE_INSERT_SQL = `INSERT INTO auth_codes (email, code_hash, expires_at, user_id)
-           SELECT ?, ?, ?, ?
+export const USER_BOUND_CODE_INSERT_SQL = `INSERT INTO auth_codes (email, code_hash, expires_at, user_id, purpose)
+           SELECT ?, ?, ?, ?, ?
            WHERE (SELECT COUNT(*) FROM auth_codes
                    WHERE email = ?
                      AND created_at > datetime('now','-1 minute')) < ?
@@ -68,11 +88,15 @@ export const USER_BOUND_CODE_INSERT_SQL = `INSERT INTO auth_codes (email, code_h
                      AND created_at > datetime('now','-1 hour')) < ?`;
 
 /** The account-bound code lookup: `user_id` = the redeeming session's user
- *  (0066), so the code must have been requested by the SAME account. A code
- *  read from a shared inbox by a different signed-in user finds no row here.
- *  Binds: email, user_id. */
+ *  (0066), so the code must have been requested by the SAME account, and
+ *  `purpose` = the redeeming flow's (0192), so it must have been requested FOR
+ *  this flow. A code read from a shared inbox by a different signed-in user
+ *  finds no row here, nor does a verification code presented to the change
+ *  route or a change code presented to the verify route. A code written before
+ *  0192 has a NULL purpose and is refused by both flows until it expires.
+ *  Binds: email, user_id, purpose. */
 export const USER_BOUND_CODE_LOOKUP_SQL = `SELECT id, code_hash, attempts FROM auth_codes
-            WHERE email = ? AND user_id = ?
+            WHERE email = ? AND user_id = ? AND purpose = ?
               AND used_at IS NULL AND expires_at > datetime('now')
             ORDER BY created_at DESC LIMIT 1`;
 

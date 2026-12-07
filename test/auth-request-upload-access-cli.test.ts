@@ -340,13 +340,13 @@ describe("nemar auth request-upload-access", () => {
       const result = await runCli(["auth", "request-upload-access", "--why", WHY], server.url);
       expect(result.exitCode).toBe(1);
       expect(server.bodies).toHaveLength(0);
-      // The command's own guidance, and NOT the client's generic 401 -- the
-      // check happens before the spinner starts, so a script never sees a
-      // request that was never going to be sent being "submitted".
-      expect(`${result.stdout}${result.stderr}`).toContain(
-        "Run 'nemar auth login' to authenticate",
-      );
-      expect(`${result.stdout}${result.stderr}`).not.toContain("Submitting upload access request");
+      // The CLI's one signed-out sentence, on standard error (#2923), and NOT the
+      // client's generic 401 -- the check happens before the spinner starts, so a
+      // script never sees a request that was never going to be sent being "submitted".
+      expect(result.stderr).toContain("Error: Not authenticated");
+      expect(result.stderr).toContain("Run 'nemar auth login' first");
+      expect(result.stdout).toBe("");
+      expect(result.stderr).not.toContain("Submitting upload access request");
     } finally {
       server.stop();
     }

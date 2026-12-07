@@ -162,7 +162,7 @@ describe("nemar admin import triage: auth", () => {
     const server = startCaptureServer(DRY_RUN);
     try {
       const result = await runCli(["admin", "import", "triage"], server.url);
-      expect(result.stdout).toContain("Not authenticated");
+      expect(result.stderr).toContain("Not authenticated");
       expect(server.requests.length).toBe(0);
     } finally {
       server.stop();

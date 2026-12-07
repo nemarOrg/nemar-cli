@@ -24,6 +24,7 @@ import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
 import { Hono } from "hono";
+import { IDENTITY_CONFLICT_MESSAGES } from "../../shared/contract/identity.js";
 import { userMeResponseSchema } from "../../shared/contract/user.js";
 import { authOrcidRoutes } from "../src/routes/auth-orcid";
 import { authWebRoutes } from "../src/routes/auth-web";
@@ -362,7 +363,7 @@ describe("POST /auth/email/change/* with a bearer token", () => {
     const body = (await res.json()) as { error: string; code: string; message: string };
     expect(body.error).toBe("email_in_use");
     expect(body.code).toBe("email_in_use");
-    expect(body.message).toContain("nemar.org/settings");
+    expect(body.message).toBe(IDENTITY_CONFLICT_MESSAGES.email_in_use);
     // Nothing was mailed and no code exists for the target.
     expect(
       db

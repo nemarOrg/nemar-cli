@@ -53,12 +53,15 @@ const GROUP_CAP = 12;
  * them, and a new one needs a line there before it is added here.
  * Measured when this test was written: `admin` itself has 14 (the fourteen groups of decision 1),
  * `mail` has 14 (support tickets, left unchanged by the restructure on the owner's answer of
- * 2026-11-22), and `users` and `dataset` sit exactly at 12. `admin` has 15 since `mesh` (the local
- * MeSH mirror) joined it as a group of its own, recorded in ADR 0135's index entry.
+ * 2026-11-22), and `dataset` sits exactly at 12. `admin` has 15 since `mesh` (the local MeSH
+ * mirror) joined it as a group of its own, recorded in ADR 0135's index entry. `users` has 14 since
+ * `collaborations` and `iam-cleanup` joined it, on the owner's decision of 2026-12-06 (ADR 0135's
+ * amendment of that date).
  */
 const OVER_CAP_ALLOWED: Readonly<Record<string, string>> = {
   "(admin)": "the fourteen top-level groups of decision 1, and mesh",
   mail: "support tickets, unchanged by the restructure",
+  users: "the account commands, with collaborations and iam-cleanup (owner, 2026-12-06)",
 };
 
 describe("the admin tree keeps the shape of ADR 0135", () => {

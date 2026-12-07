@@ -19,7 +19,11 @@ import { adminRoutes } from "../src/routes/admin";
 import { authRoutes } from "../src/routes/auth";
 import { authWebRoutes } from "../src/routes/auth-web";
 import { hashApiKey } from "../src/services/token";
-import { suggestUsername, validateUsernameFormat } from "../src/services/username";
+import {
+  RESERVED_USERNAMES,
+  suggestUsername,
+  validateUsernameFormat,
+} from "../src/services/username";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -172,5 +176,81 @@ describe("the reserved username prefix", () => {
     expect(body.reason).toContain("nmu_");
     const fine = await app.request("/auth/check-username?username=nemar_x", {}, env());
     expect(((await fine.json()) as { available: boolean }).available).toBe(true);
+  });
+});
+
+/**
+ * Whole names that are reserved because the admin API uses them as fixed path segments where a
+ * username goes: `GET /admin/users/duplicates` and `GET /admin/users/iam-cleanup` are registered
+ * ahead of `GET /admin/users/:username`, so an account with either name could not be looked up.
+ */
+describe("the reserved admin path names", () => {
+  const NAMES = ["duplicates", "iam-cleanup"];
+
+  test("the list is exactly the fixed one-segment GET paths under /admin/users/", () => {
+    const fixed = adminRoutes.routes
+      .filter((r) => r.method === "GET" && /^\/users\/[^/:*]+$/.test(r.path))
+      .map((r) => r.path.slice("/users/".length));
+    expect([...new Set(fixed)].sort()).toEqual([...RESERVED_USERNAMES].sort());
+    expect([...RESERVED_USERNAMES].sort()).toEqual(NAMES);
+  });
+
+  test("validateUsernameFormat refuses each in any case, and nothing near it", () => {
+    for (const name of [...NAMES, "Duplicates", "IAM-CLEANUP", "Iam-Cleanup"]) {
+      const refusal = validateUsernameFormat(name);
+      expect(refusal?.error, name).toBe("username_reserved");
+      expect(refusal?.message, name).toBe("That username is reserved; choose another");
+    }
+    for (const fine of [
+      "duplicate",
+      "duplicates2",
+      "iam_cleanup",
+      "iam-cleanups",
+      "my-iam-cleanup",
+    ]) {
+      expect(validateUsernameFormat(fine), fine).toBeNull();
+    }
+  });
+
+  test("no default username is a reserved name", () => {
+    expect(suggestUsername("D", "Uplicates")).toBeNull();
+    expect(suggestUsername("I", "Am-Cleanup")).toBeNull();
+    expect(suggestUsername("D", "Uplicate")).toBe("duplicate");
+  });
+
+  test("every route that accepts a username refuses them", async () => {
+    for (const name of NAMES) {
+      const self = await app.request(
+        "/auth/profile",
+        {
+          method: "PATCH",
+          headers: { Origin: APP, Cookie: personCookie, "content-type": "application/json" },
+          body: JSON.stringify({ username: name }),
+        },
+        env(),
+      );
+      expect(self.status).toBe(400);
+      expect(((await self.json()) as { error: string }).error).toBe("username_reserved");
+
+      const owner = await app.request(
+        `/admin/users/by-id/${personId}`,
+        {
+          method: "PATCH",
+          headers: { ...bearer(OWNER_KEY), "content-type": "application/json" },
+          body: JSON.stringify({ username: name }),
+        },
+        env(),
+      );
+      expect(owner.status).toBe(400);
+      expect(((await owner.json()) as { error: string }).error).toBe("username_reserved");
+
+      const check = await app.request(`/auth/check-username?username=${name}`, {}, env());
+      expect(await check.json()).toEqual({ available: false, reason: "That username is reserved" });
+    }
+    expect(
+      db
+        .query<{ username: string }, [number]>("SELECT username FROM users WHERE id = ?")
+        .get(personId)?.username,
+    ).toBe("reservedperson");
   });
 });

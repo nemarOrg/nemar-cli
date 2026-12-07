@@ -15,13 +15,31 @@ import {
   adminUserShowResponseSchema,
 } from "../../../shared/contract/admin-user.js";
 import {
+  type CollaboratorReconcileRequest,
+  type CollaboratorReconcileResponse,
+  collaboratorReconcileResponseSchema,
+} from "../../../shared/contract/collaborators.js";
+import {
+  type GithubRemovalStillOwed,
+  type RevokeAccessCounts,
+  githubRemovalStillOwedSchema,
+  revokeAccessCountsSchema,
+} from "../../../shared/contract/github-removals.js";
+import {
+  type IamCleanupListResponse,
+  type IamCleanupResolveResponse,
+  type IamCleanupRevokePending,
+  iamCleanupListResponseSchema,
+  iamCleanupResolveResponseSchema,
+  iamCleanupRevokePendingSchema,
+} from "../../../shared/contract/iam-cleanup.js";
+import {
   type AccountKind,
   type AdminUserListItem,
   type AdminUsersListResponse,
   type ApiKeyCreateResponse,
   type ApiKeyListResponse,
   type BackfillUsernameOutcome,
-  type BackfillVerifyOutcome,
   type ClearIdentityConflictResponse,
   type CommunityMailPreferences,
   type DuplicateReport,
@@ -86,6 +104,7 @@ import type {
   UpstreamFleetSummary,
   UpstreamStatusPage,
 } from "../../../shared/upstream-staleness.js";
+import { usernamePathStep } from "../username-arg.js";
 import { request } from "./client.js";
 import { ApiError } from "./errors.js";
 
@@ -208,7 +227,7 @@ export interface ApproveResponse {
  */
 export async function approveUser(username: string): Promise<ApproveResponse> {
   return request<ApproveResponse>(
-    `/admin/approve/${username}`,
+    `/admin/approve/${usernamePathStep(username)}`,
     {
       method: "POST",
     },
@@ -232,16 +251,90 @@ export async function approveUserById(id: number): Promise<ApproveResponse> {
 }
 
 /**
+ * The answer to a revoke. A 207 (the account IS revoked, and its IAM user could not be fully cleaned
+ * up) adds `iam_cleanup`, parsed with the contract's schema: its `pending_id` is the record listed by
+ * `GET /admin/users/iam-cleanup`. `iam_cleanup` is null when the answer carried one that does not
+ * parse, and absent when it carried none.
+ */
+export interface RevokeUserResponse {
+  message?: string;
+  warning?: string;
+  security_impact?: string;
+  iam_cleanup?: IamCleanupRevokePending | null;
+  /**
+   * The account was already revoked: this revoke ran what was left of the revocation (#2929) and
+   * `message` says what is true after it.
+   */
+  already_revoked?: boolean;
+  /**
+   * What a repeat found before it ran, and the rows it deleted. Each count field is absent when the
+   * answer has none, null when the server sent null (it could not count, or deleted nothing because
+   * the batch failed), and "unreadable" when what it sent does not parse.
+   */
+  remained?: RevokeAccessCounts | null | "unreadable";
+  removed?: RevokeAccessCounts | null | "unreadable";
+  /** What a failed revoke left recorded (the 500 of a failed dataset-grant batch). */
+  left?: RevokeAccessCounts | null | "unreadable";
+  /** Repositories still owed on GitHub. Absent when nothing is; null when present and unreadable. */
+  owed?: GithubRemovalStillOwed[] | null;
+  email_sent?: boolean;
+}
+
+/** Read a revoke's answer (a success or the body of a refusal); every structured field is parsed. */
+function readRevokeResponse(raw: Record<string, unknown>): RevokeUserResponse {
+  const text = (key: string) => (typeof raw[key] === "string" ? (raw[key] as string) : undefined);
+  const flag = (key: string) => (typeof raw[key] === "boolean" ? (raw[key] as boolean) : undefined);
+  const counts = (key: string) => {
+    if (raw[key] === undefined) return undefined;
+    if (raw[key] === null) return null;
+    const parsed = revokeAccessCountsSchema.safeParse(raw[key]);
+    return parsed.success ? parsed.data : ("unreadable" as const);
+  };
+  const res: RevokeUserResponse = {
+    message: text("message"),
+    warning: text("warning"),
+    security_impact: text("security_impact"),
+    already_revoked: flag("already_revoked"),
+    remained: counts("remained"),
+    removed: counts("removed"),
+    left: counts("left"),
+    email_sent: flag("email_sent"),
+  };
+  if (raw.owed !== undefined) {
+    const parsed = githubRemovalStillOwedSchema.array().safeParse(raw.owed);
+    res.owed = parsed.success ? parsed.data : null;
+  }
+  if (raw.iam_cleanup !== undefined) {
+    const parsed = iamCleanupRevokePendingSchema.safeParse(raw.iam_cleanup);
+    res.iam_cleanup = parsed.success ? parsed.data : null;
+  }
+  return res;
+}
+
+/**
+ * What a refused revoke's body says, when it says anything structured: the 500 of a failed
+ * dataset-grant batch names what is left and any IAM cleanup still pending. Null for any other
+ * error.
+ */
+export function readRevokeFailure(error: unknown): RevokeUserResponse | null {
+  if (!(error instanceof ApiError)) return null;
+  const body = error.rawBody;
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+  return readRevokeResponse(body as Record<string, unknown>);
+}
+
+/**
  * Revoke a user's access (admin only)
  */
-export async function revokeUser(username: string): Promise<{ message: string }> {
-  return request<{ message: string }>(
-    `/admin/revoke/${username}`,
+export async function revokeUser(username: string): Promise<RevokeUserResponse> {
+  const raw = await request<Record<string, unknown>>(
+    `/admin/revoke/${usernamePathStep(username)}`,
     {
       method: "POST",
     },
     true,
   );
+  return readRevokeResponse(raw);
 }
 
 /**
@@ -251,14 +344,15 @@ export async function revokeUser(username: string): Promise<{ message: string }>
  * one. Approval grants upload access to those accounts (ADR 0040), so revoke
  * has to be able to take it back from them.
  */
-export async function revokeUserById(id: number): Promise<{ message: string }> {
-  return request<{ message: string }>(
+export async function revokeUserById(id: number): Promise<RevokeUserResponse> {
+  const raw = await request<Record<string, unknown>>(
     `/admin/revoke/by-id/${id}`,
     {
       method: "POST",
     },
     true,
   );
+  return readRevokeResponse(raw);
 }
 
 /**
@@ -292,7 +386,7 @@ export async function changeUserRole(
   role: "owner" | "admin" | "member",
 ): Promise<ChangeRoleResponse> {
   return request<ChangeRoleResponse>(
-    `/admin/users/${username}/role`,
+    `/admin/users/${usernamePathStep(username)}/role`,
     {
       method: "POST",
       body: JSON.stringify({ role }),
@@ -315,7 +409,7 @@ export async function setAccountKind(
   kind: AccountKind,
 ): Promise<ChangeKindResponse> {
   return request<ChangeKindResponse>(
-    `/admin/users/${username}/kind`,
+    `/admin/users/${usernamePathStep(username)}/kind`,
     {
       method: "POST",
       body: JSON.stringify({ kind }),
@@ -341,11 +435,7 @@ export interface AdminUserDetail {
  *  404 for an unknown username, same as every other username-keyed admin
  *  route. */
 export async function getAdminUserByUsername(username: string): Promise<{ user: AdminUserDetail }> {
-  return request<{ user: AdminUserDetail }>(
-    `/admin/users/${encodeURIComponent(username)}`,
-    {},
-    true,
-  );
+  return request<{ user: AdminUserDetail }>(`/admin/users/${usernamePathStep(username)}`, {}, true);
 }
 
 /**
@@ -356,7 +446,7 @@ export async function getAdminUserByUsername(username: string): Promise<{ user: 
  */
 export async function createKeyFor(username: string, name: string): Promise<ApiKeyCreateResponse> {
   return request<ApiKeyCreateResponse>(
-    `/admin/users/${username}/keys`,
+    `/admin/users/${usernamePathStep(username)}/keys`,
     { method: "POST", body: JSON.stringify({ name }) },
     true,
     apiKeyCreateResponseSchema,
@@ -366,7 +456,7 @@ export async function createKeyFor(username: string, name: string): Promise<ApiK
 /** List a target account's live keys (owner only; any kind). */
 export async function listKeysFor(username: string): Promise<ApiKeyListResponse> {
   return request<ApiKeyListResponse>(
-    `/admin/users/${username}/keys`,
+    `/admin/users/${usernamePathStep(username)}/keys`,
     {},
     true,
     apiKeyListResponseSchema,
@@ -375,7 +465,11 @@ export async function listKeysFor(username: string): Promise<ApiKeyListResponse>
 
 /** Revoke one of a target account's keys by row id (owner only; any kind). */
 export async function revokeKeyFor(username: string, id: number): Promise<{ ok: true }> {
-  return request<{ ok: true }>(`/admin/users/${username}/keys/${id}`, { method: "DELETE" }, true);
+  return request<{ ok: true }>(
+    `/admin/users/${usernamePathStep(username)}/keys/${id}`,
+    { method: "DELETE" },
+    true,
+  );
 }
 
 // ============================================================================
@@ -2491,16 +2585,7 @@ export interface BackfillUsernameResult {
   username?: string | null;
   given_name?: string | null;
   family_name?: string | null;
-  verify?: BackfillVerifyOutcome;
   error?: string;
-}
-
-/** One row of the verify-retry pass: an account that already has a username
- *  and still has an unproven inbox. */
-export interface BackfillVerifyRetry {
-  id: number;
-  email: string;
-  verify: BackfillVerifyOutcome;
 }
 
 export interface BackfillUsernamesResponse {
@@ -2513,20 +2598,12 @@ export interface BackfillUsernamesResponse {
   lookup_failed: number;
   conflict: number;
   /** Rows whose suggested base was saturated up to the suffix limit. Optional
-   *  for the same reason the verify counters are: a backend that predates the
-   *  split reports those rows inside `conflict`. */
+   *  because a backend that predates the split reports those rows inside
+   *  `conflict`. */
   exhausted?: number;
   /** Rows whose claim write threw. Optional for the same reason: a backend
    *  that predates #1274 had no such outcome -- it 500ed the whole batch. */
   write_failed?: number;
-  /** Verify-message outcomes, counted across BOTH passes. Optional so a
-   *  backend that predates the retry pass is rendered as unknown, not zero. */
-  verify_sent: number;
-  verify_failed?: number;
-  verify_rate_limited?: number;
-  verify_skipped_fence?: number;
-  verify_retried?: number;
-  verify_retries?: BackfillVerifyRetry[];
   /** Candidates still without a username after this batch; `null` when the
    *  count query itself failed (never confuse that with "nothing left"). */
   remaining: number | null;
@@ -2582,6 +2659,56 @@ export async function clearIdentityConflict(id: number): Promise<ClearIdentityCo
     { method: "POST" },
     true,
     clearIdentityConflictResponseSchema,
+  );
+}
+
+// ============================================================================
+// Collaborator reconcile (#2196; ADR "A collaborator grant records what GitHub confirmed")
+// ============================================================================
+
+/**
+ * Read, and on command stamp or renew, one account's or one dataset's collaborator grants. Without
+ * `apply` it is a dry run that writes nothing; `reinvite` sends invitations only together with
+ * `apply`, and each one makes GitHub mail a person. The body is sent as given: no field is defaulted
+ * here, so what the caller did not ask for is never asked for.
+ */
+export async function reconcileCollaborators(
+  body: CollaboratorReconcileRequest,
+): Promise<CollaboratorReconcileResponse> {
+  return request(
+    "/admin/collaborators/reconcile",
+    { method: "POST", body: JSON.stringify(body) },
+    true,
+    collaboratorReconcileResponseSchema,
+  );
+}
+
+// ============================================================================
+// Deferred IAM cleanup (#1267)
+// ============================================================================
+
+/** The open IAM cleanup records, or every record with `all`, oldest first. */
+export async function listIamCleanup(
+  options: { all?: boolean } = {},
+): Promise<IamCleanupListResponse> {
+  return request(
+    `/admin/users/iam-cleanup${options.all ? "?all=1" : ""}`,
+    {},
+    true,
+    iamCleanupListResponseSchema,
+  );
+}
+
+/**
+ * Record an owner's statement that one IAM cleanup was done by hand (owner only). NEMAR verifies
+ * nothing in AWS; the answer says so.
+ */
+export async function resolveIamCleanup(id: number): Promise<IamCleanupResolveResponse> {
+  return request(
+    `/admin/users/iam-cleanup/${id}/resolve`,
+    { method: "POST" },
+    true,
+    iamCleanupResolveResponseSchema,
   );
 }
 
@@ -2733,7 +2860,7 @@ export async function startPrReview(
 
 export async function getPrReviewAuthor(login: string): Promise<ContributorStanding> {
   return request<ContributorStanding>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "GET" },
     true,
   );
@@ -2746,7 +2873,7 @@ export async function setPrReviewAuthor(
   reason?: string,
 ): Promise<SetOverrideResponse> {
   return request<SetOverrideResponse>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "PUT", body: JSON.stringify(reason ? { mode, reason } : { mode }) },
     true,
   );
@@ -2754,7 +2881,7 @@ export async function setPrReviewAuthor(
 
 export async function clearPrReviewAuthor(login: string): Promise<ClearOverrideResponse> {
   return request<ClearOverrideResponse>(
-    `/admin/pr-review-authors/${encodeURIComponent(login)}`,
+    `/admin/pr-review-authors/${usernamePathStep(login)}`,
     { method: "DELETE" },
     true,
   );

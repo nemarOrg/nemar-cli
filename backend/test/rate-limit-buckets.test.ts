@@ -113,6 +113,19 @@ describe("__selectBucket", () => {
     }
   });
 
+  test("the account-claim routes are in the strict bucket (#2691)", () => {
+    // One mails a code, the other guesses at one: the email-code routes' floor, by IP, whatever
+    // the request carries. The per-account limits are the route's own.
+    for (const path of ["/auth/orcid/claim/request", "/auth/orcid/claim/verify"]) {
+      for (const auth of [undefined, `Bearer ${VALID_TOKEN}`]) {
+        const sel = __selectBucket(path, auth, "10.0.0.1");
+        expect(sel.keyKind).toBe("auth-ip");
+        expect(sel.rawKey).toBe("10.0.0.1");
+        expect(sel.maxRequests).toBe(__limits.AUTH_MAX_REQUESTS);
+      }
+    }
+  });
+
   test("the ORCID callback stays OUT of the strict bucket", () => {
     // A browser landing on a shared egress IP, and the one ORCID path a
     // careless prefix entry ("/auth/orcid") would drag to 10/min -- which

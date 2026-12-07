@@ -142,7 +142,7 @@ Examples:
   .action(
     async (options: ListFilterOptions & { search?: string; needsMe?: boolean; json?: boolean }) => {
       const json = options.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
 
       // The server cannot run a longer pattern (D1's LIKE limit); say so here
       // rather than after a round trip.
@@ -595,7 +595,7 @@ Examples:
   $ nemar admin dataset publish license-lineage nm000480 --json`,
   )
   .action(async (rawId: string, options: { json?: boolean }) => {
-    if (!requireSignedIn(options.json)) return;
+    if (!requireSignedIn()) return;
     const datasetId = checkedDatasetId(rawId, options.json);
     if (!datasetId) return;
     try {
@@ -676,7 +676,7 @@ Examples:
         json?: boolean;
       },
     ) => {
-      if (!requireSignedIn(options.json)) return;
+      if (!requireSignedIn()) return;
       const datasetId = checkedDatasetId(rawId, options.json);
       if (!datasetId) return;
       const bad = (message: string) => {
@@ -795,7 +795,7 @@ Examples:
   )
   .action(
     async (options: { allRequested?: boolean; ids?: string; apply?: boolean; json?: boolean }) => {
-      if (!requireSignedIn(options.json)) return;
+      if (!requireSignedIn()) return;
       if (Boolean(options.allRequested) === Boolean(options.ids)) {
         failMessage(UPSTREAM_ACK_COPY["cli:selection"].statement, {
           json: options.json,

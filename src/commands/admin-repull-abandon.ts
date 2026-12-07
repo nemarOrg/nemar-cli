@@ -72,7 +72,7 @@ export const abandonCommand = new Command("abandon")
   .action(async (datasetId: string, options: { yes?: boolean; json?: boolean }) => {
     const json = options.json === true;
     const out = say(json);
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     if (!datasetArg(datasetId, json)) return;
     let result: AbandonResult;
     try {

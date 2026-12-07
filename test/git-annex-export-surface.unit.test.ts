@@ -18,7 +18,10 @@
  *   batchSetKeysAbsent in #1396, the counterpart that withdraws a presence
  *   claim the bucket cannot back, and of preflightBucketAnnexUuid,
  *   fetchOriginAnnexBranch and annexUuidPreflightAction in #1909, the #1320
- *   check prepare runs before configuring nemar-s3 and the Step 4b it reads.
+ *   check prepare runs before configuring nemar-s3 and the Step 4b it reads,
+ *   and of listDatasetInvitations in #2196, a person's own pending dataset
+ *   invitations on GitHub and the means to accept one
+ *   (`nemar dataset invitations`).
  *
  * INTERNAL_WIRING lists symbols exported ONLY so sibling git-annex/* modules
  * can import them (declared in #908): not part of the CLI-facing surface.
@@ -83,9 +86,11 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "ANNEX_REMOTE_EXISTS_RE",
     "DEFAULT_S3_PARTSIZE",
     "NEMAR_S3_REMOTE_NAME",
+    "TEST_S3_ENDPOINT_ENV",
     "annexRemoteExists",
     "annexUuidPreflightAction",
     "awsCredentialEnv",
+    "bucketBaseUrl",
     "bucketMarkerUrls",
     "buildS3RemoteArgs",
     "clearAnnexCredentials",
@@ -95,12 +100,15 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "fetchOriginAnnexBranch",
     "getAnnexS3Remotes",
     "initOrEnableSpecialRemote",
+    "loopbackTestEndpoint",
     "markInheritedOpenNeuroRemotesIgnored",
     "preflightBucketAnnexUuid",
     "readBucketAnnexUuid",
     "selectAnnexS3Remote",
+    "signedGet",
     "toS3Credentials",
     "uuidsNamedInRemoteLog",
+    "xmlText",
   ],
   "remote-verify": [
     "bucketPublicUrls",
@@ -112,6 +120,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "expectedNemarS3Remote",
     "expectedOpenNeuroPublicRemote",
     "expectedS3Remote",
+    "listedPlaceProblem",
     "remoteLogFields",
     "s3Endpoint",
     "s3RemoteFields",
@@ -125,6 +134,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "configureGitHubRemote",
     "getGitHubToken",
     "githubTokenCredentialHelper",
+    "listDatasetInvitations",
     "resolveGitHubCloneAuth",
     "verifyGitHubAuth",
   ],
@@ -161,7 +171,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "MAX_UNAVAILABLE_SAMPLE",
     "batchSetKeysAbsent",
     "batchSetKeysPresent",
-    "checkRemoteHolds",
     "classifyGetOutcome",
     "collectFileManifest",
     "copyPathsToAnnexRemote",
@@ -180,7 +189,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "getRemoteUuid",
     "listAnnexedKeys",
     "parseCopyJson",
-    "parseFsckJson",
     "setKeyPresent",
   ],
   "repo-state": [
@@ -267,16 +275,13 @@ const INTERNAL_WIRING = [
   "copyPathsToAnnexRemote",
   "getAnnexKeysForPaths",
   "listAnnexedKeys",
-  // The upload S3 step's JSON copy accounting, its presence check for files with no
-  // local content, the credential redaction of what both print, and its save-step
-  // helper: unit tested, consumed by sibling modules only.
+  // The upload S3 step's JSON copy accounting, the credential redaction of what it
+  // prints, and its save-step helper: unit tested, consumed by sibling modules only.
   "parseCopyJson",
   "extractCopyJsonError",
-  "checkRemoteHolds",
-  "parseFsckJson",
   "setAssumeUnchanged",
   // The credential redaction of what a subprocess prints, shared by the verbose log and
-  // the copy and presence-check errors: unit tested, consumed by sibling modules only.
+  // the copy errors: unit tested, consumed by sibling modules only.
   "credentialValues",
   "redactCredentials",
   // The focused runCommand test pins the production inactivity threshold.
@@ -317,6 +322,9 @@ const INTERNAL_WIRING = [
   "vouchForExpectedRemotes",
   "expectedForCopy",
   "expectedFromS3Config",
+  // Whether a remote's recorded bucket and prefix are the place a size-check listing reads
+  // (#1934), asked by the upload and the push before the location log is reconciled.
+  "listedPlaceProblem",
   "wayForward",
   "configureS3RemoteArgs",
   "bucketPublicUrls",
@@ -327,6 +335,16 @@ const INTERNAL_WIRING = [
   "readBucketAnnexUuid",
   // The marker read's key and URLs (PR #2697), pure and exported for its unit test.
   "bucketMarkerUrls",
+  // The signed, bounded, never-redirected read and its helpers, shared with the size check's
+  // listing of a dataset's prefix (#1934, src/lib/upload/remote-inventory.ts). Consumed by that
+  // module, never by the CLI directly.
+  "bucketBaseUrl",
+  "signedGet",
+  "xmlText",
+  // The rule that a test endpoint for a remote a command sets up must name a loopback host, and
+  // the variable it reads; postdates the split, so outside the monolith surface below.
+  "TEST_S3_ENDPOINT_ENV",
+  "loopbackTestEndpoint",
 ];
 
 /**
@@ -385,6 +403,7 @@ const MONOLITH_EXPORTS = [
   "isGitAnnexDataset",
   "isNonFastForwardPush",
   "isWorkingTreeDirty",
+  "listDatasetInvitations",
   "listDatasetVersions",
   "markInheritedOpenNeuroRemotesIgnored",
   "preflightBucketAnnexUuid",

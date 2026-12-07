@@ -29,10 +29,11 @@ import { isOidcSubject } from "../../../../shared/oidc-subject.js";
 import { ownerMiddleware } from "../../middleware/auth";
 
 import type { MailRecipientGroup } from "../../../../shared/contract/mail-categories.js";
-import { auditLogStatement } from "../../db/audit-log";
+import { auditLogParams, auditLogStatement } from "../../db/audit-log";
 import { flag } from "../../db/flag";
 import { tombstoneUserCascade } from "../../db/user-tombstone";
 import { SYSTEM_USER_ID } from "../../lib/constants";
+import { ACCOUNT_CLAIMS_PURGE_SQL } from "../../services/account-claim";
 import {
   type RecipientGroupOrUser,
   broadcastRequestSchema,
@@ -52,11 +53,15 @@ import {
   sendWebUploadAccessGrantedEmail,
 } from "../../services/email";
 import { applyEmailVerification } from "../../services/email-verification";
-import { decrypt } from "../../services/encryption";
 import { isNonProductionEnv } from "../../services/environment";
-import { removeCollaborator } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
-import { revokeUserIamAccess } from "../../services/iam";
+import {
+  ACCOUNT_REMOVAL_LIMITS,
+  type SettleResult,
+  openOwedRemovals,
+  owedStatementsForAccount,
+  settleOwedRemovals,
+} from "../../services/github-removals-owed";
 import { emailFieldSchema, normalizeGithubHandle, normalizeOrcid } from "../../services/identity";
 import { loadEmailPreferences, saveEmailPreferences } from "../../services/mail-preferences";
 import { oidcEndStatements } from "../../services/oidc-cascade";
@@ -83,6 +88,13 @@ import {
   splitMatchedIn,
 } from "../../services/user-search";
 import { type Bindings, type Variables, isDemotion, parseRole } from "../../types/bindings";
+import {
+  type IamCleanupOutcome,
+  attemptIamCleanup,
+  iamCleanupInsert,
+  iamCleanupOpenId,
+  iamKeysGone,
+} from "./iam-cleanup";
 import type { AdminRouter } from "./shared";
 
 /** Row shape shared by both approve routes (username-keyed and id-keyed). */
@@ -360,11 +372,35 @@ const REVOCABLE_USER_COLUMNS =
   "id, username, email, github_username, status, role, aws_iam_username, aws_access_key_id_encrypted";
 
 /**
+ * The GitHub half of ending an account, after the NEMAR-side rows are gone: do the work of the
+ * account's open `github_removals_owed` records under the bounds an administrator can wait for.
+ * Never throws: a failure to read the records leaves all of them owed, which is what they are for.
+ */
+async function endGithubAccess(
+  env: Bindings,
+  db: D1Database,
+  userId: number,
+  label: string,
+): Promise<SettleResult> {
+  try {
+    const owed = await openOwedRemovals(db, userId);
+    return await settleOwedRemovals(env, db, owed, {
+      limits: ACCOUNT_REMOVAL_LIMITS,
+      by: "request",
+    });
+  } catch (error) {
+    console.error(`GitHub removals for ${label} not attempted (they stay owed):`, error);
+    return { done: 0, ended: 0, nothing: 0, repositoryGone: 0, asked: 0, superseded: 0, owed: [] };
+  }
+}
+
+/**
  * Shared revocation for POST /admin/revoke/:username and
  * POST /admin/revoke/by-id/:id. Callers have already 404'd on a missing row;
- * everything else — the self-revoke guard, the already-revoked 409, the
- * owner rule, and the whole credential cascade — lives here so the two
- * addressing modes cannot drift apart.
+ * everything else (the self-revoke guard, the owner rule, the whole credential
+ * cascade, and the repeat of an already revoked account, which finishes what
+ * the first revoke left: `finishRevocation`) lives here so the two addressing
+ * modes cannot drift apart.
  *
  * The id-keyed route exists for the same reason `approve/by-id/:id` does
  * (#1012): a web/ORCID account has `username = NULL` by design (migration
@@ -395,108 +431,49 @@ async function finalizeRevocation(
   const db = c.env.DB;
   const adminUser = c.get("user");
 
+  // The system sentinel (migration 0029) is `revoked` by construction and is no account: there is
+  // nothing to revoke or finish, and a repeat would write an audit row about it. Answered as the
+  // routes answer a missing user.
+  if (user.id === SYSTEM_USER_ID) {
+    return c.json({ error: "User not found" }, 404);
+  }
+
   // Prevent self-revocation. Keyed on the id rather than the username so it
   // holds for an account that has none, and so the two routes share one guard.
   if (user.id === adminUser.id) {
     return c.json({ error: "Cannot revoke your own access" }, 400);
   }
 
-  if (user.status === "revoked") {
-    return c.json({ error: "User already revoked" }, 409);
-  }
-
-  // Only owners can revoke other owners
+  // Only owners can revoke other owners, or finish an owner's revocation.
   if (user.role === "owner" && adminUser.role !== "owner") {
     return c.json({ error: "Only owners can revoke other owners" }, 403);
   }
 
   const label = user.username ?? `id ${user.id}`;
 
-  // Revoke IAM access if configured - SECURITY CRITICAL
-  // Uses owner credentials to forcefully delete ALL access keys
-  let iamRevoked = false;
-  let iamRevocationError: string | null = null;
-  let iamRevocationSteps: string[] = [];
-
-  if (user.aws_iam_username && user.aws_access_key_id_encrypted && c.env.ENCRYPTION_KEY) {
-    try {
-      const accessKeyId = await decrypt(user.aws_access_key_id_encrypted, c.env.ENCRYPTION_KEY);
-
-      // Use aggressive cleanup with owner credentials
-      const result = await revokeUserIamAccess(
-        {
-          accessKeyId: c.env.AWS_ACCESS_KEY_ID,
-          secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
-          region: c.env.AWS_REGION,
-        },
-        user.aws_iam_username,
-        accessKeyId,
-      );
-
-      iamRevoked = result.success;
-      iamRevocationSteps = result.steps;
-
-      if (result.errors.length > 0) {
-        // Partial failure - some steps succeeded, some failed
-        iamRevocationError = result.errors.join("; ");
-        console.error(
-          "IAM revocation partial failure for",
-          label,
-          "\nErrors:",
-          result.errors,
-          "\nSteps:",
-          result.steps,
-        );
-
-        // Track partial failures for follow-up
-        try {
-          await db
-            .prepare(
-              `INSERT INTO iam_revocation_failures (user_id, username, iam_username, error_message, created_at)
-               VALUES (?, ?, ?, ?, datetime('now'))`,
-            )
-            .bind(user.id, user.username, user.aws_iam_username, iamRevocationError)
-            .run();
-        } catch {
-          console.error("Could not track IAM failure in database");
-        }
-      } else {
-        // Complete success
-        console.log(`IAM revocation succeeded for ${label}:\n${result.steps.join("\n")}`);
-      }
-    } catch (error) {
-      // Complete failure - couldn't even start cleanup
-      const errMsg = errorMessage(error);
-      console.error("CRITICAL SECURITY: Failed to revoke IAM access for", label, errMsg);
-
-      iamRevocationError = errMsg;
-
-      // Track complete failures
-      try {
-        await db
-          .prepare(
-            `INSERT INTO iam_revocation_failures (user_id, username, iam_username, error_message, created_at)
-             VALUES (?, ?, ?, ?, datetime('now'))`,
-          )
-          .bind(user.id, user.username, user.aws_iam_username, errMsg)
-          .run();
-      } catch {
-        console.error("Could not track IAM failure in database");
-      }
-    }
+  // Already revoked: an earlier request revoked the API tokens before the cascade batch below, and
+  // committed the status with the cascade batch. What can still be left is the work after that batch
+  // (#2929): the dataset grants, the upload permissions and the GitHub removals. Run it again and
+  // say what was left, rather than refuse: a refusal here is what kept that work from ever running.
+  if (user.status === "revoked") {
+    return finishRevocation(c, user, label, null, true);
   }
 
-  // Clear IAM credentials from database (even if revocation failed)
-  await db
-    .prepare(`
-      UPDATE users
-      SET aws_iam_username = NULL,
-          aws_access_key_id_encrypted = NULL,
-          aws_secret_access_key_encrypted = NULL
-      WHERE id = ?
-    `)
-    .bind(user.id)
-    .run();
+  // Delete the account's IAM user, if it has one (accounts provisioned under the old per-user scheme).
+  // A network step, so never in a batch, and it never stops the revocation: whatever it leaves behind
+  // becomes one row of `iam_cleanup_pending`, written in the cascade batch below (#1267). The three IAM
+  // columns are NOT nulled here; they are nulled in that batch, so they go only with the record.
+  const iam = await attemptIamCleanup(c.env, user);
+  if (iam.kind === "cleaned") {
+    console.log(`IAM revocation succeeded for ${label}:\n${iam.steps.join("\n")}`);
+  } else if (iam.kind === "pending") {
+    console.error(
+      `IAM cleanup pending (${iam.reason}) for ${label}, IAM user ${iam.iamUsername}: ${iam.detail}`,
+    );
+  }
+  // True when no access key can still be live, which includes an account that never had an IAM user
+  // (there is nothing left to revoke). False exactly when a key may remain.
+  const iamRevoked = iamKeysGone(iam);
 
   // Revoke all tokens
   await db
@@ -528,14 +505,12 @@ async function finalizeRevocation(
   // BEFORE the status write, not after, and the order is load-bearing. If this
   // throws here, the account is still `approved`, so the admin's retry re-enters
   // the route and reaches this cascade again. After the status write, a retry
-  // would hit the "User already revoked" 409 and the sessions and grants would
-  // never be reached at all -- the failure would be unrecoverable through the
-  // route. (The retry is not a perfect replay of the FIRST attempt: the IAM
-  // block above nulls `aws_iam_username` even when revocation failed, so a
-  // second pass skips IAM and lands plain `revoked`, with the
-  // `iam_revocation_failures` row as the surviving signal. That is pre-existing
-  // and orthogonal; what matters here is that the credential cascade is
-  // reachable on the retry.)
+  // takes the already-revoked path, which finishes only the work after this
+  // batch, so the sessions and grants would never be reached at all -- the
+  // failure would be unrecoverable through the route. (The retry replays the
+  // IAM step too: the IAM columns are nulled in the batch, not before it, so a
+  // batch that failed left them on the row, and every IAM call treats an
+  // entity that is already gone as done.)
 
   // Update user status, IN THE SAME BATCH as the cascade (below), and last.
   //
@@ -545,8 +520,18 @@ async function finalizeRevocation(
   // status and the cascade commit together: a registration is either before it (and ended by it) or after
   // it (and refused by the guard). The batch is atomic, so the retry property below is unchanged: if it
   // throws, the account is still `approved` and the admin's retry re-enters.
-  // If IAM revocation failed, mark as revoked_iam_pending for manual cleanup
-  const finalStatus = iamRevoked || !user.aws_iam_username ? "revoked" : "revoked_iam_pending";
+  //
+  // The status is `revoked`, always: the only revoked status the CHECK on `users.status` allows. A
+  // pending IAM cleanup is a record in the same batch, never a status. Two statements sit just ahead of
+  // the status write for it: the record (when the IAM step left something behind) and the UPDATE that
+  // nulls the three IAM columns. Both are in the batch so that the IAM user name leaves the row only
+  // together with the record that keeps it: if the batch fails, the row still names the IAM user, the
+  // retry runs the IAM step again and reaches the record.
+  //
+  // The write is conditional on the account not being `revoked` already, so that exactly one request
+  // commits a revocation: two revokes that both read the account as `approved` both run the batch,
+  // as they always could, but only the one whose status write changed the row
+  // sends the email and writes the `user_revoked` audit row; the other finishes as a repeat does.
 
   // service_access (migration 0062) gates real (non-sandbox) uploads and
   // compute independently of `status` -- clearing it here closes issue
@@ -574,7 +559,7 @@ async function finalizeRevocation(
     .prepare(
       `
     UPDATE users
-    SET status = ?,
+    SET status = 'revoked',
         service_access = 0,
         service_access_granted_at = NULL,
         service_access_granted_by = NULL,
@@ -583,12 +568,17 @@ async function finalizeRevocation(
         compute_access = CASE WHEN compute_access = 'none' THEN 'none' ELSE 'revoked' END,
         revoked_at = datetime('now'),
         updated_at = datetime('now')
-    WHERE id = ?
+    WHERE id = ? AND status != 'revoked'
   `,
     )
-    .bind(finalStatus, user.id);
+    .bind(user.id);
 
-  await db.batch([
+  // Two statements when the IAM step left something behind: the record (written only if the account
+  // has no open one for this IAM user already) and the read of that open record's id.
+  const iamRecord = iam.kind === "pending" ? iamCleanupInsert(db, user.id, "revoke", iam) : null;
+  const iamRecordId =
+    iam.kind === "pending" ? iamCleanupOpenId(db, user.id, iam.iamUsername) : null;
+  const cascade = [
     db
       .prepare(
         "UPDATE web_sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL",
@@ -619,153 +609,429 @@ async function finalizeRevocation(
     // In this batch for the same reason as the rest: a revoked account that is approved again must
     // come back with nothing, and a cascade outside the batch could fail alone.
     ...oidcEndStatements(user.id, "account_revoked").map((s) => db.prepare(s.sql).bind(...s.binds)),
+    // Any open claim of the account by its listed ORCID iD (#2691): a code that could still attach a
+    // sign-in record and sign in. One of TWO callers of the purge (services/account-claim.ts).
+    db
+      .prepare(ACCOUNT_CLAIMS_PURGE_SQL)
+      .bind(user.id),
+    // The record of an IAM cleanup that is still owed (#1267), then the IAM columns it was read from.
+    ...(iamRecord && iamRecordId ? [iamRecord, iamRecordId] : []),
+    db
+      .prepare(
+        `UPDATE users
+         SET aws_iam_username = NULL,
+             aws_access_key_id_encrypted = NULL,
+             aws_secret_access_key_encrypted = NULL
+         WHERE id = ?`,
+      )
+      .bind(user.id),
     // The status and the service-access stamps, last (see above).
     statusWrite,
-  ]);
+  ];
+  const cascadeResults = await db.batch(cascade);
+  // The record's id, for the response: read back inside the batch, at that read's own position (the
+  // insert may have found an open record and written nothing).
+  const iamPendingId =
+    iamRecordId === null
+      ? null
+      : ((cascadeResults[cascade.indexOf(iamRecordId)]?.results?.[0] as { id: number } | undefined)
+          ?.id ?? null);
   // The logouts are queued; the first attempt is made after the response, so no partner can slow or
   // fail this revocation, and a partner that fails leaves the account revoked (the tick retries).
   deferLogoutDelivery(c.env, user.id, backgroundOf(c));
 
-  // Remove from every dataset repo they touch: collaborator grants
-  // (dataset_collaborators) UNION repos they own (datasets.owner_user_id).
-  // Owner-owned repos were previously never removed (epic #713 gap).
-  const collaborations = await db
-    .prepare(
-      `SELECT d.github_repo FROM dataset_collaborators dc JOIN datasets d ON dc.dataset_id = d.id WHERE dc.user_id = ?
-       UNION
-       SELECT github_repo FROM datasets WHERE owner_user_id = ?`,
-    )
-    .bind(user.id, user.id)
-    .all<{ github_repo: string | null }>();
+  // Only the request whose status write changed the row committed the revocation (see above). A
+  // request that lost that race to another revoke finishes as a repeat does, and never records the
+  // revocation late: the request that won is running now and records it itself.
+  const committed = (cascadeResults[cascade.length - 1]?.meta?.changes ?? 0) > 0;
+  return committed
+    ? finishRevocation(c, user, label, { iam, iamRevoked, iamPendingId }, false)
+    : finishRevocation(c, user, label, null, false);
+}
 
-  let reposRemoved = 0;
-  const failedRemovals: string[] = [];
-  // A web/ORCID account can hold no GitHub collaboration at all -- the handle
-  // IS the grant -- so with no handle there is nothing to call GitHub about,
-  // and calling it with an empty login would DELETE a nonsense URL.
-  const githubHandle = user.github_username;
-  if (githubHandle) {
-    for (const collab of collaborations.results || []) {
-      if (collab.github_repo) {
-        // Extract repo name with defensive check
-        const parts = collab.github_repo.split("/");
-        if (parts.length !== 2 || !parts[1]) {
-          console.error(`Invalid github_repo format: ${collab.github_repo}`);
-          failedRemovals.push(collab.github_repo);
-          continue;
+/** What the request that committed a revocation knows about it; a repeat has none of this. */
+interface CommittedRevocation {
+  iam: IamCleanupOutcome;
+  iamRevoked: boolean;
+  iamPendingId: number | null;
+}
+
+/** What of a revoked account's dataset access is still recorded: rows, and GitHub work still owed. */
+interface AccessRemaining {
+  dataset_collaborators: number;
+  s3_permissions: number;
+  github_removals_owed: number;
+}
+
+async function accessRemaining(db: D1Database, userId: number): Promise<AccessRemaining> {
+  const row = await db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM dataset_collaborators WHERE user_id = ?) AS dataset_collaborators,
+              (SELECT COUNT(*) FROM user_s3_permissions WHERE user_id = ?) AS s3_permissions,
+              (SELECT COUNT(*) FROM github_removals_owed WHERE user_id = ? AND done_at IS NULL)
+                AS github_removals_owed`,
+    )
+    .bind(userId, userId, userId)
+    .first<AccessRemaining>();
+  return row ?? { dataset_collaborators: 0, s3_permissions: 0, github_removals_owed: 0 };
+}
+
+/**
+ * `user_revoked`, written only when no such row was written for the account since it was revoked.
+ * It is the claim on the revocation email: the committing request and every repeat run it, and only
+ * the request whose insert wrote the row sends the email. One statement, so of any two requests
+ * exactly one writes it. A repeat writes it when the committing request stopped after its commit (a
+ * client that hung up cancels the Worker) or could not write it.
+ *
+ * An existing row counts under either key the account has had: the username, which can be given to
+ * a revoked account after its revocation (`backfill-usernames`), and the numeric id, the key of a
+ * row written while it had none. Only rows written since `revoked_at` count, so the record of an
+ * earlier revocation of a re-approved account does not stand for this one.
+ * Binds: the five audit columns, then the account id.
+ */
+const CLAIM_USER_REVOKED_SQL = `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+  SELECT ?, ?, ?, ?, ?
+   WHERE NOT EXISTS (
+     SELECT 1 FROM audit_log a, users u
+      WHERE u.id = ? AND a.action = 'user_revoked' AND a.resource_type = 'user'
+        AND a.resource_id IN (u.username, CAST(u.id AS TEXT))
+        AND a.timestamp >= COALESCE(u.revoked_at, ''))`;
+
+/**
+ * The IAM half of an answer, when the committing request's IAM step left something behind: the same
+ * fields in the 207 and in the 500 of a failed dataset-grant batch, so neither hides the other.
+ */
+function iamPendingReport(committed: CommittedRevocation | null) {
+  if (committed === null || committed.iam.kind !== "pending") return null;
+  const { iam, iamRevoked, iamPendingId } = committed;
+  const resolveStep = `Then an owner resolves the record: POST /admin/users/iam-cleanup/${iamPendingId}/resolve`;
+  return {
+    warning: iamRevoked
+      ? "User revoked with partial IAM cleanup"
+      : "User revoked with IAM cleanup failure",
+    message: iamRevoked
+      ? "User's API tokens revoked. Some IAM cleanup steps failed but S3 access keys were deleted."
+      : "User's API tokens and database access revoked, but S3 credentials may still be active",
+    iam_cleanup: {
+      success: iamRevoked,
+      reason: iam.reason,
+      pending_id: iamPendingId,
+      errors: iam.detail,
+      steps_attempted: iam.steps,
+      aws_iam_username: iam.iamUsername,
+    },
+    action_required: iamRevoked
+      ? [
+          "Review IAM cleanup steps above",
+          `Check AWS console for user '${iam.iamUsername}'`,
+          "Verify no orphaned resources remain",
+          resolveStep,
+        ]
+      : [
+          `1. Manually delete IAM user '${iam.iamUsername}' in AWS console`,
+          "2. Or use AWS CLI: aws iam list-access-keys --user-name <username>",
+          "3. Delete each key: aws iam delete-access-key --user-name <username> --access-key-id <key>",
+          "4. Delete user: aws iam delete-user --user-name <username>",
+          `5. ${resolveStep}`,
+        ],
+    security_impact: iamRevoked
+      ? "Most IAM resources cleaned up. Review steps for any remaining items."
+      : "User can still upload/download S3 data until manual cleanup completes",
+  };
+}
+
+/**
+ * The work after the cascade batch, for the request that committed the revocation (`committed`)
+ * and for every later revoke of the same account (`committed` null), which is how a revocation
+ * that stopped half way is finished (#2929). Every step is safe to repeat:
+ *
+ * - The dataset grants: one batch writes a `github_removals_owed` record per repository the
+ *   account touches and deletes its `dataset_collaborators` and `user_s3_permissions` rows. Its
+ *   inserts skip a repository that already has an open record and its deletes find nothing the
+ *   second time; a repeat writes a new record only for a repository the account owns whose earlier
+ *   record was closed, which asks GitHub once more to remove the account's collaborator entry there.
+ * - The GitHub work: the account's open records, each closed only when GitHub answered.
+ * - The record of the revocation and the email, once: `user_revoked` is written by a conditional
+ *   insert (`CLAIM_USER_REVOKED_SQL`) that the committing request and every repeat run, and only the
+ *   request whose insert wrote the row sends the email, whatever happened after the commit. So the
+ *   committing request records and sends unless a repeat got there first (it was cut off, or is
+ *   still working), and a repeat does so only when nothing has. Every request that did not write
+ *   `user_revoked` writes `user_revoke_finished` with what it found and what it did.
+ *   `mayRecordLate` is false for a request that lost the commit to a concurrent revoke, which is
+ *   still running and records the revocation itself. What remains: an email that fails is not
+ *   retried by a repeat (the row is written), and is recorded as `user_revocation_email_failed`.
+ *
+ * A failure of the dataset-grant batch (tried twice) answers 500 on the revoked account and names
+ * what is left; revoking again finishes it. GitHub is then not asked, since the batch that writes
+ * its records did not commit.
+ */
+async function finishRevocation(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  user: RevocableUserRow,
+  label: string,
+  committed: CommittedRevocation | null,
+  mayRecordLate: boolean,
+): Promise<Response> {
+  const db = c.env.DB;
+  const adminUser = c.get("user");
+  const revokedUser = { id: user.id, username: user.username, status: "revoked" };
+  // Username where there is one (unchanged for CLI accounts), the stable numeric id otherwise: the
+  // same fallback the approval audit uses.
+  const resourceId = user.username ?? String(user.id);
+
+  // A repeat says what it found before it changed anything.
+  const remained = committed === null ? await accessRemaining(db, user.id) : null;
+
+  // What the account holds on datasets ends next, NEMAR-side first: the collaborator rows and the
+  // upload permissions are deleted in one batch, together with one `github_removals_owed` record
+  // per repository the account touches (its collaborator grants, and the repositories it owns).
+  // GitHub is asked only after that commits. The order is load-bearing: the GitHub loop is the
+  // slow, fallible part (hundreds of repositories, a subrequest ceiling, a client that may hang
+  // up), and it must never be what keeps NEMAR-side access. What it does not finish is on the
+  // record and is finished later (services/github-removals-owed.ts).
+  const owedStatements = owedStatementsForAccount(db, user.id, user.github_username, "revoke");
+  const endNemarSideGrants = async () => {
+    const results = await db.batch([
+      // First: they read the rows the next statement deletes.
+      ...owedStatements,
+      db.prepare("DELETE FROM dataset_collaborators WHERE user_id = ?").bind(user.id),
+      db.prepare("DELETE FROM user_s3_permissions WHERE user_id = ?").bind(user.id),
+    ]);
+    const changes = (at: number) => results[owedStatements.length + at]?.meta?.changes ?? 0;
+    return { dataset_collaborators: changes(0), s3_permissions: changes(1) };
+  };
+  let removed: { dataset_collaborators: number; s3_permissions: number } | null = null;
+  let removalError: unknown = null;
+  try {
+    removed = await endNemarSideGrants();
+  } catch (error) {
+    // Once more, at once: the batch is atomic and safe to repeat.
+    console.error(`NEMAR-side grant removal failed for ${label}; trying once more:`, error);
+    try {
+      removed = await endNemarSideGrants();
+    } catch (again) {
+      removalError = again;
+    }
+  }
+
+  // The GitHub work: remove the collaborator and cancel every invitation (an open invitation is a
+  // grant not yet used). Bounded, and it never fails a revocation. A web/ORCID account with no
+  // handle and no recorded GitHub id wrote no record, so GitHub is not asked at all.
+  const github = removed === null ? null : await endGithubAccess(c.env, db, user.id, label);
+  const reposRemoved = github?.done ?? 0;
+  const owed = github !== null && github.owed.length > 0 ? github.owed : undefined;
+
+  // What is left when the dataset-grant batch failed: read again, and null when even that read fails.
+  let left: AccessRemaining | null = null;
+  if (removed === null) {
+    console.error(
+      `NEMAR-side grant removal failed twice for ${label}; the account is revoked and its dataset access stands until a revoke is repeated:`,
+      removalError,
+    );
+    left = await accessRemaining(db, user.id).catch(() => null);
+  }
+
+  // What the revocation's own audit row says, whichever request writes it. Mirrors the approval
+  // audit row: upload access is a thing that was taken away here, not something to infer from the
+  // status (ADR 0040).
+  const iamDetails =
+    committed !== null
+      ? {
+          iam_revoked: committed.iamRevoked,
+          iam_cleanup_reason: committed.iam.kind === "pending" ? committed.iam.reason : undefined,
+          iam_cleanup_pending_id: committed.iamPendingId ?? undefined,
         }
-        const repoName = parts[1];
-        try {
-          await removeCollaborator(repoName, githubHandle, await getDatasetsToken(c.env));
-          reposRemoved++;
-        } catch (error) {
-          console.error(`Failed to remove from ${collab.github_repo}:`, error);
-          failedRemovals.push(collab.github_repo);
-        }
+      : {};
+  const revocationDetails = {
+    revoked_by: adminUser.username,
+    repos_removed: reposRemoved,
+    owed: github?.owed ?? [],
+    dataset_access_removed: removed !== null,
+    dataset_access_left: left ?? undefined,
+    service_access_cleared: true,
+    ...iamDetails,
+    ...(committed === null ? { recorded_late: true } : {}),
+  };
+
+  // Audit log (non-blocking). By this point tokens, IAM credentials, `status` and `service_access`
+  // have all already been changed and cannot be rolled back; a throwing audit insert must not turn
+  // that completed revocation into a 500 that reads as "the user still has access". Log the gap
+  // loudly instead: an unaudited revocation is a record-keeping problem, a falsely-reported one is
+  // a security problem. `user_revoked` is written even when the dataset grants could not be removed,
+  // with what is left, so the record of the revocation never waits on them.
+  //
+  // The claim (see the SQL): its insert decides who sends the email. A request that lost the commit
+  // to a concurrent revoke does not claim; the request that won is running and claims itself.
+  let recorded = false;
+  if (committed !== null || mayRecordLate) {
+    try {
+      const claim = await db
+        .prepare(CLAIM_USER_REVOKED_SQL)
+        .bind(
+          ...auditLogParams({
+            userId: adminUser.id,
+            action: "user_revoked",
+            resourceType: "user",
+            resourceId,
+            details: JSON.stringify(revocationDetails),
+          }),
+          user.id,
+        )
+        .run();
+      recorded = (claim.meta?.changes ?? 0) > 0;
+    } catch (error) {
+      console.error(
+        `AUDIT GAP: user_revoked row not written for ${label} (the account IS revoked; a repeat writes it and sends the email):`,
+        error,
+      );
+    }
+  }
+  const recordedLate = committed === null && recorded;
+
+  // The revocation email, once: sent by the request whose insert recorded the revocation, whether or
+  // not the steps after the commit finished (the account is revoked).
+  let emailSent = false;
+  if (recorded) {
+    try {
+      const { fromEmail, replyTo, isDev } = resolveEmailConfig(c.env);
+      await sendRevocationEmail(
+        user.email,
+        user.username,
+        c.env.RESEND_API_KEY,
+        fromEmail,
+        replyTo,
+        isDev,
+        c.env,
+      );
+      emailSent = true;
+    } catch (error) {
+      console.error("Failed to send revocation email:", error);
+      // The row is written, so no repeat sends it: the failure is recorded instead.
+      try {
+        await auditLogStatement(db, {
+          userId: adminUser.id,
+          action: "user_revocation_email_failed",
+          resourceType: "user",
+          resourceId,
+          // The error's kind only: a provider's message can carry the recipient's address.
+          details: JSON.stringify({ error: error instanceof Error ? error.name : "unknown" }),
+        }).run();
+      } catch (auditError) {
+        console.error(
+          `AUDIT GAP: user_revocation_email_failed row not written for ${label}:`,
+          auditError,
+        );
       }
     }
   }
 
-  // Clear their collaborator records
-  await db.prepare("DELETE FROM dataset_collaborators WHERE user_id = ?").bind(user.id).run();
-
-  // Send revocation email
-  let emailSent = false;
-  try {
-    const { fromEmail, replyTo, isDev } = resolveEmailConfig(c.env);
-    await sendRevocationEmail(
-      user.email,
-      user.username,
-      c.env.RESEND_API_KEY,
-      fromEmail,
-      replyTo,
-      isDev,
-      c.env,
-    );
-    emailSent = true;
-  } catch (error) {
-    console.error("Failed to send revocation email:", error);
+  // Every request that did not record the revocation says what it found and did: a repeat, and a
+  // committing request whose claim found the row a repeat had already written (or could not write
+  // it), so that its own facts, the IAM outcome included, are kept.
+  if (!recorded || committed === null) {
+    try {
+      await auditLogStatement(db, {
+        userId: adminUser.id,
+        action: "user_revoke_finished",
+        resourceType: "user",
+        resourceId,
+        details: JSON.stringify({
+          finished_by: adminUser.username,
+          committed_here: committed !== null,
+          remained,
+          removed,
+          dataset_access_left: left ?? undefined,
+          repos_removed: reposRemoved,
+          owed: github?.owed ?? [],
+          revocation_recorded_late: recordedLate,
+          email_sent: emailSent,
+          ...iamDetails,
+        }),
+      }).run();
+    } catch (error) {
+      console.error(
+        `AUDIT GAP: user_revoke_finished row not written for ${label} (the account IS revoked):`,
+        error,
+      );
+    }
   }
 
-  // Clear S3 permissions
-  await db.prepare("DELETE FROM user_s3_permissions WHERE user_id = ?").bind(user.id).run();
+  const iamReport = iamPendingReport(committed);
 
-  // Audit log (non-blocking). By this point tokens, IAM credentials, GitHub
-  // collaborations, S3 permissions, `status` and `service_access` have all
-  // already been changed and cannot be rolled back — a throwing audit insert
-  // must not turn that completed revocation into a 500 that reads as "the
-  // user still has access". Log the gap loudly instead: an unaudited
-  // revocation is a record-keeping problem, a falsely-reported one is a
-  // security problem.
-  try {
-    await auditLogStatement(db, {
-      userId: adminUser.id,
-      action: "user_revoked",
-      resourceType: "user",
-      // Username where there is one (unchanged for CLI accounts), the stable
-      // numeric id otherwise — the same fallback the approval audit uses.
-      resourceId: user.username ?? String(user.id),
-      details: JSON.stringify({
-        revoked_by: adminUser.username,
-        repos_removed: reposRemoved,
-        failed_removals: failedRemovals,
-        email_sent: emailSent,
-        iam_revoked: iamRevoked,
-        // Mirrors the approval audit row: upload access is a thing that was
-        // taken away here, not something to infer from the status (ADR 0040).
-        service_access_cleared: true,
-      }),
-    }).run();
-  } catch (error) {
-    console.error(
-      `AUDIT GAP: user_revoked row not written for ${label} (the revocation DID complete):`,
-      error,
-    );
-  }
-
-  // If IAM revocation had errors, return warning with detailed steps
-  if (iamRevocationError) {
+  // The dataset grants could not be removed: the account IS revoked, and what is left is named,
+  // the IAM cleanup still owed included.
+  if (removed === null) {
+    const iamClause = iamReport
+      ? ` Its IAM cleanup is pending too (record ${committed?.iamPendingId ?? "unknown"}): ${iamReport.security_impact}`
+      : "";
     return c.json(
       {
-        warning: iamRevoked
-          ? "User revoked with partial IAM cleanup"
-          : "User revoked with IAM cleanup failure",
-        message: iamRevoked
-          ? "User's API tokens revoked. Some IAM cleanup steps failed but S3 access keys were deleted."
-          : "User's API tokens and database access revoked, but S3 credentials may still be active",
-        user: {
-          id: user.id,
-          username: user.username,
-          status: finalStatus,
-        },
-        iam_cleanup: {
-          success: iamRevoked,
-          errors: iamRevocationError,
-          steps_attempted: iamRevocationSteps,
-          aws_iam_username: user.aws_iam_username,
-        },
-        action_required: iamRevoked
-          ? [
-              "Review IAM cleanup steps above",
-              `Check AWS console for user '${user.aws_iam_username}'`,
-              "Verify no orphaned resources remain",
-            ]
-          : [
-              `1. Manually delete IAM user '${user.aws_iam_username}' in AWS console`,
-              "2. Or use AWS CLI: aws iam list-access-keys --user-name <username>",
-              "3. Delete each key: aws iam delete-access-key --user-name <username> --access-key-id <key>",
-              "4. Delete user: aws iam delete-user --user-name <username>",
-              // Keyed on the id, which every account has: a web/ORCID row has
-              // no username to put in a WHERE clause.
-              `5. Update user status: UPDATE users SET status = 'revoked' WHERE id = ${user.id}`,
-            ],
-        security_impact: iamRevoked
-          ? "Most IAM resources cleaned up. Review steps for any remaining items."
-          : "User can still upload/download S3 data until manual cleanup completes",
-        repos_removed: reposRemoved,
-        failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
+        error: `User ${label} is revoked, but their dataset access could not be removed and GitHub was not asked. Revoke ${label} again to finish the revocation.${iamClause}`,
+        user: revokedUser,
+        already_revoked: committed === null,
+        left,
         email_sent: emailSent,
-        iam_revoked: iamRevoked,
+        iam_revoked: committed?.iamRevoked,
+        ...(iamReport
+          ? {
+              iam_cleanup: iamReport.iam_cleanup,
+              action_required: iamReport.action_required,
+              security_impact: iamReport.security_impact,
+            }
+          : {}),
+      },
+      500,
+    );
+  }
+
+  // A repeat: say what is true after it ran, and what it found before.
+  if (committed === null) {
+    const foundNothing =
+      remained !== null &&
+      remained.dataset_collaborators + remained.s3_permissions + remained.github_removals_owed ===
+        0;
+    let message: string;
+    if (owed !== undefined) {
+      const still =
+        owed.length === 1 ? "1 GitHub removal is" : `${owed.length} GitHub removals are`;
+      message = `User ${label} was already revoked; the rest of the revocation was run, and ${still} still owed`;
+    } else if (foundNothing && reposRemoved === 0) {
+      message = `User ${label} was already revoked; nothing of the revocation was left`;
+    } else {
+      message = `User ${label} was already revoked; the rest of the revocation has been finished`;
+    }
+    if (recordedLate) {
+      message += emailSent
+        ? ". The revocation had not been recorded: it is recorded now, and the revocation email was sent"
+        : ". The revocation had not been recorded: it is recorded now, but the revocation email could not be sent";
+    }
+    return c.json({
+      message,
+      already_revoked: true,
+      user: revokedUser,
+      remained,
+      removed,
+      repos_removed: reposRemoved,
+      owed,
+      revocation_recorded_late: recordedLate,
+      email_sent: emailSent,
+    });
+  }
+
+  // The IAM step left something behind: the account IS revoked, and the record says what is owed.
+  if (iamReport) {
+    return c.json(
+      {
+        warning: iamReport.warning,
+        message: iamReport.message,
+        user: revokedUser,
+        iam_cleanup: iamReport.iam_cleanup,
+        action_required: iamReport.action_required,
+        security_impact: iamReport.security_impact,
+        repos_removed: reposRemoved,
+        owed,
+        email_sent: emailSent,
+        iam_revoked: committed.iamRevoked,
       },
       207, // 207 Multi-Status: partial success
     );
@@ -774,15 +1040,11 @@ async function finalizeRevocation(
   // Full revocation succeeded
   return c.json({
     message: `User ${label} access has been fully revoked`,
-    user: {
-      id: user.id,
-      username: user.username,
-      status: finalStatus,
-    },
+    user: revokedUser,
     repos_removed: reposRemoved,
-    failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
+    owed,
     email_sent: emailSent,
-    iam_revoked: iamRevoked,
+    iam_revoked: committed.iamRevoked,
   });
 }
 
@@ -1002,7 +1264,7 @@ export function registerUsersRoutes(admin: AdminRouter): void {
       // consumer should get that meaning without having to know to add a status
       // param, and a future path that revokes a row some other way must not be
       // able to put a dead account back in an admin's queue. Belt and braces, on
-      // purpose. (`revoked_iam_pending` is excluded by the same clause.)
+      // purpose.
       //
       // Server-side, unlike the tier filters the CLI applies over the returned
       // rows, because this one cannot be computed from what the listing used to
@@ -1754,74 +2016,97 @@ export function registerUsersRoutes(admin: AdminRouter): void {
     const originalGithub = target.github_username;
     const originalEmail = target.email;
 
-    // Best-effort IAM cleanup if (legacy) per-user IAM creds exist. Per-user IAM
-    // is deprecated and rows generally have aws_iam_username NULL, but if one is
-    // set we must not leave live keys behind. Non-fatal: recorded, never blocks.
-    let iamWarning: string | null = null;
-    if (target.aws_iam_username && target.aws_access_key_id_encrypted) {
-      if (!c.env.ENCRYPTION_KEY) {
-        // Creds exist but we can't decrypt them to revoke — surface loudly rather
-        // than silently leave live IAM keys behind (the columns are still nulled
-        // by the mask below, but the AWS-side keys would remain active).
-        iamWarning = "ENCRYPTION_KEY not configured; live IAM credentials were NOT revoked";
-        console.error(
-          `[delete-user] ENCRYPTION_KEY missing for id=${id}; live IAM creds NOT revoked`,
+    // IAM cleanup if (legacy) per-user IAM credentials exist. It never blocks the delete, and what it
+    // leaves behind is recorded BEFORE the tombstone (#1267): the mask nulls `aws_iam_username`, so a
+    // record written after it could be lost with the only copy of the name. If the record cannot be
+    // written the delete stops here with the row intact, and a retry is clean. A retry after a failed
+    // tombstone finds the open record for the same IAM user and adds no second one (the insert is
+    // conditional, and a partial unique index holds the same rule).
+    const iam = await attemptIamCleanup(c.env, target);
+    const iamWarning: string | null = iam.kind === "pending" ? iam.detail : null;
+    let iamPendingId: number | null = null;
+    let iamCleanupNote: string | null = null;
+    if (iam.kind === "pending") {
+      try {
+        await iamCleanupInsert(db, id, "delete", iam).run();
+        iamPendingId =
+          (await iamCleanupOpenId(db, id, iam.iamUsername).first<{ id: number }>())?.id ?? null;
+        if (iamPendingId === null) throw new Error("the record was not found after its insert");
+      } catch (error) {
+        console.error(`[delete-user] IAM cleanup record not written for id=${id}:`, error);
+        return c.json(
+          {
+            error:
+              "The pending IAM cleanup could not be recorded; user was NOT deleted. Retry or contact an operator.",
+            detail: errorMessage(error),
+          },
+          500,
         );
-      } else {
-        try {
-          const accessKeyId = await decrypt(
-            target.aws_access_key_id_encrypted,
-            c.env.ENCRYPTION_KEY,
-          );
-          const result = await revokeUserIamAccess(
-            {
-              accessKeyId: c.env.AWS_ACCESS_KEY_ID,
-              secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
-              region: c.env.AWS_REGION,
-            },
-            target.aws_iam_username,
-            accessKeyId,
-          );
-          if (result.errors.length > 0) iamWarning = result.errors.join("; ");
-        } catch (error) {
-          iamWarning = errorMessage(error);
-          console.error(`[delete-user] IAM revoke failed for id=${id}:`, iamWarning);
-        }
+      }
+      // The record id, not the IAM user name: the name embeds the username this delete erases.
+      console.error(
+        `[delete-user] IAM cleanup pending (${iam.reason}) for id=${id}, record ${iamPendingId}: ${iam.detail}`,
+      );
+    } else if (iam.kind === "cleaned" && target.aws_iam_username) {
+      // This run's cleanup completed, but an earlier attempt (a delete whose tombstone failed, or a
+      // revoke) may have left an open record for the same IAM user. It is not closed here: closing a
+      // record is an owner's statement. Its id is returned so that owner knows to make it. A failed
+      // lookup costs the note, never the delete.
+      try {
+        iamPendingId =
+          (await iamCleanupOpenId(db, id, target.aws_iam_username).first<{ id: number }>())?.id ??
+          null;
+      } catch (error) {
+        console.error(`[delete-user] open IAM cleanup record lookup failed for id=${id}:`, error);
+      }
+      if (iamPendingId !== null) {
+        iamCleanupNote =
+          "This run's IAM cleanup completed. The record is from an earlier attempt and stays open until an owner resolves it.";
       }
     }
 
-    // Best-effort GitHub collaborator removal (mirrors revoke). Uses the captured
-    // github_username because masking nulls it below.
-    let reposRemoved = 0;
-    const failedRemovals: string[] = [];
-    if (originalGithub) {
-      // Non-fatal: if the lookup itself fails (D1 hiccup) skip GitHub cleanup. The
-      // batch below still clears the dataset_collaborators rows, and the tombstone
-      // must not be blocked by a best-effort step.
-      let collaborations: { results: { github_repo: string | null }[] | null } = { results: [] };
+    // The GitHub work this delete leaves is recorded BEFORE the tombstone, for the reason the IAM
+    // record is: the tombstone's batch deletes the collaborator rows and masks the handle, so a
+    // record written after it would have nothing to read. One `github_removals_owed` record per
+    // repository the account touches, with the handle captured above. If the records cannot be
+    // written the delete stops here with the row intact, and a retry is clean (an open record is
+    // never written twice). The tombstone's own batch is not touched, and stays this route's
+    // first batch: the statements run one by one, and a failure withdraws what the first wrote.
+    const withdrawOwedRecords = async () => {
+      // The account still stands with its grants, so nothing is owed: withdraw the records this
+      // call wrote and nothing has worked on. Best-effort. One left behind removes nothing while
+      // the grant row or the approved account stands: the owed work closes it as superseded
+      // without asking GitHub (services/github-removals-owed.ts). The retry of this delete
+      // rewrites it, and writes no second one.
       try {
-        collaborations = await db
+        await db
           .prepare(
-            `SELECT d.github_repo FROM dataset_collaborators dc JOIN datasets d ON dc.dataset_id = d.id WHERE dc.user_id = ?
-           UNION
-           SELECT github_repo FROM datasets WHERE owner_user_id = ?`,
+            "DELETE FROM github_removals_owed WHERE user_id = ? AND source = 'delete' AND done_at IS NULL AND attempts = 0",
           )
-          .bind(id, id)
-          .all<{ github_repo: string | null }>();
-      } catch (error) {
-        console.error(`[delete-user] collaborations lookup failed for id=${id}:`, error);
+          .bind(id)
+          .run();
+      } catch (cleanupError) {
+        console.error(
+          `[delete-user] owed GitHub records not withdrawn for id=${id}:`,
+          cleanupError,
+        );
       }
-      for (const collab of collaborations.results || []) {
-        const repoName = collab.github_repo?.split("/")[1];
-        if (!repoName) continue;
-        try {
-          await removeCollaborator(repoName, originalGithub, await getDatasetsToken(c.env));
-          reposRemoved++;
-        } catch (error) {
-          console.error(`[delete-user] failed to remove from ${collab.github_repo}:`, error);
-          if (collab.github_repo) failedRemovals.push(collab.github_repo);
-        }
+    };
+    try {
+      for (const statement of owedStatementsForAccount(db, id, originalGithub, "delete")) {
+        await statement.run();
       }
+    } catch (error) {
+      console.error(`[delete-user] GitHub removal records not written for id=${id}:`, error);
+      await withdrawOwedRecords();
+      return c.json(
+        {
+          error:
+            "The GitHub removals this delete owes could not be recorded; user was NOT deleted. Retry or contact an operator.",
+          detail: errorMessage(error),
+        },
+        500,
+      );
     }
 
     // PII mask + tombstone + credential revocation: one transaction, shared with the scheduled
@@ -1835,6 +2120,7 @@ export function registerUsersRoutes(admin: AdminRouter): void {
       ({ tokensRevoked, sessionsRevoked } = await tombstoneUserCascade(db, id, originalEmail));
     } catch (error) {
       console.error(`[delete-user] tombstone batch failed for id=${id}:`, error);
+      await withdrawOwedRecords();
       return c.json(
         {
           error:
@@ -1848,6 +2134,12 @@ export function registerUsersRoutes(admin: AdminRouter): void {
     // The clients that registered a logout address were queued inside the tombstone's batch; the first
     // attempt is made after the response, and the tick retries what it leaves.
     deferLogoutDelivery(c.env, id, backgroundOf(c));
+
+    // The NEMAR-side grants are gone with the tombstone; now GitHub (mirrors revoke): remove the
+    // collaborator and cancel every invitation, bounded, never failing the delete. What is not
+    // finished stays on the record.
+    const github = await endGithubAccess(c.env, db, id, `id=${id}`);
+    const reposRemoved = github.done;
 
     // Audit log (audit_log.user_id has no cascade, so the row survives). resource_id
     // is the non-PII integer id and details carries NO original username/email —
@@ -1867,6 +2159,8 @@ export function registerUsersRoutes(admin: AdminRouter): void {
           tokens_revoked: tokensRevoked,
           sessions_revoked: sessionsRevoked,
           repos_removed: reposRemoved,
+          // Repository names and reasons only: never a login.
+          owed: github.owed,
           masked: true,
         }),
       }).run();
@@ -1886,8 +2180,10 @@ export function registerUsersRoutes(admin: AdminRouter): void {
         collaborators_cleared: true,
         s3_perms_cleared: true,
         github_repos_removed: reposRemoved,
-        failed_removals: failedRemovals.length > 0 ? failedRemovals : undefined,
+        owed: github.owed.length > 0 ? github.owed : undefined,
         iam_warning: iamWarning ?? undefined,
+        iam_cleanup_pending_id: iamPendingId ?? undefined,
+        iam_cleanup_note: iamCleanupNote ?? undefined,
       },
       masked: true,
     });
