@@ -51,3 +51,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T15:23-08:00 | D3 dispatched on epic 1f437f960 |
 | 2026-12-07T15:35-08:00 | D3 #2983 verified (head a667b8141, 69/0 under guard rerun by manager); panel started |
 | 2026-12-07T15:37-08:00 | D3 r1 code: 1 Critical (403 is ambiguous without ListBucket), 2 Important, 2 suggestions; waiting on tests lens |
+| 2026-12-07T15:38-08:00 | D3 r1 tests: 0 crit, 2 Important (second read untested; signed-fallback-failed untested), 1 suggestion; combined round sent with the 403 ruling |
