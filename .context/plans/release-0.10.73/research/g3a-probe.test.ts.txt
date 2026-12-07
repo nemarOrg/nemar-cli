@@ -1,0 +1,154 @@
+// Throwaway probe for the G3a prescreen: drives the REAL worker entry (worker.fetch) on the
+// data.nemar.org host fork against the loopback S3 stand-in. Not part of the repo.
+import type { Database } from "bun:sqlite";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import worker from "/Users/yahya/Documents/git/nemar/nemar-cli-worktrees/plan-0.10.73/backend/src/index";
+import { resetManifestAnswerMemo } from "/Users/yahya/Documents/git/nemar/nemar-cli-worktrees/plan-0.10.73/backend/src/services/manifest-source";
+import type { Bindings } from "/Users/yahya/Documents/git/nemar/nemar-cli-worktrees/plan-0.10.73/backend/src/types/bindings";
+import { freshDb, realD1 } from "/Users/yahya/Documents/git/nemar/nemar-cli-worktrees/plan-0.10.73/backend/test/helpers/d1";
+import { largeManifestText } from "/Users/yahya/Documents/git/nemar/nemar-cli-worktrees/plan-0.10.73/backend/test/helpers/large-manifest";
+import {
+  type S3ManifestStandin,
+  startS3ManifestStandin,
+} from "/Users/yahya/Documents/git/nemar/nemar-cli-worktrees/plan-0.10.73/backend/test/helpers/s3-manifest-standin";
+
+const ID = "nm000779";
+const BODY = "0123456789";
+const HASH = "cd".repeat(32);
+const KEY = `SHA256E-s10--${HASH}.edf.gz`;
+const FILE = "sub-01/eeg/sub-01_task-rest_eeg.edf.gz";
+const OBJECT_PATH = `/${ID}/objects/${KEY}`;
+const MANIFEST_PATH = `/${ID}/version/v1.0.0.json`;
+const MANIFEST = JSON.stringify({
+  dataset_id: ID,
+  version: "1.0.0",
+  doi: null,
+  concept_doi: null,
+  created: "2026-11-01T00:00:00Z",
+  files: { [FILE]: { key: KEY, size: 10, checksum: `sha256:${HASH}` } },
+});
+const BIG = "nm000281";
+
+const ctx = {
+  waitUntil: (p: Promise<unknown>) => {
+    p.catch(() => {});
+  },
+  passThroughOnException: () => {},
+} as unknown as ExecutionContext;
+
+let s3: S3ManifestStandin;
+let db: Database;
+
+beforeAll(() => {
+  s3 = startS3ManifestStandin();
+  s3.put(`/${BIG}/version/v1.0.3.json`, largeManifestText({ subjects: 100, runsPerSession: 50, datasetId: BIG }));
+});
+afterAll(() => s3.stop());
+
+function seed(id: string, v: string) {
+  db.prepare(
+    `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, is_sandbox)
+     VALUES (?, ?, 1, 'active', 'public', 0)`,
+  ).run(id, id);
+  db.prepare(
+    `INSERT INTO dataset_versions (dataset_id, version, doi, provider, created_at)
+     VALUES (?, ?, ?, 'ezid', '2026-11-01 00:00:00')`,
+  ).run(id, v, `10.5072/FK2${id}`);
+}
+
+beforeEach(() => {
+  db = freshDb();
+  seed(ID, "1.0.0");
+  seed(BIG, "1.0.3");
+  s3.put(MANIFEST_PATH, MANIFEST);
+  s3.put(OBJECT_PATH, BODY);
+  s3.setFixedStatus(MANIFEST_PATH, null);
+  resetManifestAnswerMemo();
+});
+
+function env(): Bindings {
+  return {
+    DB: realD1(db),
+    ENVIRONMENT: "development",
+    DATA_BASE_URL: "https://data.nemar.org",
+    S3_ENDPOINT_URL: s3.url,
+    S3_BUCKET: "nemar",
+    AWS_REGION: "us-east-2",
+    AWS_ACCESS_KEY_ID: "AKIATEST",
+    AWS_SECRET_ACCESS_KEY: "secret",
+  } as Bindings;
+}
+
+async function call(url: string, init: RequestInit = {}) {
+  resetManifestAnswerMemo();
+  const res = await worker.fetch(new Request(url, init), env(), ctx);
+  const body = await res.text();
+  return { status: res.status, body, headers: Object.fromEntries(res.headers.entries()) };
+}
+
+describe("#1785 listing_url through the data host fork", () => {
+  test("413 listing_url and whether it answers", async () => {
+    const r = await call(`https://data.nemar.org/${BIG}/v1.0.3/manifest.json`);
+    console.log("1785 status", r.status, "listing_url", JSON.parse(r.body).listing_url);
+    const listing = JSON.parse(r.body).listing_url as string;
+    const follow = await call(listing);
+    console.log("1785 follow", follow.status, follow.body.slice(0, 120));
+  }, 60_000);
+});
+
+describe("#1507 manifest read failure", () => {
+  for (const status of [500, 503, 403]) {
+    for (const path of ["manifest.json", FILE, "", "metadata.json"]) {
+      test(`S3 ${status} -> ${path || "dir"}`, async () => {
+        s3.setFixedStatus(MANIFEST_PATH, status);
+        const url =
+          path === "metadata.json"
+            ? `https://data.nemar.org/${ID}/metadata.json`
+            : `https://data.nemar.org/${ID}/v1.0.0/${path}${path === "" ? "?format=json" : ""}`;
+        const r = await call(url);
+        let bi: unknown = "n/a";
+        if (path === "metadata.json" && r.status === 200) bi = JSON.parse(r.body).bids_index;
+        console.log(
+          `1507 s3=${status} path=${path || "dir"} -> ${r.status} cache-control=${r.headers["cache-control"]} retry-after=${r.headers["retry-after"]} body=${r.body.slice(0, 80)} bids_index=${JSON.stringify(bi)?.slice(0, 20)}`,
+        );
+      });
+    }
+  }
+  test("HEAD with S3 500", async () => {
+    s3.setFixedStatus(MANIFEST_PATH, 500);
+    const r = await call(`https://data.nemar.org/${ID}/v1.0.0/${FILE}`, { method: "HEAD" });
+    console.log(`1507 HEAD s3=500 -> ${r.status} cache-control=${r.headers["cache-control"]}`);
+  });
+  test("control: real 404", async () => {
+    s3.remove(MANIFEST_PATH);
+    const r = await call(`https://data.nemar.org/${ID}/v1.0.0/${FILE}`);
+    console.log(`1507 control absent -> ${r.status} ${r.body}`);
+  });
+});
+
+describe("#2401 exposed headers on a streamed annex answer", () => {
+  for (const origin of [null, "https://nemar.org", "https://notebook.example.org"]) {
+    for (const range of ["bytes=100-200", "bytes=0-1,3-4"]) {
+      test(`origin=${origin} range=${range}`, async () => {
+        const headers: Record<string, string> = { Range: range };
+        if (origin) headers.Origin = origin;
+        const r = await call(`https://data.nemar.org/${ID}/v1.0.0/${FILE}`, { headers });
+        console.log(
+          `2401 origin=${origin} range=${range} -> ${r.status} ACAO=${r.headers["access-control-allow-origin"]} ACEH=${r.headers["access-control-expose-headers"]} content-range=${r.headers["content-range"]}`,
+        );
+      });
+    }
+  }
+  test("HEAD and 302", async () => {
+    const h = await call(`https://data.nemar.org/${ID}/v1.0.0/${FILE}`, {
+      method: "HEAD",
+      headers: { Origin: "https://notebook.example.org" },
+    });
+    console.log(`2401 HEAD -> ${h.status} ACAO=${h.headers["access-control-allow-origin"]} ACEH=${h.headers["access-control-expose-headers"]}`);
+    const g = await call(`https://data.nemar.org/${ID}/v1.0.0/${FILE}`, {
+      headers: { Origin: "https://notebook.example.org" },
+      redirect: "manual",
+    });
+    console.log(`2401 GET no range -> ${g.status} loc=${g.headers.location?.slice(0, 80)} ACAO=${g.headers["access-control-allow-origin"]} ACEH=${g.headers["access-control-expose-headers"]}`);
+  });
+});

@@ -1,0 +1,90 @@
+# 0.10.73 close-out
+
+<!--
+manager-loop board: state only, history goes to the -log file beside it, specs to the plan and cards.
+Write through the helper (manager_board.py set, tick, ask, propose, spend) and run `check` after any hand edit.
+The owner owns Parity, Slots, and Budget limits: the manager proposes changes there, never makes them.
+These are the defaults; the owner's approval of the plan accepts them.
+Step states: outline (not dispatchable), todo, active, review, blocked, owner (waits on the owner), done, dropped.
+In Steps and Questions, the first column holds each row's identifier (ID); in Steps, PR holds the pull request (PR) number.
+-->
+
+## Now
+
+| Key | Value |
+|---|---|
+| Plan | plan.md |
+| Repo | nemarOrg/nemar-cli |
+| Integration branch | feature/issue-2977-epic-0.10.73-closeout |
+| Manager id | - |
+| State | paused |
+| Cadence | 30m with workers running, 60m waiting on people |
+| Last tick | - |
+| Next tick | - |
+| Stop when | every step done, or all remaining work waits on the owner |
+| Created | 2026-12-07T14:04-08:00 |
+
+## Parity
+
+| Tier | Claude | Codex | Copilot | Notes |
+|---|---|---|---|---|
+| simple | Haiku max | gpt-6-luna max | fastest coding model | brute-force, fully specified cards |
+| implement | Opus medium | gpt-6.1-terra high | balanced coding model | straightforward cards from a detailed plan, including computer use |
+| hard | Opus high | gpt-6.2-sol high | strong reasoning model | protocol, concurrency, security, contract work |
+| lead | Opus xhigh | gpt-6.2-sol xhigh | strongest model | manager, planning, design, first-level advice |
+| frontier | Fable xhigh | gpt-6.2-astra xhigh | frontier model the owner names | only when the owner asks, for long-horizon planning, or a frontier trigger the plan lists |
+| reviewer | Opus medium | gpt-6.2-sol medium | strong reasoning model | a different model family from the implementer when possible |
+
+## Slots
+
+| Slot | Platform | Tiers | Max | Can | Notes |
+|---|---|---|---|---|---|
+| claude-worker | Claude | simple, implement, hard | 3 | gui, browser | graphical user interface (GUI) or computer use only with the owner's announced consent |
+| claude-opus | Claude | lead | 1 | gui, browser | |
+| codex | Codex | simple, implement, hard, lead | 0 | | owner opens this slot; never computer use or visible runs |
+
+## Budget
+
+| Item | Limit | Used | Resets | Notes |
+|---|---|---|---|---|
+| Agents today | 40 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
+| Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
+
+## Waves
+
+| Wave | Goal | Agents | State | Exit gate |
+|---|---|---|---|---|
+
+## Steps
+
+| ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| D1 | [Fence the S3 endpoint override 1987](cards/D1.md) | - | implement | none | claude-worker | todo | - | - | - | - | 4h | dispatch first |
+| D2 | [listing_url that works 1785](cards/D2.md) | - | implement | none | claude-worker | todo | D1 | - | - | - | 2h | after D1 (data.ts) |
+| D3 | [503 for an unavailable store 1507](cards/D3.md) | - | hard | none | claude-worker | todo | D2 | - | - | - | 8h | after D2 |
+| D4 | [Exposed headers 2401](cards/D4.md) | - | implement | none | claude-worker | todo | D3 | - | - | - | 3h | after D3 |
+| D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | todo | D4 | - | - | - | 1.5d | advisor consult first |
+| M1 | [metadata.json edge cache 520](cards/M1.md) | - | simple | none | claude-worker | todo | D3 | - | - | - | 1h | after D3 |
+| P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | todo | - | - | - | - | 1h | dispatch first |
+| T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | todo | - | - | - | - | 4h | dispatch first |
+| T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | todo | T1 | - | - | - | 4h | after T1 (guard allowlist) |
+| E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | todo | - | - | - | - | 2h | PR targets dev |
+| DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | todo | D2,D3,D4,D5,M1 | - | - | - | 3h | docs repo; merges with release |
+| T3 | [Lifecycle helper, remaining suites 2859](cards/T3.md) | - | simple | none | claude-worker | todo | T2,E1 | - | - | - | 5h | after T2 and E1 |
+| GATE | [Seam review, epic to dev](cards/GATE.md) | - | hard | none | claude-worker | todo | D1,D2,D3,D4,D5,M1,P1,T1,T2,T3,DOC | - | - | - | 4h | lead merges |
+
+## Questions
+
+| ID | Step | Question | Options | Default | Needed by | State | Answer |
+|---|---|---|---|---|---|---|---|
+
+## Proposals
+
+| ID | Time | Proposal | Why | State |
+|---|---|---|---|---|
+
+## Agents
+
+| Agent | Role | Slot | Model | Step | Started | State |
+|---|---|---|---|---|---|---|

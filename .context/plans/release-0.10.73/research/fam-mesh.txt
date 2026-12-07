@@ -1,0 +1,9 @@
+backend/test/admin-mesh-routes-d1.test.ts
+backend/test/enrich-mesh-mirror-d1.test.ts
+backend/test/mesh-alert-d1.test.ts
+backend/test/mesh-cron-d1.test.ts
+backend/test/mesh-lookup-d1.test.ts
+backend/test/mesh-public-route-d1.test.ts
+backend/test/mesh-sync-d1.test.ts
+backend/test/mesh-validate-mirror-d1.test.ts
+backend/test/helpers/neurobagel-harness.ts
