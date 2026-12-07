@@ -2173,9 +2173,10 @@ export function describeSizeCheckFailure(
 }
 
 /**
- * What to do about a failed size check. It fails only on a file this run sent again (each file is
- * sent at most once per run), so a re-run would do the same: the sentence says so and names who
- * can look into it. `datasetId` is named in it when the caller knows it.
+ * What to do about a failed size check. It fails only on a file this run sent, for the first time
+ * or again, and each run sends a file at most once; a re-run lists the remote, withdraws the
+ * record of a file not there at its size and sends it once more, so the sentence says that, and
+ * that a file failing again is for support. `datasetId` is named in it when the caller knows it.
  */
 export function sizeCheckFailureAdvice(
   failure: { wrongSize: unknown[]; notAtRemote: unknown[] },
@@ -2184,8 +2185,9 @@ export function sizeCheckFailureAdvice(
   const n = failure.wrongSize.length + failure.notAtRemote.length;
   if (n === 0) return [];
   const one = n === 1;
+  const it = one ? "it" : "them";
   return [
-    `${one ? "This file was" : "These files were"} sent again in this run and ${one ? "is" : "are"} still not at the remote at the size ${one ? "its" : "their"} annex key declares, so re-running will not repair ${one ? "it" : "them"}. Write to support@nemar.org with the dataset id${datasetId ? ` (${datasetId})` : ""} and the file ${one ? "name" : "names"} above.`,
+    `${one ? "This file was" : "These files were"} sent in this run, and the listing taken afterwards still does not show ${it} at the size ${one ? "its" : "their"} annex key declares. Each run sends a file at most once: re-running lists the remote again, withdraws the record of a file not there at its size and sends ${it} once more. If ${one ? "it fails" : "they fail"} the size check again, write to support@nemar.org with the dataset id${datasetId ? ` (${datasetId})` : ""} and the file ${one ? "name" : "names"} above.`,
   ];
 }
 
@@ -2199,7 +2201,7 @@ export function sizeCheckFailureHeadline(failure: {
   const parts: string[] = [];
   if (failure.wrongSize.length > 0) parts.push(`${failure.wrongSize.length} at another size`);
   if (failure.notAtRemote.length > 0) parts.push(`${failure.notAtRemote.length} not there at all`);
-  return `${bad} of ${failure.total} annexed data files are not at the S3 remote at the size their annex key declares, after this run sent ${bad === 1 ? "it" : "them"} again (${parts.join(", ")})`;
+  return `${bad} of ${failure.total} annexed data files are not at the S3 remote at the size their annex key declares, though this run sent ${bad === 1 ? "it" : "them"} (${parts.join(", ")})`;
 }
 
 /** What {@link recoverBlockedTracking} managed to do. */

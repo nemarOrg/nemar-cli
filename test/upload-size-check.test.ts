@@ -1042,7 +1042,8 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
     expect(second.status, second.text).toBe("fail");
     expect(second.text).toMatch(/1 of 2 /);
     expect(second.text).toContain("(1 at another size)");
-    expect(second.text).toContain("after this run sent it again");
+    expect(second.text).toContain("though this run sent it (1 at another size)");
+    expect(second.text).not.toContain("sent it again");
     const named = second.text.split("\n").filter((line) => line.includes("bytes at the remote"));
     expect(named).toHaveLength(1);
     // The newline is written out as two characters, so the message stays one line.
@@ -1050,7 +1051,7 @@ describe(`upload steps 9 to 11 check sizes at the remote, on git-annex ${VERSION
       "sub-01/eeg/odd +&%é\\nname.edf: 10 bytes at the remote, 4097 bytes declared",
     );
     expect(second.text).toContain(
-      `This file was sent again in this run and is still not at the remote at the size its annex key declares, so re-running will not repair it. Write to support@nemar.org with the dataset id (${id}) and the file name above.`,
+      `This file was sent in this run, and the listing taken afterwards still does not show it at the size its annex key declares. Each run sends a file at most once: re-running lists the remote again, withdraws the record of a file not there at its size and sends it once more. If it fails the size check again, write to support@nemar.org with the dataset id (${id}) and the file name above.`,
     );
     expect(second.text).toContain("Nothing was marked uploaded.");
     expect(second.text).not.toContain("sub-01/eeg/b.edf:");
