@@ -1,8 +1,10 @@
 /**
- * Engine-level tests for migration 0066 (auth_codes.user_id) and the
- * email-change rate buckets (#911 hardening):
+ * Engine-level tests for migrations 0066 (auth_codes.user_id) and 0192
+ * (auth_codes.purpose) and the email-change rate buckets (#911 hardening):
  *   - the sign-in and email-change flows can never redeem each other's codes
  *     (the "structural instead of emergent" separation the migration exists for)
+ *   - the email-change and email-verification flows, which share user_id, can
+ *     never redeem each other's codes either (#2913)
  *   - the atomic INSERT guard enforces all three buckets: per-target 1/min,
  *     per-target 5/hour, and per-account 5/hour across ALL targets
  *
@@ -17,20 +19,31 @@
  * state that would poison subsequent runs inside the same window.
  */
 
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { SIGNIN_CODE_LOOKUP_SQL } from "../src/routes/auth-web.js";
 import {
+  EMAIL_CHANGE_PURPOSE,
+  EMAIL_VERIFY_PURPOSE,
   PER_HOUR_LIMIT,
   PER_MINUTE_LIMIT,
   USER_BOUND_CODE_INSERT_SQL,
   USER_BOUND_CODE_LOOKUP_SQL,
+  type UserBoundCodePurpose,
 } from "../src/services/auth-code.js";
 import { freshDb } from "./helpers/d1.js";
 
-/** Run the production guarded INSERT for an email-change code; returns rows
- *  changed (0 = a bucket refused it). */
-function guardedInsert(db: Database, email: string, userId: number): number {
+/** Run the production guarded INSERT for an account-bound code (an email
+ *  change unless `purpose` says otherwise); returns rows changed (0 = a bucket
+ *  refused it). */
+function guardedInsert(
+  db: Database,
+  email: string,
+  userId: number,
+  purpose: UserBoundCodePurpose = EMAIL_CHANGE_PURPOSE,
+): number {
   return db
     .prepare(USER_BOUND_CODE_INSERT_SQL)
     .run(
@@ -38,6 +51,7 @@ function guardedInsert(db: Database, email: string, userId: number): number {
       "hash",
       "9999-01-01 00:00:00",
       userId,
+      purpose,
       email,
       PER_MINUTE_LIMIT,
       email,
@@ -48,15 +62,24 @@ function guardedInsert(db: Database, email: string, userId: number): number {
 }
 
 /** Direct insert bypassing the guard, for arranging preconditions.
- *  createdAgo is an SQLite datetime modifier, e.g. "-5 minutes". */
+ *  createdAgo is an SQLite datetime modifier, e.g. "-5 minutes". An
+ *  account-bound code is an email-change code unless `purpose` says otherwise;
+ *  a sign-in code (userId null) has no purpose. */
 function insertCode(
   db: Database,
-  opts: { email: string; userId: number | null; createdAgo?: string },
+  opts: {
+    email: string;
+    userId: number | null;
+    createdAgo?: string;
+    purpose?: UserBoundCodePurpose | null;
+  },
 ): void {
+  const purpose =
+    opts.purpose !== undefined ? opts.purpose : opts.userId === null ? null : EMAIL_CHANGE_PURPOSE;
   db.prepare(
-    `INSERT INTO auth_codes (email, code_hash, expires_at, user_id, created_at)
-     VALUES (?, 'hash', '9999-01-01 00:00:00', ?, datetime('now', ?))`,
-  ).run(opts.email, opts.userId, opts.createdAgo ?? "-0 seconds");
+    `INSERT INTO auth_codes (email, code_hash, expires_at, user_id, created_at, purpose)
+     VALUES (?, 'hash', '9999-01-01 00:00:00', ?, datetime('now', ?), ?)`,
+  ).run(opts.email, opts.userId, opts.createdAgo ?? "-0 seconds", purpose);
 }
 
 describe("migration 0066: auth_codes.user_id", () => {
@@ -85,7 +108,12 @@ describe("migration 0066: auth_codes.user_id", () => {
 
   test("a sign-in code is invisible to the change-verify lookup", () => {
     insertCode(db, { email: "shared@lab.org", userId: null });
-    expect(db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("shared@lab.org", 7)).toBeFalsy();
+    expect(
+      db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("shared@lab.org", 7, EMAIL_CHANGE_PURPOSE),
+    ).toBeFalsy();
+    expect(
+      db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("shared@lab.org", 7, EMAIL_VERIFY_PURPOSE),
+    ).toBeFalsy();
   });
 
   test("each lookup sees exactly its own kind for the same address", () => {
@@ -94,7 +122,9 @@ describe("migration 0066: auth_codes.user_id", () => {
     insertCode(db, { email: "shared@lab.org", userId: null });
     insertCode(db, { email: "shared@lab.org", userId: 7 });
     const signin = db.prepare(SIGNIN_CODE_LOOKUP_SQL).get("shared@lab.org") as { id: number };
-    const change = db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("shared@lab.org", 7) as {
+    const change = db
+      .prepare(USER_BOUND_CODE_LOOKUP_SQL)
+      .get("shared@lab.org", 7, EMAIL_CHANGE_PURPOSE) as {
       id: number;
     };
     expect(signin).toBeTruthy();
@@ -104,7 +134,88 @@ describe("migration 0066: auth_codes.user_id", () => {
 
   test("another signed-in user cannot see someone else's change code", () => {
     insertCode(db, { email: "shared@lab.org", userId: 7 });
-    expect(db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("shared@lab.org", 8)).toBeFalsy();
+    expect(
+      db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("shared@lab.org", 8, EMAIL_CHANGE_PURPOSE),
+    ).toBeFalsy();
+  });
+});
+
+describe("migration 0192: auth_codes.purpose", () => {
+  let db: Database;
+  beforeEach(() => {
+    db = freshDb();
+  });
+
+  test("a verification code is invisible to the change lookup, and a change code to the verify lookup", () => {
+    // #2913: both flows bind the code to the account, so (address, account)
+    // alone could not tell them apart once the account's address had moved.
+    insertCode(db, { email: "old@lab.org", userId: 7, purpose: EMAIL_VERIFY_PURPOSE });
+    insertCode(db, { email: "new@lab.org", userId: 7, purpose: EMAIL_CHANGE_PURPOSE });
+    expect(
+      db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("old@lab.org", 7, EMAIL_CHANGE_PURPOSE),
+    ).toBeFalsy();
+    expect(
+      db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("new@lab.org", 7, EMAIL_VERIFY_PURPOSE),
+    ).toBeFalsy();
+    expect(
+      db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("old@lab.org", 7, EMAIL_VERIFY_PURPOSE),
+    ).toBeTruthy();
+    expect(
+      db.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("new@lab.org", 7, EMAIL_CHANGE_PURPOSE),
+    ).toBeTruthy();
+  });
+
+  test("the guarded INSERT stores the purpose it is given", () => {
+    expect(guardedInsert(db, "self@lab.org", 7, EMAIL_VERIFY_PURPOSE)).toBe(1);
+    expect(guardedInsert(db, "target@lab.org", 7, EMAIL_CHANGE_PURPOSE)).toBe(1);
+    expect(db.prepare("SELECT email, purpose FROM auth_codes ORDER BY id").all()).toEqual([
+      { email: "self@lab.org", purpose: EMAIL_VERIFY_PURPOSE },
+      { email: "target@lab.org", purpose: EMAIL_CHANGE_PURPOSE },
+    ]);
+  });
+
+  test("a misspelled purpose is refused at the INSERT", () => {
+    expect(() =>
+      insertCode(db, {
+        email: "x@lab.org",
+        userId: 7,
+        purpose: "email_verification" as UserBoundCodePurpose,
+      }),
+    ).toThrow(/CHECK constraint failed/);
+  });
+
+  test("an account-bound code written before 0192 stays and is refused by both lookups", () => {
+    // Applied over a populated table, as in production: the rows keep their
+    // place with a NULL purpose, and neither flow redeems one.
+    const migrations = join(import.meta.dir, "../src/db/migrations");
+    const target = "0192_auth_codes_purpose.sql";
+    const old = new Database(":memory:");
+    for (const file of readdirSync(migrations)
+      .filter((f) => f.endsWith(".sql") && f < target)
+      .sort()) {
+      old.exec(readFileSync(join(migrations, file), "utf8"));
+    }
+    old.run(
+      `INSERT INTO auth_codes (email, code_hash, expires_at, user_id)
+       VALUES ('inflight@lab.org', 'hash', '9999-01-01 00:00:00', 7),
+              ('signin@lab.org', 'hash', '9999-01-01 00:00:00', NULL)`,
+    );
+
+    old.exec(readFileSync(join(migrations, target), "utf8"));
+
+    expect(old.prepare("SELECT email, user_id, purpose FROM auth_codes ORDER BY id").all()).toEqual(
+      [
+        { email: "inflight@lab.org", user_id: 7, purpose: null },
+        { email: "signin@lab.org", user_id: null, purpose: null },
+      ],
+    );
+    for (const purpose of [EMAIL_VERIFY_PURPOSE, EMAIL_CHANGE_PURPOSE]) {
+      expect(
+        old.prepare(USER_BOUND_CODE_LOOKUP_SQL).get("inflight@lab.org", 7, purpose),
+      ).toBeFalsy();
+    }
+    // Sign-in codes are untouched by the purpose: still found by their own lookup.
+    expect(old.prepare(SIGNIN_CODE_LOOKUP_SQL).get("signin@lab.org")).toBeTruthy();
   });
 });
 
