@@ -11,6 +11,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | Time | Decision | By | Reason |
 |---|---|---|---|
 | 2026-12-07T14:12-08:00 | D1 question: staging keeps honoring S3_ENDPOINT_URL (testS3EndpointOverride counts staging as non-production by design; staging holds no such secret, lead read 2026-12-07); D1's goal reads 'no production environment' | lead |  |
+| 2026-12-07T14:29-08:00 | T1 questions: quarantine cell 'fixed (#2821)' accepted; whether heartbeat-check-workerd stays off the helper is T3's call (allowlist reason required) | lead |  |
 
 ## Log
 
@@ -21,3 +22,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T14:12-08:00 | D1 #2979 verified (head 8129329cf, 6 files in scope, 149+27 tests rerun by manager); found a test reading the real prod bucket, now rerouted; review panel started |
 | 2026-12-07T14:15-08:00 | E1 #2772 verified (head 4a8f887ff, base dev, 162 tests rerun by manager); review panel started. D1 r1 code: 1 Critical (neurobagel harness tests hit real AWS after the fence), waiting on tests lens |
 | 2026-12-07T14:16-08:00 | P1 r1: 0 crit/imp, 4 suggestions sent back; D1 r1: 1 Critical (neurobagel-hooks real AWS) + 1 suggestion sent back; E1 r1 code: 4 suggestions, tests lens pending |
+| 2026-12-07T14:20-08:00 | E1 r1 fixes verified (head 3e9eefb3c, scope ok); waiting on CI |
+| 2026-12-07T14:24-08:00 | D1 r1 fixes at 97cf92c88 verified (188/0 under the network guard, rerun by manager); out-of-scope B14 anchor accepted (gate needed it); r2 delta review started |
+| 2026-12-07T14:25-08:00 | D1 r2 delta: 0 crit/imp, 1 suggestion (assert reroute log in 3 more hooks tests) sent; no r3; manager verifies then merges |
+| 2026-12-07T14:26-08:00 | D1 final 39f768a52 verified (hooks 39/0 under guard); waiting on CI |
+| 2026-12-07T14:29-08:00 | T1 #2981 verified (head fd2acf930, typecheck rerun clean, 4 suites 59/0 rerun by manager); review panel tests+code started |
+| 2026-12-07T14:30-08:00 | P1 final 13804087c verified (22 passed rerun by manager); waiting on CI |
+| 2026-12-07T14:31-08:00 | T1 r1: 0 crit, 2 Important (dead-instance beforeAll in pipeline-stamps; hand-copied D1 start in 11 files), 4 suggestions; sent back |
+| 2026-12-07T14:35-08:00 | E1 #2772 merged into dev a360a9f04 (22 pass, 6 skipping on 3e9eefb3c); #1280 closed |
