@@ -96,6 +96,19 @@ export function isRouteNotFound(error: unknown): boolean {
 }
 
 /**
+ * Thrown by `request()` before anything is sent, when a route needs a key and none is stored:
+ * nobody is signed in. A 401 like the server's, so every caller that reads `statusCode` treats it
+ * as before; its own class lets the shared error report send it to standard error, where every
+ * other signed-out stop goes (#2968), without changing where any other error prints.
+ */
+export class NotAuthenticatedError extends ApiError {
+  constructor(message: string) {
+    super(401, message);
+    this.name = "NotAuthenticatedError";
+  }
+}
+
+/**
  * Thrown when the backend is in maintenance mode (503 with a `mode` body).
  * Mode describes what the server is rejecting; CLI treats it as an expected
  * temporary state and shows a friendly banner instead of a stack trace.
