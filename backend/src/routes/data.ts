@@ -2252,7 +2252,7 @@ async function pageBundleHandler(
     console.error(`[data] page-bundle assembly crashed dataset=${datasetId}:`, msg);
     if (isS3ReadRefusal(err))
       return Response.json(
-        { error: "Failed to retrieve summary" },
+        { error: "The page bundle could not be built because S3 refused a read." },
         { status: 503, headers: S3_UNAVAILABLE_HEADERS },
       );
     return new Response(JSON.stringify({ error: "Failed to build page bundle" }), {

@@ -44,7 +44,7 @@ A launcher that reads version 1 would therefore refuse a specification that carr
    The dispatch answers `serving_index_deferred` (503) with the fault's word and `runs_without_index_after`, the time the run goes ahead without the index; its sentence says the stamp is a deferral, not a failure.
    A 403 from S3 is read with the dataset row, because the Worker's credentials lack `s3:ListBucket` and a missing object answers 403 too: a copy that is not `ready`, or has no store, is `no_index` and runs at once; a `ready` copy with stores is a fault (`index_unreadable`) and defers. Granting `s3:ListBucket`, which would make a missing object answer 404, is the owner's infrastructure change.
 
-   **Amendment 2026-12-07.** Read-only IAM checks confirmed `s3:ListBucket` on the production and dev Worker buckets.
+   **Amendment 2026-12-07 (#2993).** Read-only IAM checks confirmed `s3:ListBucket` on the production and dev Worker buckets.
    A signed 404 means the index is absent and the run can proceed with `no_index`.
    A signed 403 means the read was refused and the dispatcher defers with `index_unreadable`, regardless of the dataset row.
 

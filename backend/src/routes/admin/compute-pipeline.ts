@@ -185,9 +185,11 @@ const refuse = (
   c.json(
     { error, code, ...extra },
     COMPUTE_PIPELINE_REFUSAL_STATUS[code] as ContentfulStatusCode,
-    code === "serving_index_deferred" || code === "zarr_source_unverifiable"
+    code === "zarr_source_unverifiable"
       ? S3_UNAVAILABLE_HEADERS
-      : undefined,
+      : code === "serving_index_deferred"
+        ? { "Cache-Control": "no-store" }
+        : undefined,
   );
 
 /**

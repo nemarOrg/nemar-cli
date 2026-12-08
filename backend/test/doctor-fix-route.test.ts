@@ -150,18 +150,13 @@ beforeEach(async () => {
 });
 
 describe("missing-manifest recovery requires a confirmed absence", () => {
-  for (const [action, after] of [
-    ["scan", 0],
-    ["fix", 0],
-    ["fix", 1],
-    ["regenerate", 0],
-  ] as const) {
-    test(`${action} with ${after} preceding 404s refuses to regenerate on signed 403`, async () => {
+  for (const action of ["scan", "fix", "regenerate"] as const) {
+    test(`${action} refuses to regenerate on signed 403`, async () => {
       const id = "nm000778";
       seedPublishedDataset(id);
       const s3 = startS3ManifestStandin();
       const path = `/${id}/version/v1.0.0.json`;
-      s3.setFixedStatus(path, 403, "GET", undefined, { after });
+      s3.setFixedStatus(path, 403, "GET");
       const originalFetch = globalThis.fetch;
       const otherHosts: string[] = [];
       globalThis.fetch = new Proxy(originalFetch, {
@@ -183,8 +178,8 @@ describe("missing-manifest recovery requires a confirmed absence", () => {
         );
         expect(res.status).toBe(503);
         expect(res.headers.get("Retry-After")).toBe("30");
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
         expect(s3.log.map((r) => [r.method, r.signed, r.status])).toEqual([
-          ...Array.from({ length: after }, () => ["GET", false, 404]),
           ["GET", false, 403],
           ["GET", true, 403],
         ]);
@@ -195,6 +190,62 @@ describe("missing-manifest recovery requires a confirmed absence", () => {
       }
     });
   }
+
+  test("a refusal during the fix loop preserves earlier and later results", async () => {
+    const ids = ["nm000777", "nm000778", "nm000779"];
+    const s3 = startS3ManifestStandin();
+    try {
+      for (const [index, id] of ids.entries()) {
+        seedPublishedDataset(id);
+        // All three are missing during the scan. At re-check time the first
+        // and last manifests have appeared, while the middle read is refused.
+        s3.setFixedStatus(`/${id}/version/v1.0.0.json`, index === 1 ? 403 : 200, "GET", undefined, {
+          after: 1,
+        });
+      }
+
+      const res = await post({ check: "missing-manifest" }, { S3_ENDPOINT_URL: s3.url });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        check: "missing-manifest",
+        total: 3,
+        fixed: 0,
+        skipped: 2,
+        failed: 1,
+        remaining: 0,
+        results: [
+          {
+            dataset_id: ids[0],
+            version: "v1.0.0",
+            status: "skipped",
+            message: "manifest already exists",
+          },
+          {
+            dataset_id: ids[1],
+            version: "v1.0.0",
+            status: "failed",
+            message: "S3 refused the manifest read (HTTP 403)",
+          },
+          {
+            dataset_id: ids[2],
+            version: "v1.0.0",
+            status: "skipped",
+            message: "manifest already exists",
+          },
+        ],
+      });
+      const refusedPath = `/${ids[1]}/version/v1.0.0.json`;
+      expect(s3.log.filter((r) => r.path === refusedPath).map((r) => [r.signed, r.status])).toEqual(
+        [
+          [false, 404],
+          [false, 403],
+          [true, 403],
+        ],
+      );
+    } finally {
+      s3.stop();
+    }
+  });
 });
 
 describe("POST /admin/doctor/fix (un-narrowed): the per-invocation cap (#1135)", () => {

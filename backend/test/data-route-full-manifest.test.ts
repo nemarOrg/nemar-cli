@@ -296,6 +296,7 @@ describe("files.json.gz lists a version over the manifest.json bound", () => {
       const res = await call(`${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`);
       expect(res.status).toBe(503);
       expect(res.headers.get("Retry-After")).toBe("30");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
       expect(
         s3.log.filter((r) => r.path === SMALL_MANIFEST).map((r) => [r.signed, r.status]),
       ).toEqual([

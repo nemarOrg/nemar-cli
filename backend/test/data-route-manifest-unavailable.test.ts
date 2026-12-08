@@ -430,8 +430,12 @@ describe("getManifest and headManifestObject", () => {
       cause: "HTTP 403",
     });
     await expect(getManifest(opts, ID, "v1.0.0")).rejects.toThrow("HTTP 403");
-    s3.setFixedStatus(V1, 404);
+    // Clear the refusal and exercise the stand-in's normal NoSuchKey path.
+    s3.setFixedStatus(V1, null);
+    s3.remove(V1);
     expect(await fetchManifestObject(opts, ID, "v1.0.0")).toEqual({ kind: "absent" });
+    expect(s3.log.at(-1)).toMatchObject({ path: V1, signed: false, status: 404 });
+    expect(s3.objects.has(V1)).toBe(false);
     expect(await getManifest(opts, ID, "v1.0.0")).toBeNull();
   });
 

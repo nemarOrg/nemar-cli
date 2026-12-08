@@ -243,15 +243,10 @@ export class ZarrCatalogForbiddenError extends Error {
  * the bucket-root key is anonymously readable, unlike the per-dataset
  * manifest helpers in s3.ts which try unsigned first).
  *
- * Returns `null` ONLY for a genuine absence (404 -- not yet published).
- * A 403 is NOT folded into that same `null` result (PR #1201 review, item
- * 5): unlike `getZarrIndex`'s per-dataset analogue, which still treats
- * any 403 as absent (#2993), a 403 here on a fixed,
- * always-expected-to-exist key is far more likely a policy/IAM regression
- * than a first-ever publish that hasn't happened yet -- so it is logged at
- * `error` (not `warn`) and thrown as {@link ZarrCatalogForbiddenError}
- * rather than silently reported as "not published". Any other non-2xx
- * still throws a plain `Error` (a true infra failure).
+ * A 404 returns `null` for an unpublished catalog. A 403 on the signed read
+ * signals a refusal, as in `getZarrIndex`. It is logged at `error` and thrown
+ * as {@link ZarrCatalogForbiddenError}. Other non-2xx responses throw a
+ * plain `Error`.
  *
  * `fetchImpl` defaults to the global `fetch` and exists so
  * `backend/src/routes/zarr-data.ts`'s `GET /catalog.json` can pass its own

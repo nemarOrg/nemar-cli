@@ -127,6 +127,9 @@ describe("#627: page-bundle.json backfill-needed signal", () => {
     expect(res.status).toBe(503);
     expect(res.headers.get("Retry-After")).toBe("30");
     expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      error: "The page bundle could not be built because S3 refused a read.",
+    });
     expect(refusedSummaryRequests).toEqual([false, true]);
     expect(backfillLines()).toEqual([]);
   });

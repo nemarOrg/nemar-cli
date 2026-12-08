@@ -1310,6 +1310,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       const report = await writeAvailabilityReport(c.env, datasetId, { dryRun });
       return c.json(dryRun ? report : { written: true, report });
     } catch (err) {
+      if (isS3ReadRefusal(err)) return manifestUnavailable();
       if (err instanceof AvailabilityReportError) {
         // A 4xx names the dataset's own state; a 5xx is a fault (GitHub auth,
         // a branch lookup that failed) and would otherwise leave no server log.
@@ -1453,8 +1454,8 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       try {
         result = await check.fix(ctx, finding);
       } catch (err) {
-        if (isS3ReadRefusal(err)) return manifestUnavailable();
-        throw err;
+        if (!isS3ReadRefusal(err)) throw err;
+        result = { status: "failed", message: "S3 refused the manifest read (HTTP 403)" };
       }
       results.push({
         dataset_id: finding.dataset_id,
