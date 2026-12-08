@@ -883,7 +883,20 @@ jobs:
   #   jq -S -n --slurpfile a /tmp/up-<run-a>.json --slurpfile b /tmp/up-<run-b>.json \
   #     '$a[0].files as $x | $b[0].files as $y | {version: 1, files: ($x + $y | with_entries(
   #       .value = ([$x[.key], $y[.key]] | map(select(. != null)) | add / length | round
-  #                 | if . < 1 then 1 else . end)))}' > test/unit-pure-timings.json
+  #                 | if . < 1 then 1 else . end)))}' > /tmp/up-averaged.json
+  # For unit-pure, adjust the partition weight of the long recovery suite:
+  #   jq '.files["test/content-recovery-large-object.test.ts"] |= (. * 2.5 | round)' \
+  #     /tmp/up-averaged.json > test/unit-pure-timings.json
+  # That file averaged 385 s on dev runs 47982431196 and 47935594115. It occupied one
+  # worker for 438 s in the first run while the other worker finished its files and sat
+  # idle. With the raw average, its shard was projected to take 169 s longer than the
+  # quickest shard. A 2.5x weight gives it a part of its own and a shorter companion part,
+  # reducing the projected spread to 51 s. Check both halves with Bun's actual 12-way
+  # partition when refreshing, and recheck the weight if the suite's duration changes.
+  # A fit across 24 shard steps found about 4 ms of residual wall time per file after
+  # accounting for two workers per part, plus about 12 s per step. The refresh leaves
+  # that small per-file term out of the weights. Uploaded timings remain measurements.
+  #
   # bun cuts the sorted file list into runs of equal summed time and weighs a file the table
   # does not name as almost nothing, so unnamed files all land in one shard: 262 of them made
   # shard 1 run 466 of 992 files and about twice the time of the lightest shard (#2351).
