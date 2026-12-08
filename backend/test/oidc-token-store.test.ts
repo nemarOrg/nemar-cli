@@ -16,7 +16,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { oidcClientEndStatements, oidcEndStatements } from "../src/services/oidc-cascade";
 import {
@@ -34,7 +34,8 @@ import {
 } from "../src/services/oidc-tokens";
 import * as tokenStore from "../src/services/oidc-tokens";
 import { freshDb } from "./helpers/d1";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { type MiniflareD1, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 interface Engine {
   name: string;
@@ -43,34 +44,11 @@ interface Engine {
 }
 
 const engines: Engine[] = [];
-let mf: Miniflare;
 let sqlite: Database;
 
-beforeAll(async () => {
-  sqlite = freshDb();
-  engines.push({
-    name: "bun:sqlite",
-    async run(sql, ...binds) {
-      try {
-        const r = sqlite.prepare(sql).run(...(binds as never[]));
-        return { error: null, changes: r.changes };
-      } catch (err) {
-        return { error: String(err), changes: 0 };
-      }
-    },
-    async all<T>(sql: string, ...binds: unknown[]) {
-      return sqlite.prepare(sql).all(...(binds as never[])) as T[];
-    },
-  });
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
-  engines.push({
+/** The Miniflare D1 engine, over one database the keeper hands out. */
+function miniflareEngine(d1: MiniflareD1): Engine {
+  return {
     name: "Miniflare D1",
     async run(sql, ...binds) {
       try {
@@ -91,11 +69,53 @@ beforeAll(async () => {
           .all<T>()
       ).results;
     },
-  });
-}, 180_000);
+  };
+}
 
-afterAll(async () => {
-  await mf?.dispose();
+/** Every migration applied to the file's Miniflare D1, kept by the lifecycle helper. */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      const d1 = await mf.getD1Database("DB");
+      await applyMigrations(d1, migrationFiles());
+      return { mf, d1 };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ d1 }) => selectOne(d1),
+});
+
+beforeAll(() => {
+  sqlite = freshDb();
+  engines.push({
+    name: "bun:sqlite",
+    async run(sql, ...binds) {
+      try {
+        const r = sqlite.prepare(sql).run(...(binds as never[]));
+        return { error: null, changes: r.changes };
+      } catch (err) {
+        return { error: String(err), changes: 0 };
+      }
+    },
+    async all<T>(sql: string, ...binds: unknown[]) {
+      return sqlite.prepare(sql).all(...(binds as never[])) as T[];
+    },
+  });
+});
+
+beforeEach(() => {
+  // The bun:sqlite engine stays first; the Miniflare engine is rebuilt on the live instance, since a
+  // replacement instance has a new database.
+  engines.length = 1;
+  engines.push(miniflareEngine(kept.current.d1));
 });
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
