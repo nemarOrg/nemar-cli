@@ -25,7 +25,6 @@ const TREES = ["backend/test", "test"];
 /** Files that still construct a Miniflare outside a helper start, each with the card that moves it. */
 const ALLOWLIST: Record<string, string> = {
   "backend/test/d1-guard.test.ts": "moves in card T3 of #2859",
-  "backend/test/email-send-binding.test.ts": "moves in card T3 of #2859",
   "backend/test/heartbeat-check-workerd.test.ts": "moves in card T3 of #2859",
   "backend/test/identifier-screen-d1.test.ts": "moves in card T3 of #2859",
   "backend/test/identifier-sweep-d1.test.ts": "moves in card T3 of #2859",
@@ -35,7 +34,6 @@ const ALLOWLIST: Record<string, string> = {
   "backend/test/mail-screening.test.ts": "moves in card T3 of #2859",
   "backend/test/news-media-routes.test.ts": "moves in card T3 of #2859",
   "backend/test/oidc-cascade-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/oidc-jwks-memo-identity.test.ts": "moves in card T3 of #2859",
   "backend/test/oidc-token-store.test.ts": "moves in card T3 of #2859",
   "backend/test/private-site-rpc-entry.test.ts": "moves in card T3 of #2859",
   "backend/test/publication-review-gate-d1.test.ts": "moves in card T3 of #2859",
@@ -46,7 +44,6 @@ const ALLOWLIST: Record<string, string> = {
   "backend/test/quality-processing-route.test.ts": "moves in card T3 of #2859",
   "backend/test/quality-route.test.ts": "moves in card T3 of #2859",
   "backend/test/site-binding-identity.test.ts": "moves in card T3 of #2859",
-  "backend/test/test-account-sweep-d1.test.ts": "moves in card T3 of #2859",
   "backend/test/ticket-retention.test.ts": "moves in card T3 of #2859",
   "backend/test/tickets-ingest.test.ts": "moves in card T3 of #2859",
   "backend/test/upstream-backfill-d1.test.ts": "moves in card T3 of #2859",

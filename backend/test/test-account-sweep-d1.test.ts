@@ -10,30 +10,41 @@
  * with only the database swapped, so that class of failure cannot pass again.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { TEST_ACCOUNT_SWEEP_BATCH, sweepCiTestAccounts } from "../src/services/test-account-sweep";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
-let mf: Miniflare;
 let counter = 0;
 
-beforeAll(() => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB1", "DB2", "DB3"],
-  });
-});
-
-afterAll(async () => {
-  await mf?.dispose();
+/**
+ * Three databases on one instance, one per test: each `freshD1` call takes the next. A replacement
+ * instance has all three untouched, so its start resets the count with it.
+ */
+const keeper = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB1", "DB2", "DB3"],
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
 
 async function freshD1(): Promise<D1Database> {
   counter += 1;
-  const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await keeper.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   return d1;
 }

@@ -13,8 +13,9 @@
  * email-provider.test.ts, and it sends nothing, so delivery is checked on staging.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { Log, LogLevel, Miniflare } from "miniflare";
+import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
 
 const ALLOWED_SENDER = "noreply@staging.nemar.test";
 
@@ -27,7 +28,6 @@ class CapturingLog extends Log {
   }
 }
 
-let mf: Miniflare;
 const log = new CapturingLog(LogLevel.INFO);
 
 async function bundleSendWorker(): Promise<string> {
@@ -43,23 +43,37 @@ async function bundleSendWorker(): Promise<string> {
   return output.text();
 }
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    log,
-    modules: true,
-    script: await bundleSendWorker(),
-    compatibilityDate: "2024-12-01",
-    email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [ALLOWED_SENDER] }] },
-  });
-  await mf.ready;
-}, 60_000);
-
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+/**
+ * The Worker with its `send_email` binding. The probe is a send the binding refuses for its sender:
+ * the refusal is answered before the simulator logs anything, so the captured lines stay as the tests
+ * expect them.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      log,
+      modules: true,
+      script: await bundleSendWorker(),
+      compatibilityDate: "2024-12-01",
+      email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [ALLOWED_SENDER] }] },
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ mf }) =>
+    mf.dispatchFetch("http://send.test/", {
+      method: "POST",
+      body: JSON.stringify({ to: "tester@nemar.test", from: "NEMAR <noreply@nemar.test>" }),
+    }),
+});
 
 async function send(body: { to: string; from: string; replyTo?: string }) {
-  const res = await mf.dispatchFetch("http://send.test/", {
+  const res = await kept.current.mf.dispatchFetch("http://send.test/", {
     method: "POST",
     body: JSON.stringify(body),
   });

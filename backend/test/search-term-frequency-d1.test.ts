@@ -54,15 +54,20 @@ async function seededD1(): Promise<D1Database> {
 const kept = keepMiniflareForFile({
   start: async () => {
     counter = 0;
-    return {
-      mf: new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response('ok'); } }",
-        d1Databases: Object.fromEntries(
-          Array.from({ length: 8 }, (_, i) => [`DB${i + 1}`, `search-tf-${i + 1}`]),
-        ),
-      }),
-    };
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response('ok'); } }",
+      d1Databases: Object.fromEntries(
+        Array.from({ length: 8 }, (_, i) => [`DB${i + 1}`, `search-tf-${i + 1}`]),
+      ),
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
   },
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
