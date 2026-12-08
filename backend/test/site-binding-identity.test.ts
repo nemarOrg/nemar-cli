@@ -22,10 +22,11 @@
  * after a deploy.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { __limits } from "../src/middleware/rateLimit";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { bundleWorkerModules, wranglerCompatibility } from "./helpers/worker-bundle";
 
 /** The callee that reports what reached it: no limiter, no app. */
@@ -78,7 +79,7 @@ interface Seen {
   body: any;
 }
 
-let mf: Miniflare;
+let apiModules: ReturnType<typeof bundleWorkerModules>;
 
 /** A call from the caller Worker over a service binding, to a path on the callee or
  *  to a full URL (the host forks route by hostname). `getWorker()` rather
@@ -88,7 +89,7 @@ async function overBinding(
   target: "API" | "REPORTER",
   path: string,
   headers: Record<string, string> = {},
-  world: Miniflare = mf,
+  world: Miniflare = kept.current.mf,
 ): Promise<Seen> {
   const caller = await world.getWorker("caller");
   const res = await caller.fetch("http://caller.test/", {
@@ -98,45 +99,59 @@ async function overBinding(
   return (await res.json()) as Seen;
 }
 
-beforeAll(async () => {
-  const { date, flags } = wranglerCompatibility();
-  mf = new Miniflare({
-    workers: [
-      {
-        name: "nemar-api",
-        modules: bundleWorkerModules(),
-        compatibilityDate: date,
-        compatibilityFlags: flags,
-        d1Databases: { DB: "nemar-db-site-binding-test" },
-        // Production, so the limiter runs. `/health` needs nothing else.
-        bindings: { ENVIRONMENT: "production" },
-      },
-      {
-        name: "reporter",
-        modules: true,
-        script: REPORTER,
-        compatibilityDate: date,
-      },
-      {
-        name: "caller",
-        modules: true,
-        script: CALLER,
-        compatibilityDate: date,
-        // No `entrypoint`: the default export, whose `fetch` is the whole HTTP app.
-        serviceBindings: { API: "nemar-api", REPORTER: "reporter" },
-      },
-    ],
-  });
-  await mf.ready;
-  // The data route reads the catalog, so give it an empty one rather than a
-  // missing table; the tests below read headers, not bodies.
-  const d1 = (await mf.getD1Database("DB", "nemar-api")) as unknown as D1Database;
-  await applyMigrations(d1, migrationFiles());
+/** The API Worker's modules are bundled once, in a hook with its own budget, for both instances. */
+beforeAll(() => {
+  apiModules = bundleWorkerModules();
 }, 60_000);
 
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+/**
+ * The API, the reporter and the caller, kept by the lifecycle helper. The start applies every
+ * migration to the API's database, so a replacement instance has the same empty catalog.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const { date, flags } = wranglerCompatibility();
+    const mf = new Miniflare({
+      workers: [
+        {
+          name: "nemar-api",
+          modules: apiModules,
+          compatibilityDate: date,
+          compatibilityFlags: flags,
+          d1Databases: { DB: "nemar-db-site-binding-test" },
+          // Production, so the limiter runs. `/health` needs nothing else.
+          bindings: { ENVIRONMENT: "production" },
+        },
+        {
+          name: "reporter",
+          modules: true,
+          script: REPORTER,
+          compatibilityDate: date,
+        },
+        {
+          name: "caller",
+          modules: true,
+          script: CALLER,
+          compatibilityDate: date,
+          // No `entrypoint`: the default export, whose `fetch` is the whole HTTP app.
+          serviceBindings: { API: "nemar-api", REPORTER: "reporter" },
+        },
+      ],
+    });
+    try {
+      await mf.ready;
+      // The data route reads the catalog, so give it an empty one rather than a
+      // missing table; the tests below read headers, not bodies.
+      const d1 = (await mf.getD1Database("DB", "nemar-api")) as unknown as D1Database;
+      await applyMigrations(d1, migrationFiles());
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB", "nemar-api")),
+});
 
 describe("what workerd hands a callee over a service binding", () => {
   test("no CF-Connecting-IP, no X-Real-IP and no cf object arrive; the forwarded visitor does", async () => {
@@ -170,7 +185,7 @@ describe("what workerd hands a callee over a service binding", () => {
     // a property of the binding and not of the runtime leaving it out everywhere.
     // Reaches the first worker (the API), which echoes nothing; ask it for the
     // header it keyed on instead.
-    const res = (await mf.dispatchFetch("http://localhost/health", {
+    const res = (await kept.current.mf.dispatchFetch("http://localhost/health", {
       headers: { "X-Forwarded-For": "203.0.113.7" },
     } as never)) as unknown as Response;
     expect(res.status).toBe(200);
@@ -318,41 +333,52 @@ describe("the persistence canary in workerd (#1716)", () => {
   let world: Miniflare;
   let output = "";
 
-  beforeAll(async () => {
-    const { date, flags } = wranglerCompatibility();
-    world = new Miniflare({
-      handleRuntimeStdio(stdout, stderr) {
-        stdout.on("data", (chunk) => {
-          output += String(chunk);
-        });
-        stderr.on("data", (chunk) => {
-          output += String(chunk);
-        });
-      },
-      workers: [
-        {
-          name: "nemar-api",
-          modules: bundleWorkerModules(),
-          compatibilityDate: date,
-          compatibilityFlags: flags,
-          d1Databases: { DB: "nemar-db-site-binding-canary-test" },
-          bindings: { ENVIRONMENT: "production" },
+  const canary = keepMiniflareForFile({
+    start: async () => {
+      const { date, flags } = wranglerCompatibility();
+      const mf = new Miniflare({
+        handleRuntimeStdio(stdout, stderr) {
+          stdout.on("data", (chunk) => {
+            output += String(chunk);
+          });
+          stderr.on("data", (chunk) => {
+            output += String(chunk);
+          });
         },
-        {
-          name: "caller",
-          modules: true,
-          script: CALLER,
-          compatibilityDate: date,
-          serviceBindings: { API: "nemar-api" },
-        },
-      ],
-    });
-    await world.ready;
-  }, 60_000);
+        workers: [
+          {
+            name: "nemar-api",
+            modules: apiModules,
+            compatibilityDate: date,
+            compatibilityFlags: flags,
+            d1Databases: { DB: "nemar-db-site-binding-canary-test" },
+            bindings: { ENVIRONMENT: "production" },
+          },
+          {
+            name: "caller",
+            modules: true,
+            script: CALLER,
+            compatibilityDate: date,
+            serviceBindings: { API: "nemar-api" },
+          },
+        ],
+      });
+      try {
+        await mf.ready;
+        return { mf };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    // The probe reads the API's database, which no request to the API's isolate touches, so the
+    // limiter's read-back stays unclaimed for the test below.
+    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB", "nemar-api")),
+  });
 
-  afterAll(async () => {
-    await world?.dispose();
-  }, 30_000);
+  beforeEach(() => {
+    world = canary.current.mf;
+  });
 
   test("the first site call reads its record back and finds it, so the canary stays quiet (the identity line is a console.debug line, and workerd forwards it to stdout)", async () => {
     output = "";

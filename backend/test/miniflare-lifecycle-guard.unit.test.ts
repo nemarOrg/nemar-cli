@@ -29,7 +29,6 @@ const ALLOWLIST: Record<string, string> = {
   "backend/test/license-permission.test.ts": "moves in card T3 of #2859",
   "backend/test/oidc-token-store.test.ts": "moves in card T3 of #2859",
   "backend/test/publication-review-inputs.test.ts": "moves in card T3 of #2859",
-  "backend/test/site-binding-identity.test.ts": "moves in card T3 of #2859",
 };
 
 interface Scan {
