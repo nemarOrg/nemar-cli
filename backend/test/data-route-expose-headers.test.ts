@@ -6,17 +6,22 @@
  * `Content-Range` (a 206's span, a 416's total size) or `ETag`. The data route's
  * `exposeFileHeaders` appends `Accept-Ranges`, `Content-Range` and `ETag` to whatever is listed on a
  * file answer (200, 206, 416, and HEAD 200), and gives a HEAD of a file `Access-Control-Allow-Origin: *`
- * when cors() gave it none (an origin outside NEMAR).
+ * when cors() gave it none (an origin outside cors()'s allowlist, the NEMAR and OSC surfaces). The
+ * 302 to S3 is not a file answer here: the redirected answer's exposed headers come from the S3
+ * bucket's CORS rule.
  *
  * Driven through the real worker entry (`worker.fetch`), so the global cors() is on the path, for
- * no Origin, a NEMAR origin and a third-party origin. Real SQLite with every migration and a loopback
+ * no Origin, a NEMAR origin and a third-party origin, on the data host and once through the API
+ * mount (`/nemar/data`). Real SQLite with every migration and a loopback
  * HTTP stand-in for S3 through `S3_ENDPOINT_URL` (`helpers/s3-manifest-standin.ts`). For the 206 the
  * file is chunk-only, which is the path that streams a partial answer rather than redirecting to S3;
  * a small listing front answers S3's ListObjectsV2 for it and passes every other request through.
  *
  * MUTATIONS (each fails a test below): delete the `dataRoutes.use` line for `exposeFileHeaders`
- * (every case); drop the HEAD `Access-Control-Allow-Origin` branch (the third-party HEAD); drop the
- * `ETag` marker check (the directory listing).
+ * (every case); drop the HEAD `Access-Control-Allow-Origin` branch (the no-Origin and third-party
+ * HEADs); drop the `ETag` marker check (the directory listing); drop the status check (the 302).
+ * The middleware's filter against listing a name twice is unreachable today: cors()'s shared list
+ * names none of the three, so no test can fail on it.
  *
  * CI TIER: unit-pure. A D1 in memory and loopback HTTP stand-ins; no process is spawned.
  */
@@ -38,6 +43,9 @@ const PLAIN_KEY = `SHA256E-s10--${PLAIN_HASH}.set`;
 const CHUNKED_KEY = `SHA256E-s10--${CHUNKED_HASH}.set`;
 const PLAIN_FILE = "sub-01/eeg/sub-01_task-rest_eeg.set";
 const CHUNKED_FILE = "sub-02/eeg/sub-02_task-rest_eeg.set";
+/** A git-tracked file: its HEAD answers from the manifest alone, with no GitHub read. */
+const GIT_FILE = "participants.tsv";
+const GIT_KEY = `git:${"12".repeat(20)}`;
 /** Three chunks of 4, 4 and 2 bytes: the chunk-only file's whole content. */
 const CHUNKS: [string, string][] = [
   [`SHA256E-s10-S4-C1--${CHUNKED_HASH}.set`, "0123"],
@@ -45,6 +53,7 @@ const CHUNKS: [string, string][] = [
   [`SHA256E-s10-S4-C3--${CHUNKED_HASH}.set`, "89"],
 ];
 const BASE = `https://data.nemar.org/${ID}/v1.0.0`;
+const API_BASE = `https://api.nemar.org/nemar/data/${ID}/v1.0.0`;
 const MANIFEST = JSON.stringify({
   dataset_id: ID,
   version: "1.0.0",
@@ -54,6 +63,7 @@ const MANIFEST = JSON.stringify({
   files: {
     [PLAIN_FILE]: { key: PLAIN_KEY, size: 10, checksum: `sha256:${PLAIN_HASH}` },
     [CHUNKED_FILE]: { key: CHUNKED_KEY, size: 10, checksum: `sha256:${CHUNKED_HASH}` },
+    [GIT_FILE]: { key: GIT_KEY, size: 20, checksum: GIT_KEY },
   },
 });
 
@@ -184,10 +194,13 @@ describe("a file answer exposes its range headers to a cross-origin reader (#240
       expect(exposed(r.headers)).toContain("x-request-id");
     });
 
+    // A browser preflights any Range that is not a single `bytes=a-b` or `bytes=a-`, and the global
+    // cors() does not yet allow `Range` in a preflight (#2987, out of scope here): this case is what a
+    // non-browser reader, or a browser once #2987 lands, receives.
     test(`${name}: a multi-range request's full 200 exposes Content-Range and ETag`, async () => {
       const r = await call(
         `${BASE}/${PLAIN_FILE}`,
-        { headers: { Range: "bytes=0-1,4-5" }, redirect: "manual" },
+        { headers: { Range: "bytes=0-1,4-5" } },
         origin,
       );
       expect(r.status).toBe(200);
@@ -198,11 +211,7 @@ describe("a file answer exposes its range headers to a cross-origin reader (#240
     });
 
     test(`${name}: an unsatisfiable range's 416 exposes Content-Range and ETag`, async () => {
-      const r = await call(
-        `${BASE}/${PLAIN_FILE}`,
-        { headers: { Range: "bytes=50-" }, redirect: "manual" },
-        origin,
-      );
+      const r = await call(`${BASE}/${PLAIN_FILE}`, { headers: { Range: "bytes=50-" } }, origin);
       expect(r.status).toBe(416);
       expect(r.headers.get("Content-Range")).toBe("bytes */10");
       expect(exposed(r.headers)).toEqual(
@@ -216,14 +225,17 @@ describe("a file answer exposes its range headers to a cross-origin reader (#240
       expect(exposed(r.headers)).toEqual(
         expect.arrayContaining(["accept-ranges", "content-range", "etag"]),
       );
-      // cors() answers a NEMAR origin with that origin; any other caller gets `*`.
+      // cors() answers an origin on its allowlist (the NEMAR and OSC surfaces) with that origin;
+      // any other caller, or none, gets `*`.
       expect(r.headers.get("Access-Control-Allow-Origin")).toBe(
         origin === "https://nemar.org" ? origin : "*",
       );
     });
   }
 
-  test("each name is listed once", async () => {
+  // Unreachable today: cors()'s shared list names none of the three, so this pins the output shape
+  // only, and cannot fail on the middleware's duplicate filter (see MUTATIONS above).
+  test("a third-party 206 lists each of the three names exactly once", async () => {
     const r = await call(
       `${BASE}/${CHUNKED_FILE}`,
       { headers: { Range: "bytes=0-1" } },
@@ -232,6 +244,42 @@ describe("a file answer exposes its range headers to a cross-origin reader (#240
     const names = exposed(r.headers);
     expect(names.filter((n) => n === "etag")).toHaveLength(1);
     expect(names.filter((n) => n === "content-range")).toHaveLength(1);
+    expect(names.filter((n) => n === "accept-ranges")).toHaveLength(1);
+  });
+
+  test("the 302 to S3 is not a file answer: its exposed headers are the bucket's to declare", async () => {
+    const r = await call(
+      `${BASE}/${PLAIN_FILE}`,
+      { redirect: "manual" },
+      "https://notebook.example.org",
+    );
+    expect(r.status).toBe(302);
+    // It carries the file's ETag, so only the status check keeps the names off it.
+    expect(r.headers.get("ETag")).toBe(`"sha256:${PLAIN_HASH}"`);
+    expect(exposed(r.headers)).not.toContain("etag");
+    expect(exposed(r.headers)).not.toContain("content-range");
+  });
+
+  test("a third-party 206 through the API mount exposes Content-Range and ETag", async () => {
+    const r = await call(
+      `${API_BASE}/${CHUNKED_FILE}`,
+      { headers: { Range: "bytes=2-5" } },
+      "https://notebook.example.org",
+    );
+    expect(r.status).toBe(206);
+    expect(r.body).toBe("2345");
+    expect(r.headers.get("Content-Range")).toBe("bytes 2-5/10");
+    expect(exposed(r.headers)).toEqual(
+      expect.arrayContaining(["accept-ranges", "content-range", "etag", "x-request-id"]),
+    );
+  });
+
+  test("a third-party HEAD of a git-tracked file exposes ETag and carries ACAO *", async () => {
+    const r = await call(`${BASE}/${GIT_FILE}`, { method: "HEAD" }, "https://notebook.example.org");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("ETag")).toBe(`"${GIT_KEY}"`);
+    expect(exposed(r.headers)).toContain("etag");
+    expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
   });
 
   test("a directory listing is not a file answer and keeps the shared list", async () => {

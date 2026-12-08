@@ -2474,12 +2474,16 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
 // A cross-origin reader of a file (a notebook or a viewer on any origin) needs the range headers: the
 // api's global cors() sets `Access-Control-Expose-Headers` before the handler runs, and that preset
 // value overwrites any list the handler sets (#2401). So the file answers' names are appended here,
-// after the handler, to whatever is listed. A file answer is told by its `ETag`, which every file
-// answer carries (`fileResponseHeaders`) and no directory listing or refusal does. A HEAD of a file
-// sets no `Access-Control-Allow-Origin` of its own and cors() gives none to an origin outside NEMAR,
-// so a HEAD without one gets `*`, as the file's GET answers do: this is anonymous public data and the
-// request carries no credentials. `Content-Length` is CORS-safelisted and needs no entry. Every header
-// is added to the response on its way out, never to a stored copy.
+// after the handler, to whatever is listed. A file answer is a 200, 206 or 416 with an `ETag`, which
+// every file answer carries (`fileResponseHeaders`) and no directory listing or refusal does. The 302
+// to S3 is not one: the redirected answer's exposed headers come from the S3 bucket's CORS rule.
+// A HEAD of a file sets no `Access-Control-Allow-Origin` of its own and cors() gives none to an origin
+// outside cors()'s allowlist (the NEMAR and OSC surfaces), so a HEAD without one gets `*`, as the
+// file's GET answers do: this is anonymous public data and the request carries no credentials.
+// `Content-Length` is CORS-safelisted and needs no entry. Every header is added to the response on its
+// way out, never to a stored copy. That holds because cors() touches `c.res` before `next()`, so Hono
+// wraps the handler's Response in a new one, and every file path builds a fresh Response; a handler
+// that returned a stored Response object directly would break it.
 const FILE_EXPOSED = ["Accept-Ranges", "Content-Range", "ETag"] as const;
 const FILE_ANSWER_STATUSES: ReadonlySet<number> = new Set([200, 206, 416]);
 export const exposeFileHeaders: MiddlewareHandler<{
