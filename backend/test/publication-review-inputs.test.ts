@@ -38,7 +38,7 @@ import { coverageOf, readNarrowScreenReport } from "../src/services/publication-
 import { realD1 } from "./helpers/d1";
 import { SCREENED_HEAD } from "./helpers/identifier-screen";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 import {
   evidenceFor,
   goodPublicationReport,
@@ -593,21 +593,16 @@ describe("the reproducibility record is stored with the report", () => {
 
 describe("migration 0152 on Miniflare's D1", () => {
   const keeper = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        d1Databases: ["DB1"],
-      });
-      try {
-        await mf.ready;
-        return { mf };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            d1Databases: ["DB1"],
+          }),
+      ),
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
   });
 

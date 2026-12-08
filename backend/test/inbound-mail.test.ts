@@ -16,7 +16,7 @@ import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { clampUtf8Bytes } from "../src/lib/utf8";
 import { INBOUND_REJECT_REASON, handleInboundEmail } from "../src/services/inbound-mail";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { r2ForFile } from "./helpers/miniflare-r2";
 import {
   type WorkerModule,
@@ -277,32 +277,17 @@ describe("the deployed Worker's email() export", () => {
 
   /** The Worker with the bucket its deployed `email()` export writes to. */
   const withBucketKept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare(workerOptions({ r2Buckets: ["MAIL_INBOUND"] }));
-      try {
-        await mf.ready;
-        const inbound = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
-        return { mf, bucket: inbound };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () => new Miniflare(workerOptions({ r2Buckets: ["MAIL_INBOUND"] })),
+        async (mf) => ({ bucket: (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket }),
+      ),
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
   });
 
   /** The Worker with no bucket, whose refused store is logged to `rejectionLog`. */
   const withoutBucketKept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare(workerOptions({ log: rejectionLog }));
-      try {
-        await mf.ready;
-        return { mf };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () => startMiniflare(() => new Miniflare(workerOptions({ log: rejectionLog }))),
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
   });
 

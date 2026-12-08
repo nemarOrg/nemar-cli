@@ -29,7 +29,7 @@ import { NEMAR_API_RPC_ENTRYPOINT } from "../../shared/contract/private-site.js"
 import { hashApiKey } from "../src/services/token";
 import { hashCookieId } from "../src/services/web-session";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { bundleWorkerModules, wranglerCompatibility } from "./helpers/worker-bundle";
 
 const API_KEY = "nm_rpc-entry-test-key-0123456789abcdef012345";
@@ -150,60 +150,60 @@ beforeAll(() => {
  * replacement instance gets the same account from the same start.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
+  start: () => {
     const { date, flags } = wranglerCompatibility();
-    const mf = new Miniflare({
-      workers: [
-        {
-          name: "nemar-api",
-          modules: apiModules,
-          compatibilityDate: date,
-          compatibilityFlags: flags,
-          d1Databases: { DB: "nemar-db-rpc-entry-test" },
-          // The documented rate-limit bypass, as the worker-driven bun tests use.
-          bindings: { ENVIRONMENT: "development" },
-        },
-        {
-          name: "caller",
-          modules: true,
-          script: CALLER,
-          compatibilityDate: date,
-          serviceBindings: { API: { name: "nemar-api", entrypoint: NEMAR_API_RPC_ENTRYPOINT } },
-        },
-      ],
-    });
-    try {
-      const d1 = (await mf.getD1Database("DB", "nemar-api")) as unknown as D1Database;
+    return startMiniflare(
+      () =>
+        new Miniflare({
+          workers: [
+            {
+              name: "nemar-api",
+              modules: apiModules,
+              compatibilityDate: date,
+              compatibilityFlags: flags,
+              d1Databases: { DB: "nemar-db-rpc-entry-test" },
+              // The documented rate-limit bypass, as the worker-driven bun tests use.
+              bindings: { ENVIRONMENT: "development" },
+            },
+            {
+              name: "caller",
+              modules: true,
+              script: CALLER,
+              compatibilityDate: date,
+              serviceBindings: { API: { name: "nemar-api", entrypoint: NEMAR_API_RPC_ENTRYPOINT } },
+            },
+          ],
+        }),
+      async (mf) => {
+        const d1 = (await mf.getD1Database("DB", "nemar-api")) as unknown as D1Database;
 
-      await applyMigrations(d1, migrationFiles());
+        await applyMigrations(d1, migrationFiles());
 
-      await d1
-        .prepare(
-          `INSERT INTO users (username, email, password_hash, status, role, signup_source, email_verified, account_kind)
+        await d1
+          .prepare(
+            `INSERT INTO users (username, email, password_hash, status, role, signup_source, email_verified, account_kind)
        VALUES ('rpcentry', 'rpcentry@nemar.test', 'x', 'verified', 'member', 'web', 1, 'person')`,
-        )
-        .run();
-      const row = await d1
-        .prepare("SELECT id FROM users WHERE username = 'rpcentry'")
-        .first<{ id: number }>();
-      if (!row) throw new Error("seed failed");
-      userId = row.id;
-      await d1
-        .prepare("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
-        .bind(userId, await hashApiKey(API_KEY), API_KEY.slice(0, 8))
-        .run();
-      await d1
-        .prepare(
-          `INSERT INTO web_sessions (user_id, cookie_id_hash, expires_at, auth_method)
+          )
+          .run();
+        const row = await d1
+          .prepare("SELECT id FROM users WHERE username = 'rpcentry'")
+          .first<{ id: number }>();
+        if (!row) throw new Error("seed failed");
+        userId = row.id;
+        await d1
+          .prepare("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
+          .bind(userId, await hashApiKey(API_KEY), API_KEY.slice(0, 8))
+          .run();
+        await d1
+          .prepare(
+            `INSERT INTO web_sessions (user_id, cookie_id_hash, expires_at, auth_method)
        VALUES (?, ?, datetime('now', '+1 hour'), 'orcid')`,
-        )
-        .bind(userId, await hashCookieId(APP_COOKIE))
-        .run();
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
+          )
+          .bind(userId, await hashCookieId(APP_COOKIE))
+          .run();
+        return { d1 };
+      },
+    );
   },
   probe: ({ d1 }) => selectOne(d1),
 });

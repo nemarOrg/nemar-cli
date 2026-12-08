@@ -30,7 +30,7 @@ import { NEWS_MEDIA_MAX_BYTES } from "../src/services/news-media";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
-import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const ADMIN_KEY = "news-media-admin-key-0123456789abcdef01234567";
 const MEMBER_KEY = "news-media-member-key-0123456789abcdef0123456";
@@ -73,21 +73,17 @@ beforeAll(async () => {
  * instance has an empty bucket, which is what each test starts from anyway.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: bundled,
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["NEWS_MEDIA"],
-    });
-    try {
-      const bucket = (await mf.getR2Bucket("NEWS_MEDIA")) as unknown as R2Bucket;
-      return { mf, bucket };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: bundled,
+          compatibilityDate: "2024-12-01",
+          r2Buckets: ["NEWS_MEDIA"],
+        }),
+      async (mf) => ({ bucket: (await mf.getR2Bucket("NEWS_MEDIA")) as unknown as R2Bucket }),
+    ),
   probe: ({ bucket }) => bucket.list({ limit: 1 }),
 });
 

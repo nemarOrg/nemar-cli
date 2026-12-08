@@ -67,7 +67,7 @@ import { hashCookieId } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { type BatchedStatement, freshDb, interceptingD1, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { startOidcHarness } from "./helpers/oidc-harness";
 import { wranglerCompatibility } from "./helpers/worker-bundle";
 
@@ -1123,22 +1123,21 @@ describe("batch on Miniflare's D1, the binding workerd hands a Worker", () => {
 
   /** The table `t`, created by the start; each test's afterEach empties it, so every test starts empty. */
   const kept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null); } };",
-        compatibilityDate: "2024-12-01",
-        d1Databases: ["DB"],
-      });
-      try {
-        const db = (await mf.getD1Database("DB")) as unknown as D1Database;
-        await db.prepare("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)").run();
-        return { mf, d1: db };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null); } };",
+            compatibilityDate: "2024-12-01",
+            d1Databases: ["DB"],
+          }),
+        async (mf) => {
+          const db = (await mf.getD1Database("DB")) as unknown as D1Database;
+          await db.prepare("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)").run();
+          return { d1: db };
+        },
+      ),
     probe: ({ d1 }) => selectOne(d1),
   });
 
@@ -1243,11 +1242,13 @@ describe("under workerd, with the deployed compatibility settings", () => {
   // (a host fork's sub-app) and a job handed to `ctx.waitUntil` after a timer. Not the guard itself:
   // workerd's local D1 cannot be made to return a transient text, so its retries are proven under Bun.
   const kept = keepMiniflareForFile({
-    start: async () => {
+    start: () => {
       const { date, flags } = wranglerCompatibility();
-      const mf = new Miniflare({
-        modules: true,
-        script: `
+      return startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: `
         import { AsyncLocalStorage } from "node:async_hooks";
         const als = new AsyncLocalStorage();
         const seen = [];
@@ -1271,16 +1272,10 @@ describe("under workerd, with the deployed compatibility settings", () => {
           },
         };
       `,
-        compatibilityDate: date,
-        compatibilityFlags: flags,
-      });
-      try {
-        await mf.ready;
-        return { mf };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
+            compatibilityDate: date,
+            compatibilityFlags: flags,
+          }),
+      );
     },
     // A read of the Worker's own record, which changes nothing the tests below count.
     probe: ({ mf }) => mf.dispatchFetch("http://localhost/seen"),

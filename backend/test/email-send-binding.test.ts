@@ -15,7 +15,7 @@
 
 import { beforeAll, describe, expect, test } from "bun:test";
 import { Log, LogLevel, Miniflare } from "miniflare";
-import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const ALLOWED_SENDER = "noreply@staging.nemar.test";
 
@@ -56,22 +56,17 @@ beforeAll(async () => {
  * expect them.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      log,
-      modules: true,
-      script: bundled,
-      compatibilityDate: "2024-12-01",
-      email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [ALLOWED_SENDER] }] },
-    });
-    try {
-      await mf.ready;
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          log,
+          modules: true,
+          script: bundled,
+          compatibilityDate: "2024-12-01",
+          email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [ALLOWED_SENDER] }] },
+        }),
+    ),
   probe: ({ mf }) =>
     mf.dispatchFetch("http://send.test/", {
       method: "POST",

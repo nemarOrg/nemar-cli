@@ -24,7 +24,7 @@ import ts from "typescript";
 import type { JobHeartbeatRow } from "../src/services/heartbeat";
 import { HEARTBEAT_REGISTRY } from "../src/services/heartbeat-registry";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { wranglerCompatibility } from "./helpers/worker-bundle";
 
 const PAT = "loopback-fixture-token";
@@ -122,50 +122,50 @@ beforeAll(async () => {
  * starts from the same first-run ledger a new one does, with every migration applied and no row.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
+  start: () => {
     const { date, flags } = wranglerCompatibility();
-    const mf = new Miniflare({
-      modules: true,
-      script: bundled,
-      compatibilityDate: date,
-      compatibilityFlags: flags,
-      d1Databases: ["DB"],
-      // What the Bun tests of the check hand the Worker: the database, production, the token.
-      bindings: {
-        ENVIRONMENT: "production",
-        GITHUB_ADMIN_PAT: PAT,
-        GITHUB_API_STAND_IN: server.url.origin,
+    return startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: bundled,
+          compatibilityDate: date,
+          compatibilityFlags: flags,
+          d1Databases: ["DB"],
+          // What the Bun tests of the check hand the Worker: the database, production, the token.
+          bindings: {
+            ENVIRONMENT: "production",
+            GITHUB_ADMIN_PAT: PAT,
+            GITHUB_API_STAND_IN: server.url.origin,
+          },
+          // Every request the Worker sends passes here; only the stand-in is reachable.
+          outboundService: async (request) => {
+            const url = new URL(request.url);
+            if (url.origin !== server.url.origin) {
+              outside.push(url.origin);
+              return new Response(null, { status: 599 }) as never;
+            }
+            return (await fetch(url, {
+              method: request.method,
+              headers: [...request.headers],
+              body: request.body === null ? undefined : await request.arrayBuffer(),
+              redirect: "manual",
+            })) as never;
+          },
+          handleRuntimeStdio(stdout, stderr) {
+            for (const stream of [stdout, stderr]) {
+              stream.on("data", (chunk: Buffer) => {
+                logs += chunk.toString();
+              });
+            }
+          },
+        }),
+      async (mf) => {
+        // A first-run ledger: every table exists and none of the ledger's has a row.
+        await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
+        return {};
       },
-      // Every request the Worker sends passes here; only the stand-in is reachable.
-      outboundService: async (request) => {
-        const url = new URL(request.url);
-        if (url.origin !== server.url.origin) {
-          outside.push(url.origin);
-          return new Response(null, { status: 599 }) as never;
-        }
-        return (await fetch(url, {
-          method: request.method,
-          headers: [...request.headers],
-          body: request.body === null ? undefined : await request.arrayBuffer(),
-          redirect: "manual",
-        })) as never;
-      },
-      handleRuntimeStdio(stdout, stderr) {
-        for (const stream of [stdout, stderr]) {
-          stream.on("data", (chunk: Buffer) => {
-            logs += chunk.toString();
-          });
-        }
-      },
-    });
-    // A first-run ledger: every table exists and none of the ledger's has a row.
-    try {
-      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
+    );
   },
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
 });

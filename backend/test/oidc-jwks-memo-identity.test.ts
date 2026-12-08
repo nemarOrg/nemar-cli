@@ -13,17 +13,19 @@
 
 import { describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 /**
  * The Worker with one D1 binding, kept by the lifecycle helper. The probe reads the binding, never
  * the Worker, so no request reaches the isolate before the test's own first request.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: `
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: `
     let first;
     const seen = new WeakMap();
     export default {
@@ -35,17 +37,10 @@ const kept = keepMiniflareForFile({
       },
     };
   `,
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      await mf.ready;
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB"],
+        }),
+    ),
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
 });
 
