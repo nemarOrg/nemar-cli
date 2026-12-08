@@ -204,7 +204,9 @@ test("the first production run reads GitHub, files the issue and is recorded ok"
   expect(lines).toHaveLength(1);
   // Lateness is not asserted: the tick's other jobs are stamped with the runtime's real clock.
   expect(lines[0]).toStartWith("[heartbeat-check] late=");
-  expect(lines[0]).toContain(" unreadable=0 ");
+  // This PAT-only fixture cannot read the private backup workflow or its repository discovery.
+  expect(lines[0]).toContain(" unreadable=2 ");
+  expect(tracker?.body).toContain("| db-backup | github | unreadable |");
   expect(lines[0]).toEndWith("issue=created");
 
   // The ledger row production showed as `failed`, `TypeError`.
@@ -248,7 +250,7 @@ test("a redirect is not followed in workerd: the target is never asked and the r
 
   // The read failed: not `ok`, not an absent workflow, but "could not read", in the count and the issue.
   expect(lines).toHaveLength(1);
-  expect(lines[0]).toContain(" unreadable=1 ");
+  expect(lines[0]).toContain(" unreadable=3 ");
   expect(tracker?.body).toContain("| nightly-tests | github | unreadable |");
   expect((await checkRow())?.last_outcome).toBe("ok");
 });
