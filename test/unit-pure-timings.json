@@ -1288,6 +1288,7 @@
     "test/zarr-read-report.test.ts": 853,
     "test/zarr-schema-contract.test.ts": 407,
     "test/zarr-write-out.test.ts": 67,
+    "test/admin-dataset-doi-enrich.unit.test.ts": 6770,
     "backend/test/dataset-record-availability.test.ts": 836
   },
   "version": 1
