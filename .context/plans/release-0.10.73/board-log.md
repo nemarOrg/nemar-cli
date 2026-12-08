@@ -90,3 +90,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T17:43-08:00 | T3 r1 fixes 43fe36ab8 (2,049 pass, slowest keeper start 2.1 s); remaining 26 try/dispose copies filed as #2990 (0.10.74); r2 delta review started |
 | 2026-12-07T17:45-08:00 | Tick 17:45: D5 CI 20 pass 5 pending; T3 CI running, r2 review running |
 | 2026-12-07T17:47-08:00 | T3 r2: 0 Critical/Important, 2 suggestions sent back |
+| 2026-12-07T17:50-08:00 | D5 #2989 merged on 28 green |
+| 2026-12-07T17:50-08:00 | Dispatched DOC (Opus medium) against nemarOrg/docs main; epic a09b0daea |

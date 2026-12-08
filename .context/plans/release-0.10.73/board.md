@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 29 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 30 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -64,13 +64,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D2 | [listing_url that works 1785](cards/D2.md) | - | implement | none | claude-worker | done | D1 | 2982 | r1 code+errors+comments, tests: 0 crit/imp, 2 suggestions fixed (0e6058557); no r2 | 2026-12-07T15:00 | 2h | - |
 | D3 | [503 for an unavailable store 1507](cards/D3.md) | - | hard | none | claude-worker | done | D2 | 2983 | r1 code+errors+types+comments, tests: 1 Critical + 4 Important + 4 suggestions fixed; r2 delta: 1 suggestion fixed (02afd155a) | 2026-12-07T15:45 | 8h | squash-merge into epic on green checks |
 | D4 | [Exposed headers 2401](cards/D4.md) | - | implement | none | claude-worker | done | D3 | 2985 | r1 code+errors, tests+comments: 0 Critical/Important, 7 suggestions fixed (bd7c00477), 1 filed #2987; no r2 (suggestions only) | 2026-12-07T16:16 | 3h | after D3 |
-| D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | review | D2,D3,D4 | 2989 | r1 backend+cli/scrub panels: 5 Important + 9 suggestions fixed, 1 not adopted (HEAD build); r2 delta: 3 suggestions fixed (596972afd) | 2026-12-07T17:00 | 1.5d | advisor consult done; card revised; after D4 |
+| D5 | [Full manifest for over-bound versions 1506](cards/D5.md) | - | hard | none | claude-worker | done | D2,D3,D4 | 2989 | r1 backend+cli/scrub panels: 5 Important + 9 suggestions fixed, 1 not adopted (HEAD build); r2 delta: 3 suggestions fixed (596972afd) | 2026-12-07T17:00 | 1.5d | advisor consult done; card revised; after D4 |
 | M1 | [metadata.json edge cache 520](cards/M1.md) | - | simple | none | claude-worker | done | D3 | 2986 | r1 code+errors+tests+comments: 2 Important + 2 suggestions fixed (846a5d4c3); delta read by manager, no r2 | 2026-12-07T16:16 | 1h | after D3 |
 | P1 | [Bound deploy-tag fields 2925](cards/P1.md) | - | implement | none | claude-worker | done | - | 2978 | r1 code+errors, tests: 0 crit/imp, 4 suggestions fixed (13804087c); no r2 | 2026-12-07T14:06 | 1h | - |
 | T1 | [Lifecycle helper, migration suites 2859](cards/T1.md) | - | simple | none | claude-worker | done | - | 2981 | r1 tests+code: 2 Important + 4 suggestions fixed; r2 delta: 2 suggestions fixed (447f878d1) | 2026-12-07T14:06 | 4h | - |
 | T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | done | T1 | 2984 | r1 code+tests: 1 Important (reset budgets) fixed, extended to compute resets (222a7bedc); verified by manager, 385 pass under guard | 2026-12-07T15:15 | 4h | after T1 (guard allowlist) |
 | E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | done | - | 2772 | r1 code+errors+comments, tests: 0 crit/imp, 6 suggestions fixed (3e9eefb3c); no r2 (small fixes) | 2026-12-07T14:15 | 2h | - |
-| DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | todo | D2,D3,D4,D5,M1 | - | - | - | 3h | docs repo; merges with release |
+| DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | active | D2,D3,D4,D5,M1 | - | - | 2026-12-07T18:00 | 3h | docs repo; merges with release |
 | T3 | [Lifecycle helper, remaining suites 2859](cards/T3.md) | - | simple | none | claude-worker | review | T2,E1 | 2988 | r1 code+errors, tests+comments: 2 Important + 9 suggestions fixed, 1 not adopted (renames), 1 filed #2990; r2 delta: 2 suggestions being fixed | 2026-12-07T16:40 | 5h | after T2 and E1 |
 | GATE | [Seam review, epic to dev](cards/GATE.md) | - | hard | none | claude-worker | todo | D1,D2,D3,D4,D5,M1,P1,T1,T2,T3,DOC | - | - | - | 4h | lead merges |
 
