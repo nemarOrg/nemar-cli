@@ -802,12 +802,9 @@ async function manifestJsonHandler(
  * query threw -- callers cannot distinguish, by design.
  *
  * D1 errors are absorbed and returned as an empty array so that
- * presentational features in `fileOrIndexHandler` (version picker,
- * "removed since" footer, tombstone walk) cannot 500 a file redirect
- * that would otherwise succeed. The landing page does need this data
- * to do its job, but degrading to "empty version list" there is still
- * better than a 500 -- the page can render a "no published versions"
- * notice instead.
+ * directory listings and missing-path answers can still render when
+ * their version picker, "removed since" footer, or tombstone hint is
+ * unavailable. The landing page renders a "no published versions" notice.
  */
 async function loadVersionRows(env: Bindings, datasetId: string): Promise<DatasetVersionRow[]> {
   try {
@@ -1524,22 +1521,12 @@ async function fileOrIndexHandler(
     });
   }
 
-  // One D1 round-trip for the picker, the "removed since" diff, and the
-  // tombstone walk. The query is cheap and used by every render path
-  // below; fetching once keeps the handler at a single dataset_versions
-  // read per request regardless of how many of those features fire.
-  const versionRows = await loadVersionRows(env, datasetId);
-  const versionTags = versionRows.map((r) => toVersionTag(r.version));
-  const availableVersions: VersionPickerEntry[] = versionTags.map((tag) => ({
-    version: tag,
-    isCurrent: tag === resolved.version,
-  }));
-
   if (result.kind === "not_found") {
     // Tombstone lookup: walk older versions newest-first looking for the
     // first one that contained this exact path. Cheap when the path
     // never existed (caps out at TOMBSTONE_LOOKBACK fetches) and useful
     // when the path was removed in a recent version.
+    const versionTags = (await loadVersionRows(env, datasetId)).map((r) => toVersionTag(r.version));
     const currentIdx = versionTags.indexOf(resolved.version);
     const olderVersions =
       currentIdx === -1 ? versionTags.slice(1) : versionTags.slice(currentIdx + 1);
@@ -1673,13 +1660,8 @@ async function fileOrIndexHandler(
   }
 
   if (result.kind === "directory") {
-    // JSON content negotiation runs BEFORE the removed-since diff so the
-    // JSON path doesn't pay an extra D1 round-trip + manifest fetch it
-    // doesn't need. Follows the same `pickResponseFormat` + early-return
-    // approach as `qaHandler` and `datasetRootResponse` further down,
-    // though `qaHandler` additionally folds HEAD into its JSON branch
-    // (HEAD on this directory route stays text/html — see line ~371 —
-    // for rclone-style consumers that ignore Accept).
+    // JSON returns before loading the version list or doing the removed-since
+    // diff. HEAD on this route stays text/html for rclone-style consumers.
     //
     // Shape note: the QA equivalent carries `truncated` because its
     // resolver is backed by a paged S3 ListObjectsV2. The manifest-
@@ -1717,6 +1699,12 @@ async function fileOrIndexHandler(
         },
       });
     }
+
+    const versionTags = (await loadVersionRows(env, datasetId)).map((r) => toVersionTag(r.version));
+    const availableVersions: VersionPickerEntry[] = versionTags.map((tag) => ({
+      version: tag,
+      isCurrent: tag === resolved.version,
+    }));
 
     // Compare this directory's listing against the immediately-prior
     // version. The prior version is the next row in versionTags after
