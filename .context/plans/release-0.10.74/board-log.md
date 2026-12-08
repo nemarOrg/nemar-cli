@@ -31,6 +31,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T01:44-08:00 | R5: birthdays judged against the unshifted measurement date; FIF follows EDF on re-pull delta paths; MNE read-back claim proven by a committed oracle run or removed | lead |  |
 | 2026-12-08T01:46-08:00 | R4: 'ID fields never downgraded' covers the field in every format (mef3.subject_ID, snirf SubjectID, eeglab.subject stay blocking); mef3.anonymized_name stays eligible | lead |  |
 | 2026-12-08T04:04-08:00 | Agents today limit 60 for 2026-12-08 | owner |  |
+| 2026-12-08T04:15-08:00 | H1: heartbeats becomes the sixteenth admin group (heartbeats list), recorded as an ADR 0135 amendment and index row; the groups-only test is not loosened; --late includes never-reported jobs | lead |  |
 
 ## Log
 
@@ -117,3 +118,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T01:47-08:00 | BUDGET: Agents today reached 40/40; the R4 round-2 fix (dispatched in the same batch as the refused spend) is agent 41, over the limit without approval. No further dispatch until the owner answers O8. |
 | 2026-12-08T04:05-08:00 | O8: limit 60. K9 #3014 merged. R4 final 1570278e. R5 fixes aba138fc; r2 running. docs#176 review running. H1 dispatched. |
 | 2026-12-08T04:05-08:00 | Tick 04:05 (machine slept ~02:30-04:05). R4 waits docs#176. R5 raw-hash checkpoint failure unrelated to diff; rerun. H1 resumed. |
+| 2026-12-08T04:06-08:00 | docs#176 merged. R4 rerun started. Reviewer's scratch worktree /private/tmp/.../scratchpad/wt left registered (its .git is not a gitdir file; not forced). |
+| 2026-12-08T04:07-08:00 | R5 r2 ready (oracle reproduced byte for byte); ADR 0091 re-pull key sentence dispatched. |
+| 2026-12-08T04:10-08:00 | R5 ADR sentence ef121a9b verified. |
+| 2026-12-08T04:11-08:00 | H1 PR #3018 6f02b4a0 (303 pass, 14 mutations); r1 panel running. |
+| 2026-12-08T04:15-08:00 | H1 r1 panel: ADR 0135 command-tree breach, --late hides unreadable, untested error exits; fix dispatched. |
+| 2026-12-08T04:18-08:00 | R4 #3016 merged. |
+| 2026-12-08T04:20-08:00 | H1 fixes e8a154f8 verified. |
+| 2026-12-08T04:20-08:00 | R5 #3017 merged. |
