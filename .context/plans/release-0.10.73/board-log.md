@@ -77,3 +77,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:36-08:00 | D4 #2985 merged on 22 green |
 | 2026-12-07T16:37-08:00 | Dispatched D5 (Opus high) from epic 882da3fdd |
 | 2026-12-07T16:43-08:00 | Tick 16:43: M1 CI 19 pass 1 pending; T3 committing batches (3 commits); D5 started |
+| 2026-12-07T16:46-08:00 | M1 #2986 merged on 21 green |
