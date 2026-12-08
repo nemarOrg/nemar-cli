@@ -115,3 +115,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T21:19-08:00 | #2994 merged into dev c0ae2b92a; shard rebalance dispatched to Codex gpt-6.2-sol medium (local commits, manager pushes to dev) |
 | 2026-12-07T21:24-08:00 | Tick 21:24: Codex shard worker editing test.yml and unit-pure-timings.json; owner asked about #2902 (compute derivative store pass, unreviewed, conflicting, no milestone); recommended 0.10.74 |
 | 2026-12-07T21:26-08:00 | Shard balance fc3f40222 (Codex gpt-6.2-sol, projected spread 2:50 -> 0:51) pushed to dev; #2902 moved to 0.10.74 with a needs-decision comment; release PR #2995 opened; final seam review running |
+| 2026-12-07T21:30-08:00 | Release #2995 seam review: ready with fixes, 0 Critical/Important; image wording fixed on dev abb91e233; body gained staging repin, CLI update, #2911 stays open; s3.ts log string left for #2993; full CI rerunning on the new head |
