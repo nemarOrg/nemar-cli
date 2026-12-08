@@ -41,6 +41,31 @@ From the accounts and access epic (#2910), these reach a script's exit status or
   `nemar dataset invitations` exits 1 when an accept failed or the list could not be read.
   `nemar admin users collaborations` exits 0 only when nothing remains after the batch, every repository it read could be read and every grant is settled, and otherwise exits 1 with a `Not settled:` line that counts the unsettled outcomes by name.
 
+**Public contract.**
+On the data plane (`data.nemar.org` and `api.nemar.org/data`), a version whose manifest S3 cannot read now answers 503, no longer 404 "Version not published" (#1507).
+This affects `GET /<id>/<version>/manifest.json`, a file `GET` or `HEAD` under `/<id>/<version>/`, and a directory listing (HTML or `?format=json`).
+The 503 carries `Retry-After: 30`, `Cache-Control: no-store` and the JSON body `{"error": "Service Unavailable", "message": ..., "retry_after": 30}`, as the ADR "A transient backend condition answers 503 with Retry-After" sets out (amended for this case).
+It covers an S3 5xx (a 500, or a 503 SlowDown), a network error, and a 403 whose signed retry could not be made (missing or unusable Worker credentials).
+A client may repeat the request after `Retry-After`; it should not report the version as missing.
+A 404 "Version not published" still answers a manifest S3 reports missing, a 403 that survives the signed retry, and a manifest with no usable file list.
+The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBucket`, so S3 answers a missing key with 403; it can mean "unavailable" only once a prefix-limited list is granted.
+`/<id>/metadata.json` still answers 200 without its BIDS index when the latest manifest cannot be read (ADR 0005), but now with `Cache-Control: no-store` in place of `public, max-age=60`, so the degraded document is not cached.
+The tombstone hint (`last_seen_version` on a file 404) and the "removed since" footer of a directory page still leave themselves out without an error when an older manifest cannot be read.
+On the API host, `GET /datasets/<id>/manifest/<version>` now answers the same 503 on an S3 5xx, a network error or an unbuildable signed retry, where it answered 500 (and 404 for the last); a 403 that survives the signed retry still answers 404 "Manifest not found for this version".
+The CLI's `--http` download already reports a non-404 without claiming the file list is missing.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+Inside the service, an S3 5xx or network error on a manifest read already threw before this release, and still does.
+What changes is the signed retry that cannot be made: `getManifest` now throws there instead of returning null, and `headManifestObject` answers `unavailable` instead of `absent`.
+That case is rare (the Worker's AWS credentials missing or unusable), and it now reads as a failed check rather than a missing manifest:
+the manifest sweep counts it as a failed check instead of re-dispatching the manifest;
+the doctor's missing-manifest scan and fix fail with an error instead of reporting or regenerating it;
+the admin manifest regeneration answers 500 instead of regenerating the manifest without its DOI;
+`verifyDatasetVersionS3` throws instead of judging the version without a manifest, so `POST /admin/imports/<id>/verify` answers 500, the bulk integrity re-stamp also lists the dataset under `errors` (it still counts as unknown, as before), the import retry and blocklist recheck skip the row for the tick, the reindex leaves `data_complete` unaudited, and the availability report fails;
+and the Neurobagel writer reports the dataset as a transient error of the run instead of refusing it as `manifest_absent`.
+A 403 that survives the signed retry still reads as a missing manifest everywhere, as before.
+Failures recorded as `s3-manifest-unavailable` count under a cap of their own, 10 points per isolate per minute, so an S3 outage cannot hide every other server failure.
+
 **Deploy note for the accounts and access epic.**
 Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0190.
 Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.

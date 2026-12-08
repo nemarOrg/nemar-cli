@@ -11,8 +11,9 @@ import { mirrorFlagOf } from "../../../../shared/source-snapshot.js";
 import { authMiddleware, optionalAuthMiddleware } from "../../middleware/auth";
 import { getFileContent } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
-import { getManifest, listManifests } from "../../services/s3";
+import { getManifest, listManifests, s3OptionsFromEnv } from "../../services/s3";
 import { hasRole } from "../../types/bindings";
+import { manifestUnavailable } from "../data";
 import { extractRepoName } from "./shared";
 import type { DatasetsRouter } from "./shared";
 
@@ -85,14 +86,19 @@ export function registerManifestRoutes(datasetRoutes: DatasetsRouter): void {
       }
     }
 
-    const s3Options = {
-      bucket: c.env.S3_BUCKET,
-      region: c.env.AWS_REGION,
-      accessKeyId: c.env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
-    };
-
-    const manifestJson = await getManifest(s3Options, datasetId, version);
+    // A throw is S3 failing to say (a 5xx, a network error, a signed retry
+    // that could not be made): 503 with Retry-After, as on the data plane
+    // (#1507). A 403 that survives the signed retry reads as absent (null).
+    let manifestJson: string | null;
+    try {
+      manifestJson = await getManifest(s3OptionsFromEnv(c.env), datasetId, version);
+    } catch (err) {
+      console.error(
+        `[datasets] manifest unavailable dataset=${datasetId} version=${version}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return manifestUnavailable();
+    }
     if (!manifestJson) {
       return c.json({ error: "Manifest not found for this version" }, 404);
     }

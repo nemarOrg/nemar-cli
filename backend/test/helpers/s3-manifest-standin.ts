@@ -28,7 +28,14 @@
  *    request, or to one method's, signed or not (the plain annex HEAD that
  *    S3 refuses with 403, #2634 and #2656); given an S3 error code, the
  *    answer carries S3's error XML (`Code`, `RequestId`) on GET and an
- *    `x-amz-request-id` header, as S3's refusals do.
+ *    `x-amz-request-id` header, as S3's refusals do. With `{ after: n }` the
+ *    first n matching requests are answered normally and only later ones get
+ *    the fixed status (the data plane reads one manifest twice per
+ *    `manifest.json`, a count and then the entries, #1507);
+ *  - `setMissingKeyStatus(403)` answers a key with no object 403
+ *    AccessDenied, signed or not, instead of 404 NoSuchKey. That is what the
+ *    production bucket does for the Worker, whose credentials lack
+ *    `s3:ListBucket` (ADR 0141, item 3); the default stays 404.
  *
  * Every request is logged with the headers that matter, so a test asserts
  * on what was actually sent and answered rather than on what the code under
@@ -111,7 +118,11 @@ export interface S3ManifestStandin {
     status: number | null,
     method?: "GET" | "HEAD",
     error?: StandinS3Error,
+    opts?: { after?: number },
   ): void;
+  /** What a key with no object answers: 404 NoSuchKey (the default) or 403 AccessDenied, as S3 does
+   *  for a caller without `s3:ListBucket`. */
+  setMissingKeyStatus(status: 403 | 404): void;
   stop(): void;
 }
 
@@ -128,8 +139,9 @@ export function startS3ManifestStandin(): S3ManifestStandin {
   let policyPutStatus: number | null = null;
   const fixedStatuses = new Map<
     string,
-    { status: number; method?: string; error?: StandinS3Error }
+    { status: number; method?: string; error?: StandinS3Error; after: number; seen: number }
   >();
+  let missingKeyStatus: 403 | 404 = 404;
 
   const server = Bun.serve({
     port: 0,
@@ -175,7 +187,11 @@ export function startS3ManifestStandin(): S3ManifestStandin {
       }
 
       const fixed = fixedStatuses.get(path);
-      if (fixed !== undefined && (fixed.method === undefined || fixed.method === req.method)) {
+      const fixedApplies =
+        fixed !== undefined &&
+        (fixed.method === undefined || fixed.method === req.method) &&
+        fixed.seen++ >= fixed.after;
+      if (fixed !== undefined && fixedApplies) {
         entry.status = fixed.status;
         // A Response with one of these statuses may not carry a body.
         const bodiless = fixed.status === 204 || fixed.status === 205 || fixed.status === 304;
@@ -198,8 +214,10 @@ export function startS3ManifestStandin(): S3ManifestStandin {
 
       const obj = objects.get(path);
       if (!obj) {
-        entry.status = 404;
-        return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+        entry.status = missingKeyStatus;
+        return missingKeyStatus === 403
+          ? new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 })
+          : new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
       }
       if (obj.private && !signed) {
         entry.status = 403;
@@ -285,9 +303,12 @@ export function startS3ManifestStandin(): S3ManifestStandin {
     setPolicyPutStatus(status) {
       policyPutStatus = status;
     },
-    setFixedStatus(path, status, method, error) {
+    setFixedStatus(path, status, method, error, opts) {
       if (status === null) fixedStatuses.delete(path);
-      else fixedStatuses.set(path, { status, method, error });
+      else fixedStatuses.set(path, { status, method, error, after: opts?.after ?? 0, seen: 0 });
+    },
+    setMissingKeyStatus(status) {
+      missingKeyStatus = status;
     },
     put(path, body, opts) {
       const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;

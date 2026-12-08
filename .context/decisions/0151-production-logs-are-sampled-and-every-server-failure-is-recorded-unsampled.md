@@ -93,3 +93,13 @@ Per-message queue failures, which only the sampled logs saw, are recorded too (#
   It is written after the message's ack or retry is decided and never changes it.
   Not recorded, because nothing failed: a limit refusal that is retried (pacing; its final give-up is `queue-give-up`), a skip for a stated reason (unsubscribed and the like), a message that already has an outcome, a delivered send, and a malformed or ignored event acknowledged by design.
 - The layout and the counting formula are unchanged; readers of the dataset learn the six reasons from this amendment and from the module comment of `backend/src/middleware/server-errors.ts`.
+
+## Amendment 2026-12-07 (#1507, epic #2977): one reason for an unreadable version manifest, with its own cap
+
+The data plane used to answer "Version not published" (404) when S3 could not read a version manifest; it now answers 503 with `Retry-After`, as the amendment of the same date to the ADR "A transient backend condition answers 503 with Retry-After" sets out (#1507).
+
+- **Reason.** `s3-manifest-unavailable` joins the vocabulary: the data plane could not read a version manifest from S3 (a 5xx, a network error, or a signed retry after a 403 that could not be made) and answered 503 for `manifest.json`, a file, a directory listing or a HEAD (`manifestUnavailable` in `backend/src/routes/data.ts`); the API host's `GET /datasets/<id>/manifest/<version>` answers the same 503 with the same reason.
+  A 403 that survives the signed retry is not this reason: it still answers 404, because the Worker's credentials lack `s3:ListBucket` and S3 answers a missing key with 403.
+- **Cap.** It counts under a cap kind of its own, `manifest`, of 10 points per isolate per clock minute, so an S3 outage, which makes every manifest read fail, cannot starve the 120-point response cap (as `maintenance` and `d1` have their own).
+  Ten points a minute (one every six seconds) is enough to see an outage and its extent; the rest are counted in `double2`.
+- **The new worst case.** One isolate held at every cap writes 205 + 10 = 215 points a minute, about 9.3M in a 30-day month (computed), against the 10M points a month the account includes across every dataset; the fleet bound is still per isolate times the isolates failing at once.
