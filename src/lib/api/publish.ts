@@ -10,6 +10,7 @@ import {
   OVERRIDE_FIELD,
   type PublicationCommentBody,
   type PublicationCommentResponse,
+  type PublicationDispatchRun,
   type PublicationReviewDetail,
   type PublicationReviewGateRefusalBody,
   type PublicationReviewOverride,
@@ -546,6 +547,44 @@ export async function getPublicationReview(
     {},
     true,
   );
+}
+
+/** A failed read leaves the dispatch unconfirmed, but does not prevent a guarded POST. */
+export async function readDispatchSnapshot(
+  datasetId: string,
+): Promise<PublicationReviewDetail | null> {
+  try {
+    return await getPublicationReview(datasetId);
+  } catch {
+    return null;
+  }
+}
+
+/** Only a lost response warrants a second read to find a change in the stored dispatch. */
+export async function readDispatchAfterFailure(
+  datasetId: string,
+  error: unknown,
+): Promise<PublicationReviewDetail | null> {
+  if (!(error instanceof ApiError)) return null;
+  if (error.statusCode !== 0 && (error.statusCode < 500 || error.statusCode >= 600)) return null;
+  return readDispatchSnapshot(datasetId);
+}
+
+/** The run in a dispatch refusal. Older Workers can answer without it. */
+export function dispatchRunOf(error: ApiError): PublicationDispatchRun | undefined {
+  const body = error.rawBody;
+  if (typeof body !== "object" || body === null || !("run" in body)) return;
+  const run = body.run;
+  if (typeof run !== "object" || run === null) return;
+  const { id, state, started_at } = run as Partial<PublicationDispatchRun>;
+  if (
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    (state === "dispatched" || state === "pending") &&
+    typeof started_at === "string"
+  ) {
+    return { id, state, started_at };
+  }
 }
 
 /**

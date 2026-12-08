@@ -38,6 +38,7 @@
  */
 
 import {
+  type PublicationDispatchRun,
   START_NOT_HANDED_OVER_REASONS,
   START_REFUSED_REASONS,
   START_STARTED_REASONS,
@@ -279,7 +280,13 @@ export type StartNotStartedReason = Exclude<StartResult, StartStartedReason>;
  */
 export type StartOutcome =
   | { started: true; reason: StartStartedReason; reviewId: number; superseded?: number }
-  | { started: false; reason: StartNotStartedReason; reviewId: number | null; superseded?: number };
+  | {
+      started: false;
+      reason: StartNotStartedReason;
+      reviewId: number | null;
+      superseded?: number;
+      run?: PublicationDispatchRun;
+    };
 
 /**
  * The one place a {@link StartOutcome} is made. The overloads keep a started word from being
@@ -306,6 +313,29 @@ interface RequestRow {
   identifier_screen_report: string | null;
   source: string | null;
   is_exemplar: number | null;
+}
+
+// "A publication request gets a derived verdict, and approving a non-pass is the
+// administrator's recorded act" sets the review deadline. An admin start uses the same
+// window even if the dataset now has a different screened commit or publication request.
+const IN_FLIGHT_REVIEW_SQL = `r.confirm_of IS NULL AND r.superseded_at IS NULL
+    AND r.state = 'dispatched'
+    AND r.created_at >= datetime('now', '-${PUBLICATION_REVIEW_DEADLINE_MINUTES} minutes')`;
+
+function noRunningReviewSql(dataset: "?" | "publication_reviews.dataset_id"): string {
+  return `NOT EXISTS (SELECT 1 FROM publication_reviews AS r WHERE r.dataset_id = ${dataset} AND ${IN_FLIGHT_REVIEW_SQL})`;
+}
+
+async function findRunningReview(db: Db, datasetId: string): Promise<StartOutcome | null> {
+  const run = await db
+    .prepare(
+      `SELECT r.id, r.state, r.created_at AS started_at FROM publication_reviews AS r
+        WHERE r.dataset_id = ? AND ${IN_FLIGHT_REVIEW_SQL}
+        ORDER BY r.created_at DESC, r.id DESC LIMIT 1`,
+    )
+    .bind(datasetId)
+    .first<PublicationDispatchRun>();
+  return run === null ? null : { started: false, reason: "running", reviewId: run.id, run };
 }
 
 /** What a start does with the row it found (or did not find) for its commit and release kind. */
@@ -446,6 +476,7 @@ const SUPERSEDE_AUTO_DENY_STATES = [
  */
 const SUPERSEDE_GUARD_SQL = `id = ? AND state = 'reported' AND superseded_at IS NULL
     AND confirm_of IS NULL
+    AND ${noRunningReviewSql("publication_reviews.dataset_id")}
     AND EXISTS (SELECT 1 FROM publication_requests AS q
                  WHERE q.id = publication_reviews.request_id AND q.status = 'requested')
     AND auto_deny_state IN (${SUPERSEDE_AUTO_DENY_STATES.map(sqlWord).join(", ")})
@@ -502,6 +533,11 @@ export async function startPublicationReview(
   // denied or published has nothing a review could change (ADR 0102, section 7).
   if (request.status !== "requested") return answer("request_not_requested");
 
+  if (admin) {
+    const running = await findRunningReview(db, args.datasetId);
+    if (running) return running;
+  }
+
   // The screen is read the gate's way: its state and its commit through the two readers, never a
   // column read by hand.
   const gate = screenGate(readStoredState(request.identifier_screen_status));
@@ -517,6 +553,10 @@ export async function startPublicationReview(
   // A row may be moved by another writer between the read and the write (a second screen result,
   // an administrator, the watchdog, a report). Each lost race is re-read and planned again.
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (admin && attempt > 0) {
+      const running = await findRunningReview(db, args.datasetId);
+      if (running) return running;
+    }
     const existing = await readReviewByKey(db, request.id, head, anonymous);
     const plan = planFor(existing, admin, again);
     if (plan.kind === "refuse") return answer(plan.reason, existing?.id ?? null);
@@ -603,7 +643,8 @@ export async function startPublicationReview(
         .prepare(
           `INSERT INTO publication_reviews
              (request_id, dataset_id, head_sha, anonymous, requested_by, started_by, state, nonce)
-           VALUES (?, ?, ?, ?, ?, ?, 'dispatched', ?)
+           SELECT ?, ?, ?, ?, ?, ?, 'dispatched', ?
+            WHERE ? = 0 OR ${noRunningReviewSql("?")}
            ON CONFLICT (request_id, head_sha, anonymous)
              WHERE confirm_of IS NULL AND superseded_at IS NULL DO NOTHING`,
         )
@@ -615,9 +656,11 @@ export async function startPublicationReview(
           request.requested_by,
           args.adminUserId ?? null,
           nonce,
+          admin ? 1 : 0,
+          args.datasetId,
         )
         .run();
-      // Another start of the same commit won the insert between the read and the write.
+      // Another start won the claim between the read and the write.
       if ((inserted.meta.changes ?? 0) !== 1) continue;
       reviewId = Number(inserted.meta.last_row_id);
       rankId = reviewId;
@@ -637,14 +680,22 @@ export async function startPublicationReview(
                   decided_at = NULL, created_at = datetime('now'),
                   attempts = attempts + ?, started_by = COALESCE(?, started_by),
                   override_by = NULL, override_at = NULL, override_reasons = NULL
-            WHERE ${guard.sql}`,
+            WHERE ${guard.sql}
+              AND (? = 0 OR ${noRunningReviewSql("?")})`,
         )
-        .bind(nonce, plan.extraCalls, args.adminUserId ?? null, ...guard.binds)
+        .bind(
+          nonce,
+          plan.extraCalls,
+          args.adminUserId ?? null,
+          ...guard.binds,
+          admin ? 1 : 0,
+          args.datasetId,
+        )
         .run();
       if ((reset.meta.changes ?? 0) !== 1) {
-        // A dispatched row that is not overdue matches nothing: it is running, and an
-        // administrator is told so. Any other lost race is re-read and planned again.
-        if (plan.row.state === "dispatched") {
+        // An automatic start has the same-commit deadline guard. An admin start re-reads
+        // the dataset's in-flight review at the top of the loop.
+        if (!admin && plan.row.state === "dispatched") {
           const now = await readReview(db, plan.row.id);
           if (now?.state === "dispatched") return answer("running", now.id);
         }
@@ -676,6 +727,10 @@ export async function startPublicationReview(
     }
   }
   // Three lost races in a row: whatever is there now is being run by someone else.
+  if (admin) {
+    const running = await findRunningReview(db, args.datasetId);
+    if (running) return running;
+  }
   const latest = await readReviewByKey(db, request.id, head, anonymous);
   return answer(admin ? reasonForRow(latest) : "duplicate", latest?.id ?? null);
 }

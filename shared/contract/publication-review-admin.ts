@@ -252,6 +252,13 @@ export interface PublicationReviewScreenView {
   lines: string[];
 }
 
+/** The stored review id or screen's publication request id. Never carries a callback nonce. */
+export interface PublicationDispatchRun {
+  id: number;
+  state: "dispatched" | "pending";
+  started_at: string;
+}
+
 /** `GET /admin/publish/:id/review`. */
 export interface PublicationReviewDetail {
   environment: PublicationReviewEnvironment;
@@ -268,6 +275,8 @@ export interface PublicationReviewDetail {
   anonymous: boolean;
   /** The request's screen, so `approve` and `next` show it from the one read they make. */
   identifier_screen: PublicationReviewScreenView;
+  /** When the request's most recent screen was claimed. Absent on older Workers. */
+  identifier_screen_dispatched_at?: string | null;
   /** The screen acknowledgment on record (who and when), or null. Its reason is not carried. */
   screen_acknowledgment: { by: number; at: string } | null;
   /** The request's block reason when it is blocked, as a plain word (`shownBlockReason`), else null. */
@@ -473,6 +482,8 @@ export type PublicationReviewErrorCode = (typeof PUBLICATION_REVIEW_ERROR_CODES)
 export interface PublicationReviewErrorBody {
   error: string;
   code: PublicationReviewErrorCode;
+  /** The active run on a `running` refusal, when the Worker has the run details. */
+  run?: PublicationDispatchRun;
 }
 
 // ---------------------------------------------------------------------------------------------

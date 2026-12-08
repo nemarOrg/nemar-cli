@@ -58,7 +58,12 @@ import {
   seedScreenedRequest,
   seedUser,
 } from "./helpers/publication-review";
-import { DEV_DATASET, PROD_DATASET, createHarness } from "./helpers/publication-review-harness";
+import {
+  DEV_DATASET,
+  PROD_DATASET,
+  createHarness,
+  hookedD1,
+} from "./helpers/publication-review-harness";
 
 const ADMIN_KEY = "start-admin-key-0123456789abcdef0123456789abcdef";
 const MEMBER_KEY = "start-member-key-0123456789abcdef0123456789abcdef";
@@ -82,13 +87,14 @@ const ds = (n: number) => `nm${String(1000 + n).padStart(6, "0")}`;
 
 function start(
   datasetId: string,
-  o: { key?: string; headers?: Record<string, string>; bindings?: Bindings } = {},
+  o: { key?: string; headers?: Record<string, string>; bindings?: Bindings; again?: boolean } = {},
 ) {
   return admin.request(
     `/admin/publish/${datasetId}/review/start`,
     {
       method: "POST",
       headers: { Authorization: `Bearer ${o.key ?? ADMIN_KEY}`, ...o.headers },
+      ...(o.again ? { body: JSON.stringify({ again: true }) } : {}),
     },
     o.bindings ?? h.env(),
   );
@@ -401,7 +407,9 @@ describe("a request that cannot be started", () => {
       expect(typeof body.error).toBe("string");
       expect(body.error.length).toBeGreaterThan(0);
       expect(PUBLICATION_REVIEW_ERROR_CODES).toContain(body.code);
-      expect(Object.keys(body).sort()).toEqual(["code", "error"]);
+      expect(Object.keys(body).sort()).toEqual(
+        code === "running" ? ["code", "error", "run"] : ["code", "error"],
+      );
       // Nothing moved: the same rows, no dispatch, no audit row.
       expect(JSON.stringify(h.reviews())).toBe(rowsBefore);
       expect(h.dispatches()).toHaveLength(0);
@@ -555,6 +563,53 @@ describe("starting again", () => {
     expect(h.dispatches()).toHaveLength(1);
     expect(auditRows()).toHaveLength(1);
   });
+
+  for (const [kind, claimSql] of [
+    ["insert", /INSERT INTO publication_reviews/],
+    ["restart", /UPDATE publication_reviews\s+SET state = 'dispatched'/],
+    ["supersede", /UPDATE publication_reviews SET superseded_at/],
+  ] as const) {
+    test(`${kind} loses to a review of a different head claimed after the initial read`, async () => {
+      const { requestId } = request();
+      if (kind !== "insert") {
+        seedPublicationReview(h.db, {
+          requestId,
+          datasetId: PROD_DATASET,
+          ...(kind === "restart"
+            ? { state: "errored", detail: "dispatch_failed" }
+            : { state: "reported" }),
+        });
+      }
+      let competingId: number | undefined;
+      const seedCompetingClaim = () => {
+        competingId ??= seedPublicationReview(h.db, {
+          requestId,
+          datasetId: PROD_DATASET,
+          head: "d".repeat(40),
+          state: "dispatched",
+        });
+      };
+      const DB = hookedD1(h.env().DB, {
+        statement(sql, inBatch) {
+          if (!inBatch && claimSql.test(sql)) seedCompetingClaim();
+        },
+        batch(sqls) {
+          if (sqls.some((sql) => claimSql.test(sql))) seedCompetingClaim();
+        },
+      });
+      const response = await start(PROD_DATASET, {
+        bindings: h.env({ DB }),
+        again: kind === "supersede",
+      });
+      expect(competingId).toBeDefined();
+      expect(h.dispatches()).toHaveLength(0);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: "running",
+        run: { id: competingId, state: "dispatched" },
+      });
+    });
+  }
 
   test("the dev Worker starts a reserved fixture it owns, and says it is not production", async () => {
     request(DEV_DATASET);

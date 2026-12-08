@@ -252,15 +252,22 @@ describe("startPublicationReview, against the real router", () => {
 
   test("a 409 throws with the route's sentence and its word in rawBody.code", async () => {
     seedScreenedRequest(h.db, { datasetId: PROD_DATASET });
-    await startPublicationReview(PROD_DATASET);
+    const started = await startPublicationReview(PROD_DATASET);
     // The first start is running: the second is refused.
     const running = await thrown(() => startPublicationReview(PROD_DATASET));
     expect(running.statusCode).toBe(409);
     expect(reviewErrorCode(running)).toBe("running");
     expect(running.message).toBe(
-      "A review of this commit is running. Wait for its report, or for its deadline.",
+      "A review of this dataset is already in flight. Wait for its report, or for its deadline.",
     );
     expect(running.code).toBe(running.message);
+    expect(running.rawBody).toMatchObject({
+      run: {
+        id: started.review_id,
+        state: "dispatched",
+        started_at: h.review(started.review_id).created_at,
+      },
+    });
 
     seedScreenedRequest(h.db, {
       datasetId: "nm000481",

@@ -2516,6 +2516,7 @@ export const SCREEN_BATCH_REFUSAL_TEXT = {
   "request-changed": "its request changed after the batch selected it",
   "publishing-started": "its approval had already started publishing",
   "screen-running": `it could not be started now (a recent screen may still be running; one dispatched less than ${SCREEN_REPORT_DEADLINE_MINUTES} minutes before had not reported)`,
+  "screen-state-changed": "its screen changed before the batch could start it",
   "write-failed": "the database refused the write",
   "already-screened": "this batch had already screened it and counted the result",
   rescreened: "it was screened again outside the batch",
