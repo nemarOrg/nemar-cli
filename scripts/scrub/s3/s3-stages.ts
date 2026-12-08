@@ -325,13 +325,16 @@ export interface PlanOptions extends CommonOptions {
 const TAG = /^[A-Za-z0-9._+-]+$/;
 
 /**
- * `<id>/version/` holds three kinds of file, all seen in the real bucket: the manifest
- * `<tag>.json`, and two siblings the enrichment jobs write, `<tag>-summary.json` and
- * `<tag>-records.json` (a JSON array, not a manifest). Anything else is refused rather than
- * skipped, because a manifest that is skipped is a set of keys that is never scrubbed.
+ * `<id>/version/` holds four kinds of file, all seen in the real bucket: the manifest
+ * `<tag>.json`, two siblings the enrichment jobs write, `<tag>-summary.json` and
+ * `<tag>-records.json` (a JSON array, not a manifest), and the full file list the data plane
+ * builds from a manifest on demand, `<tag>-files.json.gz` (#1506; gzipped JSON, the manifest's
+ * paths and checksums with no storage key). Anything else is refused rather than skipped, because
+ * a manifest that is skipped is a set of keys that is never scrubbed.
  */
 const MANIFEST_FILE = /^(v\d+\.\d+\.\d+)\.json$/;
 const SIDECAR_FILE = /^v\d+\.\d+\.\d+-(summary|records)\.json$/;
+const FULL_LIST_FILE = /^v\d+\.\d+\.\d+-files\.json\.gz$/;
 
 /** Tags with a `<id>/version/<tag>.json` manifest. */
 async function discoverTags(ctx: S3Ctx, dataset: string): Promise<string[]> {
@@ -342,10 +345,31 @@ async function discoverTags(ctx: S3Ctx, dataset: string): Promise<string[]> {
     const name = k.slice(prefix.length);
     const manifest = MANIFEST_FILE.exec(name);
     if (manifest) tags.push(manifest[1] as string);
-    else if (!SIDECAR_FILE.test(name))
+    else if (!SIDECAR_FILE.test(name) && !FULL_LIST_FILE.test(name))
       throw new StageError("version-dir-unknown-file", EXIT.unreadable);
   }
   return tags.sort();
+}
+
+/**
+ * The CURRENT versions of the stored full file lists under `<id>/version/` (#1506). Each was built
+ * from a manifest, and the manifests were rewritten when the tags moved (runbook step 12), so a
+ * list may still carry the checksums of the bytes this scrub replaces. delete-old deletes every
+ * one by id: the data plane builds a list again from the current manifest the next time one is
+ * asked for, once the dataset is public again. Their noncurrent versions are history, which the
+ * `<id>/version/` prune removes like any other.
+ */
+function currentFullLists(dataset: string, entries: PrefixEntry[]): VersionRef[] {
+  const prefix = `${dataset}/version/`;
+  return entries
+    .filter(
+      (e) =>
+        e.kind === "version" &&
+        e.isLatest &&
+        e.key.startsWith(prefix) &&
+        FULL_LIST_FILE.test(e.key.slice(prefix.length)),
+    )
+    .map((e) => ({ key: e.key, versionId: e.versionId }));
 }
 
 export { isEdfOrBdf };
@@ -2176,9 +2200,12 @@ export async function deleteOldStage(o: DeleteOptions): Promise<number> {
     // it goes in the same run, so the operator has to name each prefix that has any.
     const prunes: PrefixEntry[] = [];
     const unpruned: Record<string, number> = {};
+    let fullLists: VersionRef[] = [];
     for (const d of ["version", "zarr"] as const) {
       const prefix = `${dataset}/${d}/`;
-      const history = historyOf(await listPrefixVersions(ctx, prefix));
+      const listedHere = await listPrefixVersions(ctx, prefix);
+      if (d === "version") fullLists = currentFullLists(dataset, listedHere);
+      const history = historyOf(listedHere);
       if (prunePrefixes.includes(prefix)) appendAll(prunes, history);
       else if (history.length > 0) unpruned[d] = history.length;
     }
@@ -2209,6 +2236,9 @@ export async function deleteOldStage(o: DeleteOptions): Promise<number> {
         o.log(
           `delete-old dry run: would delete raw copies versions=${raw.versions.length} markers=${raw.markers.length} across ${raw.names} names`,
         );
+      }
+      if (fullLists.length > 0) {
+        o.log(`delete-old dry run: would delete stored file lists=${fullLists.length}`);
       }
       return 0;
     }
@@ -2250,6 +2280,13 @@ export async function deleteOldStage(o: DeleteOptions): Promise<number> {
         latestMarkers.filter((m) => !stillVersioned.has(m.key)),
         false,
       );
+    }
+    // The stored file lists, by id and without the bypass (they are never locked), after the
+    // prune: a list's older versions are history and went with it, so deleting the current one
+    // leaves no version to become current in its place.
+    if (fullLists.length > 0) {
+      await removeAll(fullLists, false);
+      o.log(`delete-old: stored file lists=${fullLists.length} deleted`);
     }
     // Last, the raw copies' delete markers, in requests of their own after every raw version's,
     // and only for a name with no version left: a raw recording is an ORIGINAL hidden by its
