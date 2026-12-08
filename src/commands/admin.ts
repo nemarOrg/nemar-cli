@@ -2789,7 +2789,7 @@ doiCommand
       const interactive = !options.yes && !options.no;
       if (interactive && !process.stdin.isTTY) {
         console.error(
-          "DOI enrichment requires a terminal; pass -y or -n to run non-interactively.",
+          "DOI enrichment requires a terminal; pass -y/--yes or -n/--no to run non-interactively.",
         );
         markReportedExit();
         process.exitCode = 1;

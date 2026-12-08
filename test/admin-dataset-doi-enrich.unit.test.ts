@@ -101,6 +101,7 @@ test("-y preserves discovered authors and reaches DOI refresh with closed stdin"
 
 test("-n skips manual corrections and declines the final commit with closed stdin", async () => {
   const result = await enrich("-n");
+  expect(readFileSync(ghLog, "utf8")).toContain("workflow run");
   expect(result.stdout).toContain("Skipped");
   expect(result.stdout).not.toContain("ORCIDs?");
   expect(cli.requests.filter(({ method }) => method === "POST")).toEqual([]);
@@ -112,7 +113,7 @@ test("closed stdin without a flag refuses before dispatching enrichment", async 
   expect(readFileSync(ghLog, "utf8")).toBe("");
   expect(cli.requests).toEqual([]);
   expect(result.stderr.trim()).toBe(
-    "DOI enrichment requires a terminal; pass -y or -n to run non-interactively.",
+    "DOI enrichment requires a terminal; pass -y/--yes or -n/--no to run non-interactively.",
   );
   expect(result.exitCode).toBe(1);
 });
