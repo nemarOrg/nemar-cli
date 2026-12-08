@@ -25,14 +25,11 @@ const TREES = ["backend/test", "test"];
 /** Files that still construct a Miniflare outside a helper start, each with the card that moves it. */
 const ALLOWLIST: Record<string, string> = {
   "backend/test/d1-guard.test.ts": "moves in card T3 of #2859",
-  "backend/test/heartbeat-check-workerd.test.ts": "moves in card T3 of #2859",
   "backend/test/inbound-mail.test.ts": "moves in card T3 of #2859",
   "backend/test/license-permission.test.ts": "moves in card T3 of #2859",
   "backend/test/mail-admin-routes.test.ts": "moves in card T3 of #2859",
   "backend/test/mail-screening.test.ts": "moves in card T3 of #2859",
-  "backend/test/news-media-routes.test.ts": "moves in card T3 of #2859",
   "backend/test/oidc-token-store.test.ts": "moves in card T3 of #2859",
-  "backend/test/publication-review-gate-d1.test.ts": "moves in card T3 of #2859",
   "backend/test/publication-review-inputs.test.ts": "moves in card T3 of #2859",
   "backend/test/quality-admin-route.test.ts": "moves in card T3 of #2859",
   "backend/test/quality-admin-views.test.ts": "moves in card T3 of #2859",

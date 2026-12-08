@@ -24,6 +24,7 @@ import ts from "typescript";
 import type { JobHeartbeatRow } from "../src/services/heartbeat";
 import { HEARTBEAT_REGISTRY } from "../src/services/heartbeat-registry";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { wranglerCompatibility } from "./helpers/worker-bundle";
 
 const PAT = "loopback-fixture-token";
@@ -44,7 +45,6 @@ const LATER_RUN = new Date(TODAY + 2 * DAY_MS + 12 * 3_600_000);
 
 type Seen = { method: string; path: string; authorization: string | null };
 
-let mf: Miniflare;
 let server: ReturnType<typeof Bun.serve>;
 let seen: Seen[] = [];
 const outside: string[] = [];
@@ -53,7 +53,7 @@ let instant = FIRST_RUN;
 let redirected: string | null = null;
 let tracker: { number: number; title: string; state: string; body: string } | null = null;
 
-beforeAll(async () => {
+beforeAll(() => {
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -102,58 +102,72 @@ beforeAll(async () => {
       return new Response(null, { status: 404 });
     },
   });
+});
 
-  const build = await Bun.build({
-    entrypoints: [`${import.meta.dir}/helpers/heartbeat-check-worker.ts`],
-    target: "browser",
-    format: "esm",
-    external: ["node:*", "cloudflare:*"],
-  });
-  const [output] = build.outputs;
-  if (!build.success || !output) {
-    throw new Error(`bundling the Worker failed: ${build.logs.join("\n")}`);
-  }
-  const { date, flags } = wranglerCompatibility();
-  mf = new Miniflare({
-    modules: true,
-    script: await output.text(),
-    compatibilityDate: date,
-    compatibilityFlags: flags,
-    d1Databases: ["DB"],
-    // What the Bun tests of the check hand the Worker: the database, production, the token.
-    bindings: {
-      ENVIRONMENT: "production",
-      GITHUB_ADMIN_PAT: PAT,
-      GITHUB_API_STAND_IN: server.url.origin,
-    },
-    // Every request the Worker sends passes here; only the stand-in is reachable.
-    outboundService: async (request) => {
-      const url = new URL(request.url);
-      if (url.origin !== server.url.origin) {
-        outside.push(url.origin);
-        return new Response(null, { status: 599 }) as never;
-      }
-      return (await fetch(url, {
-        method: request.method,
-        headers: [...request.headers],
-        body: request.body === null ? undefined : await request.arrayBuffer(),
-        redirect: "manual",
-      })) as never;
-    },
-    handleRuntimeStdio(stdout, stderr) {
-      for (const stream of [stdout, stderr]) {
-        stream.on("data", (chunk: Buffer) => {
-          logs += chunk.toString();
-        });
-      }
-    },
-  });
-  // A first-run ledger: every table exists and none of the ledger's has a row.
-  await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
-}, 120_000);
+/**
+ * The api Worker in workerd with its database, kept by the lifecycle helper. A replacement instance
+ * starts from the same first-run ledger a new one does, with every migration applied and no row.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const build = await Bun.build({
+      entrypoints: [`${import.meta.dir}/helpers/heartbeat-check-worker.ts`],
+      target: "browser",
+      format: "esm",
+      external: ["node:*", "cloudflare:*"],
+    });
+    const [output] = build.outputs;
+    if (!build.success || !output) {
+      throw new Error(`bundling the Worker failed: ${build.logs.join("\n")}`);
+    }
+    const { date, flags } = wranglerCompatibility();
+    const mf = new Miniflare({
+      modules: true,
+      script: await output.text(),
+      compatibilityDate: date,
+      compatibilityFlags: flags,
+      d1Databases: ["DB"],
+      // What the Bun tests of the check hand the Worker: the database, production, the token.
+      bindings: {
+        ENVIRONMENT: "production",
+        GITHUB_ADMIN_PAT: PAT,
+        GITHUB_API_STAND_IN: server.url.origin,
+      },
+      // Every request the Worker sends passes here; only the stand-in is reachable.
+      outboundService: async (request) => {
+        const url = new URL(request.url);
+        if (url.origin !== server.url.origin) {
+          outside.push(url.origin);
+          return new Response(null, { status: 599 }) as never;
+        }
+        return (await fetch(url, {
+          method: request.method,
+          headers: [...request.headers],
+          body: request.body === null ? undefined : await request.arrayBuffer(),
+          redirect: "manual",
+        })) as never;
+      },
+      handleRuntimeStdio(stdout, stderr) {
+        for (const stream of [stdout, stderr]) {
+          stream.on("data", (chunk: Buffer) => {
+            logs += chunk.toString();
+          });
+        }
+      },
+    });
+    // A first-run ledger: every table exists and none of the ledger's has a row.
+    try {
+      await applyMigrations(await mf.getD1Database("DB"), migrationFiles());
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+});
 
 afterAll(async () => {
-  await mf?.dispose();
   server?.stop(true);
   expect(outside).toEqual([]);
 });
@@ -163,7 +177,7 @@ async function tick(at: Date): Promise<string[]> {
   instant = at;
   seen = [];
   logs = "";
-  const worker = await mf.getWorker();
+  const worker = await kept.current.mf.getWorker();
   await worker.scheduled({ cron: CRON, scheduledTime: at });
   const lines = () => logs.split("\n").filter((line) => line.startsWith("[heartbeat-check]"));
   // The runtime's output arrives on a stream, after the tick has settled.
@@ -172,7 +186,7 @@ async function tick(at: Date): Promise<string[]> {
 }
 
 async function checkRow(): Promise<JobHeartbeatRow | null> {
-  const d1 = await mf.getD1Database("DB");
+  const d1 = await kept.current.mf.getD1Database("DB");
   return d1
     .prepare("SELECT * FROM job_heartbeats WHERE job_id = 'heartbeat-check'")
     .first<JobHeartbeatRow>();
@@ -194,7 +208,7 @@ test("the first production run reads GitHub, files the issue and is recorded ok"
     last_error: null,
     consecutive_failures: 0,
   });
-  const d1 = await mf.getD1Database("DB");
+  const d1 = await kept.current.mf.getD1Database("DB");
   const { results: seeded } = await d1.prepare("SELECT job_id FROM job_heartbeats").all();
   expect(seeded.length).toBe(HEARTBEAT_REGISTRY.length);
 

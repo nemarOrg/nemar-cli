@@ -35,6 +35,7 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { SCREENED_HEAD } from "./helpers/identifier-screen";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { failingReport, screenReportBodyFor } from "./helpers/publication-review";
 
 const DATASET = "nm000491";
@@ -42,7 +43,6 @@ const DEPOSITOR = 1;
 const ADMIN = 2;
 const OTHER_ADMIN = 3;
 
-let mf: Miniflare;
 let server: Server;
 let counter = 0;
 /** How many databases the tests below need: one each, counted as they are declared. */
@@ -55,7 +55,7 @@ const SPARE_DATABASES = 4;
 
 async function seededD1(): Promise<D1Database> {
   counter += 1;
-  const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   await d1
     .prepare(
@@ -137,6 +137,35 @@ function evaluate(
   });
 }
 
+/**
+ * One database per declared test, plus the spares, on one instance. Each `seededD1` call takes the
+ * next; a replacement instance has them all untouched, so its start resets the count with it.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: Object.fromEntries(
+        Array.from({ length: databasesNeeded + SPARE_DATABASES }, (_, i) => [
+          `DB${i + 1}`,
+          `DB${i + 1}`,
+        ]),
+      ),
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+});
+
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
@@ -150,23 +179,11 @@ beforeAll(() => {
   });
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
     `http://127.0.0.1:${server.port}`;
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: databasesNeeded + SPARE_DATABASES }, (_, i) => [
-        `DB${i + 1}`,
-        `DB${i + 1}`,
-      ]),
-    ),
-  });
 });
 
-afterAll(async () => {
+afterAll(() => {
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
   server.stop(true);
-  await mf?.dispose();
 });
 
 describe("the override's statement on D1", () => {
