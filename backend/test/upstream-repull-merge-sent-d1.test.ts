@@ -13,7 +13,7 @@
  * Worker's own.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { SYSTEM_USER_ID } from "../src/lib/constants";
 import {
@@ -24,6 +24,7 @@ import {
 } from "../src/services/upstream-repull-merge";
 import { HELD_CLAIM_MAX_AGE_MINUTES } from "../src/services/upstream-repull-verified";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { type Row, SHA, rowAt } from "./helpers/repull-rows";
 
 const DATASET = "on004362";
@@ -34,25 +35,31 @@ const OTHER_SHA = "fedcba9876543210fedcba9876543210fedcba98";
 const JUST_INSIDE = HELD_CLAIM_MAX_AGE_MINUTES - 1;
 const JUST_PAST = HELD_CLAIM_MAX_AGE_MINUTES + 1;
 
-let mf: Miniflare;
 let d1: D1Database;
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
-}, 60_000);
-
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+/** The file's Miniflare D1 with every migration applied; each test reads it from the keeper. */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      const d1 = await mf.getD1Database("DB");
+      await applyMigrations(d1, migrationFiles());
+      return { mf, d1 };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ d1 }) => selectOne(d1),
+});
 
 beforeEach(async () => {
+  d1 = kept.current.d1;
   await d1.prepare("DELETE FROM upstream_repulls").run();
   await d1.prepare("DELETE FROM audit_log").run();
 });
