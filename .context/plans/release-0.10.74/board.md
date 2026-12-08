@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 4 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 11 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -60,23 +60,23 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| K1 | [#2997 doi enrich -y](cards/K1.md) |  | implement |  | codex | active |  |  |  | 2026-12-07T23:22 | 3h | worker running (Sol medium) |
+| K1 | [#2997 doi enrich -y](cards/K1.md) |  | implement |  | codex | review |  | 2999 | r1 code+tests+errors: 0 crit/imp, 2 sugg fixing | 2026-12-07T23:22 | 3h | Codex fix pass running |
 | K2 | [#2987 preflight Range/If-Range](cards/K2.md) |  | implement |  |  | todo |  |  |  |  | 3h | dispatch |
 | K3 | [#2990 Miniflare starts](cards/K3.md) |  | implement |  |  | todo |  |  |  |  | 4h | dispatch |
 | K4 | [#2996 integration-dev shards](cards/K4.md) |  | implement |  |  | todo |  |  |  |  | 3h | dispatch |
-| K5 | [#2776 daily tick summary](cards/K5.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:21 | 5h | worker running (Sol xhigh) |
+| K5 | [#2776 daily tick summary](cards/K5.md) |  | hard |  | codex | dropped |  |  |  | 2026-12-07T23:21 | 5h | stopped at diagnosis; prod read: 2026-12-08 daily row finished (650 calls/1,522 stmts); #2776 commented, closes after 3 finished dailies |
 | K7 | [#2993 S3 403 is a refusal](cards/K7.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:20 | 1d | worker running (Sol xhigh) |
-| K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:21 | 6h | worker running (Sol xhigh) |
+| K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | codex | review |  | 3000 |  | 2026-12-07T23:21 | 6h | r1 panel running (code+types+errors; tests) |
 | R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  |  | todo |  |  |  |  | 6h | dispatch |
-| R2 | [#2828 unknown keys](cards/R2.md) |  | implement |  |  | todo |  |  |  |  | 4h | dispatch |
-| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  |  | todo |  |  |  |  | 6h | dispatch |
+| R2 | [#2828 unknown keys](cards/R2.md) |  | implement |  | codex | active |  |  |  | 2026-12-07T23:40 | 4h | worker running (Sol medium) |
+| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:58 | 6h | worker running (Sol xhigh) |
 | K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  |  | todo | K1 |  |  |  | 2h | dispatch |
 | K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  |  | todo | K7 |  |  |  | 1d | dispatch |
 | K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  |  | todo | K6 |  |  |  | 1d | dispatch |
 | R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  |  | todo | R1,R2,R3 |  |  |  | 6h | dispatch |
 | R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  |  | todo | R3 |  |  |  | 1d | dispatch |
 | H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  |  | todo | K9 |  |  |  | 3h | dispatch |
-| H2 | db-backup heartbeat source |  | implement |  |  | owner |  |  |  |  | 2h | O5: owner confirms App Actions read |
+| H2 | [db-backup heartbeat source](cards/H2.md) |  | implement |  |  | todo |  |  |  |  | 2h | dispatch |
 | WEB | [the dataset page states availability up front (website#646)](cards/WEB.md) |  | implement |  |  | todo | K10 |  |  |  | 1d | dispatch |
 | GATE | Seam review, epic to dev |  | lead |  |  | outline | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,R1,R2,R3,R4,R5,H1 |  |  |  | 1d | after all code steps |
 
@@ -84,8 +84,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| O5 | - | Does the nemarOrg App installation have Actions: read on nemarOrg/nemar-db-backup? (QB2 (a); H2 waits) | Yes (Recommended) / No: grant it / No: use (b) | none | 2026-12-10T17:00 | open |  |
-| O6 | - | #2720: readers shipped in 0.10.71 (#2721); defacing check and all-of-OpenNeuro scope did not. Move to a later milestone? | Move to 0.10.80+ (Recommended) / Keep in 0.10.74 | none | 2026-12-09T17:00 | open |  |
+| O5 | - | Does the nemarOrg App installation have Actions: read on nemarOrg/nemar-db-backup? (QB2 (a); H2 waits) | Yes (Recommended) / No: grant it / No: use (b) | none | 2026-12-10T17:00 | answered | Yes: nemar-bot installed org wide (permission confirmed by the first check run) (owner, 2026-12-07T23:28-08:00) |
+| O6 | - | #2720: readers shipped in 0.10.71 (#2721); defacing check and all-of-OpenNeuro scope did not. Move to a later milestone? | Move to 0.10.80+ (Recommended) / Keep in 0.10.74 | none | 2026-12-09T17:00 | answered | Split: #2720 defacing check, #3001 all of OpenNeuro (depends on #2720); both 0.10.80 (owner, 2026-12-07T23:29-08:00) |
 
 ## Proposals
 
@@ -97,6 +97,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
 | codex-K7 | implementer | codex | gpt-6.2-sol xhigh | K7 | 2026-12-07T23:21 | running (bfabqoqzg) |
-| codex-K10 | implementer | codex | gpt-6.2-sol xhigh | K10 | 2026-12-07T23:21 | running (bm8kvd2ak) |
-| codex-K5 | implementer | codex | gpt-6.2-sol xhigh | K5 | 2026-12-07T23:21 | running (bbv829rlf) |
-| codex-K1 | implementer | codex | gpt-6.2-sol medium | K1 | 2026-12-07T23:21 | running (bq31y4kkr) |
+| codex-K10 | implementer | codex | gpt-6.2-sol xhigh | K10 | 2026-12-07T23:21 | done (PR #3000 f5fcf284) |
+| codex-K5 | implementer | codex | gpt-6.2-sol xhigh | K5 | 2026-12-07T23:21 | done (no PR, diagnosis) |
+| codex-K1 | implementer | codex | gpt-6.2-sol medium | K1 | 2026-12-07T23:21 | done (PR #2999 a9120680) |
+| review-K1 | reviewer | - | opus medium | K1 | 2026-12-07T23:40 | done |
+| codex-R2 | implementer | codex | gpt-6.2-sol medium | R2 | 2026-12-07T23:40 | running |
+| codex-R3 | implementer | codex | gpt-6.2-sol xhigh | R3 | 2026-12-07T23:58 | running |

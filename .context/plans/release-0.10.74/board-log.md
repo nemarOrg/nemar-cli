@@ -20,3 +20,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | Time | Event |
 |---|---|
 | 2026-12-07T23:21-08:00 | Plan pack committed (4cards validated: 17); epic #2998 and branch created; dispatched K7, K10, K5 (Sol xhigh) and K1 (Sol medium); K7 rollout verified gpt-6.2-sol xhigh |
+| 2026-12-07T23:26-08:00 | K1 report verified: PR #2999 head a9120680, scope ok, acceptance test 3 pass locally, timings row added; r1 review dispatched. R2 dispatched to freed codex slot. |
+| 2026-12-07T23:28-08:00 | K5 stopped at diagnosis; lead prod read of scheduled_tick_runs: 12-06/12-07 daily rows open, 12-08 finished 26 jobs 650 calls 1522 stmts; #2776 commented. #2160 closed (credential_states 3 ok, 1 no_expiry, 1 rejected). O5 answered. K1 r1 clean bar 2 sugg; fix pass. R3 dispatched. |
+| 2026-12-07T23:29-08:00 | O6 answered: #2720 split into #2720 (defacing) and #3001 (all OpenNeuro), both 0.10.80. K10 verified: PR #3000 f5fcf284, scope ok, 8 pass locally; r1 panel (2 Opus) running; source choice (import finalize only) under review. |
