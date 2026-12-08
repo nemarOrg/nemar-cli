@@ -22,7 +22,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const MIGRATION = "0170_publication_review_repository_limit.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, MIGRATION), "utf8");
@@ -179,21 +179,16 @@ describe("0170 on bun:sqlite", () => {
 describe("0170 on Miniflare D1", () => {
   // The start has no setup of its own: the test applies the migrations before the rebuild itself.
   const kept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        d1Databases: { DB: "DB" },
-      });
-      try {
-        await mf.ready;
-        return { mf };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            d1Databases: { DB: "DB" },
+          }),
+      ),
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
   });
 

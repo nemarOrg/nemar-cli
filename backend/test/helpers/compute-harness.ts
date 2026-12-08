@@ -24,7 +24,12 @@ import type { Bindings } from "../../src/types/bindings";
 import { type ComputeS3Standin, startComputeS3Standin } from "./compute-s3-standin";
 import { freshDb, realD1 } from "./d1";
 import { applyMigrations, migrationFiles } from "./miniflare-d1";
-import { MINIFLARE_RECOVERY_BUDGET_MS, MiniflareKeeper, selectOne } from "./miniflare-lifecycle";
+import {
+  MINIFLARE_RECOVERY_BUDGET_MS,
+  MiniflareKeeper,
+  selectOne,
+  startMiniflare,
+} from "./miniflare-lifecycle";
 import { retryInfrastructure } from "./neurobagel-harness";
 
 export const HARNESS_BUCKETS = {
@@ -110,30 +115,30 @@ export async function startComputeHarness(
 ): Promise<ComputeHarness> {
   const start = () =>
     retryInfrastructure("miniflare", async (): Promise<ComputeHarnessInstance> => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response('ok') } }",
-        compatibilityDate: "2024-12-01",
-        r2Buckets: ["COMPUTE_RECORDS", "COMPUTE_RESULTS"],
-        ...(opts.withD1 ? { d1Databases: ["DB"] } : {}),
-      });
-      try {
-        const records = (await mf.getR2Bucket("COMPUTE_RECORDS")) as unknown as R2Bucket;
-        const results = (await mf.getR2Bucket("COMPUTE_RESULTS")) as unknown as R2Bucket;
-        await records.list({ limit: 1 });
-        await results.list({ limit: 1 });
-        let d1: D1Database | undefined;
-        if (opts.withD1) {
-          d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
-          await applyMigrations(d1, migrationFiles());
-        }
-        const instance = { mf, records, results, d1 };
-        await opts.setup?.(instance);
-        return instance;
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
+      return startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response('ok') } }",
+            compatibilityDate: "2024-12-01",
+            r2Buckets: ["COMPUTE_RECORDS", "COMPUTE_RESULTS"],
+            ...(opts.withD1 ? { d1Databases: ["DB"] } : {}),
+          }),
+        async (mf) => {
+          const records = (await mf.getR2Bucket("COMPUTE_RECORDS")) as unknown as R2Bucket;
+          const results = (await mf.getR2Bucket("COMPUTE_RESULTS")) as unknown as R2Bucket;
+          await records.list({ limit: 1 });
+          await results.list({ limit: 1 });
+          let d1: D1Database | undefined;
+          if (opts.withD1) {
+            d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+            await applyMigrations(d1, migrationFiles());
+          }
+          const instance = { mf, records, results, d1 };
+          await opts.setup?.(instance);
+          return instance;
+        },
+      );
     });
   const keeper = await MiniflareKeeper.start({
     start,

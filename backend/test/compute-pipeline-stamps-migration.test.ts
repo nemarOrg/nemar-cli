@@ -40,7 +40,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0117_compute_pipeline_stamps.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
@@ -572,21 +572,16 @@ interface Pre extends Engine {
 const DB_COUNT = 8;
 let nextDatabase = 0;
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: Array.from({ length: DB_COUNT }, (_, i) => `DB${i + 1}`),
-    });
-    try {
-      await mf.ready;
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: Array.from({ length: DB_COUNT }, (_, i) => `DB${i + 1}`),
+        }),
+    ),
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
 

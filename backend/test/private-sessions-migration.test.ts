@@ -37,7 +37,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const TARGET = "0089_private_site_sessions.sql";
 const TARGET_SQL = readFileSync(join(MIGRATIONS_DIR, TARGET), "utf-8");
@@ -447,22 +447,17 @@ describe("migration 0089: private_grants", () => {
 describe("migration 0089 on Miniflare D1", () => {
   // One instance for the file, with a database per test; the helper replaces it if it dies.
   const kept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        // One fresh database per test below.
-        d1Databases: ["DB1", "DB2", "DB3", "DB4"],
-      });
-      try {
-        await mf.ready;
-        return { mf };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            // One fresh database per test below.
+            d1Databases: ["DB1", "DB2", "DB3", "DB4"],
+          }),
+      ),
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
   });
 
