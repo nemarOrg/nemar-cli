@@ -41,6 +41,7 @@ const SMALL_TEXT = readFileSync(
 const UNSORTED = "nm000290";
 const ANON = "nm000291";
 const PRIVATE = "nm000292";
+const ASTRAL = "nm000293";
 const DATA_ORIGIN = "https://data.nemar.org";
 const ENTRY_KEYS = ["path", "size", "checksum_algorithm", "checksum", "bytes_url", "url"];
 const TIMEOUT_MS = 60_000;
@@ -107,6 +108,7 @@ beforeEach(() => {
   seed(UNSORTED, "1.0.0");
   seed(ANON, "1.0.0", { anonymous: true });
   seed(PRIVATE, "1.0.0", { visibility: "private" });
+  seed(ASTRAL, "1.0.0");
   // Every test starts with no stored list and the fixtures as written.
   s3.remove(BIG_LIST);
   s3.remove(SMALL_LIST);
@@ -336,6 +338,45 @@ describe("files.json.gz refuses what it cannot list", () => {
     expect(res.status).toBe(404);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(((await res.json()) as { error: string }).error).toBe("Version not published");
+  });
+});
+
+describe("files.json.gz orders keys by code point", () => {
+  // U+E000 is a BMP character above the surrogates; U+1F600 is written as a surrogate pair, so
+  // JavaScript's `<` puts it first, while code point order (Python's `sorted`) puts it last.
+  const BMP = "sub-01/a\uE000.txt";
+  const ASTRAL_PATH = "sub-01/a\u{1F600}.txt";
+  const manifestOf = (paths: string[]) =>
+    JSON.stringify({
+      dataset_id: ASTRAL,
+      version: "1.0.0",
+      doi: null,
+      concept_doi: null,
+      created: "2026-11-01T00:00:00Z",
+      files: Object.fromEntries(
+        paths.map((p) => [
+          p,
+          { key: `git:${"e".repeat(40)}`, size: 1, checksum: `git:${"e".repeat(40)}` },
+        ]),
+      ),
+    });
+
+  test("a character above U+FFFF after one in U+E000 to U+FFFF ascends", async () => {
+    s3.put(`/${ASTRAL}/version/v1.0.0.json`, manifestOf([BMP, ASTRAL_PATH]));
+    expectRedirectTo(
+      await call(`${DATA_ORIGIN}/${ASTRAL}/v1.0.0/files.json.gz`),
+      `${ASTRAL}/version/v1.0.0-files.json.gz`,
+    );
+    const { entries } = storedList(`/${ASTRAL}/version/v1.0.0-files.json.gz`);
+    expect(entries.map((e) => e.path)).toEqual([BMP, ASTRAL_PATH]);
+  });
+
+  test("the same two in UTF-16 code unit order are refused", async () => {
+    s3.remove(`/${ASTRAL}/version/v1.0.0-files.json.gz`);
+    s3.put(`/${ASTRAL}/version/v1.0.0.json`, manifestOf([ASTRAL_PATH, BMP]));
+    const res = await call(`${DATA_ORIGIN}/${ASTRAL}/v1.0.0/files.json.gz`);
+    expect(res.status).toBe(500);
+    expect(putsOf(`/${ASTRAL}/version/v1.0.0-files.json.gz`)).toBe(0);
   });
 });
 

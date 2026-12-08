@@ -28,7 +28,7 @@
  * scan waits for the compressor before it reads the next chunk, so what is held besides the
  * compressed output is one manifest chunk's worth of JSON. A document with a second `files` member
  * restarts the stream (the scanner's `reset`, which is how `JSON.parse` keeps only the last one).
- * Keys must strictly ascend, as the publication pipeline writes them: that is what proves, in
+ * Keys must strictly ascend in code point order, as the publication pipeline writes them: that is what proves, in
  * one pass and without a set of every path, that no path is listed twice. A manifest whose keys do
  * not ascend is refused rather than served with a duplicate.
  *
@@ -138,6 +138,31 @@ class GzipSink {
 }
 
 /**
+ * A UTF-16 code unit, moved so that comparing moved units orders strings by code point: a
+ * surrogate (U+D800 to U+DFFF, half of a character above U+FFFF) sorts after U+E000 to U+FFFF.
+ */
+function codePointOrderUnit(unit: number): number {
+  if (unit >= 0xd800 && unit <= 0xdfff) return unit + 0x2000;
+  if (unit >= 0xe000) return unit - 0x800;
+  return unit;
+}
+
+/**
+ * Is `a` before `b` in code point order, the order a manifest writer that sorts by character
+ * (Python's `sorted`, for one) produces? JavaScript's `<` compares UTF-16 code units, which puts a
+ * character above U+FFFF before one in U+E000 to U+FFFF.
+ */
+export function codePointLess(a: string, b: string): boolean {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const x = a.charCodeAt(i);
+    const y = b.charCodeAt(i);
+    if (x !== y) return codePointOrderUnit(x) < codePointOrderUnit(y);
+  }
+  return a.length < b.length;
+}
+
+/**
  * The scan's visitor: every entry, in document order, serialized into the gzip sink. It never
  * holds an entry past `value`, and it holds serialized text only until {@link FLUSH_CHARS}.
  */
@@ -164,7 +189,7 @@ export class FullListWriter implements FilesVisitor {
 
   key(path: string): boolean {
     if (this.stopped()) return false;
-    if (this.previous !== null && !(this.previous < path)) {
+    if (this.previous !== null && !codePointLess(this.previous, path)) {
       this.unorderedAt = path;
       this.abandon();
       return false;
