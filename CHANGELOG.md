@@ -192,7 +192,7 @@ Admins update the CLI before running `nemar admin users backfill-usernames` agai
   `nemar-ica` scales each component to a mixing column with a root mean square (RMS) of 1 before ICLabel, as EEGLAB does, so its four stored matrices, ICLabel's probabilities and its classes can differ from b4's while the decomposition, `variance_pct` and `mir_nats` do not.
   1.0.0-b4 is retired with its checkpoint map; the recipe version fixture is the v0.1.10 image's `nemar-recipe version`, and no memory constant moves.
   CI's nemar-process checkout, pinned to the commit before the b5 recipes during this release (#2937), reads `dev` again.
-  The owner repins `COMPUTE_RUNTIME_IMAGE` to the b5 images right after the deploy; see this release's deploy note.
+  The owner repins `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.10 image right after the deploy; see this release's deploy note.
 
 ### Fixed
 
