@@ -51,9 +51,9 @@ beforeAll(async () => {
 }, 60_000);
 
 /**
- * The Worker with its `send_email` binding. The probe is a send the binding refuses for its sender:
- * the refusal is answered before the simulator logs anything, so the captured lines stay as the tests
- * expect them.
+ * The Worker with its `send_email` binding. The probe is a send to a recipient the development fence
+ * refuses: the Worker answers before it calls the binding, so the probe sends no message and the
+ * captured lines stay as the tests expect them.
  */
 const kept = keepMiniflareForFile({
   start: () =>
@@ -67,11 +67,13 @@ const kept = keepMiniflareForFile({
           email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [ALLOWED_SENDER] }] },
         }),
     ),
-  probe: ({ mf }) =>
-    mf.dispatchFetch("http://send.test/", {
+  probe: async ({ mf }) => {
+    const res = await mf.dispatchFetch("http://send.test/", {
       method: "POST",
-      body: JSON.stringify({ to: "tester@nemar.test", from: "NEMAR <noreply@nemar.test>" }),
-    }),
+      body: JSON.stringify({ to: "probe@elsewhere.example", from: "NEMAR <noreply@nemar.test>" }),
+    });
+    await res.arrayBuffer();
+  },
 });
 
 async function send(body: { to: string; from: string; replyTo?: string }) {

@@ -1278,7 +1278,10 @@ describe("under workerd, with the deployed compatibility settings", () => {
       );
     },
     // A read of the Worker's own record, which changes nothing the tests below count.
-    probe: ({ mf }) => mf.dispatchFetch("http://localhost/seen"),
+    probe: async ({ mf }) => {
+      const res = await mf.dispatchFetch("http://localhost/seen");
+      await res.arrayBuffer();
+    },
   });
 
   test("an AsyncLocalStorage store reaches a nested call and a waitUntil job", async () => {
