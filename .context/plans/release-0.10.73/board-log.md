@@ -109,3 +109,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T19:01-08:00 | #2992 green at 91448f1ec after one rerun of unit-pure shard 1/6 (58 pass); epic->dev waits for the owner's approval (.rules/git.md) |
 | 2026-12-07T19:54-08:00 | #2992 merged into dev as 27b1323b2; every 0.10.73 step done |
 | 2026-12-07T20:53-08:00 | Tick 20:53: records-fix worker and two release reviewers running (#2993 filed) |
+| 2026-12-07T21:00-08:00 | Release ops review: blocker = website claim page (website#652) only on staging; docs#172 already merged (owner go, earlier); CI deploy-tag signing not set up (manual sign step). ADR 0170 check run read-only on prod D1: 2 accounts verified without ORCID login; only id 55 is attested (by user 2, 2026-12-03, before the owner's 12-07 approval); id 19 unattested, not a claim candidate (rows_read 240) |
