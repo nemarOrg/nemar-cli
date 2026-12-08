@@ -100,3 +100,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T18:15-08:00 | GATE #2992 b687d8f59 open (dev merged clean, 975 targeted tests pass); seam review started |
 | 2026-12-07T18:16-08:00 | Tick 18:16: #2992 CI 8 pass 44 pending; seam review running |
 | 2026-12-07T18:22-08:00 | GATE seam r1: 0 Critical, 1 Important (ADR 0151 reasons), 5 suggestions (new ADR for the stored list, 0072/0153 amendments, CHANGELOG wording, CLI 503 message, PR body); sent to GATE worker |
+| 2026-12-07T18:33-08:00 | GATE seam fixes at 91448f1ec (ADR tests pass); full CI watch btyl0ui34; lead merges to dev on green |
