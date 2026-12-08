@@ -80,3 +80,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:43-08:00 | Tick 16:43: M1 CI 19 pass 1 pending; T3 committing batches (3 commits); D5 started |
 | 2026-12-07T16:46-08:00 | M1 #2986 merged on 21 green |
 | 2026-12-07T17:00-08:00 | T3 #2988 075b82463 verified (33 files, oidc batch 62 pass in 2.9 s locally); review panel started |
+| 2026-12-07T17:06-08:00 | T3 r1: 0 Critical, 2 Important (start budget for bundling starts, vacuous guard test) + suggestions sent back; D5 #2989 1e267159e verified (12 pass, peak 38-50 MB < 64), panel of two started |
