@@ -93,9 +93,12 @@ describe("admin rework recover", () => {
     const refusal = r.stderr
       .split("\n")
       .find((line) => line.startsWith("Failed to dispatch workflow:"));
-    for (const flag of refusal?.match(/--[\w-]+/g) ?? []) {
+    const refusalFlags = refusal?.match(/--[\w-]+/g) ?? [];
+    // Guard future refusal advice that names a flag by checking it against --help.
+    for (const flag of refusalFlags) {
       expect(options).toContain(flag);
     }
+    expect(refusalFlags).toEqual([]);
     expect(refusal).toBe(
       "Failed to dispatch workflow: 41 datasets is more than 40 at once; recover them in groups of at most 40",
     );
