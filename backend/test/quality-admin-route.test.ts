@@ -21,7 +21,6 @@
 
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
 import {
   COMPUTE_RUN_QUALITY_PAGE_SIZE,
   COMPUTE_RUN_QUALITY_RECORDINGS_STATES,
@@ -40,7 +39,7 @@ import {
 } from "./helpers/compute-app";
 import { freshDb, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
-import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { newJobId, productFiles, seedDerivative, seedIcaStamp } from "./helpers/quality-fixture";
 
 // biome-ignore lint/suspicious/noExplicitAny: answers are read field by field
@@ -54,28 +53,7 @@ const REAL_RECORDING = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_eeg.edf";
 let db: Database;
 let bucket: R2Bucket;
 
-/**
- * The derivatives bucket in Miniflare's R2, kept by the lifecycle helper. A replacement instance has an
- * empty bucket, which each test starts from anyway.
- */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const host = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_DERIVATIVES"],
-    });
-    try {
-      const derivatives = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-      return { mf: host, bucket: derivatives };
-    } catch (err) {
-      await host.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ bucket }) => bucket.list({ limit: 1 }),
-});
+const buckets = r2ForFile("COMPUTE_DERIVATIVES");
 /** Store reads the route made, by method (the bucket is Miniflare's; this only counts the calls). */
 let reads: { get: number; head: number; body: number };
 const handle = makeComputeApp();
@@ -139,7 +117,7 @@ async function emptyBucket(): Promise<void> {
 }
 
 beforeEach(async () => {
-  bucket = kept.current.bucket;
+  bucket = buckets.get("COMPUTE_DERIVATIVES") as unknown as R2Bucket;
   db = freshDb();
   await seedComputeUsers(db);
   db.run(

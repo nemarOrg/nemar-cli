@@ -24,7 +24,6 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { Miniflare } from "miniflare";
 import {
   QUALITY_RECORD_FORMAT,
   QUALITY_RECORD_MAX_BYTES,
@@ -44,7 +43,7 @@ import type { Bindings, Variables } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
-import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { newJobId, productFiles, seedDerivative, seedIcaStamp } from "./helpers/quality-fixture";
 
 // biome-ignore lint/suspicious/noExplicitAny: documents are read field by field
@@ -72,28 +71,7 @@ let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 let bucket: R2Bucket;
 
-/**
- * The derivatives bucket in Miniflare's R2, kept by the lifecycle helper. A replacement instance has an
- * empty bucket, which each test starts from anyway.
- */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const host = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_DERIVATIVES"],
-    });
-    try {
-      const derivatives = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-      return { mf: host, bucket: derivatives };
-    } catch (err) {
-      await host.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ bucket }) => bucket.list({ limit: 1 }),
-});
+const buckets = r2ForFile("COMPUTE_DERIVATIVES");
 
 const env = (over: Partial<Bindings> = {}): Bindings =>
   ({
@@ -174,7 +152,7 @@ async function word(res: Response): Promise<string> {
 const putRecord = (key: string, text: string) => bucket.put(`d/${key}/${RECORD_PATH}`, text);
 
 beforeEach(async () => {
-  bucket = kept.current.bucket;
+  bucket = buckets.get("COMPUTE_DERIVATIVES") as unknown as R2Bucket;
   db = freshDb();
   app = new Hono();
   app.route("/", dataRoutes);

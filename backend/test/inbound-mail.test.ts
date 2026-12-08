@@ -17,6 +17,7 @@ import { Log, LogLevel, Miniflare } from "miniflare";
 import { clampUtf8Bytes } from "../src/lib/utf8";
 import { INBOUND_REJECT_REASON, handleInboundEmail } from "../src/services/inbound-mail";
 import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import {
   type WorkerModule,
   bundleWorkerModules,
@@ -71,27 +72,10 @@ class CapturingLog extends Log {
 
 let bucket: R2Bucket;
 
-/** The `MAIL_INBOUND` bucket in Miniflare's R2, kept by the lifecycle helper; each test reads it there. */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default {}",
-      r2Buckets: ["MAIL_INBOUND"],
-    });
-    try {
-      const inbound = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
-      return { mf, bucket: inbound };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ bucket }) => bucket.list({ limit: 1 }),
-});
+const buckets = r2ForFile("MAIL_INBOUND");
 
 beforeEach(() => {
-  bucket = kept.current.bucket;
+  bucket = buckets.get("MAIL_INBOUND") as unknown as R2Bucket;
 });
 
 async function keys(b: R2Bucket = bucket): Promise<string[]> {

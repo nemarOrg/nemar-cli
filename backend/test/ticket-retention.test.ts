@@ -9,7 +9,6 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { Miniflare } from "miniflare";
 import { adminRoutes } from "../src/routes/admin";
 import {
   MailAdminError,
@@ -31,7 +30,7 @@ import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { recordingBinding } from "./helpers/cloudflare-email";
 import { freshDb, realD1 } from "./helpers/d1";
-import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { eml } from "./helpers/tickets";
 
 const KEYS = {
@@ -49,24 +48,7 @@ let bucket: R2Bucket;
 let retention: string | undefined;
 let binding: ReturnType<typeof recordingBinding>;
 
-/** The `MAIL_INBOUND` bucket in Miniflare's R2, kept by the lifecycle helper; each test reads it there. */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default {}",
-      r2Buckets: ["MAIL_INBOUND"],
-    });
-    try {
-      const inbound = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
-      return { mf, bucket: inbound };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ bucket }) => bucket.list({ limit: 1 }),
-});
+const buckets = r2ForFile("MAIL_INBOUND");
 
 function env(): Bindings {
   return {
@@ -100,7 +82,7 @@ async function seed(who: Who, role: "owner" | "admin", kind: "person" | "service
 }
 
 beforeEach(async () => {
-  bucket = kept.current.bucket;
+  bucket = buckets.get("MAIL_INBOUND") as unknown as R2Bucket;
   db = freshDb();
   retention = "730";
   binding = recordingBinding();

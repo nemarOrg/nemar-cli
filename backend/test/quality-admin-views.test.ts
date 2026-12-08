@@ -24,7 +24,6 @@ import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
-import { Miniflare } from "miniflare";
 import {
   QUALITY_ADMIN_ROUTE_WORDS,
   QUALITY_RECORD_FORMAT,
@@ -46,7 +45,7 @@ import {
 } from "./helpers/compute-app";
 import { freshDb, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
-import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { newJobId, productFiles, seedDerivative, seedIcaStamp } from "./helpers/quality-fixture";
 
 // biome-ignore lint/suspicious/noExplicitAny: answers are read field by field
@@ -74,28 +73,7 @@ const UNDECLARED = [...PRODUCT].find(
 let db: Database;
 let bucket: R2Bucket;
 
-/**
- * The derivatives bucket in Miniflare's R2, kept by the lifecycle helper. A replacement instance has an
- * empty bucket, which each test starts from anyway.
- */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const host = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_DERIVATIVES"],
-    });
-    try {
-      const derivatives = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-      return { mf: host, bucket: derivatives };
-    } catch (err) {
-      await host.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ bucket }) => bucket.list({ limit: 1 }),
-});
+const buckets = r2ForFile("COMPUTE_DERIVATIVES");
 /** Store reads a request made (the calls go to Miniflare's R2; this only counts them). */
 let reads: number;
 const handle = makeComputeApp();
@@ -145,7 +123,7 @@ function seedDataset(id: string, anonymous = 0): void {
 let userIds: Record<ComputeWho, number>;
 
 beforeEach(async () => {
-  bucket = kept.current.bucket;
+  bucket = buckets.get("COMPUTE_DERIVATIVES") as unknown as R2Bucket;
   db = freshDb();
   userIds = await seedComputeUsers(db);
   seedDataset(DATASET);
