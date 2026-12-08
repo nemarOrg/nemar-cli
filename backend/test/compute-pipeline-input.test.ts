@@ -616,7 +616,7 @@ describe("an input the executor does not run is refused before anything is writt
   const servingCopies = async (): Promise<string[]> =>
     (await fx.harness.records.list({ prefix: "serving-index/" })).objects.map((o) => o.key);
 
-  test("a refused serving index defers the archive run with Retry-After", async () => {
+  test("a refused serving index defers the archive run", async () => {
     const [w] = worlds() as [World];
     await ready(w);
     await fundPipelines(w.env(), 100_000_000, true);
@@ -634,7 +634,7 @@ describe("an input the executor does not run is refused before anything is writt
       w.env(),
     );
     expect(refused.status).toBe(503);
-    expect(refused.headers.get("Retry-After")).toBe("30");
+    expect(refused.headers.get("Retry-After")).toBeNull();
     expect(refused.headers.get("Cache-Control")).toBe("no-store");
     expect(refused.body).toMatchObject({
       code: "serving_index_deferred",
