@@ -19,6 +19,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T15:48-08:00 | T2: harness any-probe-failure replacement kept (code reviewer: probe runs after the verdict, reset wipes the bucket, lasting failures still throw) | lead |  |
 | 2026-12-07T15:51-08:00 | D3: manifest cap of 10 points per isolate per minute accepted | lead |  |
 | 2026-12-07T16:22-08:00 | M1: an absent manifest (404, or 403 after signed retry) is a stable answer and takes the edge policy; pipeline-degraded is no-store like page-bundle complete=false; the 300 s private-switch window is ADR 0066's, accepted | lead |  |
+| 2026-12-07T17:00-08:00 | T3: E1 merged on dev (a360a9f04) satisfies its dependency; the epic takes dev at GATE | lead |  |
 
 ## Log
 
@@ -78,3 +79,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:37-08:00 | Dispatched D5 (Opus high) from epic 882da3fdd |
 | 2026-12-07T16:43-08:00 | Tick 16:43: M1 CI 19 pass 1 pending; T3 committing batches (3 commits); D5 started |
 | 2026-12-07T16:46-08:00 | M1 #2986 merged on 21 green |
+| 2026-12-07T17:00-08:00 | T3 #2988 075b82463 verified (33 files, oidc batch 62 pass in 2.9 s locally); review panel started |
