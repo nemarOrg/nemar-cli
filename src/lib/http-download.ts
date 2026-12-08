@@ -17,7 +17,10 @@
  * In all three the data plane already serves everything needed. This module
  * reads `<api>/data/<id>/<version>/manifest.json` -- one request that returns
  * every file's path, size, checksum and a direct byte URL -- and fetches the
- * selected entries with a bounded worker pool.
+ * selected entries with a bounded worker pool. A version with more files than
+ * `manifest.json` lists in one response (it answers 413) is read from the
+ * version's full file list instead, `<api>/data/<id>/<version>/files.json.gz`:
+ * the same entries, as one gzipped document (#1506).
  *
  * **What you get is a snapshot, not a repository.** There is no `.git`, so
  * `nemar dataset commit`, `push` and `update` do not work in the result, and
@@ -38,11 +41,13 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import chalk from "chalk";
 import {
   type DataPlaneManifestEntry,
   dataPlaneManifestSchema,
   dataPlaneVersionListingSchema,
+  fullManifestPath,
   isMetadataEntry,
 } from "../../shared/contract/data-plane.js";
 import { getApiUrl } from "./api/client.js";
@@ -81,6 +86,17 @@ export function dataPlaneBase(): string {
 export class DataPlaneUnavailableError extends Error {}
 
 /**
+ * `manifest.json` refused the version as holding more files than it lists in one response (413).
+ * {@link fetchManifest} reads the full file list instead; any other caller reports the sentence.
+ */
+export class ManifestOverBoundError extends DataPlaneUnavailableError {}
+
+/** The two bytes every gzip member starts with. */
+function isGzip(bytes: Uint8Array): boolean {
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+/**
  * Fetch and validate one data-plane document.
  *
  * Every failure mode ends as a `DataPlaneUnavailableError` carrying a sentence
@@ -110,11 +126,19 @@ export async function getDocument<T>(
     );
   }
   if (response.status === 404) throw new DataPlaneUnavailableError(notFoundMessage());
-  if (!response.ok) throw new DataPlaneUnavailableError(await refusalSentence(response, what));
+  if (!response.ok) {
+    const sentence = await refusalSentence(response, what);
+    throw response.status === 413
+      ? new ManifestOverBoundError(sentence)
+      : new DataPlaneUnavailableError(sentence);
+  }
 
   let parsed: unknown;
   try {
-    parsed = await response.json();
+    // A gzipped body is decoded here when nothing on the way did: the full file list is stored
+    // gzipped and served with `Content-Encoding: gzip`, which `fetch` normally undoes itself.
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    parsed = JSON.parse(new TextDecoder().decode(isGzip(bytes) ? gunzipSync(bytes) : bytes));
   } catch {
     const contentType = response.headers.get("content-type") ?? "no content-type";
     throw new DataPlaneUnavailableError(
@@ -137,12 +161,11 @@ export async function getDocument<T>(
  * when it is there (and ignored when the body is not JSON, which is what a
  * proxy error page is).
  *
- * A 413 is the one refusal with a way forward to name: `manifest.json`
- * declines a version with more files than it lists in one response
- * (nemarOrg/nemar-cli#1502; seven datasets, nm000281 among them). This path
- * has no other way to learn every file's checksum algorithm, so it cannot
- * fetch such a version by itself; git-annex can, and the body's
- * `listing_url` lets a person browse the files. Both are said.
+ * A 413 is `manifest.json` declining a version with more files than it lists
+ * in one response (nemarOrg/nemar-cli#1502; nm000281 among them). It is not a
+ * dead end: {@link fetchManifest} reads the version's full file list
+ * (`files.json.gz`, #1506) instead, so the sentence says that, with the
+ * data plane's own reason.
  */
 async function refusalSentence(response: Response, what: string): Promise<string> {
   let body: Record<string, unknown> = {};
@@ -154,14 +177,10 @@ async function refusalSentence(response: Response, what: string): Promise<string
   }
   const detail = typeof body.error === "string" ? body.error : null;
   if (response.status === 413) {
-    const listing = typeof body.listing_url === "string" ? body.listing_url : null;
     return [
       `${what} was refused (HTTP 413): ${detail ?? "it lists more files than the data service sends in one response."}`,
-      "A plain-HTTP download cannot fetch this version; install git-annex and run the download again without --http, which fetches any version.",
-      listing && !detail?.includes(listing) ? `Its files can be browsed from ${listing}` : null,
-    ]
-      .filter((line): line is string => line !== null)
-      .join(" ");
+      "A plain-HTTP download reads this version's full file list (files.json.gz) instead.",
+    ].join(" ");
   }
   return detail
     ? `${what} could not be read (HTTP ${response.status}): ${detail}`
@@ -201,13 +220,19 @@ export async function fetchManifest(
   datasetId: string,
   version: string,
 ): Promise<DataPlaneManifestEntry[]> {
-  const entries = await getDocument(
-    `${dataPlaneBase()}/${datasetId}/${version}/manifest.json`,
-    dataPlaneManifestSchema,
-    `Manifest for ${datasetId} ${version}`,
-    () =>
-      `${datasetId} ${version} is published, but its file list is missing from the data service. That is a NEMAR-side gap rather than a permission problem: please report it at https://github.com/nemarOrg/nemar-cli/issues. git-annex can still download this dataset meanwhile.`,
-  );
+  let entries: DataPlaneManifestEntry[];
+  try {
+    entries = await getDocument(
+      `${dataPlaneBase()}/${datasetId}/${version}/manifest.json`,
+      dataPlaneManifestSchema,
+      `Manifest for ${datasetId} ${version}`,
+      () =>
+        `${datasetId} ${version} is published, but its file list is missing from the data service. That is a NEMAR-side gap rather than a permission problem: please report it at https://github.com/nemarOrg/nemar-cli/issues. git-annex can still download this dataset meanwhile.`,
+    );
+  } catch (err) {
+    if (!(err instanceof ManifestOverBoundError)) throw err;
+    entries = await fetchFullManifest(datasetId, version);
+  }
 
   // A manifest that lists files but marks none of them as git-tracked cannot be
   // right: every BIDS dataset carries dataset_description.json in plain git
@@ -222,6 +247,28 @@ export async function fetchManifest(
     );
   }
   return entries;
+}
+
+/**
+ * Every file in one published version, from its full file list (`files.json.gz`, #1506): the
+ * entries `manifest.json` serves, for a version with more of them than it lists in one response.
+ *
+ * The URL is built from this CLI's own data-plane base and the contract's path, never taken from
+ * the 413's `full_manifest_url`: a body names whatever host its writer chose, and this path only
+ * ever asks the API it is pointed at. The answer is a redirect to a short-lived signed URL, which
+ * `fetch` follows.
+ */
+export async function fetchFullManifest(
+  datasetId: string,
+  version: string,
+): Promise<DataPlaneManifestEntry[]> {
+  return getDocument(
+    `${dataPlaneBase()}/${fullManifestPath(datasetId, version)}`,
+    dataPlaneManifestSchema,
+    `The full file list for ${datasetId} ${version}`,
+    () =>
+      `${datasetId} ${version} lists more files than manifest.json sends in one response, and this data service does not serve its full file list (files.json.gz); it may predate it. Install git-annex and run the download again without --http, which fetches any version.`,
+  );
 }
 
 export function selectEntries(

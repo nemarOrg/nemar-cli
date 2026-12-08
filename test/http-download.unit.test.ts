@@ -35,6 +35,7 @@ import { buildBidsFilterArgs, matchesBidsFilter } from "../src/lib/bids-filter";
 import {
   type DataPlaneManifestEntry,
   DataPlaneUnavailableError,
+  ManifestOverBoundError,
   downloadEntries,
   getDocument,
   inspectOutputDir,
@@ -552,6 +553,18 @@ describe("a refusal from the data plane reaches the user with its reason", () =>
     plain = Bun.serve({
       port: 0,
       fetch(req) {
+        const listed = [
+          { path: "dataset_description.json", size: 2, checksum_algorithm: "git", bytes_url: "x" },
+        ];
+        const gz = Bun.gzipSync(new TextEncoder().encode(JSON.stringify(listed)));
+        if (new URL(req.url).pathname === "/gz-encoded") {
+          return new Response(gz, {
+            headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
+          });
+        }
+        if (new URL(req.url).pathname === "/gz-raw") {
+          return new Response(gz, { headers: { "Content-Type": "application/octet-stream" } });
+        }
         if (new URL(req.url).pathname === "/json-error") {
           return Response.json({ error: "Upstream content host unavailable" }, { status: 503 });
         }
@@ -573,17 +586,33 @@ describe("a refusal from the data plane reaches the user with its reason", () =>
   const read = (url: string) =>
     getDocument(url, dataPlaneManifestSchema, "Manifest for nm000281 v1.0.3", () => "absent");
 
-  test("a 413 names git-annex and the listing the data plane pointed to", async () => {
+  test("a 413 is told apart, and names the full list and the listing", async () => {
     const listing = `${base}/nm000281/v1.0.3/?format=json`;
     const error = await read(`${base}/nm000281/v1.0.3/manifest.json`).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(DataPlaneUnavailableError);
+    // Its own class, which fetchManifest answers by reading the full file list (#1506).
+    expect(error).toBeInstanceOf(ManifestOverBoundError);
     const message = (error as Error).message;
     expect(message).toContain("HTTP 413");
     expect(message).toContain(`more than ${MAX_MANIFEST_JSON_ENTRIES} files`);
-    expect(message).toContain("install git-annex");
+    expect(message).toContain("reads this version's full file list (files.json.gz) instead");
+    expect(message).not.toContain("install git-annex");
+    expect(message).toContain(`${base}/nm000281/v1.0.3/files.json.gz`);
     expect(message).toContain(listing);
     // And the listing it names is one the data plane really answers.
     expect((await fetch(listing)).status).toBe(200);
+  });
+
+  test("a gzipped list is read whether or not fetch decoded it", async () => {
+    for (const path of ["/gz-encoded", "/gz-raw"]) {
+      const entries = await read(`${plainBase}${path}`);
+      expect(entries.map((e) => e.path)).toEqual(["dataset_description.json"]);
+    }
+  });
+
+  test("another refusal is not taken for the 413", async () => {
+    const error = await read(`${plainBase}/json-error`).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DataPlaneUnavailableError);
+    expect(error).not.toBeInstanceOf(ManifestOverBoundError);
   });
 
   test("another refusal with a JSON reason carries the reason", async () => {
