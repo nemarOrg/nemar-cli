@@ -37,6 +37,13 @@ const RFC = "/repos/nemarOrg/rfcs/actions/workflows/rfc-clock.yml";
 const DISCOVERY = "/repos/nemarOrg/nemar-cli/actions/runs";
 const PAT = "loopback-fixture-token";
 const INSTALLATION_TOKEN = "loopback-installation-token";
+const BACKUP_REPO = "nemarOrg/nemar-db-backup";
+const BACKUP_REPO_PATH = `/repos/${BACKUP_REPO}`;
+const BACKUP_WORKFLOW = `${BACKUP_REPO_PATH}/actions/workflows/backup.yml`;
+const BACKUP_RUNS = `${BACKUP_WORKFLOW}/runs`;
+const INSTALLATION_ID = 8412854;
+const MINT_PATH = `/app/installations/${INSTALLATION_ID}/access_tokens`;
+const PUBLIC_REGISTRY = HEARTBEAT_REGISTRY.filter(({ id }) => id !== "db-backup");
 
 type Tracker = { number: number; title: string; state: "open" | "closed"; body: string };
 type RequestLog = {
@@ -142,6 +149,7 @@ afterEach(() => {
   else API_OVERRIDE.NEMAR_GITHUB_API_URL = previousApi;
   setSystemTime();
   server.stop(true);
+  invalidateInstallationToken(INSTALLATION_ID);
   db.close();
   expect(outside).toEqual([]);
 });
@@ -153,6 +161,36 @@ function env(overrides: Partial<Bindings> = {}): Bindings {
     GITHUB_ADMIN_PAT: PAT,
     ...overrides,
   } as Bindings;
+}
+
+function backupAppBindings(): Bindings {
+  const appId = "2854";
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  overrides.set(MINT_PATH, (_authorized, req) => {
+    const jwt = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(
+      req.headers.get("Authorization") ?? "",
+    );
+    if (req.method !== "POST" || !jwt) return new Response(null, { status: 401 });
+    const [, header, payload, signature] = jwt;
+    const valid = verify(
+      "RSA-SHA256",
+      Buffer.from(`${header}.${payload}`),
+      publicKey,
+      Buffer.from(signature, "base64url"),
+    );
+    if (!valid || JSON.parse(Buffer.from(payload, "base64url").toString()).iss !== appId) {
+      return new Response(null, { status: 401 });
+    }
+    return Response.json({
+      token: INSTALLATION_TOKEN,
+      expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+    });
+  });
+  return env({
+    GITHUB_APP_ID: appId,
+    GITHUB_APP_PRIVATE_KEY: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    GITHUB_APP_INSTALLATION_ID_NEMAR_ORG: String(INSTALLATION_ID),
+  });
 }
 
 function heartbeat(id: string) {
@@ -190,6 +228,10 @@ async function check(iso = NOON, bindings = env(), registry?: readonly Heartbeat
   const result = await runHeartbeatCheckCron(bindings, new Date(iso), registry);
   if (!result || result === BEAT_SKIPPED) throw new Error("Expected a claimed check");
   return result;
+}
+
+function checkPublic(iso = NOON) {
+  return check(iso, env(), PUBLIC_REGISTRY);
 }
 
 function makeContext() {
@@ -288,8 +330,8 @@ describe("daily heartbeat check", () => {
       last_run_url: "https://github.com/nemarOrg/nemar-cli/actions/runs/4",
     });
     expect(heartbeat("rfcs-rfc-clock")?.last_outcome).toBe("disabled");
-    expect(result.jobs.find(({ entry }) => entry.id === "db-backup")?.status).toBe("not_wired");
-    expect(requests.some(({ path }) => path.includes("nemar-db-backup"))).toBe(false);
+    expect(result.jobs.find(({ entry }) => entry.id === "db-backup")?.status).toBe("unreadable");
+    expect(requests.some(({ path }) => path.startsWith(BACKUP_REPO_PATH))).toBe(false);
     expect(requests.find(({ path }) => path === `${NIGHTLY}/runs`)?.query).toBe(
       "?event=schedule&status=completed&per_page=10",
     );
@@ -311,13 +353,13 @@ describe("daily heartbeat check", () => {
   });
 
   test("a failed runs read preserves the row byte-for-byte and keeps an otherwise closable issue open", async () => {
-    await check();
+    await checkPublic();
     seedWorkers(NEXT_NOON);
     tracker = trackingIssue();
     const before = JSON.stringify(heartbeat("nightly-tests"));
     overrides.set(`${NIGHTLY}/runs`, new Response(null, { status: 500 }));
 
-    const result = await check(NEXT_NOON);
+    const result = await checkPublic(NEXT_NOON);
     expect(JSON.stringify(heartbeat("nightly-tests"))).toBe(before);
     expect(result.jobs.find(({ entry }) => entry.id === "nightly-tests")?.status).toBe(
       "unreadable",
@@ -332,14 +374,14 @@ describe("daily heartbeat check", () => {
     "tracks new problems and closes after recovery only if the comment succeeds (comment %s)",
     async (commentResult) => {
       seedOutcome("auto-import", NOON, "failed");
-      expect((await check()).issue).toBe("created");
+      expect((await checkPublic()).issue).toBe("created");
       expect(tracker?.body.split("\n")[0]).toBe("@nemarAdmin");
       expect(tracker?.body).toContain("<!-- heartbeat-problems: job:auto-import -->");
 
       seedWorkers(NEXT_NOON);
       seedOutcome("auto-import", NEXT_NOON, "failed");
       seedOutcome("repull-advance", NEXT_NOON, "failed");
-      expect((await check(NEXT_NOON)).issue).toBe("commented");
+      expect((await checkPublic(NEXT_NOON)).issue).toBe("commented");
       expect(tracker?.body).toContain(
         "<!-- heartbeat-problems: job:auto-import job:repull-advance -->",
       );
@@ -355,14 +397,14 @@ describe("daily heartbeat check", () => {
       const recoveryStart = requests.length;
       const commentAccepted = commentResult === "accepted";
       if (commentAccepted) {
-        expect((await check(THIRD_NOON)).issue).toBe("closed");
+        expect((await checkPublic(THIRD_NOON)).issue).toBe("closed");
         expect(comments).toHaveLength(2);
         expect(comments[1]).toBe(
           "All monitored jobs are on time and all reads succeeded. Closing this issue.",
         );
       } else {
         overrides.set(commentsPath, new Response(null, { status: 403 }));
-        await expect(check(THIRD_NOON)).rejects.toThrow(
+        await expect(checkPublic(THIRD_NOON)).rejects.toThrow(
           "Heartbeat tracking issue request failed (HTTP 403)",
         );
         expect(comments).toHaveLength(1);
@@ -477,10 +519,10 @@ describe("daily heartbeat check", () => {
     );
     tracker = trackingIssue();
     const report = await check();
-    expect(report.unreadableRepos).toEqual(["nemarOrg/nemar-cli"]);
+    expect(report.unreadableRepos).toEqual(["nemarOrg/nemar-cli", BACKUP_REPO]);
     expect(
       report.jobs.filter(({ status }) => status === "unreadable").map(({ entry }) => entry.id),
-    ).toEqual(["nightly-tests", "credential-probe", "rfcs-rfc-clock"]);
+    ).toEqual(["nightly-tests", "credential-probe", "rfcs-rfc-clock", "db-backup"]);
     expect(heartbeat("nightly-tests")?.last_outcome).toBeNull();
     expect(heartbeat("credential-probe")?.last_outcome).toBeNull();
     expect(heartbeat("rfcs-rfc-clock")?.last_outcome).toBeNull();
@@ -491,7 +533,7 @@ describe("daily heartbeat check", () => {
   test("a repository discovery outage alone keeps the issue open", async () => {
     overrides.set(DISCOVERY, new Response(null, { status: 500 }));
     tracker = trackingIssue("<!-- heartbeat-problems: repo:nemarOrg/nemar-cli -->");
-    const report = await check();
+    const report = await checkPublic();
     expect(report.unreadableRepos).toEqual(["nemarOrg/nemar-cli"]);
     expect(report.issue).toBe("refreshed");
     expect(tracker?.state).toBe("open");
@@ -531,116 +573,111 @@ describe("daily heartbeat check", () => {
     overrides.set(NIGHTLY, (authorized) =>
       authorized ? new Response(null, { status: 404 }) : Response.json({ state: "active" }),
     );
-    expect((await check()).issue).toBe("none");
+    expect((await checkPublic()).issue).toBe("none");
     expect(
       requests.filter(({ path }) => path === NIGHTLY).map(({ authorized }) => authorized),
     ).toEqual([true, false]);
     expect(requests.filter(({ path }) => path.startsWith(TRACKING_ISSUES))).toHaveLength(1);
   });
 
-  test("uses the nemarOrg installation for private reads and preserves the row on failure", async () => {
-    const registry = HEARTBEAT_REGISTRY.map((entry) =>
-      entry.id === "db-backup" ? { ...entry, wired: true } : entry,
-    );
-    const repo = "nemarOrg/nemar-db-backup";
-    const repoPath = `/repos/${repo}`;
-    const workflow = `${repoPath}/actions/workflows/backup.yml`;
-    const runsPath = `${workflow}/runs`;
-    const installationId = 8412854;
-    const mintPath = `/app/installations/${installationId}/access_tokens`;
-    const appId = "2854";
-    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    overrides.set(mintPath, (_authorized, req) => {
-      const jwt = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(
-        req.headers.get("Authorization") ?? "",
-      );
-      if (req.method !== "POST" || !jwt) return new Response(null, { status: 401 });
-      const [, header, payload, signature] = jwt;
-      const valid = verify(
-        "RSA-SHA256",
-        Buffer.from(`${header}.${payload}`),
-        publicKey,
-        Buffer.from(signature, "base64url"),
-      );
-      if (!valid || JSON.parse(Buffer.from(payload, "base64url").toString()).iss !== appId) {
-        return new Response(null, { status: 401 });
-      }
-      return Response.json({
-        token: INSTALLATION_TOKEN,
-        expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
-      });
-    });
-    const bindings = env({
-      GITHUB_APP_ID: appId,
-      GITHUB_APP_PRIVATE_KEY: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
-      GITHUB_APP_INSTALLATION_ID_NEMAR_ORG: String(installationId),
-    });
-    const privateRequests = () => requests.filter(({ path }) => path.startsWith(`${repoPath}/`));
+  test("records db-backup via the nemarOrg installation and preserves the row on failure", async () => {
+    const bindings = backupAppBindings();
+    const privateRequests = () =>
+      requests.filter(({ path }) => path.startsWith(`${BACKUP_REPO_PATH}/`));
     const privateStatus = (result: Awaited<ReturnType<typeof check>>) =>
       result.jobs.find(({ entry }) => entry.id === "db-backup")?.status;
 
-    try {
-      setSystemTime(new Date(NOON));
-      const first = await check(NOON, bindings, registry);
-      expect(privateStatus(first)).toBe("on_time");
-      expect(requests.filter(({ path }) => path === mintPath).map(({ method }) => method)).toEqual([
-        "POST",
-      ]);
-      expect(
-        privateRequests()
-          .map(({ path }) => path)
-          .sort(),
-      ).toEqual([`${repoPath}/actions/runs`, workflow, runsPath]);
-      expect(privateRequests().every(({ installationAuthorized }) => installationAuthorized)).toBe(
-        true,
-      );
-      expect(heartbeat("db-backup")).toMatchObject({
-        last_outcome: "ok",
-        last_ok_at: ledgerTime(new Date(NOON)),
-      });
-      const before = JSON.stringify(heartbeat("db-backup"));
+    overrides.set(
+      BACKUP_RUNS,
+      Response.json({
+        workflow_runs: [
+          {
+            ...workflowRun(BACKUP_REPO, "success", "2026-12-04T04:40:00Z"),
+            updated_at: "2026-12-04T04:48:00Z",
+          },
+        ],
+      }),
+    );
+    setSystemTime(new Date(NOON));
+    const first = await check(NOON, bindings);
+    expect(privateStatus(first)).toBe("on_time");
+    expect(requests.filter(({ path }) => path === MINT_PATH).map(({ method }) => method)).toEqual([
+      "POST",
+    ]);
+    expect(
+      privateRequests()
+        .map(({ path }) => path)
+        .sort(),
+    ).toEqual([`${BACKUP_REPO_PATH}/actions/runs`, BACKUP_WORKFLOW, BACKUP_RUNS]);
+    expect(privateRequests().every(({ installationAuthorized }) => installationAuthorized)).toBe(
+      true,
+    );
+    expect(requests.find(({ path }) => path === BACKUP_RUNS)?.query).toBe(
+      "?event=schedule&status=completed&per_page=10",
+    );
+    expect(heartbeat("db-backup")).toMatchObject({
+      last_outcome: "ok",
+      last_ok_at: "2026-12-04 04:48:00",
+    });
+    const before = JSON.stringify(heartbeat("db-backup"));
 
-      requests.length = 0;
-      seedWorkers(NEXT_NOON);
-      tracker = trackingIssue("<!-- heartbeat-problems: credential:unknown:1 job:db-backup -->");
-      // A successful anonymous response must never override a failed authenticated private read.
-      overrides.set(runsPath, (_authorized, req) =>
-        req.headers.get("Authorization") === `Bearer ${INSTALLATION_TOKEN}`
-          ? new Response(null, { status: 404 })
-          : Response.json({
-              workflow_runs: [workflowRun(repo, "success", NEXT_NOON)],
-            }),
-      );
-      setSystemTime(new Date(NEXT_NOON));
-      const rejectedRead = await check(NEXT_NOON, bindings, registry);
+    requests.length = 0;
+    seedWorkers(NEXT_NOON);
+    tracker = trackingIssue("<!-- heartbeat-problems: credential:unknown:1 job:db-backup -->");
+    // A successful anonymous response must never override a failed authenticated private read.
+    overrides.set(BACKUP_RUNS, (_authorized, req) =>
+      req.headers.get("Authorization") === `Bearer ${INSTALLATION_TOKEN}`
+        ? new Response(null, { status: 404 })
+        : Response.json({
+            workflow_runs: [workflowRun(BACKUP_REPO, "success", NEXT_NOON)],
+          }),
+    );
+    setSystemTime(new Date(NEXT_NOON));
+    const rejectedRead = await check(NEXT_NOON, bindings);
+    expect(
+      privateRequests()
+        .filter(({ path }) => path === BACKUP_RUNS)
+        .map(({ installationAuthorized }) => installationAuthorized),
+    ).toEqual([true]);
+    expect(privateStatus(rejectedRead)).toBe("unreadable");
+    expect(JSON.stringify(heartbeat("db-backup"))).toBe(before);
+    expect(rejectedRead.issue).toBe("refreshed");
+    expect(tracker?.state).toBe("open");
+
+    requests.length = 0;
+    seedWorkers(THIRD_NOON);
+    seedOutcome("heartbeat-check", NEXT_NOON);
+    overrides.set(MINT_PATH, new Response(null, { status: 403 }));
+    setSystemTime(new Date(THIRD_NOON));
+    const rejectedMint = await check(THIRD_NOON, bindings);
+    expect(requests.filter(({ path }) => path === MINT_PATH).map(({ method }) => method)).toEqual([
+      "POST",
+    ]);
+    expect(privateRequests().map(({ path }) => path)).toEqual([]);
+    expect(privateStatus(rejectedMint)).toBe("unreadable");
+    expect(rejectedMint.unreadableRepos).toEqual([BACKUP_REPO]);
+    expect(JSON.stringify(heartbeat("db-backup"))).toBe(before);
+    expect(tracker?.state).toBe("open");
+  });
+
+  test.each([403, 404])(
+    "reports the db-backup run list as unreadable on HTTP %i",
+    async (status) => {
+      const bindings = backupAppBindings();
+      overrides.set(BACKUP_RUNS, new Response(null, { status }));
+
+      const result = await check(NOON, bindings);
+
+      expect(result.jobs.find(({ entry }) => entry.id === "db-backup")?.status).toBe("unreadable");
+      expect(heartbeat("db-backup")).toMatchObject({ last_outcome: null, last_ok_at: null });
       expect(
-        privateRequests()
-          .filter(({ path }) => path === runsPath)
+        requests
+          .filter(({ path }) => path === BACKUP_RUNS)
           .map(({ installationAuthorized }) => installationAuthorized),
       ).toEqual([true]);
-      expect(privateStatus(rejectedRead)).toBe("unreadable");
-      expect(JSON.stringify(heartbeat("db-backup"))).toBe(before);
-      expect(rejectedRead.issue).toBe("refreshed");
-      expect(tracker?.state).toBe("open");
-
-      requests.length = 0;
-      seedWorkers(THIRD_NOON);
-      seedOutcome("heartbeat-check", NEXT_NOON);
-      overrides.set(mintPath, new Response(null, { status: 403 }));
-      setSystemTime(new Date(THIRD_NOON));
-      const rejectedMint = await check(THIRD_NOON, bindings, registry);
-      expect(requests.filter(({ path }) => path === mintPath).map(({ method }) => method)).toEqual([
-        "POST",
-      ]);
-      expect(privateRequests().map(({ path }) => path)).toEqual([]);
-      expect(privateStatus(rejectedMint)).toBe("unreadable");
-      expect(rejectedMint.unreadableRepos).toEqual([repo]);
-      expect(JSON.stringify(heartbeat("db-backup"))).toBe(before);
-      expect(tracker?.state).toBe("open");
-    } finally {
-      invalidateInstallationToken(installationId);
-    }
-  });
+      expect(tracker?.body).toContain("| db-backup | github | unreadable |");
+    },
+  );
 
   test("refuses every non-production environment before reads", async () => {
     const refuseAccess = () => {

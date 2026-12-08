@@ -305,8 +305,7 @@ const ENTRIES: HeartbeatEntry[] = [
     DAY,
   ),
   github("rfcs-rfc-clock", "nemarOrg/rfcs", "rfc-clock.yml", "0 14 * * *", DAY),
-  // Private: not read until the owner decides how it is read.
-  github("db-backup", "nemarOrg/nemar-db-backup", "backup.yml", "40 4 * * *", DAY, false),
+  github("db-backup", "nemarOrg/nemar-db-backup", "backup.yml", "40 4 * * *", DAY),
 
   // Host crontab lines, not wired until the owner wraps them. Hallu's Zarr conversion cron.
   host("hallu-zarr", "host:hallu", "30 * * * *", HOUR),
