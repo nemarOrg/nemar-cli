@@ -44,6 +44,7 @@ import {
 import {
   identifierPreflightStep,
   recheckIdentifierPreflight,
+  scanLocalDataset,
 } from "../src/lib/upload/identifier-preflight";
 
 function put(out: Uint8Array, text: string, start: number, width: number): void {
@@ -113,6 +114,27 @@ async function git(args: string[], cwd = root): Promise<void> {
 }
 
 const EDF = "sub-01/eeg/sub-01_task-rest_eeg.edf";
+const FIF = "sub-01/meg/sub-01_task-rest_meg.fif";
+
+/** The measurement date is beyond the first range the reader fetches. */
+function fifRecording(seconds: number): Buffer {
+  const ints = (...values: number[]) => {
+    const out = Buffer.alloc(4 * values.length);
+    values.forEach((value, i) => out.writeInt32BE(value, i * 4));
+    return out;
+  };
+  const tag = (kind: number, type: number, bytes: Uint8Array) =>
+    Buffer.concat([ints(kind, type, bytes.length, 0), bytes]);
+  return Buffer.concat([
+    tag(100, 31, ints(1, 11, 22, seconds, 123456)),
+    tag(104, 3, ints(100)),
+    tag(104, 3, ints(101)),
+    tag(999, 4, Buffer.alloc(70 * 1024, 0x5a)),
+    tag(204, 3, ints(seconds, 123456)),
+    tag(105, 3, ints(101)),
+    tag(105, 3, ints(100)),
+  ]);
+}
 const AS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
 /** What a call printed with console.log, without color codes. */
@@ -140,7 +162,7 @@ describe("the plan reads and changes nothing", () => {
     expect(plan.items).toHaveLength(1);
     const [item] = plan.items;
     expect(item?.rel).toBe(EDF);
-    expect(Buffer.from(item?.after ?? [])).toEqual(
+    expect(Buffer.from(item?.ranges[0]?.bytes ?? [])).toEqual(
       Buffer.from(normalizeEdfDates(recording()).header),
     );
     // Read-only: the same bytes and the same modification time.
@@ -346,6 +368,25 @@ describe("the plan reads and changes nothing", () => {
   });
 });
 
+test("upload preflight projects every FIF range and the confirmed apply preserves other bytes", async () => {
+  const original = fifRecording(Date.parse("2024-11-14T10:11:12Z") / 1000);
+  const expected = fifRecording(Date.parse("2024-01-01T10:11:12Z") / 1000);
+  write(FIF, original);
+  expect((await scanLocalDataset(root)).findings_by_kind?.["fif-meas-date"]).toBeGreaterThan(0);
+  const plan = await planUploadDates(root);
+  expect(plan.items).toHaveLength(1);
+  expect(plan.items[0]?.ranges).toHaveLength(2);
+  const first = await identifierPreflightStep(root, {}, false, plan);
+  if (first.status !== "ok" || first.value === null) throw new Error("expected a record");
+  expect(first.value.scan.findings_by_kind?.["fif-meas-date"]).toBeUndefined();
+  expect(Buffer.from(read(FIF))).toEqual(original);
+  expect(applyUploadDates(root, plan)).toMatchObject({ set: 1, left: 0 });
+  expect(Buffer.from(read(FIF))).toEqual(expected);
+  const second = await recheckIdentifierPreflight(root, first.value);
+  if (second.status !== "ok") throw new Error("expected the recheck to pass");
+  expect(second.value.scan.findings_by_kind?.["fif-meas-date"]).toBeUndefined();
+});
+
 describe("applying the plan", () => {
   test("only the date bytes change; size, permissions and every other byte are kept", async () => {
     const path = write(EDF, recording());
@@ -457,8 +498,9 @@ describe("applying the plan", () => {
     const plan = await planUploadDates(root);
     // A plan whose new header cannot be written: the copy exists when the write fails.
     const [item] = plan.items;
-    if (!item) throw new Error("expected a planned file");
-    item.after = new Uint8Array(10);
+    const range = item?.ranges[0];
+    if (!range) throw new Error("expected a planned range");
+    range.bytes = new Uint8Array(10);
     expect(applyUploadDates(root, plan)).toMatchObject({ set: 0, left: 1 });
     expect(existsSync(join(root, ".nemar"))).toBe(false);
     expect(Buffer.from(read(EDF))).toEqual(Buffer.from(recording()));

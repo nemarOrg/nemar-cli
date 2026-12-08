@@ -75,6 +75,7 @@ import {
   parseUploaderPreflight,
   screenGate,
 } from "../../../shared/identifier-screen-report.js";
+import { type PatchRange, overlayPatchRanges } from "../../../shared/scrub/fif-patch.js";
 import { CONTRIBUTOR_TERMS_URL } from "../attestation.js";
 import { markReportedExit } from "../debug-log.js";
 import { identifierScreenLines } from "../identifier-screen-display.js";
@@ -168,11 +169,11 @@ export function walkDatasetTree(root: string): LocalTree {
  * Read at most `n` bytes from the start of a local file. Fewer than `minBytes` is a failed read
  * (`short-body`), never a short header; an entry the walk did not find readable, or a file that
  * cannot be opened, is `unreadable-entry`. Local failures are final, so none is retryable. A file
- * in `planned` (by absolute path) is read with its first bytes replaced by the planned header.
+ * in `planned` (by absolute path) is read with the proposed replacements overlaid.
  */
 export function createLocalReader(
   readable: ReadonlyMap<string, string>,
-  planned: ReadonlyMap<string, Uint8Array> = new Map(),
+  planned: ReadonlyMap<string, readonly PatchRange[]> = new Map(),
 ) {
   return async (
     entry: ManifestEntry,
@@ -181,7 +182,7 @@ export function createLocalReader(
   ): Promise<Uint8Array> => {
     const absolute = readable.get(entry.url);
     if (absolute === undefined) throw new ReadFailure("unreadable-entry");
-    const header = planned.get(absolute);
+    const ranges = planned.get(absolute);
     let handle: Awaited<ReturnType<typeof open>>;
     try {
       handle = await open(absolute, "r");
@@ -202,11 +203,8 @@ export function createLocalReader(
       }
       if (got < options.minBytes) throw new ReadFailure("short-body");
       // A header the upload will rewrite before anything is sent is read as it will be (ADR 0091).
-      if (header && offset < header.length) {
-        const from = header.subarray(offset, Math.min(header.length, offset + got));
-        out.set(from, 0);
-      }
-      return out.subarray(0, got);
+      const bytes = out.subarray(0, got);
+      return ranges ? overlayPatchRanges(bytes, offset, ranges) : bytes;
     } catch (error) {
       if (error instanceof ReadFailure) throw error;
       throw new ReadFailure("unreadable-entry");
@@ -219,13 +217,13 @@ export function createLocalReader(
 /**
  * Screen a dataset directory and return the scan, in the contract's vocabulary. Throws when no
  * verdict could be produced (a bug, never a property of the dataset); the caller fails closed.
- * `planned` holds headers the upload will write before it sends anything (ADR 0091), by absolute
+ * `planned` holds byte ranges the upload will write before it sends anything (ADR 0091), by absolute
  * path: the scan is then of the tree as it will be sent. `readers` replaces the registry (tests
  * register stand-in readers through it, as `nemar dataset screen` allows).
  */
 export async function scanLocalDataset(
   root: string,
-  planned?: ReadonlyMap<string, Uint8Array>,
+  planned?: ReadonlyMap<string, readonly PatchRange[]>,
   options: { readers?: readonly FormatReader[] } = {},
 ): Promise<PreflightScan> {
   const tree = walkDatasetTree(root);
@@ -490,7 +488,7 @@ export async function identifierPreflightStep(
     spinner.fail("Identifier preflight: the dataset path is not a directory");
     return FAIL;
   }
-  const planned = new Map((datePlan?.items ?? []).map((item) => [item.path, item.after]));
+  const planned = new Map((datePlan?.items ?? []).map((item) => [item.path, item.ranges]));
   let scan: PreflightScan;
   try {
     scan = await scanLocalDataset(absolutePath, planned);

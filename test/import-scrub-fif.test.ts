@@ -32,6 +32,7 @@ import { isDeterministicScrubRefusal } from "../backend/src/services/import-fail
 import { isDead, locationLogs } from "../scripts/scrub/git/git-lib";
 import { readLedger } from "../scripts/scrub/ledger";
 import { bufferSource } from "../shared/identifier-readers";
+import { FIF_READER, readFif } from "../shared/readers/fif";
 import { applyPatchRanges, planFifPatch } from "../shared/scrub/fif-patch";
 import { screenLocalDataset } from "../src/lib/dataset-screen";
 import { runCommand } from "../src/lib/git-annex/run-command";
@@ -42,6 +43,7 @@ import {
   ImportScrubRefused,
   httpUpstreamReader,
   prepareImportedTreeForCopy,
+  scrubImportedTree,
 } from "../src/lib/import-scrub";
 import { Repo, cleanScratch } from "./helpers/dataset-screen-fixture";
 
@@ -199,7 +201,7 @@ async function cloneForImport(upstream: string): Promise<{ clone: string; store:
   return { clone, store };
 }
 
-async function prepare(clone: string, fifReadTimeMs?: number) {
+async function prepare(clone: string, fifReadTimeMs?: number, reimport = false) {
   const { urlMap } = await getAnnexWhereisAll(clone);
   return prepareImportedTreeForCopy({
     datasetPath: clone,
@@ -209,7 +211,7 @@ async function prepare(clone: string, fifReadTimeMs?: number) {
     keyUrlMap: urlMap,
     upstreamItems: buildManifestItems(urlMap, NEMAR_ID).items,
     unannexedData: [],
-    reimport: false,
+    reimport,
     skipData: false,
     reader: httpUpstreamReader({ baseUrl, retryDelayMs: 1 }),
     upload: annexCopyUpload({ credentials: "inherit" }),
@@ -238,10 +240,10 @@ function storedBytes(store: string, key: string): Uint8Array {
   return new Uint8Array(readFileSync(file));
 }
 
-/** The scrubbed bytes, as the S3 stages would make them for the same path (ADR 0085's keys). */
+/** The first import combines the identifier scrub with its own date rule. */
 async function scrubbed(bytes: Uint8Array, path: string): Promise<Uint8Array> {
-  const plan = await planFifPatch(bufferSource(bytes), path);
-  return applyPatchRanges(bytes, plan.ranges);
+  const plan = await planFifPatch(bufferSource(bytes), path, undefined, "scrub-and-dates");
+  return applyPatchRanges(bytes, [...plan.ranges, ...(plan.dates?.ranges ?? [])]);
 }
 
 const keyOf = (bytes: Uint8Array) => `SHA256E-s${bytes.length}--${sha256(bytes)}.fif`;
@@ -274,10 +276,11 @@ describe("a first import of FIF recordings with identifiers", () => {
       headers_scrubbed: 2,
       git_held_recordings_scrubbed: 1,
       upstream_keys_replaced: 1,
-      headers_dates_normalized: 0,
+      headers_dates_normalized: 2,
+      git_held_recordings_dates_normalized: 1,
     });
 
-    // The annexed recording has a new key: exactly the bytes the S3 stages make for that path.
+    // The annexed recording's new key covers both changes.
     const want = await scrubbed(split, ANNEXED);
     const newKey = (await listAnnexedKeys(clone)).get(ANNEXED) as string;
     expect(newKey).toBe(keyOf(want));
@@ -309,6 +312,7 @@ describe("a first import of FIF recordings with identifiers", () => {
     }
     // The held copy's `his_id` (`Marlow87`) is a code, a review finding the scrub leaves.
     expect(report.scan?.findings_by_kind?.["fif-subject-id"]).toBe(1);
+    expect(report.scan?.findings_by_kind?.["fif-meas-date"] ?? 0).toBe(0);
     // And the same screen over upstream's bytes does find them: the test has teeth.
     const before = new Repo("fif-before");
     before.file("dataset_description.json", '{"Name": "fif", "BIDSVersion": "1.9.0"}\n');
@@ -384,6 +388,68 @@ const DESCRIPTION = {
   path: "dataset_description.json",
   bytes: text('{"Name": "fif", "BIDSVersion": "1.9.0"}\n'),
 };
+
+test("date-only FIFs change on first import, with unsupported dates and re-import left alone", async () => {
+  const path = "sub-01/meg/sub-01_task-date_meg.fif";
+  const unsupported = "sub-01/meg/sub-01_task-date_meg.fif.gz";
+  const seconds = Date.parse("2024-03-02T10:11:12Z") / 1000;
+  const bytes = builtFif([tagOf(204, 3, int32(seconds, 345678))]);
+  const gzip = gzipSync(bytes);
+  const upstream = await buildUpstream([
+    DESCRIPTION,
+    { path, bytes },
+    { path: unsupported, bytes: gzip },
+  ]);
+  const { clone, store } = await cloneForImport(upstream);
+  const oldKeys = await listAnnexedKeys(clone);
+  const result = await prepare(clone);
+  expect(result.scrub.counts).toMatchObject({
+    headers_scrubbed: 0,
+    headers_dates_normalized: 1,
+    headers_dates_left: 1,
+    headers_dates_unproven: 1,
+    upstream_keys_replaced: 1,
+  });
+  expect(result.privacy.historyHoldsOriginals).toBe(false);
+  const keys = await listAnnexedKeys(clone);
+  expect(keys.get(unsupported)).toBe(oldKeys.get(unsupported));
+  const newKey = keys.get(path);
+  if (!newKey) throw new Error("expected a replacement key");
+  expect(newKey).not.toBe(oldKeys.get(path));
+  const { dates } = await readFif(
+    bufferSource(storedBytes(store, newKey)),
+    FIF_READER.limits,
+    undefined,
+    true,
+  );
+  expect(dates[1]).toMatchObject({
+    seconds: Date.parse("2024-01-01T10:11:12Z") / 1000,
+    microseconds: 345678,
+  });
+
+  const { clone: existing } = await cloneForImport(upstream);
+  const reimported = await prepare(existing, undefined, true);
+  expect(reimported.scrub.counts.headers_dates_normalized).toBe(0);
+  expect(await listAnnexedKeys(existing)).toEqual(oldKeys);
+
+  const { urlMap } = await getAnnexWhereisAll(existing);
+  const repull = await scrubImportedTree({
+    datasetPath: existing,
+    nemarId: NEMAR_ID,
+    bucket: "nemar",
+    remoteName: "nemar-s3",
+    keyUrlMap: urlMap,
+    unannexedData: [],
+    reimport: false,
+    skipData: false,
+    reader: httpUpstreamReader({ baseUrl, retryDelayMs: 1 }),
+    upload: annexCopyUpload({ credentials: "inherit" }),
+    ledgerAction: "repull-scrubbed",
+    scope: new Set([path, unsupported]),
+  });
+  expect(repull.counts.headers_dates_normalized).toBe(0);
+  expect(await listAnnexedKeys(existing)).toEqual(oldKeys);
+}, 120_000);
 
 /** Import `files` and return the refusal, which must have moved nothing. */
 async function refusal(

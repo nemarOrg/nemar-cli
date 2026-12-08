@@ -94,7 +94,9 @@ export const FIFF = {
   BLOCK_START: 104,
   BLOCK_END: 105,
   FREE_LIST: 106,
+  PARENT_FILE_ID: 109,
   PARENT_BLOCK_ID: 110,
+  REF_FILE_ID: 116,
   MEAS_DATE: 204,
   DESCRIPTION: 206,
   EXPERIMENTER: 212,
@@ -120,7 +122,15 @@ export const FIFF = {
 export const FIFFB = { MEAS: 100, MEAS_INFO: 101, SUBJECT: 106, MNE_ANNOTATIONS: 3810 } as const;
 
 /** Data types the reader decodes. */
-const FIFFT = { INT: 3, FLOAT: 4, JULIAN: 6, STRING: 10, ID_STRUCT: 31, DIR_ENTRY: 32 } as const;
+const FIFFT = {
+  INT: 3,
+  FLOAT: 4,
+  DOUBLE: 5,
+  JULIAN: 6,
+  STRING: 10,
+  ID_STRUCT: 31,
+  DIR_ENTRY: 32,
+} as const;
 
 /**
  * The tag kinds that hold recorded data: raw data buffers, skips and epochs. Never read; one seen
@@ -240,6 +250,8 @@ export interface FifHeader {
 
 export interface FifRead {
   header: FifHeader;
+  /** Every acquisition timestamp, including IDs outside measurement info, when requested. */
+  dates: FifDateTag[];
   incomplete?: ReaderIncompleteReason;
   /** Tags walked, counting each uniform raw-buffer run once. */
   tags: number;
@@ -272,6 +284,19 @@ export interface FifRead {
   tagPositions: number[];
   /** Inferred buffer headers, stored without expanding every position. */
   inferredTagRuns: Array<{ start: number; stride: number; count: number }>;
+}
+
+export interface FifDateTag {
+  kind: number;
+  type: number;
+  /** Position of the timestamp, after the tag header and any ID prefix. */
+  offset: number;
+  /** The full timestamp, or null when its encoding is unsupported. */
+  bytes: Uint8Array | null;
+  seconds: number;
+  microseconds: number;
+  secondsBytes: 4 | 8;
+  annotationOrigin: boolean;
 }
 
 /** One subject-block tag the identifier rules read, where its data lies, and what it holds. */
@@ -834,10 +859,12 @@ export async function readFif(
   src: RangeSource & { readonly limited?: boolean },
   limits: ReaderLimits,
   bounds: Readonly<FifBounds> = FIF_BOUNDS,
+  locateDates = false,
 ): Promise<FifRead> {
   const cut = new Set<string>();
   const located: FifLocatedTag[] = [];
   const tagPositions: number[] = [];
+  const dates: FifDateTag[] = [];
   const state: WalkState = {
     tags: 0,
     measInfoClosed: false,
@@ -854,7 +881,7 @@ export async function readFif(
     const unread =
       cut.size > 0 || incomplete === "limit" || (directoryRejected && incomplete !== undefined);
     const reason = unread ? "person-field-unread" : incomplete;
-    const base = { header, cut, located, tagPositions, ...coverage };
+    const base = { header, cut, located, tagPositions, dates, ...coverage };
     return reason === undefined ? base : { ...base, incomplete: reason };
   };
   try {
@@ -869,7 +896,16 @@ export async function readFif(
     } else {
       bytes = directBytes(src);
     }
-    await walkTags(bytes, header, cut, state, bounds, located, tagPositions);
+    await walkTags(
+      bytes,
+      header,
+      cut,
+      state,
+      bounds,
+      located,
+      tagPositions,
+      locateDates ? dates : null,
+    );
     return finish();
   } catch (e) {
     if (e instanceof FifProblem) return finish(e.reason);
@@ -889,6 +925,7 @@ async function walkTags(
   bounds: Readonly<FifBounds>,
   located: FifLocatedTag[],
   tagPositions: number[],
+  dates: FifDateTag[] | null,
 ): Promise<void> {
   // A FIF file starts with its file id (MNE-Python `_fiff_open`).
   const first = await tagAt(bytes, 0);
@@ -900,7 +937,9 @@ async function walkTags(
   ) {
     throw new FifProblem("corrupt");
   }
-  header.fileId = idOf(await dataAt(bytes, 0, ID_STRUCT_BYTES));
+  const fileId = await dataAt(bytes, 0, ID_STRUCT_BYTES);
+  header.fileId = idOf(fileId);
+  if (dates) dates.push(dateTag(0, first, undefined, fileId));
   state.tags = 1;
   tagPositions.push(0);
 
@@ -931,7 +970,9 @@ async function walkTags(
       throw new FifProblem("corrupt");
     }
     const top = stack[stack.length - 1];
+    let payload: Uint8Array | undefined;
     const raw = async () => {
+      if (payload !== undefined) return payload;
       // Check the on-disk header before reading a payload the directory says is metadata.
       if (listed) {
         if (bytes instanceof InflatedBytes) await bytes.seekDirectoryEntry(pos);
@@ -940,7 +981,8 @@ async function walkTags(
           throw new FifProblem("corrupt");
         }
       }
-      return dataAt(bytes, pos, tag.size);
+      payload = await dataAt(bytes, pos, tag.size);
+      return payload;
     };
     const ints = async () => {
       if (tag.size % 4 !== 0) throw new FifProblem("corrupt");
@@ -963,6 +1005,13 @@ async function walkTags(
       return fifString(await raw());
     };
 
+    if (dates && isDateTag(tag.kind)) {
+      const length = dateLength(tag, top);
+      dates.push(dateTag(pos, tag, top, length > 0 ? await raw() : null));
+      // An unsupported date layout is a date-normalization refusal. The rest of the file still
+      // needs the identifier walk so a date by itself cannot gate a first import.
+      if (tag.kind === FIFF.MEAS_DATE && length === 0) continue;
+    }
     switch (tag.kind) {
       case FIFF.BLOCK_START: {
         // A block's kind is one integer; any other size is a damaged or hostile tag, never read.
@@ -1038,6 +1087,63 @@ async function walkTags(
   // The tags ended. Inside an open block, the file was cut short.
   if (stack.length > 0) throw new FifProblem("corrupt");
   if (!state.measInfoClosed) header.measId = chooseMeasId(ids, header.fileId);
+}
+
+function isDateTag(kind: number): boolean {
+  return (
+    kind === FIFF.MEAS_DATE ||
+    kind === FIFF.FILE_ID ||
+    kind === FIFF.BLOCK_ID ||
+    kind === FIFF.PARENT_FILE_ID ||
+    kind === FIFF.PARENT_BLOCK_ID ||
+    kind === FIFF.REF_FILE_ID
+  );
+}
+
+/** Check lengths before reading date payloads, which may carry an unsupported encoding. */
+function dateLength(tag: TagHeader, block: number | undefined): number {
+  if (tag.kind !== FIFF.MEAS_DATE) {
+    return tag.type === FIFFT.ID_STRUCT && tag.size === ID_STRUCT_BYTES ? tag.size : 0;
+  }
+  if (tag.type === FIFFT.INT && (tag.size === 4 || tag.size === 8)) return tag.size;
+  if (
+    block === FIFFB.MNE_ANNOTATIONS &&
+    tag.type === FIFFT.DOUBLE &&
+    (tag.size === 8 || tag.size === 16)
+  )
+    return tag.size;
+  return 0;
+}
+
+function dateTag(
+  pos: number,
+  tag: TagHeader,
+  block: number | undefined,
+  raw: Uint8Array | null,
+): FifDateTag {
+  const prefix = tag.kind === FIFF.MEAS_DATE ? 0 : ID_STRUCT_BYTES - 8;
+  const bytes = raw?.subarray(prefix) ?? null;
+  const stamp = bytes && view(bytes);
+  const double = tag.type === FIFFT.DOUBLE;
+  return {
+    kind: tag.kind,
+    type: tag.type,
+    offset: pos + TAG_HEADER_BYTES + prefix,
+    bytes,
+    seconds: stamp === null ? 0 : double ? stamp.getFloat64(0) : stamp.getInt32(0),
+    microseconds:
+      stamp === null
+        ? 0
+        : double
+          ? stamp.byteLength === 16
+            ? stamp.getFloat64(8)
+            : 0
+          : stamp.byteLength === 8
+            ? stamp.getInt32(4)
+            : 0,
+    secondsBytes: double ? 8 : 4,
+    annotationOrigin: tag.kind === FIFF.MEAS_DATE && block === FIFFB.MNE_ANNOTATIONS,
+  };
 }
 
 /** The next tag's position: `next` 0 follows on, a positive `next` jumps, -1 ends the list. */

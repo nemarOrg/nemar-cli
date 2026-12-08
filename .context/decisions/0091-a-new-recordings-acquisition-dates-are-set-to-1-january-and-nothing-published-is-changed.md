@@ -101,7 +101,8 @@ Setting both day and month also removes the month, which the maintainer's readin
   A hard link elsewhere keeps the original, because the rename replaces the directory entry and not the file's contents.
 - **No guarantee that no date remains.**
   The rule sets only what the scanner reads and the rule can rewrite: EDF and BDF headers, and on import inline scans tables.
-  It does not read or change BrainVision, EEGLAB, FIF or other headers, sessions tables, sidecar fields, file names, or dates inside annotations; a header in a layout the rule leaves keeps its dates; and an upload leaves what it cannot change safely.
+  FIF headers join the rule under the [2026-12-08 amendment](#amendment-2026-12-08-2811).
+  It does not read or change BrainVision, EEGLAB or other recording headers, sessions tables, sidecar fields, file names, or dates inside annotation text; a header in a layout the rule leaves keeps its dates, and an upload leaves what it cannot change safely.
   ADR 0090's warning still appears for every date finding that remains, with its count, and only for those; the gate, the verdicts and the acknowledgment rules are unchanged.
 - **Git history keeps the originals of git-held content.**
   On an import, a recording git held and a scans table are changed at the head of the tree, and upstream's commits, which the push carries, still hold the dated originals; for a public mirror that history is public.
@@ -165,3 +166,18 @@ The future tense below states the rule.*
 ADR 0091 limits the rule to a first import and an upload.
 A re-pull is neither, and this adds it as a third place, on its delta paths only: it will apply the rules a first import applies to the paths its commit adds or changes, and to nothing else.
 A recording the re-pull does not touch will keep its dates, its bytes and its key, so "nothing already published is changed" holds across a re-pull.
+
+## Amendment 2026-12-08 (#2811)
+
+On 2026-12-03 the owner decided that FIF joins this rule on upload and first import (#2811, epic #2713, following the FIF identifier patch in #2799).
+FIF acquisition timestamps follow the same rule as EDF.
+The day and month become 1 January, the year and time of day (including fractional seconds) are kept, and every other byte stays the same.
+This covers measurement-date tags and timestamps in the file, measurement and block IDs, including parent and reference IDs.
+An annotation's absolute measurement timestamp follows the same shift as the measurement when present, so its relative timing stays the same.
+
+The change is all or nothing per file and size-preserving.
+If a date cannot be changed safely in place or the result cannot be proven, all acquisition dates are left and the outcome is reported under the existing date policy.
+The FIF reader verifies the patched fields, and MNE-Python read-back verifies compatibility as it does for the subject patch.
+The rule never touches already-published data.
+This supersedes ADR 0159's exclusion of FIF measurement dates on first import.
+Identifier corrections, re-imports and upstream re-pulls retain their existing FIF behavior.
