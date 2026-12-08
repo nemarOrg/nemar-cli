@@ -1780,9 +1780,10 @@ dataRoutes.get("/:datasetId/:version/manifest.json", (c) => {
  * `manifest.json` refuses with a 413.
  *
  * Behind the same visibility gate as every data-plane route. The list is built from the manifest
- * at most once per manifest ETag and stored beside it in S3 (`services/full-manifest.ts`); the
+ * when its ETag changes and stored beside it in S3 (`services/full-manifest.ts`); the
  * answer is a 302 to a URL signed for {@link FULL_MANIFEST_SIGNED_SECONDS} seconds, so a link
- * handed out before a visibility change cannot outlive ADR 0066's 300-second bound, with
+ * handed out before a visibility change cannot outlive the 300-second bound of ADR "The data plane
+ * brokers git-tracked files under manifest capability", with
  * `Cache-Control: no-store` so no cache holds the redirect either. A transient S3 fault is the
  * manifest's 503 with `Retry-After` ("A transient backend condition answers 503 with
  * Retry-After"), never a 404 a client would treat as final.

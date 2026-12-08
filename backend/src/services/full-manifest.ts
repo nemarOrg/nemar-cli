@@ -1,5 +1,5 @@
 /**
- * The full file list of a version whose manifest is over `manifest.json`'s entry bound (#1506).
+ * The full file list of a version, for the versions over `manifest.json`'s entry bound (#1506).
  *
  * `manifest.json` refuses a version with more entries than it can hold in one response (413), and
  * a plain-HTTP client then had no way to learn every file's checksum algorithm without one request
@@ -19,7 +19,7 @@
  *
  * WHEN. Lazily, by the route that serves it, never by the manifest sweep or at publication: the
  * first request for a version builds it, and every later request answers from the stored object
- * after one conditional GET of the manifest (304: still current). Concurrent first requests on
+ * after one HEAD of that object and one conditional GET of the manifest (304: still current). Concurrent first requests on
  * one isolate share one build ({@link sharedBuild}); across isolates the builds are identical and
  * the last write wins.
  *
@@ -28,7 +28,7 @@
  * scan waits for the compressor before it reads the next chunk, so what is held besides the
  * compressed output is one manifest chunk's worth of JSON. A document with a second `files` member
  * restarts the stream (the scanner's `reset`, which is how `JSON.parse` keeps only the last one).
- * Keys must strictly ascend, as every manifest the pipeline writes does: that is what proves, in
+ * Keys must strictly ascend, as the publication pipeline writes them: that is what proves, in
  * one pass and without a set of every path, that no path is listed twice. A manifest whose keys do
  * not ascend is refused rather than served with a duplicate.
  *
@@ -46,7 +46,11 @@ import { type PresignedUrlOptions, fetchManifestObject, fetchS3Object } from "./
 /** Names the entry shape a stored list holds. Bump it when that shape changes. */
 export const FULL_MANIFEST_FORMAT = "v1";
 
-/** How long the signed redirect to a stored list is good for: ADR 0066's 300-second bound. */
+/**
+ * How long the signed redirect to a stored list is good for: 300 seconds, the bound ADR "The data
+ * plane brokers git-tracked files under manifest capability" sets on how long an answer may
+ * outlive a visibility change.
+ */
 export const FULL_MANIFEST_SIGNED_SECONDS = 300;
 
 /** The S3 key of a version's stored full list. */
