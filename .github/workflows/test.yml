@@ -1713,20 +1713,34 @@ jobs:
   # needs it and keeps the name this check always had. One process ran all 94 files in 20 to 27
   # minutes, the longest job of the workflow by far (run 42259511345: 1250 s against 922 s for
   # the slowest unit shard, itself 536 s of apt). Five files held half of it. Sharded six ways
-  # with bun's own `--shard`, balanced by test/integration-timings.json, the longest file
-  # (about 215 s) bounds the job. The shards share the dev backend exactly as concurrent
-  # pull-request runs already do (the PR and the push run overlap routinely).
+  # with Bun's own `--shard`, balanced by test/integration-timings.json. The shards share
+  # the dev backend exactly as concurrent pull-request runs already do.
   #
   # TO REFRESH test/integration-timings.json: every shard uploads the durations it measured as
-  # the artifact `integration-dev-shard-<n>`. From a green run:
-  #   gh run download <run-id> --pattern 'integration-dev-shard-*' --dir /tmp/id-shards
-  #   jq -S -s '{version: 1, files: (map(.files) | add)}' /tmp/id-shards/*/timings.json \
-  #     > test/integration-timings.json
+  # the artifact `integration-dev-shard-<n>`. Merge each green dev run's six tables,
+  # which have disjoint test paths. Then average the two runs' per-file milliseconds
+  # (using the sole value for a file measured once):
+  #   for r in <run-a> <run-b>; do
+  #     gh run download "$r" --pattern 'integration-dev-shard-*' --dir "/tmp/id-$r"
+  #     jq -S -s '{version: 1, files: (map(.files) | add)}' /tmp/id-"$r"/*/timings.json > "/tmp/id-$r.json"
+  #   done
+  #   jq -S -n --slurpfile a /tmp/id-<run-a>.json --slurpfile b /tmp/id-<run-b>.json \
+  #     '$a[0].files as $x | $b[0].files as $y | {version: 1, files: ($x + $y | with_entries(
+  #       .value = ([$x[.key], $y[.key]] | map(select(. != null)) | add / length | round
+  #                 | if . < 1 then 1 else . end)))}' > test/integration-timings.json
+  # Dev runs 47982431196 and 47994157759 supplied all 126 file timings each. Check the
+  # partition with Bun's `--timings` and `--shard=i/6` on the routed paths in a scratch
+  # tree of inert files, using a test-name filter that matches nothing. Sum the measured
+  # averages of the assigned files; the integration shards run their files serially.
+  # With the old partition the projected test times were 625, 258, 460, 246, 126, 200 s
+  # (499 s spread); the refreshed partition gives 318, 306, 339, 314, 312, 326 s (33 s
+  # spread), excluding runner setup. The longest file, repull-automatic-cli.test.ts,
+  # averaged 167 s against a 319 s per-shard average, so the measured weights suffice.
   # TO ADD A SHARD, add the next number to `matrix.shard`.
   integration-dev-shard:
     name: integration-dev shard ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
-    # A shard is expected to take 4 to 6 minutes (about 21 minutes serial, split six ways).
+    # About five to six minutes of tests per shard, plus runner setup.
     timeout-minutes: 20
     # After the dev deploy on a push to dev (see wait-for-dev-deploy); `!cancelled()` runs the
     # shards when the wait was skipped (pull requests, epic branches) or failed.
