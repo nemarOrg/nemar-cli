@@ -27,6 +27,7 @@ import {
   withheldWhileAnonymous,
 } from "../../services/anonymity";
 import { zarrCacheBaseUrl } from "../../services/cloudflare";
+import { readDatasetAvailability } from "../../services/dataset-availability";
 import { getFacetVocabulary } from "../../services/dataset-facet-vocabulary";
 import {
   FacetEnumParseError,
@@ -756,7 +757,7 @@ async function executeAndReturn(
       db
         .prepare(paginatedQuery)
         .bind(...baseParams, limit, offset)
-        .all(),
+        .all<Record<string, unknown> & { dataset_id: string }>(),
       (async () =>
         db
           .prepare(countQuery)
@@ -837,8 +838,15 @@ async function executeAndReturn(
       }
     }
 
+    const availability = await readDatasetAvailability(
+      db,
+      result.results.map((row) => row.dataset_id),
+    );
     const responseBody = {
-      datasets: result.results.map((row) => toListRow(row, zarrBaseUrl, viewerMayKnowIdentifiers)),
+      datasets: result.results.map((row) => ({
+        ...toListRow(row, zarrBaseUrl, viewerMayKnowIdentifiers),
+        availability: availability.get(row.dataset_id),
+      })),
       count: result.results.length,
       total_count: totalCount,
       limit,
@@ -1608,8 +1616,10 @@ export function registerCatalogRoutes(datasetRoutes: DatasetsRouter): void {
       owner_user_id: ownerUserIdRaw,
       ...rest
     } = withCanonicalLatestVersion(dataset as Record<string, unknown>);
+    const availability = await readDatasetAvailability(db, [datasetId]);
     const detail = {
       ...rest,
+      availability: availability.get(datasetId),
       // #1407: `SELECT d.*` carries the raw owner FK, which OWNER_USERNAME_SQL
       // cannot reach. Left in place it would de-anonymize a deposit in one
       // request -- fetch the anonymous dataset's owner_user_id, then find any

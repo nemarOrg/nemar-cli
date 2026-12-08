@@ -209,6 +209,36 @@
                     }
                   ]
                 },
+                "availability": {
+                  "type": "object",
+                  "properties": {
+                    "keys_present_share": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "keys_missing": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "measured_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "import_finalize"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "keys_present_share",
+                    "keys_missing",
+                    "measured_at",
+                    "source"
+                  ]
+                },
                 "bytes_present": {
                   "type": [
                     "number",
@@ -677,6 +707,36 @@
                   {
                     "type": "null"
                   }
+                ]
+              },
+              "availability": {
+                "type": "object",
+                "properties": {
+                  "keys_present_share": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "keys_missing": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "measured_at": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "import_finalize"
+                    ]
+                  }
+                },
+                "required": [
+                  "keys_present_share",
+                  "keys_missing",
+                  "measured_at",
+                  "source"
                 ]
               },
               "bytes_present": {
