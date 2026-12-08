@@ -89,3 +89,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:40-08:00 | K8 r1 ready; directory/missing-path count test added; pre-existing gap (withdrawn version still served) filed to 0.10.76. |
 | 2026-12-08T00:41-08:00 | R1 copy fix dd972ac4. DOCS regen dispatched. |
 | 2026-12-08T00:41-08:00 | H2 #3011 merged. website#654 merged to staging 5a16d03e (plain subject); website#646 closed by hand. |
+| 2026-12-08T00:44-08:00 | DOCS regenerated e4b41669 (note present, no old wording); waits docs CI. |
+| 2026-12-08T00:45-08:00 | K4 #3010 merged. K8 test fix f0c1cd46 verified (411 pass). |
+| 2026-12-08T00:46-08:00 | docs#175 merged. R1/R3 fresh CI running on new heads (docs anchors now on main). K9 PR #3014 opened (no migration); r1 panel running. |
