@@ -288,25 +288,27 @@ describe("metadata.json: edge policy when whole, no-store when degraded", () => 
       const bundle = await call(`${BASE}/page-bundle.json`);
       expect(bundle.status).toBe(200);
       expect((JSON.parse(bundle.body) as { complete: boolean }).complete).toBe(true);
-      expect(bundle.headers.get("Cache-Control")).toBe(WHOLE_EDGE_POLICY);
 
       const whole = await call(`${BASE}/metadata.json`);
       expect(whole.status).toBe(200);
       expect(whole.headers.get("Cache-Control")).toBe(bundle.headers.get("Cache-Control"));
-
-      s3.setFixedStatus(V2, 503);
-      const unreadable = await call(`${BASE}/metadata.json`);
-      expect(unreadable.status).toBe(200);
-      expect(unreadable.headers.get("Cache-Control")).toBe("no-store");
-      s3.setFixedStatus(V2, null);
+      expect(bundle.headers.get("Cache-Control")).toBe(WHOLE_EDGE_POLICY);
 
       // A real failure of the pipeline read: the table it reads is gone, as in
-      // metadata-json-quality.test.ts.
+      // metadata-json-quality.test.ts. The manifest is still readable here, so the pipeline
+      // alone makes this answer degraded; a 503 set earlier would mask that.
       db.run("DROP TABLE compute_quality_documents");
       const pipeline = await call(`${BASE}/metadata.json`);
       expect(pipeline.status).toBe(200);
       expect(pipeline.headers.get("Cache-Control")).toBe("no-store");
+
+      // The manifest unreadable as well: both causes hold now, so this answer is degraded too.
+      s3.setFixedStatus(V2, 503);
+      const unreadable = await call(`${BASE}/metadata.json`);
+      expect(unreadable.status).toBe(200);
+      expect(unreadable.headers.get("Cache-Control")).toBe("no-store");
     } finally {
+      s3.setFixedStatus(V2, null);
       s3.remove(SUMMARY);
     }
   });
