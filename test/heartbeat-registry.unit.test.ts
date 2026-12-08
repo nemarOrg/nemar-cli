@@ -211,12 +211,12 @@ describe("the registry's entries", () => {
     );
   });
 
-  test("not wired: the private backup workflow and the host lines, until the owner wires them", () => {
+  test("only the host crontab lines are unwired", () => {
     expect(
       HEARTBEAT_REGISTRY.filter((e) => !e.wired)
         .map((e) => e.id)
         .sort(),
-    ).toEqual(["db-backup", "hallu-sync", "hallu-zarr"]);
+    ).toEqual(["hallu-sync", "hallu-zarr"]);
   });
 });
 
