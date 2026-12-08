@@ -1883,6 +1883,13 @@ dataRoutes.get("/:datasetId/:version/records.json", (c) => {
 });
 
 /**
+ * The edge policy of a whole answer and of a complete page bundle. `pageBundleHandler` and
+ * `metadataJsonHandler` both send it, so the two endpoints cannot drift apart. The metadata.json test
+ * pins its value as a literal and compares the two live headers.
+ */
+const EDGE_CACHE_POLICY = "public, max-age=60, s-maxage=300, stale-while-revalidate=86400";
+
+/**
  * GET /<id>/metadata.json -> dataset-level neuroschema v0.6.2 document.
  *
  * Combines the D1 catalog row, the parsed nemar_metadata.json enrichment
@@ -1890,6 +1897,11 @@ dataRoutes.get("/:datasetId/:version/records.json", (c) => {
  * the latest version's S3 manifest. Public datasets only; private/unknown
  * collapse to 404 with no existence leak. Partial-enrichment cases never
  * 500: missing inputs degrade to null fields in the response.
+ *
+ * Cache: a whole answer takes the page bundle's edge policy (`EDGE_CACHE_POLICY`). A degraded one
+ * (S3 could not say for the digest, or the pipeline namespaces could not be read) is `no-store`, as
+ * the bundle's `complete=false` is. A corrupt `enrichment_json` is deliberately cacheable, because
+ * page-bundle's `isBundleComplete` treats it as complete.
  *
  * MUST be registered before `/:datasetId/:version` -- otherwise Hono's
  * param-matching captures `metadata.json` as a version string.
@@ -2008,22 +2020,26 @@ async function metadataJsonHandler(
   // pipeline (ADR 0134 decision 9 as amended 2026-11-26, ADR 0137 decision 8, epic #2324), behind the same
   // public gate as the rest of this document; never for a concealed deposit. All three describe each
   // recipe's PROMOTED run (its current public derivative), built on read: a run in progress, a canary run
-  // and a failed run show nothing here. A read that fails leaves them out and the document stands. The page
-  // bundle serves the same read (`readPipelineExtensions`).
+  // and a failed run show nothing here. A read that fails leaves them out and the document stands, as a
+  // degraded answer. The page bundle serves the same read (`readPipelineExtensions`).
+  let pipelineDegraded = false;
   if (row.anonymous !== 1) {
     try {
       Object.assign(payload.extensions, await readPipelineExtensions(env.DB, datasetId));
     } catch (err) {
+      pipelineDegraded = true;
       console.warn(
         `[data] metadata.json: pipeline documents unavailable dataset=${datasetId} class=${err instanceof Error ? err.name : typeof err}`,
       );
     }
   }
 
+  // ADR 0005 keeps serving without the digest. A degraded answer stays out of the edge cache: S3 could
+  // not read the manifest (#1507), or the pipeline namespaces were left out (the bundle's rule).
   return new Response(JSON.stringify(payload), {
     headers: {
       "Content-Type": "application/json",
-      "Cache-Control": digestUnavailable ? "no-store" : "public, max-age=60",
+      "Cache-Control": digestUnavailable || pipelineDegraded ? "no-store" : EDGE_CACHE_POLICY,
     },
   });
 }
@@ -2080,9 +2096,7 @@ async function pageBundleHandler(
   return new Response(JSON.stringify(bundle), {
     headers: {
       "Content-Type": "application/json",
-      "Cache-Control": bundle.complete
-        ? "public, max-age=60, s-maxage=300, stale-while-revalidate=86400"
-        : "no-store",
+      "Cache-Control": bundle.complete ? EDGE_CACHE_POLICY : "no-store",
     },
   });
 }
