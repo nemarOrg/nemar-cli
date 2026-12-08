@@ -64,6 +64,7 @@ import {
   getArchiveSize,
   getManifest,
   getZarrIndex,
+  isS3ReadRefusal,
   uploadManifest,
 } from "../../services/s3";
 import {
@@ -75,6 +76,7 @@ import {
   snapshotColumnsForInsert,
 } from "../../services/source-snapshot";
 import { hasRole } from "../../types/bindings";
+import { manifestUnavailable } from "../data";
 import { getS3Config } from "./shared";
 import type { AdminRouter } from "./shared";
 
@@ -378,10 +380,8 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     const errors: { dataset_id: string; error: string }[] = [];
 
     for (const { dataset_id } of candidates) {
-      // ONE signed GET of <id>/zarr/index.json. Returns null on 404 OR 403 (both
-      // treated as absent -> stamp checked, see getZarrIndex); only a non-2xx infra
-      // error or bad JSON throws, which is recorded below and keeps the row a
-      // candidate for the next run (not mis-stamped absent).
+      // Only a confirmed absence is stamped checked. A refused read is
+      // recorded as an error and stays a candidate for the next pass.
       let index: Awaited<ReturnType<typeof getZarrIndex>>;
       try {
         index = await getZarrIndex(s3, dataset_id);
@@ -1199,7 +1199,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     let versionDoi: string | null = "doi" in body ? (body.doi ?? null) : null;
     if (!versionDoi) {
       const s3Options = getS3Config(c.env);
-      const existing = await getManifest(s3Options, datasetId, version);
+      let existing: string | null;
+      try {
+        existing = await getManifest(s3Options, datasetId, version);
+      } catch (err) {
+        if (isS3ReadRefusal(err)) return manifestUnavailable();
+        throw err;
+      }
       if (existing) {
         const parsed = JSON.parse(existing) as { doi?: string | null };
         versionDoi = parsed.doi ?? null;
@@ -1351,7 +1357,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
 
     const results: Record<string, { description: string; count: number; findings: Finding[] }> = {};
     for (const check of checks) {
-      const findings = await check.scan(ctx, body.dataset_id);
+      let findings: Finding[];
+      try {
+        findings = await check.scan(ctx, body.dataset_id);
+      } catch (err) {
+        if (isS3ReadRefusal(err)) return manifestUnavailable();
+        throw err;
+      }
       results[check.name] = {
         description: check.description,
         count: findings.length,
@@ -1404,7 +1416,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       githubPat: await getDatasetsToken(c.env),
     };
 
-    const findings = await check.scan(ctx, body.dataset_id);
+    let findings: Finding[];
+    try {
+      findings = await check.scan(ctx, body.dataset_id);
+    } catch (err) {
+      if (isS3ReadRefusal(err)) return manifestUnavailable();
+      throw err;
+    }
 
     if (body.dry_run) {
       return c.json({
@@ -1431,7 +1449,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       details?: Record<string, unknown>;
     }> = [];
     for (const finding of toFix) {
-      const result = await check.fix(ctx, finding);
+      let result: Awaited<ReturnType<typeof check.fix>>;
+      try {
+        result = await check.fix(ctx, finding);
+      } catch (err) {
+        if (isS3ReadRefusal(err)) return manifestUnavailable();
+        throw err;
+      }
       results.push({
         dataset_id: finding.dataset_id,
         version: finding.version,

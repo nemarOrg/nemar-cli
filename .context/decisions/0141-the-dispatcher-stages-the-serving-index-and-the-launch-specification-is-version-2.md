@@ -43,7 +43,11 @@ A launcher that reads version 1 would therefore refuse a specification that carr
    The deferral is a `refused` stamp with the word `serving_index_deferred`, which holds no slot, never counts toward the cooldown or the cap and is left out of the grid, so the dataset stays a candidate and later dispatch passes try again; no migration is needed.
    The dispatch answers `serving_index_deferred` (503) with the fault's word and `runs_without_index_after`, the time the run goes ahead without the index; its sentence says the stamp is a deferral, not a failure.
    A 403 from S3 is read with the dataset row, because the Worker's credentials lack `s3:ListBucket` and a missing object answers 403 too: a copy that is not `ready`, or has no store, is `no_index` and runs at once; a `ready` copy with stores is a fault (`index_unreadable`) and defers. Granting `s3:ListBucket`, which would make a missing object answer 404, is the owner's infrastructure change.
-   Amended 2026-12-07 (#2993): the premise is wrong. The Worker's IAM user holds `s3:ListBucket` on the bucket (read-only check, 2026-12-07), so a signed request for a missing index answers 404, and a 403 is a refusal; this release still reads it with the dataset row as above, and changing that is #2993.
+
+   **Amendment 2026-12-07.** Read-only IAM checks confirmed `s3:ListBucket` on the production and dev Worker buckets.
+   A signed 404 means the index is absent and the run can proceed with `no_index`.
+   A signed 403 means the read was refused and the dispatcher defers with `index_unreadable`, regardless of the dataset row.
+
    Twenty-four hours after the run's first deferral (measured from the oldest deferred stamp newer than the tuple's newest stamp of any other kind), a fault dispatches the run without the index, and the specification records the fault's word.
    When the index is absent, built from another commit, too large or one the recipe cannot use (`no_index`, `source_commit_differs`, `tag_absent`, `index_too_large`, `index_unusable`, `index_commit_unusable`), the run is dispatched at once without one, and its specification records the word (`SERVING_INDEX_ABSENT_REASONS` in `shared/contract/compute.ts`).
    The run then declares no view of the serving copy.

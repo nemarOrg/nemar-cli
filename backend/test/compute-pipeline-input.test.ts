@@ -197,6 +197,7 @@ const count = async (d1: D1Database, table: string, where = "1 = 1") =>
 
 interface Reply {
   status: number;
+  headers: Headers;
   body: Record<string, unknown>;
 }
 
@@ -222,7 +223,7 @@ async function call(
   } catch {
     /* not JSON */
   }
-  return { status: res.status, body: parsed };
+  return { status: res.status, headers: res.headers, body: parsed };
 }
 
 const route = (env: Bindings, body: Record<string, unknown>) =>
@@ -614,6 +615,33 @@ describe("an input the executor does not run is refused before anything is writt
 
   const servingCopies = async (): Promise<string[]> =>
     (await fx.harness.records.list({ prefix: "serving-index/" })).objects.map((o) => o.key);
+
+  test("a refused serving index defers the archive run with Retry-After", async () => {
+    const [w] = worlds() as [World];
+    await ready(w);
+    await fundPipelines(w.env(), 100_000_000, true);
+    const id = await dataset(w);
+    await w.d1
+      .prepare("UPDATE datasets SET zarr_status = NULL WHERE dataset_id = ?")
+      .bind(id)
+      .run();
+    github.index(id, { http: 403 });
+    const refused = await call(
+      "POST",
+      "/compute/pipeline/run",
+      "admin",
+      { recipe: "nemar-ica", dataset: id },
+      w.env(),
+    );
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get("Retry-After")).toBe("30");
+    expect(refused.headers.get("Cache-Control")).toBe("no-store");
+    expect(refused.body).toMatchObject({
+      code: "serving_index_deferred",
+      reason: "index_unreadable",
+    });
+    expect(await stampsOf(w.d1, id)).toEqual([expect.objectContaining({ job_id: null })]);
+  });
 
   test("where it runs, nemar-ica is no longer refused as a placeholder: the dry run gives the run's verdict and an administrator's run dispatches it on Tapis, recording that the index it could not use was not staged (MUTATION: set placeholder back to true)", async () => {
     const [w] = worlds() as [World];

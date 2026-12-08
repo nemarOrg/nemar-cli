@@ -42,6 +42,7 @@ import {
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 const ADMIN_KEY = "doctor-admin-key-0123456789abcdef0123456789abcdef";
 const S3_BUCKET = "nemar-doctor-fix-test";
@@ -89,15 +90,19 @@ function env(): Bindings {
   } as Bindings;
 }
 
-function post(body: unknown): Promise<Response> {
+function post(
+  body: unknown,
+  bindings: Partial<Bindings> = {},
+  path = "/admin/doctor/fix",
+): Promise<Response> {
   return app.request(
-    "/admin/doctor/fix",
+    path,
     {
       method: "POST",
       headers: { Authorization: `Bearer ${ADMIN_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     },
-    env(),
+    { ...env(), ...bindings },
   );
 }
 
@@ -142,6 +147,54 @@ beforeEach(async () => {
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/admin", adminRoutes);
   await seedAdmin();
+});
+
+describe("missing-manifest recovery requires a confirmed absence", () => {
+  for (const [action, after] of [
+    ["scan", 0],
+    ["fix", 0],
+    ["fix", 1],
+    ["regenerate", 0],
+  ] as const) {
+    test(`${action} with ${after} preceding 404s refuses to regenerate on signed 403`, async () => {
+      const id = "nm000778";
+      seedPublishedDataset(id);
+      const s3 = startS3ManifestStandin();
+      const path = `/${id}/version/v1.0.0.json`;
+      s3.setFixedStatus(path, 403, "GET", undefined, { after });
+      const originalFetch = globalThis.fetch;
+      const otherHosts: string[] = [];
+      globalThis.fetch = new Proxy(originalFetch, {
+        apply(target, thisArg, args) {
+          const input = args[0];
+          const url = new URL(input instanceof Request ? input.url : String(input));
+          if (url.origin === s3.url) return Reflect.apply(target, thisArg, args);
+          otherHosts.push(url.hostname);
+          throw new Error("Unexpected upstream call from missing-manifest recovery");
+        },
+      });
+      try {
+        const res = await post(
+          { check: "missing-manifest", dataset_id: id },
+          { S3_ENDPOINT_URL: s3.url },
+          action === "regenerate"
+            ? `/admin/datasets/${id}/manifest/v1.0.0`
+            : `/admin/doctor/${action}`,
+        );
+        expect(res.status).toBe(503);
+        expect(res.headers.get("Retry-After")).toBe("30");
+        expect(s3.log.map((r) => [r.method, r.signed, r.status])).toEqual([
+          ...Array.from({ length: after }, () => ["GET", false, 404]),
+          ["GET", false, 403],
+          ["GET", true, 403],
+        ]);
+        expect(otherHosts).toEqual([]);
+      } finally {
+        globalThis.fetch = originalFetch;
+        s3.stop();
+      }
+    });
+  }
 });
 
 describe("POST /admin/doctor/fix (un-narrowed): the per-invocation cap (#1135)", () => {

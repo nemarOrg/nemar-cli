@@ -80,7 +80,7 @@ export const RECORDING_STATS_SWEEP_WRITE_SQL = `UPDATE datasets
 /**
  * Stamp `recording_stats_at` ONLY -- every stat column is left exactly as it
  * was. Used when the index read for a `zarr_status='ready'` candidate comes
- * back absent (404/403): the sweep still needs to converge (this row must
+ * back absent (404): the sweep still needs to converge (this row must
  * stop being re-selected every invocation), but absence is not evidence the
  * dataset has zero/unknown stats -- it may be mid-reconversion, in which
  * case a FUTURE zarr-ready 'ready' callback re-nulls the stamp and the next
@@ -172,7 +172,7 @@ export interface RecordingStatsSweepResult {
  *    The row stays a candidate for the next run -- exactly zarr-sweep's
  *    handling of the identical case just above in datasets-lifecycle.ts
  *    ("keeps the row a candidate for the next run, not mis-stamped absent").
- *  - ABSENT (index.json 404/403 on a zarr_status='ready' row): record the
+ *  - ABSENT (index.json 404 on a zarr_status='ready' row): record the
  *    inconsistency, then RECORDING_STATS_SWEEP_STAMP_ONLY_SQL -- the
  *    timestamp only, so the sweep converges, but every stat column is left
  *    untouched (NULL for a first-time candidate; real numbers for a

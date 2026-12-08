@@ -106,8 +106,9 @@ import {
 } from "../services/manifest-source";
 import { buildPageBundle } from "../services/page-bundle";
 import {
-  type ManifestUnavailableReason,
+  type ManifestUnavailable,
   generatePresignedGetUrl,
+  isS3ReadRefusal,
   loadRecords,
   loadSummary,
   resolveArchiveKey,
@@ -241,11 +242,9 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
  * answer memo hit, the read never asks S3 at all.
  *
  * The answer is three-way ({@link ManifestQueryResult}, #1507): `ok`,
- * `absent` when the manifest reads as absent (a 404, or a 403 that survives
- * the signed retry, a refusal this release still reads as absent, #2993;
- * or a document with no usable `files`, logged the way it
- * always was), and `unavailable` when S3 could not say: a 5xx, a network
- * error, or a signed retry that could not be made. The primary answers (manifest.json,
+ * `absent` on 404 or for a document with no usable `files`, and
+ * `unavailable` on a 5xx, a network error, or a signed retry that fails or is
+ * refused. The primary answers (manifest.json,
  * a file, a directory, HEAD) turn `unavailable` into {@link manifestUnavailable}'s
  * 503; the hot secondary call sites (the tombstone walk fans out up to 10
  * reads per 404, the "removed since" footer reads the prior version on every
@@ -296,7 +295,7 @@ async function queryManifest<T>(
     console.error(
       `[data] manifest unavailable dataset=${datasetId} version=${version} reason=${read.reason}`,
     );
-    return { kind: "unavailable", reason: read.reason };
+    return read;
   }
   if (read.kind === "absent") return MANIFEST_ABSENT;
   if (read.kind === "malformed") {
@@ -339,14 +338,12 @@ async function queryManifest<T>(
  * happened:
  *
  * - `ok`: the manifest was read and `answer` is the query's answer.
- * - `absent`: S3 said 404, or a 403 survived the signed retry (a refusal,
- *   since the Worker holds s3:ListBucket, still read as absent, #2993; see
- *   `ManifestUnavailableReason` in s3.ts), or the document had no usable
+ * - `absent`: S3 said 404, or the document had no usable
  *   `files` (logged). The route's answer is a 404 ("Version not published"
  *   for the primary answers).
  * - `unavailable`: S3 could not say. `reason` is `read-failed` for a 5xx or
- *   a network error (a throw), or the s3.ts reason (`signed-fallback-failed`:
- *   the signed retry could not be made). The manifest may well exist, so a
+ *   a network error (a throw), or names the signed retry's failure or refusal.
+ *   The manifest may well exist, so a
  *   primary answer is {@link manifestUnavailable}'s 503, never a 404 a client
  *   would treat as final; a secondary read (a hint, a footer) may treat it
  *   as "no hint" instead.
@@ -360,12 +357,18 @@ export type ManifestQueryResult<T> =
       source: ManifestReadSource;
     }
   | { kind: "absent" }
-  | { kind: "unavailable"; reason: ManifestUnavailableReason | "read-failed" };
+  | ManifestUnavailable
+  | { kind: "unavailable"; reason: "read-failed" };
 
 const MANIFEST_ABSENT = { kind: "absent" } as const;
 
 /** Seconds a client waits before asking again after {@link manifestUnavailable}. */
 export const MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
+
+export const S3_UNAVAILABLE_HEADERS = {
+  "Cache-Control": "no-store",
+  "Retry-After": String(MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS),
+};
 
 /**
  * The answer for a manifest S3 could not read ({@link ManifestQueryResult}'s
@@ -388,8 +391,7 @@ export function manifestUnavailable(): Response {
         status: 503,
         headers: {
           "Content-Type": "application/json",
-          "Cache-Control": "no-store",
-          "Retry-After": String(retryAfter),
+          ...S3_UNAVAILABLE_HEADERS,
         },
       },
     ),
@@ -1935,9 +1937,11 @@ async function summaryJsonHandler(
       `[data] summary fetch failed dataset=${datasetId} version=${resolved.version}:`,
       err instanceof Error ? err.message : String(err),
     );
-    // 5xx S3 outages, SigV4 failures, IAM drift (403 from loadSummary)
-    // must NOT collapse into a cacheable 404. Return an uncached 500 so
-    // an operator-side alert fires and the CDN doesn't pin the failure.
+    if (isS3ReadRefusal(err))
+      return Response.json(
+        { error: "Failed to retrieve summary" },
+        { status: 503, headers: S3_UNAVAILABLE_HEADERS },
+      );
     return new Response(JSON.stringify({ error: "Failed to retrieve summary" }), {
       status: 500,
       // Uncached: a transient S3/SigV4/IAM failure must not be CDN-pinned.
@@ -2002,9 +2006,11 @@ async function recordsJsonHandler(
       `[data] records fetch failed dataset=${datasetId} version=${resolved.version}:`,
       err instanceof Error ? err.message : String(err),
     );
-    // 5xx S3 outages, SigV4 failures, IAM drift (403 from loadRecords) must
-    // NOT collapse into a cacheable 404. Return an uncached 500 so an
-    // operator-side alert fires and the CDN doesn't pin the failure.
+    if (isS3ReadRefusal(err))
+      return Response.json(
+        { error: "Failed to retrieve records" },
+        { status: 503, headers: S3_UNAVAILABLE_HEADERS },
+      );
     return new Response(JSON.stringify({ error: "Failed to retrieve records" }), {
       status: 500,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
@@ -2221,6 +2227,7 @@ dataRoutes.get("/:datasetId/metadata.json", (c) => {
  *   same payload until a new publish updates either metadata or summary).
  * - `complete=false` (any upstream failed) -> `no-store` so a transient
  *   blip isn't pinned at the edge with stale-while-revalidate.
+ * - A signed S3 refusal for the summary answers 503 with Retry-After.
  *
  * MUST be registered before any `/:datasetId/:version/*` route (and before
  * the bare `/:datasetId/:version/*` catch-all near the bottom of this file)
@@ -2243,6 +2250,11 @@ async function pageBundleHandler(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[data] page-bundle assembly crashed dataset=${datasetId}:`, msg);
+    if (isS3ReadRefusal(err))
+      return Response.json(
+        { error: "Failed to retrieve summary" },
+        { status: 503, headers: S3_UNAVAILABLE_HEADERS },
+      );
     return new Response(JSON.stringify({ error: "Failed to build page bundle" }), {
       status: 500,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
@@ -2601,7 +2613,7 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
       archiveKeyResolved = await resolveArchiveKey(s3, datasetId, resolved.version);
     } catch (err) {
       console.error(`[data] archive HEAD failed for ${datasetId} ${resolved.version}:`, err);
-      return c.json({ error: ARCHIVE_CHECK_FAILED_MESSAGE }, 503);
+      return c.json({ error: ARCHIVE_CHECK_FAILED_MESSAGE }, 503, S3_UNAVAILABLE_HEADERS);
     }
     if (!archiveKeyResolved) {
       // Reached only for a WITHIN-policy dataset (the over-policy case

@@ -1238,18 +1238,33 @@ describe("failures never replace a good artifact with a worse one", () => {
     expect(await storeKeys(h.bucket)).toEqual([]);
   });
 
-  // The stand-in models a bucket without the grant, not production, where the Worker holds it (#2993).
-  test("a missing manifest the bucket answers 403 for (no ListBucket) is still manifest_absent (#1507)", async () => {
+  test("a surviving manifest HEAD 403 is retried without a manifest_absent record", async () => {
     const id = nextTestDatasetId();
     seedSynthetic(h, id);
-    h.standin.remove(`/${id}/version/v1.0.0.json`);
-    h.standin.setMissingKeyStatus(403);
+    const path = `/${id}/version/v1.0.0.json`;
+    h.standin.setFixedStatus(path, 403, "HEAD");
     try {
       const result = await run({ only: [id] });
-      expect(result.results[0]).toMatchObject({ outcome: "refused", code: "manifest_absent" });
+      expect(result.results[0]).toMatchObject({
+        outcome: "error",
+        error: expect.stringContaining("HTTP 403"),
+      });
+      expect(
+        h.standin.log.filter((r) => r.path === path).map((r) => [r.method, r.signed, r.status]),
+      ).toEqual([
+        ["HEAD", false, 403],
+        ["HEAD", true, 403],
+      ]);
+      expect(
+        h.db
+          .query("SELECT id FROM audit_log WHERE action = 'neurobagel_refused' AND resource_id = ?")
+          .all(id),
+      ).toEqual([]);
+      expect(await storeKeys(h.bucket)).toEqual([]);
     } finally {
-      h.standin.setMissingKeyStatus(404);
+      h.standin.setFixedStatus(path, null);
     }
+    expect((await run({ only: [id] })).results[0]?.outcome).toBe("written");
   });
 
   test("a 403 whose signed retry cannot be built is an error of the run, not manifest_absent (#1507)", async () => {

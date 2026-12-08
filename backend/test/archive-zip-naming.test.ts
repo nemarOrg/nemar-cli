@@ -30,6 +30,7 @@ import { archiveKey, legacyArchiveKey } from "../src/services/s3";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import { type FixtureServer, startFixtureServer } from "./helpers/fixture-server";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 const DATASET = "nm000132";
 
@@ -93,15 +94,42 @@ function env(): Bindings {
   } as Bindings;
 }
 
-async function getZip(version: string): Promise<Response> {
+async function getZip(version: string, endpoint = s3.url): Promise<Response> {
   return app().request(
     `https://data.nemar.org/${DATASET}/${version}.zip`,
     { redirect: "manual" },
-    env(),
+    { ...env(), S3_ENDPOINT_URL: endpoint },
   );
 }
 
 describe("latest version: new-name-first with pre-#1491 fallback", () => {
+  test("a persistent signed archive HEAD refusal answers 503 without trying the legacy key", async () => {
+    const standin = startS3ManifestStandin();
+    const current = `/${archiveKey(DATASET, "1.0.1")}`;
+    const legacy = `/${legacyArchiveKey(DATASET, "1.0.1")}`;
+    standin.put(legacy, "existing archive");
+    standin.setFixedStatus(current, 403, "HEAD");
+    try {
+      const refused = await getZip("v1.0.1", standin.url);
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("Retry-After")).toBe("30");
+      expect(refused.headers.get("Cache-Control")).toBe("no-store");
+      expect(standin.log.map((r) => [r.method, r.path, r.signed, r.status])).toEqual(
+        Array.from({ length: 4 }, () => ["HEAD", current, true, 403]),
+      );
+
+      standin.setFixedStatus(current, null, "HEAD");
+      const absent = await getZip("v1.0.1", standin.url);
+      expect(absent.status).toBe(302);
+      expect(standin.log.slice(4).map((r) => [r.path, r.status])).toEqual([
+        [current, 404],
+        [legacy, 200],
+      ]);
+    } finally {
+      standin.stop();
+    }
+  });
+
   test("302s to the #1491 key when only the new name exists", async () => {
     s3.files.set(`${DATASET}/archives/${DATASET}_v1.0.1.zip`, new Uint8Array([1]));
     const res = await getZip("v1.0.1");
