@@ -43,6 +43,12 @@ import {
   scanFifHeader,
   stampToIso,
 } from "../shared/readers/fif";
+import {
+  applyPatchRanges,
+  complementEqual,
+  planFifPatch,
+  proveFifPatch,
+} from "../shared/scrub/fif-patch";
 import { screenLocalDataset } from "../src/lib/dataset-screen";
 import { Repo, cleanScratch } from "./helpers/dataset-screen-fixture";
 
@@ -477,6 +483,46 @@ describe("FIF tags after the measurement info", () => {
     expect(cached.tally.bytes).toBeLessThan(300 * 1024);
   });
 
+  test("a uniform run over the tag cap reads complete and its scrub proof passes", async () => {
+    const count = FIF_MAX_TAGS + 1;
+    const buffer = tag(300, T.FLOAT, new Uint8Array(40));
+    const buffers = Array.from({ length: count }, () => buffer);
+    const bytes = fifFile(
+      start(100),
+      start(101),
+      ...subjectBlock(name(403, "Marlow")),
+      end(101),
+      start(102),
+      ...buffers,
+      end(102),
+      end(100),
+    );
+    const path = "sub-07/meg/sub-07_raw.fif";
+    const source = bufferSource(bytes);
+    const limits = FIF_READER.limits;
+    const cached = cachedSource(source, limits);
+    const result = await FIF_READER.scan(cached, path, limits);
+    const plan = await planFifPatch(source, path);
+    const patched = applyPatchRanges(bytes, plan.ranges);
+    const proof = await proveFifPatch(source, bufferSource(patched), path, plan.ranges);
+    expect({ coverage: result.coverage, planIncomplete: plan.incomplete, proof }).toEqual({
+      coverage: "complete",
+      planIncomplete: undefined,
+      proof: { ok: true },
+    });
+    expect(cached.tally.reads).toBeLessThanOrEqual(4);
+    expect(kinds(result.findings)).toEqual(["fif-subject-name/identifier/fif.subject.last_name"]);
+    expect(plan.refused).toBeUndefined();
+    expect(plan.ranges).toHaveLength(1);
+    expect(
+      complementEqual(
+        bytes,
+        patched,
+        plan.ranges.map((r) => ({ offset: r.offset, length: r.bytes.length })),
+      ),
+    ).toBe(true);
+  });
+
   test("a size change mid-run backs off and resumes at the shorter buffer", async () => {
     const limits = { ...FIF_READER.limits, maxReads: 24 };
     const cached = cachedSource(bufferSource(rawRecording(320, 160)), limits);
@@ -498,6 +544,58 @@ describe("FIF tags after the measurement info", () => {
     );
     expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
     expect(await scanBuilt(bytes)).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+  });
+
+  test("a tail that leaves the measurement block open requires back-off", async () => {
+    const limits = { ...FIF_READER.limits, maxReads: 4 };
+    // Drop only the last MEAS end. The preceding RAW_DATA end still matches the stack.
+    const bytes = rawRecording(240).subarray(0, -end(100).length);
+    const cached = cachedSource(bufferSource(bytes), limits);
+    expect(await FIF_READER.scan(cached, "a_raw.fif", limits)).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+    expect(cached.limited).toBe(true);
+    expect(await scanBuilt(bytes)).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+  });
+
+  test("the last predicted buffer's positive next is followed after back-off", async () => {
+    const buffer = tag(300, T.FLOAT, new Uint8Array(1024));
+    const subject = subjectBlock(name(403, "Marlow"));
+    const nop = tag(108, 0, new Uint8Array(0), { next: -1 });
+    const bytes = fifFile(...meas(), buffer, buffer, buffer, ...subject, nop);
+    const target = bytes.length - nop.length;
+    const last = target - subject.reduce((sum, t) => sum + t.length, buffer.length);
+    new DataView(bytes.buffer).setInt32(last + 12, target);
+    expect(await scanBuilt(bytes)).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test("a scrub refuses a range overlapping an inferred buffer header", async () => {
+    const header = fifFile(...meas()).length;
+    const data = new Uint8Array(64);
+    const buffer = tag(300, T.FLOAT, data);
+    const subjectStart = start(106);
+    const subjectPos = header + 16;
+    const nameOffset = subjectPos + subjectStart.length + 16;
+    const subjectEndPos = header + 3 * buffer.length + 16;
+    const back = tag(108, 0, new Uint8Array(0), { next: subjectPos });
+
+    for (const overlap of [0, 1]) {
+      // The last NOP jumps into the first buffer, where a name ends at or in the second
+      // buffer's inferred header. Its own next jumps out again to close the subject.
+      const size = header + buffer.length - nameOffset + overlap;
+      data.set(subjectStart);
+      data.set(
+        tag(403, T.STRING, latin1("Marlow"), { size, next: subjectEndPos }),
+        subjectStart.length,
+      );
+      const bytes = fifFile(...meas(), tag(300, T.FLOAT, data), buffer, buffer, back, end(106));
+      const plan = await planFifPatch(bufferSource(bytes), "sub-07/meg/sub-07_raw.fif");
+      expect(plan.incomplete).toBeUndefined();
+      expect(plan.tags).toHaveLength(1);
+      expect(plan.refused).toBe(overlap ? "fif-range-covers-tag-header" : undefined);
+      expect(plan.ranges).toHaveLength(overlap ? 0 : 1);
+    }
   });
 
   test("a subject after the raw run is screened inside the read budget", async () => {
@@ -640,6 +738,10 @@ describe("FIF tags after the measurement info", () => {
       coverage: "partial",
       incomplete: "person-field-unread",
     });
+    expect(await scanBuilt(gzipSync(brokenChain), "a_raw.fif.gz")).toMatchObject({
+      coverage: "partial",
+      incomplete: "corrupt",
+    });
   });
 
   test("a directory ending before EOF cannot establish coverage", async () => {
@@ -649,6 +751,20 @@ describe("FIF tags after the measurement info", () => {
     expect(await scanBuilt(bytes)).toMatchObject({
       coverage: "partial",
       incomplete: "person-field-unread",
+    });
+  });
+
+  test("a gzip directory must cover the inflated file through EOF", async () => {
+    const complete = withDirectory(meas());
+    const extra = new Uint8Array(Buffer.concat([complete, ...subjectBlock(name(403, "Marlow"))]));
+    // The directory pass and one replay for its metadata fit exactly in this budget.
+    const limits = { ...FIF_READER.limits, maxInflatedBytes: 2 * complete.length };
+    expect(await FIF_READER.scan(bufferSource(gzipSync(complete)), "a_raw.fif.gz", limits)).toEqual(
+      { findings: [], coverage: "complete" },
+    );
+    expect(await scanBuilt(gzipSync(extra), "a_raw.fif.gz")).toMatchObject({
+      coverage: "partial",
+      incomplete: "corrupt",
     });
   });
 

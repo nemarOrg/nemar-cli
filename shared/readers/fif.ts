@@ -5,8 +5,8 @@
  * FIF is a list of tags. Each tag is a 16-byte header (kind, type, size and next, 32-bit
  * big-endian) and `size` bytes of data; blocks open and close with `FIFF_BLOCK_START` and
  * `FIFF_BLOCK_END` tags whose data is the block's kind. The reader uses the tag directory when
- * present and otherwise follows `next` to the end (`next` 0 means the next tag follows). A plain
- * file's directory must account for every byte before the reader uses it. The reader skips signal
+ * present and otherwise follows `next` to the end (`next` 0 means the next tag follows). The
+ * directory must account for every byte before the reader uses it. The reader skips signal
  * payloads by their size or the directory's offsets.
  *
  * For plain files without a usable directory, the reader verifies the last header and tail of a
@@ -18,8 +18,10 @@
  * MNE-Python's `mne/_fiff/constants.py` and `tag.py` describe the tag numbers and layout.
  *
  * A `.fif.gz` file is inflated as a stream (`DecompressionStream`, gzip), only as far as the walk
- * needs, and the bytes it skips are inflated and dropped; its gzip header's `FNAME` and `FCOMMENT`
- * fields are read too. A file split by its writer (`_split-01_meg.fif`, with `FIFF_REF_FILE_NAME`)
+ * needs, and the bytes it skips are inflated and dropped. With a directory, the current pass
+ * continues to EOF to measure the inflated length for the directory check.
+ * The gzip header's `FNAME` and `FCOMMENT` fields are read too.
+ * A file split by its writer (`_split-01_meg.fif`, with `FIFF_REF_FILE_NAME`)
  * carries its own measurement info in each part, so each part is read on its own and a missing
  * part is not a finding.
  *
@@ -48,8 +50,9 @@
  * contact details (an email address or a phone number) is `fif-freetext` (review). A finding
  * carries a fixed field word and a shape, never a value.
  *
- * Bounds: 20,000 tags, blocks nested 32 deep, the registry's byte budget (8 MiB fetched) and its
- * inflation cap (256 MiB per file); past any of them the read is `partial` with what it found.
+ * Bounds: 20,000 walked tags (a uniform raw-buffer run counts once), blocks nested 32 deep,
+ * the registry's byte budget (8 MiB fetched) and its inflation cap (256 MiB per file).
+ * Past any of them the read is `partial` with what it found.
  * Any unread tag may carry a person field, so a bound gives `person-field-unread`.
  * A file that does not start with a FIF file id, a tag that runs past
  * the end of the file or has a negative size, a block that closes with none open, an integer tag
@@ -238,7 +241,7 @@ export interface FifHeader {
 export interface FifRead {
   header: FifHeader;
   incomplete?: ReaderIncompleteReason;
-  /** Tags walked. */
+  /** Tags walked, counting each uniform raw-buffer run once. */
   tags: number;
   /** Whether the measurement info block closed. */
   measInfoClosed: boolean;
@@ -263,10 +266,12 @@ export interface FifRead {
    */
   located: FifLocatedTag[];
   /**
-   * Tag header positions, including the file id and inferred buffer headers, in walk order.
-   * A scrub refuses a range that would overwrite one (`shared/scrub/fif-patch.ts`).
+   * Walked tag header positions, including the file id.
+   * A scrub refuses a range that would overwrite a walked or inferred header.
    */
   tagPositions: number[];
+  /** Inferred buffer headers, stored without expanding every position. */
+  inferredTagRuns: Array<{ start: number; stride: number; count: number }>;
 }
 
 /** One subject-block tag the identifier rules read, where its data lies, and what it holds. */
@@ -441,6 +446,15 @@ class InflatedBytes implements FifBytes {
     return this.consume(n, true);
   }
 
+  /** Drain the current pass to EOF within the inflation cap and return its uncompressed size. */
+  async finishSize(): Promise<number> {
+    while (!this.done) {
+      this.consume(this.bufferedBytes, false);
+      await this.fill(1);
+    }
+    return this.pos;
+  }
+
   async close(): Promise<void> {
     try {
       await this.reader.cancel();
@@ -567,15 +581,14 @@ async function readDirectory(bytes: FifBytes, pos: number, maxTags: number) {
     throw new FifProblem("corrupt");
   }
   const entries = [...directoryTags(view(await dataAt(bytes, pos, tag.size)))];
-  if (size !== undefined) {
-    const ordered = [...entries, { pos, tag }].sort((a, b) => a.pos - b.pos);
-    let end = 0;
-    for (const entry of ordered) {
-      if (entry.pos !== end || entry.tag.size < 0) throw new FifProblem("corrupt");
-      end = entry.pos + TAG_HEADER_BYTES + entry.tag.size;
-    }
-    if (end !== size) throw new FifProblem("corrupt");
+  const ordered = [...entries, { pos, tag }].sort((a, b) => a.pos - b.pos);
+  let end = 0;
+  for (const entry of ordered) {
+    if (entry.pos !== end || entry.tag.size < 0) throw new FifProblem("corrupt");
+    end = entry.pos + TAG_HEADER_BYTES + entry.tag.size;
   }
+  const fileSize = bytes instanceof InflatedBytes ? await bytes.finishSize() : size;
+  if (end !== fileSize) throw new FifProblem("corrupt");
   return entries.filter(({ pos, tag }) => pos !== 0 || tag.kind !== FIFF.FILE_ID);
 }
 
@@ -659,6 +672,7 @@ interface WalkState {
   dataBeforeMeasInfo: boolean;
   jumped: boolean;
   directoryRejected: boolean;
+  inferredTagRuns: FifRead["inferredTagRuns"];
 }
 
 /** Use directory entries in block order; otherwise follow the tag headers and their links. */
@@ -692,9 +706,10 @@ async function* fileTags(
     const size: number | undefined = bytes.size;
     if (size !== undefined && tag.kind === FIFF.DATA_BUFFER && tag.next === 0 && tag.size > 0) {
       const last = await lastUniformBuffer(bytes, size, pos, tag, stack, bounds.maxDepth);
-      while (pos < last) {
-        pos += TAG_HEADER_BYTES + tag.size;
-        yield { pos, tag, listed: false };
+      if (last > pos) {
+        const stride = TAG_HEADER_BYTES + tag.size;
+        state.inferredTagRuns.push({ start: pos + stride, stride, count: (last - pos) / stride });
+        pos = last;
       }
     }
     const end: number = pos + TAG_HEADER_BYTES + tag.size;
@@ -829,6 +844,7 @@ export async function readFif(
     dataBeforeMeasInfo: false,
     jumped: false,
     directoryRejected: false,
+    inferredTagRuns: [],
   };
   let header = emptyHeader(null);
   let inflated: InflatedBytes | null = null;
