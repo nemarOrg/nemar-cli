@@ -153,7 +153,7 @@ describe("parseScreenReport: what passes", () => {
     ).toEqual(kinds as never);
   });
 
-  test("FIF annotation names are reported as review findings with their own copy", () => {
+  test("FIF annotation names and free text are reported as review findings with their own copy", () => {
     const parsed = parseScreenReport(
       report({
         version: 2,
@@ -165,7 +165,7 @@ describe("parseScreenReport: what passes", () => {
           },
           readers: { edf: "1", fif: "2" },
           companion_missing: 0,
-          findings_by_kind: { "fif-annotation-name": 1 },
+          findings_by_kind: { "fif-annotation-name": 1, "fif-freetext": 1 },
           edf_bdf_files_by_kind: {},
           edf_bdf_files_flagged: 0,
           unscreened_formats: {},
@@ -176,7 +176,11 @@ describe("parseScreenReport: what passes", () => {
     expect(stateOf(parsed)).toBe("review");
     const text = describeScreen("review", parsed).lines.join("\n");
     expect(text).toContain("An annotation description of a FIF file looks like a person's name.");
+    expect(text).toContain("If a description contains a person's name, remove it");
     expect(text).toContain("#kind-fif-annotation-name");
+    expect(text).toContain("the file name or comment in its gzip header");
+    expect(text).toContain("If the field also contains a person's name, remove it too.");
+    expect(text).toContain("#kind-fif-freetext");
   });
 });
 
