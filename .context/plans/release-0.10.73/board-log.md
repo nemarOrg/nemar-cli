@@ -23,6 +23,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T17:10-08:00 | D5 r1: accept conditional-GET freshness and route path; HEAD build not adopted; build runs under waitUntil with a join deadline; PUT 5xx=503 full-list-store-failed, 4xx=500 full-list-store-refused; unordered/bad=500 full-list-refused | lead |  |
 | 2026-12-07T18:15-08:00 | GATE: #520 Fixes stands (narrowed to the cache header in its 2026-12-07 comment); #2839 becomes Refs and closes by hand when docs#173 merges; all Fixes close by hand at release (dev is not default) | lead |  |
 | 2026-12-07T19:54-08:00 | Merge #2992 into dev with a merge commit | owner |  |
+| 2026-12-07T20:49-08:00 | Prepare the 0.10.73 release now (main...dev review, release PR, ordered owner steps) | owner |  |
+| 2026-12-07T20:50-08:00 | Q1 moot: read-only IAM check 2026-12-07 shows nemar-worker-prod already has s3:ListBucket on arn:aws:s3:::nemar (inline BucketLevel; simulate-principal-policy allowed; bucket policy has no Deny); no IAM change. Records claiming the Worker lacks ListBucket are wrong | lead |  |
 
 ## Log
 

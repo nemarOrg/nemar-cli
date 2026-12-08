@@ -78,7 +78,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| Q1 | - | Grant the Worker IAM users s3:ListBucket limited to the prefix <id>/version/ (ADR 0141), so a missing manifest answers 404 and a 403 can then mean a real credentials failure (503)? | Yes, prefix-limited list (Recommended) / No, keep 403 as absent | none | 2026-12-10T17:00 | open |  |
+| Q1 | - | Grant the Worker IAM users s3:ListBucket limited to the prefix <id>/version/ (ADR 0141), so a missing manifest answers 404 and a 403 can then mean a real credentials failure (503)? | Yes, prefix-limited list (Recommended) / No, keep 403 as absent | none | 2026-12-10T17:00 | closed | Draft it for me: exact IAM statement plus read-only before/after check; owner applies; no code change in 0.10.73 (owner, 2026-12-07T20:49-08:00) |
 | Q2 | - | Merge epic PR #2992 (0.10.73 close-out) into dev with a merge commit? Full CI green at 91448f1ec, seam review fixed. | Merge now (Recommended) / Hold | none | 2026-12-08T17:00 | closed | Merge now (owner, 2026-12-07T19:54-08:00) |
 
 ## Proposals
