@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 11 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 20 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -60,15 +60,15 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| K1 | [#2997 doi enrich -y](cards/K1.md) |  | implement |  | codex | review |  | 2999 | r1 code+tests+errors: 0 crit/imp, 2 sugg fixing | 2026-12-07T23:22 | 3h | Codex fix pass running |
-| K2 | [#2987 preflight Range/If-Range](cards/K2.md) |  | implement |  |  | todo |  |  |  |  | 3h | dispatch |
+| K1 | [#2997 doi enrich -y](cards/K1.md) |  | implement |  | codex | done |  | 2999 | r1 code+tests+errors: 0 crit/imp, 2 sugg fixed (9d6abde6); no r2 (fixes not substantial, diff verified) | 2026-12-07T23:22 | 3h | merged 0ad455a7 into epic |
+| K2 | [#2987 preflight Range/If-Range](cards/K2.md) |  | implement |  | codex | review |  | 3004 |  | 2026-12-08T00:20 | 3h | r1 review running (code+tests+errors) |
 | K3 | [#2990 Miniflare starts](cards/K3.md) |  | implement |  |  | todo |  |  |  |  | 4h | dispatch |
 | K4 | [#2996 integration-dev shards](cards/K4.md) |  | implement |  |  | todo |  |  |  |  | 3h | dispatch |
 | K5 | [#2776 daily tick summary](cards/K5.md) |  | hard |  | codex | dropped |  |  |  | 2026-12-07T23:21 | 5h | stopped at diagnosis; prod read: 2026-12-08 daily row finished (650 calls/1,522 stmts); #2776 commented, closes after 3 finished dailies |
-| K7 | [#2993 S3 403 is a refusal](cards/K7.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:20 | 1d | worker running (Sol xhigh) |
-| K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | codex | review |  | 3000 |  | 2026-12-07T23:21 | 6h | r1 panel running (code+types+errors; tests) |
-| R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  |  | todo |  |  |  |  | 6h | dispatch |
-| R2 | [#2828 unknown keys](cards/R2.md) |  | implement |  | codex | active |  |  |  | 2026-12-07T23:40 | 4h | worker running (Sol medium) |
+| K7 | [#2993 S3 403 is a refusal](cards/K7.md) |  | hard |  | codex | review |  | 3003 | r1 panel code+errors+comments, tests: 6 important 5 sugg, all accepted (K7f) | 2026-12-07T23:20 | 1d | fix pass queued for next codex slot; r2 delta after |
+| K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | codex | review |  | 3000 | r1 panel code+types+errors, tests: 4 important 8 sugg; all accepted, lead rulings | 2026-12-07T23:21 | 6h | Codex fix pass (Sol xhigh); r2 delta after |
+| R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  | codex | active |  |  |  | 2026-12-08T00:05 | 6h | stopped at reader boundary; continuation with lead ruling (Sol xhigh) |
+| R2 | [#2828 unknown keys](cards/R2.md) |  | implement |  | codex | review |  | 3002 | r1 code+tests+errors+comments: 3 important 2 sugg, all accepted | 2026-12-07T23:40 | 4h | fix pass running (Sol medium); r2 delta after |
 | R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:58 | 6h | worker running (Sol xhigh) |
 | K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  |  | todo | K1 |  |  |  | 2h | dispatch |
 | K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  |  | todo | K7 |  |  |  | 1d | dispatch |
@@ -96,10 +96,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
-| codex-K7 | implementer | codex | gpt-6.2-sol xhigh | K7 | 2026-12-07T23:21 | running (bfabqoqzg) |
+| codex-K7 | implementer | codex | gpt-6.2-sol xhigh | K7 | 2026-12-07T23:21 | done (PR #3003 bf79eb3a) |
 | codex-K10 | implementer | codex | gpt-6.2-sol xhigh | K10 | 2026-12-07T23:21 | done (PR #3000 f5fcf284) |
 | codex-K5 | implementer | codex | gpt-6.2-sol xhigh | K5 | 2026-12-07T23:21 | done (no PR, diagnosis) |
 | codex-K1 | implementer | codex | gpt-6.2-sol medium | K1 | 2026-12-07T23:21 | done (PR #2999 a9120680) |
 | review-K1 | reviewer | - | opus medium | K1 | 2026-12-07T23:40 | done |
-| codex-R2 | implementer | codex | gpt-6.2-sol medium | R2 | 2026-12-07T23:40 | running |
+| codex-R2 | implementer | codex | gpt-6.2-sol medium | R2 | 2026-12-07T23:40 | done (PR #3002 53a0267e) |
 | codex-R3 | implementer | codex | gpt-6.2-sol xhigh | R3 | 2026-12-07T23:58 | running |
+| codex-R1 | implementer | codex | gpt-6.2-sol medium | R1 | 2026-12-08T00:05 | running |
+| codex-K2 | implementer | codex | gpt-6.2-sol medium | K2 | 2026-12-08T00:20 | done (PR #3004 17868db2) |
