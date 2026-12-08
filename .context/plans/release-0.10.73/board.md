@@ -72,13 +72,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | done | - | 2772 | r1 code+errors+comments, tests: 0 crit/imp, 6 suggestions fixed (3e9eefb3c); no r2 (small fixes) | 2026-12-07T14:15 | 2h | - |
 | DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | done | D2,D3,D4,D5,M1 | docs#173 | r1 comments+code: 1 Important + 8 suggestions fixed (2600363); merges with the release | 2026-12-07T18:00 | 3h | docs#173 open, green at 2600363; merges with the release |
 | T3 | [Lifecycle helper, remaining suites 2859](cards/T3.md) | - | simple | none | claude-worker | done | T2,E1 | 2988 | r1 panel: 2 Important + 9 suggestions fixed, renames not adopted, #2990 filed; r2 delta: 2 suggestions fixed (5082f095d) | 2026-12-07T16:40 | 5h | after T2 and E1 |
-| GATE | [Seam review, epic to dev](cards/GATE.md) | - | hard | none | claude-worker | review | D1,D2,D3,D4,D5,M1,P1,T1,T2,T3,DOC | 2992 | seam r1: 1 Important + 5 suggestions fixed (ADR 0151 amended, ADR 0172 new, CLI 503 message); verified by manager at 91448f1ec | 2026-12-07T18:40 | 4h | lead merges |
+| GATE | [Seam review, epic to dev](cards/GATE.md) | - | hard | none | claude-worker | owner | D1,D2,D3,D4,D5,M1,P1,T1,T2,T3,DOC | 2992 | seam r1: 1 Important + 5 suggestions fixed (ADR 0151 amended, ADR 0172 new, CLI 503 message); verified by manager at 91448f1ec | 2026-12-07T18:40 | 4h | lead merges |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
 | Q1 | - | Grant the Worker IAM users s3:ListBucket limited to the prefix <id>/version/ (ADR 0141), so a missing manifest answers 404 and a 403 can then mean a real credentials failure (503)? | Yes, prefix-limited list (Recommended) / No, keep 403 as absent | none | 2026-12-10T17:00 | open |  |
+| Q2 | - | Merge epic PR #2992 (0.10.73 close-out) into dev with a merge commit? Full CI green at 91448f1ec, seam review fixed. | Merge now (Recommended) / Hold | none | 2026-12-08T17:00 | open |  |
 
 ## Proposals
 

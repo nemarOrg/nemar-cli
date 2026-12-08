@@ -103,3 +103,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T18:33-08:00 | GATE seam fixes at 91448f1ec (ADR tests pass); full CI watch btyl0ui34; lead merges to dev on green |
 | 2026-12-07T18:47-08:00 | Tick: #2992 full CI running at 91448f1ec |
 | 2026-12-07T18:49-08:00 | #2992 CI: 56 pass, unit-pure shard 1/6 failed at compute-derivatives.test.ts:3788 (errored=1 in the 1,500-file storing tick; the stand-in-drop flake class of #2898); one rerun started |
+| 2026-12-07T19:01-08:00 | #2992 green at 91448f1ec after one rerun of unit-pure shard 1/6 (58 pass); epic->dev waits for the owner's approval (.rules/git.md) |
