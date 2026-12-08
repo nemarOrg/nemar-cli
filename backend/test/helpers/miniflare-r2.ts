@@ -14,9 +14,13 @@ export type MiniflareR2 = Awaited<ReturnType<Miniflare["getR2Bucket"]>>;
 /**
  * The file's Miniflare R2 with the named buckets, kept by `keepMiniflareForFile`. Read a bucket with
  * `get` in a `beforeEach` or in the test, never once in `beforeAll`. A replacement instance has every
- * bucket empty, which each test starts from anyway.
+ * bucket empty, which each test starts from anyway. It throws, before it registers any hook, when it is
+ * given no names: the probe checks the first bucket, so with none a dead instance would go unprobed.
  */
 export function r2ForFile(...names: string[]): { get(name: string): MiniflareR2 } {
+  if (names.length === 0) {
+    throw new Error("r2ForFile needs at least one bucket name; with none, nothing is probed");
+  }
   const kept = keepMiniflareForFile({
     start: () =>
       startMiniflare(
