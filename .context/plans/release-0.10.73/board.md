@@ -71,7 +71,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | T2 | [Lifecycle helper, MeSH and neurobagel 2859](cards/T2.md) | - | simple | none | claude-worker | done | T1 | 2984 | r1 code+tests: 1 Important (reset budgets) fixed, extended to compute resets (222a7bedc); verified by manager, 385 pass under guard | 2026-12-07T15:15 | 4h | after T1 (guard allowlist) |
 | E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | done | - | 2772 | r1 code+errors+comments, tests: 0 crit/imp, 6 suggestions fixed (3e9eefb3c); no r2 (small fixes) | 2026-12-07T14:15 | 2h | - |
 | DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | todo | D2,D3,D4,D5,M1 | - | - | - | 3h | docs repo; merges with release |
-| T3 | [Lifecycle helper, remaining suites 2859](cards/T3.md) | - | simple | none | claude-worker | review | T2,E1 | 2988 | - | 2026-12-07T16:40 | 5h | after T2 and E1 |
+| T3 | [Lifecycle helper, remaining suites 2859](cards/T3.md) | - | simple | none | claude-worker | review | T2,E1 | 2988 | r1 code+errors, tests+comments: 2 Important + 9 suggestions fixed, 1 not adopted (renames), 1 filed #2990; r2 delta: 2 suggestions being fixed | 2026-12-07T16:40 | 5h | after T2 and E1 |
 | GATE | [Seam review, epic to dev](cards/GATE.md) | - | hard | none | claude-worker | todo | D1,D2,D3,D4,D5,M1,P1,T1,T2,T3,DOC | - | - | - | 4h | lead merges |
 
 ## Questions
