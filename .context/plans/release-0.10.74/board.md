@@ -1,0 +1,98 @@
+# 0.10.74 close-out
+
+<!--
+manager-loop board: state only, history goes to the -log file beside it, specs to the plan and cards.
+Write through the helper (manager_board.py set, tick, ask, propose, spend) and run `check` after any hand edit.
+The owner owns Parity, Slots, and Budget limits: the manager proposes changes there, never makes them.
+These are the defaults; the owner's approval of the plan accepts them.
+Step states: outline (not dispatchable), todo, active, review, blocked, owner (waits on the owner), done, dropped.
+In Steps and Questions, the first column holds each row's identifier (ID); in Steps, PR holds the pull request (PR) number.
+-->
+
+## Now
+
+| Key | Value |
+|---|---|
+| Plan | plan.md |
+| Repo | nemarOrg/nemar-cli |
+| Integration branch | feature/issue-2998-epic-0.10.74-closeout |
+| Manager id | mba-claude-opus |
+| State | running |
+| Cadence | 30m with workers running, 60m waiting on people |
+| Last tick | 2026-12-07T23:18-08:00 |
+| Next tick | 2026-12-07T23:48-08:00 |
+| Stop when | every step done, or all remaining work waits on the owner |
+| Created | 2026-12-07T23:17-08:00 |
+
+## Parity
+
+| Tier | Claude | Codex | Copilot | Notes |
+|---|---|---|---|---|
+| simple | Haiku max | gpt-6-luna max | fastest coding model | brute-force, fully specified cards |
+| implement | Opus medium | gpt-6.2-sol medium | balanced coding model | straightforward cards from a detailed plan, including computer use |
+| hard | Opus high | gpt-6.2-sol xhigh | strong reasoning model | protocol, concurrency, security, contract work |
+| lead | Opus xhigh | gpt-6.2-sol xhigh | strongest model | manager, planning, design, first-level advice |
+| frontier | Fable xhigh | gpt-6.2-astra xhigh | frontier model the owner names | only when the owner asks, for long-horizon planning, or a frontier trigger the plan lists |
+| reviewer | Opus medium | gpt-6.2-sol medium | strong reasoning model | a different model family from the implementer when possible |
+
+## Slots
+
+| Slot | Platform | Tiers | Max | Can | Notes |
+|---|---|---|---|---|---|
+| claude-worker | Claude | simple, implement, hard | 0 | gui, browser | owner 2026-12-07: no Claude implementers; reviews run outside slots on Opus medium |
+| claude-opus | Claude | lead | 1 | gui, browser | |
+| codex | Codex | simple, implement, hard, lead | 4 |  | owner 2026-12-07: implementers on Codex as much as possible; Sol medium (implement), Sol high (hard) |
+
+## Budget
+
+| Item | Limit | Used | Resets | Notes |
+|---|---|---|---|---|
+| Agents today | 40 | 4 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
+| Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
+
+## Waves
+
+| Wave | Goal | Agents | State | Exit gate |
+|---|---|---|---|---|
+
+## Steps
+
+| ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| K1 | [#2997 doi enrich -y](cards/K1.md) |  | implement |  | codex | active |  |  |  | 2026-12-07T23:22 | 3h | worker running (Sol medium) |
+| K2 | [#2987 preflight Range/If-Range](cards/K2.md) |  | implement |  |  | todo |  |  |  |  | 3h | dispatch |
+| K3 | [#2990 Miniflare starts](cards/K3.md) |  | implement |  |  | todo |  |  |  |  | 4h | dispatch |
+| K4 | [#2996 integration-dev shards](cards/K4.md) |  | implement |  |  | todo |  |  |  |  | 3h | dispatch |
+| K5 | [#2776 daily tick summary](cards/K5.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:21 | 5h | worker running (Sol xhigh) |
+| K7 | [#2993 S3 403 is a refusal](cards/K7.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:20 | 1d | worker running (Sol xhigh) |
+| K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | codex | active |  |  |  | 2026-12-07T23:21 | 6h | worker running (Sol xhigh) |
+| R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  |  | todo |  |  |  |  | 6h | dispatch |
+| R2 | [#2828 unknown keys](cards/R2.md) |  | implement |  |  | todo |  |  |  |  | 4h | dispatch |
+| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  |  | todo |  |  |  |  | 6h | dispatch |
+| K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  |  | todo | K1 |  |  |  | 2h | dispatch |
+| K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  |  | todo | K7 |  |  |  | 1d | dispatch |
+| K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  |  | todo | K6 |  |  |  | 1d | dispatch |
+| R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  |  | todo | R1,R2,R3 |  |  |  | 6h | dispatch |
+| R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  |  | todo | R3 |  |  |  | 1d | dispatch |
+| H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  |  | todo | K9 |  |  |  | 3h | dispatch |
+| H2 | db-backup heartbeat source |  | implement |  |  | owner |  |  |  |  | 2h | O5: owner confirms App Actions read |
+| WEB | [the dataset page states availability up front (website#646)](cards/WEB.md) |  | implement |  |  | todo | K10 |  |  |  | 1d | dispatch |
+| GATE | Seam review, epic to dev |  | lead |  |  | outline | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,R1,R2,R3,R4,R5,H1 |  |  |  | 1d | after all code steps |
+
+## Questions
+
+| ID | Step | Question | Options | Default | Needed by | State | Answer |
+|---|---|---|---|---|---|---|---|
+| O5 | - | Does the nemarOrg App installation have Actions: read on nemarOrg/nemar-db-backup? (QB2 (a); H2 waits) | Yes (Recommended) / No: grant it / No: use (b) | none | 2026-12-10T17:00 | open |  |
+| O6 | - | #2720: readers shipped in 0.10.71 (#2721); defacing check and all-of-OpenNeuro scope did not. Move to a later milestone? | Move to 0.10.80+ (Recommended) / Keep in 0.10.74 | none | 2026-12-09T17:00 | open |  |
+
+## Proposals
+
+| ID | Time | Proposal | Why | State |
+|---|---|---|---|---|
+
+## Agents
+
+| Agent | Role | Slot | Model | Step | Started | State |
+|---|---|---|---|---|---|---|
