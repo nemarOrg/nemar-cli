@@ -19,7 +19,7 @@
  * - `nirx-freetext` (review) and `local-user-path`: an email address, a phone number or a
  *   home-directory path in a contact or notes field (`Contact Information`, `Notes`, and
  *   NIRSport2's `experiment_subject_contact_info` and `experiment_remarks`).
- *   Unknown header fields also report a name-like value as `nirx-freetext`.
+ *   Unknown header keys, values and free-text lines can also report a name as `nirx-freetext`.
  * - `nirx-header-date` (a date kind, ADR 0090): the header's acquisition `Date=`, unless it is
  *   empty or a year-only date. A date in a layout the scanner cannot parse is reported too: the
  *   field holds nothing but the acquisition date.
@@ -32,7 +32,7 @@
  * A file with the extension that does not start like a NIRx text header (an Analyze `.hdr` of an
  * MRI, a Windows driver `.inf`) is `not-applicable`: counted as unscreened, never `unchecked`.
  *
- * Coverage: a file past 1 MiB, or an unknown header value or subject-block value (a
+ * Coverage: a file past 1 MiB, or unknown header metadata or a subject-block value (a
  * name, a birth date, contact or notes text) past the free-text rules' 4,096 characters is
  * `partial` (`person-field-unread`), which no acknowledgment credits (ADR 0157); a date or file
  * name past that bound is `partial` (`limit`). A file without its own section is `partial`
@@ -83,6 +83,7 @@ export const NIRX_SECTIONS = [
   "DarkNoise",
   "ChannelsDistance",
 ] as const;
+const KNOWN_SECTIONS = new Set(NIRX_SECTIONS.map((name) => name.toLowerCase()));
 
 const HDR = ".hdr";
 const INF = ".inf";
@@ -371,9 +372,11 @@ export function scanNirxText(
     const { finding, cut: unknownCut } = unknownIniNames(
       sections,
       (section, key) =>
-        (HEADER_KEYS.get(section)?.has(key.toLowerCase()) ?? false) ||
-        (section === "experimentnotes" && isSubjectBlockKey(key)),
-      nameIsNameLike,
+        key === undefined
+          ? KNOWN_SECTIONS.has(section)
+          : (HEADER_KEYS.get(section)?.has(key.toLowerCase()) ?? false) ||
+            (section === "experimentnotes" && isSubjectBlockKey(key)),
+      NIRX_WORDS,
       "nirx-freetext",
     );
     personCut ||= unknownCut;

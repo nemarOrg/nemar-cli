@@ -8,7 +8,14 @@
  */
 
 import type { CompanionCheck, RangeSource } from "../identifier-readers";
-import { type Finding, type FindingKind, scanTextForLocalPaths, shapeOf } from "../identifier-scan";
+import {
+  type Finding,
+  type FindingKind,
+  isNameLike,
+  scanTextForLocalPaths,
+  shapeOf,
+} from "../identifier-scan";
+import { isPersonField } from "./person-fields";
 
 /** A text header is read whole up to this many bytes; past it the read is `partial` (`limit`). */
 export const TEXT_HEADER_MAX_BYTES = 1024 * 1024;
@@ -160,6 +167,7 @@ export interface IniEntry {
 
 /** A section: its `key=value` entries in order, and every raw line (for free-text sections). */
 export interface IniSection {
+  name: string;
   entries: IniEntry[];
   lines: string[];
 }
@@ -183,14 +191,15 @@ export function iniEntry(raw: string): IniEntry | undefined {
  */
 export function parseIni(text: string): Map<string, IniSection> {
   const sections = new Map<string, IniSection>();
-  let current: IniSection = { entries: [], lines: [] };
+  let current: IniSection = { name: "", entries: [], lines: [] };
   sections.set("", current);
   for (const raw of text.split(/\r\n|\r|\n/)) {
     const header = /^\s*\[([^\]]*)\]\s*$/.exec(raw);
     if (header) {
-      const name = (header[1] as string).trim().toLowerCase();
-      current = sections.get(name) ?? { entries: [], lines: [] };
-      sections.set(name, current);
+      const name = (header[1] as string).trim();
+      const key = name.toLowerCase();
+      current = sections.get(key) ?? { name, entries: [], lines: [] };
+      sections.set(key, current);
       continue;
     }
     current.lines.push(raw);
@@ -288,24 +297,113 @@ export function capText(value: string): { text: string; cut: boolean } {
     : { text: value, cut: false };
 }
 
-/** Screen values outside the format's known section/key pairs. Keep one shaped finding, and
- * check every value's length so a truncated field still makes the read partial. */
+const HEADER_WORDS = new Set([
+  "v",
+  "volt",
+  "volts",
+  "microvolt",
+  "microvolts",
+  "millivolt",
+  "millivolts",
+  "nanovolt",
+  "nanovolts",
+  "µv",
+  "uv",
+  "mv",
+  "nv",
+  "hz",
+  "khz",
+  "ms",
+  "µs",
+  "us",
+  "lowpass",
+  "highpass",
+  "bandpass",
+  "bandstop",
+  "butterworth",
+  "notch",
+  "bessel",
+  "chebyshev",
+  "yes",
+  "no",
+  "on",
+  "off",
+  "true",
+  "false",
+  "enabled",
+  "disabled",
+  "continuous",
+  "segmented",
+  "epoched",
+  "triggered",
+  "standard",
+  "automatic",
+  "manual",
+]);
+const NAME_WORD = /^\p{Lu}[\p{Ll}\p{M}'’-]*[\p{Ll}\p{M}]$/u;
+const PERSON_VALUE_WORD = /^\p{L}[\p{L}\p{M}'’-]*[\p{L}\p{M}]$/u;
+const FIELD_KEY = /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u;
+const FIELD_SECTION = /^[\p{L}\p{N}_ .-]{1,64}$/u;
+
+function isHeaderPersonKey(key: string): boolean {
+  return isPersonField(key, { bareName: "person" });
+}
+
+/** Require consecutive capitalized words, or one following a person key. */
+function headerTextHasName(
+  text: string,
+  exempt: ReadonlySet<string>,
+  afterPersonKey: boolean,
+): boolean {
+  let previousName = false;
+  let personKey = afterPersonKey;
+  for (const token of text.split(/\s+/)) {
+    if (token === "") continue;
+    const word = token.replace(/^[^\p{L}]+|[^\p{L}\p{M}]+$/gu, "");
+    const nameLike =
+      !/[\p{N}\\/]/u.test(token) &&
+      (personKey ? PERSON_VALUE_WORD : NAME_WORD).test(word) &&
+      !HEADER_WORDS.has(word.toLowerCase()) &&
+      !exempt.has(word.toLowerCase()) &&
+      isNameLike(word);
+    if (nameLike && (previousName || personKey)) return true;
+    previousName = nameLike;
+    personKey = /^\p{L}+:?$/u.test(token) && isHeaderPersonKey(word);
+  }
+  return false;
+}
+
+/** Screen unknown keys and values, plus non-entry lines in unknown sections. Keep one shaped
+ * finding and check every candidate's length so truncated text still makes the read partial. */
 export function unknownIniNames(
   sections: ReadonlyMap<string, IniSection>,
-  isKnown: (section: string, key: string) => boolean,
-  hasName: (text: string) => boolean,
+  isKnown: (section: string, key?: string) => boolean,
+  exempt: ReadonlySet<string>,
   kind: FindingKind,
 ): { finding: Finding | undefined; cut: boolean } {
   let finding: Finding | undefined;
   let cut = false;
-  for (const [section, { entries }] of sections) {
-    for (const { key, value } of entries) {
-      if (isKnown(section, key)) continue;
-      const capped = capText(value);
-      cut ||= capped.cut;
-      if (!finding && hasName(capped.text)) {
-        finding = { kind, severity: "review", field: "Header text", shape: shapeOf(capped.text) };
+  const screen = (raw: string, field: string, personKey = false) => {
+    const capped = capText(raw);
+    cut ||= capped.cut;
+    if (!finding && headerTextHasName(capped.text, exempt, personKey)) {
+      finding = { kind, severity: "review", field, shape: shapeOf(capped.text) };
+    }
+  };
+  for (const [section, { name, lines }] of sections) {
+    const location = FIELD_SECTION.test(name) ? `[${name}]` : "";
+    const knownSection = section === "" || isKnown(section);
+    for (const line of lines) {
+      const entry = iniEntry(line);
+      if (!entry) {
+        if (!knownSection) screen(line, location || "Header text");
+        continue;
       }
+      const { key, value } = entry;
+      if (isKnown(section, key)) continue;
+      const field = [location, FIELD_KEY.test(key) ? key : ""].filter(Boolean).join(" ");
+      screen(key, location || "Header text");
+      screen(value, field || "Header text", isHeaderPersonKey(key));
     }
   }
   return { finding, cut };

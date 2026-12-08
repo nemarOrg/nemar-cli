@@ -237,6 +237,15 @@ describe("DataFile and MarkerFile name the companion beside the header (a note, 
 });
 
 describe("BrainVision names in extra metadata", () => {
+  test("name finding copy covers headers and marker files", () => {
+    const { statement, remedy } = KIND_COPY["brainvision-comment-name"];
+    expect(statement).toContain("section or field");
+    for (const copy of [statement, remedy]) {
+      expect(copy).toContain(".vhdr");
+      expect(copy).toContain(".vmrk");
+    }
+  });
+
   test("known segmentation keys keep their existing handling", async () => {
     const edited = text("test.vhdr").replace(
       "[Common Infos]",
@@ -249,16 +258,54 @@ describe("BrainVision names in extra metadata", () => {
     "screens unknown keys and sections in %s",
     async (path) => {
       const base = text(path);
-      for (const edited of [
-        base.replace("[Common Infos]", "[Common Infos]\nExtraField=Quintavius Hollberry"),
-        `${base}\n[Extra Metadata]\nDataFile=Quintavius Hollberry\n`,
+      for (const [edited, field] of [
+        [
+          base.replace("[Common Infos]", "[Common Infos]\nExtraField=Quintavius Hollberry"),
+          "[Common Infos] ExtraField",
+        ],
+        [`${base}\n[Extra Metadata]\nDataFile=Quintavius Hollberry\n`, "[Extra Metadata] DataFile"],
+        [`${base}\n[Extra]\nOperator=Quintavius\n`, "[Extra] Operator"],
+        [`${base}\n[Extra]\nOperator(local)=Quintavius\n`, "[Extra]"],
       ]) {
         const result = await scan(encode(edited), path);
         expect(result.coverage).toBe("complete");
         expect(result.findings).toMatchObject([
-          { kind: "brainvision-comment-name", severity: "review", field: "Header text" },
+          { kind: "brainvision-comment-name", severity: "review", field },
         ]);
       }
+    },
+  );
+
+  test.each(["Recorded by Quintavius Hollberry", "Quintavius Hollberry=1"])(
+    "screens extra header lines and keys: %s",
+    async (line) => {
+      const edited = `${text("test.vhdr")}\n[Extra]\n${line}\n`;
+      expect(await scan(encode(edited), "test.vhdr")).toMatchObject({
+        findings: [{ kind: "brainvision-comment-name", field: "[Extra]" }],
+        coverage: "complete",
+      });
+    },
+  );
+
+  test("technical BrainVision values under unknown keys pass", async () => {
+    const edited = text("test.vhdr").replace(
+      "[Common Infos]",
+      "[Common Infos]\nUnits=microvolts\nMontage=Standard\nFilter=Lowpass Butterworth\nAmplifier=actiCHamp Plus",
+    );
+    expect(await scan(encode(edited), "test.vhdr")).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test.each([
+    ["test.vhdr", "Channel User Infos", "Ch1"],
+    ["testv2.vmrk", "Marker User Infos", "Mk1"],
+  ])(
+    "numbered user-info keys in %s keep their format-specific handling",
+    async (path, section, key) => {
+      const edited = `${text(path)}\n[${section}]\n${key}=Frontal Cortex\n`;
+      expect(await scan(encode(edited), path)).toMatchObject({
+        findings: [],
+        coverage: "complete",
+      });
     },
   );
 
@@ -276,16 +323,31 @@ describe("BrainVision names in extra metadata", () => {
     ]);
   });
 
-  test("screens values rather than key labels in marker file comments", async () => {
-    const base = text("testv2.vmrk");
-    const neutral = `${base}\n[Comment]\nCustomLabel=none\n`;
-    expect(kinds(await scan(encode(neutral), "testv2.vmrk"))).toEqual([]);
-    const edited = `${neutral}Field1=Quintavius\n`;
-    expect(await scan(encode(edited), "testv2.vmrk")).toMatchObject({
-      findings: [{ kind: "brainvision-comment-name", field: "Comment" }],
-      coverage: "complete",
-    });
-  });
+  test.each(["Field1=Quintavius", "Quintavius Hollberry=1"])(
+    "screens both sides of an equals sign in marker comments: %s",
+    async (line) => {
+      const edited = `${text("testv2.vmrk")}\n[Comment]\nField1=none\n${line}\n`;
+      expect(await scan(encode(edited), "testv2.vmrk")).toMatchObject({
+        findings: [{ kind: "brainvision-comment-name", field: "Comment" }],
+        coverage: "complete",
+      });
+    },
+  );
+
+  test.each(["test.vhdr", "testv2.vmrk"])(
+    "only the comment rule screens [Comment] in %s",
+    async (path) => {
+      // The comment rule exempts bracketed tokens. The unknown-field rule would flag this value.
+      const base = text(path);
+      const edited = base.includes("[Comment]")
+        ? base.replace("[Comment]", "[Comment]\nName = (Quintavius)")
+        : `${base}\n[Comment]\nName = (Quintavius)\n`;
+      expect(await scan(encode(edited), path)).toMatchObject({
+        findings: [],
+        coverage: "complete",
+      });
+    },
+  );
 
   test("a truncated unknown value leaves the read partial even after a name was found", async () => {
     const edited = `${text("test.vhdr")}\n[Extra]\nFirst=Quintavius Hollberry\nSecond=${"1".repeat(5000)}\n`;

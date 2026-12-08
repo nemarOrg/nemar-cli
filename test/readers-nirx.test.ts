@@ -200,18 +200,57 @@ describe("contact and notes text", () => {
 
 test("screens unknown keys and sections in a NIRx header", async () => {
   const base = text(HDR);
-  for (const edited of [
-    base.replace("[GeneralInfo]", '[GeneralInfo]\nExtraField="Quintavius Hollberry"'),
-    base.replace("[ExperimentNotes]", '[ExperimentNotes]\nExtraField="Quintavius Hollberry"'),
-    `${base}\n[Extra Metadata]\nFileName="Quintavius Hollberry"\n`,
+  for (const [edited, field] of [
+    [
+      base.replace("[GeneralInfo]", '[GeneralInfo]\nExtraField="Quintavius Hollberry"'),
+      "[GeneralInfo] ExtraField",
+    ],
+    [
+      base.replace("[ExperimentNotes]", '[ExperimentNotes]\nExtraField="Quintavius Hollberry"'),
+      "[ExperimentNotes] ExtraField",
+    ],
+    [`${base}\n[Extra Metadata]\nFileName="Quintavius Hollberry"\n`, "[Extra Metadata] FileName"],
+    [`${base}\n[Extra]\nOperator="quintavius"\n`, "[Extra] Operator"],
+    [`${base}\n[Extra]\nRecorded by Quintavius Hollberry\n`, "[Extra]"],
+    [`${base}\n[Extra]\nQuintavius Hollberry=1\n`, "[Extra]"],
   ]) {
     const result = await scan(encode(edited), HDR);
     expect(result.coverage).toBe("complete");
     expect(result.findings).toMatchObject([
       { kind: "nirx-header-date" },
-      { kind: "nirx-freetext", severity: "review", field: "Header text" },
+      { kind: "nirx-freetext", severity: "review", field },
     ]);
   }
+});
+
+test("free-text finding copy covers NIRx names and contact details", () => {
+  const { statement, remedy } = KIND_COPY["nirx-freetext"];
+  for (const copy of [statement, remedy]) {
+    expect(copy).toContain("person name");
+    expect(copy).toContain(".hdr");
+    expect(copy).toContain(".inf");
+  }
+  expect(statement).toContain("email address or a phone number");
+});
+
+test("technical NIRx values under unknown keys pass", async () => {
+  const edited = text(HDR)
+    .replace(
+      "[GeneralInfo]",
+      '[GeneralInfo]\nMode="Continuous"\nUnits="volts"\nMontage="Frontal cortex"\nAccelerometer="Yes"\nConfig="C:\\NIRx\\Configurations\\Default.cfg"',
+    )
+    .replace("[Paradigm]", '[Paradigm]\nCondition="Fingertapping"');
+  expect(kinds(await scan(encode(edited), HDR))).toEqual(["nirx-header-date"]);
+});
+
+test.each([
+  "Quintavius2 Hollberry",
+  "Quintavius/ Hollberry",
+  "Lowpass Butterworth",
+  "Continuous Manual",
+])("unknown NIRx values skip technical tokens: %s", async (value) => {
+  const edited = `${text(HDR)}\n[Extra]\nValue="${value}"\n`;
+  expect(kinds(await scan(encode(edited), HDR))).toEqual(["nirx-header-date"]);
 });
 
 describe("nirx-header-date", () => {
