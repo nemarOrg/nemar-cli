@@ -22,7 +22,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Miniflare } from "miniflare";
 import worker from "../src/index";
@@ -61,6 +61,13 @@ async function bundleNewsRoutesWorker(): Promise<string> {
   return output.text();
 }
 
+let bundled = "";
+
+// The news routes are bundled once, here, and each start reads the text.
+beforeAll(async () => {
+  bundled = await bundleNewsRoutesWorker();
+});
+
 /**
  * The news routes in workerd with the `NEWS_MEDIA` bucket, kept by the lifecycle helper. A replacement
  * instance has an empty bucket, which is what each test starts from anyway.
@@ -69,7 +76,7 @@ const kept = keepMiniflareForFile({
   start: async () => {
     const mf = new Miniflare({
       modules: true,
-      script: await bundleNewsRoutesWorker(),
+      script: bundled,
       compatibilityDate: "2024-12-01",
       r2Buckets: ["NEWS_MEDIA"],
     });

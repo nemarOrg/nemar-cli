@@ -46,6 +46,7 @@ const LATER_RUN = new Date(TODAY + 2 * DAY_MS + 12 * 3_600_000);
 type Seen = { method: string; path: string; authorization: string | null };
 
 let server: ReturnType<typeof Bun.serve>;
+let bundled = "";
 let seen: Seen[] = [];
 const outside: string[] = [];
 let logs = "";
@@ -53,7 +54,7 @@ let instant = FIRST_RUN;
 let redirected: string | null = null;
 let tracker: { number: number; title: string; state: string; body: string } | null = null;
 
-beforeAll(() => {
+beforeAll(async () => {
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -102,7 +103,19 @@ beforeAll(() => {
       return new Response(null, { status: 404 });
     },
   });
-});
+  // The api Worker is bundled here, once, in a hook with its own budget; every start reads the text.
+  const build = await Bun.build({
+    entrypoints: [`${import.meta.dir}/helpers/heartbeat-check-worker.ts`],
+    target: "browser",
+    format: "esm",
+    external: ["node:*", "cloudflare:*"],
+  });
+  const [output] = build.outputs;
+  if (!build.success || !output) {
+    throw new Error(`bundling the Worker failed: ${build.logs.join("\n")}`);
+  }
+  bundled = await output.text();
+}, 120_000);
 
 /**
  * The api Worker in workerd with its database, kept by the lifecycle helper. A replacement instance
@@ -110,20 +123,10 @@ beforeAll(() => {
  */
 const kept = keepMiniflareForFile({
   start: async () => {
-    const build = await Bun.build({
-      entrypoints: [`${import.meta.dir}/helpers/heartbeat-check-worker.ts`],
-      target: "browser",
-      format: "esm",
-      external: ["node:*", "cloudflare:*"],
-    });
-    const [output] = build.outputs;
-    if (!build.success || !output) {
-      throw new Error(`bundling the Worker failed: ${build.logs.join("\n")}`);
-    }
     const { date, flags } = wranglerCompatibility();
     const mf = new Miniflare({
       modules: true,
-      script: await output.text(),
+      script: bundled,
       compatibilityDate: date,
       compatibilityFlags: flags,
       d1Databases: ["DB"],

@@ -13,7 +13,7 @@
  * email-provider.test.ts, and it sends nothing, so delivery is checked on staging.
  */
 
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
 
@@ -43,6 +43,13 @@ async function bundleSendWorker(): Promise<string> {
   return output.text();
 }
 
+let bundled = "";
+
+/** The send Worker is bundled once, in a hook with its own budget, not in each start. */
+beforeAll(async () => {
+  bundled = await bundleSendWorker();
+}, 60_000);
+
 /**
  * The Worker with its `send_email` binding. The probe is a send the binding refuses for its sender:
  * the refusal is answered before the simulator logs anything, so the captured lines stay as the tests
@@ -53,7 +60,7 @@ const kept = keepMiniflareForFile({
     const mf = new Miniflare({
       log,
       modules: true,
-      script: await bundleSendWorker(),
+      script: bundled,
       compatibilityDate: "2024-12-01",
       email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [ALLOWED_SENDER] }] },
     });
