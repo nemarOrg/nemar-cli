@@ -226,6 +226,7 @@
     "backend/test/data-papers-shape.test.ts": 5,
     "backend/test/data-papers-sync.test.ts": 756,
     "backend/test/data-qa-unpresignable-key.test.ts": 369,
+    "backend/test/data-route-expose-headers.test.ts": 400,
     "backend/test/data-route-manifest-stream.test.ts": 15393,
     "backend/test/data-route-manifest-unavailable.test.ts": 437,
     "backend/test/data-route-path-answer-cache.test.ts": 9410,
