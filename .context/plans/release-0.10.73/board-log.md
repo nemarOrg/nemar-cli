@@ -92,3 +92,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T17:47-08:00 | T3 r2: 0 Critical/Important, 2 suggestions sent back |
 | 2026-12-07T17:50-08:00 | D5 #2989 merged on 28 green |
 | 2026-12-07T17:50-08:00 | Dispatched DOC (Opus medium) against nemarOrg/docs main; epic a09b0daea |
+| 2026-12-07T17:57-08:00 | DOC docs#173 6ec408b (build+test green per report); recover --force message filed #2991; review started |
