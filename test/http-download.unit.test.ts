@@ -562,6 +562,20 @@ describe("a refusal from the data plane reaches the user with its reason", () =>
             headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
           });
         }
+        if (new URL(req.url).pathname === "/gz-split") {
+          // The two magic bytes arrive in separate chunks.
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              async start(controller) {
+                controller.enqueue(gz.slice(0, 1));
+                await Bun.sleep(5);
+                controller.enqueue(gz.slice(1));
+                controller.close();
+              },
+            }),
+            { headers: { "Content-Type": "application/octet-stream" } },
+          );
+        }
         if (new URL(req.url).pathname === "/gz-raw") {
           return new Response(gz, { headers: { "Content-Type": "application/octet-stream" } });
         }
@@ -603,7 +617,7 @@ describe("a refusal from the data plane reaches the user with its reason", () =>
   });
 
   test("a gzipped list is read whether or not fetch decoded it", async () => {
-    for (const path of ["/gz-encoded", "/gz-raw"]) {
+    for (const path of ["/gz-encoded", "/gz-raw", "/gz-split"]) {
       const entries = await read(`${plainBase}${path}`);
       expect(entries.map((e) => e.path)).toEqual(["dataset_description.json"]);
     }

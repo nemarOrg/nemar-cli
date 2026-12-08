@@ -41,7 +41,6 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { gunzipSync } from "node:zlib";
 import chalk from "chalk";
 import {
   type DataPlaneManifestEntry,
@@ -97,6 +96,52 @@ function isGzip(bytes: Uint8Array): boolean {
 }
 
 /**
+ * A body's text, decompressed on the way when it is gzip that nothing on the way decoded. The full
+ * file list is stored gzipped and served with `Content-Encoding: gzip`, which `fetch` normally
+ * undoes itself; a proxy that strips the header leaves the gzip bytes. Either way the body is read
+ * as a stream, through `DecompressionStream` when its first bytes are gzip's, straight into text:
+ * the compressed body and the decompressed bytes are never held whole beside the string.
+ */
+async function bodyText(response: Response): Promise<string> {
+  const body = response.body;
+  if (body === null) return "";
+  const reader = body.getReader();
+  // Enough of the start to see the two magic bytes, however the transport cut the chunks.
+  const head: Uint8Array[] = [];
+  let headBytes = 0;
+  let done = false;
+  while (headBytes < 2 && !done) {
+    const next = await reader.read();
+    if (next.done) done = true;
+    else {
+      head.push(next.value);
+      headBytes += next.value.byteLength;
+    }
+  }
+  const first = head.length === 1 ? (head[0] as Uint8Array) : Buffer.concat(head);
+  const whole = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (first.byteLength > 0) controller.enqueue(first);
+      if (done) controller.close();
+    },
+    async pull(controller) {
+      const next = await reader.read();
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  const decoded = isGzip(first)
+    ? whole.pipeThrough(
+        new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+      )
+    : whole;
+  return new Response(decoded).text();
+}
+
+/**
  * Fetch and validate one data-plane document.
  *
  * Every failure mode ends as a `DataPlaneUnavailableError` carrying a sentence
@@ -135,10 +180,7 @@ export async function getDocument<T>(
 
   let parsed: unknown;
   try {
-    // A gzipped body is decoded here when nothing on the way did: the full file list is stored
-    // gzipped and served with `Content-Encoding: gzip`, which `fetch` normally undoes itself.
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    parsed = JSON.parse(new TextDecoder().decode(isGzip(bytes) ? gunzipSync(bytes) : bytes));
+    parsed = JSON.parse(await bodyText(response));
   } catch {
     const contentType = response.headers.get("content-type") ?? "no content-type";
     throw new DataPlaneUnavailableError(
