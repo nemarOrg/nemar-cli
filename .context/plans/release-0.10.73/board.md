@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-07T16:23-08:00 |
-| Next tick | 2026-12-07T16:53-08:00 |
+| Last tick | 2026-12-07T16:43-08:00 |
+| Next tick | 2026-12-07T17:13-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-07T14:04-08:00 |
 
