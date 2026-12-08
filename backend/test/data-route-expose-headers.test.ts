@@ -194,9 +194,8 @@ describe("a file answer exposes its range headers to a cross-origin reader (#240
       expect(exposed(r.headers)).toContain("x-request-id");
     });
 
-    // A browser preflights any Range that is not a single `bytes=a-b` or `bytes=a-`, and the global
-    // cors() does not yet allow `Range` in a preflight (#2987, out of scope here): this case is what a
-    // non-browser reader, or a browser once #2987 lands, receives.
+    // Browsers preflight multi-range requests. dataPreflightCors in backend/src/routes/data.ts
+    // allows Range on all three data-plane entries: the data host and both API mounts.
     test(`${name}: a multi-range request's full 200 exposes Content-Range and ETag`, async () => {
       const r = await call(
         `${BASE}/${PLAIN_FILE}`,

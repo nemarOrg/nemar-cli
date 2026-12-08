@@ -107,6 +107,7 @@ import { fieldPath } from "../../services/compute-policy.js";
 import { computeEnabled } from "../../services/compute-switches.js";
 import { isRecordingPath, runQuality } from "../../services/quality-admin.js";
 import type { Bindings, Variables } from "../../types/bindings.js";
+import { S3_UNAVAILABLE_HEADERS } from "../data.js";
 import { refuse as refuseAdmin } from "./compute.js";
 import type { AdminRouter } from "./shared.js";
 
@@ -181,7 +182,15 @@ const refuse = (
   extra: object = {},
   error: string = SENTENCES[code],
 ) =>
-  c.json({ error, code, ...extra }, COMPUTE_PIPELINE_REFUSAL_STATUS[code] as ContentfulStatusCode);
+  c.json(
+    { error, code, ...extra },
+    COMPUTE_PIPELINE_REFUSAL_STATUS[code] as ContentfulStatusCode,
+    code === "zarr_source_unverifiable"
+      ? S3_UNAVAILABLE_HEADERS
+      : code === "serving_index_deferred"
+        ? { "Cache-Control": "no-store" }
+        : undefined,
+  );
 
 /**
  * A deferred RERUN (ADR 0118, amendment of 2026-11-30) is not retried by anything: the daily dispatcher and the

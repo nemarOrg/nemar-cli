@@ -87,8 +87,7 @@ export function registerManifestRoutes(datasetRoutes: DatasetsRouter): void {
     }
 
     // A throw is S3 failing to say (a 5xx, a network error, a signed retry
-    // that could not be made): 503 with Retry-After, as on the data plane
-    // (#1507). A 403 that survives the signed retry reads as absent (null).
+    // that failed or was refused): 503 with Retry-After, as on the data plane.
     let manifestJson: string | null;
     try {
       manifestJson = await getManifest(s3OptionsFromEnv(c.env), datasetId, version);

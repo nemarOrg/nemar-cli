@@ -32,6 +32,8 @@
  * audited, and not proof that the run happened: the server cannot re-run it.
  */
 
+import { isVersionTag } from "./contract/version.js";
+
 /** An OpenNeuro mirror's id: `source = 'openneuro'` is the same set as the `on` band (ADR 0164). */
 export const OPENNEURO_MIRROR_ID_RE = /^on\d{6}$/;
 
@@ -67,11 +69,13 @@ export interface ContentRecoveryReportBody {
   tree_keys: number;
   /** Digest of that whole set: the tree this report is about. */
   tree_digest: string;
+  /** Release tag of the measured tree, if the recovery measured a tagged version. */
+  version?: string;
 }
 
 /** The stored report, as `GET /admin/imports/:id/recovery-report` returns it. */
 export interface ContentRecoveryReport
-  extends Omit<ContentRecoveryReportBody, "applied" | "recovered_size_only"> {
+  extends Omit<ContentRecoveryReportBody, "applied" | "recovered_size_only" | "version"> {
   dataset_id: string;
   /** When the server recorded it (SQLite UTC, `YYYY-MM-DD HH:MM:SS`). */
   reported_at: string;
@@ -134,6 +138,9 @@ export function validateRecoveryReportBody(body: unknown): string | null {
   const b = body as Record<string, unknown>;
   if (b.applied !== true) {
     return "applied must be true: only a run with --apply is a recorded recovery attempt";
+  }
+  if (b.version !== undefined && (typeof b.version !== "string" || !isVersionTag(b.version))) {
+    return "version must be a canonical dataset version tag";
   }
   for (const field of [
     "missing",

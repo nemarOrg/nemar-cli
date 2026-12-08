@@ -241,9 +241,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "hdf5-identifier-field",
   ),
   "brainvision-comment-name": kind(
-    "The [Comment] section of a BrainVision header holds a word that may be a name.",
+    "A section or field of a BrainVision .vhdr header or .vmrk marker file holds text that may be a name.",
     BRAINVISION,
-    "Check the [Comment] section of the .vhdr file; remove any name and upload again.",
+    "Check the reported location in the .vhdr or .vmrk file. Remove any person name and upload again.",
     "brainvision-comment-name",
   ),
   "brainvision-segment-date": kind(
@@ -271,9 +271,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "nirx-demographics",
   ),
   "nirx-freetext": kind(
-    "A contact or notes field of a NIRx file, or text in a NIRx file the reader could not place, holds an email address or a phone number.",
+    "Text in a NIRx .hdr header or .inf subject file may contain a person name, an email address or a phone number.",
     NIRX,
-    "Remove the contact details from the .inf file (or the header's notes) and upload again.",
+    "Check the reported section or field in the NIRx .hdr or .inf file. Remove any person name or contact details and upload again.",
     "nirx-freetext",
   ),
   "eeglab-subject-name": kind(

@@ -2,19 +2,9 @@
  * Real POST /admin/datasets/:id/availability-report route tests (epic #999
  * Phase 1, #1000).
  *
- * Scoped to the branches that never reach verifyDatasetVersionS3 -- same
- * constraint as data-integrity-sweep-route.test.ts and
- * imports-verify-route.test.ts: this file's env sets no S3_ENDPOINT_URL, so
- * the S3 listing it does (listObjectPages) would go to a live
- * `*.s3.*.amazonaws.com` host, and this repo's no-mocks policy rules out
- * faking the network call. The report-shape assertions (missing[]/completeness
- * for a resolved manifest, and the minimal honest report when there is none)
- * live in availability-report.test.ts against the pure buildAvailabilityReport
- * builder instead. The write path, including the createOrUpdateFile commit,
- * is driven through this route and the sweep route against local GitHub and
- * S3 stand-ins in availability-report-never-creates-main.test.ts. This file
- * covers what's left: the route's own dispatch (404 for an unknown dataset,
- * before any S3/GitHub call; admin gating).
+ * Covers admin gating, unknown datasets, and S3 refusals on either manifest
+ * read during a dry run. The write path is covered against loopback GitHub and
+ * S3 servers in availability-report-never-creates-main.test.ts.
  */
 
 import type { Database } from "bun:sqlite";
@@ -24,6 +14,7 @@ import { adminRoutes } from "../src/routes/admin";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 const ADMIN_KEY = "avail-admin-key-0123456789abcdef0123456789abcdef";
 
@@ -48,11 +39,11 @@ function env(): Bindings {
   return { DB: realD1(db), ENVIRONMENT: "development" } as Bindings;
 }
 
-function post(path: string): Promise<Response> {
+function post(path: string, bindings: Partial<Bindings> = {}): Promise<Response> {
   return app.request(
     path,
     { method: "POST", headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
-    env(),
+    { ...env(), ...bindings },
   );
 }
 
@@ -61,6 +52,51 @@ beforeEach(async () => {
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/admin", adminRoutes);
   await seedAdmin();
+});
+
+describe("availability-report manifest reads", () => {
+  test.each([0, 1])(
+    "signed refusal after %i successful manifest reads answers 503",
+    async (after) => {
+      const id = "nm000778";
+      const path = `/${id}/version/v1.0.0.json`;
+      db.run(
+        "INSERT INTO datasets (dataset_id, name, owner_user_id, status) VALUES (?, ?, 1, 'active')",
+        [id, id],
+      );
+      db.run(
+        "INSERT INTO dataset_versions (dataset_id, version, doi) VALUES (?, '1.0.0', '10.82901/availability-refusal')",
+        [id],
+      );
+
+      const s3 = startS3ManifestStandin();
+      try {
+        s3.put(path, '{"files":{}}');
+        s3.put("/", "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
+        s3.setFixedStatus(path, 403, "GET", undefined, { after });
+        const res = await post(`/admin/datasets/${id}/availability-report?dry_run=1`, {
+          S3_ENDPOINT_URL: s3.url,
+          S3_BUCKET: "availability-report-fixture",
+          AWS_REGION: "us-east-1",
+          AWS_ACCESS_KEY_ID: "test-access-key",
+          AWS_SECRET_ACCESS_KEY: "test-secret-key",
+        });
+        expect(res.status).toBe(503);
+        expect(res.headers.get("Retry-After")).toBe("30");
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(await res.json()).toMatchObject({ error: "Service Unavailable" });
+        const refusal = [
+          [path, false, 403],
+          [path, true, 403],
+        ];
+        expect(s3.log.map((r) => [r.path, r.signed, r.status])).toEqual(
+          after === 0 ? refusal : [[path, false, 200], ["/", true, 200], ...refusal],
+        );
+      } finally {
+        s3.stop();
+      }
+    },
+  );
 });
 
 describe("POST /admin/datasets/:id/availability-report (real route, unknown dataset -> zero S3 calls)", () => {

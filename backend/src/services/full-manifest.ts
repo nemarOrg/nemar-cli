@@ -280,9 +280,8 @@ export interface StoredListMeta {
 }
 
 /**
- * HEAD the stored list. `null` when there is none (404), or on a 403 (a refusal, since the Worker
- * holds `s3:ListBucket`, still read as absent, #2993); throws on any other failure, which the route
- * answers as transient.
+ * HEAD the stored list. Returns null on 404 and throws on a refusal or other failure.
+ * The route answers a failed HEAD as transient.
  */
 export async function headStoredList(
   s3: PresignedUrlOptions,
@@ -290,7 +289,7 @@ export async function headStoredList(
 ): Promise<StoredListMeta | null> {
   const res = await fetchS3Object(s3, key, { method: "HEAD" });
   await res.body?.cancel().catch(() => {});
-  if (res.status === 404 || res.status === 403) return null;
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error(`HEAD of the stored file list answered HTTP ${res.status}`);
   return {
     sourceEtag: res.headers.get("x-amz-meta-source-etag"),
@@ -480,7 +479,12 @@ export async function ensureFullList(args: {
   }
   if (fetched.kind === "not_modified") return { kind: "ready", key, built: false };
   if (fetched.kind === "absent") return { kind: "absent" };
-  if (fetched.kind === "unavailable") return { kind: "unavailable", detail: fetched.reason };
+  if (fetched.kind === "unavailable") {
+    return {
+      kind: "unavailable",
+      detail: fetched.reason === "signed-fallback-refused" ? fetched.cause : fetched.reason,
+    };
+  }
 
   const response = fetched.response;
   const sourceEtag = response.headers.get("ETag") ?? "";

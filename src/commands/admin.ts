@@ -2786,6 +2786,15 @@ doiCommand
   .option(NO_OPTION, NO_DESCRIPTION)
   .action(
     async (datasetId: string, options: { llm?: boolean; sandbox?: boolean } & ConfirmOptions) => {
+      const interactive = !options.yes && !options.no;
+      if (interactive && !process.stdin.isTTY) {
+        console.error(
+          "DOI enrichment requires a terminal; pass -y/--yes or -n/--no to run non-interactively.",
+        );
+        markReportedExit();
+        process.exitCode = 1;
+        return;
+      }
       if (!requireAuth()) return;
 
       const spinner = ora("Fetching dataset and existing enrichment...").start();
@@ -3057,17 +3066,19 @@ doiCommand
         }
       }
 
-      const { updateAuthors } = await inquirer.prompt([
-        {
-          type: "confirm",
-          name: "updateAuthors",
-          message:
-            authorNames.length > 0
-              ? "Add or correct author ORCIDs?"
-              : "Add author ORCIDs manually?",
-          default: false,
-        },
-      ]);
+      const { updateAuthors } = interactive
+        ? await inquirer.prompt([
+            {
+              type: "confirm",
+              name: "updateAuthors",
+              message:
+                authorNames.length > 0
+                  ? "Add or correct author ORCIDs?"
+                  : "Add author ORCIDs manually?",
+              default: false,
+            },
+          ])
+        : { updateAuthors: false };
 
       if (updateAuthors) {
         const authors: Record<string, { orcid?: string; affiliations?: Array<{ name: string }> }> =
@@ -4155,7 +4166,7 @@ export type OpenNeuroDispatchResult =
 export async function dispatchOpenNeuroImportWorkflow(
   dsIds: string[],
   tag?: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; overLimitAdvice?: string } = {},
 ): Promise<OpenNeuroDispatchResult> {
   const { runCommand } = await import("../lib/git-annex/run-command.js");
   const { recordDispatchLease } = await import("../lib/api/admin.js");
@@ -4177,7 +4188,7 @@ export async function dispatchOpenNeuroImportWorkflow(
     if (dsIds.length > ONBOARD_QUEUE_LIMIT && !opts.force) {
       return {
         ok: false,
-        error: `${dsIds.length} datasets is more than ${ONBOARD_QUEUE_LIMIT} at once; send fewer, or pass --force to send them all past the queue's headroom`,
+        error: `${dsIds.length} datasets is more than ${ONBOARD_QUEUE_LIMIT} at once; ${opts.overLimitAdvice ?? "send fewer"}`,
       };
     }
     if (!opts.force) {
@@ -4606,6 +4617,7 @@ const importOpenneuroCommand = new Command("openneuro")
 
       const dispatch = await dispatchOpenNeuroImportWorkflow(ids, options.tag, {
         force: options.force,
+        overLimitAdvice: "send fewer, or pass --force to send them all past the queue's headroom",
       });
       if (!dispatch.ok) {
         console.error(chalk.red(`Failed to dispatch workflow: ${dispatch.error}`));
@@ -5127,7 +5139,9 @@ Description:
           ),
         );
       }
-      const dispatch = await dispatchOpenNeuroImportWorkflow(dsIds);
+      const dispatch = await dispatchOpenNeuroImportWorkflow(dsIds, undefined, {
+        overLimitAdvice: `recover them in groups of at most ${ONBOARD_QUEUE_LIMIT}`,
+      });
 
       // Best-effort: push next_retry_at forward for the just-dispatched
       // targets so the Phase-2 retry cron (sweepImportRetries) doesn't
@@ -6780,6 +6794,7 @@ reworkAnnexCommand
   .description("Copy back annexed content the bucket never received, and prove each copy (#1396)")
   .argument("[dataset-id...]", "Datasets to act on")
   .option("--apply", "Copy (default is a read-only report)")
+  .option("--version <tag>", "Measure a release tag instead of the default branch")
   .option("--limit <n>", "Act on at most this many keys per dataset, smallest first")
   .option("--concurrency <n>", "Copies in flight per dataset (default 8)", "8")
   .option("--dir <path>", "Where clones go while a dataset is worked on (default: a temp dir)")
@@ -6889,6 +6904,12 @@ Examples:
     const { bucketObjectSource } = await import("../lib/fleet-key-registration.js");
     const { sweepContentRecovery } = await import("../lib/fleet-content-recovery.js");
     const { CLI_LIVE_DATASETS } = await import("../lib/fleet.js");
+    const { isVersionTag } = await import("../../shared/contract/version.js");
+
+    if (options.version !== undefined && !isVersionTag(options.version)) {
+      console.log(chalk.red("Error: --version must be a canonical release tag such as v1.0.0."));
+      process.exit(1);
+    }
 
     const targets = datasetIds;
     if (targets.length === 0) {
@@ -6940,6 +6961,7 @@ Examples:
       // aborts the multipart uploads open for its key, and those may be theirs.
       inFlight: datasetWorkInFlight,
       apply: Boolean(options.apply),
+      version: options.version,
       limit,
       concurrency: Number(options.concurrency) || 8,
       onDataset: (outcome, done, total) => {

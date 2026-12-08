@@ -14,7 +14,14 @@ import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { MANIFEST_SWEEP_QUERY, MANIFEST_SWEEP_WINDOW } from "../src/services/manifest-sweep";
+import {
+  MANIFEST_SWEEP_QUERY,
+  MANIFEST_SWEEP_WINDOW,
+  manifestIntegritySweep,
+} from "../src/services/manifest-sweep";
+import type { Bindings } from "../src/types/bindings";
+import { realD1 } from "./helpers/d1";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 const MIGRATIONS_DIR = join(import.meta.dir, "../src/db/migrations");
 
@@ -69,6 +76,75 @@ function runSweepQuery(db: Database): Array<{ dataset_id: string; version: strin
   }>;
   return rows.map((r) => ({ dataset_id: r.dataset_id, version: r.version }));
 }
+
+describe("manifestIntegritySweep reads before attempting recovery", () => {
+  test.each([403, 404])("HTTP %i on the manifest presence check", async (status) => {
+    using db = freshDb();
+    const datasetId = "nm000210";
+    const path = `/${datasetId}/version/v1.0.0.json`;
+    insertDataset(db, { dataset_id: datasetId, github_repo: `nemarDatasets/${datasetId}` });
+    insertVersion(db, datasetId, "1.0.0", new Date().toISOString().slice(0, 19).replace("T", " "));
+
+    const s3 = startS3ManifestStandin();
+    if (status === 403) s3.setFixedStatus(path, 403, "GET");
+    // On the 404 control, an upload lands between the scan and recovery re-check.
+    else s3.setFixedStatus(path, 200, "GET", undefined, { after: 1 });
+
+    const upstreams: string[] = [];
+    const logs: string[] = [];
+    const realFetch = globalThis.fetch;
+    const realLog = console.log;
+    const realError = console.error;
+    globalThis.fetch = new Proxy(realFetch, {
+      apply(target, thisArg, args) {
+        const req = new Request(args[0], args[1]);
+        const url = new URL(req.url);
+        // The cron keeps its production-only fence and does not use an S3 endpoint override.
+        if (url.origin === "https://cron-fixture.s3.us-east-1.amazonaws.com") {
+          return Reflect.apply(target, thisArg, [new Request(`${s3.url}${url.pathname}`, req)]);
+        }
+        upstreams.push(url.origin);
+        throw new Error("Unexpected upstream call from manifest recovery");
+      },
+    });
+    console.log = console.error = (...args: unknown[]) => {
+      logs.push(args.join(" "));
+    };
+    try {
+      await manifestIntegritySweep({
+        DB: realD1(db),
+        ENVIRONMENT: "production",
+        S3_BUCKET: "cron-fixture",
+        AWS_REGION: "us-east-1",
+        AWS_ACCESS_KEY_ID: "test-access-key",
+        AWS_SECRET_ACCESS_KEY: "test-secret-key",
+        GITHUB_ADMIN_PAT: "test-pat",
+      } as Bindings);
+
+      if (status === 403) {
+        expect(logs.at(-1)).toContain("candidates=1 missing=0 check_failures=1");
+        expect(s3.log.map((r) => [r.method, r.path, r.signed, r.status])).toEqual([
+          ["GET", path, false, 403],
+          ["GET", path, true, 403],
+        ]);
+      } else {
+        expect(logs.at(-1)).toContain(
+          "candidates=1 missing=1 fixed=0 skipped=1 failed=0 check_failures=0",
+        );
+        expect(s3.log.map((r) => [r.method, r.path, r.signed, r.status])).toEqual([
+          ["GET", path, false, 404],
+          ["GET", path, false, 200],
+        ]);
+      }
+      expect(upstreams).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+      console.log = realLog;
+      console.error = realError;
+      s3.stop();
+    }
+  });
+});
 
 describe("manifest-sweep candidate query", () => {
   let db: Database;

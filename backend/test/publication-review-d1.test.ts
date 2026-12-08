@@ -32,7 +32,7 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { SCREENED_HEAD } from "./helpers/identifier-screen";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 import {
   evidenceFor,
   goodPublicationReport,
@@ -48,23 +48,18 @@ const OTHER_HEAD = "d".repeat(40);
  * workerd with it; the helper replaces the instance before the next test, whose database starts empty.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: Object.fromEntries(
-        Array.from({ length: 24 }, (_, i) => [`DB${i + 1}`, `DB${i + 1}`]),
-      ),
-    });
-    try {
-      await mf.ready;
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: Object.fromEntries(
+            Array.from({ length: 24 }, (_, i) => [`DB${i + 1}`, `DB${i + 1}`]),
+          ),
+        }),
+    ),
   probe: async ({ mf }) => selectOne(await mf.getD1Database("DB24")),
 });
 let server: Server;

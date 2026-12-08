@@ -14,7 +14,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0164_publication_review_auto_deny_codes.sql";
 
@@ -34,49 +34,48 @@ async function refusal(sql: string, ...binds: unknown[]): Promise<string | null>
 }
 
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(
-        d1,
-        migrationFiles().filter((f) => f < FILE),
-      );
-      // Rows already on record: a first run that agreed in shadow mode, and its confirming run.
-      await d1
-        .prepare(
-          `INSERT INTO publication_reviews
-             (id, request_id, dataset_id, head_sha, anonymous, requested_by, state, verdict, report,
-              decided_at, auto_deny_state, auto_deny_at)
-           VALUES (1, 1, 'nm000901', ?, 0, 1, 'reported', 'fail', '{}', datetime('now'), 'would_deny',
-                   datetime('now'))`,
-        )
-        .bind("a".repeat(40))
-        .run();
-      await d1
-        .prepare(
-          `INSERT INTO publication_reviews
-             (id, request_id, dataset_id, head_sha, anonymous, requested_by, state, verdict, report,
-              decided_at, confirm_of)
-           VALUES (2, 1, 'nm000901', ?, 0, 1, 'reported', 'fail', '{}', datetime('now'), 1)`,
-        )
-        .bind("a".repeat(40))
-        .run();
-      await applyMigrations(
-        d1,
-        migrationFiles().filter((f) => f >= FILE),
-      );
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB"],
+        }),
+      async (mf) => {
+        const d1 = await mf.getD1Database("DB");
+        await applyMigrations(
+          d1,
+          migrationFiles().filter((f) => f < FILE),
+        );
+        // Rows already on record: a first run that agreed in shadow mode, and its confirming run.
+        await d1
+          .prepare(
+            `INSERT INTO publication_reviews
+               (id, request_id, dataset_id, head_sha, anonymous, requested_by, state, verdict, report,
+                decided_at, auto_deny_state, auto_deny_at)
+             VALUES (1, 1, 'nm000901', ?, 0, 1, 'reported', 'fail', '{}', datetime('now'), 'would_deny',
+                     datetime('now'))`,
+          )
+          .bind("a".repeat(40))
+          .run();
+        await d1
+          .prepare(
+            `INSERT INTO publication_reviews
+               (id, request_id, dataset_id, head_sha, anonymous, requested_by, state, verdict, report,
+                decided_at, confirm_of)
+             VALUES (2, 1, 'nm000901', ?, 0, 1, 'reported', 'fail', '{}', datetime('now'), 1)`,
+          )
+          .bind("a".repeat(40))
+          .run();
+        await applyMigrations(
+          d1,
+          migrationFiles().filter((f) => f >= FILE),
+        );
+        return { d1 };
+      },
+    ),
   probe: ({ d1 }) => selectOne(d1),
 });
 
