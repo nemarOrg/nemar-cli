@@ -215,9 +215,14 @@
                     "keys_present_share": {
                       "type": "number",
                       "minimum": 0,
-                      "maximum": 1
+                      "maximum": 1,
+                      "description": "Share of distinct annexed keys present at their declared size. A display must never round a share below 1 up to 100%."
                     },
                     "keys_missing": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "keys_total": {
                       "type": "integer",
                       "minimum": 0
                     },
@@ -228,16 +233,19 @@
                     "source": {
                       "type": "string",
                       "enum": [
-                        "import_finalize"
+                        "import_check",
+                        "content_recovery"
                       ]
                     }
                   },
                   "required": [
                     "keys_present_share",
                     "keys_missing",
+                    "keys_total",
                     "measured_at",
                     "source"
-                  ]
+                  ],
+                  "description": "Present whenever a published measurement exists for any dataset, including complete datasets (share 1, keys_missing 0). Absent means not measured."
                 },
                 "bytes_present": {
                   "type": [
@@ -715,9 +723,14 @@
                   "keys_present_share": {
                     "type": "number",
                     "minimum": 0,
-                    "maximum": 1
+                    "maximum": 1,
+                    "description": "Share of distinct annexed keys present at their declared size. A display must never round a share below 1 up to 100%."
                   },
                   "keys_missing": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "keys_total": {
                     "type": "integer",
                     "minimum": 0
                   },
@@ -728,16 +741,19 @@
                   "source": {
                     "type": "string",
                     "enum": [
-                      "import_finalize"
+                      "import_check",
+                      "content_recovery"
                     ]
                   }
                 },
                 "required": [
                   "keys_present_share",
                   "keys_missing",
+                  "keys_total",
                   "measured_at",
                   "source"
-                ]
+                ],
+                "description": "Present whenever a published measurement exists for any dataset, including complete datasets (share 1, keys_missing 0). Absent means not measured."
               },
               "bytes_present": {
                 "type": [

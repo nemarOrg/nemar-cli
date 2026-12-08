@@ -918,13 +918,19 @@ async function executeAndReturn(
              ORDER BY d.created_at DESC LIMIT ? OFFSET ?`,
           )
           .bind(limit, offset)
-          .all();
+          .all<{ dataset_id: string }>();
+        const rows = fallback.results;
+        const availability = await readDatasetAvailability(
+          db,
+          rows.map((row) => row.dataset_id),
+        );
         return c.json({
-          datasets: (fallback.results || []).map((row) =>
-            toListRow(row, zarrBaseUrl, viewerMayKnowIdentifiers),
-          ),
-          count: fallback.results?.length || 0,
-          total_count: fallback.results?.length || 0,
+          datasets: rows.map((row) => ({
+            ...toListRow(row, zarrBaseUrl, viewerMayKnowIdentifiers),
+            availability: availability.get(row.dataset_id),
+          })),
+          count: rows.length,
+          total_count: rows.length,
           limit,
           offset,
           fallback: true,

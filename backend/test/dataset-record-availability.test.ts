@@ -11,104 +11,91 @@ import type { Bindings, Variables } from "../src/types/bindings";
 import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 
 const MEASURED = "2026-12-01 12:34:56";
-const availability = (share: number, missing: number) => ({
+const availability = (share: number, missing: number, total: number) => ({
   keys_present_share: share,
   keys_missing: missing,
+  keys_total: total,
   measured_at: "2026-12-01T12:34:56Z",
-  source: "import_finalize",
+  source: "import_check",
 });
 
 const fixtures = [
-  {
-    name: "partial mirror",
-    id: "on090001",
-    present: 258,
-    missing: 222,
-    expected: availability(0.5375, 222),
-  },
-  {
-    name: "mirror with no data present",
-    id: "on090002",
-    present: 0,
-    missing: 4,
-    expected: availability(0, 4),
-  },
-  {
-    name: "complete mirror",
-    id: "on090003",
-    present: 11,
-    missing: null,
-    expected: availability(1, 0),
-  },
-  { name: "complete non-mirror", id: "nm090004", present: 11, missing: null, expected: undefined },
-  { name: "unmeasured mirror", id: "on090005", present: null, missing: null, expected: undefined },
-  {
-    name: "mirror with an empty key set",
-    id: "on090006",
-    present: 0,
-    missing: null,
-    expected: undefined,
-  },
-  {
-    name: "mirror with a rolled-back check",
-    id: "on090007",
-    present: 3,
-    missing: 2,
-    rolledBack: true,
-    expected: undefined,
-  },
+  { name: "partial mirror", id: "on090001", expected: availability(0.5375, 222, 480) },
+  { name: "mirror with no data present", id: "on090002", expected: availability(0, 4, 4) },
+  { name: "complete mirror", id: "on090003", expected: availability(1, 0, 11) },
+  { name: "complete non-mirror", id: "nm090004", expected: availability(1, 0, 11) },
+  { name: "unmeasured mirror", id: "on090005", expected: undefined },
+  { name: "measured empty key set", id: "on090006", expected: availability(1, 0, 0) },
+  { name: "partial non-mirror", id: "nm090008", expected: availability(0.9, 1, 10) },
+  { name: "repeating share", id: "on090009", expected: availability(1 / 3, 2, 3) },
+];
+const hidden = [
+  { name: "private mirror", id: "on090010", withdrawnAt: null },
+  { name: "withdrawn dataset", id: "on090011", withdrawnAt: MEASURED },
 ];
 
 const db = miniflareD1ForFile({
   seed: async (d1) => {
-    for (const { id, present, missing, rolledBack } of fixtures) {
-      const mirror = id.startsWith("on");
-      const source = mirror ? "openneuro" : "nemar";
-      const sourceId = mirror ? `ds${id.slice(2)}` : id;
-      await d1.batch([
-        d1
+    for (const { id, expected, visibility, withdrawnAt } of [
+      ...fixtures.map((fixture) => ({ ...fixture, withdrawnAt: null, visibility: "public" })),
+      ...hidden.map((fixture) => ({
+        ...fixture,
+        visibility: "private",
+        expected: availability(0.9, 1, 10),
+      })),
+    ]) {
+      await d1
+        .prepare(
+          `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, source, withdrawn_at)
+           VALUES (?, ?, -1, 'active', ?, ?, ?)`,
+        )
+        .bind(id, id, visibility, id.startsWith("on") ? "openneuro" : "nemar", withdrawnAt)
+        .run();
+      if (expected) {
+        await d1
           .prepare(
-            `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, source, source_id)
-           VALUES (?, ?, -1, 'active', 'public', ?, ?)`,
-          )
-          .bind(id, id, source, sourceId),
-        d1
-          .prepare(
-            `INSERT INTO import_jobs
-            (dataset_id, source, source_id, status, data_verified_commit, data_verified_at,
-             data_verified_keys, data_keys_missing, data_missing_digest, data_tree_digest)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO dataset_availability_published
+               (dataset_id, keys_present, keys_total, measured_at, source, version, updated_at)
+             VALUES (?, ?, ?, ?, 'import_check', 'v1.0.0', ?)`,
           )
           .bind(
             id,
-            source,
-            sourceId,
-            rolledBack ? "rolled_back" : "complete",
-            present === null ? null : "a".repeat(40),
-            present === null ? null : MEASURED,
-            present,
-            missing,
-            missing === null ? null : "b".repeat(64),
-            missing === null ? null : "c".repeat(64),
-          ),
-      ]);
+            expected.keys_total - expected.keys_missing,
+            expected.keys_total,
+            MEASURED,
+            MEASURED,
+          )
+          .run();
+      }
     }
-    // The fleet summary knows paths and bytes. Neither is a distinct-key measurement.
-    await d1
-      .prepare(
-        `INSERT INTO dataset_availability
-        (dataset_id, version, complete, pct_bytes, files_present, files_declared, generated_at)
-       VALUES ('on090005', '1.0.0', 0, 0.25, 3, 4, ?)`,
-      )
-      .bind(MEASURED)
-      .run();
 
-    // Fill a maximum-size page to exercise D1's bound parameter limit as well as statement count.
+    // Neither a fleet summary nor an attempt's check is a published key measurement.
+    await d1.batch([
+      d1
+        .prepare(
+          `INSERT INTO dataset_availability
+           (dataset_id, version, complete, pct_bytes, files_present, files_declared, generated_at)
+           VALUES ('on090005', '1.0.0', 0, 0.25, 3, 4, ?)`,
+        )
+        .bind(MEASURED),
+      d1
+        .prepare(
+          `INSERT INTO import_jobs
+             (dataset_id, source, source_id, status, data_verified_commit, data_verified_at,
+              data_verified_keys, data_keys_missing)
+           VALUES ('on090005', 'openneuro', 'ds090005', 'finalizing', ?, ?, 1, 3)`,
+        )
+        .bind("a".repeat(40), MEASURED),
+    ]);
+
+    // Only public fixtures count toward the maximum page size. Keep all fixtures
+    // ahead of the filler so an accidentally exposed private row appears on page one.
     await d1
       .prepare(
         `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < ?)
-       INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, source)
-       SELECT printf('nm091%03d', n), 'Catalog filler', -1, 'active', 'public', 'nemar' FROM ids`,
+         INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, source, created_at)
+         SELECT printf('nm091%03d', n), 'Catalog filler', -1, 'active', 'public', 'nemar', '2020-01-01'
+         FROM ids`,
       )
       .bind(200 - fixtures.length)
       .run();
@@ -119,27 +106,45 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 app.use("*", guardD1Requests);
 app.route("/datasets", datasetRoutes);
 
-async function request(path: string) {
-  const result = await countD1(() =>
+const request = (path: string) =>
+  countD1(() =>
     app.request(path, {}, { DB: db.d1 as unknown as D1Database, ENVIRONMENT: "test" } as Bindings),
   );
-  expect(result.value.status).toBe(200);
-  return { body: await result.value.json(), statements: result.statements, calls: result.calls };
-}
 
 test.each(fixtures)("GET /datasets/:id availability for $name", async ({ id, expected }) => {
-  const { body } = await request(`/datasets/${id}`);
-  const { dataset } = datasetDetailEnvelopeSchema.parse(body);
+  const { value } = await request(`/datasets/${id}`);
+  expect(value.status).toBe(200);
+  const { dataset } = datasetDetailEnvelopeSchema.parse(await value.json());
   expect(dataset.dataset_id).toBe(id);
-  if (expected === undefined) expect(dataset).not.toHaveProperty("availability");
-  else expect(dataset.availability).toEqual(expected);
+  if (!expected) {
+    expect(dataset).not.toHaveProperty("availability");
+  } else {
+    expect(dataset.availability).toMatchObject({
+      keys_total: expected.keys_total,
+      keys_missing: expected.keys_missing,
+      measured_at: expected.measured_at,
+      source: expected.source,
+    });
+    expect(dataset.availability?.keys_present_share).toBeCloseTo(expected.keys_present_share, 15);
+  }
+});
+
+test.each(hidden)("$name stays out of detail and the public list", async ({ id }) => {
+  expect((await request(`/datasets/${id}`)).value.status).toBe(404);
+  const { value } = await request("/datasets?limit=200");
+  expect(value.status).toBe(200);
+  const { datasets } = datasetListEnvelopeSchema.parse(await value.json());
+  expect(datasets).toHaveLength(200);
+  expect(datasets.some((dataset) => dataset.dataset_id === id)).toBe(false);
 });
 
 test("GET /datasets adds one D1 statement for availability on both one-row and full pages", async () => {
   const small = await request("/datasets?limit=1");
   const full = await request("/datasets?limit=200");
-  const { datasets } = datasetListEnvelopeSchema.parse(full.body);
-  expect(datasetListEnvelopeSchema.parse(small.body).datasets).toHaveLength(1);
+  expect(small.value.status).toBe(200);
+  expect(full.value.status).toBe(200);
+  const { datasets } = datasetListEnvelopeSchema.parse(await full.value.json());
+  expect(datasetListEnvelopeSchema.parse(await small.value.json()).datasets).toHaveLength(1);
   expect(datasets).toHaveLength(200);
   console.log(
     `[catalog D1] limit=1: ${small.calls} calls, ${small.statements} statements; limit=200: ${full.calls} calls, ${full.statements} statements`,
@@ -148,7 +153,20 @@ test("GET /datasets adds one D1 statement for availability on both one-row and f
   for (const { id, expected } of fixtures) {
     const row = datasets.find((dataset) => dataset.dataset_id === id);
     expect(row).toBeDefined();
-    if (expected === undefined) expect(row).not.toHaveProperty("availability");
-    else expect(row?.availability).toEqual(expected);
+    expect(row?.availability).toEqual(expected);
+  }
+});
+
+test("a D1 availability lookup failure fails both record routes", async () => {
+  await db.d1
+    .prepare("ALTER TABLE dataset_availability_published RENAME COLUMN measured_at TO broken")
+    .run();
+  try {
+    expect((await request("/datasets/on090001")).value.status).toBe(500);
+    expect((await request("/datasets?limit=200")).value.status).toBe(500);
+  } finally {
+    await db.d1
+      .prepare("ALTER TABLE dataset_availability_published RENAME COLUMN broken TO measured_at")
+      .run();
   }
 });
