@@ -25,6 +25,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T19:54-08:00 | Merge #2992 into dev with a merge commit | owner |  |
 | 2026-12-07T20:49-08:00 | Prepare the 0.10.73 release now (main...dev review, release PR, ordered owner steps) | owner |  |
 | 2026-12-07T20:50-08:00 | Q1 moot: read-only IAM check 2026-12-07 shows nemar-worker-prod already has s3:ListBucket on arn:aws:s3:::nemar (inline BucketLevel; simulate-principal-policy allowed; bucket policy has no Deny); no IAM change. Records claiming the Worker lacks ListBucket are wrong | lead |  |
+| 2026-12-07T21:19-08:00 | Owner 2026-12-07: development dispatches go to Codex (Claude quota short); records fix and shard rebalance go straight to dev, then release PR and seam review | owner |  |
 
 ## Log
 
@@ -111,3 +112,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T20:53-08:00 | Tick 20:53: records-fix worker and two release reviewers running (#2993 filed) |
 | 2026-12-07T21:00-08:00 | Release ops review: blocker = website claim page (website#652) only on staging; docs#172 already merged (owner go, earlier); CI deploy-tag signing not set up (manual sign step). ADR 0170 check run read-only on prod D1: 2 accounts verified without ORCID login; only id 55 is attested (by user 2, 2026-12-03, before the owner's 12-07 approval); id 19 unattested, not a claim candidate (rows_read 240) |
 | 2026-12-07T21:00-08:00 | Release seam review: ready-with-fixes, 0 Critical; CHANGELOG heading, one release deploy note (image repin, signing, website first), 0187 gap, #2937 bullet sent to #2994; docs#170 and #173 merge in the window; website release first |
+| 2026-12-07T21:19-08:00 | #2994 merged into dev c0ae2b92a; shard rebalance dispatched to Codex gpt-6.2-sol medium (local commits, manager pushes to dev) |
