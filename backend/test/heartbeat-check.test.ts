@@ -39,6 +39,7 @@ const PAT = "loopback-fixture-token";
 const INSTALLATION_TOKEN = "loopback-installation-token";
 const BACKUP_REPO = "nemarOrg/nemar-db-backup";
 const BACKUP_REPO_PATH = `/repos/${BACKUP_REPO}`;
+const BACKUP_DISCOVERY = `${BACKUP_REPO_PATH}/actions/runs`;
 const BACKUP_WORKFLOW = `${BACKUP_REPO_PATH}/actions/workflows/backup.yml`;
 const BACKUP_RUNS = `${BACKUP_WORKFLOW}/runs`;
 const INSTALLATION_ID = 8412854;
@@ -496,6 +497,36 @@ describe("daily heartbeat check", () => {
     );
   });
 
+  test("reports private workflow discovery without exposing paths in the issue or comment", async () => {
+    const bindings = backupAppBindings();
+    const privatePaths = [
+      ".github/workflows/private-extra.yml",
+      ".github/workflows/private-other.yml",
+    ];
+    const genericLine = `an unregistered scheduled workflow in \`${BACKUP_REPO}\``;
+    tracker = trackingIssue();
+    overrides.set(
+      BACKUP_DISCOVERY,
+      Response.json({
+        workflow_runs: [
+          { path: ".github/workflows/backup.yml" },
+          ...privatePaths.map((path) => ({ path })),
+        ],
+      }),
+    );
+
+    const result = await check(NOON, bindings);
+
+    expect(result.issue).toBe("commented");
+    for (const path of privatePaths) {
+      expect(comments[0]).not.toContain(path);
+      expect(tracker?.body).not.toContain(path);
+    }
+    expect(tracker?.body).toContain(`- ${genericLine}`);
+    expect(comments[0]).toContain(`- ${genericLine}`);
+    expect(result.unregistered).toEqual([{ key: `workflow:${BACKUP_REPO}`, text: genericLine }]);
+  });
+
   test("unknown state, conclusion, discovery path and run link remain unreadable", async () => {
     overrides.set(NIGHTLY, Response.json({ state: "unexpected" }));
     overrides.set(
@@ -660,21 +691,60 @@ describe("daily heartbeat check", () => {
     expect(tracker?.state).toBe("open");
   });
 
-  test.each([403, 404])(
-    "reports the db-backup run list as unreadable on HTTP %i",
-    async (status) => {
-      const bindings = backupAppBindings();
-      overrides.set(BACKUP_RUNS, new Response(null, { status }));
+  test("reports a failing db-backup run without linking to it in the issue", async () => {
+    const bindings = backupAppBindings();
+    const failedRun = workflowRun(BACKUP_REPO, "failure", NOON);
+    overrides.set(
+      BACKUP_RUNS,
+      Response.json({
+        workflow_runs: [failedRun, workflowRun(BACKUP_REPO, "success", "2026-12-03T12:00:00Z", 41)],
+      }),
+    );
 
-      const result = await check(NOON, bindings);
+    await check(NOON, bindings);
+
+    expect(heartbeat("db-backup")?.last_run_url).toBe(failedRun.html_url);
+    expect(tracker?.body).toContain("| db-backup | github | failing |");
+    expect(tracker?.body).not.toContain("nemar-db-backup/actions/runs");
+  });
+
+  test.each([
+    ["HTTP 403", 403],
+    ["HTTP 404", 404],
+    ["HTTP 500", 500],
+    ["network failure", null],
+  ] as const)(
+    "reports the db-backup run list as unreadable and preserves its row on %s",
+    async (_failure, status) => {
+      const bindings = backupAppBindings();
+      await check(NOON, bindings);
+      const before = heartbeat("db-backup");
+      expect(before?.last_outcome).toBe("ok");
+      requests.length = 0;
+      overrides.set(BACKUP_RUNS, () => {
+        if (status !== null) return new Response(null, { status });
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"workflow_runs":['));
+            },
+            pull(controller) {
+              // Drop the loopback connection while the successful response is in flight.
+              controller.error();
+            },
+          }),
+        );
+      });
+
+      const result = await check(NEXT_NOON, bindings);
 
       expect(result.jobs.find(({ entry }) => entry.id === "db-backup")?.status).toBe("unreadable");
-      expect(heartbeat("db-backup")).toMatchObject({ last_outcome: null, last_ok_at: null });
-      expect(
-        requests
-          .filter(({ path }) => path === BACKUP_RUNS)
-          .map(({ installationAuthorized }) => installationAuthorized),
-      ).toEqual([true]);
+      expect(heartbeat("db-backup")).toEqual(before);
+      const reads = requests.filter(({ path }) => path === BACKUP_RUNS);
+      // The HTTP client can retry a dropped connection with the original headers.
+      if (status !== null) expect(reads).toHaveLength(1);
+      expect(reads.length).toBeGreaterThan(0);
+      expect(reads.every(({ installationAuthorized }) => installationAuthorized)).toBe(true);
       expect(tracker?.body).toContain("| db-backup | github | unreadable |");
     },
   );
