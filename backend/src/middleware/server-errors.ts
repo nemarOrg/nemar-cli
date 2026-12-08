@@ -67,14 +67,19 @@
  *   annex-missing      neither the plain object nor any chunk exists (`delivery.kind === "missing"`)
  *   s3-manifest-unavailable  the data plane could not read a version manifest from S3 (a 5xx, a network
  *                      error, or a signed retry that could not be made) and answered 503 with `Retry-After`
- *                      rather than "Version not published" (`manifestUnavailable`, #1507); counted under a
- *                      cap of its own, `manifest`
+ *                      rather than "Version not published" (`manifestUnavailable`, #1507); on
+ *                      `files.json.gz` also a failed HEAD of the stored list (a network error, or a
+ *                      status outside 2xx other than 403 and 404) and a build of the list not finished
+ *                      30 s after it started; counted under a cap of its own, `manifest`
  *   full-list-store-failed   the data plane built a version's full file list (`files.json.gz`, #1506)
- *                      and S3 could not store it: a 5xx or a network error; answered 503 with `Retry-After`
- *   full-list-store-refused  S3 refused to store that list with a 4xx (a permission or request fault,
- *                      not a transient one); answered 500
+ *                      and S3 could not store it: a 5xx or a network error; answered 503 with
+ *                      `Retry-After`; counted under the response cap
+ *   full-list-store-refused  S3 refused to store that list with another status (a permission or
+ *                      request fault, not a transient one), or its key is not one S3 can be asked for;
+ *                      answered 500; counted under the response cap
  *   full-list-refused  that list cannot be built from the version's manifest: its keys do not strictly
- *                      ascend, an entry is unusable, or the document is not a manifest; answered 500
+ *                      ascend, an entry is unusable, the document is not valid JSON, or it has no usable
+ *                      file list; answered 500; counted under the response cap
  *   maintenance        the maintenance mode refused the request (`respond503`)
  *   d1-export          D1 refused a statement while a long-running export held it, and the request's
  *                      failure became a 503 (`lib/d1-guard.ts`, "A transient backend condition answers
