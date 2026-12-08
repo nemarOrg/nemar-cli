@@ -32,6 +32,11 @@
  *    first n matching requests are answered normally and only later ones get
  *    the fixed status (the data plane reads one manifest twice per
  *    `manifest.json`, a count and then the entries, #1507);
+ *  - `PUT /<key>` stores the request's body as the object (signed requests only,
+ *    as S3 refuses an anonymous write to this bucket), with the
+ *    `Content-Type`, `Content-Encoding` and `x-amz-meta-*` headers it carried,
+ *    which GET and HEAD then answer with, as S3 does for object metadata
+ *    (#1506's stored file list is written and read back this way);
  *  - `setMissingKeyStatus(403)` answers a key with no object 403
  *    AccessDenied, signed or not, instead of 404 NoSuchKey. That is what the
  *    production bucket does for the Worker, whose credentials lack
@@ -68,6 +73,8 @@ export interface StandinObject {
   private: boolean;
   /** Serve the body as a stream that errors after this many bytes. */
   breakAfter?: number;
+  /** `Content-Type`, `Content-Encoding` and `x-amz-meta-*`, as a `PUT` stored them. */
+  headers?: Record<string, string>;
 }
 
 export interface StandinRequest {
@@ -116,7 +123,7 @@ export interface S3ManifestStandin {
   setFixedStatus(
     path: string,
     status: number | null,
-    method?: "GET" | "HEAD",
+    method?: "GET" | "HEAD" | "PUT",
     error?: StandinS3Error,
     opts?: { after?: number },
   ): void;
@@ -212,6 +219,28 @@ export function startS3ManifestStandin(): S3ManifestStandin {
         });
       }
 
+      if (req.method === "PUT") {
+        if (!signed) {
+          entry.status = 403;
+          return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+        }
+        const body = new Uint8Array(await req.arrayBuffer());
+        const headers: Record<string, string> = {};
+        for (const [name, value] of req.headers) {
+          if (
+            name === "content-type" ||
+            name === "content-encoding" ||
+            name.startsWith("x-amz-meta-")
+          ) {
+            headers[name] = value;
+          }
+        }
+        const etag = etagFor(body);
+        objects.set(path, { body, etag, private: false, headers });
+        entry.status = 200;
+        return new Response(null, { status: 200, headers: { ETag: etag } });
+      }
+
       const obj = objects.get(path);
       if (!obj) {
         entry.status = missingKeyStatus;
@@ -266,6 +295,7 @@ export function startS3ManifestStandin(): S3ManifestStandin {
         ETag: obj.etag,
         "Content-Length": String(obj.body.length),
         "Content-Type": "application/json",
+        ...obj.headers,
       };
       if (req.method === "HEAD") return new Response(null, { status: 200, headers });
       if (obj.breakAfter !== undefined) {

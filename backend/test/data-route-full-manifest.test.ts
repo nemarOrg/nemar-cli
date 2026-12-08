@@ -1,0 +1,360 @@
+/**
+ * A version over `manifest.json`'s bound is listed whole by `files.json.gz` (#1506).
+ *
+ * Driven through the real worker entry (`worker.fetch`), with real SQLite (every migration) and a
+ * loopback HTTP stand-in for S3 through `S3_ENDPOINT_URL` under ENVIRONMENT `test`. The stand-in
+ * stores what the Worker PUTs, with its headers, so every assertion about the stored list reads the
+ * object the Worker actually wrote, by its key: a signed redirect always names the real AWS host,
+ * so the Location is checked for its key and expiry and never followed.
+ *
+ * CI TIER: unit-pure. Offline: a local `Bun.serve` stand-in, no real S3.
+ */
+
+import type { Database } from "bun:sqlite";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import worker from "../src/index";
+import { MAX_MANIFEST_JSON_ENTRIES } from "../src/routes/data";
+import { FULL_MANIFEST_FORMAT, fullListBuildsInFlight } from "../src/services/full-manifest";
+import { resetManifestAnswerMemo } from "../src/services/manifest-source";
+import type { Bindings } from "../src/types/bindings";
+import { freshDb, realD1 } from "./helpers/d1";
+import {
+  largeManifestEntryCount,
+  largeManifestPaths,
+  largeManifestText,
+} from "./helpers/large-manifest";
+import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-manifest-standin";
+
+const BIG = "nm000281";
+const BIG_OPTS = { subjects: 100, runsPerSession: 50, datasetId: BIG };
+const BIG_MANIFEST = `/${BIG}/version/v1.0.3.json`;
+const BIG_LIST = `/${BIG}/version/v1.0.3-files.json.gz`;
+const SMALL = "nm000132";
+const SMALL_MANIFEST = `/${SMALL}/version/v1.1.1.json`;
+const SMALL_LIST = `/${SMALL}/version/v1.1.1-files.json.gz`;
+const SMALL_TEXT = readFileSync(
+  join(import.meta.dir, "fixtures/manifest-nm000132-v1.1.1.json"),
+  "utf8",
+);
+const UNSORTED = "nm000290";
+const ANON = "nm000291";
+const PRIVATE = "nm000292";
+const DATA_ORIGIN = "https://data.nemar.org";
+const ENTRY_KEYS = ["path", "size", "checksum_algorithm", "checksum", "bytes_url", "url"];
+const TIMEOUT_MS = 60_000;
+
+const ANON_DOI = "10.82901/nemar.nm000291.v1.0.0";
+const ANON_CONCEPT = "10.82901/nemar.nm000291";
+const ANON_KEY = `SHA256E-s10--${"ab".repeat(32)}.edf`;
+const ANON_TEXT = JSON.stringify({
+  dataset_id: ANON,
+  version: "1.0.0",
+  doi: ANON_DOI,
+  concept_doi: ANON_CONCEPT,
+  created: "2026-11-01T00:00:00Z",
+  files: {
+    "dataset_description.json": {
+      key: `git:${"c".repeat(40)}`,
+      size: 50,
+      checksum: `git:${"c".repeat(40)}`,
+    },
+    "sub-01/eeg/sub-01_task-rest_eeg.edf": {
+      key: ANON_KEY,
+      size: 10,
+      checksum: `sha256:${"ab".repeat(32)}`,
+    },
+  },
+});
+
+const ctx = {
+  waitUntil: (p: Promise<unknown>) => {
+    p.catch(() => {});
+  },
+  passThroughOnException: () => {},
+} as unknown as ExecutionContext;
+
+let s3: S3ManifestStandin;
+let db: Database;
+let bigEtag: string;
+
+beforeAll(() => {
+  s3 = startS3ManifestStandin();
+  bigEtag = s3.put(BIG_MANIFEST, largeManifestText(BIG_OPTS));
+});
+afterAll(() => s3.stop());
+
+function seed(
+  id: string,
+  version: string,
+  opts: { visibility?: string; anonymous?: boolean } = {},
+) {
+  db.prepare(
+    `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, is_sandbox, anonymous)
+     VALUES (?, ?, 1, 'active', ?, 0, ?)`,
+  ).run(id, id, opts.visibility ?? "public", opts.anonymous ? 1 : 0);
+  db.prepare(
+    `INSERT INTO dataset_versions (dataset_id, version, doi, provider, created_at)
+     VALUES (?, ?, ?, 'ezid', '2026-11-01 00:00:00')`,
+  ).run(id, version, `10.5072/FK2${id}${version}`);
+}
+
+beforeEach(() => {
+  db = freshDb();
+  seed(BIG, "1.0.3");
+  seed(SMALL, "1.1.1");
+  seed(UNSORTED, "1.0.0");
+  seed(ANON, "1.0.0", { anonymous: true });
+  seed(PRIVATE, "1.0.0", { visibility: "private" });
+  // Every test starts with no stored list and the fixtures as written.
+  s3.remove(BIG_LIST);
+  s3.remove(SMALL_LIST);
+  bigEtag = s3.objects.get(BIG_MANIFEST)?.etag ?? bigEtag;
+  s3.put(SMALL_MANIFEST, SMALL_TEXT);
+  s3.put(`/${ANON}/version/v1.0.0.json`, ANON_TEXT);
+  s3.put(`/${PRIVATE}/version/v1.0.0.json`, ANON_TEXT);
+  s3.setFixedStatus(BIG_MANIFEST, null);
+  s3.setFixedStatus(BIG_LIST, null);
+  s3.log.length = 0;
+  resetManifestAnswerMemo();
+});
+
+function env(): Bindings {
+  return {
+    DB: realD1(db),
+    ENVIRONMENT: "test",
+    DATA_BASE_URL: DATA_ORIGIN,
+    S3_ENDPOINT_URL: s3.url,
+    S3_BUCKET: "nemar",
+    AWS_REGION: "us-east-2",
+    AWS_ACCESS_KEY_ID: "AKIATEST",
+    AWS_SECRET_ACCESS_KEY: "secret",
+  } as Bindings;
+}
+
+async function call(url: string): Promise<Response> {
+  const headers = { "CF-Connecting-IP": "192.0.2.1" };
+  return worker.fetch(new Request(url, { redirect: "manual", headers }), env(), ctx);
+}
+
+/** The PUTs the Worker sent for one stored list. */
+function putsOf(path: string): number {
+  return s3.log.filter((r) => r.method === "PUT" && r.path === path).length;
+}
+
+/** The stored list, decompressed and parsed, with the headers it was stored with. */
+function storedList(path: string): {
+  entries: Record<string, unknown>[];
+  headers: Record<string, string>;
+} {
+  const obj = s3.objects.get(path);
+  if (!obj) throw new Error(`nothing stored at ${path}`);
+  const text = new TextDecoder().decode(Bun.gunzipSync(obj.body));
+  return { entries: JSON.parse(text), headers: obj.headers ?? {} };
+}
+
+function expectRedirectTo(res: Response, key: string): void {
+  expect(res.status).toBe(302);
+  expect(res.headers.get("Cache-Control")).toBe("no-store");
+  const location = new URL(res.headers.get("Location") ?? "");
+  expect(decodeURIComponent(location.pathname)).toBe(`/${key}`);
+  expect(location.searchParams.get("X-Amz-Expires")).toBe("300");
+  expect(location.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
+}
+
+describe("files.json.gz lists a version over the manifest.json bound", () => {
+  test(
+    "the 413 names it, it redirects to the stored list, and the list holds every entry",
+    async () => {
+      expect(largeManifestEntryCount(BIG_OPTS)).toBeGreaterThan(MAX_MANIFEST_JSON_ENTRIES);
+      const refused = await call(`${DATA_ORIGIN}/${BIG}/latest/manifest.json`);
+      expect(refused.status).toBe(413);
+      const body = (await refused.json()) as { full_manifest_url: string; error: string };
+      expect(body.full_manifest_url).toBe(`${DATA_ORIGIN}/${BIG}/v1.0.3/files.json.gz`);
+      expect(body.error).toContain(body.full_manifest_url);
+
+      const res = await call(body.full_manifest_url);
+      expectRedirectTo(res, `${BIG}/version/v1.0.3-files.json.gz`);
+      expect(putsOf(BIG_LIST)).toBe(1);
+      expect(s3.log.find((r) => r.method === "PUT" && r.path === BIG_LIST)?.signed).toBe(true);
+
+      const { entries, headers } = storedList(BIG_LIST);
+      expect(headers["content-type"]).toBe("application/json");
+      expect(headers["content-encoding"]).toBe("gzip");
+      expect(headers["x-amz-meta-source-etag"]).toBe(bigEtag);
+      expect(headers["x-amz-meta-format"]).toBe(FULL_MANIFEST_FORMAT);
+      expect(headers["x-amz-meta-data-origin"]).toBe(DATA_ORIGIN);
+      expect(entries.length).toBe(largeManifestEntryCount(BIG_OPTS));
+      expect(entries.map((e) => e.path)).toEqual([...largeManifestPaths(BIG_OPTS)]);
+      for (const entry of entries) expect(Object.keys(entry)).toEqual(ENTRY_KEYS);
+      const first = entries[0] as { path: string; bytes_url: string; url: string };
+      expect(first.bytes_url).toBe(`${DATA_ORIGIN}/${BIG}/v1.0.3/${first.path}`);
+      expect(first.url).toBe(first.bytes_url);
+      expect(fullListBuildsInFlight()).toBe(0);
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "a second request answers from the stored list; a rewritten manifest rebuilds it once",
+    async () => {
+      const url = `${DATA_ORIGIN}/${BIG}/v1.0.3/files.json.gz`;
+      expectRedirectTo(await call(url), `${BIG}/version/v1.0.3-files.json.gz`);
+      expectRedirectTo(await call(url), `${BIG}/version/v1.0.3-files.json.gz`);
+      expect(putsOf(BIG_LIST)).toBe(1);
+      // The second request asked S3 whether the manifest changed, and was told it had not.
+      const conditional = s3.log.filter((r) => r.path === BIG_MANIFEST && r.ifNoneMatch !== null);
+      expect(conditional.map((r) => [r.ifNoneMatch, r.status])).toEqual([[bigEtag, 304]]);
+
+      const original = s3.objects.get(BIG_MANIFEST)?.body as Uint8Array;
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(original)) as {
+          files: Record<string, unknown>;
+        };
+        // One more entry, last in key order as in document order.
+        const added = "zz_added.txt";
+        parsed.files[added] = {
+          key: `git:${"d".repeat(40)}`,
+          size: 3,
+          checksum: `git:${"d".repeat(40)}`,
+        };
+        const rewritten = JSON.stringify(parsed);
+        const newEtag = s3.put(BIG_MANIFEST, rewritten);
+        expectRedirectTo(await call(url), `${BIG}/version/v1.0.3-files.json.gz`);
+        expectRedirectTo(await call(url), `${BIG}/version/v1.0.3-files.json.gz`);
+        expect(putsOf(BIG_LIST)).toBe(2);
+        const { entries, headers } = storedList(BIG_LIST);
+        expect(headers["x-amz-meta-source-etag"]).toBe(newEtag);
+        expect(entries.length).toBe(largeManifestEntryCount(BIG_OPTS) + 1);
+        expect(entries.some((e) => e.path === added)).toBe(true);
+      } finally {
+        s3.put(BIG_MANIFEST, original);
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "concurrent first requests on one isolate share one build",
+    async () => {
+      const url = `${DATA_ORIGIN}/${BIG}/v1.0.3/files.json.gz`;
+      const answers = await Promise.all([call(url), call(url), call(url)]);
+      for (const res of answers) expectRedirectTo(res, `${BIG}/version/v1.0.3-files.json.gz`);
+      expect(putsOf(BIG_LIST)).toBe(1);
+    },
+    TIMEOUT_MS,
+  );
+
+  test("a stored list of another format or data origin is rebuilt", async () => {
+    const url = `${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`;
+    expectRedirectTo(await call(url), `${SMALL}/version/v1.1.1-files.json.gz`);
+    const stored = s3.objects.get(SMALL_LIST);
+    if (!stored?.headers) throw new Error("no stored list");
+    stored.headers["x-amz-meta-format"] = "v0";
+    expectRedirectTo(await call(url), `${SMALL}/version/v1.1.1-files.json.gz`);
+    expect(putsOf(SMALL_LIST)).toBe(2);
+    const again = s3.objects.get(SMALL_LIST);
+    if (!again?.headers) throw new Error("no stored list");
+    again.headers["x-amz-meta-data-origin"] = "https://elsewhere.example";
+    expectRedirectTo(await call(url), `${SMALL}/version/v1.1.1-files.json.gz`);
+    expect(putsOf(SMALL_LIST)).toBe(3);
+  });
+
+  test("its entries are exactly manifest.json's, for a version under the bound", async () => {
+    const manifest = await call(`${DATA_ORIGIN}/${SMALL}/v1.1.1/manifest.json`);
+    expect(manifest.status).toBe(200);
+    const served = (await manifest.json()) as unknown[];
+    expectRedirectTo(
+      await call(`${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`),
+      `${SMALL}/version/v1.1.1-files.json.gz`,
+    );
+    expect(storedList(SMALL_LIST).entries).toEqual(served as Record<string, unknown>[]);
+  });
+});
+
+describe("files.json.gz refuses what it cannot list", () => {
+  test(
+    "a manifest whose keys do not ascend is refused, and nothing is stored",
+    async () => {
+      s3.put(
+        `/${UNSORTED}/version/v1.0.0.json`,
+        largeManifestText({
+          subjects: 2,
+          runsPerSession: 2,
+          datasetId: UNSORTED,
+          descending: true,
+        }),
+      );
+      const res = await call(`${DATA_ORIGIN}/${UNSORTED}/v1.0.0/files.json.gz`);
+      expect(res.status).toBe(500);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(((await res.json()) as { error: string }).error).toContain("cannot be built");
+      expect(putsOf(`/${UNSORTED}/version/v1.0.0-files.json.gz`)).toBe(0);
+    },
+    TIMEOUT_MS,
+  );
+
+  test("a manifest S3 cannot serve answers 503 with Retry-After", async () => {
+    s3.setFixedStatus(BIG_MANIFEST, 500);
+    const res = await call(`${DATA_ORIGIN}/${BIG}/v1.0.3/files.json.gz`);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(putsOf(BIG_LIST)).toBe(0);
+  });
+
+  test("a stored list S3 cannot HEAD answers 503 with Retry-After", async () => {
+    s3.setFixedStatus(BIG_LIST, 500, "HEAD");
+    const res = await call(`${DATA_ORIGIN}/${BIG}/v1.0.3/files.json.gz`);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+  });
+
+  test("a list S3 will not store answers 503 with Retry-After", async () => {
+    s3.setFixedStatus(SMALL_LIST, 500, "PUT");
+    const res = await call(`${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    s3.setFixedStatus(SMALL_LIST, null);
+  });
+
+  test("a private dataset is not listed, and nothing is read or stored", async () => {
+    const res = await call(`${DATA_ORIGIN}/${PRIVATE}/v1.0.0/files.json.gz`);
+    expect(res.status).toBe(404);
+    expect(s3.log.filter((r) => r.path.startsWith(`/${PRIVATE}/`))).toEqual([]);
+  });
+
+  test("a version with no manifest is not published", async () => {
+    s3.remove(`/${ANON}/version/v1.0.0.json`);
+    const res = await call(`${DATA_ORIGIN}/${ANON}/v1.0.0/files.json.gz`);
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: string }).error).toBe("Version not published");
+  });
+});
+
+describe("an anonymous deposit's full list carries nothing manifest.json withholds", () => {
+  test("same keys per entry as manifest.json, and no DOI or storage key", async () => {
+    const manifest = await call(`${DATA_ORIGIN}/${ANON}/v1.0.0/manifest.json`);
+    expect(manifest.status).toBe(200);
+    const served = (await manifest.json()) as Record<string, unknown>[];
+    expectRedirectTo(
+      await call(`${DATA_ORIGIN}/${ANON}/v1.0.0/files.json.gz`),
+      `${ANON}/version/v1.0.0-files.json.gz`,
+    );
+    const path = `/${ANON}/version/v1.0.0-files.json.gz`;
+    const { entries } = storedList(path);
+    expect(entries).toEqual(served);
+    for (const entry of entries) {
+      expect(Object.keys(entry)).toEqual(ENTRY_KEYS);
+      expect(entry).not.toHaveProperty("doi");
+      expect(entry).not.toHaveProperty("concept_doi");
+      expect(entry).not.toHaveProperty("key");
+    }
+    const text = new TextDecoder().decode(Bun.gunzipSync(s3.objects.get(path)?.body as Uint8Array));
+    expect(text).not.toContain(ANON_DOI);
+    expect(text).not.toContain(ANON_CONCEPT);
+    expect(text).not.toContain(ANON_KEY);
+    expect(text).not.toContain("SHA256E-s10");
+  });
+});
