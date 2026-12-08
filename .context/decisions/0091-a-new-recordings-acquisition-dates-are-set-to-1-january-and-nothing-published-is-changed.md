@@ -185,3 +185,6 @@ The rule never touches already-published data.
 This supersedes ADR 0159's exclusion of FIF measurement dates on first import.
 Upstream re-pulls apply the same FIF date rule to added and changed paths only.
 Identifier corrections and re-imports leave FIF acquisition dates as they are.
+ADR 0159's same-key rule for identical upstream bytes has an exception when a re-pull redelivers a corrected FIF path in its delta
+and normalizes acquisition dates that the identifier correction preserved,
+giving the path a different annex key from the correction's key in the new version only.
