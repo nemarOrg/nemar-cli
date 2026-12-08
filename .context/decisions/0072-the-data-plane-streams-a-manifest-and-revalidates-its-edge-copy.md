@@ -64,6 +64,9 @@ any other lookup costs.
 presigned.)
 (Amended 2026-10-09: ADR 0095 supersedes the per-branch bound; stable data-plane URLs make
 38,000 the common limit for every dataset.)
+(Amended 2026-12-07, #1506: the 413 also names `full_manifest_url`, the version's full file
+list as one gzipped document, on the host the request was made to; see ADR 0172, "A
+version's full file list is built on first request and stored beside its manifest".)
 
 ## Consequences
 

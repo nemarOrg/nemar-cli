@@ -97,7 +97,7 @@ Per-message queue failures, which only the sampled logs saw, are recorded too (#
 ## Amendment 2026-12-07 (#1507, #1506, epic #2977): four reasons for the data plane's manifest and full file list, one with its own cap
 
 The data plane used to answer "Version not published" (404) when S3 could not read a version manifest; it now answers 503 with `Retry-After`, as the amendment of the same date to the ADR "A transient backend condition answers 503 with Retry-After" sets out (#1507).
-The new full file list route, `GET /<id>/<version>/files.json.gz` (#1506, the ADR "A version's full file list is built on first request and stored beside its manifest"), adds three reasons of its own.
+The new full file list route, `GET /<id>/<version>/files.json.gz` (#1506, ADR 0172, "A version's full file list is built on first request and stored beside its manifest"), adds three reasons of its own.
 
 - **Reason.** `s3-manifest-unavailable` joins the vocabulary: the data plane could not read a version manifest from S3 (a 5xx, a network error, or a signed retry after a 403 that could not be made) and answered 503 for `manifest.json`, a file, a directory listing or a HEAD (`manifestUnavailable` in `backend/src/routes/data.ts`); the API host's `GET /datasets/<id>/manifest/<version>` answers the same 503 with the same reason.
   On `files.json.gz` it also records two more transient conditions answered with the same 503: a HEAD of the stored list that failed (a network error, or a status outside 2xx other than 403 and 404), and a build of the list that had not finished 30 seconds after it started; a manifest that broke off while the list was being built is recorded the same way.

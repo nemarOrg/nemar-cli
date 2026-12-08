@@ -88,6 +88,7 @@ The decision above was written for D1. The data plane had the same fault with S3
   Thirty seconds, not ten: an S3 or credentials fault does not pass in the time a D1 reset does, and every retry re-reads the manifest.
   Nothing here is retried inside the Worker, and no 503 is written to the Cache API.
 - **What stays 404.** A manifest S3 reports missing (404); a 403 that survives the signed retry; and a manifest that is malformed or has no `files`.
+  The one exception is the full file list route, `files.json.gz` (ADR 0172, "A version's full file list is built on first request and stored beside its manifest"): there the same malformed or file-less manifest answers 500 `full-list-refused`, because the list is refused rather than reported as a version that is not published.
   The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBucket`, so S3 answers a missing key with 403 (ADR 0141, item 3); reading it as transient would make every missing manifest a permanent 503 that clients retry forever, and would stop the manifest sweep, the doctor and the Neurobagel writer from ever finding a missing manifest.
   It can be read as transient only once the owner grants a prefix-limited `s3:ListBucket`, which makes a missing key answer 404; that grant is an open owner question.
 - **What degrades instead.** `metadata.json` still answers 200 without its BIDS index (ADR 0005), with `Cache-Control: no-store` while the digest is unavailable.
