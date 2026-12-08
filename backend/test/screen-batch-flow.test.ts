@@ -1100,7 +1100,7 @@ describe("a request settles once, and the digest waits for what was stored", () 
 
       expect(refused.status).toBe(409);
       expect(await refused.json()).toMatchObject({ error: "screen_state_changed" });
-      expect(JSON.parse(batchRow(batchId).refused ?? "[]")).toEqual([[A, "screen_state_changed"]]);
+      expect(JSON.parse(batchRow(batchId).refused ?? "[]")).toEqual([[A, "screen-state-changed"]]);
       expect(batchRow(batchId).reported).toBe(1);
       expect(digestsOf(calls)[0]?.html).toContain(
         "its screen changed before the batch could start it",

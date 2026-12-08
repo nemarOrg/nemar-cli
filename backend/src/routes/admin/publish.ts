@@ -923,7 +923,7 @@ export function registerPublishRoutes(admin: AdminRouter): void {
         return c.json(APPROVAL_IN_PROGRESS, 409);
       }
       const run = await readRunningScreen(db, datasetId);
-      if (!ownedByBatch) await refused(run === null ? "screen_state_changed" : "screen-running");
+      if (!ownedByBatch) await refused(run === null ? "screen-state-changed" : "screen-running");
       if (run === null) {
         return c.json(
           {

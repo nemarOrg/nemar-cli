@@ -75,7 +75,8 @@ function env(): Bindings {
     PRESCREEN_CALLBACK_SECRET: "repeat-callback-secret",
     PUBLICATION_REVIEW_ENABLED: "1",
     GITHUB_ADMIN_PAT: "ghp_repeat_test",
-    RESEND_API_KEY: "re_repeat_test",
+    // With no EMAIL binding, this fails before fetch even if a request tries to send mail.
+    EMAIL_PROVIDER: "cloudflare",
   } as Bindings;
 }
 
@@ -113,8 +114,8 @@ const OPERATIONS = [
   },
 ] as const;
 
-function post(path: string) {
-  return app.handle(new Request(`http://127.0.0.1${path}`, { method: "POST", headers }), env());
+function post(path: string, bindings = env()) {
+  return app.handle(new Request(`http://127.0.0.1${path}`, { method: "POST", headers }), bindings);
 }
 
 type CliResponse = "normal" | "dropped response" | "HTTP 500" | "HTTP 500 before forwarding";
@@ -318,15 +319,26 @@ for (const [index, operation] of OPERATIONS.entries()) {
     const dataset = `nm00096${index}`;
     await seedRequest(dataset);
     const endpoint = `/admin/publish/${dataset}/${path}`;
-    await withFakeResend(async () => {
+    await withFakeResend(async (calls) => {
+      const bindings = { ...env(), EMAIL_PROVIDER: "resend", RESEND_API_KEY: "re_repeat_test" };
       failNext = true;
       try {
-        const failed = await post(endpoint);
+        const failed = await post(endpoint, bindings);
         expect(failed.status).toBe(command === "start" ? 502 : 202);
         expect(await failed.json()).toMatchObject(
           command === "start" ? { code: "dispatch_failed" } : { status: "error" },
         );
         expect(count(dataset)).toBe(1);
+        await app.settled();
+        expect(calls).toEqual([
+          expect.objectContaining({
+            path: "/emails",
+            body: expect.objectContaining({
+              to: ["repeatadmin@example.org"],
+              subject: expect.stringContaining(dataset),
+            }),
+          }),
+        ]);
         const next = await post(endpoint);
         expect(next.status).toBe(202);
         expect(await next.json()).toMatchObject(
