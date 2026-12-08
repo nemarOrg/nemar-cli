@@ -15,7 +15,6 @@
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
 import { oidcClientEndStatements, oidcEndStatements } from "../src/services/oidc-cascade";
 import {
   CLAIM_DELIVERY_SQL,
@@ -31,35 +30,16 @@ import {
   pruneDeliveries,
   recordAttempt,
 } from "../src/services/oidc-logout-store";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 
 let d1: D1Database;
 let counter = 0;
 
 /** The file's Miniflare D1 with every migration applied; each test reads it from the keeper. */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
-      await applyMigrations(d1, migrationFiles());
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ d1 }) => selectOne(d1),
-});
+const kept = miniflareD1ForFile();
 
 beforeEach(() => {
-  d1 = kept.current.d1;
+  d1 = kept.d1;
 });
 
 const HASH = (n: number) => n.toString(16).padStart(64, "0");

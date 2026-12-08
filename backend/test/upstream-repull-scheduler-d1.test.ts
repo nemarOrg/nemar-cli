@@ -13,7 +13,6 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
-import { Miniflare } from "miniflare";
 import {
   CANDIDATE_BLOCKERS_SQL,
   CANDIDATE_HELD_AUDIT_SQL,
@@ -26,8 +25,7 @@ import {
   runRepullSchedulerCron,
 } from "../src/services/upstream-repull-scheduler";
 import type { Bindings } from "../src/types/bindings";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { startOpenNeuroStandin } from "./helpers/openneuro-standin";
 import { startRawHost } from "./helpers/raw-mirror-standin";
 import { type Row, SHA, rowAt } from "./helpers/repull-rows";
@@ -40,28 +38,10 @@ const sent: Array<Record<string, string>> = [];
 let previousBase: string | undefined;
 
 /** The file's Miniflare D1 with every migration applied; each test reads it from the keeper. */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(d1, migrationFiles());
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ d1 }) => selectOne(d1),
-});
+const kept = miniflareD1ForFile();
 
 beforeEach(() => {
-  d1 = kept.current.d1;
+  d1 = kept.d1;
 });
 
 beforeAll(async () => {

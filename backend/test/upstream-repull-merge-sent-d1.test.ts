@@ -14,7 +14,6 @@
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
 import { SYSTEM_USER_ID } from "../src/lib/constants";
 import {
   WORKER_MERGES_MAX,
@@ -23,8 +22,7 @@ import {
   WORKER_MERGE_SENT_SQL,
 } from "../src/services/upstream-repull-merge";
 import { HELD_CLAIM_MAX_AGE_MINUTES } from "../src/services/upstream-repull-verified";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { type Row, SHA, rowAt } from "./helpers/repull-rows";
 
 const DATASET = "on004362";
@@ -38,28 +36,10 @@ const JUST_PAST = HELD_CLAIM_MAX_AGE_MINUTES + 1;
 let d1: D1Database;
 
 /** The file's Miniflare D1 with every migration applied; each test reads it from the keeper. */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(d1, migrationFiles());
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ d1 }) => selectOne(d1),
-});
+const kept = miniflareD1ForFile();
 
 beforeEach(async () => {
-  d1 = kept.current.d1;
+  d1 = kept.d1;
   await d1.prepare("DELETE FROM upstream_repulls").run();
   await d1.prepare("DELETE FROM audit_log").run();
 });

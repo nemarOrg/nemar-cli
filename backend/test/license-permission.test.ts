@@ -13,7 +13,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
 import {
   LICENSE_PERMISSION_AUDIT_ACTION,
   TICKET_SENDER_WARNING,
@@ -26,8 +25,7 @@ import {
   publicationReviewEmailSection,
   readReviewContext,
 } from "../src/services/publication-review-view";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 import {
   SCREENED_HEAD,
   evidenceFor,
@@ -1083,28 +1081,11 @@ describe("what a permission clears", () => {
 });
 
 describe("migration 0154 on Miniflare's D1", () => {
-  const keeper = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        d1Databases: ["DB1"],
-      });
-      try {
-        await mf.ready;
-        return { mf };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
-    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
-  });
+  // Every migration is applied by the helper's start, so the test reads a migrated database.
+  const kept = miniflareD1ForFile();
 
   test("it applies, and holds the evidence to 1,000 characters and the outcome to the five", async () => {
-    const db = (await keeper.current.mf.getD1Database("DB1")) as unknown as D1Database;
-    await applyMigrations(db, migrationFiles());
+    const db = kept.d1 as unknown as D1Database;
     const insert = (outcome: string, evidence: string) =>
       db
         .prepare(

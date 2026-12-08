@@ -17,7 +17,6 @@
 
 import type { Database } from "bun:sqlite";
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
 import { oidcClientEndStatements, oidcEndStatements } from "../src/services/oidc-cascade";
 import {
   ACCESS_FROM_CODE_SQL,
@@ -34,8 +33,7 @@ import {
 } from "../src/services/oidc-tokens";
 import * as tokenStore from "../src/services/oidc-tokens";
 import { freshDb } from "./helpers/d1";
-import { type MiniflareD1, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { type MiniflareD1, miniflareD1ForFile } from "./helpers/miniflare-d1";
 
 interface Engine {
   name: string;
@@ -72,26 +70,8 @@ function miniflareEngine(d1: MiniflareD1): Engine {
   };
 }
 
-/** Every migration applied to the file's Miniflare D1, kept by the lifecycle helper. */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(d1, migrationFiles());
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: ({ d1 }) => selectOne(d1),
-});
+/** The file's Miniflare D1 with every migration applied; each test reads it from the keeper. */
+const kept = miniflareD1ForFile();
 
 beforeAll(() => {
   sqlite = freshDb();
@@ -115,7 +95,7 @@ beforeEach(() => {
   // The bun:sqlite engine stays first; the Miniflare engine is rebuilt on the live instance, since a
   // replacement instance has a new database.
   engines.length = 1;
-  engines.push(miniflareEngine(kept.current.d1));
+  engines.push(miniflareEngine(kept.d1));
 });
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {

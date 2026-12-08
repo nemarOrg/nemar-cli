@@ -53,29 +53,31 @@ export async function applyMigrations(d1: MiniflareD1, files: string[]): Promise
 }
 
 /**
- * The file's Miniflare D1: one `DB` with every migration applied, kept by `keepMiniflareForFile`, so a
- * test abandoned at its timeout takes workerd with it and the next test gets a new instance with every
- * migration applied again. Read `d1` in each test (or in a `beforeEach` registered after this call),
- * never once in `beforeAll`.
+ * The file's Miniflare D1: one `DB` with every migration applied and then `seed` run on it, kept by
+ * `keepMiniflareForFile`, so a test abandoned at its timeout takes workerd with it and the next test
+ * gets a new instance with the same database built again. Read `d1` in each test (or in a `beforeEach`
+ * registered after this call), never once in `beforeAll`.
  */
-export function miniflareD1ForFile(): { readonly d1: MiniflareD1 } {
+export function miniflareD1ForFile(
+  options: { seed?: (d1: MiniflareD1) => Promise<void> } = {},
+): { readonly d1: MiniflareD1 } {
   const kept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        d1Databases: ["DB"],
-      });
-      try {
-        const d1 = await mf.getD1Database("DB");
-        await applyMigrations(d1, migrationFiles());
-        return { mf, d1 };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            d1Databases: ["DB"],
+          }),
+        async (mf) => {
+          const d1 = await mf.getD1Database("DB");
+          await applyMigrations(d1, migrationFiles());
+          await options.seed?.(d1);
+          return { d1 };
+        },
+      ),
     probe: ({ d1 }) => selectOne(d1),
   });
   return {
