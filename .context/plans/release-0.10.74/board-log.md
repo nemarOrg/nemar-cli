@@ -16,6 +16,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:18-08:00 | Parity per owner 2026-12-04/07: implement -> Sol medium, hard -> Sol xhigh on Codex | owner |  |
 | 2026-12-07T23:34-08:00 | R1: scope extended to one opt-in exact-range read on the cached source in shared/identifier-readers.ts, charged to the reader limits; existing reads unchanged | lead |  |
 | 2026-12-07T23:34-08:00 | K10 r1 rulings: published-figure table written at release, content_recovery_reports as second source, no code backfill (owner step), present whenever measured, keys_total added, no fail-open catch | lead |  |
+| 2026-12-07T23:45-08:00 | O6: #2720 split into #2720 defacing and #3001 all OpenNeuro, both 0.10.80 | owner |  |
+| 2026-12-07T23:49-08:00 | R3 critical: chain walk reads every data-buffer page. Ruling: predict uniform data runs and verify with <=2 page reads, binary-search back-off; directory must tile the file; new fif-annotation-name kind; reader version 2; 1 MiB annotation bound | lead |  |
 
 ## Log
 
@@ -33,3 +35,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:40-08:00 | K7 r1 code lens in: 0 critical, 3 important, 3 sugg, all accepted with rulings (K7f/code-review.md); waiting on tests lens |
 | 2026-12-07T23:43-08:00 | K7 r1 tests lens in (3 important, 2 sugg); combined fix prompt ready (K7f/prompt.md), queued behind R2 fix for a codex slot |
 | 2026-12-07T23:45-08:00 | K1 #2999 squash-merged 0ad455a7 (r1 clean bar 2 sugg fixed; all checks green on 9d6abde6). K2 verified PR #3004 17868db2, scope ok, 9 pass; r1 review running. R2 fix pass dispatched. |
+| 2026-12-07T23:45-08:00 | R3 verified PR #3005 0b7e0414, scope fif.ts + its test, 63 pass; r1 review running. K7 fix pass dispatched. Watch: worker saw the EDF concurrency test (5 requests vs cap 3) fail on base locally; file if seen again. |
+| 2026-12-07T23:48-08:00 | K2 r1 in: 1 important 3 sugg; fix prompt queued |
+| 2026-12-07T23:49-08:00 | R3 r1: critical regression on real MNE raws (partial after 8 MiB); lead ruling recorded; R3f queued ahead of K2f |
+| 2026-12-07T23:52-08:00 | R1 PR #3006 6ed43903 opened (exact-range read added); r1 review running. Flaky concurrency test seen twice -> #3007 filed. R3 fix dispatched. K10 fix pass pushed 99c69dea (migration 0194, 16 mutations); r2 delta review running. K2f queued. |
