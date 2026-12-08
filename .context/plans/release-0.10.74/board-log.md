@@ -20,6 +20,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:49-08:00 | R3 critical: chain walk reads every data-buffer page. Ruling: predict uniform data runs and verify with <=2 page reads, binary-search back-off; directory must tile the file; new fif-annotation-name kind; reader version 2; 1 MiB annotation bound | lead |  |
 | 2026-12-07T23:55-08:00 | R1: annotation ranges planned (gap <=64 KiB bridged, <=64 reads); unread remainder is a non-blocking coverage note, not person-field-unread (no worse than before, when annotations were unread); new review kind edf-annotation-name with personNameIn | lead |  |
 | 2026-12-07T23:55-08:00 | Diagnosis (same defect twice, R1 and R3): reader cards lacked a long-recording read-cost acceptance. Every later reader card (R5) must assert reads and bytes on a long file | lead |  |
+| 2026-12-08T00:17-08:00 | WEB display: panel and badge only when keys_missing > 0; floor the percent, never 100% while keys are missing | lead |  |
 
 ## Log
 
@@ -60,3 +61,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:09-08:00 | K6 PR #3009 23e91bb5 verified (2 files, 6 pass); r1 review running. H2 dispatched. |
 | 2026-12-08T00:09-08:00 | budget reset (daily): Agents today was 40 |
 | 2026-12-08T00:09-08:00 | Daily budget reset at the first tick of 2026-12-08 (00:09); 12-07 ended at 40/40. The K6 review and H2 dispatch launched at 00:08 were charged to 12-08 (2). |
+| 2026-12-08T00:10-08:00 | K7 CI test fix a7a6d967 verified. K6 suggestion fix dispatched. |
+| 2026-12-08T00:13-08:00 | K2 #3004 squash-merged 5aa3efa1 (all green). K6 fix 83f06d5f verified. |
+| 2026-12-08T00:14-08:00 | H2 PR #3011 dc0c094d: sent back in-round (test/heartbeat-registry.unit.test.ts:214 fails). |
+| 2026-12-08T00:16-08:00 | H2 82edc77e verified (4 files, 14+69 pass); r1 review running. |
+| 2026-12-08T00:17-08:00 | K10 #3000 squash-merged a1635aae. R3 final fixes 68536c7d verified (sleep_raw 6 reads 370 KB complete). WEB dispatched on website staging. |

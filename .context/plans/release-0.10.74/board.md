@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 2 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 6 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -61,23 +61,23 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | K1 | [#2997 doi enrich -y](cards/K1.md) |  | implement |  | codex | done |  | 2999 | r1 code+tests+errors: 0 crit/imp, 2 sugg fixed (9d6abde6); no r2 (fixes not substantial, diff verified) | 2026-12-07T23:22 | 3h | merged 0ad455a7 into epic |
-| K2 | [#2987 preflight Range/If-Range](cards/K2.md) |  | implement |  | - | review |  | 3004 | r1 code+tests+errors: 1 important 3 sugg fixed (71571bc6); no r2 (small, diff verified, 31 pass) | 2026-12-08T00:20 | 3h | merge on green CI at 71571bc6 |
+| K2 | [#2987 preflight Range/If-Range](cards/K2.md) |  | implement |  | - | done |  | 3004 | r1 code+tests+errors: 1 important 3 sugg fixed (71571bc6); no r2 (small, diff verified, 31 pass) | 2026-12-08T00:20 | 3h | merged 5aa3efa1 into epic |
 | K3 | [#2990 Miniflare starts](cards/K3.md) |  | implement |  | - | review |  | 3008 | r1 code+tests: ready, 1 sugg fixed (dab63ad8), manager verified (grep empty) | 2026-12-08T00:00 | 4h | merge on green CI at dab63ad8 |
 | K4 | [#2996 integration-dev shards](cards/K4.md) |  | implement |  | codex | active |  |  |  | 2026-12-08T00:45 | 3h | worker running (Sol medium) |
 | K5 | [#2776 daily tick summary](cards/K5.md) |  | hard |  | codex | dropped |  |  |  | 2026-12-07T23:21 | 5h | stopped at diagnosis; prod read: 2026-12-08 daily row finished (650 calls/1,522 stmts); #2776 commented, closes after 3 finished dailies |
-| K7 | [#2993 S3 403 is a refusal](cards/K7.md) |  | hard |  | codex | review |  | 3003 | r1 panel 6 important 5 sugg fixed (a7a155b2); r2 delta ready, revert checks run | 2026-12-07T23:20 | 1d | CI fix 1/2: compute-pipeline-input.test.ts:637 expects ruled-out Retry-After; Codex updating |
-| K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | - | review |  | 3000 | r1 panel 4 imp 8 sugg fixed; r2 delta ready, 2 sugg fixed (42b15f08), manager verified | 2026-12-07T23:21 | 6h | merge on green CI at 42b15f08 |
+| K7 | [#2993 S3 403 is a refusal](cards/K7.md) |  | hard |  | - | review |  | 3003 | r1 panel 6 important 5 sugg fixed (a7a155b2); r2 delta ready, revert checks run | 2026-12-07T23:20 | 1d | CI fix a7a6d967 verified (1 test file, 2 lines); merge on green |
+| K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | - | done |  | 3000 | r1 panel 4 imp 8 sugg fixed; r2 delta ready, 2 sugg fixed (42b15f08), manager verified | 2026-12-07T23:21 | 6h | merged a1635aae into epic; owner step: remeasure pre-0181 mirrors |
 | R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  | - | review |  | 3006 | r1 code+errors+tests+comments: 2 critical 3 important, all accepted with rulings | 2026-12-08T00:05 | 6h | r2 delta review running at 6049adae; cost question: 8.4 MB for 509/3600 records |
 | R2 | [#2828 unknown keys](cards/R2.md) |  | implement |  | - | review |  | 3002 | r1 3 imp 2 sugg fixed; r2 2 imp 1 sugg fixed (6fd8bc7d), manager verified diff + 220 pass | 2026-12-07T23:40 | 4h | merge on green CI at 6fd8bc7d |
-| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | codex | review |  | 3005 | r1 1 crit 4 imp 2 sugg fixed (fbabaf05); r2 1 imp 3 sugg fixing (last round) | 2026-12-07T23:58 | 6h | last fix pass running (Sol xhigh) |
-| K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  | - | review | K1 | 3009 |  | 2026-12-08T00:40 | 2h | r1 review running (code+tests) |
+| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | - | review |  | 3005 | r1 1 crit 4 imp 2 sugg fixed; r2 1 imp 3 sugg fixed (68536c7d), manager verified, 81 pass | 2026-12-07T23:58 | 6h | merge on green CI at 68536c7d |
+| K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  | - | review | K1 | 3009 | r1 code+tests: ready, 1 sugg fixed (83f06d5f), manager verified | 2026-12-08T00:40 | 2h | merge on green CI at 83f06d5f |
 | K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  |  | todo | K7 |  |  |  | 1d | dispatch |
 | K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  |  | todo | K6 |  |  |  | 1d | dispatch |
 | R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  |  | todo | R1,R2,R3 |  |  |  | 6h | dispatch |
 | R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  |  | todo | R3 |  |  |  | 1d | dispatch |
 | H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  |  | todo | K9 |  |  |  | 3h | dispatch |
-| H2 | [db-backup heartbeat source](cards/H2.md) |  | implement |  | codex | active |  |  |  | 2026-12-08T01:05 | 2h | worker running (Sol medium) |
-| WEB | [the dataset page states availability up front (website#646)](cards/WEB.md) |  | implement |  |  | todo | K10 |  |  |  | 1d | dispatch |
+| H2 | [db-backup heartbeat source](cards/H2.md) |  | implement |  | - | review |  | 3011 |  | 2026-12-08T01:05 | 2h | r1 review running at 82edc77e |
+| WEB | [the dataset page states availability up front (website#646)](cards/WEB.md) |  | implement |  | codex | active | K10 |  |  | 2026-12-08T00:35 | 1d | worker running on website staging (Sol medium) |
 | GATE | Seam review, epic to dev |  | lead |  |  | outline | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,R1,R2,R3,R4,R5,H1 |  |  |  | 1d | after all code steps |
 
 ## Questions
@@ -108,4 +108,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | codex-K3 | implementer | codex | gpt-6.2-sol medium | K3 | 2026-12-08T00:00 | done (PR #3008 d2115868) |
 | codex-K6 | implementer | codex | gpt-6.2-sol medium | K6 | 2026-12-08T00:40 | done (PR #3009 23e91bb5) |
 | codex-K4 | implementer | codex | gpt-6.2-sol medium | K4 | 2026-12-08T00:45 | running |
-| codex-H2 | implementer | codex | gpt-6.2-sol medium | H2 | 2026-12-08T01:05 | running |
+| codex-H2 | implementer | codex | gpt-6.2-sol medium | H2 | 2026-12-08T01:05 | done (PR #3011 82edc77e) |
+| codex-WEB | implementer | codex | gpt-6.2-sol medium | WEB | 2026-12-08T00:35 | running |
