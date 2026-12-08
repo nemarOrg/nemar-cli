@@ -12,6 +12,7 @@ The manager reads the newest rows through `status`, never the whole file.
 |---|---|---|---|
 | 2026-12-07T10:10-08:00 | Q12, Q13, Q5, Q6 answered in session 2026-12-07 | owner |  |
 | 2026-12-07T13:32-08:00 | fold G4a and G5a into milestone 0.10.73 (next release); numbers 0.10.77/0.10.78 skipped and closed; #941 to 0.10.80; epic titles say 0.10.73 | owner |  |
+| 2026-12-07T23:01-08:00 | No system notice about updating the CLI after 0.10.73 | owner |  |
 
 ## Log
 
