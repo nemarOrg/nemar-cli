@@ -10,7 +10,7 @@
  * Resend is the shared capture; nothing leaves the machine.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import {
   notifyAdminsOfScreen,
@@ -21,15 +21,15 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { cleanScreenReportBody } from "./helpers/identifier-screen";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { asSend, withFakeResend } from "./helpers/resend";
 
 const DATASET = "nm000470";
-let mf: Miniflare;
 let counter = 0;
 
 async function seededD1(): Promise<D1Database> {
   counter += 1;
-  const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   await d1
     .prepare(
@@ -75,17 +75,28 @@ async function screenRow(d1: D1Database) {
     }>();
 }
 
-beforeAll(() => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB1", "DB2", "DB3", "DB4", "DB5", "DB6"],
-  });
-});
-
-afterAll(async () => {
-  await mf?.dispose();
+/**
+ * Six databases on one instance, one per test: each `seededD1` call takes the next. A replacement
+ * instance has all six untouched, so its start resets the count with it.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB1", "DB2", "DB3", "DB4", "DB5", "DB6"],
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
 
 describe("the screen's statements on D1", () => {
