@@ -30,7 +30,7 @@ import {
   applyMigrations,
   migrationFiles,
 } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const TARGET = "0120_users_oidc_subject.sql";
 const TARGET_SQL = readFileSync(join(MIGRATIONS_DIR, TARGET), "utf-8");
@@ -99,38 +99,37 @@ function miniflareEngine(d1: () => MiniflareD1): Engine {
 // The start runs the scenario on the instance as bun:sqlite does, then migrates the rest, so a
 // replacement is in the same state as the first.
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(d1, preTargetFiles());
-      const scenario = await runScenario(
-        miniflareEngine(() => d1),
-        async () => {
-          try {
-            await applyMigrations(d1, [TARGET]);
-            return null;
-          } catch (err) {
-            return String(err);
-          }
-        },
-      );
-      d1Backfill = scenario.backfill;
-      await applyMigrations(
-        d1,
-        migrationFiles().filter((f) => f > TARGET),
-      );
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB"],
+        }),
+      async (mf) => {
+        const d1 = await mf.getD1Database("DB");
+        await applyMigrations(d1, preTargetFiles());
+        const scenario = await runScenario(
+          miniflareEngine(() => d1),
+          async () => {
+            try {
+              await applyMigrations(d1, [TARGET]);
+              return null;
+            } catch (err) {
+              return String(err);
+            }
+          },
+        );
+        d1Backfill = scenario.backfill;
+        await applyMigrations(
+          d1,
+          migrationFiles().filter((f) => f > TARGET),
+        );
+        return { d1 };
+      },
+    ),
   probe: ({ d1 }) => selectOne(d1),
 });
 

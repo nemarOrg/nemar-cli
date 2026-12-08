@@ -29,7 +29,7 @@ import {
   writeMeshSyncState,
 } from "../src/services/mesh/store";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const FIXTURE = new Uint8Array(
   readFileSync(join(import.meta.dir, "fixtures/mesh/desc2026-excerpt.xml")),
@@ -55,22 +55,17 @@ const DB_COUNT = 24;
  * starts empty and is migrated by `freshD1` as usual.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok'); } }",
-      d1Databases: Object.fromEntries(
-        Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-store-${i + 1}`]),
-      ),
-    });
-    try {
-      await mf.ready;
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response('ok'); } }",
+          d1Databases: Object.fromEntries(
+            Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-store-${i + 1}`]),
+          ),
+        }),
+    ),
   probe: async ({ mf }) => selectOne(await mf.getD1Database(`DB${DB_COUNT}`)),
 });
 

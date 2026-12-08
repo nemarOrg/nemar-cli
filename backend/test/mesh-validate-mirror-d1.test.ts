@@ -15,7 +15,7 @@ import type { NemarMetadataV2 } from "../../shared/datacite-constants";
 import { validateMeshTerms } from "../src/services/llm-enrich";
 import { loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const NOW = new Date("2026-12-03T12:00:00Z");
 // The mirror holds desc2026, so in 2027 it is behind the year and therefore stale.
@@ -63,33 +63,36 @@ let ambiguous: D1Database;
  * replacement, and each test reads the live handles in its `beforeEach`.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok'); } }",
-      d1Databases: Object.fromEntries(
-        Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-validate-${i + 1}`]),
-      ),
-    });
-    try {
-      const loadedDb = (await mf.getD1Database("DB1")) as unknown as D1Database;
-      await applyMigrations(loadedDb, migrationFiles());
-      await loadMeshFixture(loadedDb, NOW);
-      const emptyDb = (await mf.getD1Database("DB2")) as unknown as D1Database;
-      await applyMigrations(emptyDb, migrationFiles());
-      const ambiguousDb = (await mf.getD1Database("DB4")) as unknown as D1Database;
-      await applyMigrations(ambiguousDb, migrationFiles());
-      // desc2026 has no entry term naming two descriptors, so the second owner of "EEG" is synthetic;
-      // its label holds "EEG" as a whole word, so a substring rung would have corrected to it.
-      await loadMeshFixture(ambiguousDb, NOW, [
-        { ui: "D999999", label: "EEG Synthetic Montage", terms: ["EEG Synthetic Montage", "EEG"] },
-      ]);
-      return { mf, loaded: loadedDb, empty: emptyDb, ambiguous: ambiguousDb };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response('ok'); } }",
+          d1Databases: Object.fromEntries(
+            Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-validate-${i + 1}`]),
+          ),
+        }),
+      async (mf) => {
+        const loadedDb = (await mf.getD1Database("DB1")) as unknown as D1Database;
+        await applyMigrations(loadedDb, migrationFiles());
+        await loadMeshFixture(loadedDb, NOW);
+        const emptyDb = (await mf.getD1Database("DB2")) as unknown as D1Database;
+        await applyMigrations(emptyDb, migrationFiles());
+        const ambiguousDb = (await mf.getD1Database("DB4")) as unknown as D1Database;
+        await applyMigrations(ambiguousDb, migrationFiles());
+        // desc2026 has no entry term naming two descriptors, so the second owner of "EEG" is synthetic;
+        // its label holds "EEG" as a whole word, so a substring rung would have corrected to it.
+        await loadMeshFixture(ambiguousDb, NOW, [
+          {
+            ui: "D999999",
+            label: "EEG Synthetic Montage",
+            terms: ["EEG Synthetic Montage", "EEG"],
+          },
+        ]);
+        return { loaded: loadedDb, empty: emptyDb, ambiguous: ambiguousDb };
+      },
+    ),
   probe: ({ loaded }) => selectOne(loaded),
 });
 
