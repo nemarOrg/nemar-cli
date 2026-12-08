@@ -253,55 +253,62 @@ describe("what every launch needs besides the credential", () => {
   const SECRET_MARK = "callback-secret-mark-7731";
   const BASE_MARK = "https://api-base-mark-7731.invalid";
 
-  test("each prerequisite flips only its own flag, and no value is ever echoed", async () => {
-    const flags = async (over: Record<string, unknown> = {}) =>
-      (await status("admin", harness.env(over as never))).body;
+  test(
+    "each prerequisite flips only its own flag, and no value is ever echoed",
+    async () => {
+      const flags = async (over: Record<string, unknown> = {}) =>
+        (await status("admin", harness.env(over as never))).body;
 
-    expect((await flags()).prerequisites).toEqual(NO_PREREQUISITES);
-    const secret = await flags({ PRESCREEN_CALLBACK_SECRET: SECRET_MARK });
-    expect(secret.prerequisites).toEqual({ ...NO_PREREQUISITES, callback_secret: true });
-    const base = await flags({ API_BASE_URL: BASE_MARK });
-    expect(base.prerequisites).toEqual({ ...NO_PREREQUISITES, api_base_url: true });
-    // An empty or blank value is absent, like every other presence flag.
-    expect(
-      (await flags({ PRESCREEN_CALLBACK_SECRET: "  ", API_BASE_URL: "" })).prerequisites,
-    ).toEqual(NO_PREREQUISITES);
-    const both = await status(
-      "admin",
-      harness.env({ PRESCREEN_CALLBACK_SECRET: SECRET_MARK, API_BASE_URL: BASE_MARK } as never),
-    );
-    expect(both.text).not.toContain(SECRET_MARK);
-    expect(both.text).not.toContain("api-base-mark-7731");
+      expect((await flags()).prerequisites).toEqual(NO_PREREQUISITES);
+      const secret = await flags({ PRESCREEN_CALLBACK_SECRET: SECRET_MARK });
+      expect(secret.prerequisites).toEqual({ ...NO_PREREQUISITES, callback_secret: true });
+      const base = await flags({ API_BASE_URL: BASE_MARK });
+      expect(base.prerequisites).toEqual({ ...NO_PREREQUISITES, api_base_url: true });
+      // An empty or blank value is absent, like every other presence flag.
+      expect(
+        (await flags({ PRESCREEN_CALLBACK_SECRET: "  ", API_BASE_URL: "" })).prerequisites,
+      ).toEqual(NO_PREREQUISITES);
+      const both = await status(
+        "admin",
+        harness.env({ PRESCREEN_CALLBACK_SECRET: SECRET_MARK, API_BASE_URL: BASE_MARK } as never),
+      );
+      expect(both.text).not.toContain(SECRET_MARK);
+      expect(both.text).not.toContain("api-base-mark-7731");
 
-    // The account counts only when it is approved, not deleted and a service.
-    for (const bad of [{ kind: "person" }, { status: "pending" }, { deleted: true }]) {
+      // The account counts only when it is approved, not deleted and a service.
+      for (const bad of [{ kind: "person" }, { status: "pending" }, { deleted: true }]) {
+        await harness.reset();
+        await seedComputeUsers(harness.db);
+        await seedPipelinesAccount(harness.env(), bad);
+        expect([bad, (await flags()).prerequisites.pipelines_account]).toEqual([bad, false]);
+      }
       await harness.reset();
-      await seedComputeUsers(harness.db);
-      await seedPipelinesAccount(harness.env(), bad);
-      expect([bad, (await flags()).prerequisites.pipelines_account]).toEqual([bad, false]);
-    }
-    await harness.reset();
-    const ids = await seedComputeUsers(harness.db);
-    await seedPipelinesAccount(harness.env());
-    expect((await flags()).prerequisites).toEqual({ ...NO_PREREQUISITES, pipelines_account: true });
+      const ids = await seedComputeUsers(harness.db);
+      await seedPipelinesAccount(harness.env());
+      expect((await flags()).prerequisites).toEqual({
+        ...NO_PREREQUISITES,
+        pipelines_account: true,
+      });
 
-    // A policy version, and a grant on each platform budget, each alone.
-    await setPolicy(harness.env().DB, ids.owner, {});
-    expect((await flags()).prerequisites).toMatchObject({ policy_set: true });
-    await fundPlatform(harness.env().DB, "people", 1000, "gpu");
-    expect((await flags()).prerequisites).toMatchObject({
-      people_pool_granted: true,
-      pipelines_pool_granted: false,
-    });
-    await fundPlatform(harness.env().DB, "pipelines", 1000);
-    expect((await flags()).prerequisites).toEqual({
-      ...NO_PREREQUISITES,
-      pipelines_account: true,
-      policy_set: true,
-      people_pool_granted: true,
-      pipelines_pool_granted: true,
-    });
-  });
+      // A policy version, and a grant on each platform budget, each alone.
+      await setPolicy(harness.env().DB, ids.owner, {});
+      expect((await flags()).prerequisites).toMatchObject({ policy_set: true });
+      await fundPlatform(harness.env().DB, "people", 1000, "gpu");
+      expect((await flags()).prerequisites).toMatchObject({
+        people_pool_granted: true,
+        pipelines_pool_granted: false,
+      });
+      await fundPlatform(harness.env().DB, "pipelines", 1000);
+      expect((await flags()).prerequisites).toEqual({
+        ...NO_PREREQUISITES,
+        pipelines_account: true,
+        policy_set: true,
+        people_pool_granted: true,
+        pipelines_pool_granted: true,
+      });
+    },
+    COMPUTE_RESET_BUDGET_MS,
+  );
 
   test("reconciliation is paused exactly while compute is off, and a failed ACCESS report is counted", async () => {
     const off = await status("admin", harness.env({ ENVIRONMENT: "production" } as never));

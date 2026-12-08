@@ -93,3 +93,19 @@ Per-message queue failures, which only the sampled logs saw, are recorded too (#
   It is written after the message's ack or retry is decided and never changes it.
   Not recorded, because nothing failed: a limit refusal that is retried (pacing; its final give-up is `queue-give-up`), a skip for a stated reason (unsubscribed and the like), a message that already has an outcome, a delivered send, and a malformed or ignored event acknowledged by design.
 - The layout and the counting formula are unchanged; readers of the dataset learn the six reasons from this amendment and from the module comment of `backend/src/middleware/server-errors.ts`.
+
+## Amendment 2026-12-07 (#1507, #1506, epic #2977): four reasons for the data plane's manifest and full file list, one with its own cap
+
+The data plane used to answer "Version not published" (404) when S3 could not read a version manifest; it now answers 503 with `Retry-After`, as the amendment of the same date to the ADR "A transient backend condition answers 503 with Retry-After" sets out (#1507).
+The new full file list route, `GET /<id>/<version>/files.json.gz` (#1506, ADR 0172, "A version's full file list is built on first request and stored beside its manifest"), adds three reasons of its own.
+
+- **Reason.** `s3-manifest-unavailable` joins the vocabulary: the data plane could not read a version manifest from S3 (a 5xx, a network error, or a signed retry after a 403 that could not be made) and answered 503 for `manifest.json`, a file, a directory listing or a HEAD (`manifestUnavailable` in `backend/src/routes/data.ts`); the API host's `GET /datasets/<id>/manifest/<version>` answers the same 503 with the same reason.
+  On `files.json.gz` it also records two more transient conditions answered with the same 503: a HEAD of the stored list that failed (a network error, or a status outside 2xx other than 403 and 404), and a build of the list that had not finished 30 seconds after it started; a manifest that broke off while the list was being built is recorded the same way.
+  A 403 that survives the signed retry is not this reason: it still answers 404, because the Worker's credentials lack `s3:ListBucket` and S3 answers a missing key with 403.
+- **Full file list reasons.** Three join the vocabulary, each written only for a `files.json.gz` response and each counted under the 120-point response cap, not a cap of its own:
+  `full-list-store-failed` (503 with `Retry-After: 30`: the list was built but S3 could not store it for now, a 5xx or a network error on the PUT),
+  `full-list-store-refused` (500: S3 refused to store it with another status, or its key is not one S3 can be asked for)
+  and `full-list-refused` (500: the list cannot be built from the manifest, because its keys do not strictly ascend, an entry is unusable, the document is not valid JSON, or it has no usable file list).
+- **Cap.** `s3-manifest-unavailable` counts under a cap kind of its own, `manifest`, of 10 points per isolate per clock minute, so an S3 outage, which makes every manifest read fail, cannot starve the 120-point response cap (as `maintenance` and `d1` have their own).
+  Ten points a minute (one every six seconds) is enough to see an outage and its extent; the rest are counted in `double2`.
+- **The new worst case.** One isolate held at every cap writes 205 + 10 = 215 points a minute, about 9.3M in a 30-day month (computed), against the 10M points a month the account includes across every dataset; the fleet bound is still per isolate times the isolates failing at once.

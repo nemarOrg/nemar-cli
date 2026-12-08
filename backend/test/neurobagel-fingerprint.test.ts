@@ -31,6 +31,7 @@ import { META, listStore } from "../src/services/neurobagel-store";
 import { runNeurobagelWriter } from "../src/services/neurobagel-writer";
 import {
   type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
   recordWrites,
   seedSynthetic,
   startHarness,
@@ -203,7 +204,7 @@ describe("what a run does when a fingerprint input changes", () => {
   });
   beforeEach(async () => {
     await h.reset();
-  });
+  }, NEUROBAGEL_RESET_BUDGET_MS);
 
   const run = (over: Partial<Parameters<typeof runNeurobagelWriter>[1]> = {}) =>
     runNeurobagelWriter(h.env(), { trigger: "admin", execute: true, ...over });

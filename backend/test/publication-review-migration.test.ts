@@ -10,7 +10,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -42,6 +42,7 @@ import {
 } from "../src/services/publication-review-rows";
 import { freshDb, realD1 } from "./helpers/d1";
 import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import {
   SCREENED_HEAD,
   evidenceFor,
@@ -517,21 +518,28 @@ describe("the SQL fragments select what their names promise (bun:sqlite)", () =>
 });
 
 describe("the SQL fragments on Miniflare D1", () => {
-  let mf: Miniflare;
-  beforeAll(() => {
-    mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB1"],
-    });
-  });
-  afterAll(async () => {
-    await mf?.dispose();
+  // The start has no setup of its own: the test applies the migrations itself.
+  const kept = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+        compatibilityDate: "2024-12-01",
+        d1Databases: ["DB1"],
+      });
+      try {
+        await mf.ready;
+        return { mf };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
   });
 
   test("json_extract and EXISTS inside a conditional UPDATE behave as on bun:sqlite", async () => {
-    const d1 = (await mf.getD1Database("DB1")) as unknown as D1Database;
+    const d1 = (await kept.current.mf.getD1Database("DB1")) as unknown as D1Database;
     await applyMigrations(d1, migrationFiles());
     // D1 enforces the requests' foreign key to users, which bun:sqlite leaves off.
     await d1

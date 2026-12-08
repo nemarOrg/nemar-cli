@@ -29,12 +29,20 @@ import type { Bindings } from "../../src/types/bindings";
 import { DrainingCache, keyFor } from "./cache";
 import { freshDb, realD1 } from "./d1";
 import { applyMigrations, migrationFiles } from "./miniflare-d1";
+import { MINIFLARE_RECOVERY_BUDGET_MS, MiniflareKeeper } from "./miniflare-lifecycle";
 import { type S3ManifestStandin, startS3ManifestStandin } from "./s3-manifest-standin";
 
 const REPO_ROOT = join(import.meta.dir, "../../..");
 export const FIXTURE_DIR = join(REPO_ROOT, "test/neurobagel/fixtures");
 export const GOLDEN_DIR = join(REPO_ROOT, "test/neurobagel/golden");
 const MANIFEST_FIXTURE = join(import.meta.dir, "../fixtures/manifest-nm000132-v1.1.1.json");
+
+/**
+ * The budget of a hook or test that calls `reset`. A reset can replace the Miniflare instance (see
+ * `MiniflareKeeper`), which takes up to the recovery budget; bun's default 5 s would kill workerd
+ * mid-replacement and fail every test after it in the file.
+ */
+export const NEUROBAGEL_RESET_BUDGET_MS = MINIFLARE_RECOVERY_BUDGET_MS;
 
 export function gitBlobSha(bytes: Uint8Array): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
@@ -189,43 +197,6 @@ export async function retryInfrastructure<T>(
   );
 }
 
-/**
- * Miniflare, started and PROVEN reachable: a bucket call goes through its platform proxy
- * before anything else relies on it, and an instance whose proxy refuses is disposed and
- * started again.
- */
-async function startMiniflare(
-  rw?: RouteWorkerOptions,
-): Promise<{ mf: Miniflare; bucket: R2Bucket; workerD1?: D1Database }> {
-  return retryInfrastructure("miniflare", async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: rw?.script ?? "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["NEUROBAGEL"],
-      ...(rw
-        ? {
-            d1Databases: ["DB"],
-            bindings: { NEUROBAGEL_READ_TOKEN: rw.token, ENVIRONMENT: "test", ...rw.bindings },
-          }
-        : {}),
-    });
-    try {
-      const bucket = (await mf.getR2Bucket("NEUROBAGEL")) as unknown as R2Bucket;
-      await bucket.list({ limit: 1 });
-      let workerD1: D1Database | undefined;
-      if (rw) {
-        workerD1 = (await mf.getD1Database("DB")) as unknown as D1Database;
-        await applyMigrations(workerD1, migrationFiles());
-      }
-      return { mf, bucket, workerD1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  });
-}
-
 function installEdgeCache(): void {
   // The Workers Cache API the data plane's manifest and git-file caches and the rate
   // limiter use. A `DrainingCache`, which READS the body it is handed as the real API
@@ -255,13 +226,57 @@ export async function bundleRouteWorker(): Promise<string> {
   return output.text();
 }
 
+/**
+ * What the keeper holds for the harness: the Miniflare instance and the bindings read from it.
+ */
+interface NeurobagelInfra {
+  mf: Miniflare;
+  bucket: R2Bucket;
+  workerD1?: D1Database;
+}
+
 export async function startHarness(
   opts: { routeWorker?: RouteWorkerOptions } = {},
 ): Promise<Harness> {
   installEdgeCache();
   const standin = await startReachableStandin();
   const rw = opts.routeWorker;
-  const infra = await startMiniflare(rw);
+  // Miniflare, started and PROVEN reachable: a bucket call goes through its platform proxy before
+  // anything else relies on it. An instance whose proxy refuses is disposed and started again, here
+  // by `retryInfrastructure` at start and by the keeper's probe in `reset`.
+  const start = () =>
+    retryInfrastructure("miniflare", async (): Promise<NeurobagelInfra> => {
+      const mf = new Miniflare({
+        modules: true,
+        script: rw?.script ?? "export default { fetch() { return new Response('ok') } }",
+        compatibilityDate: "2024-12-01",
+        r2Buckets: ["NEUROBAGEL"],
+        ...(rw
+          ? {
+              d1Databases: ["DB"],
+              bindings: { NEUROBAGEL_READ_TOKEN: rw.token, ENVIRONMENT: "test", ...rw.bindings },
+            }
+          : {}),
+      });
+      try {
+        const bucket = (await mf.getR2Bucket("NEUROBAGEL")) as unknown as R2Bucket;
+        await bucket.list({ limit: 1 });
+        let workerD1: D1Database | undefined;
+        if (rw) {
+          workerD1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+          await applyMigrations(workerD1, migrationFiles());
+        }
+        return { mf, bucket, workerD1 };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    });
+  const keeper = await MiniflareKeeper.start({
+    start,
+    probe: (live) => live.bucket.list({ limit: 1 }),
+  });
+  const infra = keeper.current;
   const harness: Harness = {
     db: freshDb(),
     standin,
@@ -317,13 +332,13 @@ export async function startHarness(
           )) as unknown as Response
       : undefined,
     async reset() {
-      // The platform proxy answers, or Miniflare is started again (see startMiniflare).
-      try {
-        await harness.bucket.list({ limit: 1 });
-      } catch (err) {
-        if (!isInfrastructureError(err)) throw err;
-        await harness.mf.dispose().catch(() => {});
-        Object.assign(harness, await startMiniflare(rw));
+      // The keeper's probe answers, or it starts Miniflare again and the harness takes the new
+      // bindings.
+      if (await keeper.ensureAlive()) {
+        const live = keeper.current;
+        harness.mf = live.mf;
+        harness.bucket = live.bucket;
+        harness.workerD1 = live.workerD1;
       }
       installEdgeCache();
       harness.db.close();
@@ -346,7 +361,7 @@ export async function startHarness(
     },
     async dispose() {
       (globalThis as { caches?: unknown }).caches = undefined;
-      await harness.mf.dispose();
+      await keeper.dispose();
       harness.standin.stop();
     },
   };
@@ -492,6 +507,51 @@ export async function storeKeys(bucket: R2Bucket): Promise<string[]> {
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor);
   return keys.sort();
+}
+
+/**
+ * The bucket host a production-shaped run reads, from the bucket and region `Harness.env` sets.
+ * Production ignores the `S3_ENDPOINT_URL` override (`testS3EndpointOverride`, #1987), so a run
+ * under a production-shaped `ENVIRONMENT` reads `https://<bucket>.s3.<region>.amazonaws.com/<key>`.
+ */
+export const HARNESS_BUCKET_HOST = "nemar.s3.us-east-2.amazonaws.com";
+
+/** True for a loopback host, the only hosts a harness run may reach for real. */
+function isLoopback(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
+}
+
+/**
+ * Reach the stand-in where the network begins, for a production-shaped run: a request to the
+ * harness's bucket host goes to `<standin>/<key>` with the headers and body the Worker signed,
+ * a loopback request passes on untouched, and any other host (another AWS host, a nemar.org
+ * host, anything) is refused with a throw, because a request there would be a real one.
+ * Returns the URLs it rerouted, so a test can assert the read happened, and the function that
+ * puts the previous `fetch` back.
+ */
+export function rerouteBucketHostToStandin(standin: string): {
+  rerouted: string[];
+  restore: () => void;
+} {
+  const real = globalThis.fetch;
+  const rerouted: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const url = new URL(href);
+    if (isLoopback(url.hostname)) return real(input, init);
+    if (url.hostname !== HARNESS_BUCKET_HOST) {
+      throw new Error(`the harness has no stand-in for ${url.hostname}; refusing a real request`);
+    }
+    rerouted.push(href);
+    const signed = input instanceof Request ? new Request(input, init) : new Request(href, init);
+    return real(new Request(`${standin}${url.pathname}${url.search}`, signed));
+  }) as typeof fetch;
+  return {
+    rerouted,
+    restore: () => {
+      globalThis.fetch = real;
+    },
+  };
 }
 
 /**

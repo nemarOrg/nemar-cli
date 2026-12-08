@@ -9,15 +9,15 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
 import { TENANT_POLICY_DEFAULT } from "../../shared/contract/compute";
 import { ORPHAN_ROWS_SQL } from "../src/services/compute-advance";
 import { TENANT_COUNTS_SQL, tenantGuard } from "../src/services/compute-tenant";
 import { insertJob } from "./helpers/compute-user-seed";
-import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { MIGRATIONS_DIR, migrationFiles, miniflareD1ForFile } from "./helpers/miniflare-d1";
 
 const FILE = "0176_compute_jobs_orphan_index.sql";
 const INDEX = "compute_jobs_orphan";
@@ -31,27 +31,23 @@ const STATEMENTS: ReadonlyArray<readonly [string, string]> = [
 /** EXPLAIN QUERY PLAN with every placeholder bound to 1 (the plan does not depend on the values). */
 const explainOf = (sql: string) => `EXPLAIN QUERY PLAN ${sql.replace(/\?\d*/g, "1")}`;
 
-let mf: Miniflare;
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 let db: Database;
+
+const kept = miniflareD1ForFile();
 
 beforeAll(async () => {
   expect(migrationFiles()).toContain(FILE);
   db = new Database(":memory:");
   for (const f of migrationFiles()) db.exec(readFileSync(join(MIGRATIONS_DIR, f), "utf-8"));
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
-}, 60_000);
+});
+
+beforeEach(() => {
+  d1 = kept.d1;
+});
 
 afterAll(async () => {
   db?.close();
-  await mf?.dispose();
 });
 
 const plans = async (engine: 0 | 1, sql: string): Promise<string[]> =>

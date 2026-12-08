@@ -12,7 +12,11 @@
  */
 
 import { type Context, Hono, type MiddlewareHandler } from "hono";
-import { PUBLISHED_FILE_MISSING_ERROR } from "../../../shared/contract/data-plane";
+import {
+  FULL_MANIFEST_FILE,
+  PUBLISHED_FILE_MISSING_ERROR,
+  fullManifestPath,
+} from "../../../shared/contract/data-plane";
 import { checkDataMissBudget } from "../middleware/rateLimit";
 import { withErrorReason } from "../middleware/server-errors";
 import { recordAccess } from "../services/access-metrics";
@@ -61,6 +65,11 @@ import { parseNemarMetadata } from "../services/datacite";
 import { isValidDatasetId } from "../services/datasetId";
 import { resolveDataBaseOrigin } from "../services/environment";
 import {
+  type EntryBuilder,
+  FULL_MANIFEST_SIGNED_SECONDS,
+  ensureFullList,
+} from "../services/full-manifest";
+import {
   gitFileCacheKey,
   matchGitFileCache,
   scheduleGitFileCacheWrite,
@@ -68,6 +77,7 @@ import {
 import { ORG_NAME } from "../services/github";
 import { getDatasetsToken } from "../services/github-auth";
 import { fetchGitTrackedFile } from "../services/github/git-file-broker";
+import { resolveHostRoute } from "../services/host-routing";
 import { type ManifestFile, repairStoredChecksum } from "../services/manifest";
 import {
   type ManifestJsonCacheHit,
@@ -96,6 +106,7 @@ import {
 } from "../services/manifest-source";
 import { buildPageBundle } from "../services/page-bundle";
 import {
+  type ManifestUnavailableReason,
   generatePresignedGetUrl,
   loadRecords,
   loadSummary,
@@ -229,11 +240,17 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
  * (`services/manifest-source.ts`); inside that window, and on a per-isolate
  * answer memo hit, the read never asks S3 at all.
  *
- * Every failure still collapses to `null`, logged the way it always was:
- * the hot call sites (the tombstone walk fans out up to 10 reads per 404,
- * the "removed since" footer reads the prior version on every directory
- * render) must degrade to "no hint / no footer" on a transient S3 blip,
- * not 500 the whole response.
+ * The answer is three-way ({@link ManifestQueryResult}, #1507): `ok`,
+ * `absent` when the manifest reads as absent (a 404, or a 403 that survives
+ * the signed retry, which is how S3 answers a missing key without
+ * s3:ListBucket; or a document with no usable `files`, logged the way it
+ * always was), and `unavailable` when S3 could not say: a 5xx, a network
+ * error, or a signed retry that could not be made. The primary answers (manifest.json,
+ * a file, a directory, HEAD) turn `unavailable` into {@link manifestUnavailable}'s
+ * 503; the hot secondary call sites (the tombstone walk fans out up to 10
+ * reads per 404, the "removed since" footer reads the prior version on every
+ * directory render) still degrade to "no hint / no footer" on a transient S3
+ * blip, not 503 a response whose own manifest was read.
  *
  * `queryDescriptor` names WHICH question is being asked (a path, a fixed word
  * for the whole-manifest digest), so a warm isolate can skip re-scanning the
@@ -257,12 +274,7 @@ async function queryManifest<T>(
   queryDescriptor: string,
   defer: Defer | undefined,
   lookup?: PathAnswerLookup<T>,
-): Promise<{
-  header: ManifestHeader;
-  answer: T;
-  etag: string | null;
-  source: ManifestReadSource;
-} | null> {
+): Promise<ManifestQueryResult<T>> {
   const source: ManifestSource = {
     s3: s3OptionsFromEnv(env),
     cache: edgeCache(),
@@ -273,23 +285,30 @@ async function queryManifest<T>(
   try {
     read = await readManifest(source, datasetId, version, makeQuery, queryDescriptor, lookup);
   } catch (err) {
+    // A 5xx or a network error: S3 could not say, which is not absence.
     console.error(
-      `[data] manifest fetch failed dataset=${datasetId} version=${version}:`,
+      `[data] manifest unavailable dataset=${datasetId} version=${version} reason=read-failed:`,
       err instanceof Error ? err.message : String(err),
     );
-    return null;
+    return { kind: "unavailable", reason: "read-failed" };
   }
-  if (read.kind === "absent") return null;
+  if (read.kind === "unavailable") {
+    console.error(
+      `[data] manifest unavailable dataset=${datasetId} version=${version} reason=${read.reason}`,
+    );
+    return { kind: "unavailable", reason: read.reason };
+  }
+  if (read.kind === "absent") return MANIFEST_ABSENT;
   if (read.kind === "malformed") {
     console.error(
       `[data] malformed manifest JSON dataset=${datasetId} version=${version}:`,
       read.message,
     );
-    return null;
+    return MANIFEST_ABSENT;
   }
   if (read.kind === "no_files") {
     console.error(`[data] manifest missing 'files' object dataset=${datasetId} version=${version}`);
-    return null;
+    return MANIFEST_ABSENT;
   }
   // Outside the try on purpose: an exception from ANSWERING (a manifest entry
   // that is `null`, say) is not a failed read, and it reaches the app's error
@@ -311,7 +330,71 @@ async function queryManifest<T>(
   if (read.pathAnswerKey !== null && lookup) {
     await rememberPathAnswer(source, read.pathAnswerKey, read.header, lookup, answer);
   }
-  return { header: read.header, answer, etag: read.etag, source: read.source };
+  return { kind: "ok", header: read.header, answer, etag: read.etag, source: read.source };
+}
+
+/**
+ * What {@link queryManifest} found (#1507), for any data-plane route that
+ * reads a version manifest and has to tell its client which of three things
+ * happened:
+ *
+ * - `ok`: the manifest was read and `answer` is the query's answer.
+ * - `absent`: S3 said 404, or a 403 survived the signed retry (how S3
+ *   answers a missing key without s3:ListBucket; see
+ *   `ManifestUnavailableReason` in s3.ts), or the document had no usable
+ *   `files` (logged). The route's answer is a 404 ("Version not published"
+ *   for the primary answers).
+ * - `unavailable`: S3 could not say. `reason` is `read-failed` for a 5xx or
+ *   a network error (a throw), or the s3.ts reason (`signed-fallback-failed`:
+ *   the signed retry could not be made). The manifest may well exist, so a
+ *   primary answer is {@link manifestUnavailable}'s 503, never a 404 a client
+ *   would treat as final; a secondary read (a hint, a footer) may treat it
+ *   as "no hint" instead.
+ */
+export type ManifestQueryResult<T> =
+  | {
+      kind: "ok";
+      header: ManifestHeader;
+      answer: T;
+      etag: string | null;
+      source: ManifestReadSource;
+    }
+  | { kind: "absent" }
+  | { kind: "unavailable"; reason: ManifestUnavailableReason | "read-failed" };
+
+const MANIFEST_ABSENT = { kind: "absent" } as const;
+
+/** Seconds a client waits before asking again after {@link manifestUnavailable}. */
+export const MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * The answer for a manifest S3 could not read ({@link ManifestQueryResult}'s
+ * `unavailable`, #1507), following "A transient backend condition answers 503
+ * with Retry-After": 503, `Retry-After`, `Cache-Control: no-store`, a JSON body
+ * of the same shape as the D1 guard's, and the reason
+ * `s3-manifest-unavailable` for `recordServerErrors`. Built fresh on every call
+ * (a `Response` is single-use) and never written to the Cache API.
+ */
+export function manifestUnavailable(): Response {
+  const retryAfter = MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS;
+  return withErrorReason(
+    new Response(
+      JSON.stringify({
+        error: "Service Unavailable",
+        message: "The version's file list could not be read from storage. Try again shortly.",
+        retry_after: retryAfter,
+      }),
+      {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "Retry-After": String(retryAfter),
+        },
+      },
+    ),
+    "s3-manifest-unavailable",
+  );
 }
 
 /**
@@ -321,6 +404,10 @@ async function queryManifest<T>(
  * for them; the BIDS index and sessions are exact either way. Both departures
  * from a clean manifest are logged, because a manifest that triggers them is
  * one the pipeline did not write the usual way.
+ *
+ * `unavailable` (S3 could not say, #1507) is kept apart from `absent` so
+ * metadata.json, which still serves without a digest (ADR 0005), can mark
+ * that answer uncacheable.
  */
 async function loadManifestDigest(
   env: Bindings,
@@ -328,7 +415,9 @@ async function loadManifestDigest(
   datasetId: string,
   version: string,
   defer: Defer | undefined,
-): Promise<ManifestDigest | null> {
+): Promise<
+  Exclude<ManifestQueryResult<unknown>, { kind: "ok" }> | { kind: "ok"; digest: ManifestDigest }
+> {
   const read = await queryManifest(
     env,
     request,
@@ -338,7 +427,7 @@ async function loadManifestDigest(
     "digest",
     defer,
   );
-  if (!read) return null;
+  if (read.kind !== "ok") return read;
   const { digest, unproven, excludedSizes } = read.answer;
   if (unproven !== null) {
     console.warn(
@@ -350,7 +439,7 @@ async function loadManifestDigest(
       `[data] metadata.json: ${excludedSizes} manifest entries have a size that is not a non-negative integer; counted in total_files, left out of size_bytes dataset=${datasetId} version=${version}`,
     );
   }
-  return digest;
+  return { kind: "ok", digest };
 }
 
 /**
@@ -466,29 +555,49 @@ function withChunkGetUsage(request: Request, response: Response, used: number): 
   });
 }
 
+/**
+ * The public base a dataset's data-plane URLs hang off, for links this route
+ * writes into a body. On the data host the worker fork rewrites the path to
+ * `/data/<rest>` before this route sees it, so `request.url` carries a mount the
+ * public URL does not have: the base is the bare origin. Anywhere else the base
+ * keeps the mount the api serves the data routes under (`/data`, or `/nemar/data`
+ * through the api's second mount), read from the path's shape rather than by
+ * locating the id, which the path may carry percent-encoded.
+ */
+function publicDataBase(request: Request, env: Bindings): string {
+  const url = new URL(request.url);
+  if (resolveHostRoute(url.hostname, env) === "data") return url.origin;
+  return `${url.origin}${url.pathname.match(/^(\/nemar)?\/data(?=\/)/)?.[0] ?? ""}`;
+}
+
 /** Maximum entries held while one manifest response is built and serialized. */
 export const MAX_MANIFEST_JSON_ENTRIES = 38_000;
 
 /**
  * The refusal for a manifest over its bound. 413 because the refusal is about
  * size and is permanent for this version; a client should not retry it. It
- * names the way to enumerate the files that does scale: the per-directory JSON
+ * names the two ways to enumerate the files that do scale: the whole list in
+ * one gzipped document (`full_manifest_url`, #1506), and the per-directory JSON
  * listing, one directory per request.
  */
 function manifestJsonTooLarge(
   request: Request,
+  env: Bindings,
   datasetId: string,
   version: string,
   limit: number,
 ): Response {
-  const listing = new URL(`../${encodeURIComponent(version)}/?format=json`, request.url).toString();
+  const base = publicDataBase(request, env);
+  const listing = `${base}/${datasetId}/${encodeURIComponent(version)}/?format=json`;
+  const fullList = `${base}/${fullManifestPath(datasetId, version)}`;
   return new Response(
     JSON.stringify({
-      error: `This version has more than ${limit} files, which is more than manifest.json can list in one response. Enumerate it one directory at a time instead: ${listing} lists the top level, and each directory's URL with ?format=json lists that directory's own files and subdirectories.`,
+      error: `This version has more than ${limit} files, which is more than manifest.json can list in one response. ${fullList} lists every file, with the same fields as manifest.json, as one gzipped JSON array. To browse it one directory at a time instead, ${listing} lists the top level, and each directory's URL with ?format=json lists that directory's own files and subdirectories.`,
       dataset_id: datasetId,
       version,
       limit,
       listing_url: listing,
+      full_manifest_url: fullList,
     }),
     {
       status: 413,
@@ -549,19 +658,39 @@ function buildManifestEntries(
   files: Record<string, ManifestFile>,
 ): PublicManifestEntry[] {
   const tally: ChecksumTally = { repaired: 0, malformed: 0, firstMalformed: null };
-  const entries = Object.entries(files).map(([path, file]) => {
+  const entryOf = publicManifestEntryBuilder(env, datasetId, version, tally);
+  const entries = Object.entries(files).map(([path, file]) => entryOf(path, file));
+  reportChecksumTally(datasetId, version, tally);
+  return entries;
+}
+
+/**
+ * One `manifest.json` entry, built the one way both `manifest.json` and the stored full list
+ * (`files.json.gz`, #1506) build it: the shared fields, with `url` equal to `bytes_url`.
+ */
+function publicManifestEntryBuilder(
+  env: Bindings,
+  datasetId: string,
+  version: string,
+  tally: ChecksumTally,
+): EntryBuilder {
+  return (path, file) => {
     const base = manifestEntryBase(env, datasetId, version, path, file, tally);
     return { ...base, url: base.bytes_url };
-  });
-  // A stored digest with the wrong shape is repaired from its key when the key
-  // allows it (#2118); one that cannot be is still served, so the entry stays
-  // listed, but it is reported here and not left to a client's verification.
+  };
+}
+
+/**
+ * A stored digest with the wrong shape is repaired from its key when the key allows it (#2118);
+ * one that cannot be is still served, so the entry stays listed, but it is reported here and not
+ * left to a client's verification.
+ */
+function reportChecksumTally(datasetId: string, version: string, tally: ChecksumTally): void {
   if (tally.repaired > 0 || tally.malformed > 0) {
     console.error(
       `[data] MANIFEST CHECKSUM: dataset=${datasetId} version=${version} repaired=${tally.repaired} malformed=${tally.malformed}${tally.firstMalformed === null ? "" : ` first_malformed=${tally.firstMalformed}`}`,
     );
   }
-  return entries;
 }
 
 /**
@@ -614,9 +743,10 @@ async function manifestJsonHandler(
     "count",
     defer,
   );
-  if (!counted) return notFound("Version not published");
+  if (counted.kind === "unavailable") return manifestUnavailable();
+  if (counted.kind === "absent") return notFound("Version not published");
   if (counted.answer.kind === "count" && counted.answer.count > bound) {
-    return manifestJsonTooLarge(request, datasetId, resolved.version, bound);
+    return manifestJsonTooLarge(request, env, datasetId, resolved.version, bound);
   }
 
   if (hit && counted.etag !== null && counted.etag === hit.etag) {
@@ -637,9 +767,10 @@ async function manifestJsonHandler(
     `entries:${bound}`,
     defer,
   );
-  if (!read) return notFound("Version not published");
+  if (read.kind === "unavailable") return manifestUnavailable();
+  if (read.kind === "absent") return notFound("Version not published");
   if (read.answer.kind === "over_limit") {
-    return manifestJsonTooLarge(request, datasetId, resolved.version, bound);
+    return manifestJsonTooLarge(request, env, datasetId, resolved.version, bound);
   }
 
   const entries = buildManifestEntries(env, datasetId, resolved.version, read.answer.files);
@@ -1350,8 +1481,9 @@ async function fileOrIndexHandler(
     resolveRead.lookup,
   );
   timing.manifest = performance.now() - manifestStart;
-  if (read) timing.manifestDesc = read.source;
-  if (!read) return notFound("Version not published");
+  if (read.kind === "unavailable") return manifestUnavailable();
+  if (read.kind === "absent") return notFound("Version not published");
+  timing.manifestDesc = read.source;
 
   const result = read.answer;
   const createdIso = read.header.created;
@@ -1421,12 +1553,12 @@ async function fileOrIndexHandler(
           `contains:${tombstonePath}`,
           defer,
         );
-        return found ? found.answer : null;
+        // Silent degrade: an unreadable older manifest only costs the hint.
+        return found.kind === "ok" ? found.answer : null;
       },
     });
-    const urlObj = new URL(request.url);
     const lastSeenHref = lastSeen
-      ? `${urlObj.protocol}//${urlObj.host}/${datasetId}/${encodeURIComponent(lastSeen.version)}/${encodeBidsPath(rawPath.replace(/^\/+/, ""))}`
+      ? `${publicDataBase(request, env)}/${datasetId}/${encodeURIComponent(lastSeen.version)}/${encodeBidsPath(rawPath.replace(/^\/+/, ""))}`
       : null;
     return fileNotFound({
       request,
@@ -1522,10 +1654,7 @@ async function fileOrIndexHandler(
     );
     headers.set("Accept-Ranges", "bytes");
     headers.set("Access-Control-Allow-Origin", "*");
-    headers.set(
-      "Access-Control-Expose-Headers",
-      "Accept-Ranges, Content-Length, Content-Range, ETag",
-    );
+    // `Access-Control-Expose-Headers` is added by `exposeFileHeaders`, after the global cors().
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
     if (delivery.contentRange) {
@@ -1609,7 +1738,7 @@ async function fileOrIndexHandler(
         defer,
         priorRead.lookup,
       );
-      if (prior) {
+      if (prior.kind === "ok") {
         const removed = diffRemovedSinceResolved(result.children, prior.answer);
         if (removed.length > 0) {
           removedSinceNote = { lastSeenVersion: priorVersion, names: removed };
@@ -1643,6 +1772,129 @@ async function fileOrIndexHandler(
 dataRoutes.get("/:datasetId/:version/manifest.json", (c) => {
   const { datasetId, version } = c.req.param();
   return manifestJsonHandler(c.env, c.req.raw, datasetId, version, deferOf(c));
+});
+
+/**
+ * GET /<id>/<version>/files.json.gz -> every file of the version, the way `manifest.json` lists
+ * them, as one gzipped JSON array (#1506). It serves any version, and exists for the ones
+ * `manifest.json` refuses with a 413.
+ *
+ * Behind the same visibility gate as every data-plane route. The list is built from the manifest
+ * when its ETag changes and stored beside it in S3 (`services/full-manifest.ts`); the
+ * answer is a 302 to a URL signed for {@link FULL_MANIFEST_SIGNED_SECONDS} seconds, so a link
+ * handed out before a visibility change cannot outlive the 300-second bound of ADR "The data plane
+ * brokers git-tracked files under manifest capability", with
+ * `Cache-Control: no-store` so no cache holds the redirect either. A transient S3 fault is the
+ * manifest's 503 with `Retry-After` ("A transient backend condition answers 503 with
+ * Retry-After"), never a 404 a client would treat as final.
+ */
+/** A 500 for a full list that cannot be served, with its reason for `recordServerErrors`. */
+function fullListError(
+  message: string,
+  datasetId: string,
+  version: string,
+  reason: "full-list-refused" | "full-list-store-refused",
+): Response {
+  return withErrorReason(
+    new Response(JSON.stringify({ error: message, dataset_id: datasetId, version }), {
+      status: 500,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    }),
+    reason,
+  );
+}
+
+/**
+ * The 503 for a full list S3 could not store for now (a 5xx or a network fault), shaped like
+ * {@link manifestUnavailable} but with its own sentence and reason, `full-list-store-failed`:
+ * the manifest was read, so this is not an unreadable manifest.
+ */
+function fullListStoreFailed(): Response {
+  const retryAfter = MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS;
+  return withErrorReason(
+    new Response(
+      JSON.stringify({
+        error: "Service Unavailable",
+        message: "The version's file list could not be stored. Try again shortly.",
+        retry_after: retryAfter,
+      }),
+      {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "Retry-After": String(retryAfter),
+        },
+      },
+    ),
+    "full-list-store-failed",
+  );
+}
+
+async function fullManifestHandler(
+  env: Bindings,
+  datasetId: string,
+  versionParam: string,
+  defer: Defer | undefined,
+): Promise<Response> {
+  const dataset = await loadPublishedDataset(env, datasetId);
+  if (!dataset) return notFound("Dataset not found");
+  const resolved = await resolveVersion(env.DB, datasetId, versionParam);
+  if (!resolved.ok) return notFound("Version not found");
+
+  const s3 = s3OptionsFromEnv(env);
+  const tally: ChecksumTally = { repaired: 0, malformed: 0, firstMalformed: null };
+  const outcome = await ensureFullList({
+    s3,
+    datasetId,
+    version: resolved.version,
+    dataOrigin: resolveDataBaseOrigin(env),
+    entryOf: publicManifestEntryBuilder(env, datasetId, resolved.version, tally),
+    defer,
+  });
+  if (outcome.kind === "unavailable") {
+    console.error(
+      `[data] files.json.gz unavailable dataset=${datasetId} version=${resolved.version}: ${outcome.detail}`,
+    );
+    return manifestUnavailable();
+  }
+  if (outcome.kind === "absent") return notFound("Version not published", undefined, true);
+  if (outcome.kind === "store_failed") {
+    console.error(
+      `[data] files.json.gz not stored dataset=${datasetId} version=${resolved.version}: ${outcome.detail}`,
+    );
+    // A 5xx or a fault on the way is S3 being unable for now; any other answer, or a key S3
+    // cannot be asked for, is a refusal that a retry will not change.
+    if (outcome.transient) return fullListStoreFailed();
+    return fullListError(
+      "This version's file list was built but could not be stored.",
+      datasetId,
+      resolved.version,
+      "full-list-store-refused",
+    );
+  }
+  if (outcome.kind === "refused") {
+    console.error(
+      `[data] files.json.gz refused dataset=${datasetId} version=${resolved.version}: ${outcome.reason}`,
+    );
+    return fullListError(
+      "This version's file list cannot be built from its manifest.",
+      datasetId,
+      resolved.version,
+      "full-list-refused",
+    );
+  }
+  if (outcome.built) reportChecksumTally(datasetId, resolved.version, tally);
+  const location = await generatePresignedGetUrl(s3, outcome.key, FULL_MANIFEST_SIGNED_SECONDS);
+  return new Response(null, {
+    status: 302,
+    headers: { Location: location, "Cache-Control": "no-store" },
+  });
+}
+
+dataRoutes.get(`/:datasetId/:version/${FULL_MANIFEST_FILE}`, (c) => {
+  const { datasetId, version } = c.req.param();
+  return fullManifestHandler(c.env, datasetId, version, deferOf(c));
 });
 
 /**
@@ -1787,6 +2039,13 @@ dataRoutes.get("/:datasetId/:version/records.json", (c) => {
 });
 
 /**
+ * The edge policy of a whole answer and of a complete page bundle. `pageBundleHandler` and
+ * `metadataJsonHandler` both send it, so the two endpoints cannot drift apart. The metadata.json test
+ * pins its value as a literal and compares the two live headers.
+ */
+const EDGE_CACHE_POLICY = "public, max-age=60, s-maxage=300, stale-while-revalidate=86400";
+
+/**
  * GET /<id>/metadata.json -> dataset-level neuroschema v0.6.2 document.
  *
  * Combines the D1 catalog row, the parsed nemar_metadata.json enrichment
@@ -1794,6 +2053,11 @@ dataRoutes.get("/:datasetId/:version/records.json", (c) => {
  * the latest version's S3 manifest. Public datasets only; private/unknown
  * collapse to 404 with no existence leak. Partial-enrichment cases never
  * 500: missing inputs degrade to null fields in the response.
+ *
+ * Cache: a whole answer takes the page bundle's edge policy (`EDGE_CACHE_POLICY`). A degraded one
+ * (S3 could not say for the digest, or the pipeline namespaces could not be read) is `no-store`, as
+ * the bundle's `complete=false` is. A corrupt `enrichment_json` is deliberately cacheable, because
+ * page-bundle's `isBundleComplete` treats it as complete.
  *
  * MUST be registered before `/:datasetId/:version` -- otherwise Hono's
  * param-matching captures `metadata.json` as a version string.
@@ -1854,10 +2118,15 @@ async function metadataJsonHandler(
   }
 
   let manifestDigest: ManifestDigest | null = null;
+  // ADR 0005 keeps serving without the digest; when S3 could not say (#1507)
+  // the degraded document must not be cached as if it were the answer.
+  let digestUnavailable = false;
   if (versions.length > 0) {
     const latest = versions[0];
     const versionTag = toVersionTag(latest.version);
-    manifestDigest = await loadManifestDigest(env, request, datasetId, versionTag, defer);
+    const loaded = await loadManifestDigest(env, request, datasetId, versionTag, defer);
+    if (loaded.kind === "ok") manifestDigest = loaded.digest;
+    else digestUnavailable = loaded.kind === "unavailable";
     if (!manifestDigest) {
       console.warn(
         `[data] metadata.json: latest manifest unavailable dataset=${datasetId} version=${versionTag}; bids_index will be null`,
@@ -1907,22 +2176,26 @@ async function metadataJsonHandler(
   // pipeline (ADR 0134 decision 9 as amended 2026-11-26, ADR 0137 decision 8, epic #2324), behind the same
   // public gate as the rest of this document; never for a concealed deposit. All three describe each
   // recipe's PROMOTED run (its current public derivative), built on read: a run in progress, a canary run
-  // and a failed run show nothing here. A read that fails leaves them out and the document stands. The page
-  // bundle serves the same read (`readPipelineExtensions`).
+  // and a failed run show nothing here. A read that fails leaves them out and the document stands, as a
+  // degraded answer. The page bundle serves the same read (`readPipelineExtensions`).
+  let pipelineDegraded = false;
   if (row.anonymous !== 1) {
     try {
       Object.assign(payload.extensions, await readPipelineExtensions(env.DB, datasetId));
     } catch (err) {
+      pipelineDegraded = true;
       console.warn(
         `[data] metadata.json: pipeline documents unavailable dataset=${datasetId} class=${err instanceof Error ? err.name : typeof err}`,
       );
     }
   }
 
+  // ADR 0005 keeps serving without the digest. A degraded answer stays out of the edge cache: S3 could
+  // not read the manifest (#1507), or the pipeline namespaces were left out (the bundle's rule).
   return new Response(JSON.stringify(payload), {
     headers: {
       "Content-Type": "application/json",
-      "Cache-Control": "public, max-age=60",
+      "Cache-Control": digestUnavailable || pipelineDegraded ? "no-store" : EDGE_CACHE_POLICY,
     },
   });
 }
@@ -1979,9 +2252,7 @@ async function pageBundleHandler(
   return new Response(JSON.stringify(bundle), {
     headers: {
       "Content-Type": "application/json",
-      "Cache-Control": bundle.complete
-        ? "public, max-age=60, s-maxage=300, stale-while-revalidate=86400"
-        : "no-store",
+      "Cache-Control": bundle.complete ? EDGE_CACHE_POLICY : "no-store",
     },
   });
 }
@@ -2369,6 +2640,42 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
     },
   });
 });
+
+// A cross-origin reader of a file (a notebook or a viewer on any origin) needs the range headers: the
+// api's global cors() sets `Access-Control-Expose-Headers` before the handler runs, and that preset
+// value overwrites any list the handler sets (#2401). So the file answers' names are appended here,
+// after the handler, to whatever is listed. A file answer is a 200, 206 or 416 with an `ETag`, which
+// every file answer carries (`fileResponseHeaders`) and no directory listing or refusal does. The 302
+// to S3 is not one: the redirected answer's exposed headers come from the S3 bucket's CORS rule.
+// A HEAD of a file sets no `Access-Control-Allow-Origin` of its own and cors() gives none to an origin
+// outside cors()'s allowlist (the NEMAR and OSC surfaces), so a HEAD without one gets `*`, as the
+// file's GET answers do: this is anonymous public data and the request carries no credentials.
+// `Content-Length` is CORS-safelisted and needs no entry. Every header is added to the response on its
+// way out, never to a stored copy. That holds because cors() touches `c.res` before `next()`, so Hono
+// wraps the handler's Response in a new one, and every file path builds a fresh Response; a handler
+// that returned a stored Response object directly would break it.
+const FILE_EXPOSED = ["Accept-Ranges", "Content-Range", "ETag"] as const;
+const FILE_ANSWER_STATUSES: ReadonlySet<number> = new Set([200, 206, 416]);
+export const exposeFileHeaders: MiddlewareHandler<{
+  Bindings: Bindings;
+  Variables: Variables;
+}> = async (c, next) => {
+  await next();
+  if (!FILE_ANSWER_STATUSES.has(c.res.status) || !c.res.headers.has("ETag")) return;
+  const listed = c.res.headers.get("Access-Control-Expose-Headers");
+  const names = new Set((listed ?? "").split(",").map((n) => n.trim().toLowerCase()));
+  const missing = FILE_EXPOSED.filter((name) => !names.has(name.toLowerCase()));
+  if (missing.length > 0) {
+    c.res.headers.set(
+      "Access-Control-Expose-Headers",
+      [...(listed ? [listed] : []), ...missing].join(","),
+    );
+  }
+  if (c.req.method === "HEAD" && !c.res.headers.has("Access-Control-Allow-Origin")) {
+    c.res.headers.set("Access-Control-Allow-Origin", "*");
+  }
+};
+dataRoutes.use("/:datasetId/:version/*", exposeFileHeaders);
 
 // Hono v4 auto-derives HEAD from the registered GET handler -- it
 // re-dispatches the original Request (method still "HEAD") through

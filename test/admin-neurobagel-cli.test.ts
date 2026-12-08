@@ -27,6 +27,7 @@ import { hashApiKey } from "../backend/src/services/token";
 import type { Bindings } from "../backend/src/types/bindings";
 import {
   type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
   seedSynthetic,
   startHarness,
   storeKeys,
@@ -101,7 +102,7 @@ beforeEach(async () => {
   h.db
     .query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
     .run(row?.id ?? 0, await hashApiKey(ADMIN_KEY), ADMIN_KEY.slice(0, 8));
-});
+}, NEUROBAGEL_RESET_BUDGET_MS);
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true });

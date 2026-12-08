@@ -10,31 +10,21 @@
  * the Worker's own.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { beforeEach, describe, expect, test } from "bun:test";
 import type { DispatchStatus } from "../../shared/repull-state";
 import { listDispatches } from "../src/services/upstream-repull-dispatch";
 import { readSchedulerRow } from "../src/services/upstream-repull-scheduler";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { DISPATCH_INSERT_SQL, dispatchBinds } from "./helpers/repull-rows";
 
-let mf: Miniflare;
 let d1: D1Database;
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
-}, 60_000);
+/** The file's Miniflare D1 with every migration applied; each test reads it from the keeper. */
+const kept = miniflareD1ForFile();
 
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+beforeEach(() => {
+  d1 = kept.d1;
+});
 
 async function dispatch(o: {
   dataset: string;

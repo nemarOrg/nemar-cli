@@ -17,6 +17,11 @@ import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
 import {
+  MINIFLARE_START_BUDGET_MS,
+  keepMiniflareForFile,
+  selectOne,
+} from "./helpers/miniflare-lifecycle";
+import {
   type NlmMeshDownloadStandin,
   startNlmMeshDownloadStandin,
 } from "./helpers/nlm-mesh-download-standin";
@@ -35,7 +40,6 @@ const ctx = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
-let mf: Miniflare;
 let nlm: NlmMeshDownloadStandin;
 let db: D1Database;
 let counter = 0;
@@ -43,18 +47,30 @@ const DB_COUNT = 6;
 
 beforeAll(() => {
   nlm = startNlmMeshDownloadStandin();
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `admin-mesh-${i + 1}`]),
-    ),
-  });
 });
 
-afterAll(async () => {
+/**
+ * The file's Miniflare with six databases. Each test takes the next one in its `beforeEach`; the start
+ * resets the count, because a replacement instance has all six untouched.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    return {
+      mf: new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok'); } }",
+        d1Databases: Object.fromEntries(
+          Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `admin-mesh-${i + 1}`]),
+        ),
+      }),
+    };
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+});
+
+afterAll(() => {
   nlm.stop();
-  await mf.dispose();
 });
 
 async function seedKeyed(username: string, role: "admin" | "member", key: string): Promise<number> {
@@ -78,7 +94,7 @@ let adminId: number;
 beforeEach(async () => {
   counter += 1;
   if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-  db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(db, migrationFiles());
   adminId = await seedKeyed("meshadmin", "admin", ADMIN_KEY);
   await seedKeyed("meshmember", "member", MEMBER_KEY);
@@ -89,7 +105,7 @@ beforeEach(async () => {
     lastModified: "Wed, 12 Aug 2026 18:33:47 GMT",
     etag: '"1008a44-658ddd3fe86cb"',
   });
-});
+}, MINIFLARE_START_BUDGET_MS);
 
 function call(method: "GET" | "POST", path: string, key: string, body?: string): Promise<Response> {
   return worker.fetch(

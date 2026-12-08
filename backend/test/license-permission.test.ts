@@ -13,7 +13,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
 import {
   LICENSE_PERMISSION_AUDIT_ACTION,
   TICKET_SENDER_WARNING,
@@ -26,7 +25,7 @@ import {
   publicationReviewEmailSection,
   readReviewContext,
 } from "../src/services/publication-review-view";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 import {
   SCREENED_HEAD,
   evidenceFor,
@@ -1082,43 +1081,35 @@ describe("what a permission clears", () => {
 });
 
 describe("migration 0154 on Miniflare's D1", () => {
+  // Every migration is applied by the helper's start, so the test reads a migrated database.
+  const kept = miniflareD1ForFile();
+
   test("it applies, and holds the evidence to 1,000 characters and the outcome to the five", async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB1"],
-    });
-    try {
-      const db = (await mf.getD1Database("DB1")) as unknown as D1Database;
-      await applyMigrations(db, migrationFiles());
-      const insert = (outcome: string, evidence: string) =>
-        db
-          .prepare(
-            `INSERT INTO license_permissions
+    const db = kept.d1 as unknown as D1Database;
+    const insert = (outcome: string, evidence: string) =>
+      db
+        .prepare(
+          `INSERT INTO license_permissions
                (dataset_id, request_id, outcome, target_license, source_ids, ticket_id, evidence,
                 recorded_by)
              VALUES ('nm000480', 1, ?, 'cc-by', '["10.5281/zenodo.1"]', 1, ?, 1)`,
-          )
-          .bind(outcome, evidence)
-          .run();
-      await insert("needs_permission", "x".repeat(1000));
-      await expect(insert("needs_permission", "x".repeat(1001))).rejects.toThrow();
-      await expect(insert("compatible", "ok")).rejects.toThrow();
-      // The basis column takes JSON or nothing.
-      const review = (basis: string | null) =>
-        db
-          .prepare(
-            `INSERT INTO publication_reviews (request_id, dataset_id, head_sha, anonymous,
+        )
+        .bind(outcome, evidence)
+        .run();
+    await insert("needs_permission", "x".repeat(1000));
+    await expect(insert("needs_permission", "x".repeat(1001))).rejects.toThrow();
+    await expect(insert("compatible", "ok")).rejects.toThrow();
+    // The basis column takes JSON or nothing.
+    const review = (basis: string | null) =>
+      db
+        .prepare(
+          `INSERT INTO publication_reviews (request_id, dataset_id, head_sha, anonymous,
                requested_by, state, nonce, lineage_basis)
              VALUES (1, 'nm000480', ?, 0, 1, 'dispatched', 'n', ?)`,
-          )
-          .bind(SCREENED_HEAD, basis)
-          .run();
-      await review('{"outcome":"compatible","target_license":null,"sources":[]}');
-      await expect(review("not json")).rejects.toThrow();
-    } finally {
-      await mf.dispose();
-    }
+        )
+        .bind(SCREENED_HEAD, basis)
+        .run();
+    await review('{"outcome":"compatible","target_license":null,"sources":[]}');
+    await expect(review("not json")).rejects.toThrow();
   });
 });

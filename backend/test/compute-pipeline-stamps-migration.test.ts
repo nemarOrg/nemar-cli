@@ -17,7 +17,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -40,6 +40,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0117_compute_pipeline_stamps.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
@@ -564,6 +565,31 @@ interface Pre extends Engine {
   migrate(): Promise<string | null>;
 }
 
+/**
+ * One instance for the file, with a database per call of `preMigrationEngines`: each call migrates
+ * the next database, so no call sees another call's rows, and a replacement is still one per file.
+ */
+const DB_COUNT = 8;
+let nextDatabase = 0;
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: Array.from({ length: DB_COUNT }, (_, i) => `DB${i + 1}`),
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+});
+
 async function preMigrationEngines(
   file = INPUT_FILE,
   migration = INPUT_SQL,
@@ -571,13 +597,9 @@ async function preMigrationEngines(
   const before = migrationFiles().filter((f) => f < file);
   const db = new Database(":memory:");
   for (const f of before) db.exec(readFileSync(join(MIGRATIONS_DIR, f), "utf-8"));
-  const mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
+  nextDatabase += 1;
+  if (nextDatabase > DB_COUNT) throw new Error("raise DB_COUNT");
+  const d1 = await kept.current.mf.getD1Database(`DB${nextDatabase}`);
   await applyMigrations(d1, before);
   const engines: Pre[] = [
     {
@@ -639,7 +661,6 @@ async function preMigrationEngines(
     engines,
     async dispose() {
       db.close();
-      await mf.dispose();
     },
   };
 }
@@ -917,10 +938,12 @@ describe("migration 0169 over rows that exist", () => {
   ];
 
   let started: Awaited<ReturnType<typeof preMigrationEngines>>;
-  beforeAll(async () => {
+  // Per test, like the block above: a describe's beforeAll runs before the file's beforeEach, so it
+  // would read the instance before the helper's probe has replaced a dead one.
+  beforeEach(async () => {
     started = await preMigrationEngines(RERUN_FILE, RERUN_SQL);
   }, 60_000);
-  afterAll(async () => {
+  afterEach(async () => {
     await started?.dispose();
   }, 30_000);
 

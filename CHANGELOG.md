@@ -41,6 +41,58 @@ From the accounts and access epic (#2910), these reach a script's exit status or
   `nemar dataset invitations` exits 1 when an accept failed or the list could not be read.
   `nemar admin users collaborations` exits 0 only when nothing remains after the batch, every repository it read could be read and every grant is settled, and otherwise exits 1 with a `Not settled:` line that counts the unsettled outcomes by name.
 
+**Public contract.**
+On the data plane (`data.nemar.org` and `api.nemar.org/data`), a version whose manifest S3 cannot read now answers 503, no longer 404 "Version not published" (#1507).
+This affects `GET /<id>/<version>/manifest.json`, a file `GET` or `HEAD` under `/<id>/<version>/`, and a directory listing (HTML or `?format=json`).
+The 503 carries `Retry-After: 30`, `Cache-Control: no-store` and the JSON body `{"error": "Service Unavailable", "message": ..., "retry_after": 30}`, as the ADR "A transient backend condition answers 503 with Retry-After" sets out (amended for this case).
+It covers an S3 5xx (a 500, or a 503 SlowDown), a network error, and a 403 whose signed retry could not be made (missing or unusable Worker credentials).
+A client may repeat the request after `Retry-After`; it should not report the version as missing.
+A 404 "Version not published" still answers a manifest S3 reports missing, a 403 that survives the signed retry, and a manifest with no usable file list.
+The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBucket`, so S3 answers a missing key with 403; it can mean "unavailable" only once a prefix-limited list is granted.
+`/<id>/metadata.json` still answers 200 without its BIDS index when the latest manifest cannot be read (ADR 0005), but now with `Cache-Control: no-store` in place of `public, max-age=60`, so the degraded document is not cached.
+A whole `/<id>/metadata.json` answer now sends `Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=86400`, the policy `/<id>/page-bundle.json` sends for a complete bundle (#520); a degraded one (the manifest unreadable, or the pipeline namespaces left out) sends `no-store`.
+The tombstone hint (`last_seen_version` on a file 404) and the "removed since" footer of a directory page still leave themselves out without an error when an older manifest cannot be read.
+On the API host, `GET /datasets/<id>/manifest/<version>` now answers the same 503 on an S3 5xx, a network error or an unbuildable signed retry, where it answered 500 (and 404 for the last); a 403 that survives the signed retry still answers 404 "Manifest not found for this version".
+The CLI's `--http` download already reports a non-404 without claiming the file list is missing; on a 503 it now prints the data plane's `message` and the `Retry-After` wait, where it printed only `Service Unavailable`.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+Inside the service, an S3 5xx or network error on a manifest read already threw before this release, and still does.
+What changes is the signed retry that cannot be made: `getManifest` now throws there instead of returning null, and `headManifestObject` answers `unavailable` instead of `absent`.
+That case is rare (the Worker's AWS credentials missing or unusable), and it now reads as a failed check rather than a missing manifest:
+the manifest sweep counts it as a failed check instead of re-dispatching the manifest;
+the doctor's missing-manifest scan and fix fail with an error instead of reporting or regenerating it;
+the admin manifest regeneration answers 500 instead of regenerating the manifest without its DOI;
+`verifyDatasetVersionS3` throws instead of judging the version without a manifest, so `POST /admin/imports/<id>/verify` answers 500, the bulk integrity re-stamp also lists the dataset under `errors` (it still counts as unknown, as before), the import retry and blocklist recheck skip the row for the tick, the reindex leaves `data_complete` unaudited, and the availability report fails;
+and the Neurobagel writer reports the dataset as a transient error of the run instead of refusing it as `manifest_absent`.
+A 403 that survives the signed retry still reads as a missing manifest everywhere, as before.
+Failures recorded as `s3-manifest-unavailable` count under a cap of their own, 10 points per isolate per minute, so an S3 outage cannot hide every other server failure.
+
+A new data-plane route, `GET /<id>/<version>/files.json.gz`, lists every file of a version, including one with more files than `manifest.json` lists in one response (#1506).
+Its document is a JSON array of exactly the entries `manifest.json` serves (`path`, `size`, `checksum_algorithm`, `checksum`, `bytes_url`, `url`), gzipped and served with `Content-Type: application/json` and `Content-Encoding: gzip`.
+A reader that decodes `Content-Encoding` (a browser, `curl --compressed`, Bun's and Node's `fetch`) gets the JSON; one that does not (Python's `urllib`, a raw S3 reader, `curl` without `--compressed`) gets the gzip bytes and has to decompress them itself.
+The route answers a 302 to a URL signed for 300 seconds, with `Cache-Control: no-store`; a reader follows the redirect and must not store the signed URL.
+Behind the same gate as every data-plane route, a private, withdrawn or unknown dataset or version answers 404; a version whose manifest is missing answers 404 "Version not published".
+A transient S3 fault (reading the manifest or the stored list, or a build that has not finished 30 seconds after it started) answers the data plane's 503 with `Retry-After: 30` and `Cache-Control: no-store`; so does a list S3 could not store for now (a 5xx or a network fault), with the message "The version's file list could not be stored. Try again shortly."
+A list S3 refuses to store (a 4xx) answers 500, and so does a manifest that cannot be listed: one whose paths do not strictly ascend in code point order (the publication pipeline writes them sorted), one with an unusable entry, one that is not valid JSON, or one with no usable file list; these 500s carry `Cache-Control: no-store`.
+Server failures are recorded under three new reasons, `full-list-store-failed`, `full-list-store-refused` and `full-list-refused`.
+The list is built from the version manifest on the first request and stored in S3 beside it as `<id>/version/<tag>-files.json.gz`; it is rebuilt whenever the manifest's ETag changes, so a re-pull, a checksum repair or a scrub needs no step of its own.
+The 413 body of an over-bound `manifest.json` gains `full_manifest_url`, the route's URL on the host the request was made to, and its `error` sentence names it before the per-directory listing, which `listing_url` still names.
+`nemar dataset download --http` now downloads such a version: on the 413 it reads the full list from its own data-plane base (it never follows the URL in the body), where it printed that git-annex was needed; a data service that does not serve the list (one that predates the route, or a version no longer public), or a full list that is itself refused with a 413, still gets that advice, and any other failure of the list is reported with its status.
+The anonymity sweep's declared `version_artifacts` limit now names this object too; it carries no DOI and no storage key.
+The scrub tool's plan and delete-old stages accept the new file under `<id>/version/`, and delete-old deletes every current one by id after its prune, so none built from a manifest before the tags moved survives the scrub.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+The links the data plane writes into a body are now built from the host the request was made to (#1785).
+On `data.nemar.org`, the over-bound `manifest.json` 413's `listing_url` named `https://data.nemar.org/data/<id>/<version>/?format=json`, which answered 404; it now names `https://data.nemar.org/<id>/<version>/?format=json`.
+On `api.nemar.org/data` and `/nemar/data`, a file 404's `last_seen_url` dropped the mount; it now keeps it.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+A data-plane file answer (a `GET` or `HEAD` 200, a 206 or a 416) now adds `Accept-Ranges`, `Content-Range` and `ETag` to `Access-Control-Expose-Headers`, beside the shared list, so a cross-origin reader can read them (#2401); the handler's own list was overwritten before.
+A `HEAD` of a file with no `Origin`, or from an origin outside NEMAR, now carries `Access-Control-Allow-Origin: *`, as the file's `GET` already did.
+A browser still cannot send a multi-range, suffix (`bytes=-N`) or `If-Range` request across origins, because the preflight does not allow `Range` or `If-Range`; that is #2987.
+The 302 to S3 is unchanged: the redirected answer's exposed headers come from the bucket's CORS rule.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
 **Deploy note for the accounts and access epic.**
 Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0190.
 Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.
@@ -141,6 +193,12 @@ Admins update the CLI before running `nemar admin users backfill-usernames` agai
 
 ### Fixed
 
+- **The S3 endpoint override is honored only outside production (#1987).**
+  `S3_ENDPOINT_URL` now reaches the data plane, the page bundle, manifest coverage and the Neurobagel writer only when `ENVIRONMENT` names a non-production environment; production, or an unset or unknown `ENVIRONMENT`, ignores it.
+  Production and staging set no `S3_ENDPOINT_URL`, so nothing deployed changes.
+- **The processing host no longer reads an overlong deploy tag as a small version (#2925).**
+  A version field above 2^63 wrapped, so a signed `deploy/v18446744073709551618.0.0` read as `2.0.0`, deployed, and refused every later tag as a downgrade.
+  Deploy and release tags now take at most nine digits per field, the bound the release workflow signs under; a longer tag is named in a warning and never deployed.
 - **A refused git-annex branch fails the upload's push step (#2917).**
   `Main branch pushed, but the git-annex branch was not` now stops the upload with exit 1 and no stamp, so a re-run pushes the branch; a resumed upload checks that a branch an earlier run pushed is still on GitHub.
 - **A corrupt `config.json` is reported before any command runs (#2914).**

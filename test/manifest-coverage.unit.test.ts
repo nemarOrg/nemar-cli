@@ -419,6 +419,8 @@ describe("error kinds through buildCoverageReport, real loadSummary against an S
       // Dummy credentials: they only have to sign; the stand-in checks nothing but the header.
       AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
       AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      // The override is honored only outside production (#1987); unset counts as production.
+      ENVIRONMENT: "test",
       S3_ENDPOINT_URL: endpoint,
     } as unknown as Bindings;
   }

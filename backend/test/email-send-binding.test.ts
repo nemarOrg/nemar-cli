@@ -13,8 +13,9 @@
  * email-provider.test.ts, and it sends nothing, so delivery is checked on staging.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { Log, LogLevel, Miniflare } from "miniflare";
+import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const ALLOWED_SENDER = "noreply@staging.nemar.test";
 
@@ -27,7 +28,6 @@ class CapturingLog extends Log {
   }
 }
 
-let mf: Miniflare;
 const log = new CapturingLog(LogLevel.INFO);
 
 async function bundleSendWorker(): Promise<string> {
@@ -43,23 +43,41 @@ async function bundleSendWorker(): Promise<string> {
   return output.text();
 }
 
+let bundled = "";
+
+/** The send Worker is bundled once, in a hook with its own budget, not in each start. */
 beforeAll(async () => {
-  mf = new Miniflare({
-    log,
-    modules: true,
-    script: await bundleSendWorker(),
-    compatibilityDate: "2024-12-01",
-    email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [ALLOWED_SENDER] }] },
-  });
-  await mf.ready;
+  bundled = await bundleSendWorker();
 }, 60_000);
 
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+/**
+ * The Worker with its `send_email` binding. The probe is a send to a recipient the development fence
+ * refuses: the Worker answers before it calls the binding, so the probe sends no message and the
+ * captured lines stay as the tests expect them.
+ */
+const kept = keepMiniflareForFile({
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          log,
+          modules: true,
+          script: bundled,
+          compatibilityDate: "2024-12-01",
+          email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [ALLOWED_SENDER] }] },
+        }),
+    ),
+  probe: async ({ mf }) => {
+    const res = await mf.dispatchFetch("http://send.test/", {
+      method: "POST",
+      body: JSON.stringify({ to: "probe@elsewhere.example", from: "NEMAR <noreply@nemar.test>" }),
+    });
+    await res.arrayBuffer();
+  },
+});
 
 async function send(body: { to: string; from: string; replyTo?: string }) {
-  const res = await mf.dispatchFetch("http://send.test/", {
+  const res = await kept.current.mf.dispatchFetch("http://send.test/", {
     method: "POST",
     body: JSON.stringify(body),
   });

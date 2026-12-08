@@ -77,3 +77,21 @@ One guard at the binding, `backend/src/lib/d1-guard.ts`, whose module comment is
 - #1508 (the diagnosis), #2698, #2475, #2124, #1995.
 - Cloudflare, "Debug D1" (D1's error list and its retry of read-only queries): https://developers.cloudflare.com/d1/observability/debug-d1/ ; "Import and export data" (an export blocks other requests while it runs).
 - `backend/test/d1-guard.test.ts` (through `worker.fetch`, with D1's own texts injected ahead of a real migrated D1, and a batch case on Miniflare's D1).
+
+## Amendment 2026-12-07 (#1507, epic #2977): an unreadable version manifest on the data plane
+
+The decision above was written for D1. The data plane had the same fault with S3: when a version manifest could not be read, `manifest.json`, a file, a directory listing and a HEAD answered 404 "Version not published", which a client reads as final.
+
+- **What is transient.** A version manifest read that S3 could not answer: a 5xx (including 503 SlowDown), a network error, or a 403 whose signed retry could not be built or sent (missing or unusable Worker credentials; `signed-fallback-failed` in `backend/src/services/s3.ts`).
+- **The 503.** `manifest.json`, a file `GET` or `HEAD`, and a directory listing (HTML or `?format=json`) answer 503 with `Retry-After: 30`, `Cache-Control: no-store`, the JSON body `{ "error": "Service Unavailable", "message": ..., "retry_after": 30 }` and the reason `s3-manifest-unavailable` (`manifestUnavailable` in `backend/src/routes/data.ts`), under a cap of its own (the amendment of the same date to ADR 0151).
+  The API host's `GET /datasets/<id>/manifest/<version>` answers the same.
+  Thirty seconds, not ten: an S3 or credentials fault does not pass in the time a D1 reset does, and every retry re-reads the manifest.
+  Nothing here is retried inside the Worker, and no 503 is written to the Cache API.
+- **What stays 404.** A manifest S3 reports missing (404); a 403 that survives the signed retry; and a manifest that is malformed or has no `files`.
+  The one exception is the full file list route, `files.json.gz` (ADR 0172, "A version's full file list is built on first request and stored beside its manifest"): there the same malformed or file-less manifest answers 500 `full-list-refused`, because the list is refused rather than reported as a version that is not published.
+  The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBucket`, so S3 answers a missing key with 403 (ADR 0141, item 3); reading it as transient would make every missing manifest a permanent 503 that clients retry forever, and would stop the manifest sweep, the doctor and the Neurobagel writer from ever finding a missing manifest.
+  It can be read as transient only once the owner grants a prefix-limited `s3:ListBucket`, which makes a missing key answer 404; that grant is an open owner question.
+- **What degrades instead.** `metadata.json` still answers 200 without its BIDS index (ADR 0005), with `Cache-Control: no-store` while the digest is unavailable.
+  The tombstone hint on a file 404 and the "removed since" footer of a directory page leave themselves out, as before.
+- **Inside the service.** `getManifest` throws and `headManifestObject` answers `unavailable` for the unbuildable signed retry, as they already threw on a 5xx, so no caller reads that case as a missing manifest.
+
