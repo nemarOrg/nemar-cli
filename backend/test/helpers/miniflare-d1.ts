@@ -58,9 +58,12 @@ export async function applyMigrations(d1: MiniflareD1, files: string[]): Promise
  * gets a new instance with the same database built again. Read `d1` in each test (or in a `beforeEach`
  * registered after this call), never once in `beforeAll`.
  */
-export function miniflareD1ForFile(
-  options: { seed?: (d1: MiniflareD1) => Promise<void> } = {},
-): { readonly d1: MiniflareD1 } {
+export interface MiniflareD1Options {
+  /** Runs after the migrations on every start, so a replacement instance is seeded again. */
+  seed?: (d1: MiniflareD1) => Promise<void>;
+}
+
+export function miniflareD1ForFile(options: MiniflareD1Options = {}): { readonly d1: MiniflareD1 } {
   const kept = keepMiniflareForFile({
     start: () =>
       startMiniflare(
