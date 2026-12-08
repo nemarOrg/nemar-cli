@@ -772,7 +772,7 @@ describe("start", () => {
 
     expect(r.exitCode).toBe(0);
     expect(output(r)).toContain(START_REFUSALS.running.error);
-    expect(output(r)).toContain("(running)");
+    expect(output(r)).toContain("(already_in_flight)");
     expect(output(r)).not.toContain(BUG_HINT);
     expect(dispatchedDatasets()).toEqual(["nm000480"]);
     expect(reviewRows()).toHaveLength(1);
@@ -885,7 +885,10 @@ describe("start", () => {
     const r = await h.cli([...START, "nm000480"]);
 
     expect(r.exitCode).toBe(1);
-    expect(h.requests.at(-1)?.status).toBe(500);
+    expect(h.requests).toEqual([
+      { method: "POST", path: "/admin/publish/nm000480/review/start", status: 500 },
+      { method: "GET", path: "/admin/publish/nm000480/review", status: 200 },
+    ]);
     expect(output(r)).toContain(BUG_HINT);
   });
 
@@ -934,7 +937,7 @@ describe("start", () => {
     // A refusal that leaves a review standing is still an answer, and is the document.
     const again = await h.cli([...START, "nm000480", "--json"]);
     expect(again.exitCode).toBe(0);
-    expect(JSON.parse(again.stdout)).toMatchObject({ code: "running" });
+    expect(JSON.parse(again.stdout)).toMatchObject({ code: "already_in_flight" });
     // Any other refusal goes to standard error and leaves standard output empty.
     seedScreenedRequest(h.db, { datasetId: "nm000481", status: "pending" });
     const refused = await h.cli([...START, "nm000481", "--json"]);

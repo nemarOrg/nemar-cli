@@ -1848,7 +1848,12 @@ describe("an administrator's start", () => {
         datasetId: PROD_DATASET,
         ...admin,
       }),
-    ).toEqual({ started: false, reason: "running", reviewId: fresh.reviewId });
+    ).toEqual({
+      started: false,
+      reason: "running",
+      reviewId: fresh.reviewId,
+      run: { id: fresh.reviewId, state: "dispatched", started_at: expect.any(String) },
+    });
     expect(h.nonceOf(fresh.reviewId)).toBe(nonceBefore);
     expect(h.dispatches()).toHaveLength(0);
 
@@ -2182,7 +2187,12 @@ describe("an administrator's start", () => {
           datasetId: PROD_DATASET,
           ...admin,
         });
-        expect(out).toEqual({ started: false, reason: "running", reviewId: target.reviewId });
+        expect(out).toEqual({
+          started: false,
+          reason: "running",
+          reviewId: target.reviewId,
+          run: { id: target.reviewId, state: "dispatched", started_at: expect.any(String) },
+        });
         expect(JSON.stringify(state(target.reviewId))).toBe(before);
         expect(h.nonceOf(target.reviewId)).toBe(nonce);
         if (claimed) {

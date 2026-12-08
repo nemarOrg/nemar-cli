@@ -737,6 +737,7 @@ describe("the closed lists are the ones ADR 0102 and the design note name", () =
       "request_not_requested",
       "screen_not_ready",
       "running",
+      "already_in_flight",
       "has_result",
       "auto_deny_active",
       "platform_limit",

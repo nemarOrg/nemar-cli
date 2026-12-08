@@ -212,6 +212,7 @@ export interface ReviewRequestFields {
   block_reason: string | null;
   anonymous: number | null;
   identifier_screen_status: string | null;
+  identifier_screen_dispatched_at?: string | null;
   identifier_screen_report: string | null;
   identifier_screen_ack_by: number | null;
   /** When the acknowledgment was recorded; carried to the detail with `identifier_screen_ack_by`. */
@@ -873,7 +874,8 @@ export async function readReviewContext(
 ): Promise<{ request: ReviewRequestFields; dataset: ReviewDatasetFields | null } | null> {
   const r = await env.DB.prepare(
     `SELECT pr.id, pr.dataset_id, pr.status, pr.block_reason, pr.anonymous,
-            pr.identifier_screen_status, pr.identifier_screen_report, pr.identifier_screen_ack_by,
+            pr.identifier_screen_status, pr.identifier_screen_dispatched_at,
+            pr.identifier_screen_report, pr.identifier_screen_ack_by,
             pr.identifier_screen_ack_at, pr.steps_completed,
             d.dataset_id AS ds_id, d.source AS ds_source, d.is_exemplar AS ds_is_exemplar,
             d.concept_doi AS ds_concept_doi, d.ezid_status AS ds_ezid_status,
@@ -895,6 +897,7 @@ export async function readReviewContext(
       block_reason: text(r.block_reason),
       anonymous: whole(r.anonymous),
       identifier_screen_status: text(r.identifier_screen_status),
+      identifier_screen_dispatched_at: text(r.identifier_screen_dispatched_at),
       identifier_screen_report: text(r.identifier_screen_report),
       identifier_screen_ack_by: whole(r.identifier_screen_ack_by),
       identifier_screen_ack_at: text(r.identifier_screen_ack_at),
@@ -972,6 +975,7 @@ export async function publicationReviewDetail(
       ctx.request.identifier_screen_status,
       ctx.request.identifier_screen_report,
     ),
+    identifier_screen_dispatched_at: ctx.request.identifier_screen_dispatched_at ?? null,
     // Who and when, never why: the reason is the administrator's own text and stays in the row.
     screen_acknowledgment:
       ctx.request.identifier_screen_ack_by !== null && ctx.request.identifier_screen_ack_at !== null

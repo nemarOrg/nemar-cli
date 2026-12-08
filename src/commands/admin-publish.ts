@@ -34,13 +34,17 @@ import { RESUBMISSION_NOTE_LABEL } from "../../shared/resubmission-note.js";
 import { UPSTREAM_ACK_COPY } from "../../shared/upstream-ack.js";
 import { checkedDatasetId, failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
 import { getLicenseLineage } from "../lib/api/admin.js";
+import { ApiError } from "../lib/api/errors.js";
 import {
   acknowledgeBatch,
   denyPublication,
+  dispatchRecordedSince,
   listPublishRequests,
+  readDispatchAfterFailure,
   recordLicensePermission,
   rerunIdentifierScreen,
   restorePublication,
+  reviewErrorCode,
 } from "../lib/api/publish.js";
 import {
   type ConfirmOptions,
@@ -534,8 +538,9 @@ Description:
   report, or read a commit that is no longer the repository's main. The admins
   are mailed when it reports, as for a new request.
 
-  Refused while a screen is already running and recent, and for sandbox (xx)
-  datasets, which are not screened.
+  A recent screen already in flight is left running. If a response is lost,
+  the CLI checks the recorded state before advising you to try again.
+  Sandbox (xx) datasets are never screened.
 
 Examples:
   $ nemar admin dataset publish screen nm099999`,
@@ -545,6 +550,7 @@ Examples:
     const datasetId = checkedDatasetId(datasetArg);
     if (datasetId === null) return;
     const spinner = ora(`Re-running the identifier screen for ${datasetId}...`).start();
+    const sentAt = Date.now();
     try {
       const result = await rerunIdentifierScreen(datasetId);
       if (result.status === "pending") {
@@ -564,6 +570,30 @@ Examples:
         markReportedExit();
       }
     } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.statusCode === 409 &&
+        reviewErrorCode(error) === "already_in_flight"
+      ) {
+        spinner.succeed(
+          `An earlier request landed. An identifier screen is already in flight for ${datasetId}.`,
+        );
+        return;
+      }
+      const detail = await readDispatchAfterFailure(datasetId, error);
+      const state = detail?.identifier_screen?.state;
+      if (
+        state &&
+        state !== "error" &&
+        state !== "unreported" &&
+        state !== "exempt" &&
+        dispatchRecordedSince(detail?.identifier_screen_dispatched_at, sentAt)
+      ) {
+        spinner.succeed(
+          `The earlier request landed. Identifier screen for ${datasetId} is ${state}.`,
+        );
+        return;
+      }
       failWith(error, spinner, "Failed to re-run the identifier screen");
     }
   });

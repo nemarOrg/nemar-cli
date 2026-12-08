@@ -28,8 +28,10 @@ import { ApiError } from "../lib/api/errors.js";
 import {
   type PublishRequestsResponse,
   type StartedPublicationReview,
+  dispatchRecordedSince,
   getPublicationReview,
   listPublishRequests,
+  readDispatchAfterFailure,
   reviewErrorCode,
   startPublicationReview,
 } from "../lib/api/publish.js";
@@ -127,8 +129,9 @@ Examples:
 Description:
   Start the review of the request's current screened commit, or start again one
   that was declined, ended in an error, never reported or is past its deadline.
-  A review that is running or has reported is not started again, unless you pass
-  --again. The review runs in the background; read it with
+  A running review is never started again before its deadline. A review that
+  has reported needs --again. If a response is lost, the CLI checks the recorded
+  state before advising you to try again. Read the background review with
   'nemar admin dataset publish show <dataset-id>'.
 
   --again reviews a commit whose review has reported once more, to compare models
@@ -220,7 +223,7 @@ Examples:
 type StartAnswer =
   /** HTTP 202: a run is going, or already stands. */
   | { kind: "started"; body: StartedPublicationReview }
-  /** HTTP 409 `running` or `has_result`: the review exists. */
+  /** A refusal or a read after a lost response established that the review exists. */
   | { kind: "has_review"; word: string; sentence: string; body: unknown }
   /** Any other HTTP 409: the request cannot be started as it stands. */
   | { kind: "not_started"; word: string; sentence: string; platformLimit: boolean }
@@ -246,16 +249,34 @@ function sentenceOf(error: unknown, fallback: string): string {
  * that did not happen, and a script has to be able to tell.
  */
 async function attemptStart(datasetId: string, again = false): Promise<StartAnswer> {
+  const sentAt = Date.now();
   try {
     return { kind: "started", body: await startPublicationReview(datasetId, { again }) };
   } catch (error) {
     const word = reviewErrorCode(error);
     const sentence = sentenceOf(error, "The review could not be started.");
     if (error instanceof ApiError && error.statusCode === 409 && word !== undefined) {
-      if (word === "running" || word === "has_result") {
-        return { kind: "has_review", word, sentence, body: error.rawBody };
+      if (word === "already_in_flight" || word === "running" || word === "has_result") {
+        const message =
+          word === "already_in_flight" ? `An earlier request landed. ${sentence}` : sentence;
+        return { kind: "has_review", word, sentence: message, body: error.rawBody };
       }
       return { kind: "not_started", word, sentence, platformLimit: word === "platform_limit" };
+    }
+    const detail = await readDispatchAfterFailure(datasetId, error);
+    const review = detail?.review;
+    if (
+      review &&
+      (review.state === "dispatched" || review.state === "reported") &&
+      dispatchRecordedSince(review.created_at, sentAt)
+    ) {
+      const message = `The earlier request landed. Review #${review.id} is ${review.state}.`;
+      return {
+        kind: "has_review",
+        word: "dispatch_recovered",
+        sentence: message,
+        body: { code: "dispatch_recovered", message, review_id: review.id },
+      };
     }
     return { kind: "failed", error, word, sentence };
   }

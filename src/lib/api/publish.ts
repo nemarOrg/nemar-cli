@@ -548,6 +548,29 @@ export async function getPublicationReview(
   );
 }
 
+/** A lost write response is resolved with a read. Keep the original error if the read cannot confirm a run. */
+export async function readDispatchAfterFailure(
+  datasetId: string,
+  error: unknown,
+): Promise<PublicationReviewDetail | null> {
+  if (!(error instanceof ApiError)) return null;
+  if (error.statusCode !== 0 && (error.statusCode < 500 || error.statusCode >= 600)) return null;
+  try {
+    return await getPublicationReview(datasetId);
+  } catch {
+    return null;
+  }
+}
+
+/** D1's dispatch timestamps are UTC with one-second precision. */
+export function dispatchRecordedSince(
+  startedAt: string | null | undefined,
+  sentAt: number,
+): boolean {
+  if (!startedAt) return false;
+  return Date.parse(`${startedAt.replace(" ", "T")}Z`) >= Math.floor(sentAt / 1000) * 1000;
+}
+
 /**
  * Start the automated review of a dataset's current screened commit, or start again one that
  * ended without a report (admin; ADR 0102). `POST /admin/publish/:id/review/start`.

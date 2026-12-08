@@ -36,12 +36,13 @@ import { resolveEmailConfig, sendPublicationDeniedEmail } from "../../services/e
 import { SCREEN_BATCH_REFUSAL_TEXT, type ScreenBatchRefusal } from "../../services/email";
 import { approvalDispatchEnvironment } from "../../services/github/dispatch";
 import {
-  RERUN_GUARD_SQL,
+  ADMIN_RERUN_GUARD_SQL,
   SCREEN_REPORT_DEADLINE_MINUTES,
   approvalContentGate,
   hasStartedPublishing,
   isScreenExempt,
   notifyAdminsOfScreen,
+  readRunningScreen,
   screenStateGate,
   screenView,
   startIdentifierScreen,
@@ -740,7 +741,7 @@ export function registerPublishRoutes(admin: AdminRouter): void {
    *   403 origin_not_allowed    a cookie request from a non-NEMAR origin (the router's guard)
    *   409 approval_in_progress  the request's approval has started publishing;
    *                             it passed the screen when it started
-   *   409 identifier_screen_pending  a screen dispatched under
+   *   409 already_in_flight { run }  a screen dispatched under
    *                             SCREEN_REPORT_DEADLINE_MINUTES ago has not reported
    *
    * The body is optional (none, or an empty one, is a single screen): `{ batch_id }` makes this one screen of a paced re-screen
@@ -873,7 +874,9 @@ export function registerPublishRoutes(admin: AdminRouter): void {
         { requestId: request.id, datasetId, githubRepo: dataset?.github_repo ?? null },
         // A batch's claim also loses to a screen the batch has already counted, atomically: a
         // settle that lands between the read above and this statement cannot be dispatched over.
-        batchId === null ? RERUN_GUARD_SQL : `${RERUN_GUARD_SQL}${batchClaimGuardSql(batchId)}`,
+        batchId === null
+          ? ADMIN_RERUN_GUARD_SQL
+          : `${ADMIN_RERUN_GUARD_SQL}${batchClaimGuardSql(batchId)}`,
         batchId,
       );
     } catch (err) {
@@ -925,10 +928,23 @@ export function registerPublishRoutes(admin: AdminRouter): void {
       if (now.status === "approving" && hasStartedPublishing(now.steps_completed)) {
         return c.json(APPROVAL_IN_PROGRESS, 409);
       }
+      const run = await readRunningScreen(db, datasetId);
+      if (run === null) {
+        return c.json(
+          {
+            error: "screen_state_changed",
+            message:
+              "The screen changed while this request was starting. Read its status before trying again.",
+          },
+          409,
+        );
+      }
       return c.json(
         {
           error: "identifier_screen_pending",
-          message: `A screen of this request was dispatched less than ${SCREEN_REPORT_DEADLINE_MINUTES} minutes ago and has not reported yet. The admins are mailed when it does; if it never does, it is marked unreported and can be re-run then.`,
+          code: "already_in_flight",
+          run,
+          message: `A screen of this dataset is already in flight. The admins are mailed when it reports; a screen that has not reported after ${SCREEN_REPORT_DEADLINE_MINUTES} minutes can be re-run.`,
         },
         409,
       );
