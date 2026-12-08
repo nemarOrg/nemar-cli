@@ -6791,6 +6791,7 @@ reworkAnnexCommand
   .description("Copy back annexed content the bucket never received, and prove each copy (#1396)")
   .argument("[dataset-id...]", "Datasets to act on")
   .option("--apply", "Copy (default is a read-only report)")
+  .option("--version <tag>", "Measure a release tag instead of the default branch")
   .option("--limit <n>", "Act on at most this many keys per dataset, smallest first")
   .option("--concurrency <n>", "Copies in flight per dataset (default 8)", "8")
   .option("--dir <path>", "Where clones go while a dataset is worked on (default: a temp dir)")
@@ -6900,6 +6901,12 @@ Examples:
     const { bucketObjectSource } = await import("../lib/fleet-key-registration.js");
     const { sweepContentRecovery } = await import("../lib/fleet-content-recovery.js");
     const { CLI_LIVE_DATASETS } = await import("../lib/fleet.js");
+    const { isVersionTag } = await import("../../shared/contract/version.js");
+
+    if (options.version !== undefined && !isVersionTag(options.version)) {
+      console.log(chalk.red("Error: --version must be a canonical release tag such as v1.0.0."));
+      process.exit(1);
+    }
 
     const targets = datasetIds;
     if (targets.length === 0) {
@@ -6951,6 +6958,7 @@ Examples:
       // aborts the multipart uploads open for its key, and those may be theirs.
       inFlight: datasetWorkInFlight,
       apply: Boolean(options.apply),
+      version: options.version,
       limit,
       concurrency: Number(options.concurrency) || 8,
       onDataset: (outcome, done, total) => {

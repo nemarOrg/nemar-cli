@@ -231,6 +231,86 @@ describe("the body an applied recovery run records", () => {
 });
 
 describe("the recovery-report routes", () => {
+  const publishedAvailability = () =>
+    db
+      .query(
+        `SELECT keys_present, keys_total, source, version, measured_at
+         FROM dataset_availability_published WHERE dataset_id = ?`,
+      )
+      .get(MIRROR);
+
+  function publishMirror() {
+    db.run("UPDATE datasets SET visibility = 'public' WHERE dataset_id = ?", [MIRROR]);
+    db.run(
+      `INSERT INTO dataset_versions (dataset_id, version, doi, created_at)
+       VALUES (?, '1.0.0', '10.0000/test', '2026-12-01 00:00:00')`,
+      [MIRROR],
+    );
+  }
+
+  const versionedRun = (version?: string) =>
+    record({
+      ...outcome(MIRROR, [
+        [KEYS[0], "unrecoverable"],
+        [KEYS[1], "recovered"],
+      ]),
+      version,
+    });
+
+  test("a newer recovery report replaces the published import check", async () => {
+    publishMirror();
+    db.run(
+      `INSERT INTO dataset_availability_published
+         (dataset_id, keys_present, keys_total, source, version, measured_at, updated_at)
+       VALUES (?, 1, 3, 'import_check', 'v1.0.0', '2026-12-01 00:00:00', '2026-12-01 00:00:00')`,
+      [MIRROR],
+    );
+    const res = await versionedRun("v1.0.0");
+    expect(res.status).toBe(200);
+    expect(publishedAvailability()).toEqual({
+      keys_present: 2,
+      keys_total: 3,
+      source: "content_recovery",
+      version: "v1.0.0",
+      measured_at: stored(MIRROR)?.reported_at,
+    });
+  });
+
+  test("an older recovery report cannot replace the published measurement", async () => {
+    publishMirror();
+    db.run(
+      `INSERT INTO dataset_availability_published
+         (dataset_id, keys_present, keys_total, source, version, measured_at, updated_at)
+       VALUES (?, 1, 3, 'import_check', 'v1.0.0', '2099-01-01 00:00:00', '2099-01-01 00:00:00')`,
+      [MIRROR],
+    );
+    const before = publishedAvailability();
+    expect((await versionedRun("v1.0.0")).status).toBe(200);
+    expect(String(stored(MIRROR)?.reported_at) < "2099-01-01 00:00:00").toBe(true);
+    expect(publishedAvailability()).toEqual(before);
+  });
+
+  test("only a report for the current public version creates a published measurement", async () => {
+    publishMirror();
+    db.run("UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?", [MIRROR]);
+    expect((await versionedRun("v1.0.0")).status).toBe(200);
+    expect(publishedAvailability()).toBeNull();
+    db.run("UPDATE datasets SET visibility = 'public' WHERE dataset_id = ?", [MIRROR]);
+    db.run(
+      `INSERT INTO dataset_versions (dataset_id, version, doi, created_at)
+       VALUES (?, 'v2.0.0', '10.0000/test2', '2026-12-02 00:00:00')`,
+      [MIRROR],
+    );
+    expect((await versionedRun()).status).toBe(200);
+    expect((await versionedRun("v1.0.0")).status).toBe(200);
+    expect(publishedAvailability()).toBeNull();
+    expect((await versionedRun("v2.0.0")).status).toBe(200);
+    expect(publishedAvailability()).toMatchObject({
+      version: "v2.0.0",
+      source: "content_recovery",
+    });
+  });
+
   test("an applied run's report is recorded for a mirror, read back, and replaced by the next run", async () => {
     expect(await (await report(MIRROR, "GET", ADMIN_KEY)).json()).toEqual({ report: null });
     const first = await record(
