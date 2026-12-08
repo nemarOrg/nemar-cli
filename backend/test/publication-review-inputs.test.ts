@@ -10,7 +10,7 @@
  * table is applied on Miniflare's D1 (the `wrangler d1 --local` runtime) with a row in it.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -38,6 +38,7 @@ import { coverageOf, readNarrowScreenReport } from "../src/services/publication-
 import { realD1 } from "./helpers/d1";
 import { SCREENED_HEAD } from "./helpers/identifier-screen";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import {
   evidenceFor,
   goodPublicationReport,
@@ -591,21 +592,27 @@ describe("the reproducibility record is stored with the report", () => {
 });
 
 describe("migration 0152 on Miniflare's D1", () => {
-  let mf: Miniflare;
-  beforeAll(() => {
-    mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB1"],
-    });
-  });
-  afterAll(async () => {
-    await mf?.dispose();
+  const keeper = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+        compatibilityDate: "2024-12-01",
+        d1Databases: ["DB1"],
+      });
+      try {
+        await mf.ready;
+        return { mf };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
   });
 
   test("the rebuild keeps every row, takes the new word and holds the record to a reported row", async () => {
-    const d1 = (await mf.getD1Database("DB1")) as unknown as D1Database;
+    const d1 = (await keeper.current.mf.getD1Database("DB1")) as unknown as D1Database;
     const files = migrationFiles();
     const at = files.indexOf("0152_publication_review_record.sql");
     expect(at).toBeGreaterThan(0);
