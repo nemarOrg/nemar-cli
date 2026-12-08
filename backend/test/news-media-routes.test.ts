@@ -66,7 +66,7 @@ let bundled = "";
 // The news routes are bundled once, here, and each start reads the text.
 beforeAll(async () => {
   bundled = await bundleNewsRoutesWorker();
-});
+}, 60_000);
 
 /**
  * The news routes in workerd with the `NEWS_MEDIA` bucket, kept by the lifecycle helper. A replacement
