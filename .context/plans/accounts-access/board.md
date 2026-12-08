@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-07T18:47-08:00 |
-| Next tick | 2026-12-07T19:47-08:00 |
+| Last tick | 2026-12-07T20:53-08:00 |
+| Next tick | 2026-12-07T21:23-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-05T16:20-08:00 |
 
@@ -96,7 +96,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q11 | B1 | Remove all mail from backfill-usernames (the retry pass and the message per assigned row)? | Remove all (Recommended) / Keep as a named flag with its own dry run | none: mail to real people is the owner's | 2026-12-08T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
 | Q12 | L4 | Close 833 as superseded and take up an import only when the export exists, as a new issue? | Yes (Recommended) / Import now | Yes | 2026-12-12T17:00 | closed | recommended option (#2910 comments, 2026-12-06/07) (owner, 2026-12-07T10:07-08:00) |
 | Q13 | - | Release gate for 0.10.78 (next dev to main promotion): has the owner reviewed the existing ORCID attestations with the query in ADR 0170? | Done / Not yet / Put recovery behind a switch first | none | 2026-12-10T17:00 | closed | owner approved the existing attestations, 2026-12-07 (owner, 2026-12-07T12:20-08:00) |
-| Q14 | - | Release window for 0.10.78: website to production first, then docs#172 merged with the CLI release; ready to schedule? | Yes, same window (Recommended) / Later | none | 2026-12-10T17:00 | open |  |
+| Q14 | - | Release window for 0.10.78: website to production first, then docs#172 merged with the CLI release; ready to schedule? | Yes, same window (Recommended) / Later | none | 2026-12-10T17:00 | answered | Yes: prepare the 0.10.73 release now (folded from 0.10.78) (owner, 2026-12-07T20:49-08:00) |
 
 ## Proposals
 
