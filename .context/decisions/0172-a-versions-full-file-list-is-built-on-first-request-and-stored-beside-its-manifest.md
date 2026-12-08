@@ -1,9 +1,10 @@
 # ADR 0172: A version's full file list is built on first request and stored beside its manifest
 
-**Status:** Accepted (lead ruling, 2026-12-07, under the owner's direction: least Worker processing and delay)
+**Status:** accepted
 **Date:** 2026-12-07
 **Accepted:** 2026-12-07
 **Owner:** Seyed Yahya Shirazi
+**Decided by:** lead ruling, 2026-12-07, under the owner's direction: least Worker processing and delay
 
 Issue #1506, epic #2977, built by #2989.
 The owner's direction of 2026-12-07 was the least Worker processing and delay, and the owner approved the lead's suggestions; the design is the lead's ruling after the advisor consult of the same day (`.context/plans/release-0.10.73/research/d5-advisor-ruling.md` on `chore/plan-0.10.73`).
