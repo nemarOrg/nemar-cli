@@ -20,6 +20,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T15:51-08:00 | D3: manifest cap of 10 points per isolate per minute accepted | lead |  |
 | 2026-12-07T16:22-08:00 | M1: an absent manifest (404, or 403 after signed retry) is a stable answer and takes the edge policy; pipeline-degraded is no-store like page-bundle complete=false; the 300 s private-switch window is ADR 0066's, accepted | lead |  |
 | 2026-12-07T17:00-08:00 | T3: E1 merged on dev (a360a9f04) satisfies its dependency; the epic takes dev at GATE | lead |  |
+| 2026-12-07T17:10-08:00 | D5 r1: accept conditional-GET freshness and route path; HEAD build not adopted; build runs under waitUntil with a join deadline; PUT 5xx=503 full-list-store-failed, 4xx=500 full-list-store-refused; unordered/bad=500 full-list-refused | lead |  |
 
 ## Log
 
@@ -81,3 +82,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:46-08:00 | M1 #2986 merged on 21 green |
 | 2026-12-07T17:00-08:00 | T3 #2988 075b82463 verified (33 files, oidc batch 62 pass in 2.9 s locally); review panel started |
 | 2026-12-07T17:06-08:00 | T3 r1: 0 Critical, 2 Important (start budget for bundling starts, vacuous guard test) + suggestions sent back; D5 #2989 1e267159e verified (12 pass, peak 38-50 MB < 64), panel of two started |
+| 2026-12-07T17:08-08:00 | D5: prod IAM read (nemar-worker-prod-inline): PutObject on arn:aws:s3:::nemar/* covers <id>/version/<tag>-files.json.gz; no owner grant needed |
+| 2026-12-07T17:10-08:00 | D5 r1: 0 Critical, 5 Important (hung shared build, PUT failure class, named reasons, CLI fallback tests, CLI streaming), 10 suggestions; sent back; r2 delta review planned (concurrency) |
