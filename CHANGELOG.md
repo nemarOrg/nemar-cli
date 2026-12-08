@@ -53,7 +53,7 @@ The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBuck
 A whole `/<id>/metadata.json` answer now sends `Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=86400`, the policy `/<id>/page-bundle.json` sends for a complete bundle (#520); a degraded one (the manifest unreadable, or the pipeline namespaces left out) sends `no-store`.
 The tombstone hint (`last_seen_version` on a file 404) and the "removed since" footer of a directory page still leave themselves out without an error when an older manifest cannot be read.
 On the API host, `GET /datasets/<id>/manifest/<version>` now answers the same 503 on an S3 5xx, a network error or an unbuildable signed retry, where it answered 500 (and 404 for the last); a 403 that survives the signed retry still answers 404 "Manifest not found for this version".
-The CLI's `--http` download already reports a non-404 without claiming the file list is missing.
+The CLI's `--http` download already reports a non-404 without claiming the file list is missing; on a 503 it now prints the data plane's `message` and the `Retry-After` wait, where it printed only `Service Unavailable`.
 Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
 
 Inside the service, an S3 5xx or network error on a manifest read already threw before this release, and still does.
