@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { runNeurobagelWriter } from "../src/services/neurobagel-writer";
 import {
   type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
   bundleRouteWorker,
   seedFromFixture,
   seedSynthetic,
@@ -45,7 +46,7 @@ beforeEach(async () => {
   const d1 = h.workerD1 as D1Database;
   await d1.prepare("DELETE FROM dataset_versions").run();
   await d1.prepare("DELETE FROM datasets").run();
-});
+}, NEUROBAGEL_RESET_BUDGET_MS);
 
 /** Write the store with the real writer, then give the workerd D1 the same catalog. */
 async function populate(...ids: string[]): Promise<void> {

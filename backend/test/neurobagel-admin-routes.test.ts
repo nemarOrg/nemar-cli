@@ -16,6 +16,7 @@ import type { Bindings } from "../src/types/bindings";
 import { wrapD1 } from "./helpers/d1";
 import {
   type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
   recordWrites,
   seedSynthetic,
   startHarness,
@@ -74,7 +75,7 @@ beforeEach(async () => {
       .run(row?.id ?? 0, await hashApiKey(key), key.slice(0, 8));
     if (role === "admin") adminId = row?.id ?? 0;
   }
-});
+}, NEUROBAGEL_RESET_BUDGET_MS);
 
 function call(
   method: "GET" | "POST",

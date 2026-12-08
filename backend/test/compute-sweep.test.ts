@@ -469,15 +469,19 @@ describe("a cancel that fails", () => {
     });
   };
 
-  test("a 400 and a 403 are failures, logged, not `over` (MUTATION: treat every `rejected` as over)", async () => {
-    expect((await cancelLines(400)).some((l) => l.includes("cancel_failed kind=rejected"))).toBe(
-      true,
-    );
-    await fx.reset();
-    expect(
-      (await cancelLines(403)).some((l) => l.includes("cancel_failed kind=unauthorized")),
-    ).toBe(true);
-  });
+  test(
+    "a 400 and a 403 are failures, logged, not `over` (MUTATION: treat every `rejected` as over)",
+    async () => {
+      expect((await cancelLines(400)).some((l) => l.includes("cancel_failed kind=rejected"))).toBe(
+        true,
+      );
+      await fx.reset();
+      expect(
+        (await cancelLines(403)).some((l) => l.includes("cancel_failed kind=unauthorized")),
+      ).toBe(true);
+    },
+    COMPUTE_RESET_BUDGET_MS,
+  );
 
   test("only a 409 means the job is over, and says nothing", async () => {
     expect((await cancelLines(409)).some((l) => l.includes("cancel_failed"))).toBe(false);

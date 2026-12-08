@@ -6,17 +6,17 @@
  * CI TIER: unit-pure. Offline: no network at all.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { lookupMeshInMirror, searchMeshDescriptors } from "../src/services/mesh/lookup";
 import { type MeshMirrorState, readMeshMirrorState } from "../src/services/mesh/store";
 import { loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const NOW = new Date("2026-12-03T12:00:00Z");
 const DB_COUNT = 4;
 
-let mf: Miniflare;
 let counter = 0;
 let db: D1Database;
 let generation: number;
@@ -40,7 +40,8 @@ const SYNTHETIC = [
   { ui: "D999997", label: "Beta Synthetic Probe", terms: ["Beta Synthetic Probe"] },
 ];
 
-async function freshD1(): Promise<D1Database> {
+/** A fresh database on `mf`, with every migration applied. */
+async function freshD1(mf: Miniflare): Promise<D1Database> {
   counter += 1;
   if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
   const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
@@ -49,37 +50,47 @@ async function freshD1(): Promise<D1Database> {
 }
 
 /**
- * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
- * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
- * left using a stub that `dispose` has poisoned.
+ * The served mirror and the synthetic one, each in its own database with every migration applied, and
+ * the state each reads. The start runs again on a replacement; each test reads these from `current` in
+ * its `beforeEach`.
  */
-const SETUP_TIMEOUT_MS = 180_000;
-const TEARDOWN_TIMEOUT_MS = 30_000;
-let setup: Promise<void> | undefined;
-
-beforeAll(() => {
-  setup = (async () => {
-    mf = new Miniflare({
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    const mf = new Miniflare({
       modules: true,
       script: "export default { fetch() { return new Response('ok'); } }",
       d1Databases: Object.fromEntries(
         Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-lookup-${i + 1}`]),
       ),
     });
-    db = await freshD1();
-    generation = await loadMeshFixture(db, NOW);
-    state = await readMeshMirrorState(db);
-    synthetic = await freshD1();
-    syntheticGeneration = await loadMeshFixture(synthetic, NOW, SYNTHETIC);
-    syntheticState = await readMeshMirrorState(synthetic);
-  })();
-  return setup;
-}, SETUP_TIMEOUT_MS);
+    try {
+      const served = await freshD1(mf);
+      const servedGeneration = await loadMeshFixture(served, NOW);
+      const servedState = await readMeshMirrorState(served);
+      const synth = await freshD1(mf);
+      const synthGeneration = await loadMeshFixture(synth, NOW, SYNTHETIC);
+      const synthState = await readMeshMirrorState(synth);
+      return {
+        mf,
+        db: served,
+        generation: servedGeneration,
+        state: servedState,
+        synthetic: synth,
+        syntheticGeneration: synthGeneration,
+        syntheticState: synthState,
+      };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ db }) => selectOne(db),
+});
 
-afterAll(async () => {
-  await setup?.catch(() => {});
-  await mf.dispose();
-}, TEARDOWN_TIMEOUT_MS);
+beforeEach(() => {
+  ({ db, generation, state, synthetic, syntheticGeneration, syntheticState } = kept.current);
+});
 
 const lookup = (term: string) => lookupMeshInMirror(db, term, state);
 
@@ -166,7 +177,7 @@ describe("lookupMeshInMirror", () => {
   });
 
   test("an empty mirror is unavailable, not a miss", async () => {
-    const empty = await freshD1();
+    const empty = await freshD1(kept.current.mf);
     const emptyState = await readMeshMirrorState(empty);
     expect(await lookupMeshInMirror(empty, "EEG", emptyState)).toEqual({
       status: "unavailable",
@@ -175,7 +186,7 @@ describe("lookupMeshInMirror", () => {
   });
 
   test("a database error is unavailable with its message", async () => {
-    const broken = await freshD1();
+    const broken = await freshD1(kept.current.mf);
     await loadMeshFixture(broken, NOW);
     const brokenState = await readMeshMirrorState(broken);
     await broken.prepare("DROP TABLE mesh_terms").run();

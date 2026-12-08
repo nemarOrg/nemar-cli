@@ -30,6 +30,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { REAPER_ROWS_PER_LIST, reapExpiredHolds } from "../src/services/compute-hold-reaper";
 import { sweepTenantJobs } from "../src/services/compute-tenant-sweep";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -592,26 +593,30 @@ describe("the review round: visibility, ambiguity, the sweep's shelter, keys and
       expect(row(w, hold.job_id).tapis_uuid).toBe(retry);
     });
 
-    test("the window is the stored expiry plus an hour: sheltered at 31 and 89 minutes old, not at 91", async () => {
-      for (const [minutes, sheltered] of [
-        [31, true],
-        [89, true],
-        [91, false],
-      ] as const) {
-        await fx.reset();
-        w = await buildPartnerWorld(fx);
-        person = await newPartnerPerson(w);
-        const hold = await reserve(w, person);
-        const uuid = await partnerLaunch(w, hold, person);
-        age(hold, minutes);
-        const swept = await sweepTenantJobs(fx.env(), "live");
-        expect([minutes, swept?.awaitingReport, fx.tapis.jobs.get(uuid)?.status]).toEqual([
-          minutes,
-          sheltered ? 1 : 0,
-          sheltered ? "PENDING" : "CANCELLED",
-        ]);
-      }
-    });
+    test(
+      "the window is the stored expiry plus an hour: sheltered at 31 and 89 minutes old, not at 91",
+      async () => {
+        for (const [minutes, sheltered] of [
+          [31, true],
+          [89, true],
+          [91, false],
+        ] as const) {
+          await fx.reset();
+          w = await buildPartnerWorld(fx);
+          person = await newPartnerPerson(w);
+          const hold = await reserve(w, person);
+          const uuid = await partnerLaunch(w, hold, person);
+          age(hold, minutes);
+          const swept = await sweepTenantJobs(fx.env(), "live");
+          expect([minutes, swept?.awaitingReport, fx.tapis.jobs.get(uuid)?.status]).toEqual([
+            minutes,
+            sheltered ? 1 : 0,
+            sheltered ? "PENDING" : "CANCELLED",
+          ]);
+        }
+      },
+      COMPUTE_RESET_BUDGET_MS,
+    );
 
     test("a sheltered job never uses one of the run's slots: 25 sheltered jobs and one that skipped the reservation", async () => {
       const { setPartnerPolicy } = await import("./helpers/compute-partner-world");
