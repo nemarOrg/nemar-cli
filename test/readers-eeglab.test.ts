@@ -358,6 +358,7 @@ describe("the EEGLAB field rules", () => {
 
   test("personNameIn and withoutPaths", () => {
     expect(personNameIn("Quillfeather Marlow")).toBe("Quillfeather Marlow");
+    expect(personNameIn("Jenson Button")).toBe("Jenson Button");
     expect(personNameIn("Quillfeather")).toBeNull();
     expect(personNameIn("quillfeather marlow")).toBeNull();
     expect(personNameIn("/data/Quillfeather Marlow/")).toBeNull();

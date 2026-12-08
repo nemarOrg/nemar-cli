@@ -241,6 +241,7 @@ describe("BrainVision names in extra metadata", () => {
     const { statement, remedy } = KIND_COPY["brainvision-comment-name"];
     expect(statement).toContain("section or field");
     for (const copy of [statement, remedy]) {
+      expect(copy).toContain("a person's name");
       expect(copy).toContain(".vhdr");
       expect(copy).toContain(".vmrk");
     }

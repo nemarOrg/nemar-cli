@@ -225,6 +225,12 @@ describe("the generated reference", () => {
   const generated = renderScreenCopyDocs();
   const walk = walkCopy();
 
+  test("the FIF copy includes annotation blocks and excludes signal data", () => {
+    expect(generated).toContain(
+      "the subject, measurement info and annotation blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data",
+    );
+  });
+
   test("every walked entry is rendered: its anchor is a heading id, once, with its words", () => {
     const ids = headingIds(generated);
     const missing: string[] = [];

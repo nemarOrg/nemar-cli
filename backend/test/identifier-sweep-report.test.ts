@@ -29,6 +29,7 @@ import {
   IDENTIFIER_SWEEP_REPORT_MAX_CLAIMS,
   IDENTIFIER_SWEEP_REPORT_SENT_ACTION,
   IDENTIFIER_SWEEP_ROWS_SQL,
+  projectReport,
   runIdentifierSweepTick,
   sendIdentifierSweepWeeklyReport,
   weeklyRecordState,
@@ -76,6 +77,19 @@ function scanBody(datasetId: string, status: string, extra: Record<string, unkno
 /** A stored report exactly as the Worker stores one: the parser's output, re-serialized. */
 const stored = (id: string, status: string, extra: Record<string, unknown> = {}) =>
   JSON.stringify(parseScreenReport(scanBody(id, status, extra)));
+
+test("the sweep preserves the non-blocking EDF+ annotation coverage note", () => {
+  const note = { files: 1, records_read: 510, records_total: 3600 };
+  const body = scanBody("nm000785", "clean", {
+    annotations_partially_read: note,
+    read_by_format: { edf: { files: 4, read: 4, partial: 0, failed: 0 } },
+    companion_missing: 0,
+    readers: { edf: "3" },
+  });
+  const report = projectReport(parseScreenReport({ ...body, version: 2 }));
+  expect(report.scan?.status).toBe("clean");
+  expect(report.scan?.annotations_partially_read).toEqual(note);
+});
 
 /** SQLite's `datetime('now')` shape for an instant. */
 const sqlite = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");

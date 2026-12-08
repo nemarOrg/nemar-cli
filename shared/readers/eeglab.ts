@@ -91,16 +91,16 @@ const startsWith = (fields: readonly string[], prefix: readonly string[]) =>
 
 /** A capitalized word of letters (and `' -`) that the scanner's word test calls name-like. */
 const NAME_WORD = /^\p{Lu}[\p{Ll}'-]*\p{Ll}$/u;
-const nameWord = (w: string) => NAME_WORD.test(w) && isNameLike(w);
 
 /**
  * The person-name rule for free text that is not a person's field (event types, `history`):
  * two capitalized words in a row that the word test calls name-like, as a given name and a
  * family name are written, outside file paths ({@link withoutPaths}). A single word never fires: event types and commands are words
  * (`square`, `Target`, `pop_epoch`), and the word test calls almost all of them name-like.
- * Returns the matched words, or null.
+ * Returns the matched words, or null. A caller can supply lowercase neutral words for its format.
  */
-export function personNameIn(text: string): string | null {
+export function personNameIn(text: string, extraNeutral?: ReadonlySet<string>): string | null {
+  const nameWord = (word: string) => NAME_WORD.test(word) && isNameLike(word, false, extraNeutral);
   const words = withoutPaths(text)
     .split(/[^\p{L}'-]+/u)
     .filter((w) => w !== "");
@@ -166,7 +166,7 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
     if ((top === "history" || top === "setname") && f.length === 1) {
       if (entry.class !== "char") continue;
       const hit = linesOf(entry)
-        .map(personNameIn)
+        .map((line) => personNameIn(line))
         .find((h) => h !== null);
       if (hit) {
         out.push({

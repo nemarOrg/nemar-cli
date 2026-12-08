@@ -234,6 +234,30 @@ describe("archives built with Info-ZIP", () => {
     expect(kinds(deflated.result.findings)).toEqual(await edfKinds(FLAGGED));
   });
 
+  test("annotation budget notes from inner EDF+ files are added without making the ZIP partial", async () => {
+    const data = new Uint8Array(512 + 2 * 32);
+    data.set(FLAGGED.subarray(0, 256));
+    data.fill(0x20, 256, 512);
+    data.set(enc.encode("512     EDF+C".padEnd(52)), 184);
+    data.set(enc.encode("2       1       1   "), 236);
+    data.set(enc.encode("EDF Annotations"), 256);
+    data.set(enc.encode("16      "), 256 + 216);
+    data.set(enc.encode("+0\x14\x14\0"), 512);
+    data.set(enc.encode("+1\x14\x14\0"), 544);
+    const kit = kitWith([{ ...EDF_READER, limits: { ...EDF_READER.limits, maxBytes: 544 } }]);
+    const { bytes } = buildZip([
+      { name: "a.edf", data },
+      { name: "b.edf", data },
+    ]);
+    const { result } = await scan(bytes, { reader: createZipReader(kit) });
+    expect(result.coverage).toBe("complete");
+    expect(result.annotationsPartiallyRead).toEqual({
+      files: 2,
+      records_read: 2,
+      records_total: 4,
+    });
+  });
+
   test("a ZIP inside a ZIP is listed by name and counted zip:.zip, never opened", async () => {
     const { result } = await scan(zip("nested.zip"));
     expect(result.coverage).toBe("complete");
