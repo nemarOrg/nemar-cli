@@ -395,14 +395,42 @@ describe("constant names across subjects", () => {
     const local = await screenLocalDataset(repo.dir, { committed: true });
     expect(local.report.scan?.status).toBe(subjects === 5 ? "review" : "direct-identifiers");
     expect(local.report.scan?.findings_by_kind).toEqual(
-      subjects === 5 ? { constant_name: 1 } : { "fif-subject-name": 5 },
+      subjects === 5 ? { "constant-name": 1 } : { "fif-subject-name": 5 },
     );
     if (subjects === 5) {
       const displayed = renderLocalScreen(local).body.join("\n");
-      expect(displayed).toContain(KIND_COPY.constant_name.statement);
+      expect(displayed).toContain(KIND_COPY["constant-name"].statement);
       expect(displayed).not.toContain("Marlow");
       expect(JSON.stringify(local.report)).not.toContain(pathFor("1"));
     }
+  });
+
+  test("a byte-limited FIF does not join four completely read names", async () => {
+    const repo = new Repo("fif-partial-name");
+    for (let i = 1; i <= 4; i++) repo.file(pathFor(String(i)), recording("Marlow"));
+    // The name fits on the first page, but the tag following this signal buffer does not.
+    const limited = fifFile(
+      ...meas(...subjectBlock(name(403, "Marlow")), tag(300, T.FLOAT, new Uint8Array(64 * 1024))),
+    );
+    repo.file(pathFor("5"), limited).commit("recordings");
+    const local = await screenLocalDataset(repo.dir, {
+      committed: true,
+      readers: [{ ...FIF_READER, limits: { ...FIF_READER.limits, maxBytes: 64 * 1024 } }],
+    });
+    const scan = local.report.scan;
+    expect(scan?.read_by_format?.fif).toEqual({ files: 5, read: 4, partial: 1, failed: 0 });
+    expect(scan?.incomplete_reasons).toContain("limit");
+    expect(scan?.status).toBe("direct-identifiers");
+    expect(scan?.findings_by_kind).toEqual({ "fif-subject-name": 5 });
+  });
+
+  test("the same name-valued his_id for five subjects stays blocking", async () => {
+    const repo = new Repo("fif-repeated-his-id");
+    for (let i = 1; i <= 5; i++) repo.file(pathFor(String(i)), recording("Marlow", 410));
+    repo.commit("recordings");
+    const local = await screenLocalDataset(repo.dir, { committed: true });
+    expect(local.report.scan?.status).toBe("direct-identifiers");
+    expect(local.report.scan?.findings_by_kind).toEqual({ "fif-subject-id": 5 });
   });
 
   test("keeps field and value distinct and lists one example per subject", async () => {
@@ -430,10 +458,10 @@ describe("constant names across subjects", () => {
       datasetTimeMs: 60_000,
       failureClass: () => "unexpected",
     });
-    const aggregate = outcome.findings.filter((finding) => finding.kind === "constant_name");
+    const aggregate = outcome.findings.filter((finding) => finding.kind === "constant-name");
     expect(aggregate).toEqual([
       {
-        kind: "constant_name",
+        kind: "constant-name",
         severity: "review",
         field: "fif.subject.last_name",
         shape: shapeOf("Marlow"),

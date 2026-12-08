@@ -78,11 +78,11 @@ const kind = (statement: string, read: string, remedy: string, name: FindingKind
 });
 
 export const KIND_COPY: Record<FindingKind, Copy> = {
-  constant_name: kind(
+  "constant-name": kind(
     "The same name appears in the same field for at least five subjects.",
     "the name fields in recording metadata across subjects",
-    "Check whether the name belongs to the lab or investigator, and record a reason for acknowledging it or scrub the field.",
-    "constant_name",
+    "Run 'nemar dataset screen' locally to see the field and example files. Check whether the name belongs to the lab or investigator, and record a reason for acknowledging it or scrub the field.",
+    "constant-name",
   ),
   "edf-unreadable": kind(
     "An EDF/BDF header did not parse, so its identification fields were not checked.",
@@ -1028,10 +1028,13 @@ const local = (statement: string, read: string, remedy: string): Copy => ({
 export type LocalScannerKind = "checkout" | "release";
 
 /**
- * Every sentence only the local run says, declared once (ADR 0045). The statements name counts and
- * fixed words, never a path or a value.
+ * Every sentence only the local run says, declared once (ADR 0045). Example paths are printed only
+ * here; the other statements name counts and fixed words.
  */
 export const LOCAL_COPY = {
+  constantName: (field: string, subjectCount: number) =>
+    `The field ${field} carries this name for ${subjectCount} subjects.`,
+  constantNameExample: (path: string) => `Example file ${JSON.stringify(path)}`,
   /** The first line: which tree was read, the commit it names, and who read it. */
   banner: (source: "working-tree" | "committed", commit: string | null, cliVersion: string) =>
     `Local identifier screen of ${source === "committed" ? "the committed tree (HEAD)" : "the working tree, as the files are now"}; commit ${commit ? commit.slice(0, 12) : "none (no git history here)"}. Nothing was sent and nothing was changed (nemar-cli ${cliVersion}).`,

@@ -29,7 +29,7 @@
 
 import type { Hdf5Entry } from "../hdf5-meta";
 import type { FormatReader, ReaderIncompleteReason } from "../identifier-readers";
-import { type Finding, datePrecision, isNameLike, shapeOf } from "../identifier-scan";
+import { type Finding, datePrecision, isNameLike, nameFinding, shapeOf } from "../identifier-scan";
 import {
   EMPTY_VALUES,
   HDF5_READER_LIMITS,
@@ -89,13 +89,16 @@ export function readSubjectId(value: string, path: string): SubjectIdReading {
 export function scanSubjectId(value: string, path: string): Finding[] {
   const reading = readSubjectId(value, path);
   if (reading === "none") return [];
-  const name = reading === "name";
+  const text = value.trim();
+  if (reading === "name") {
+    return [nameFinding("snirf-subject-name", "identifier", "snirf.SubjectID", text)];
+  }
   return [
     {
-      kind: name ? "snirf-subject-name" : "snirf-subject-freetext",
-      severity: name ? "identifier" : "review",
+      kind: "snirf-subject-freetext",
+      severity: "review",
       field: "snirf.SubjectID",
-      shape: shapeOf(value.trim()),
+      shape: shapeOf(text),
     },
   ];
 }

@@ -108,8 +108,9 @@ interface NameGroup {
 }
 
 /**
- * Fold complete name matches before deriving a verdict. Example paths stay in memory under
- * "Publication requests are screened for identifiers in CI, and the admin mail waits for the verdict".
+ * Fold complete name matches before deriving a verdict. Example paths stay in memory for local
+ * display under "Publication requests are screened for identifiers in CI, and the admin mail waits
+ * for the verdict", which limits reports to counts.
  */
 async function constantNames(
   findings: Finding[],
@@ -137,7 +138,7 @@ async function constantNames(
     const [first, ...rest] = members;
     if (!first) continue;
     replacements.set(first, {
-      kind: "constant_name",
+      kind: "constant-name",
       severity: "review",
       field: first.field,
       shape: first.shape,
@@ -540,12 +541,6 @@ export async function readRecordings<E extends RecordingEntry>(
       out.notApplicable[extension] = (out.notApplicable[extension] ?? 0) + 1;
       return;
     }
-    for (const f of result.findings) {
-      out.findings.push(f);
-      if (result.coverage === "complete" && !source.limited && nameDigests.has(f)) {
-        namePaths.set(f, entry.path);
-      }
-    }
     for (const [key, n] of Object.entries(result.unscreened ?? {})) {
       out.notApplicable[key] = (out.notApplicable[key] ?? 0) + n;
     }
@@ -568,6 +563,13 @@ export async function readRecordings<E extends RecordingEntry>(
       (superseded.has(entry)
         ? 0
         : namedCompanionsMissing(entry.path, result.needs, pathSet, lowered));
+    // A reader that says complete after its source refused a read did not read everything.
+    const limited = source.limited;
+    const complete = result.coverage === "complete" && lacking === 0 && !limited;
+    for (const f of result.findings) {
+      out.findings.push(f);
+      if (complete && nameDigests.has(f)) namePaths.set(f, entry.path);
+    }
     if (reader.id === "edf") {
       const e = out.edf;
       if (patient !== null && !result.findings.some((f) => f.kind === "edf-unreadable")) {
@@ -589,9 +591,7 @@ export async function readRecordings<E extends RecordingEntry>(
       }
     }
     out.companionMissing += lacking;
-    // A reader that says complete after its source refused a read did not read everything.
-    const limited = source.limited;
-    if (result.coverage === "complete" && lacking === 0 && !limited) {
+    if (complete) {
       t.read++;
       return;
     }

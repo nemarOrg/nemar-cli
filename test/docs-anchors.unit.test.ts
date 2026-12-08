@@ -414,6 +414,7 @@ describe("the command", () => {
     expect(first.status).toBe(0);
     const written = readFileSync(file, "utf8");
     expect(written).toContain('<h3 id="kind-edf-patient-name">');
+    expect(written).toContain('<h3 id="kind-constant-name">');
     expect(written.startsWith("intro\n")).toBe(true);
     expect(written.endsWith(`${END_MARKER}\n\nrest\n`)).toBe(true);
     const second = run(["--out", file]);

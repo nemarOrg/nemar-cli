@@ -50,7 +50,7 @@ const REPORT_VERSIONS: readonly unknown[] = [1, 2];
 
 /** Every finding kind. A `Record` over the union, so adding a kind to the scanner fails the build here. */
 const KIND_TABLE: Record<FindingKind, true> = {
-  constant_name: true,
+  "constant-name": true,
   "edf-unreadable": true,
   "edf-patient-nonascii": true,
   "edf-recording-nonascii": true,

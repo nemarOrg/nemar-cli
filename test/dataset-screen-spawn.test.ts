@@ -193,6 +193,32 @@ describe("exit status through the real entry point", () => {
     // What the run could not see goes to stderr, so a script's stdout stays a JSON document.
     expect(result.stderr).toContain("Not read here: the server's copy");
   });
+
+  test("a constant EDF name shows its field, subject count and example files locally", async () => {
+    const repo = new Repo("constant-edf-name");
+    const paths = Array.from({ length: 5 }, (_, i) => {
+      const subject = `0${i + 1}`;
+      const path = `sub-${subject}/eeg/sub-${subject}_task-rest_eeg.edf`;
+      repo.file(path, recording(named(i + 1)));
+      return path;
+    });
+    repo.commit("recordings");
+
+    const args = ["dataset", "screen", repo.dir, "--committed"];
+    const text = await nemar(args);
+    expect(text.code).toBe(2);
+    expect(text.stdout).toContain("The field patient.name carries this name for 5 subjects.");
+    for (const path of paths.slice(0, 3)) {
+      expect(text.stdout).toContain(`Example file "${path}"`);
+    }
+    const json = await nemar([...args, "--json"]);
+    expect(json.code).toBe(2);
+    const report = parseScreenReport(JSON.parse(json.stdout));
+    expect(report.scan?.status).toBe("review");
+    expect(report.scan?.findings_by_kind).toEqual({ "constant-name": 1 });
+    expect(text.out).not.toContain(NAME);
+    for (const path of paths) expect(json.stdout).not.toContain(path);
+  });
 });
 
 describe("it changes nothing and sends nothing", () => {

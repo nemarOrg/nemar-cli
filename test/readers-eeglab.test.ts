@@ -118,6 +118,39 @@ describe("real files", () => {
     }
   });
 
+  test("the same EEGLAB subject name needs five complete reads to become one review finding", async () => {
+    const bytes = load(MAT, "eeglab-data-edited.set");
+    const entries = Array.from({ length: 5 }, (_, i) => ({
+      path: `sub-0${i + 1}/eeg/eeglab_data.set`,
+      size: bytes.length,
+    }));
+    const companions = entries.map(({ path }) => path.replace(/\.set$/, ".fdt"));
+    const read = (present: string[]) =>
+      readRecordings({
+        entries,
+        paths: [...entries.map((entry) => entry.path), ...present],
+        open: () => bufferSource(bytes),
+        concurrency: 2,
+        now: () => 0,
+        datasetTimeMs: 60_000,
+        failureClass: () => "unexpected",
+      });
+
+    const complete = await read(companions);
+    expect(complete.tallies.eeglab.read).toBe(5);
+    expect(complete.findings).toEqual([
+      expect.objectContaining({
+        kind: "constant-name",
+        severity: "review",
+        field: "eeglab.subject",
+      }),
+    ]);
+    const missing = await read(companions.slice(0, 4));
+    expect(missing.tallies.eeglab).toEqual({ files: 5, read: 4, partial: 1, failed: 0 });
+    expect(missing.reasons.has("companion-missing")).toBe(true);
+    expect(missing.findings.map((f) => f.kind)).toEqual(Array(5).fill("eeglab-subject-name"));
+  });
+
   test("a finding repeated across an event table is one finding with its count", async () => {
     const entries = Array.from({ length: 5 }, () => char(["event", "type"], "Quillfeather Marlow"));
     const result = matResult(scanEeglabEntries(entries, PATH), { format: "v5", entries });

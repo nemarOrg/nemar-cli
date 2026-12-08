@@ -1436,9 +1436,7 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
       const read = hisIdRule(s.hisId, path);
       const field = SUBJECT_FIELD.hisId as string;
       if (read.cut) cut.add(field);
-      if (read.severity === "identifier" && !read.cut) {
-        out.push(nameFinding("fif-subject-id", read.severity, field, read.text.trim()));
-      } else if (read.severity !== null) {
+      if (read.severity !== null) {
         add("fif-subject-id", read.severity, field, read.text.trim());
       }
     }

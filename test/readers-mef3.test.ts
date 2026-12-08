@@ -238,6 +238,45 @@ describe("the real and edited files", () => {
     ]);
   });
 
+  test("MEF3 name fields aggregate across five subjects, with ambiguous repeats kept blocking", async () => {
+    const base = load(REAL_2);
+    const entries = Array.from({ length: 5 }, (_, i) => {
+      const path = `sub-0${i + 1}/ieeg/run.mefd/channel.timd/channel.tmet`;
+      let bytes = withText(base, SUBJECT_NAME_1, 128, "Marlow\0Marlow");
+      bytes = withText(bytes, SUBJECT_NAME_2, 128, "\0Kendal");
+      bytes = withText(bytes, SUBJECT_ID, 128, "Avery");
+      bytes = withText(bytes, 564, 256, `Morrow\0Hidden${i}`);
+      return { path, bytes, size: bytes.length };
+    });
+    const outcome = await readRecordings({
+      entries,
+      paths: entries.flatMap(({ path }) => [
+        path,
+        path.replace(/\.tmet$/, ".tdat"),
+        path.replace(/\.tmet$/, ".tidx"),
+      ]),
+      open: (entry) => bufferSource(entry.bytes),
+      concurrency: 2,
+      now: () => 0,
+      datasetTimeMs: 60_000,
+      failureClass: () => "unexpected",
+    });
+    expect(outcome.tallies.mef3.read).toBe(5);
+    const names = outcome.findings.filter((f) => f.kind === "constant-name");
+    expect(names.map((f) => f.field).sort()).toEqual([
+      "mef3.subject_ID",
+      "mef3.subject_name_1",
+      "mef3.subject_name_2",
+    ]);
+    expect(names.every((f) => f.severity === "review" && f.constantName?.subjectCount === 5)).toBe(
+      true,
+    );
+    const direct = outcome.findings.filter((f) => f.kind === "mef3-subject-name");
+    expect(direct.map((f) => [f.field, f.severity])).toEqual(
+      Array(5).fill(["mef3.anonymized_name", "identifier"]),
+    );
+  });
+
   test("a phone number, a home path and an email address are free-text findings", async () => {
     const { result } = await scan(load(EDITED("freetext")), EDITED("freetext"));
     expect(kinds(result.findings)).toEqual([

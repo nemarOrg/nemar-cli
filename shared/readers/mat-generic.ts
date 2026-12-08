@@ -34,6 +34,7 @@ import {
   type FindingKind,
   canonical,
   identifierKeySeverity,
+  mergeNameDigests,
   nameDigests,
 } from "../identifier-scan";
 import {
@@ -362,21 +363,12 @@ export function foldFindings(findings: readonly Finding[]): Finding[] {
   for (const f of findings) {
     const key = `${f.kind}\u0000${f.field}`;
     const held = byKey.get(key);
-    const digest = nameDigests.get(f);
     if (held) {
       held.count = (held.count ?? 1) + 1;
-      // A file's single folded finding can stand for several different field values.
-      const firstDigest = nameDigests.get(held);
-      if (firstDigest && digest) {
-        nameDigests.set(
-          held,
-          Promise.all([firstDigest, digest]).then(([a, b]) => (a === b ? a : undefined)),
-        );
-      } else {
-        nameDigests.delete(held);
-      }
+      mergeNameDigests(held, f);
     } else {
       const first = { ...f, count: 1 };
+      const digest = nameDigests.get(f);
       if (digest !== undefined) nameDigests.set(first, digest);
       byKey.set(key, first);
     }

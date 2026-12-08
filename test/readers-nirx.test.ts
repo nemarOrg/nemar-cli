@@ -67,6 +67,33 @@ describe("nirx-subject-name", () => {
     expect(JSON.stringify(r)).not.toContain("Quintavius");
   });
 
+  test("a NIRx demographics name for five subjects is one finding unless the field disagrees", async () => {
+    const original = text("edited-name.inf");
+    const entries = Array.from({ length: 5 }, (_, i) => ({
+      path: `sub-0${i + 1}/nirs/run.inf`,
+      size: encode(original).length,
+    }));
+    const read = (last: string) =>
+      readRecordings({
+        entries,
+        paths: entries.flatMap(({ path }) => [path, path.replace(/\.inf$/, ".hdr")]),
+        open: (entry) => bufferSource(encode(entry === entries.at(-1) ? last : original)),
+        concurrency: 2,
+        now: () => 0,
+        datasetTimeMs: 60_000,
+        failureClass: () => "unexpected",
+      });
+    const repeated = await read(original);
+    expect(repeated.tallies.nirx.read).toBe(5);
+    expect(repeated.findings).toEqual([
+      expect.objectContaining({ kind: "constant-name", severity: "review", field: "Name" }),
+    ]);
+
+    const ambiguous = await read(original.replace(/^(Name=.*)$/m, '$1\nName="Marlow"'));
+    expect(ambiguous.tallies.nirx.read).toBe(5);
+    expect(ambiguous.findings.map((f) => f.kind)).toEqual(Array(5).fill("nirx-subject-name"));
+  });
+
   test("the BIDS subject label of the path, a code or nothing is no name", async () => {
     const base = text(CLEAN_INF);
     const cases: [string, string][] = [

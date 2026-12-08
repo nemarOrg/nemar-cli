@@ -253,11 +253,14 @@ describe("screenView", () => {
     body.version = 2;
     body.scan.files = { total: 5, edf_bdf: 0, header_read: 0, header_read_failed: 0 };
     body.scan.read_by_format = { fif: { files: 5, read: 5, partial: 0, failed: 0 } };
-    body.scan.findings_by_kind = { constant_name: 1 };
+    body.scan.findings_by_kind = { "constant-name": 1 };
     const json = JSON.stringify(body);
-    expect(stored.readStoredReport(json)?.scan?.findings_by_kind).toEqual({ constant_name: 1 });
+    expect(stored.readStoredReport(json)?.scan?.findings_by_kind).toEqual({ "constant-name": 1 });
     const view = stored.screenView("nm000123", "review", json);
-    expect(view.lines.join("\n")).toContain(KIND_COPY.constant_name.statement);
+    expect(view.lines.join("\n")).toContain(KIND_COPY["constant-name"].statement);
+    expect(view.lines.join("\n")).toContain(
+      "What to do: Run 'nemar dataset screen' locally to see the field and example files.",
+    );
   });
 
   test("an id that only looks like a sandbox id is screened, never waved through", () => {

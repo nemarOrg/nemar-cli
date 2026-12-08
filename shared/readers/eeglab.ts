@@ -39,7 +39,7 @@
  */
 
 import type { FormatReader, ReaderResult } from "../identifier-readers";
-import { type Finding, isNameLike, shapeOf } from "../identifier-scan";
+import { type Finding, isNameLike, nameFinding, shapeOf } from "../identifier-scan";
 import type { MatEntry } from "../mat-meta";
 import {
   MAT_READER_LIMITS,
@@ -152,13 +152,16 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
       const value = textOf(entry);
       const reading = readSubjectId(value, path);
       if (reading === "none") continue;
-      const name = reading === "name";
-      out.push({
-        kind: name ? "eeglab-subject-name" : "eeglab-subject-freetext",
-        severity: name ? "identifier" : "review",
-        field: "eeglab.subject",
-        shape: shapeOf(value),
-      });
+      out.push(
+        reading === "name"
+          ? nameFinding("eeglab-subject-name", "identifier", "eeglab.subject", value)
+          : {
+              kind: "eeglab-subject-freetext",
+              severity: "review",
+              field: "eeglab.subject",
+              shape: shapeOf(value),
+            },
+      );
       continue;
     }
     // `history` and `setname`: the person-name rule only, never the path rule (lead rulings:
