@@ -30,7 +30,7 @@ import { NEWS_MEDIA_MAX_BYTES } from "../src/services/news-media";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
 
 const ADMIN_KEY = "news-media-admin-key-0123456789abcdef01234567";
 const MEMBER_KEY = "news-media-member-key-0123456789abcdef0123456";
