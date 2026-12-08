@@ -84,7 +84,7 @@ Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
 
 The links the data plane writes into a body are now built from the host the request was made to (#1785).
 On `data.nemar.org`, the over-bound `manifest.json` 413's `listing_url` named `https://data.nemar.org/data/<id>/<version>/?format=json`, which answered 404; it now names `https://data.nemar.org/<id>/<version>/?format=json`.
-On `api.nemar.org/data`, a file 404's `last_seen_url` dropped the `/data` mount; it now keeps it, as `api.nemar.org/nemar/data` does.
+On `api.nemar.org/data` and `/nemar/data`, a file 404's `last_seen_url` dropped the mount; it now keeps it.
 Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
 
 A data-plane file answer (a `GET` or `HEAD` 200, a 206 or a 416) now adds `Accept-Ranges`, `Content-Range` and `ETag` to `Access-Control-Expose-Headers`, beside the shared list, so a cross-origin reader can read them (#2401); the handler's own list was overwritten before.
