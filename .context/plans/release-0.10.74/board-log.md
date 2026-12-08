@@ -26,6 +26,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:30-08:00 | K8: ADR 0072 forbids caching visibility; drop the unused version-list read from the file branch (2 -> 1 statement per GET); #2975 stays open for a per-client 429 decision | lead |  |
 | 2026-12-08T00:34-08:00 | Docs#175: fix copy at the source (FIF read text on R3; 'a person's name' and plain partial-annotations note on R1), regenerate, and add a 'from nemar-cli 0.10.74' note above the generated block so the public page is accurate before release | lead |  |
 | 2026-12-08T00:51-08:00 | K9: backward compatibility over the card's code name: review start keeps 409 code running plus a run field; 'earlier request landed' only on a confirmed lost response via pre-POST snapshot | lead |  |
+| 2026-12-08T01:20-08:00 | R5: ADR 0091 amended in the PR to add FIF per the owner decision of 2026-12-03 (#2811); same semantics as EDF: day and month to 1 January, year and time of day kept (card's 'midnight UTC' superseded) | lead |  |
+| 2026-12-08T01:31-08:00 | R4: kind renamed constant-name; details shown in local screen, admin card points there; generalized to structured name fields of all formats (not free text); ID fields never downgraded (his_id wiring removed) | lead |  |
+| 2026-12-08T01:44-08:00 | R5: birthdays judged against the unshifted measurement date; FIF follows EDF on re-pull delta paths; MNE read-back claim proven by a committed oracle run or removed | lead |  |
+| 2026-12-08T01:46-08:00 | R4: 'ID fields never downgraded' covers the field in every format (mef3.subject_ID, snirf SubjectID, eeglab.subject stay blocking); mef3.anonymized_name stays eligible | lead |  |
+| 2026-12-08T04:04-08:00 | Agents today limit 60 for 2026-12-08 | owner |  |
 
 ## Log
 
@@ -99,3 +104,15 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T01:06-08:00 | K9 r2 ready (network-guarded runs: no external host). 2 suggestions dispatched. Backend outbound network guard gap filed to 0.10.76. |
 | 2026-12-08T01:10-08:00 | K9 final 468de903 verified (4 files, 15+47 pass). R1/R3 reruns nearly green. |
 | 2026-12-08T01:18-08:00 | R1 #3006 and R3 #3005 merged. K9 conflict: base merge dispatched. R4 and R5 dispatched. |
+| 2026-12-08T01:20-08:00 | R5 stop: ADR 0091 excludes FIF. Ruling recorded; continuation dispatched. |
+| 2026-12-08T01:20-08:00 | K9 base merge 3db2defc (timings conflict only; 108+55 pass). |
+| 2026-12-08T01:28-08:00 | R4 PR #3016 7eec0fae (constant_name, FIF-only wiring); r1 review running; docs anchor will be needed. |
+| 2026-12-08T01:31-08:00 | R4 r1: critical anchor naming + 4 imp; rulings recorded; fix dispatched; DOCS2 step added. |
+| 2026-12-08T01:31-08:00 | K9 CI red from the diff on 3db2defc; fix attempt 1 dispatched with job logs. |
+| 2026-12-08T01:37-08:00 | R5 PR #3017 14f13e74 (ADR 0091 amended; 240 buffers 3 reads 185 KB; MNE readback ok); r1 panel running. |
+| 2026-12-08T01:38-08:00 | K9 CI fix ade49cea verified: only test pins/expectations and one misrouted timing row changed. |
+| 2026-12-08T01:43-08:00 | R4 fixes 44ee58c8 (21 mutations, 1253+285 pass); r2 delta running. DOCS2 dispatched. |
+| 2026-12-08T01:44-08:00 | R5 r1 panel: critical birthday masking on upload; re-pull scope; MNE claim; test gaps. Fix dispatched. |
+| 2026-12-08T01:46-08:00 | R4 r2: ID-field downgrade in mef3/snirf/eeglab; EDF stats before fold; remedy line. Last fix dispatched. |
+| 2026-12-08T01:47-08:00 | BUDGET: Agents today reached 40/40; the R4 round-2 fix (dispatched in the same batch as the refused spend) is agent 41, over the limit without approval. No further dispatch until the owner answers O8. |
+| 2026-12-08T04:05-08:00 | O8: limit 60. K9 #3014 merged. R4 final 1570278e. R5 fixes aba138fc; r2 running. docs#176 review running. H1 dispatched. |

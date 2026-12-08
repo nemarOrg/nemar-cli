@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 31 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 44 | daily | owner raised 40 -> 60 for 2026-12-08 (O8) |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -72,14 +72,15 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | - | done |  | 3005 | r1 1 crit 4 imp 2 sugg fixed; r2 1 imp 3 sugg fixed (68536c7d), manager verified, 81 pass | 2026-12-07T23:58 | 6h | merged into epic |
 | K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  | - | done | K1 | 3009 | r1 code+tests: ready, 1 sugg fixed (83f06d5f), manager verified | 2026-12-08T00:40 | 2h | merged into epic |
 | K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  | - | done | K7 | 3012 | r1 code+tests+errors: ready, 1 test sugg fixed (f0c1cd46), manager verified | 2026-12-08T00:45 | 1d | merged into epic; #2975 stays open for O7 |
-| K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  | codex | review | K6 | 3014 | r1 panel 5 imp 3 sugg fixed; r2 ready, 2 sugg fixed (468de903), manager verified | 2026-12-08T01:05 | 1d | base merge to resolve conflict; then CI; merge |
-| R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  | codex | active | R1,R2,R3 |  |  | 2026-12-08T01:20 | 6h | worker running (Sol medium) |
-| R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  | codex | active | R3 |  |  | 2026-12-08T01:20 | 1d | worker running (Sol xhigh) |
-| H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  |  | todo | K9 |  |  |  | 3h | dispatch after K9 merges (both touch src/commands/admin.ts) |
+| K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  | - | done | K6 | 3014 | r1 panel 5 imp 3 sugg fixed; r2 ready, 2 sugg fixed (468de903), manager verified | 2026-12-08T01:05 | 1d | merged into epic |
+| R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  | - | review | R1,R2,R3 | 3016 | r1 1 crit 4 imp 1 sugg fixed; r2 1 imp 1 sugg 1 nit fixed (1570278e), manager verified | 2026-12-08T01:20 | 6h | merge after DOCS2 merges and CI green |
+| R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  | - | review | R3 | 3017 | r1 panel: 1 crit (birthday hidden by shift) 6 imp 5 sugg, all accepted with rulings | 2026-12-08T01:20 | 1d | r2 delta review running at aba138fc (20 mutations, MNE oracle committed) |
+| H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  | codex | active | K9 |  |  | 2026-12-08T02:30 | 3h | worker running (Sol medium) |
 | H2 | [db-backup heartbeat source](cards/H2.md) |  | implement |  | - | done |  | 3011 | r1 code+tests+errors: 2 imp (private links/paths) 1 sugg fixed (91c7dbc6); no r2: 13-line src diff verified by manager, 73+14 pass | 2026-12-08T01:05 | 2h | merged into epic |
 | WEB | [the dataset page states availability up front (website#646)](cards/WEB.md) |  | implement |  | - | done | K10 | 654 | r1 1 imp 3 sugg fixed (a202024e), manager verified | 2026-12-08T00:35 | 1d | website#654 merged to staging 5a16d03e; website#646 closed; ships with website 0.2.51 after nemar-cli 0.10.74 |
 | GATE | Seam review, epic to dev |  | lead |  |  | outline | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,R1,R2,R3,R4,R5,H1 |  |  |  | 1d | after all code steps |
 | DOCS | [Docs anchors for new screen kinds](cards/DOCS.md) |  | implement |  | - | done | R1 | docs#175 | r1 comments: 2 imp 2 sugg fixed (copy at source + 0.10.74 note, e4b41669), manager verified | 2026-12-08T00:55 | 2h | docs#175 merged to docs main |
+| DOCS2 | Docs anchor kind-constant-name (nemarOrg/docs) |  | implement |  | - | review | R4 | docs#176 |  | 2026-12-08T02:05 | 1h | r1 review running; check entry matches R4 head 1570278e |
 
 ## Questions
 
@@ -88,6 +89,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | O5 | - | Does the nemarOrg App installation have Actions: read on nemarOrg/nemar-db-backup? (QB2 (a); H2 waits) | Yes (Recommended) / No: grant it / No: use (b) | none | 2026-12-10T17:00 | closed | Yes: nemar-bot installed org wide (permission confirmed by the first check run) (owner, 2026-12-07T23:28-08:00) |
 | O6 | - | #2720: readers shipped in 0.10.71 (#2721); defacing check and all-of-OpenNeuro scope did not. Move to a later milestone? | Move to 0.10.80+ (Recommended) / Keep in 0.10.74 | none | 2026-12-09T17:00 | closed | Split: #2720 defacing check, #3001 all of OpenNeuro (depends on #2720); both 0.10.80 (owner, 2026-12-07T23:29-08:00) |
 | O7 | - | #2975: after 0.10.74 halves D1 reads per download, add a per-client concurrency bound on the data host (429 with Retry-After) in a later milestone? | Yes, plan it for 0.10.76 (Recommended) / Only if overloads recur after 0.10.74 / No | none | 2026-12-10T17:00 | open |  |
+| O8 | - | Agents today is at 40 of 40 (one over, the R4 round-2 fix already running). About 10 more agents finish 0.10.74 (R5 and R4 reviews, DOCS2, H1, seam review). Raise today's limit? | Raise to 60 for today (Recommended) / Pause until the daily reset / Raise only for reviews | none | 2026-12-08T12:00 | closed | Raise to 60 today (Recommended) (owner, 2026-12-08T04:04-08:00) |
 
 ## Proposals
 
@@ -115,5 +117,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | codex-K8 | implementer | codex | gpt-6.2-sol xhigh | K8 | 2026-12-08T00:45 | done (PR #3012 2fed6cb3) |
 | codex-DOCS | implementer | codex | gpt-6.2-sol medium | DOCS | 2026-12-08T00:55 | done (docs#175 942c658) |
 | codex-K9 | implementer | codex | gpt-6.2-sol xhigh | K9 | 2026-12-08T01:05 | done (PR #3014 ed548a86) |
-| codex-R4 | implementer | codex | gpt-6.2-sol medium | R4 | 2026-12-08T01:20 | running |
-| codex-R5 | implementer | codex | gpt-6.2-sol xhigh | R5 | 2026-12-08T01:20 | running |
+| codex-R4 | implementer | codex | gpt-6.2-sol medium | R4 | 2026-12-08T01:20 | done (PR #3016 7eec0fae) |
+| codex-R5 | implementer | codex | gpt-6.2-sol xhigh | R5 | 2026-12-08T01:20 | done (PR #3017 14f13e74) |
+| codex-H1 | implementer | codex | gpt-6.2-sol medium | H1 | 2026-12-08T02:30 | running |
