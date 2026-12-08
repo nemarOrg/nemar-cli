@@ -5,7 +5,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { handleInboundEmail } from "../src/services/inbound-mail";
 import { TICKET_WORDS } from "../src/services/ticket-words";
@@ -24,6 +24,7 @@ import {
   ticketPlusTag,
 } from "../src/services/tickets";
 import { freshDb, realD1 } from "./helpers/d1";
+import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
 import { type EmlOptions, eml, seedUser } from "./helpers/tickets";
 
 let db: Database;
@@ -514,15 +515,30 @@ describe("idempotence", () => {
 });
 
 describe("the Worker hookup and reprocess, against real R2", () => {
-  let mf: Miniflare;
   let bucket: R2Bucket;
-  beforeAll(async () => {
-    mf = new Miniflare({ modules: true, script: "export default {}", r2Buckets: ["MAIL_INBOUND"] });
-    bucket = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
+
+  /** The `MAIL_INBOUND` bucket in Miniflare's R2, kept by the lifecycle helper; each test reads it there. */
+  const kept = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default {}",
+        r2Buckets: ["MAIL_INBOUND"],
+      });
+      try {
+        const inbound = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
+        return { mf, bucket: inbound };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: ({ bucket }) => bucket.list({ limit: 1 }),
   });
-  afterAll(async () => {
-    await mf?.dispose();
-  }, 30_000);
+
+  beforeEach(() => {
+    bucket = kept.current.bucket;
+  });
 
   function platform(raw: Uint8Array, from: string, to: string): ForwardableEmailMessage {
     return {
