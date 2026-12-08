@@ -117,8 +117,10 @@ beforeEach(() => {
   seed(PRIVATE, "1.0.0", { visibility: "private" });
   seed(ASTRAL, "1.0.0");
   // Every test starts with no stored list and the fixtures as written.
-  s3.remove(BIG_LIST);
-  s3.remove(SMALL_LIST);
+  for (const id of [BIG, SMALL, UNSORTED, ANON, PRIVATE, ASTRAL]) {
+    for (const v of ["v1.0.3", "v1.1.1", "v1.0.0"]) s3.remove(`/${id}/version/${v}-files.json.gz`);
+  }
+  s3.setMissingKeyStatus(404);
   bigEtag = s3.objects.get(BIG_MANIFEST)?.etag ?? bigEtag;
   s3.put(SMALL_MANIFEST, SMALL_TEXT);
   s3.put(`/${ANON}/version/v1.0.0.json`, ANON_TEXT);
@@ -266,6 +268,16 @@ describe("files.json.gz lists a version over the manifest.json bound", () => {
     },
     TIMEOUT_MS,
   );
+
+  test("a missing stored list that S3 answers 403 for is built once", async () => {
+    // Without s3:ListBucket, S3 answers a HEAD of a missing key 403, not 404 (ADR "The dispatcher
+    // stages the serving index and the launch specification is version 2", item 3).
+    s3.setMissingKeyStatus(403);
+    const url = `${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`;
+    expectRedirectTo(await call(url), `${SMALL}/version/v1.1.1-files.json.gz`);
+    expect(s3.log.find((r) => r.method === "HEAD" && r.path === SMALL_LIST)?.status).toBe(403);
+    expect(putsOf(SMALL_LIST)).toBe(1);
+  });
 
   test("a stored list of another format or data origin is rebuilt", async () => {
     const url = `${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`;
@@ -480,6 +492,7 @@ describe("an anonymous deposit's full list carries nothing manifest.json withhol
       `${ANON}/version/v1.0.0-files.json.gz`,
     );
     const path = `/${ANON}/version/v1.0.0-files.json.gz`;
+    expect(putsOf(path)).toBe(1);
     const { entries } = storedList(path);
     expect(entries).toEqual(served);
     for (const entry of entries) {
