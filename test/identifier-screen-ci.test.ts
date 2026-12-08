@@ -30,6 +30,7 @@ import {
   type FleetContext,
   ReadFailure,
   createContext,
+  readHead,
   scanDatasetFromManifest,
 } from "../scripts/identifier-fleet-lib";
 import {
@@ -40,6 +41,7 @@ import {
   ScreenUsageError,
   type Tree,
   cloneMetadata,
+  createPresigner,
   deliverReport,
   finalizeScanReport,
   findSuperseded,
@@ -53,7 +55,7 @@ import {
   runScreen,
   walkHistory,
 } from "../scripts/identifier-screen-ci-lib";
-import { EDF_READER } from "../shared/identifier-readers";
+import { EDF_READER, bufferSource, cachedSource } from "../shared/identifier-readers";
 import {
   type DatasetRecord,
   type ScreenReport,
@@ -98,6 +100,57 @@ function recording(patient?: string, family: "edf" | "bdf" = "edf"): Uint8Array 
 const CLEAN = "P01 F X X";
 const named = (n: number) => `P0${n} F X Quillfeather`;
 const NAME = "Quillfeather";
+
+/** Two data records with adjacent annotation channels, optionally beside a waveform channel. */
+function plusRecording(name: string, family: "edf" | "bdf" = "edf", waveform = true): Uint8Array {
+  const bytesPerSample = family === "edf" ? 2 : 3;
+  const prefix = family.toUpperCase();
+  const labels = [
+    ...(waveform ? ["EEG Fp1"] : []),
+    `${prefix} Annotations`,
+    `${prefix} Annotations`,
+  ];
+  const samples = [...(waveform ? [300] : []), 24, 24];
+  const headBytes = 256 * (labels.length + 1);
+  const recordBytes = samples.reduce((sum, n) => sum + n * bytesPerSample, 0);
+  const out = new Uint8Array(headBytes + recordBytes * 2);
+  out.set(edfHeader(CLEAN, family));
+  put(out, String(headBytes), 184, 8);
+  put(out, `${prefix}+D`, 192, 44);
+  put(out, "2", 236, 8);
+  put(out, waveform ? "1" : "0", 244, 8);
+  put(out, String(labels.length), 252, 4);
+  let fieldStart = 256;
+  const fields: [number, string[]][] = [
+    [16, labels],
+    [80, []], // transducer
+    [8, waveform ? ["uV"] : []],
+    [8, ["-1", "-1", "-1"]],
+    [8, ["1", "1", "1"]],
+    [8, Array(3).fill(family === "edf" ? "-32768" : "-8388608")],
+    [8, Array(3).fill(family === "edf" ? "32767" : "8388607")],
+    [80, []], // prefilter
+    [8, samples.map(String)],
+    [32, []], // reserved
+  ];
+  for (const [width, values] of fields) {
+    for (let i = 0; i < labels.length; i++) {
+      put(out, values[i] ?? "", fieldStart, width);
+      fieldStart += width;
+    }
+  }
+  const text = new TextEncoder();
+  // These bytes happen to encode a TAL, but sit in the waveform and must never be interpreted.
+  if (waveform) out.set(text.encode("+0\x14Outofband\x14\0"), headBytes);
+  const start = headBytes + (waveform ? 300 * bytesPerSample : 0);
+  out.set(text.encode("+0\x14\x141\x14\0"), start);
+  out.set(text.encode("+5\x14\x141\x14\0"), start + recordBytes);
+  out.set(
+    text.encode(`-0.5\x151.25\x141\x14${name}\x14\0`),
+    start + recordBytes + 24 * bytesPerSample,
+  );
+  return out;
+}
 
 // ---------------------------------------------------------------------------------------
 // A real git repository
@@ -556,6 +609,54 @@ describe("the screen: what a run reports", () => {
   );
 
   test(
+    "the screen reads only the EDF+ header and exact annotation ranges",
+    async () => {
+      for (const name of [NAME, "1"]) {
+        fresh();
+        const repo = new Repo();
+        repo.annexed("sub-01/eeg/sub-01_task-rest_eeg.edf", plusRecording(name), s3, "symlink");
+        repo.commit("annotations");
+        const result = await runScript(repo);
+        const scan = scanOf(result);
+        expect(scan.status).toBe(name === NAME ? "direct-identifiers" : "clean");
+        expect(scan.findings_by_kind?.["edf-recording-freetext"]).toBe(
+          name === NAME ? 1 : undefined,
+        );
+        expect(scan.incomplete).toBe(false);
+        expect(result.posted).toHaveLength(1);
+        expect(JSON.stringify(result.posted)).not.toContain(NAME);
+        expect(s3.requests.map((r) => r.range)).toEqual([
+          "bytes=0-255",
+          "bytes=256-1023",
+          "bytes=1624-1719",
+          "bytes=2320-2415",
+        ]);
+      }
+    },
+    T,
+  );
+
+  test(
+    "the screen reports a truncated EDF+ annotation as a person field left unread",
+    async () => {
+      fresh();
+      const repo = new Repo();
+      repo.annexed(
+        "sub-01/eeg/sub-01_task-rest_eeg.edf",
+        plusRecording("1").slice(0, -1),
+        s3,
+        "symlink",
+      );
+      repo.commit("short annotation");
+      const scan = scanOf(await runScript(repo));
+      expect(scan.incomplete).toBe(true);
+      expect(scan.incomplete_reasons).toContain("person-field-unread");
+      expect(scan.read_by_format?.edf).toEqual({ files: 1, read: 0, partial: 1, failed: 0 });
+    },
+    T,
+  );
+
+  test(
     "a name in a header is found in every storage form, and the clean twin shows none",
     async () => {
       fresh();
@@ -818,6 +919,69 @@ describe("the screen: what a run reports", () => {
     },
     T,
   );
+});
+
+describe("EDF+ and BDF+ annotation readers", () => {
+  const path = "sub-01/eeg/sub-01_task-rest_eeg";
+
+  test("the TAL's onset locates the name, and adjacent slices share one charged read", async () => {
+    fresh();
+    const limits = { ...EDF_READER.limits, maxBytes: 960, maxReads: 3 };
+    const data = plusRecording("Élodie", "edf", false);
+    const repo = new Repo();
+    const key = repo.annexed(`${path}.edf`, data, s3);
+    const presign = createPresigner(inProcessConfig(repo));
+    if (!presign) throw new Error("Expected a local S3 presigner");
+    const source = cachedSource(
+      { size: data.length, read: (offset, length) => readHead(presign(key), length, { offset }) },
+      limits,
+    );
+    const result = await EDF_READER.scan(source, `${path}.edf`, limits);
+    expect(result.coverage).toBe("complete");
+    expect(result.findings).toMatchObject([
+      { kind: "edf-recording-freetext", severity: "identifier", field: "annotations[-0.5s]" },
+    ]);
+    expect(source.tally).toEqual({ reads: 3, bytes: 960 });
+    expect((await source.read(0, 256)).length).toBe(256);
+    expect(source.tally).toEqual({ reads: 3, bytes: 960 });
+    expect(s3.requests.map((r) => r.range)).toEqual([
+      "bytes=0-255",
+      "bytes=256-767",
+      "bytes=768-959",
+    ]);
+  });
+
+  test.each([
+    { maxBytes: 1167, maxReads: 4 },
+    { maxBytes: 1216, maxReads: 3 },
+  ])("an unread annotation stays partial under %j", async (budget) => {
+    const limits = { ...EDF_READER.limits, ...budget };
+    const source = cachedSource(bufferSource(plusRecording(NAME)), limits);
+    expect(await EDF_READER.scan(source, `${path}.edf`, limits)).toEqual({
+      findings: [],
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+    expect(source.limited).toBe(true);
+    expect(source.tally).toEqual({ reads: 3, bytes: 1120 });
+  });
+
+  test("BDF+ uses three-byte samples and refuses a TAL cut at the end of a signal", async () => {
+    const bytes = plusRecording(NAME, "bdf");
+    const limits = EDF_READER.limits;
+    const read = (data: Uint8Array) => EDF_READER.scan(bufferSource(data), `${path}.bdf`, limits);
+    const result = await read(bytes);
+    expect(result.coverage).toBe("complete");
+    expect(result.findings).toMatchObject([{ field: "annotations[-0.5s]" }]);
+
+    const tail = new TextEncoder().encode("+5\x14unfinished");
+    bytes.set(tail, bytes.length - tail.length);
+    expect(await read(bytes)).toMatchObject({
+      findings: result.findings,
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+  });
 });
 
 describe("the screen: history", () => {

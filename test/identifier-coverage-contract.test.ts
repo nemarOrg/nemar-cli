@@ -387,8 +387,7 @@ describe("the registry and the page cache", () => {
     expect(src.tally).toEqual({ reads: 1, bytes: 256 });
   });
 
-  test("the EDF/BDF reader keeps its 256 bytes", () => {
-    expect(EDF_READER.limits.maxBytes).toBe(256);
+  test("the reader registry keeps its declared order", () => {
     expect(READERS.map((r) => r.id)).toEqual([
       "edf",
       "brainvision",
