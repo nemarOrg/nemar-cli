@@ -428,6 +428,7 @@ exit 0`);
 
   test("a key the bucket already holds is not missing and is never copied", async () => {
     const key = await setUpPinnedDataset("content");
+    await git(["git", "tag", "-am", "Release", "v1.0.0"], origin);
     installAwsShim("exit 0");
 
     const outcome = await recoverDatasetContent(
@@ -442,7 +443,29 @@ exit 0`);
 
     expect(outcome.action).toBe("nothing-missing");
     expect(outcome.missing).toBe(0);
+    expect(outcome.version).toBe("v1.0.0");
     expect(shimLog().some((line) => line.startsWith("s3api copy-object"))).toBe(false);
+  }, 180_000);
+
+  test("a recovery for a release tag measures that tree after main advances", async () => {
+    const released = await addAnnexedFile("sub-01/released.dat", "released");
+    await git(["git", "tag", "-am", "Release", "v1.0.0"], origin);
+    const draft = await addAnnexedFile("sub-01/draft.dat", "draft");
+    const objects = async () =>
+      new Map([
+        [released, annexKeyDeclaredSize(released) ?? 0],
+        [draft, annexKeyDeclaredSize(draft) ?? 0],
+      ]);
+    const options = { workRoot, originUrl: origin };
+    const main = await recoverDatasetContent("on000001", objects, options);
+    expect(main.tree?.count).toBe(2);
+    expect(main.version).toBeUndefined();
+    const tagged = await recoverDatasetContent("on000001", objects, {
+      ...options,
+      version: "v1.0.0",
+    });
+    expect(tagged.tree?.count).toBe(1);
+    expect(tagged.version).toBe("v1.0.0");
   }, 180_000);
 
   test("recovers a key whose object is there but empty", async () => {

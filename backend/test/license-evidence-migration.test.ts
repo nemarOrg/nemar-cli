@@ -12,7 +12,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0165_license_evidence_before_request.sql";
 
@@ -32,40 +32,39 @@ async function refusal(sql: string, ...binds: unknown[]): Promise<string | null>
 }
 
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(
-        d1,
-        migrationFiles().filter((f) => f < FILE),
-      );
-      // A request on record before the migration, and the account that made it.
-      await d1
-        .prepare(
-          "INSERT INTO users (id, username, email, password_hash, status, role) VALUES (1, 'u', 'u@example.org', 'x', 'approved', 'member')",
-        )
-        .run();
-      await d1
-        .prepare(
-          "INSERT INTO publication_requests (id, dataset_id, requested_by, status) VALUES (1, 'nm000901', 1, 'denied')",
-        )
-        .run();
-      await applyMigrations(
-        d1,
-        migrationFiles().filter((f) => f >= FILE),
-      );
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB"],
+        }),
+      async (mf) => {
+        const d1 = await mf.getD1Database("DB");
+        await applyMigrations(
+          d1,
+          migrationFiles().filter((f) => f < FILE),
+        );
+        // A request on record before the migration, and the account that made it.
+        await d1
+          .prepare(
+            "INSERT INTO users (id, username, email, password_hash, status, role) VALUES (1, 'u', 'u@example.org', 'x', 'approved', 'member')",
+          )
+          .run();
+        await d1
+          .prepare(
+            "INSERT INTO publication_requests (id, dataset_id, requested_by, status) VALUES (1, 'nm000901', 1, 'denied')",
+          )
+          .run();
+        await applyMigrations(
+          d1,
+          migrationFiles().filter((f) => f >= FILE),
+        );
+        return { d1 };
+      },
+    ),
   probe: ({ d1 }) => selectOne(d1),
 });
 

@@ -53,6 +53,7 @@ afterAll(async () => {
 
 interface Reply {
   status: number;
+  headers: Headers;
   text: string;
   body: Record<string, any>;
 }
@@ -82,7 +83,7 @@ async function call(
   } catch {
     /* not JSON */
   }
-  return { status: res.status, text, body: parsed };
+  return { status: res.status, headers: res.headers, text, body: parsed };
 }
 
 const run = (who: ComputeWho | null, body: unknown, env?: Bindings) =>
@@ -242,6 +243,8 @@ describe("a dry run", () => {
       "serving_index_deferred",
       "index_unreadable",
     ]);
+    expect(live.headers.get("Retry-After")).toBeNull();
+    expect(live.headers.get("Cache-Control")).toBe("no-store");
   });
 
   test("an unknown recipe is recipe_unknown, with or without dry_run", async () => {

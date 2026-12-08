@@ -35,7 +35,9 @@ import {
   recoverRow,
 } from "../../services/import-retry";
 import { backfillSnapshotTimes, computePublishMetrics } from "../../services/publish-metrics";
+import { isS3ReadRefusal } from "../../services/s3";
 import { hasRole } from "../../types/bindings";
+import { manifestUnavailable } from "../data";
 import type { AdminRouter } from "./shared";
 
 /**
@@ -98,11 +100,7 @@ export function isValidSourceIdForDataset(
  * backup unrestorable (#1188).
  *
  * Extracted from the verify route body so a real-D1 test can drive the
- * write: the route itself cannot be exercised past verifyDatasetVersionS3
- * without live AWS credentials (its S3 listing hardcodes a
- * `*.s3.*.amazonaws.com` host; see imports-verify-route.test.ts), and the
- * no-mocks policy rules out faking that call. Same seam discipline as
- * stampDatasetIntegrity.
+ * bounded audit write independently of the S3 verification.
  */
 export function importVerifyAuditStatement(
   db: D1Database,
@@ -563,7 +561,7 @@ export function registerImportRoutes(admin: AdminRouter): void {
    * WITHOUT changing its status (a blocklisted row can be `quarantined` or
    * `failed`, not just `incomplete`), so gating recovery on
    * status='incomplete' would silently no-op for exactly the rows this
-   * endpoint exists to un-park. Always stamps `integrity_checked_at`.
+   * endpoint exists to un-park. Stamps `integrity_checked_at` after verification.
    *
    * Also stamps the `datasets`/`dataset_versions` completeness columns via
    * {@link stampDatasetIntegrity} (#980) for BOTH outcomes -- this is a full
@@ -583,7 +581,13 @@ export function registerImportRoutes(admin: AdminRouter): void {
       .first<{ status: string }>();
     if (!job) return c.json({ error: "No import job for this dataset" }, 404);
 
-    const verified = await verifyDatasetVersionS3(c.env, datasetId);
+    let verified: DatasetVersionIntegrityResult;
+    try {
+      verified = await verifyDatasetVersionS3(c.env, datasetId);
+    } catch (err) {
+      if (isS3ReadRefusal(err)) return manifestUnavailable();
+      throw err;
+    }
 
     // A mirror's covered gap is read as complete here too (ADR 0164, `judgedIntegrity`); the
     // response and the stamp below still carry the honest per-key result.

@@ -274,14 +274,39 @@ describe("files.json.gz lists a version over the manifest.json bound", () => {
     TIMEOUT_MS,
   );
 
-  test("a missing stored list that S3 answers 403 for is built once", async () => {
-    // Without s3:ListBucket, S3 answers a HEAD of a missing key 403, not 404. The Worker holds the
-    // grant (read-only check, 2026-12-07), so this pins how a 403 reads today (#2993).
-    s3.setMissingKeyStatus(403);
+  test("a refused signed HEAD of the stored list answers 503 and does not rebuild", async () => {
+    s3.setFixedStatus(SMALL_LIST, 403, "HEAD");
     const url = `${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`;
+    const refused = await call(url);
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get("Retry-After")).toBe("30");
+    expect(refused.headers.get("Cache-Control")).toBe("no-store");
+    expect(s3.log.map((r) => [r.method, r.path, r.signed, r.status])).toEqual([
+      ["HEAD", SMALL_LIST, true, 403],
+    ]);
+    s3.setFixedStatus(SMALL_LIST, null, "HEAD");
     expectRedirectTo(await call(url), `${SMALL}/version/v1.1.1-files.json.gz`);
-    expect(s3.log.find((r) => r.method === "HEAD" && r.path === SMALL_LIST)?.status).toBe(403);
+    expect(s3.log.at(1)?.status).toBe(404);
     expect(putsOf(SMALL_LIST)).toBe(1);
+  });
+
+  test("a version manifest refusing both GETs answers 503 and does not build a list", async () => {
+    s3.setFixedStatus(SMALL_MANIFEST, 403, "GET");
+    try {
+      const res = await call(`${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`);
+      expect(res.status).toBe(503);
+      expect(res.headers.get("Retry-After")).toBe("30");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(
+        s3.log.filter((r) => r.path === SMALL_MANIFEST).map((r) => [r.signed, r.status]),
+      ).toEqual([
+        [false, 403],
+        [true, 403],
+      ]);
+      expect(putsOf(SMALL_LIST)).toBe(0);
+    } finally {
+      s3.setFixedStatus(SMALL_MANIFEST, null, "GET");
+    }
   });
 
   test("a stored list of another format or data origin is rebuilt", async () => {

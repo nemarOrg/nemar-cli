@@ -52,7 +52,7 @@ import {
 import { servingIndexKey } from "../src/services/compute-records";
 import { signComputeToken } from "../src/services/compute-tokens";
 import { __resetInstallationTokenCacheForTests } from "../src/services/github-auth";
-import { getZarrIndexResponse } from "../src/services/s3";
+import { getZarrIndex, getZarrIndexResponse } from "../src/services/s3";
 import {
   SERVING_INDEX_DEFER_MINUTES,
   SERVING_INDEX_FAULT_REASONS,
@@ -84,6 +84,7 @@ import {
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
 import { logged } from "./helpers/logs";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 let fx: LifecycleFixture;
 let github: GithubCompareStandin;
@@ -636,94 +637,81 @@ describe("a fault defers the run; after 24 hours, or for an absent index, it run
   });
 });
 
-describe("a 403 is read with the dataset row: an absent index runs at once, a ready copy's 403 defers", () => {
-  const run = (env: Bindings) => servingIndexForRun(env, ica, "bids", ID, TAG, T);
-  const S3 = {
-    S3_BUCKET: "example-bucket",
-    AWS_REGION: "us-east-2",
-    AWS_ACCESS_KEY_ID: "AKIAEXAMPLE",
-    AWS_SECRET_ACCESS_KEY: "secret",
-  };
-  const setCopy = (env: Bindings, status: string | null, stores: number | null) =>
-    env.DB.prepare(
-      "UPDATE datasets SET zarr_status = ?1, zarr_store_count = ?2 WHERE dataset_id = ?3",
-    )
-      .bind(status, stores, ID)
-      .run();
-
-  /** The object store as a stand-in that answers 403 for the index; GitHub stays the loopback stand-in. */
-  async function withS3Answering403<T>(work: () => Promise<T>): Promise<T> {
-    const real = globalThis.fetch;
-    const seam = seams.NEMAR_ZARR_INDEX_BASE;
-    seams.NEMAR_ZARR_INDEX_BASE = undefined;
-    // An HTTP response fixture for the object store: the 403 a missing object answers without ListBucket.
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.includes(".amazonaws.com/")) return new Response("", { status: 403 });
-      return real(input as RequestInfo, init);
-    }) as typeof fetch;
-    try {
-      return await work();
-    } finally {
-      globalThis.fetch = real;
-      seams.NEMAR_ZARR_INDEX_BASE = seam;
-    }
-  }
-
-  for (const [label, status, stores, expected] of [
-    ["a copy that is not converted", null, null, "no_index"],
-    ["a pending conversion", "pending", 3, "no_index"],
-    ["a ready copy with no store", "ready", 0, "no_index"],
-    ["a ready copy with stores", "ready", 3, "index_unreadable"],
-  ] as Array<[string, string | null, number | null, string]>) {
-    for (const via of ["S3", "the index seam"] as const) {
-      test(`${label}, through ${via}: ${expected} (MUTATION: read every 403 as a fault; as absent)`, async () => {
-        const env = devEnv(via === "S3" ? S3 : {});
-        await seedEegDataset(env, ID);
-        await setCopy(env, status, stores);
-        github.tag(ID, TAG, T);
-        github.index(ID, { http: 403 });
-        const decided = via === "S3" ? await withS3Answering403(() => run(env)) : await run(env);
-        if (expected === "no_index") {
-          expect(decided).toEqual({
-            kind: "run",
-            servingIndex: { staged: false, reason: "no_index" },
-          });
-        } else {
-          expect(decided).toMatchObject({ kind: "deferred", reason: "index_unreadable" });
-        }
-      });
-    }
-  }
-
-  const options = {
+describe("signed serving-index reads distinguish refusal from absence", () => {
+  const s3Options = {
     bucket: "example-bucket",
     region: "us-east-2",
     accessKeyId: "AKIAEXAMPLE",
     secretAccessKey: "secret",
   };
-  for (const [status, expected] of [
-    [404, "null"],
-    [403, "forbidden"],
-    [500, "throws"],
-    [200, "response"],
-  ] as Array<[number, string]>) {
-    test(`getZarrIndexResponse on a ${status}: ${expected}`, async () => {
-      const real = globalThis.fetch;
-      // An HTTP response fixture for the object store's answer, the error path under test.
-      globalThis.fetch = (async () =>
-        new Response(status === 200 ? "{}" : "", { status })) as unknown as typeof fetch;
+
+  for (const [status, stores] of [
+    [null, null],
+    ["pending", 3],
+    ["ready", 0],
+    ["ready", 3],
+  ] as const) {
+    test(`signed S3 refusal defers with zarr_status=${status} and stores=${stores}`, async () => {
+      const s3 = startS3ManifestStandin();
+      const path = `/${ID}/zarr/index.json`;
+      const seam = seams.NEMAR_ZARR_INDEX_BASE;
+      seams.NEMAR_ZARR_INDEX_BASE = undefined;
       try {
-        const got = getZarrIndexResponse(options, ID);
-        if (expected === "throws") await expect(got).rejects.toThrow();
-        else if (expected === "null") expect(await got).toBeNull();
-        else if (expected === "forbidden") expect(await got).toBe("forbidden");
-        else expect(((await got) as Response).status).toBe(200);
+        const env = devEnv({
+          S3_BUCKET: s3Options.bucket,
+          AWS_REGION: s3Options.region,
+          AWS_ACCESS_KEY_ID: s3Options.accessKeyId,
+          AWS_SECRET_ACCESS_KEY: s3Options.secretAccessKey,
+          S3_ENDPOINT_URL: s3.url,
+        });
+        await seedEegDataset(env, ID);
+        await env.DB.prepare(
+          "UPDATE datasets SET zarr_status = ?1, zarr_store_count = ?2 WHERE dataset_id = ?3",
+        )
+          .bind(status, stores, ID)
+          .run();
+        github.tag(ID, TAG, T);
+        s3.setFixedStatus(path, 403);
+        expect(await servingIndexForRun(env, ica, "bids", ID, TAG, T)).toMatchObject({
+          kind: "deferred",
+          reason: "index_unreadable",
+        });
+        s3.setFixedStatus(path, null);
+        expect(await servingIndexForRun(env, ica, "bids", ID, TAG, T)).toEqual({
+          kind: "run",
+          servingIndex: { staged: false, reason: "no_index" },
+        });
+        expect(s3.log.map((r) => [r.path, r.signed, r.status])).toEqual([
+          [path, true, 403],
+          [path, true, 404],
+        ]);
       } finally {
-        globalThis.fetch = real;
+        seams.NEMAR_ZARR_INDEX_BASE = seam;
+        s3.stop();
       }
     });
   }
+
+  test("parsed and unread index readers surface signed 403 and return null on 404", async () => {
+    const s3 = startS3ManifestStandin();
+    const path = `/${ID}/zarr/index.json`;
+    const options = { ...s3Options, endpointUrl: s3.url };
+    try {
+      for (const read of [getZarrIndex, getZarrIndexResponse]) {
+        s3.setFixedStatus(path, 403);
+        await expect(read(options, ID)).rejects.toThrow("HTTP 403");
+        s3.setFixedStatus(path, null);
+        expect(await read(options, ID)).toBeNull();
+      }
+      s3.setFixedStatus(path, 500);
+      await expect(getZarrIndexResponse(options, ID)).rejects.toThrow("HTTP 500");
+      s3.setFixedStatus(path, null);
+      s3.put(path, "{}");
+      expect((await getZarrIndexResponse(options, ID))?.status).toBe(200);
+    } finally {
+      s3.stop();
+    }
+  });
 });
 
 // --- (c4): every run of the archive is handed its tag's commit, or waits for it (ADR 0143) -------------------------

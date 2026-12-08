@@ -24,12 +24,14 @@ import type { Server } from "bun";
 import { Hono } from "hono";
 import { APPROVAL_DISPATCH_TOKEN_HEADER } from "../../shared/contract/publication";
 import { OPENNEURO_MIRROR_LAG_MARKER } from "../../shared/import-markers";
+import { PUBLICATION_STEPS } from "../../shared/publication-steps";
 import { keySetDigest } from "../../src/lib/content-recovery-report";
 import { IMPORT_SCRUB_MARKER } from "../../src/lib/import-markers";
 import { dataVerifiedPayload } from "../../src/lib/import-openneuro";
 import { IMPORTER_HOLD_REASONS } from "../../src/lib/import-publication";
 import { adminRoutes } from "../src/routes/admin";
 import { REFUSAL_QUARANTINE_LIFTED_AUDIT_ACTION } from "../src/routes/callbacks/import-state";
+import { datasetRoutes } from "../src/routes/datasets";
 import webhooks from "../src/routes/webhooks";
 import { signIdentifierScreenCallbackToken } from "../src/services/github";
 import { sweepIdentifierScreens } from "../src/services/identifier-screen";
@@ -67,6 +69,8 @@ interface Dispatch {
 let server: Server;
 let dispatches: Dispatch[] = [];
 let mainHead = SCREENED_HEAD;
+let tagHead: string | undefined;
+let tagUnreadable = false;
 /** The BIDS validation conclusion each repository's runs answer; `none` is no run. */
 let runs: Record<string, "success" | "failure" | "running" | "none"> = {};
 /** What `GET /compare/<a>...<b>` answers: the files it lists and its status. */
@@ -75,6 +79,7 @@ let compare: {
   files: { filename: string; patch?: string; previous_filename?: string }[];
   total_commits: number;
 } | null = null;
+let compareUnreadable = false;
 /** An answer for a dispatch of this event type other than 204; the dispatch is recorded either way. */
 let dispatchStatus: Record<string, number> = {};
 /** What the GitHub stand-in was asked to dispatch and answered something other than 204 for. */
@@ -106,7 +111,35 @@ beforeAll(() => {
       if (/^\/repos\/nemarDatasets\/[^/]+\/git\/ref\/heads\/main$/.test(p)) {
         return Response.json({ ref: "refs/heads/main", object: { sha: mainHead, type: "commit" } });
       }
+      const repo = `/repos/nemarDatasets/${DATASET}`;
+      if (p === `${repo}/commits/main`) {
+        return Response.json({ sha: mainHead, commit: { tree: { sha: "release-tree" } } });
+      }
+      if (p === `${repo}/git/trees/release-tree`) {
+        return Response.json({
+          tree: [{ type: "blob", path: "dataset_description.json", sha: "description" }],
+        });
+      }
+      if (p === `${repo}/git/blobs/description`) {
+        return Response.json({
+          encoding: "base64",
+          content: btoa('{"Name":"A mirrored dataset","Version":"1.0.0"}'),
+        });
+      }
+      if (req.method === "POST" && p === `${repo}/git/tags`) {
+        return Response.json({ sha: "tag-object" });
+      }
+      if (req.method === "POST" && p === `${repo}/git/refs`) {
+        if (tagHead) return new Response(null, { status: 422 });
+        tagHead = mainHead;
+        return new Response(null, { status: 201 });
+      }
+      if (p === `${repo}/commits/refs/tags/v1.0.0` && tagHead) {
+        if (tagUnreadable) return new Response("denied", { status: 403 });
+        return Response.json({ sha: tagHead });
+      }
       if (/^\/repos\/nemarDatasets\/[^/]+\/compare\//.test(p)) {
+        if (compareUnreadable) return new Response("denied", { status: 403 });
         if (!compare) return new Response("not found", { status: 404 });
         return Response.json(compare);
       }
@@ -176,8 +209,11 @@ afterEach(() => {
   expect(left).toEqual([]);
   dispatches = [];
   mainHead = SCREENED_HEAD;
+  tagHead = undefined;
+  tagUnreadable = false;
   runs = {};
   compare = null;
+  compareUnreadable = false;
   envOverrides = {};
 });
 
@@ -291,6 +327,169 @@ beforeEach(async () => {
   app.route("/webhooks", webhooks);
   importerId = await seedUser("nemaradmin", "admin", IMPORTER_KEY);
   ackAdminId = await seedUser("reviewer", "admin");
+});
+
+describe("a public release tag snapshots the import check", () => {
+  function resumeAtTag(jobStatus = "complete") {
+    const id = seed({ status: "approving", jobStatus, verified: VERIFIED });
+    db.run("UPDATE datasets SET visibility = 'public' WHERE dataset_id = ?", [DATASET]);
+    db.run("UPDATE publication_requests SET steps_completed = ? WHERE id = ?", [
+      JSON.stringify(PUBLICATION_STEPS.filter((step) => step !== "create_tag")),
+      id,
+    ]);
+    db.run("UPDATE import_jobs SET data_verified_at = '2026-12-01 00:00:00' WHERE dataset_id = ?", [
+      DATASET,
+    ]);
+    compare = {
+      status: "ahead",
+      total_commits: 1,
+      files: [{ filename: "dataset_description.json", patch: TEXT_PATCH }],
+    };
+    app.route("/datasets", datasetRoutes);
+  }
+
+  const approveTag = () =>
+    app.request(
+      `/admin/publish/${DATASET}/approve`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${IMPORTER_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ resume: true }),
+      },
+      env(),
+    );
+  const publicAvailability = async () => {
+    const res = await app.request(`/datasets/${DATASET}`, {}, env());
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { dataset: { availability?: unknown } }).dataset.availability;
+  };
+  const stored = () => db.query("SELECT * FROM dataset_availability_published").all();
+
+  test("a new attempt and its different check leave the released figure in the record", async () => {
+    resumeAtTag();
+    expect(await publicAvailability()).toBeUndefined();
+    const approved = await approveTag();
+    expect(approved.status).toBe(200);
+    expect(tagHead).toBe(mainHead);
+    const expected = {
+      keys_present_share: 1,
+      keys_missing: 0,
+      keys_total: 3,
+      measured_at: "2026-12-01T00:00:00Z",
+      source: "import_check",
+    };
+    expect(await publicAvailability()).toEqual(expected);
+
+    envOverrides.NEMAR_WEBHOOK_TOKEN = SECRET;
+    const state = (body: unknown) =>
+      app.request(
+        "/webhooks/import-state",
+        {
+          method: "POST",
+          headers: { "X-Webhook-Token": SECRET, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        env(),
+        { waitUntil() {}, passThroughOnException() {} } as never,
+      );
+    const sourceId = `ds${DATASET.slice(2)}`;
+    expect(
+      (
+        await state({
+          dataset_id: DATASET,
+          source: "openneuro",
+          source_id: sourceId,
+          stage: "prepare",
+          status: "preparing",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      db.query("SELECT data_verified_at FROM import_jobs WHERE dataset_id = ?").get(DATASET),
+    ).toEqual({ data_verified_at: null });
+    expect(await publicAvailability()).toEqual(expected);
+    expect(
+      (await state(dataVerifiedPayload(sourceId, DATASET, { commit: MOVED_HEAD, keys: 11 })))
+        .status,
+    ).toBe(200);
+    expect(await publicAvailability()).toEqual(expected);
+  });
+
+  test.each(["failed", "quarantined"])("a %s attempt never replaces the figure", async (status) => {
+    resumeAtTag(status);
+    db.run(
+      `INSERT INTO dataset_availability_published
+         (dataset_id, keys_present, keys_total, measured_at, source, version, updated_at)
+       VALUES (?, 1, 3, '2026-11-30 00:00:00', 'import_check', 'v0.9.0', '2026-11-30 00:00:00')`,
+      [DATASET],
+    );
+    const before = await publicAvailability();
+    expect(before).toMatchObject({ keys_total: 3, keys_missing: 2 });
+    expect((await approveTag()).status).toBe(200);
+    expect(await publicAvailability()).toEqual(before);
+  });
+
+  test("a recorded commit without a measurement timestamp writes nothing at release", async () => {
+    resumeAtTag();
+    db.run("UPDATE import_jobs SET data_verified_at = NULL WHERE dataset_id = ?", [DATASET]);
+    expect((await approveTag()).status).toBe(200);
+    expect(stored()).toEqual([]);
+  });
+
+  test("an existing tag with a different data tree does not use the new check", async () => {
+    resumeAtTag();
+    tagHead = MOVED_HEAD;
+    compare = { status: "ahead", total_commits: 1, files: [{ filename: "data.edf" }] };
+    expect((await approveTag()).status).toBe(200);
+    expect(stored()).toEqual([]);
+  });
+
+  test("an unreadable tag comparison leaves the release step retryable", async () => {
+    resumeAtTag();
+    compareUnreadable = true;
+    const first = await approveTag();
+    expect(first.status).toBe(500);
+    expect(await first.json()).toMatchObject({ step: "create_tag" });
+    expect(stored()).toEqual([]);
+    expect(tagHead).toBe(mainHead);
+
+    compareUnreadable = false;
+    expect((await approveTag()).status).toBe(200);
+    expect(stored()).toEqual([expect.objectContaining({ version: "v1.0.0", keys_total: 3 })]);
+  });
+
+  test("a failed snapshot tag read reports that the tag was created and allows a retry", async () => {
+    resumeAtTag();
+    tagUnreadable = true;
+    const first = await approveTag();
+    const error =
+      "Tag created; availability snapshot failed: Could not read v1.0.0 for availability: github_unreadable";
+    expect(first.status).toBe(500);
+    expect(await first.json()).toMatchObject({ error, step: "create_tag" });
+    expect(db.query("SELECT last_error FROM publication_requests").get()).toEqual({
+      last_error: error,
+    });
+    expect(stored()).toEqual([]);
+    expect(tagHead).toBe(mainHead);
+
+    tagUnreadable = false;
+    expect((await approveTag()).status).toBe(200);
+    expect(stored()).toEqual([expect.objectContaining({ version: "v1.0.0", keys_total: 3 })]);
+  });
+
+  test("retrying a tag preserves a newer recovery measurement for it", async () => {
+    resumeAtTag();
+    tagHead = mainHead;
+    db.run(
+      `INSERT INTO dataset_availability_published
+         (dataset_id, keys_present, keys_total, measured_at, source, version, updated_at)
+       VALUES (?, 2, 3, '2026-12-02 00:00:00', 'content_recovery', 'v1.0.0', '2026-12-02 00:00:00')`,
+      [DATASET],
+    );
+    const before = stored();
+    expect((await approveTag()).status).toBe(200);
+    expect(stored()).toEqual(before);
+  });
 });
 
 describe("a held mirror import is released through the approve-dispatch path", () => {

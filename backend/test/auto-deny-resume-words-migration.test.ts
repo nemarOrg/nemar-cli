@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { AUTO_DENY_RESUME_WHY } from "../../shared/publication-auto-deny";
 import { type MiniflareD1, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0168_publication_auto_deny_resume_words.sql";
 const HEAD = "a".repeat(40);
@@ -77,31 +77,30 @@ async function refused(id: number, why: string, confirmOf: number | null = null)
 }
 
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(
-        d1,
-        migrationFiles().filter((f) => f < FILE),
-      );
-      // A row the resume ended under 0167, and one with no word.
-      await insert(d1, 1, "decided");
-      await insert(d1, 2, null);
-      before = await shapeOf(d1);
-      // This migration alone: a later one (0169 rebuilds the table and adds an index) is not 0168's.
-      await applyMigrations(d1, [FILE]);
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB"],
+        }),
+      async (mf) => {
+        const d1 = await mf.getD1Database("DB");
+        await applyMigrations(
+          d1,
+          migrationFiles().filter((f) => f < FILE),
+        );
+        // A row the resume ended under 0167, and one with no word.
+        await insert(d1, 1, "decided");
+        await insert(d1, 2, null);
+        before = await shapeOf(d1);
+        // This migration alone: a later one (0169 rebuilds the table and adds an index) is not 0168's.
+        await applyMigrations(d1, [FILE]);
+        return { d1 };
+      },
+    ),
   probe: ({ d1 }) => selectOne(d1),
 });
 
