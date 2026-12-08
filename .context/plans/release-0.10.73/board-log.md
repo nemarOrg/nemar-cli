@@ -94,3 +94,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T17:50-08:00 | Dispatched DOC (Opus medium) against nemarOrg/docs main; epic a09b0daea |
 | 2026-12-07T17:57-08:00 | DOC docs#173 6ec408b (build+test green per report); recover --force message filed #2991; review started |
 | 2026-12-07T18:03-08:00 | DOC docs#173 green at 2600363; left open to merge with the release |
+| 2026-12-07T18:06-08:00 | T3 #2988 merged on 21 green |
+| 2026-12-07T18:06-08:00 | Dispatched GATE (Opus high): merge dev, gates, epic-to-dev PR; manager runs the seam review |
