@@ -14,13 +14,14 @@
 
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Miniflare } from "miniflare";
+import { Miniflare } from "miniflare";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./miniflare-lifecycle";
 
 /**
  * The D1 binding Miniflare hands out. Named from Miniflare rather than the Workers global, so a
  * test is type-checked under the root configuration (Bun types) as well as the backend's.
  */
-type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
+export type MiniflareD1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
 export const MIGRATIONS_DIR = join(import.meta.dir, "../../src/db/migrations");
 
@@ -49,4 +50,76 @@ export async function applyMigrations(d1: MiniflareD1, files: string[]): Promise
       throw new Error(`migration ${file} failed on Miniflare D1: ${err}`);
     }
   }
+}
+
+/**
+ * The file's Miniflare D1: one `DB` with every migration applied and then `seed` run on it, kept by
+ * `keepMiniflareForFile`, so a test abandoned at its timeout takes workerd with it and the next test
+ * gets a new instance with the same database built again. Read `d1` in each test (or in a `beforeEach`
+ * registered after this call), never once in `beforeAll`.
+ */
+export interface MiniflareD1Options {
+  /** Runs after the migrations on every start, so a replacement instance is seeded again. */
+  seed?: (d1: MiniflareD1) => Promise<void>;
+}
+
+export function miniflareD1ForFile(options: MiniflareD1Options = {}): { readonly d1: MiniflareD1 } {
+  const kept = keepMiniflareForFile({
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            d1Databases: ["DB"],
+          }),
+        async (mf) => {
+          const d1 = await mf.getD1Database("DB");
+          await applyMigrations(d1, migrationFiles());
+          await options.seed?.(d1);
+          return { d1 };
+        },
+      ),
+    probe: ({ d1 }) => selectOne(d1),
+  });
+  return {
+    get d1() {
+      return kept.current.d1;
+    },
+  };
+}
+
+/**
+ * `count` databases on one kept instance, one per test: each `next()` takes the next name, so a test
+ * never sees another test's rows. A replacement instance has every database untouched, so its start
+ * resets the count with it. `count` may be a function, for a file that learns how many tests it has
+ * only as they are declared.
+ */
+export function d1PoolForFile(count: number | (() => number)): { next(): Promise<MiniflareD1> } {
+  const size = (): number => (typeof count === "number" ? count : count());
+  let taken = 0;
+  const kept = keepMiniflareForFile({
+    start: () => {
+      taken = 0;
+      return startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            d1Databases: Array.from({ length: size() }, (_, i) => `DB${i + 1}`),
+          }),
+      );
+    },
+    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+  });
+  return {
+    async next() {
+      taken += 1;
+      if (taken > size())
+        throw new Error(`raise the database count: test ${taken} has no database`);
+      return kept.current.mf.getD1Database(`DB${taken}`);
+    },
+  };
 }

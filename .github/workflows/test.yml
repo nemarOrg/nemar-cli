@@ -883,7 +883,20 @@ jobs:
   #   jq -S -n --slurpfile a /tmp/up-<run-a>.json --slurpfile b /tmp/up-<run-b>.json \
   #     '$a[0].files as $x | $b[0].files as $y | {version: 1, files: ($x + $y | with_entries(
   #       .value = ([$x[.key], $y[.key]] | map(select(. != null)) | add / length | round
-  #                 | if . < 1 then 1 else . end)))}' > test/unit-pure-timings.json
+  #                 | if . < 1 then 1 else . end)))}' > /tmp/up-averaged.json
+  # For unit-pure, adjust the partition weight of the long recovery suite:
+  #   jq '.files["test/content-recovery-large-object.test.ts"] |= (. * 2.5 | round)' \
+  #     /tmp/up-averaged.json > test/unit-pure-timings.json
+  # That file averaged 385 s on dev runs 47982431196 and 47935594115. It occupied one
+  # worker for 438 s in the first run while the other worker finished its files and sat
+  # idle. With the raw average, its shard was projected to take 169 s longer than the
+  # quickest shard. A 2.5x weight gives it a part of its own and a shorter companion part,
+  # reducing the projected spread to 51 s. Check both halves with Bun's actual 12-way
+  # partition when refreshing, and recheck the weight if the suite's duration changes.
+  # A fit across 24 shard steps found about 4 ms of residual wall time per file after
+  # accounting for two workers per part, plus about 12 s per step. The refresh leaves
+  # that small per-file term out of the weights. Uploaded timings remain measurements.
+  #
   # bun cuts the sorted file list into runs of equal summed time and weighs a file the table
   # does not name as almost nothing, so unnamed files all land in one shard: 262 of them made
   # shard 1 run 466 of 992 files and about twice the time of the lightest shard (#2351).
@@ -1572,8 +1585,10 @@ jobs:
   # the asset and hashing it yourself.
   annex-gate:
     runs-on: ubuntu-latest
-    # About 3.5 minutes locally for the six files, plus a 63 MB download.
-    timeout-minutes: 15
+    # About 8 minutes locally for the first fourteen files, plus a 63 MB download (the job took
+    # 386 s for them in CI run 47720338854); the six copy-path files added after them took 146 s
+    # locally under CI=true, so twenty files stay well inside this limit.
+    timeout-minutes: 20
     needs: changes
     if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.workflows == 'true'
     env:
@@ -1618,6 +1633,20 @@ jobs:
             test/git-annex-unverified-remote.test.ts
             test/download-unverified-remote.test.ts
             test/push-upload-unverified-remote.test.ts
+            test/dataset-update-copy-cli.test.ts
+            test/upload-size-check.test.ts
+            test/upload-size-check-stamp.unit.test.ts
+            test/upload-push-annex-branch.test.ts
+            test/upload-file-outlasts-lease.test.ts
+            test/annex-s3-request-shape.test.ts
+            test/upload-copy-request-shape.test.ts
+            test/upload-s3-copy-step.unit.test.ts
+            test/upload-transfer-recovery.unit.test.ts
+            test/upload-s3-resume.unit.test.ts
+            test/upload-data-steps.unit.test.ts
+            test/push-copy-renewal.test.ts
+            test/dataset-push-cli.test.ts
+            test/sts-policy-canary.test.ts
             test/import-prepare-pin.test.ts
             test/exemplar-clone.test.ts
             test/exemplar-prepare-retry.test.ts

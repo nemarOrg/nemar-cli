@@ -63,6 +63,7 @@ import { archiveRetrySweep } from "./services/archive-retry";
 import { AUTO_IMPORT_CRON, autoImportTick } from "./services/auto-import";
 import { runAvailabilityReportSweepCron } from "./services/availability-report";
 import { fetchAndSyncCitationCounts } from "./services/citation-counts-sync";
+import { runCollaboratorReconcile } from "./services/collaborator-reconcile";
 import {
   cancellationsLogLine,
   computeAdvanceLogLine,
@@ -100,6 +101,7 @@ import {
 } from "./services/email";
 import { pruneEmailDeliveryEvents } from "./services/email-events";
 import { isNonProductionEnv } from "./services/environment";
+import { performOwedGithubRemovals } from "./services/github-removals-owed";
 import { beat, errorDetail, heartbeatHandlers } from "./services/heartbeat";
 import { canRunHeartbeatCheck, runHeartbeatCheckCron } from "./services/heartbeat-check";
 import { resolveHostRoute } from "./services/host-routing";
@@ -2079,6 +2081,46 @@ const workerHandlers = recordHandlerFailures({
               err instanceof Error ? (err.stack ?? err.message) : err,
             ),
           ),
+      );
+
+      // #2196 (ADR "A collaborator grant records what GitHub confirmed"): the collaborator
+      // reconcile. It re-reads what GitHub shows for the collaborator rows checked longest ago and
+      // stamps their `github_*` columns. It only READS GitHub (no invitation is sent, renewed or
+      // deleted, nobody is removed, nothing is mailed) and writes nothing but those columns.
+      // PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST: it reads repositories of the
+      // shared nemarDatasets org for rows of real people, and the dev database holds real people's
+      // rows. It also refuses outside exact production on its own. At most 100 datasets and 250
+      // pages of GitHub lists a run (the arithmetic is on RECONCILE_MAX_GITHUB_PAGES), about 104 D1
+      // queries, on this tick's shared allowances. It logs its own line of counts; it rejects, and
+      // so beats `failed`, only when every repository it tried was unreadable.
+      ctx.waitUntil(
+        beat("collaborator-reconcile", () => runCollaboratorReconcile(env)).catch((err) =>
+          console.error(
+            "[collaborator-reconcile] run failed:",
+            err instanceof Error ? (err.stack ?? err.message) : err,
+          ),
+        ),
+      );
+
+      // #2196 (ADR "A collaborator grant records what GitHub confirmed", its amendment): the GitHub
+      // removals still owed after a collaborator's access ended. A removal, a revocation or a
+      // deletion ends the NEMAR-side grant at once and records the GitHub work it could not finish
+      // (remove the collaborator, cancel the invitation); this job finishes it. It WRITES to
+      // GitHub: PRODUCTION-ONLY, deliberately NOT in DEV_CRON_ALLOWLIST (the nemarDatasets org is
+      // shared, and the dev database holds records about real people), and it refuses outside
+      // exact production on its own. At most 50 records, 300 GitHub requests, 105 D1 queries and
+      // 25 seconds a run (the arithmetic is on OWED_WORK_DEFAULTS), on this tick's shared
+      // allowances. It logs its own line of counts; it rejects, and so beats `failed`, when it had
+      // records to work and finished none for a reason other than its own budget (GitHub down, no
+      // token; the records stay owed). Its own `.catch`, so
+      // a failure here touches no other job.
+      ctx.waitUntil(
+        beat("github-removals-owed", () => performOwedGithubRemovals(env)).catch((err) =>
+          console.error(
+            "[github-removals-owed] run failed:",
+            err instanceof Error ? (err.stack ?? err.message) : err,
+          ),
+        ),
       );
     }
     // #804: refresh per-dataset citation counts from the citations dashboard

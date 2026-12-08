@@ -21,7 +21,7 @@
  * guard (the non-production test); drop any clause of the `empty` rule.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import {
   MESH_ALERT_ACTION,
@@ -36,6 +36,11 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { MESH_SOURCE_2026, loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import {
+  MINIFLARE_START_BUDGET_MS,
+  keepMiniflareForFile,
+  selectOne,
+} from "./helpers/miniflare-lifecycle";
 import {
   type CapturedEmail,
   type FakeResendOptions,
@@ -54,53 +59,45 @@ const SERVED = {
 };
 const NEWER = { year: 2026, lastModified: "Mon, 01 Feb 2027 10:00:00 GMT", etag: '"newer"' };
 
-let mf: Miniflare;
 let counter = 0;
 const DB_COUNT = 20;
 let db: D1Database;
 
 /**
- * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
- * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
- * left using a stub that `dispose` has poisoned.
+ * The file's Miniflare with twenty databases. Each test takes the next one in its `beforeEach`; the
+ * start resets the count, because a replacement instance has all twenty untouched.
  */
-const SETUP_TIMEOUT_MS = 180_000;
-const TEARDOWN_TIMEOUT_MS = 30_000;
-let setup: Promise<void> | undefined;
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    return {
+      mf: new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok'); } }",
+        d1Databases: Object.fromEntries(
+          Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-alert-${i + 1}`]),
+        ),
+      }),
+    };
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+});
 
-beforeAll(() => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-alert-${i + 1}`]),
-    ),
-  });
-}, SETUP_TIMEOUT_MS);
-
-afterAll(async () => {
-  await setup?.catch(() => {});
-  await mf.dispose();
-}, TEARDOWN_TIMEOUT_MS);
-
-beforeEach(() => {
-  setup = (async () => {
-    counter += 1;
-    if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-    db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
-    await applyMigrations(db, migrationFiles());
-    for (const email of [ADMIN_A, ADMIN_B]) {
-      await db
-        .prepare(
-          `INSERT INTO users (username, email, password_hash, status, role, email_verified)
-           VALUES (?, ?, 'x', 'approved', 'admin', 1)`,
-        )
-        .bind(email.split("@")[0], email)
-        .run();
-    }
-  })();
-  return setup;
-}, SETUP_TIMEOUT_MS);
+beforeEach(async () => {
+  counter += 1;
+  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+  db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  await applyMigrations(db, migrationFiles());
+  for (const email of [ADMIN_A, ADMIN_B]) {
+    await db
+      .prepare(
+        `INSERT INTO users (username, email, password_hash, status, role, email_verified)
+         VALUES (?, ?, 'x', 'approved', 'admin', 1)`,
+      )
+      .bind(email.split("@")[0], email)
+      .run();
+  }
+}, MINIFLARE_START_BUDGET_MS);
 
 function env(extra: Partial<Bindings> = {}): Bindings {
   return {

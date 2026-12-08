@@ -77,6 +77,24 @@ export type DataPlaneManifestEntry = z.infer<typeof dataPlaneManifestEntrySchema
 export const dataPlaneManifestSchema = z.array(dataPlaneManifestEntrySchema);
 
 /**
+ * The last path segment of a version's full file list (#1506): `<data>/<id>/<version>/files.json.gz`.
+ *
+ * It answers with a short-lived signed redirect to one stored object, a JSON array of exactly
+ * the entries `manifest.json` serves (this file's {@link dataPlaneManifestSchema}), gzipped and
+ * served with `Content-Encoding: gzip`. It exists for the versions `manifest.json` refuses with a
+ * 413 because they list more files than it sends in one response; it serves any version.
+ */
+export const FULL_MANIFEST_FILE = "files.json.gz";
+
+/**
+ * The path of a version's full file list under a data-plane base, with no leading slash. A client
+ * joins it to the base it already uses, rather than following a URL from a response body.
+ */
+export function fullManifestPath(datasetId: string, version: string): string {
+  return `${datasetId}/${encodeURIComponent(version)}/${FULL_MANIFEST_FILE}`;
+}
+
+/**
  * `GET <data>/<id>`: every published version, newest first.
  *
  * `mirror` is typed here because the CLI reads this document and the field is a three-valued flag

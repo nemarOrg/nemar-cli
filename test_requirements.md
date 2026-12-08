@@ -90,29 +90,28 @@ mocked S3 service.
 
 # Remaining real-test requirements for #1644
 
-There is no automated regression test for renewed credentials during recorded-file checks or
-pending copies against real S3. In particular, retry transfer reporting must retain unique
+There is no automated regression test for renewed credentials during pending copies against real
+S3. In particular, retry transfer reporting must retain unique
 positive `git-annex copy --json` send records when the location log has not caught up yet. The
 available local directory remote does not reproduce that lag/retry condition, so a counting-helper
 test or ordinary repeated local copy would not cover it. The former
 `test/upload-sts-refresh.integration.test.ts` used a loopback S3 stand-in and injected
 `ExpiredToken`; it was removed because `.rules/testing.md`
 excludes stub services. That test exercised API-issued leases through real git-annex, but it could
-not establish AWS SigV4 acceptance or real credential expiry. `test/upload-recorded-check.unit.test.ts`
-covers recorded-file presence behavior, but not expiry during copy or `fsck`, stale partial-result
-replacement, retry progress, or the one-path handling for unknown-size recorded checks.
+not establish AWS SigV4 acceptance or real credential expiry. Files already recorded at the remote
+are judged by one listing of the dataset's prefix (ADR 0169), which
+`test/upload-copy-request-shape.test.ts` and `test/upload-size-check.test.ts` cover against the
+loopback S3 stand-in; they do not cover expiry during a copy, stale partial-result replacement or
+retry progress.
 
-Under ADR 0094, recorded paths missing from the current upload plan have unknown sizes and are
-checked one at a time. That conservative batching path has no dedicated regression assertion. The
+Pending paths missing from the current upload plan have unknown sizes and are copied one at a time
+(ADR 0094). That conservative batching path has no dedicated regression assertion. The
 resumed-copy size-map case also remains untested: a pending location-log path can be absent from
 the current `addTargets` list, so its current size must come from the complete data-file
 inventory. The available generated upload files and EDF stand-ins do not satisfy the strict
 NO FAKE DATA rule for this regression, and an empty upload-progress state with a hand-picked
 `filesToUpload` list would not represent the production resume path. Add coverage only when a
 non-synthetic sample and realistic interrupted-run state are available.
-
-S3 `HeadObject` failures are generic, so the implementation uses the known lease timestamp when a
-failed check returns after expiry rather than expecting a specific AWS error code.
 
 The owner selected “Keep gap documented” for the `sandboxCommand` end-to-end run and live-S3
 expiry acceptance. Close this gap only with an isolated, owner-approved staging fixture and

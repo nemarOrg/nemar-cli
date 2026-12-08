@@ -11,127 +11,53 @@
 import { zValidator } from "@hono/zod-validator";
 import type { Context } from "hono";
 import { z } from "zod";
+import { accountCopy } from "../../../../shared/contract/account-copy.js";
+import {
+  COLLABORATOR_INVITE_COPY,
+  COLLABORATOR_INVITE_REFUSAL_STATUS,
+} from "../../../../shared/contract/collaborators.js";
 import { authMiddleware } from "../../middleware/auth";
+import {
+  AccessRequestNotPendingError,
+  type CollaboratorGrantAnswer,
+  GrantRecordError,
+  ensureCollaboratorGrant,
+} from "../../services/collaborator-grants";
+import {
+  LISTING_REFRESH_AFTER_MINUTES,
+  refreshGrantsForListing,
+} from "../../services/collaborator-reconcile";
 import { resolveEmailConfig, sendAccessRequestEmail } from "../../services/email";
-import { addCollaborator, removeCollaborator } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
+import {
+  OWNER_REMOVAL_LIMITS,
+  type OwedRemovalReason,
+  openOwedRemovals,
+  owedStatementsForGrant,
+  settleOwedRemovals,
+} from "../../services/github-removals-owed";
 import { type Bindings, type Variables, hasRole } from "../../types/bindings";
 import { extractRepoName } from "./shared";
 import type { DatasetsRouter } from "./shared";
 
-type GrantResult = { ok: true } | { ok: false; stage: "github" | "db" | "s3"; error: unknown };
-
 /**
- * Grant a user collaborator (push) access to a dataset repo, shared by the
- * `invite` and access-request `approve` flows.
- *
- * Order matters and differs from the old inline code: the GitHub grant happens
- * first, then the `dataset_collaborators` row is written **before** the S3
- * permission and is treated as FATAL. That row is the index used to later
- * remove the collaborator (on revoke / make-private reconcile); writing S3
- * access without it would leave an unremovable grant. Both DB writes are
- * idempotent (INSERT OR IGNORE) so re-approving is safe.
+ * The body of an invite or approve answer about a grant: the typed outcome of
+ * `ensureCollaboratorGrant`, whose sentence comes from shared/contract/account-copy.ts. A refusal
+ * carries that sentence in `error` as well as in `message`, and the word in `code`: a released CLI
+ * prints `error`, which held a sentence on these routes before the codes existed.
  */
-
-async function grantCollaborator(
-  env: Bindings,
-  db: D1Database,
-  opts: {
-    repoName: string;
-    datasetPk: number;
-    datasetId: string;
-    granteeUserId: number;
-    granteeGithubUsername: string;
-    grantedBy: number;
-    accessType: "requested" | "invited";
-  },
-): Promise<GrantResult> {
-  try {
-    await addCollaborator(
-      opts.repoName,
-      opts.granteeGithubUsername,
-      "push",
-      await getDatasetsToken(env),
-    );
-  } catch (error) {
-    console.error("Failed to add collaborator on GitHub:", error);
-    return { ok: false, stage: "github", error };
-  }
-
-  // dataset_collaborators FIRST and FATAL: it is the removal index.
-  try {
-    await db
-      .prepare(
-        "INSERT OR IGNORE INTO dataset_collaborators (dataset_id, user_id, granted_by, access_type) VALUES (?, ?, ?, ?)",
-      )
-      .bind(opts.datasetPk, opts.granteeUserId, opts.grantedBy, opts.accessType)
-      .run();
-  } catch (error) {
-    console.error(
-      "CRITICAL: Failed to record collaborator for",
-      opts.datasetId,
-      opts.granteeGithubUsername,
-      "(GitHub access already granted; retry is idempotent):",
-      error,
-    );
-    return { ok: false, stage: "db", error };
-  }
-
-  // S3 permission: sole authorization source for uploads.
-  try {
-    await db
-      .prepare(
-        "INSERT OR IGNORE INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, 'read_write', ?)",
-      )
-      .bind(opts.granteeUserId, opts.datasetId, opts.grantedBy)
-      .run();
-  } catch (error) {
-    console.error(
-      "CRITICAL: Failed to grant S3 permission for",
-      opts.datasetId,
-      opts.granteeGithubUsername,
-      "(GitHub + collaborator row exist; retry is idempotent):",
-      error,
-    );
-    return { ok: false, stage: "s3", error };
-  }
-
-  // Resolve any pending access request for this user, so the owner's queue does
-  // not keep showing a request that was satisfied via invite or approve.
-  // Best-effort: the grant itself already succeeded.
-  try {
-    await db
-      .prepare(
-        "UPDATE access_requests SET status = 'approved', decided_at = CURRENT_TIMESTAMP, decided_by = ? WHERE dataset_id = ? AND user_id = ? AND status = 'pending'",
-      )
-      .bind(opts.grantedBy, opts.datasetPk, opts.granteeUserId)
-      .run();
-  } catch (error) {
-    console.error(
-      "Failed to resolve pending access request for",
-      opts.datasetId,
-      opts.granteeGithubUsername,
-      error,
-    );
-  }
-
-  // Audit log (non-fatal).
-  try {
-    await db
-      .prepare(
-        "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (?, 'dataset_access_granted', 'dataset', ?, ?)",
-      )
-      .bind(
-        opts.grantedBy,
-        opts.datasetId,
-        JSON.stringify({ grantee_user_id: opts.granteeUserId, access_type: opts.accessType }),
-      )
-      .run();
-  } catch (error) {
-    console.error("Failed to write audit log:", error);
-  }
-
-  return { ok: true };
+function grantBody(
+  grant: CollaboratorGrantAnswer,
+  extra: Record<string, string>,
+): Record<string, unknown> {
+  return {
+    ...(grant.status === 200 ? {} : { error: grant.message }),
+    code: grant.code,
+    message: grant.message,
+    github_state: grant.githubState,
+    ...(grant.detail ? { detail: grant.detail } : {}),
+    ...extra,
+  };
 }
 
 /**
@@ -440,29 +366,17 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     }
     const inviteeLabel = invitee.username;
 
-    // Web-only signups (migration 0026) can have a NULL github_username. Granting
-    // to an empty GitHub handle would create a phantom repo collaborator that
-    // can't be removed, so surface an actionable error instead of an opaque 500
-    // from the GitHub grant step.
+    // Web-only signups (migration 0026) can have a NULL github_username. There
+    // is nothing to invite on GitHub, so this answers before any GitHub request.
     if (!invitee.github_username) {
       return c.json(
         {
           error: "user_no_github",
-          message:
-            "This person has a NEMAR account but hasn't linked a GitHub account yet. Ask them to complete their profile before inviting.",
+          code: "user_no_github",
+          message: accountCopy(COLLABORATOR_INVITE_COPY.user_no_github),
         },
-        409,
+        COLLABORATOR_INVITE_REFUSAL_STATUS.user_no_github,
       );
-    }
-
-    // Check if already a collaborator
-    const existing = await db
-      .prepare("SELECT id FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?")
-      .bind(dataset.id, invitee.id)
-      .first();
-
-    if (existing) {
-      return c.json({ error: `User '${inviteeLabel}' already has access to this dataset` }, 409);
     }
 
     // Check if invitee is the owner
@@ -477,20 +391,22 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       return c.json({ error: "Dataset has invalid GitHub repository configuration" }, 500);
     }
 
-    // Grant push access (GitHub + dataset_collaborators + S3), shared with approve.
-    const grant = await grantCollaborator(c.env, db, {
-      repoName,
-      datasetPk: dataset.id,
-      datasetId,
-      granteeUserId: invitee.id,
-      granteeGithubUsername: invitee.github_username,
-      grantedBy: currentUser.id,
-      accessType: "invited",
-    });
-    if (!grant.ok) {
-      if (grant.stage === "github") {
-        return c.json({ error: "Failed to grant access on GitHub" }, 500);
-      }
+    // An existing collaborator record is not an answer by itself: its GitHub
+    // invitation may have expired or been declined (#2196). The grant function
+    // reads GitHub, renews what is dead, and records only what GitHub confirmed.
+    let grant: CollaboratorGrantAnswer;
+    try {
+      grant = await ensureCollaboratorGrant(c.env, db, {
+        repoName,
+        datasetPk: dataset.id,
+        datasetId,
+        granteeUserId: invitee.id,
+        granteeGithubUsername: invitee.github_username,
+        grantedBy: currentUser.id,
+        accessType: "invited",
+      });
+    } catch (error) {
+      if (!(error instanceof GrantRecordError)) throw error;
       return c.json(
         {
           error: "Failed to configure access",
@@ -502,11 +418,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       );
     }
 
-    return c.json({
-      message: `User '${inviteeLabel}' invited to ${dataset.name}`,
-      dataset_id: datasetId,
-      invitee: inviteeLabel,
-    });
+    return c.json(grantBody(grant, { dataset_id: datasetId, invitee: inviteeLabel }), grant.status);
   });
 
   /**
@@ -587,23 +499,29 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       return c.json({ error: "Dataset has invalid GitHub repository configuration" }, 500);
     }
 
-    // grantCollaborator also flips the pending access_requests row to 'approved'
-    // (best-effort) once the grant lands, so no separate UPDATE is needed here.
-    const grant = await grantCollaborator(c.env, db, {
-      repoName,
-      datasetPk: dataset.id,
-      datasetId,
-      granteeUserId: requester.id,
-      granteeGithubUsername: requester.github_username,
-      grantedBy: currentUser.id,
-      accessType: "requested",
-    });
-    if (!grant.ok) {
-      if (grant.stage === "github") {
-        return c.json({ error: "Failed to grant access on GitHub" }, 500);
+    // The same grant function as invite. It resolves the pending request in the
+    // batch that records the grant, so a grant GitHub did not confirm leaves the
+    // request pending and returns the typed refusal.
+    let grant: CollaboratorGrantAnswer;
+    try {
+      grant = await ensureCollaboratorGrant(c.env, db, {
+        repoName,
+        datasetPk: dataset.id,
+        datasetId,
+        granteeUserId: requester.id,
+        granteeGithubUsername: requester.github_username,
+        grantedBy: currentUser.id,
+        accessType: "requested",
+      });
+    } catch (error) {
+      // Denied (or approved) by someone else while GitHub was being asked: the
+      // same answer as a request that was not pending to begin with.
+      if (error instanceof AccessRequestNotPendingError) {
+        return c.json({ error: `No pending access request from '${username}'` }, 404);
       }
-      // GitHub grant landed but a DB write failed; the request stays pending and a
-      // retry is safe (the grants are idempotent).
+      if (!(error instanceof GrantRecordError)) throw error;
+      // GitHub confirmed the grant but the database write failed; the request
+      // stays pending and a retry is safe (the grant is idempotent).
       return c.json(
         {
           error: "Failed to configure access",
@@ -616,11 +534,15 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       );
     }
 
-    return c.json({
-      message: `Access approved for '${username}' on ${dataset.name}`,
-      dataset_id: datasetId,
-      username,
-    });
+    // A confirmed grant resolved the request, whatever it found on GitHub: a
+    // collaborator who already had access is an approved request, not a conflict.
+    return c.json(
+      grantBody(grant.granted ? { ...grant, status: 200 } : grant, {
+        dataset_id: datasetId,
+        username,
+      }),
+      grant.granted ? 200 : grant.status,
+    );
   });
 
   /**
@@ -685,23 +607,44 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       return c.json({ error: "Only dataset owner or admin can view collaborators" }, 403);
     }
 
-    const collaborators = await db
-      .prepare(
-        `SELECT u.username, u.github_username, dc.access_type, dc.granted_at,
-                g.username as granted_by_username
+    const listSql = `SELECT u.username, u.github_username, dc.access_type, dc.granted_at,
+                g.username as granted_by_username,
+                dc.github_state, dc.github_checked_at, dc.github_invitation_id,
+                dc.github_invited_at, dc.github_user_id, dc.github_login
          FROM dataset_collaborators dc
          JOIN users u ON dc.user_id = u.id AND u.deleted_at IS NULL
          LEFT JOIN users g ON dc.granted_by = g.id
          WHERE dc.dataset_id = ?
-         ORDER BY dc.granted_at DESC`,
+         ORDER BY dc.granted_at DESC`;
+
+    // The stamps go stale on their own (an invitation expires, a person accepts). When any row of
+    // a person with a GitHub handle was never checked, or was checked more than
+    // LISTING_REFRESH_AFTER_MINUTES ago, GitHub is read once for the dataset before the list is
+    // served. A person with no handle has nothing to check and never causes a read. The refresh
+    // only reads GitHub, is bounded, and cannot fail the listing: when GitHub could not be read
+    // the stored values are served with `github_state_stale`.
+    const due = await db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM dataset_collaborators dc
+           JOIN users u ON dc.user_id = u.id AND u.deleted_at IS NULL
+          WHERE dc.dataset_id = ?
+            AND u.github_username IS NOT NULL AND TRIM(u.github_username) <> ''
+            AND (dc.github_checked_at IS NULL
+                 OR dc.github_checked_at < datetime('now', '-${LISTING_REFRESH_AFTER_MINUTES} minutes'))`,
       )
       .bind(dataset.id)
-      .all();
+      .first<{ n: number }>();
+    const stale =
+      (due?.n ?? 0) > 0 ? (await refreshGrantsForListing(c.env, dataset.id)).stale : false;
+
+    const collaborators = await db.prepare(listSql).bind(dataset.id).all();
 
     return c.json({
       dataset_id: datasetId,
       collaborators: collaborators.results,
       count: collaborators.results.length,
+      github_state_stale: stale,
+      ...(stale ? { github_state_note: accountCopy("collaborator.github.stale_note") } : {}),
     });
   });
 
@@ -766,52 +709,78 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       );
     }
 
-    // Revoke GitHub push first (best-effort): a stale GitHub grant is far less
-    // dangerous than leaving the S3/collaborator rows in place, which are the real
-    // upload authorization removed below. Log but don't fail on a GitHub hiccup.
-    const repoName = dataset.github_repo ? extractRepoName(dataset.github_repo) : null;
-    if (repoName && target.github_username) {
-      try {
-        const ok = await removeCollaborator(
-          repoName,
-          target.github_username,
-          await getDatasetsToken(c.env),
-        );
-        if (!ok) {
-          console.warn(
-            `[collaborators] GitHub removal returned not-ok for ${target.github_username} on ${repoName}`,
-          );
-        }
-      } catch (err) {
-        console.error(
-          `[collaborators] GitHub removal failed for ${datasetId}/${targetUsername}:`,
-          err,
-        );
-      }
-    }
-
-    // Authoritative revocation, S3 permission FIRST (the upload gate) then the
-    // membership index. A throw on either is fatal -> 500 with the membership
-    // still consistent (the S3 row is gone first, so the user can't upload even
-    // if the membership delete is retried). changes=0 on the S3 delete is a
-    // benign idempotent case (no row -> no access), logged for visibility.
+    // The NEMAR-side removal first, in one batch with the record of the GitHub work it leaves:
+    // the upload permission (the upload gate), the membership row, and one `github_removals_owed`
+    // record for the repository (services/github-removals-owed.ts). GitHub is asked only after
+    // this commits, so GitHub being down, slow or unreadable can never keep the access, and the
+    // record means a failed or interrupted cancellation is still owed afterward. A throw is fatal
+    // -> 500 with nothing removed (the batch is atomic), and the retry is clean.
     try {
-      const s3Del = await db
-        .prepare("DELETE FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
-        .bind(target.id, datasetId)
-        .run();
-      if ((s3Del.meta.changes ?? 0) === 0) {
+      const owedStatements = owedStatementsForGrant(
+        db,
+        dataset.id,
+        target.id,
+        target.github_username,
+      );
+      const results = await db.batch([
+        // First: they read the row the last statement deletes.
+        ...owedStatements,
+        db
+          .prepare("DELETE FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+          .bind(target.id, datasetId),
+        db
+          .prepare("DELETE FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?")
+          .bind(dataset.id, target.id),
+      ]);
+      // changes=0 on the S3 delete is a benign idempotent case (no row -> no access).
+      if ((results[owedStatements.length]?.meta.changes ?? 0) === 0) {
         console.warn(
           `[collaborators] no user_s3_permissions row for user=${target.id} prefix=${datasetId} (already absent)`,
         );
       }
-      await db
-        .prepare("DELETE FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?")
-        .bind(dataset.id, target.id)
-        .run();
     } catch (err) {
-      console.error(`[collaborators] DB removal failed for ${datasetId}/${targetUsername}:`, err);
+      console.error(`[collaborators] DB removal failed for ${datasetId}/user=${target.id}:`, err);
       return c.json({ error: "Failed to remove collaborator access" }, 500);
+    }
+
+    // Now GitHub: the collaborator entry and every invitation of theirs, open or expired, found by
+    // a fresh read of this one repository. An open invitation is a grant not yet used, and it ends
+    // with the grant. Best-effort for the ANSWER (still 204), never for the work: what GitHub did
+    // not confirm stays on the record. `none` means nothing named the person on GitHub (no handle,
+    // no recorded id), so there was nothing to ask; `nothing` means GitHub was asked and held
+    // nothing of theirs.
+    let githubOutcome:
+      | "ended"
+      | "nothing"
+      | "none"
+      | "repository_gone"
+      | "superseded"
+      | OwedRemovalReason = "none";
+    try {
+      const owed = (await openOwedRemovals(db, target.id)).filter(
+        (record) => record.dataset_id === datasetId,
+      );
+      if (owed.length > 0) {
+        const settled = await settleOwedRemovals(c.env, db, owed, {
+          limits: OWNER_REMOVAL_LIMITS,
+          by: "request",
+        });
+        githubOutcome =
+          settled.owed[0]?.reason ??
+          (settled.ended > 0
+            ? "ended"
+            : settled.repositoryGone > 0
+              ? "repository_gone"
+              : settled.superseded > 0
+                ? "superseded"
+                : "nothing");
+      }
+    } catch (err) {
+      githubOutcome = "unavailable";
+      console.error(
+        `[collaborators] GitHub removal failed for ${datasetId}/user=${target.id}:`,
+        err,
+      );
     }
 
     // Audit log (non-fatal).
@@ -823,7 +792,12 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
         .bind(
           currentUser.id,
           datasetId,
-          JSON.stringify({ removed_user_id: target.id, removed_username: target.username }),
+          JSON.stringify({
+            removed_user_id: target.id,
+            removed_username: target.username,
+            // What GitHub confirmed. `unavailable` and `budget` are still owed on the record.
+            github: githubOutcome,
+          }),
         )
         .run();
     } catch (err) {

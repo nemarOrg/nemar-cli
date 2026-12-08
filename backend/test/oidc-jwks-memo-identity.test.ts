@@ -11,12 +11,22 @@
  * about the production edge until the dev Worker has been exercised.
  */
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
-const mf = new Miniflare({
-  modules: true,
-  script: `
+/**
+ * The Worker with one D1 binding, kept by the lifecycle helper. The probe never sends the Worker a
+ * fetch: it reads the D1 binding, a separate call into workerd, so no request reaches the isolate
+ * before the test's own first request.
+ */
+const kept = keepMiniflareForFile({
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: `
     let first;
     const seen = new WeakMap();
     export default {
@@ -28,16 +38,16 @@ const mf = new Miniflare({
       },
     };
   `,
-  compatibilityDate: "2024-12-01",
-  d1Databases: ["DB"],
-});
-
-afterAll(async () => {
-  await mf.dispose();
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB"],
+        }),
+    ),
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
 });
 
 describe("env.DB is one object across the requests of an isolate", () => {
   test("a WeakMap keyed by it hits from the second request on", async () => {
+    const { mf } = kept.current;
     const answers: Array<{ sameAsFirst: boolean; weakMapHit: boolean }> = [];
     for (let i = 0; i < 4; i++) {
       const res = await mf.dispatchFetch(`http://localhost/${i}`);

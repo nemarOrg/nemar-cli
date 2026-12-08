@@ -12,8 +12,7 @@
  * bun:sqlite does not, so the users are inserted first.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { describe, expect, test } from "bun:test";
 import { parseScreenReport } from "../../shared/identifier-screen-report";
 import {
   SCREEN_SWEEP_LIMIT,
@@ -25,18 +24,16 @@ import {
 import { sqliteInstant } from "../src/services/publication-review-rows";
 import type { Bindings } from "../src/types/bindings";
 import { SCREENED_HEAD, cleanScreenReportBody } from "./helpers/identifier-screen";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { applyMigrations, d1PoolForFile, migrationFiles } from "./helpers/miniflare-d1";
+import { MINIFLARE_RESET_BUDGET_MS } from "./helpers/miniflare-lifecycle";
 import { asSend, withFakeResend } from "./helpers/resend";
 
 const DATASET = "nm000471";
 const OTHER_HEAD = "f".repeat(40);
-let mf: Miniflare;
-let counter = 0;
 
 /** A request whose screen reported clean five or more minutes ago and whose mail has not gone out. */
 async function seededD1(): Promise<D1Database> {
-  counter += 1;
-  const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await pool.next()) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   await d1
     .prepare(
@@ -103,65 +100,65 @@ async function unmailedIds(d1: D1Database, flagOn: boolean): Promise<number[]> {
   return results.map((r) => r.id);
 }
 
-beforeAll(() => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB1", "DB2", "DB3", "DB4", "DB5", "DB6"],
-  });
-});
-
-afterAll(async () => {
-  await mf?.dispose();
-});
+/**
+ * Six databases, one per test: each `seededD1` call takes the next.
+ */
+const pool = d1PoolForFile(6);
 
 describe("the review's lease on D1", () => {
-  test("a young dispatched review holds the lease and the watchdog's query; its deadline releases both", async () => {
-    const d1 = await seededD1();
-    await dispatchedReview(d1, { minutesAgo: 2 });
-    await withFakeResend(async (calls) => {
-      expect(await unmailedIds(d1, true)).toEqual([]);
-      expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("not-claimed");
-      expect(await mailState(d1)).toEqual({ emailed: null, claimed: null });
-      expect(calls).toHaveLength(0);
+  test(
+    "a young dispatched review holds the lease and the watchdog's query; its deadline releases both",
+    async () => {
+      const d1 = await seededD1();
+      await dispatchedReview(d1, { minutesAgo: 2 });
+      await withFakeResend(async (calls) => {
+        expect(await unmailedIds(d1, true)).toEqual([]);
+        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("not-claimed");
+        expect(await mailState(d1)).toEqual({ emailed: null, claimed: null });
+        expect(calls).toHaveLength(0);
 
-      // The row ages past the deadline, with no watchdog to mark it.
+        // The row ages past the deadline, with no watchdog to mark it.
+        await d1
+          .prepare("UPDATE publication_reviews SET created_at = datetime('now', '-31 minutes')")
+          .run();
+        expect(await unmailedIds(d1, true)).toEqual([1]);
+        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
+        const sends = calls.filter((c) => c.path === "/emails").map(asSend);
+        expect(sends).toHaveLength(1);
+        expect(sends[0].html).toContain("Publication review: action required");
+        expect((await mailState(d1))?.emailed).not.toBeNull();
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
+
+  test(
+    "the hold can be decided at an instant of the caller's, not only the database's",
+    async () => {
+      // The depositor's resend builds its section at an instant of the Worker's, and decides whether
+      // the reminder counts as the mail at the SAME instant: a review a second past its deadline by
+      // the database's clock is still in flight a few seconds earlier, and not at the later one.
+      const d1 = await seededD1();
+      await dispatchedReview(d1, { minutesAgo: 30 });
       await d1
-        .prepare("UPDATE publication_reviews SET created_at = datetime('now', '-31 minutes')")
+        .prepare("UPDATE publication_reviews SET created_at = datetime('now', '-1801 seconds')")
         .run();
-      expect(await unmailedIds(d1, true)).toEqual([1]);
-      expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
-      const sends = calls.filter((c) => c.path === "/emails").map(asSend);
-      expect(sends).toHaveLength(1);
-      expect(sends[0].html).toContain("Publication review: action required");
-      expect((await mailState(d1))?.emailed).not.toBeNull();
-    });
-  });
-
-  test("the hold can be decided at an instant of the caller's, not only the database's", async () => {
-    // The depositor's resend builds its section at an instant of the Worker's, and decides whether
-    // the reminder counts as the mail at the SAME instant: a review a second past its deadline by
-    // the database's clock is still in flight a few seconds earlier, and not at the later one.
-    const d1 = await seededD1();
-    await dispatchedReview(d1, { minutesAgo: 30 });
-    await d1
-      .prepare("UPDATE publication_reviews SET created_at = datetime('now', '-1801 seconds')")
-      .run();
-    const held = async (atMs?: number) =>
-      (await d1
-        .prepare(
-          `SELECT 1 AS free FROM publication_requests WHERE id = 1${reviewHoldSql(true, atMs)}`,
-        )
-        .first()) === null;
-    const now = Date.now();
-    expect(await held(now - 5_000)).toBe(true);
-    expect(await held(now + 5_000)).toBe(false);
-    // With no instant the statement is what it always was, decided by the database's clock.
-    expect(await held()).toBe(false);
-    expect(reviewHoldSql(true, now - 5_000)).toContain(sqliteInstant(now - 5_000));
-    expect(reviewHoldSql(false, now)).toBe("");
-  });
+      const held = async (atMs?: number) =>
+        (await d1
+          .prepare(
+            `SELECT 1 AS free FROM publication_requests WHERE id = 1${reviewHoldSql(true, atMs)}`,
+          )
+          .first()) === null;
+      const now = Date.now();
+      expect(await held(now - 5_000)).toBe(true);
+      expect(await held(now + 5_000)).toBe(false);
+      // With no instant the statement is what it always was, decided by the database's clock.
+      expect(await held()).toBe(false);
+      expect(reviewHoldSql(true, now - 5_000)).toContain(sqliteInstant(now - 5_000));
+      expect(reviewHoldSql(false, now)).toBe("");
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
   test("an instant that is not one never reaches a statement", () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1e20]) {
@@ -171,58 +168,74 @@ describe("the review's lease on D1", () => {
     expect(sqliteInstant(0)).toBe("1970-01-01 00:00:00");
   });
 
-  test("a review of another commit or the other kind of release holds nothing", async () => {
-    const d1 = await seededD1();
-    await dispatchedReview(d1, { head: OTHER_HEAD });
-    await dispatchedReview(d1, { anonymous: 1 });
-    await withFakeResend(async (calls) => {
-      expect(await unmailedIds(d1, true)).toEqual([1]);
-      expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
-      expect(calls.filter((c) => c.path === "/emails")).toHaveLength(1);
-    });
-  });
+  test(
+    "a review of another commit or the other kind of release holds nothing",
+    async () => {
+      const d1 = await seededD1();
+      await dispatchedReview(d1, { head: OTHER_HEAD });
+      await dispatchedReview(d1, { anonymous: 1 });
+      await withFakeResend(async (calls) => {
+        expect(await unmailedIds(d1, true)).toEqual([1]);
+        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
+        expect(calls.filter((c) => c.path === "/emails")).toHaveLength(1);
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("with the review off the statements ignore the review table, whatever it holds", async () => {
-    const d1 = await seededD1();
-    await dispatchedReview(d1, { minutesAgo: 2 });
-    expect(await unmailedIds(d1, false)).toEqual([1]);
-    await withFakeResend(async (calls) => {
-      expect(await notifyAdminsOfScreen(env(d1, false), 1)).toBe("sent");
-      expect(calls.filter((c) => c.path === "/emails")).toHaveLength(1);
-    });
-  });
+  test(
+    "with the review off the statements ignore the review table, whatever it holds",
+    async () => {
+      const d1 = await seededD1();
+      await dispatchedReview(d1, { minutesAgo: 2 });
+      expect(await unmailedIds(d1, false)).toEqual([1]);
+      await withFakeResend(async (calls) => {
+        expect(await notifyAdminsOfScreen(env(d1, false), 1)).toBe("sent");
+        expect(calls.filter((c) => c.path === "/emails")).toHaveLength(1);
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("a request that is not requested is not held", async () => {
-    const d1 = await seededD1();
-    await dispatchedReview(d1, { minutesAgo: 2 });
-    await d1
-      .prepare(
-        "UPDATE publication_requests SET status = 'blocked', block_reason = 'min_requirements_failed' WHERE id = 1",
-      )
-      .run();
-    await withFakeResend(async (calls) => {
-      expect(await unmailedIds(d1, true)).toEqual([1]);
-      expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
-      expect(calls.filter((c) => c.path === "/emails")).toHaveLength(1);
-    });
-  });
-
-  test("the watchdog mails a request once its review has reported, through the real sweep", async () => {
-    const d1 = await seededD1();
-    await dispatchedReview(d1, { minutesAgo: 2 });
-    await withFakeResend(async (calls) => {
-      expect((await sweepIdentifierScreens(env(d1))).emailed).toBe(0);
+  test(
+    "a request that is not requested is not held",
+    async () => {
+      const d1 = await seededD1();
+      await dispatchedReview(d1, { minutesAgo: 2 });
       await d1
         .prepare(
-          `UPDATE publication_reviews
-              SET state = 'errored', detail = 'workflow_failed', nonce = NULL,
-                  decided_at = datetime('now')`,
+          "UPDATE publication_requests SET status = 'blocked', block_reason = 'min_requirements_failed' WHERE id = 1",
         )
         .run();
-      expect((await sweepIdentifierScreens(env(d1))).emailed).toBe(1);
-      const sends = calls.filter((c) => c.path === "/emails").map(asSend);
-      expect(sends).toHaveLength(1);
-      expect(sends[0].html).toContain("The review could not run");
-    });
-  });
+      await withFakeResend(async (calls) => {
+        expect(await unmailedIds(d1, true)).toEqual([1]);
+        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
+        expect(calls.filter((c) => c.path === "/emails")).toHaveLength(1);
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
+
+  test(
+    "the watchdog mails a request once its review has reported, through the real sweep",
+    async () => {
+      const d1 = await seededD1();
+      await dispatchedReview(d1, { minutesAgo: 2 });
+      await withFakeResend(async (calls) => {
+        expect((await sweepIdentifierScreens(env(d1))).emailed).toBe(0);
+        await d1
+          .prepare(
+            `UPDATE publication_reviews
+              SET state = 'errored', detail = 'workflow_failed', nonce = NULL,
+                  decided_at = datetime('now')`,
+          )
+          .run();
+        expect((await sweepIdentifierScreens(env(d1))).emailed).toBe(1);
+        const sends = calls.filter((c) => c.path === "/emails").map(asSend);
+        expect(sends).toHaveLength(1);
+        expect(sends[0].html).toContain("The review could not run");
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 });

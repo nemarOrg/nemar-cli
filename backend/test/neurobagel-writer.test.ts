@@ -82,12 +82,15 @@ import {
 } from "../src/services/withdraw";
 import type { Bindings } from "../src/types/bindings";
 import { realD1, wrapD1 } from "./helpers/d1";
+import { nextTestDatasetId } from "./helpers/fixture-ids";
 import {
   type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
   gitBlobSha,
   golden,
   recordOps,
   recordWrites,
+  rerouteBucketHostToStandin,
   seedDatasetRow,
   seedFromFixture,
   seedSynthetic,
@@ -111,7 +114,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await h.reset();
-});
+}, NEUROBAGEL_RESET_BUDGET_MS);
 
 async function text(key: string): Promise<string> {
   const object = await h.bucket.get(key);
@@ -1235,6 +1238,38 @@ describe("failures never replace a good artifact with a worse one", () => {
     expect(await storeKeys(h.bucket)).toEqual([]);
   });
 
+  // The stand-in models a bucket without the grant, not production, where the Worker holds it (#2993).
+  test("a missing manifest the bucket answers 403 for (no ListBucket) is still manifest_absent (#1507)", async () => {
+    const id = nextTestDatasetId();
+    seedSynthetic(h, id);
+    h.standin.remove(`/${id}/version/v1.0.0.json`);
+    h.standin.setMissingKeyStatus(403);
+    try {
+      const result = await run({ only: [id] });
+      expect(result.results[0]).toMatchObject({ outcome: "refused", code: "manifest_absent" });
+    } finally {
+      h.standin.setMissingKeyStatus(404);
+    }
+  });
+
+  test("a 403 whose signed retry cannot be built is an error of the run, not manifest_absent (#1507)", async () => {
+    const id = nextTestDatasetId();
+    seedSynthetic(h, id);
+    h.standin.setFixedStatus(`/${id}/version/v1.0.0.json`, 403);
+    console.error = () => {};
+    try {
+      const result = await run(
+        { only: [id] },
+        h.env({ AWS_ACCESS_KEY_ID: undefined, AWS_SECRET_ACCESS_KEY: undefined }),
+      );
+      expect(result.results[0]?.outcome).toBe("error");
+      expect(await storeKeys(h.bucket)).toEqual([]);
+    } finally {
+      console.error = quiet.error;
+      h.standin.setFixedStatus(`/${id}/version/v1.0.0.json`, null);
+    }
+  });
+
   test("an absent participants file is null to the transform, and a failed one is NOT", async () => {
     seedSynthetic(h, "nm000673", { tsv: null });
     const ok = await run({ only: ["nm000673"] });
@@ -1692,32 +1727,47 @@ describe("every state the real takedown flows leave behind is ineligible, and th
     });
   }
 
-  test("a complete withdrawal is removed by the hook that saw it, and by the daily reconcile", async () => {
-    for (const via of ["hook", "cron"] as const) {
-      await h.reset();
-      seedSynthetic(h, ID);
-      seedSynthetic(h, CONTROL);
-      await run();
-      const d1 = realD1(h.db);
-      await setPrivate(d1);
-      await markWithdrawalIntent(d1, ID, "upstream_403");
-      await markConceptEzidStatus(d1, ID, "unavailable");
-      if (via === "hook") {
-        await syncNeurobagelDataset(h.env(), ID, "hook:publication");
-      } else {
-        const result = await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: "production" }));
-        expect(result?.removed).toEqual([ID]);
+  test(
+    "a complete withdrawal is removed by the hook that saw it, and by the daily reconcile",
+    async () => {
+      for (const via of ["hook", "cron"] as const) {
+        await h.reset();
+        seedSynthetic(h, ID);
+        seedSynthetic(h, CONTROL);
+        await run();
+        const d1 = realD1(h.db);
+        await setPrivate(d1);
+        await markWithdrawalIntent(d1, ID, "upstream_403");
+        await markConceptEzidStatus(d1, ID, "unavailable");
+        if (via === "hook") {
+          await syncNeurobagelDataset(h.env(), ID, "hook:publication");
+        } else {
+          // Production ignores S3_ENDPOINT_URL (#1987), so the control's manifest read goes to
+          // the bucket's own host; it is sent to the stand-in where the network begins.
+          const net = rerouteBucketHostToStandin(h.standin.url);
+          try {
+            const result = await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: "production" }));
+            expect(result?.removed).toEqual([ID]);
+            // The control's manifest read went to the bucket's own host, not the override.
+            expect(net.rerouted).toEqual([
+              `https://nemar.s3.us-east-2.amazonaws.com/${CONTROL}/version/v1.0.0.json`,
+            ]);
+          } finally {
+            net.restore();
+          }
+        }
+        expect(
+          (await storeKeys(h.bucket)).filter((k) => k.startsWith(ID)),
+          via,
+        ).toEqual([]);
+        expect(
+          (await storedIndex()).datasets.map((d) => d.id),
+          via,
+        ).toEqual([CONTROL]);
       }
-      expect(
-        (await storeKeys(h.bucket)).filter((k) => k.startsWith(ID)),
-        via,
-      ).toEqual([]);
-      expect(
-        (await storedIndex()).datasets.map((d) => d.id),
-        via,
-      ).toEqual([CONTROL]);
-    }
-  });
+    },
+    NEUROBAGEL_RESET_BUDGET_MS,
+  );
 
   test("a PARTIAL cascade delete (the row kept, the manifest gone) leaves the old artifact federated, and says so in status with its age", async () => {
     // `DELETE /admin/datasets/:id` answers 207 when a step failed and keeps the row. If the
@@ -1878,21 +1928,25 @@ describe("a run counts what it spends and stops with headroom to finish", () => 
     expect(quiet.ops.spent).toBeLessThan(result.ops.spent);
   });
 
-  test("a rewritten dataset costs no more than DATASET_OPS_WORST, an unchanged one far less", async () => {
-    const small = await rewriteCost(2);
-    const large = await rewriteCost(6);
-    expect(small.results.every((r) => r.outcome === "written")).toBe(true);
-    expect(large.results.every((r) => r.outcome === "written")).toBe(true);
-    const perRewritten = (large.ops.spent - small.ops.spent) / 4;
-    expect(perRewritten).toBeGreaterThan(5);
-    expect(perRewritten).toBeLessThanOrEqual(DATASET_OPS_WORST);
-    // A run's fixed overhead (the plan, the listing, the ledger, the index sync) fits its reserve.
-    expect(small.ops.spent - 2 * perRewritten).toBeLessThanOrEqual(closingReserve(7, 0));
+  test(
+    "a rewritten dataset costs no more than DATASET_OPS_WORST, an unchanged one far less",
+    async () => {
+      const small = await rewriteCost(2);
+      const large = await rewriteCost(6);
+      expect(small.results.every((r) => r.outcome === "written")).toBe(true);
+      expect(large.results.every((r) => r.outcome === "written")).toBe(true);
+      const perRewritten = (large.ops.spent - small.ops.spent) / 4;
+      expect(perRewritten).toBeGreaterThan(5);
+      expect(perRewritten).toBeLessThanOrEqual(DATASET_OPS_WORST);
+      // A run's fixed overhead (the plan, the listing, the ledger, the index sync) fits its reserve.
+      expect(small.ops.spent - 2 * perRewritten).toBeLessThanOrEqual(closingReserve(7, 0));
 
-    const unchanged = await run({ limit: 50 });
-    expect(unchanged.results.every((r) => r.outcome === "unchanged")).toBe(true);
-    expect(unchanged.ops.spent).toBeLessThan(closingReserve(19, 0) + 6 * 6);
-  });
+      const unchanged = await run({ limit: 50 });
+      expect(unchanged.results.every((r) => r.outcome === "unchanged")).toBe(true);
+      expect(unchanged.ops.spent).toBeLessThan(closingReserve(19, 0) + 6 * 6);
+    },
+    NEUROBAGEL_RESET_BUDGET_MS,
+  );
 
   test("a run that spends its budget stops, says so, and still brings the index up to date", async () => {
     for (const id of ids(8)) seedSynthetic(h, id);
@@ -1980,31 +2034,35 @@ describe("a run counts what it spends and stops with headroom to finish", () => 
     expect(large.ops.r2).toBeGreaterThanOrEqual(listingPages(450));
   });
 
-  test("a run that stopped on its budget has left the reserve unspent: loop + reserved fits the budget", async () => {
-    // Whatever the budget, the examination ends with the closing steps' share still there:
-    // that is what the margin for one more dataset (its worst case) and the reserve buy.
-    expect(DATASET_OPS_WORST).toBe(46);
-    for (const budget of [120, 160, 200, 250, 330]) {
-      await h.reset();
-      for (const id of ids(30)) seedSynthetic(h, id);
-      const first = await run({ limit: 50, opBudget: budget });
-      expect(first.stopped, `budget ${budget}`).toBe("ops_budget");
-      expect(
-        first.ops.loop + first.ops.reserved,
-        `first writes, budget ${budget}`,
-      ).toBeLessThanOrEqual(budget);
-      expect(first.ops.spent).toBeLessThanOrEqual(budget);
-      // And the same on a run that REWRITES datasets, patching the index as it goes.
-      h.db.run("UPDATE datasets SET name = name || ' (again)'");
-      const again = await run({ limit: 50, opBudget: budget });
-      if (again.stopped === "ops_budget") {
+  test(
+    "a run that stopped on its budget has left the reserve unspent: loop + reserved fits the budget",
+    async () => {
+      // Whatever the budget, the examination ends with the closing steps' share still there:
+      // that is what the margin for one more dataset (its worst case) and the reserve buy.
+      expect(DATASET_OPS_WORST).toBe(46);
+      for (const budget of [120, 160, 200, 250, 330]) {
+        await h.reset();
+        for (const id of ids(30)) seedSynthetic(h, id);
+        const first = await run({ limit: 50, opBudget: budget });
+        expect(first.stopped, `budget ${budget}`).toBe("ops_budget");
         expect(
-          again.ops.loop + again.ops.reserved,
-          `rewrites, budget ${budget}`,
+          first.ops.loop + first.ops.reserved,
+          `first writes, budget ${budget}`,
         ).toBeLessThanOrEqual(budget);
+        expect(first.ops.spent).toBeLessThanOrEqual(budget);
+        // And the same on a run that REWRITES datasets, patching the index as it goes.
+        h.db.run("UPDATE datasets SET name = name || ' (again)'");
+        const again = await run({ limit: 50, opBudget: budget });
+        if (again.stopped === "ops_budget") {
+          expect(
+            again.ops.loop + again.ops.reserved,
+            `rewrites, budget ${budget}`,
+          ).toBeLessThanOrEqual(budget);
+        }
       }
-    }
-  });
+    },
+    NEUROBAGEL_RESET_BUDGET_MS,
+  );
 
   test("the per-dataset part of the reserve is real: many removals still all happen in the run that stopped on its budget", async () => {
     // 40 datasets leaving and 14 to write, on a budget that a reserve of only the fixed part

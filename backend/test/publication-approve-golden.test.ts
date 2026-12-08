@@ -308,6 +308,10 @@ describe("POST /admin/publish/:id/approve (golden characterization)", () => {
     expect(res.status).toBe(426);
     const body = (await res.json()) as Record<string, unknown>;
     expect(String(body.error)).toContain("Outdated nemar-cli");
+    // The upgrade command is the declared one; it used to name a package that does not exist.
+    expect(String(body.message)).toContain(
+      "Upgrade with `bun install -g nemar-cli@latest` and re-run.",
+    );
   });
 
   test("warn-only enrichment_check runs for real (D1-only step) and completes", async () => {

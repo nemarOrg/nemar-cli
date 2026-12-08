@@ -265,6 +265,9 @@ const ENTRIES: HeartbeatEntry[] = [
   // `[neurobagel]` tags both the reconcile and the verification sweep.
   worker("neurobagel-reconcile", "daily"),
   worker("neurobagel-verification", "daily"),
+  worker("collaborator-reconcile", "daily"),
+  // `[github-removals-owed]`: the GitHub removals still owed after a grant ended (#2196).
+  worker("github-removals-owed", "daily"),
   worker("citation-sync", "daily", "all"),
   worker("data-papers-sync", "daily", "all"),
   worker("ticket-retention", "daily", "all"),

@@ -83,7 +83,7 @@ Examples:
     )
     .action(async (datasetArg: string, options: { json?: boolean }) => {
       const json = options.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       const datasetId = checkedDatasetId(datasetArg, json);
       if (datasetId === null) return;
 
@@ -176,7 +176,7 @@ Examples:
         },
       ) => {
         const json = options.json === true;
-        if (!requireSignedIn(json)) return;
+        if (!requireSignedIn()) return;
         if (options.again && options.all) {
           failMessage("--again takes one dataset id and cannot be combined with --all.", {
             json,

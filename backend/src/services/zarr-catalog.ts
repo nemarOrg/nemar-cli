@@ -245,9 +245,8 @@ export class ZarrCatalogForbiddenError extends Error {
  *
  * Returns `null` ONLY for a genuine absence (404 -- not yet published).
  * A 403 is NOT folded into that same `null` result (PR #1201 review, item
- * 5): unlike `getZarrIndex`'s per-dataset analogue, where "the Worker's
- * creds lack ListBucket on a legitimately-missing object" and "creds are
- * broken" are both acceptable to treat as absent, a 403 here on a fixed,
+ * 5): unlike `getZarrIndex`'s per-dataset analogue, which still treats
+ * any 403 as absent (#2993), a 403 here on a fixed,
  * always-expected-to-exist key is far more likely a policy/IAM regression
  * than a first-ever publish that hasn't happened yet -- so it is logged at
  * `error` (not `warn`) and thrown as {@link ZarrCatalogForbiddenError}

@@ -102,6 +102,12 @@ describe("plan", () => {
         `${DATASET}/version/v1.0.0-records.json`,
         new TextEncoder().encode(JSON.stringify([{ doc_type: "recording" }])),
       );
+      // And the full file list the data plane builds from a manifest (#1506): gzipped, no keys.
+      standin.putObject(
+        BUCKET,
+        `${DATASET}/version/v1.0.0-files.json.gz`,
+        Bun.gzipSync(new TextEncoder().encode(JSON.stringify([{ path: "README" }]))),
+      );
 
       const dir = tempDir("plan");
       const r = await run(standin, planArgs(dir));
@@ -173,8 +179,12 @@ describe("plan", () => {
       const ranged = standin.calls("GetObject").filter((x) => x.range !== undefined);
       expect(ranged.length).toBe(3);
       for (const c of ranged) expect(c.range).toBe("bytes=0-8191");
-      // Neither sibling was ever fetched.
-      for (const sibling of ["v1.0.0-summary.json", "v1.0.0-records.json"]) {
+      // No sibling was ever fetched.
+      for (const sibling of [
+        "v1.0.0-summary.json",
+        "v1.0.0-records.json",
+        "v1.0.0-files.json.gz",
+      ]) {
         expect(
           standin.calls("GetObject").some((x) => x.key === `${DATASET}/version/${sibling}`),
           sibling,
@@ -384,7 +394,15 @@ describe("plan", () => {
   job(
     "a file under version/ that is neither a manifest nor a known sibling stops the plan, never skipped",
     async () => {
-      const names = ["v1.0.0-final.json", "notes.json", "v1.0.0.json.bak", "v1.0.0-beta.1.json"];
+      const names = [
+        "v1.0.0-final.json",
+        "notes.json",
+        "v1.0.0.json.bak",
+        "v1.0.0-beta.1.json",
+        // Near the full file list's name (#1506), and not it.
+        "v1.0.0-files.json",
+        "v1.0.0-files.gz",
+      ];
       // Each name has its own stand-in and directory, so they run side by side (`run` bounds them).
       await settleAll(
         names.map(async (name) => {

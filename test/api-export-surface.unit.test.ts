@@ -30,7 +30,13 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const MODULE_EXPORTS: Record<string, string[]> = {
-  errors: ["ApiError", "MaintenanceError", "errorDetail", "isRouteNotFound"],
+  errors: [
+    "ApiError",
+    "MaintenanceError",
+    "NotAuthenticatedError",
+    "errorDetail",
+    "isRouteNotFound",
+  ],
   client: [
     "API_URL_OVERRIDE_ENV",
     "IS_DEV_BUILD",
@@ -85,6 +91,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "listDatasets",
     "listManifestVersions",
     "recordDepositAttestation",
+    "removeCollaborator",
     "requestDatasetAccess",
     "resolveSourceId",
     "searchDatasets",
@@ -177,6 +184,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "importDataset",
     "importIssueTriage",
     "importWeeklySummary",
+    "listIamCleanup",
     "listKeysFor",
     "listMailBlocklist",
     "listMailQueues",
@@ -191,6 +199,8 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "publishZarrCatalog",
     "putMailAvailability",
     "putMailQueue",
+    "readRevokeFailure",
+    "reconcileCollaborators",
     "recordDispatchLease",
     "recordingStatsSweep",
     "recordingStatsSweepReset",
@@ -201,6 +211,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "replyToMailTicket",
     "reprocessMail",
     "resetTestDataset",
+    "resolveIamCleanup",
     "restoreDataset",
     "retryImport",
     "revalidateDataset",
@@ -345,6 +356,10 @@ const INTERNAL_WIRING = ["request", "setTransientRetrySleepForTests"];
  * protection every other symbol has.
  */
 const POST_SPLIT_ADDITIONS = [
+  "reconcileCollaborators", // #2196: POST /admin/collaborators/reconcile (`admin users collaborations`)
+  "listIamCleanup", // #1267: GET /admin/users/iam-cleanup (`admin users iam-cleanup`)
+  "resolveIamCleanup", // #1267: POST /admin/users/iam-cleanup/:id/resolve (owner only)
+  "removeCollaborator", // #2196: DELETE /datasets/:id/collaborators/:username (`dataset uninvite`)
   "recordDispatchLease", // epic #2713, ADR 0158: POST /admin/imports/dispatch-lease
   "restorePublication", // epic #2182 card B5: POST /admin/publish/:id/restore (ADR 0139)
   "recordLicensePermission", // epic #2182 card B6: POST /admin/publish/:id/license-permission (ADR 0139)
@@ -354,6 +369,7 @@ const POST_SPLIT_ADDITIONS = [
   "NOTICE_LEVELS", // #1025, notice level vocabulary
   "approveUserById", // #1012, id-keyed approve for web/ORCID accounts
   "revokeUserById", // #1274, ADR 0040: id-keyed revoke, the approve twin's eraser
+  "readRevokeFailure", // #2929: what a refused revoke left, read from its 500 body
   "verifyUserById", // ADR 0103: owner force verify, POST /admin/users/by-id/:id/verify
   "backfillUsernames", // #1253, epic #1250: POST /admin/users/backfill-usernames
   "checkOrcidName", // #1255, epic #1250: GET /auth/orcid-name pre-signup lookup
@@ -522,6 +538,7 @@ const POST_SPLIT_ADDITIONS = [
   "API_URL_OVERRIDE_ENV", // #2144: the API URL override variable, named once for the Zarr engine's allowlist
   "getMeshStatus", // epic #2731: GET /admin/mesh, `nemar admin mesh status`
   "postMeshSyncStep", // epic #2731: POST /admin/mesh/sync, `nemar admin mesh sync`
+  "NotAuthenticatedError", // #2968: the client's refusal when no key is stored, so the shared error report sends it to standard error
   "availabilitySummarySweep", // epic #2713 seam review: ?summary-passes=N, `nemar admin fleet sweep availability --all --summaries`
 ];
 

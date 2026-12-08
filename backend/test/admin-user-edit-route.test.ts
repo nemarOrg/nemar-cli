@@ -768,6 +768,10 @@ describe("ORCID attestation: owners only, marked verified, never replacing a pro
     expect(res.status).toBe(200);
     expect(res.body.changed.orcid).toEqual({ from: null, to: IID });
     expect(res.body.notes.join(" ")).toContain("admin-attested");
+    // The owner is told what the attestation grants (ADR 0170): a sign-in on the iD alone.
+    expect(res.body.notes.join(" ")).toContain(
+      "whoever proves that iD at ORCID sign-in is signed in to this account with no other proof",
+    );
     expect(row(id).orcid).toBe(IID);
     expect(row(id).orcid_verified).toBe(1);
 

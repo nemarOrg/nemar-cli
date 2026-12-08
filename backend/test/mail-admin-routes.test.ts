@@ -6,9 +6,8 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
-import { Miniflare } from "miniflare";
 import { adminRoutes } from "../src/routes/admin";
 import { handleInboundEmail } from "../src/services/inbound-mail";
 import { buildReferences } from "../src/services/mail-admin";
@@ -16,6 +15,7 @@ import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { bindingError, headerRefusal, recordingBinding } from "./helpers/cloudflare-email";
 import { freshDb, realD1, wrapD1, yieldingD1 } from "./helpers/d1";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { withFakeResend } from "./helpers/resend";
 import { eml } from "./helpers/tickets";
 
@@ -34,15 +34,8 @@ let ids: Record<Who, number>;
 let binding: ReturnType<typeof recordingBinding>;
 let envOverrides: Partial<Bindings> = {};
 let bucket: R2Bucket;
-let mf: Miniflare;
 
-beforeAll(async () => {
-  mf = new Miniflare({ modules: true, script: "export default {}", r2Buckets: ["MAIL_INBOUND"] });
-  bucket = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
-});
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+const buckets = r2ForFile("MAIL_INBOUND");
 
 function env(): Bindings {
   return {
@@ -87,6 +80,7 @@ async function seed(
 }
 
 beforeEach(async () => {
+  bucket = buckets.get("MAIL_INBOUND") as unknown as R2Bucket;
   db = freshDb();
   binding = recordingBinding();
   envOverrides = {};
@@ -1254,12 +1248,13 @@ describe("ticket notifications", () => {
       MAIL_INBOUND: bucket,
     } as never);
     expect(binding.sent.length).toBe(0);
-    envOverrides = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "@example.org" };
+    const admins = "mail-admin@example.org,mail-owner@example.org,mail-owner2@example.org";
+    envOverrides = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: admins };
     await deliver("support@nemar.org");
     expect(binding.sent.length).toBe(0);
     envOverrides = {
       ENVIRONMENT: "development",
-      DEV_EMAIL_ALLOWLIST: "@example.org",
+      DEV_EMAIL_ALLOWLIST: admins,
       DEV_ADMIN_NOTIFICATIONS: "1",
     };
     await deliver("support@nemar.org");

@@ -6,7 +6,8 @@
  * that `loadVersionJson` (behind `loadSummary` and `loadRecords`) ignored `endpointUrl` and built
  * the real bucket host itself, so no stand-in could catch the page bundle's summary read.
  *
- * Pinned here: the helper's shape and that it forwards the override as is, that the summary and records reads
+ * Pinned here: the helper's shape and that it forwards the override only outside production
+ * (`testS3EndpointOverride`, #1987), that the summary and records reads
  * reach a local stand-in through the helper's output, that production (no override) still
  * derives the bucket's own host, and that no second copy of the helper returns.
  *
@@ -44,12 +45,21 @@ describe("s3OptionsFromEnv", () => {
     });
   });
 
-  test("forwards the override in every environment, as routes/data.ts always did", () => {
-    for (const environment of ["production", "test", undefined]) {
+  test("drops the override in production and in an unset or unknown environment (#1987)", () => {
+    for (const environment of ["production", undefined, "prod", ""]) {
       const opts = s3OptionsFromEnv(
         env({ ENVIRONMENT: environment, S3_ENDPOINT_URL: "http://127.0.0.1:9" }),
       );
-      expect(opts.endpointUrl).toBe("http://127.0.0.1:9");
+      expect(opts.endpointUrl, String(environment)).toBeUndefined();
+    }
+  });
+
+  test("forwards the override in a recognized non-production environment", () => {
+    for (const environment of ["test", "development"]) {
+      const opts = s3OptionsFromEnv(
+        env({ ENVIRONMENT: environment, S3_ENDPOINT_URL: "http://127.0.0.1:9" }),
+      );
+      expect(opts.endpointUrl, environment).toBe("http://127.0.0.1:9");
     }
   });
 

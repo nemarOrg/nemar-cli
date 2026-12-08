@@ -65,6 +65,21 @@
  *   annex-chunks       the chunked fallback could not serve: no chunk prefix, an incomplete or oversized
  *                      chunk set or listing, a spent chunk-request budget, or a bad first chunk answer
  *   annex-missing      neither the plain object nor any chunk exists (`delivery.kind === "missing"`)
+ *   s3-manifest-unavailable  the data plane could not read a version manifest from S3 (a 5xx, a network
+ *                      error, or a signed retry that could not be made) and answered 503 with `Retry-After`
+ *                      rather than "Version not published" (`manifestUnavailable`, #1507); on
+ *                      `files.json.gz` also a failed HEAD of the stored list (a network error, or a
+ *                      status outside 2xx other than 403 and 404) and a build of the list not finished
+ *                      30 s after it started; counted under a cap of its own, `manifest`
+ *   full-list-store-failed   the data plane built a version's full file list (`files.json.gz`, #1506)
+ *                      and S3 could not store it: a 5xx or a network error; answered 503 with
+ *                      `Retry-After`; counted under the response cap
+ *   full-list-store-refused  S3 refused to store that list with another status (a permission or
+ *                      request fault, not a transient one), or its key is not one S3 can be asked for;
+ *                      answered 500; counted under the response cap
+ *   full-list-refused  that list cannot be built from the version's manifest: its keys do not strictly
+ *                      ascend, an entry is unusable, the document is not valid JSON, or it has no usable
+ *                      file list; answered 500; counted under the response cap
  *   maintenance        the maintenance mode refused the request (`respond503`)
  *   d1-export          D1 refused a statement while a long-running export held it, and the request's
  *                      failure became a 503 (`lib/d1-guard.ts`, "A transient backend condition answers
@@ -89,10 +104,11 @@
  *   unclassified       a 5xx no code labeled
  *
  * THE CAPS. Each isolate writes at most, per clock minute: 120 points for request responses, 5 for
- * `maintenance` refusals, 20 for `d1-*` responses, and 20 each for `queue`, `email` and `scheduled`
- * failures. Each kind has its own cap, so a flood of one (a broken dataset, the maintenance mode, which
- * answers every request with 503, a D1 export, which refuses every statement while it runs) cannot
- * starve the others. Past a cap the failures are counted instead of written, and the next point of
+ * `maintenance` refusals, 20 for `d1-*` responses, 10 for `s3-manifest-unavailable` responses, and 20
+ * each for `queue`, `email` and `scheduled` failures. Each kind has its own cap, so a flood of one (a
+ * broken dataset, the maintenance mode, which answers every request with 503, a D1 export, which refuses
+ * every statement while it runs, an S3 outage, which makes every manifest read fail) cannot starve the
+ * others. Past a cap the failures are counted instead of written, and the next point of
  * the same kind written in a later minute carries that count in `double2`, after which the count starts
  * again. The count of failures is then
  *
@@ -102,8 +118,8 @@
  * `_sample_interval` says how many written points it stands for, and their carried counts need not equal
  * its own. A count still held when an isolate is evicted is lost.
  *
- * THE FLEET BOUND. The caps are per isolate. One isolate held at every cap writes 205 points a minute,
- * about 8.9M in a 30-day month (computed); at the response cap alone, about 5.2M. The Worker as a whole
+ * THE FLEET BOUND. The caps are per isolate. One isolate held at every cap writes 215 points a minute,
+ * about 9.3M in a 30-day month (computed); at the response cap alone, about 5.2M. The Worker as a whole
  * writes at most that times the number of isolates failing at once, against the 10M points a month the
  * account includes across every dataset. Without a cap, an incident like nm000254's (8k 503s an hour)
  * would alone write about 5.8M points a month.
@@ -156,6 +172,10 @@ export type QueueMessageFailureReason = "queue-retry" | "queue-give-up" | "queue
 export type ErrorReason =
   | AnnexUnavailableCode
   | "annex-missing"
+  | "s3-manifest-unavailable"
+  | "full-list-store-failed"
+  | "full-list-store-refused"
+  | "full-list-refused"
   | "maintenance"
   | D1UnavailableReason
   | QueueMessageFailureReason
@@ -165,14 +185,22 @@ export type ErrorReason =
 /** Where a failure happened: a request host, or one of the three non-fetch handlers. */
 export type FailureKind = "api" | "data" | "zarr" | "mcp" | "queue" | "email" | "scheduled";
 
-/** What a cap counts: request responses, maintenance refusals, D1 refusals, or one of the three handlers. */
-export type CapKind = "response" | "maintenance" | "d1" | "queue" | "email" | "scheduled";
+/** What a cap counts: request responses, maintenance refusals, D1 refusals, unreadable manifests, or one of the three handlers. */
+export type CapKind =
+  | "response"
+  | "maintenance"
+  | "d1"
+  | "manifest"
+  | "queue"
+  | "email"
+  | "scheduled";
 
 /** Points written per isolate per clock minute, per cap kind; failures past a cap are counted. */
 export const ERROR_POINTS_PER_MINUTE: Readonly<Record<CapKind, number>> = {
   response: 120,
   maintenance: 5,
   d1: 20,
+  manifest: 10,
   queue: 20,
   email: 20,
   scheduled: 20,
@@ -193,6 +221,10 @@ const FIXED_REASONS: ReadonlySet<string> = new Set<ErrorReason>([
   "annex-mismatch",
   "annex-chunks",
   "annex-missing",
+  "s3-manifest-unavailable",
+  "full-list-store-failed",
+  "full-list-store-refused",
+  "full-list-refused",
   "maintenance",
   "d1-export",
   "d1-reset",
@@ -283,6 +315,7 @@ export function capKindOf(record: Pick<FailureRecord, "kind" | "reason">): CapKi
   ) {
     return "d1";
   }
+  if (record.reason === "s3-manifest-unavailable") return "manifest";
   return "response";
 }
 

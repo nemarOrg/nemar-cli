@@ -815,7 +815,7 @@ describe("spawned CLI", () => {
     async () => {
       const r = await spawnCli(["dataset", "release", "nm099999", "--version", "2.0.0", "-y"]);
       expect(r.stdout.trim()).not.toBe(version);
-      expect(r.stdout).toContain("Not authenticated");
+      expect(r.stderr).toContain("Not authenticated");
       expect(r.exitCode).toBe(1);
       // Tripwire: the notices call every command makes went to the stand-in,
       // so config.json's apiUrl is honored. Without this, a config that

@@ -313,7 +313,7 @@ export function registerUserEditRoutes(admin: AdminRouter): void {
         reported.orcid_verified = { from: String(target.orcid_verified), to: "1" };
       }
       notes.push(
-        "The ORCID iD is recorded as admin-attested: it is marked verified, but no ORCID sign-in is on record for it. The person adds that record by linking the same iD with 'nemar auth profile orcid link' or in Settings; nothing else changes.",
+        "The ORCID iD is recorded as admin-attested: it is marked verified, but no ORCID sign-in is on record for it. From now on, whoever proves that iD at ORCID sign-in is signed in to this account with no other proof (no code, no email), and the sign-in record is added then. Attest only an iD you have confirmed belongs to this person.",
       );
     }
     const inboxMoved = Boolean(

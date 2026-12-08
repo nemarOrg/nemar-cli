@@ -22,7 +22,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Miniflare } from "miniflare";
 import worker from "../src/index";
@@ -30,6 +30,7 @@ import { NEWS_MEDIA_MAX_BYTES } from "../src/services/news-media";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const ADMIN_KEY = "news-media-admin-key-0123456789abcdef01234567";
 const MEMBER_KEY = "news-media-member-key-0123456789abcdef0123456";
@@ -42,7 +43,6 @@ const ctx = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
-let mf: Miniflare;
 let bucket: R2Bucket;
 let db: Database;
 let adminId: number;
@@ -61,18 +61,30 @@ async function bundleNewsRoutesWorker(): Promise<string> {
   return output.text();
 }
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: await bundleNewsRoutesWorker(),
-    compatibilityDate: "2024-12-01",
-    r2Buckets: ["NEWS_MEDIA"],
-  });
-  bucket = (await mf.getR2Bucket("NEWS_MEDIA")) as unknown as R2Bucket;
-});
+let bundled = "";
 
-afterAll(async () => {
-  await mf.dispose();
+// The news routes are bundled once, here, and each start reads the text.
+beforeAll(async () => {
+  bundled = await bundleNewsRoutesWorker();
+}, 60_000);
+
+/**
+ * The news routes in workerd with the `NEWS_MEDIA` bucket, kept by the lifecycle helper. A replacement
+ * instance has an empty bucket, which is what each test starts from anyway.
+ */
+const kept = keepMiniflareForFile({
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: bundled,
+          compatibilityDate: "2024-12-01",
+          r2Buckets: ["NEWS_MEDIA"],
+        }),
+      async (mf) => ({ bucket: (await mf.getR2Bucket("NEWS_MEDIA")) as unknown as R2Bucket }),
+    ),
+  probe: ({ bucket }) => bucket.list({ limit: 1 }),
 });
 
 async function storedKeys(): Promise<string[]> {
@@ -81,6 +93,7 @@ async function storedKeys(): Promise<string[]> {
 }
 
 beforeEach(async () => {
+  bucket = kept.current.bucket;
   for (const key of await storedKeys()) await bucket.delete(key);
   db = freshDb();
   for (const [username, role, key] of [
@@ -153,7 +166,7 @@ function serve(
 
 /** The same route, run in workerd, where it can stream an object's body. */
 async function serveInWorkerd(file: string): Promise<Response> {
-  return (await mf.dispatchFetch(`${API}/news/media/${file}`)) as unknown as Response;
+  return (await kept.current.mf.dispatchFetch(`${API}/news/media/${file}`)) as unknown as Response;
 }
 
 /** Minimal byte sequences that open with each format's real signature. */

@@ -19,12 +19,11 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { Miniflare } from "miniflare";
 import {
   QUALITY_RECORD_FORMAT,
   QUALITY_RECORD_MAX_BYTES,
@@ -44,6 +43,7 @@ import type { Bindings, Variables } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { newJobId, productFiles, seedDerivative, seedIcaStamp } from "./helpers/quality-fixture";
 
 // biome-ignore lint/suspicious/noExplicitAny: documents are read field by field
@@ -69,8 +69,9 @@ const validateDataQuality = compileNeuroschemaValidator("nsc:/extensions/dataQua
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
-let host: Miniflare;
 let bucket: R2Bucket;
+
+const buckets = r2ForFile("COMPUTE_DERIVATIVES");
 
 const env = (over: Partial<Bindings> = {}): Bindings =>
   ({
@@ -80,20 +81,6 @@ const env = (over: Partial<Bindings> = {}): Bindings =>
     COMPUTE_DERIVATIVES_BUCKET_NAME: "nemar-compute-derivatives",
     ...over,
   }) as Bindings;
-
-beforeAll(async () => {
-  host = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2024-12-01",
-    r2Buckets: ["COMPUTE_DERIVATIVES"],
-  });
-  bucket = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-}, 120_000);
-
-afterAll(async () => {
-  await host?.dispose();
-}, 30_000);
 
 async function emptyBucket(): Promise<void> {
   for (;;) {
@@ -165,6 +152,7 @@ async function word(res: Response): Promise<string> {
 const putRecord = (key: string, text: string) => bucket.put(`d/${key}/${RECORD_PATH}`, text);
 
 beforeEach(async () => {
+  bucket = buckets.get("COMPUTE_DERIVATIVES") as unknown as R2Bucket;
   db = freshDb();
   app = new Hono();
   app.route("/", dataRoutes);

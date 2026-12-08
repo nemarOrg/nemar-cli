@@ -36,6 +36,11 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
 import {
+  MINIFLARE_START_BUDGET_MS,
+  keepMiniflareForFile,
+  selectOne,
+} from "./helpers/miniflare-lifecycle";
+import {
   type NlmMeshDownloadStandin,
   startNlmMeshDownloadStandin,
 } from "./helpers/nlm-mesh-download-standin";
@@ -50,22 +55,12 @@ const YEAR = NOW.getUTCFullYear();
 const LAST_MODIFIED = "Wed, 12 Aug 2026 18:33:47 GMT";
 const ETAG = '"1008a44-658ddd3fe86cb"';
 
-let mf: Miniflare;
 let nlm: NlmMeshDownloadStandin;
 let counter = 0;
 const DB_COUNT = 12;
 let db: D1Database;
 const realFetch = globalThis.fetch;
 const refusedHosts: string[] = [];
-
-/**
- * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
- * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
- * left using a stub that `dispose` has poisoned.
- */
-const SETUP_TIMEOUT_MS = 180_000;
-const TEARDOWN_TIMEOUT_MS = 30_000;
-let setup: Promise<void> | undefined;
 
 beforeAll(() => {
   // Loopback only: the stand-in, Miniflare's D1 proxy. Anything else is recorded and refused.
@@ -78,37 +73,45 @@ beforeAll(() => {
     return realFetch(input as RequestInfo, init);
   }) as typeof fetch;
   nlm = startNlmMeshDownloadStandin();
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-cron-${i + 1}`]),
-    ),
-  });
-}, SETUP_TIMEOUT_MS);
+});
 
-afterAll(async () => {
-  await setup?.catch(() => {});
+/**
+ * The file's Miniflare with twelve databases. Each test takes the next one in its `beforeEach`; the
+ * start resets the count, because a replacement instance has all twelve untouched.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    return {
+      mf: new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok'); } }",
+        d1Databases: Object.fromEntries(
+          Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-cron-${i + 1}`]),
+        ),
+      }),
+    };
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+});
+
+afterAll(() => {
   nlm.stop();
-  await mf.dispose();
   globalThis.fetch = realFetch;
-}, TEARDOWN_TIMEOUT_MS);
+});
 
-beforeEach(() => {
-  setup = (async () => {
-    counter += 1;
-    if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-    db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
-    await applyMigrations(db, migrationFiles());
-    nlm.files.clear();
-    nlm.headStatus.clear();
-    nlm.getOverride = null;
-    nlm.log.length = 0;
-    refusedHosts.length = 0;
-    nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
-  })();
-  return setup;
-}, SETUP_TIMEOUT_MS);
+beforeEach(async () => {
+  counter += 1;
+  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+  db = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  await applyMigrations(db, migrationFiles());
+  nlm.files.clear();
+  nlm.headStatus.clear();
+  nlm.getOverride = null;
+  nlm.log.length = 0;
+  refusedHosts.length = 0;
+  nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
+}, MINIFLARE_START_BUDGET_MS);
 
 /** No credential of any kind, and every MeSH origin at the stand-in. */
 function env(environment: string): Bindings {

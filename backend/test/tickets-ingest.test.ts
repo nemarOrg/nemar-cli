@@ -5,8 +5,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { handleInboundEmail } from "../src/services/inbound-mail";
 import { TICKET_WORDS } from "../src/services/ticket-words";
 import {
@@ -24,6 +23,7 @@ import {
   ticketPlusTag,
 } from "../src/services/tickets";
 import { freshDb, realD1 } from "./helpers/d1";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { type EmlOptions, eml, seedUser } from "./helpers/tickets";
 
 let db: Database;
@@ -514,15 +514,13 @@ describe("idempotence", () => {
 });
 
 describe("the Worker hookup and reprocess, against real R2", () => {
-  let mf: Miniflare;
   let bucket: R2Bucket;
-  beforeAll(async () => {
-    mf = new Miniflare({ modules: true, script: "export default {}", r2Buckets: ["MAIL_INBOUND"] });
-    bucket = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
+
+  const buckets = r2ForFile("MAIL_INBOUND");
+
+  beforeEach(() => {
+    bucket = buckets.get("MAIL_INBOUND") as unknown as R2Bucket;
   });
-  afterAll(async () => {
-    await mf?.dispose();
-  }, 30_000);
 
   function platform(raw: Uint8Array, from: string, to: string): ForwardableEmailMessage {
     return {

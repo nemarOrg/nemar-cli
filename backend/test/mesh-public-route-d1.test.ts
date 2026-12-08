@@ -13,7 +13,7 @@
  * CI TIER: unit-pure. Offline: no network at all.
  */
 
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import {
   meshErrorSchema,
@@ -42,6 +42,7 @@ import type { Bindings } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
 import { MESH_TEST_FLOORS, meshFixtureRecords } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const CURRENT_YEAR = new Date().getUTCFullYear();
 const STALE_YEAR = CURRENT_YEAR - 1;
@@ -60,7 +61,6 @@ const ctx = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
-let mf: Miniflare;
 let currentDb: D1Database;
 let staleDb: D1Database;
 let emptyDb: D1Database;
@@ -97,55 +97,67 @@ async function loadAs(db: D1Database, year: number): Promise<void> {
   if (!activated.activated) throw new Error(`not activated: ${JSON.stringify(activated)}`);
 }
 
-/**
- * Applying every migration to five fresh databases takes well past Bun's 5 s hook default on a
- * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
- * left using a stub that `dispose` has poisoned.
- */
-const SETUP_TIMEOUT_MS = 180_000;
-const TEARDOWN_TIMEOUT_MS = 30_000;
-let setup: Promise<void> | undefined;
-
 beforeAll(() => {
-  setup = buildMirrors();
-  return setup;
-}, SETUP_TIMEOUT_MS);
-
-async function buildMirrors(): Promise<void> {
   originalCaches = (globalThis as { caches?: unknown }).caches;
   (globalThis as { caches?: unknown }).caches = { default: new InMemoryCache() };
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    d1Databases: {
-      CURRENT: "mesh-public-current",
-      STALE: "mesh-public-stale",
-      EMPTY: "mesh-public-empty",
-      STATE_BROKEN: "mesh-public-state-broken",
-      SEARCH_BROKEN: "mesh-public-search-broken",
-    },
-  });
-  currentDb = (await mf.getD1Database("CURRENT")) as unknown as D1Database;
-  staleDb = (await mf.getD1Database("STALE")) as unknown as D1Database;
-  emptyDb = (await mf.getD1Database("EMPTY")) as unknown as D1Database;
-  stateBrokenDb = (await mf.getD1Database("STATE_BROKEN")) as unknown as D1Database;
-  searchBrokenDb = (await mf.getD1Database("SEARCH_BROKEN")) as unknown as D1Database;
-  for (const db of [currentDb, staleDb, emptyDb, stateBrokenDb, searchBrokenDb]) {
-    await applyMigrations(db, migrationFiles());
-  }
-  await loadAs(currentDb, CURRENT_YEAR);
-  await loadAs(staleDb, STALE_YEAR);
-  await loadAs(stateBrokenDb, CURRENT_YEAR);
-  await stateBrokenDb.prepare("DROP TABLE mesh_releases").run();
-  await loadAs(searchBrokenDb, CURRENT_YEAR);
-  await searchBrokenDb.prepare("DROP TABLE mesh_label_fts").run();
-}
+});
 
-afterAll(async () => {
-  await setup?.catch(() => {});
+/**
+ * The file's Miniflare: five databases with every migration applied, the release loaded into each that
+ * needs one, and two broken on purpose. The start runs again on a replacement; each test reads the
+ * handles in its `beforeEach`.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response('ok'); } }",
+      d1Databases: {
+        CURRENT: "mesh-public-current",
+        STALE: "mesh-public-stale",
+        EMPTY: "mesh-public-empty",
+        STATE_BROKEN: "mesh-public-state-broken",
+        SEARCH_BROKEN: "mesh-public-search-broken",
+      },
+    });
+    try {
+      const current = (await mf.getD1Database("CURRENT")) as unknown as D1Database;
+      const stale = (await mf.getD1Database("STALE")) as unknown as D1Database;
+      const empty = (await mf.getD1Database("EMPTY")) as unknown as D1Database;
+      const stateBroken = (await mf.getD1Database("STATE_BROKEN")) as unknown as D1Database;
+      const searchBroken = (await mf.getD1Database("SEARCH_BROKEN")) as unknown as D1Database;
+      for (const db of [current, stale, empty, stateBroken, searchBroken]) {
+        await applyMigrations(db, migrationFiles());
+      }
+      await loadAs(current, CURRENT_YEAR);
+      await loadAs(stale, STALE_YEAR);
+      await loadAs(stateBroken, CURRENT_YEAR);
+      await stateBroken.prepare("DROP TABLE mesh_releases").run();
+      await loadAs(searchBroken, CURRENT_YEAR);
+      await searchBroken.prepare("DROP TABLE mesh_label_fts").run();
+      return {
+        mf,
+        currentDb: current,
+        staleDb: stale,
+        emptyDb: empty,
+        stateBrokenDb: stateBroken,
+        searchBrokenDb: searchBroken,
+      };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ currentDb }) => selectOne(currentDb),
+});
+
+beforeEach(() => {
+  ({ currentDb, staleDb, emptyDb, stateBrokenDb, searchBrokenDb } = kept.current);
+});
+
+afterAll(() => {
   (globalThis as { caches?: unknown }).caches = originalCaches;
-  await mf?.dispose();
-}, TEARDOWN_TIMEOUT_MS);
+});
 
 function call(
   path: string,

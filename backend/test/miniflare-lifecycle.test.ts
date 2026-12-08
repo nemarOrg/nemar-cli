@@ -47,6 +47,7 @@ import {
   keepMiniflareForFile,
   selectOne,
 } from "./helpers/miniflare-lifecycle";
+import { r2ForFile } from "./helpers/miniflare-r2";
 
 const SCENARIO = process.env.MINIFLARE_LIFECYCLE_SCENARIO;
 const ABANDONED = "abandoned at its timeout";
@@ -383,4 +384,8 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
     expect(run.output).toMatch(/\b1 fail\b/);
     expect(run.code).toBe(1);
   }, 60_000);
+
+  test("r2ForFile with no bucket names throws before it registers a hook", () => {
+    expect(() => r2ForFile()).toThrow("r2ForFile needs at least one bucket name");
+  });
 }

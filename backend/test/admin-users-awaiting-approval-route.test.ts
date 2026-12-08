@@ -189,10 +189,8 @@ describe("GET /admin/users: the open-request filter", () => {
       serviceAccess: 0,
       requestedAt: "2026-09-03T12:00:00Z",
     });
-    // (The revoke route's other spelling, `revoked_iam_pending`, cannot be
-    // seeded at all: migration 0001's CHECK on `status` does not allow it, so
-    // that branch of the revoke route can never have written a row. Noted, not
-    // fixed here -- it predates this phase.)
+    // (`revoked` is the only revoked status: the CHECK on `status` allows no other, and a
+    // deferred IAM cleanup is a record in `iam_cleanup_pending`, never a status, #1267.)
 
     expect(await usernames("/admin/users?awaiting_approval=1")).toEqual(["asked"]);
   });

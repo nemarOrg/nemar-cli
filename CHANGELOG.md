@@ -13,6 +13,219 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## 0.10.73 - 2026-12-08
+
+**What a script can observe.**
+Three changes reach a script's exit status, and one its standard output, all from the deposit-path epic (#2911):
+
+- A `nemar admin` command, `nemar sandbox` or `nemar auth setup-ssh` run while nobody is signed in now exits 1, printing `Error: Not authenticated` on standard error; earlier releases printed a similar message and, from most of these commands, exited 0.
+  `nemar sandbox` also exits 1 when its prerequisite check fails or `gh` is not signed in.
+  It now also exits 1 when any later training step fails (creating the dataset, setting up the repository or the S3 remote, copying the data, pushing, finalizing), and when GitHub refuses the git-annex branch, where it printed "Pushed to GitHub (with warning)" and went on to mark training complete (#2919).
+  `nemar auth status` still exits 0 (#2918).
+- `nemar dataset update` now exits 1, and opens no pull request, where it warned and opened one: before the commit, when the upload credentials fail with anything but a 403 or `nemar-s3` cannot be set up (no commit is made); after it, on a failed data copy, a failed size check, or a git-annex branch GitHub refused after the data was copied (#2944).
+  A contributor refused credentials with a 403 still gets the pull request without data, and a refused git-annex branch on that path still only warns.
+- An upload or a push can now fail on a size mismatch at the S3 remote that earlier versions did not see, and exits 1 when it does (#2924, #2940).
+- Every command that stops through the shared signed-out check now prints `Error: Not authenticated` and its `nemar auth login` line on standard error in every mode, not only under `--json`, so `nemar ... > file` no longer writes the error into the file; exit codes are unchanged (#2923). `nemar auth keys`, `nemar auth request-upload-access`, `nemar auth profile set-*`, `verify-email` and `orcid`, `nemar auth mail` and `nemar dataset list --mine` now use that check, so their signed-out wording changes to those two lines. The signed-out stops that keep a sentence of their own now write it to standard error too, with exit codes unchanged: `nemar dataset get` in a clone from an authenticated data host or on a private dataset, `nemar dataset clone` of a private dataset or with `--host`, `nemar auth profile` (which still exits 0), and the API client's own `Not authenticated` refusal wherever it reaches the shared error report; the refusals the service answers with (`nemar dataset get` and `nemar dataset clone` on a dataset it will not show, a failed download-credentials request in `nemar dataset get`, and a data host that does not accept the key) now go to standard error as well, and so do the two lines `nemar dataset clone --host` prints after a data host gave no usable answer (`Could not get an answer from ...` and `Error: Dataset ... not found on ...`); `nemar admin mail` without `--json` now says the shared check's two lines, and keeps its JSON object under `--json` (#2968).
+
+From the accounts and access epic (#2910), these reach a script's exit status or its output:
+
+- `nemar admin users revoke` now exits 1 when the revoke did not finish, where it printed the failure and exited 0 (#2964).
+  Revoking an account that is already `revoked` is no longer refused with 409: it finishes what the first revoke left, prints the server's sentence instead of `Revoked access for ...`, and exits 0.
+  An admin who revokes an owner's account that is already revoked is refused with 403 (it was 409), and the system account `nemar-system` answers 404, as a missing user does.
+- `nemar dataset invite` now exits 1 when GitHub could not be reached (503, `github_unavailable`) or refused the invitation (502, `github_refused`), or when the handle on the person's profile names no GitHub account or a different one (409); earlier versions recorded the grant and exited 0 whatever GitHub answered (#2926).
+  Inviting someone already recorded no longer exits 1 on a 409 "already has access": it renews or reports the invitation and exits 0, unless GitHub already shows the person with push access (409, `already_accepted`).
+- `nemar admin users backfill-usernames` sends no mail, so its summary line drops `verify_sent=`, `verify_failed=` and `verify_rate_limited=`, an assigned row loses its `[verify: ...]` suffix, the retry list is gone, and a failed or rate-limited verification message no longer makes it exit 1 (#2939).
+  Against an older server that still mails, it prints `Warning: this server is older than this CLI and still mails accounts: it sent N verification messages during this run.` on standard error and keeps its exit code.
+- `nemar dataset access approve|deny`, `nemar admin users approve|revoke|role|kind`, `nemar admin users keys create|list|revoke` and `nemar admin compute access <decision>` refuse an empty name, `.` and `..` before any request, printing `"<name>" is not a username.` and exiting 1; any other name is percent-encoded as one path step, so `a/b` is sent as `a%2Fb` and no longer addresses another route (#2963, #2972).
+- The new commands below exit 1 without sending anything when they cannot confirm: `nemar dataset uninvite` with no terminal and no `--yes`, and `nemar admin users iam-cleanup --resolve` with no terminal and no `--yes`.
+  `nemar dataset invitations` exits 1 when an accept failed or the list could not be read.
+  `nemar admin users collaborations` exits 0 only when nothing remains after the batch, every repository it read could be read and every grant is settled, and otherwise exits 1 with a `Not settled:` line that counts the unsettled outcomes by name.
+
+**Public contract.**
+On the data plane (`data.nemar.org` and `api.nemar.org/data`), a version whose manifest S3 cannot read now answers 503, no longer 404 "Version not published" (#1507).
+This affects `GET /<id>/<version>/manifest.json`, a file `GET` or `HEAD` under `/<id>/<version>/`, and a directory listing (HTML or `?format=json`).
+The 503 carries `Retry-After: 30`, `Cache-Control: no-store` and the JSON body `{"error": "Service Unavailable", "message": ..., "retry_after": 30}`, as the ADR "A transient backend condition answers 503 with Retry-After" sets out (amended for this case).
+It covers an S3 5xx (a 500, or a 503 SlowDown), a network error, and a 403 whose signed retry could not be made (missing or unusable Worker credentials).
+A client may repeat the request after `Retry-After`; it should not report the version as missing.
+A 404 "Version not published" still answers a manifest S3 reports missing, a 403 that survives the signed retry, and a manifest with no usable file list.
+The Worker's IAM user holds `s3:ListBucket` on the bucket (read-only check, 2026-12-07), so a signed request for a missing key answers 404; a 403 that survives the signed retry is a refusal, which this release still reads as absent (#2993).
+`/<id>/metadata.json` still answers 200 without its BIDS index when the latest manifest cannot be read (ADR 0005), but now with `Cache-Control: no-store` in place of `public, max-age=60`, so the degraded document is not cached.
+A whole `/<id>/metadata.json` answer now sends `Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=86400`, the policy `/<id>/page-bundle.json` sends for a complete bundle (#520); a degraded one (the manifest unreadable, or the pipeline namespaces left out) sends `no-store`.
+The tombstone hint (`last_seen_version` on a file 404) and the "removed since" footer of a directory page still leave themselves out without an error when an older manifest cannot be read.
+On the API host, `GET /datasets/<id>/manifest/<version>` now answers the same 503 on an S3 5xx, a network error or an unbuildable signed retry, where it answered 500 (and 404 for the last); a 403 that survives the signed retry still answers 404 "Manifest not found for this version".
+The CLI's `--http` download already reports a non-404 without claiming the file list is missing; on a 503 it now prints the data plane's `message` and the `Retry-After` wait, where it printed only `Service Unavailable`.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+Inside the service, an S3 5xx or network error on a manifest read already threw before this release, and still does.
+What changes is the signed retry that cannot be made: `getManifest` now throws there instead of returning null, and `headManifestObject` answers `unavailable` instead of `absent`.
+That case is rare (the Worker's AWS credentials missing or unusable), and it now reads as a failed check rather than a missing manifest:
+the manifest sweep counts it as a failed check instead of re-dispatching the manifest;
+the doctor's missing-manifest scan and fix fail with an error instead of reporting or regenerating it;
+the admin manifest regeneration answers 500 instead of regenerating the manifest without its DOI;
+`verifyDatasetVersionS3` throws instead of judging the version without a manifest, so `POST /admin/imports/<id>/verify` answers 500, the bulk integrity re-stamp also lists the dataset under `errors` (it still counts as unknown, as before), the import retry and blocklist recheck skip the row for the tick, the reindex leaves `data_complete` unaudited, and the availability report fails;
+and the Neurobagel writer reports the dataset as a transient error of the run instead of refusing it as `manifest_absent`.
+A 403 that survives the signed retry still reads as a missing manifest everywhere, as before.
+Failures recorded as `s3-manifest-unavailable` count under a cap of their own, 10 points per isolate per minute, so an S3 outage cannot hide every other server failure.
+
+A new data-plane route, `GET /<id>/<version>/files.json.gz`, lists every file of a version, including one with more files than `manifest.json` lists in one response (#1506).
+Its document is a JSON array of exactly the entries `manifest.json` serves (`path`, `size`, `checksum_algorithm`, `checksum`, `bytes_url`, `url`), gzipped and served with `Content-Type: application/json` and `Content-Encoding: gzip`.
+A reader that decodes `Content-Encoding` (a browser, `curl --compressed`, Bun's and Node's `fetch`) gets the JSON; one that does not (Python's `urllib`, a raw S3 reader, `curl` without `--compressed`) gets the gzip bytes and has to decompress them itself.
+The route answers a 302 to a URL signed for 300 seconds, with `Cache-Control: no-store`; a reader follows the redirect and must not store the signed URL.
+Behind the same gate as every data-plane route, a private, withdrawn or unknown dataset or version answers 404; a version whose manifest is missing answers 404 "Version not published".
+A transient S3 fault (reading the manifest or the stored list, or a build that has not finished 30 seconds after it started) answers the data plane's 503 with `Retry-After: 30` and `Cache-Control: no-store`; so does a list S3 could not store for now (a 5xx or a network fault), with the message "The version's file list could not be stored. Try again shortly."
+A list S3 refuses to store (a 4xx) answers 500, and so does a manifest that cannot be listed: one whose paths do not strictly ascend in code point order (the publication pipeline writes them sorted), one with an unusable entry, one that is not valid JSON, or one with no usable file list; these 500s carry `Cache-Control: no-store`.
+Server failures are recorded under three new reasons, `full-list-store-failed`, `full-list-store-refused` and `full-list-refused`.
+The list is built from the version manifest on the first request and stored in S3 beside it as `<id>/version/<tag>-files.json.gz`; it is rebuilt whenever the manifest's ETag changes, so a re-pull, a checksum repair or a scrub needs no step of its own.
+The 413 body of an over-bound `manifest.json` gains `full_manifest_url`, the route's URL on the host the request was made to, and its `error` sentence names it before the per-directory listing, which `listing_url` still names.
+`nemar dataset download --http` now downloads such a version: on the 413 it reads the full list from its own data-plane base (it never follows the URL in the body), where it printed that git-annex was needed; a data service that does not serve the list (one that predates the route, or a version no longer public), or a full list that is itself refused with a 413, still gets that advice, and any other failure of the list is reported with its status.
+The anonymity sweep's declared `version_artifacts` limit now names this object too; it carries no DOI and no storage key.
+The scrub tool's plan and delete-old stages accept the new file under `<id>/version/`, and delete-old deletes every current one by id after its prune, so none built from a manifest before the tags moved survives the scrub.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+The links the data plane writes into a body are now built from the host the request was made to (#1785).
+On `data.nemar.org`, the over-bound `manifest.json` 413's `listing_url` named `https://data.nemar.org/data/<id>/<version>/?format=json`, which answered 404; it now names `https://data.nemar.org/<id>/<version>/?format=json`.
+On `api.nemar.org/data` and `/nemar/data`, a file 404's `last_seen_url` dropped the mount; it now keeps it.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+A data-plane file answer (a `GET` or `HEAD` 200, a 206 or a 416) now adds `Accept-Ranges`, `Content-Range` and `ETag` to `Access-Control-Expose-Headers`, beside the shared list, so a cross-origin reader can read them (#2401); the handler's own list was overwritten before.
+A `HEAD` of a file with no `Origin`, or from an origin outside NEMAR, now carries `Access-Control-Allow-Origin: *`, as the file's `GET` already did.
+A browser still cannot send a multi-range, suffix (`bytes=-N`) or `If-Range` request across origins, because the preflight does not allow `Range` or `If-Range`; that is #2987.
+The 302 to S3 is unchanged: the redirected answer's exposed headers come from the bucket's CORS rule.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+**Deploy note.**
+The website's claim page (`/auth/orcid/claim`) must be on production before this release (the website release carrying it ships first), because the ORCID callback redirects to it, and the website's copy must carry the new `collaborator.*` and `claim.*` keys and the reworded identity sentences.
+Five migrations, applied by the deploy workflow before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0187 or 0190.
+Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.
+Neither is in `DEV_CRON_ALLOWLIST`, each refuses outside exact production on its own, and each has a heartbeat registry entry; no new binding, secret or var.
+The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.10 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:ce3b9a491646ff600e3f04485e10994f53ef9d866eb8d5e7ed12d2306064fcdd`) right after the deploy, with no registered-runner dispatch or admin `queue` run in between, and before the 03:00 UTC pipeline dispatch: a job dispatched in that window claims the b5 tuple on the b4 image and is held as `tuple_mismatch`, and the hold does not clear by time (repinning before the deploy does the same to b4 jobs).
+Staging has its own Worker and its own secret, and needs the same repin right after the `dev` deploy of #2945; a job dispatched before the `dev` deploy is unaffected, and one dispatched between the deploy and the repin is held as `tuple_mismatch`, as in production.
+Optional: CI signs `deploy/v<version>` once the owner has done two things by hand: stored the key as the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment (restricted to `main` first, which `scripts/ci/check-deploy-signing-environment.sh` reads back before anything is stored, with the public half in the repository variable `DEPLOY_SIGNING_PUBKEY`), and added the key's line to the host's anchor; the commands are in `.rules/release-and-repull.md` (ADR 0166, under Added).
+Until then, right after auto-tag creates `v0.10.73`, the owner signs and pushes `deploy/v0.10.73` by hand, as before.
+Before the release the owner reviews the existing ORCID attestations with the read-only query in ADR 0170, because from this release each one lets whoever proves that iD at ORCID sign in to the account.
+Admins update the CLI before running `nemar admin users backfill-usernames` against this backend: a CLI released before it prints `verify_sent=undefined` in its summary line.
+
+### Added
+
+- **The release workflow can sign the processing host's deploy tag (ADR 0166, proposed; amends ADR 0154; asked for by the owner on 2026-12-06).**
+  A new workflow, `sign-deploy-tag.yml`, starts when auto-tag completes on `main` and runs `scripts/ci/sign-deploy-tag.sh`, which signs `deploy/vX.Y.Z` on `vX.Y.Z^{commit}` with a dedicated SSH key, checks the tag the way the host does and pushes that one ref, never forced.
+  Nothing changes until the owner has done the two setup steps in this release's deploy note.
+  Without the secret the run is green with a notice and the owner signs by hand as before.
+  It signs only a stable release whose tag is on origin, whose commit is on `main` with the same version in `package.json`, and whose version is above every well-formed deploy tag on origin (a version field is at most nine digits); staging `deploy-dev/` tags and rollbacks stay the owner's.
+  A deploy tag already on origin is never replaced: an SSH-signed tag object naming the release's commit is a green notice that says whether the CI key or another key signed it, and a name taken any other way (another commit, lightweight, unsigned, a tag of a tag) is a red run, since the host would never get that release.
+  One well-formed higher deploy tag on origin makes every later run red until the owner clears it.
+  The secret without the variable, a key `ssh-keygen` cannot read, or a tag that does not verify is a red run and nothing is pushed.
+  What this gives up, stated in the ADR with the measurements behind it: no review is enforced on `main`, so the CI signature means "someone who can push to `main` and push tags did this", not "the owner looked"; any push to `main` that changes the version in `package.json` is a release that reaches the host; a forged higher version raises the host's floor until the owner clears it; and a change to the workflow or script on `main`, or an administrator editing the environment, can use the key.
+  Deploy tags can no longer be updated or deleted while the tag ruleset `keep-deploy-tags` is active (created 2026-12-06); release tags `v*` have no ruleset.
+  The host's verification is unchanged; two of its messages no longer say that only the owner signs, and its tests now cover an anchor with two signers, the removal of one, and a refused tag replaced on origin under the same name.
+- **`nemar dataset collaborators` shows what GitHub shows for each collaborator (#2926, #2932, #2934; ADR 0167).**
+  The table gains an "On GitHub" column with the declared label for the recorded state: `Has access on GitHub`, `Invited on GitHub on {date}; not accepted yet` (`Invited on GitHub; not accepted yet` when no day is recorded), `The GitHub invitation expired; invite again to send a new one`, `GitHub shows no invitation and no access; invite again or remove this collaborator`, or `Not checked against GitHub yet`, and the no-handle label for a person with no GitHub handle.
+  When the login GitHub confirmed differs from the profile's handle, both are printed, and the two name columns size to their longest value up to 40 characters.
+  The listing first re-reads GitHub for rows never checked or checked more than 10 minutes ago, within 5 seconds; when GitHub could not be read, the recorded states are printed under `GitHub could not be reached; these states are from the last check.`
+  `--json` prints the server's body, which gains six fields per collaborator (`github_state`, `github_checked_at`, `github_invitation_id`, `github_invited_at`, `github_user_id`, `github_login`) and an optional `github_state_stale`.
+- **`nemar dataset uninvite USERNAME ID` removes a collaborator (#2932, #2933).**
+  The two arguments may come in either order; it asks for confirmation, `--yes` skips it, and with no terminal and no `--yes` it prints `Nothing was removed.` and `There is no terminal to confirm at; pass --yes to remove without a prompt.` on standard error and exits 1 without sending anything.
+  On success it prints `This collaborator was removed from the dataset.`
+- **`nemar dataset invitations [--accept] [--dataset ID]` lists, and accepts, your own pending GitHub invitations to dataset repositories (#2932).**
+  It reads GitHub with your own credentials (`GH_TOKEN`, else `gh auth token`), lists only invitations to `nemarDatasets` repositories named by a dataset id, with the day each was sent, and sends no GitHub credential or invitation to NEMAR.
+  An expired invitation is listed with `This invitation expired; ask the dataset owner to invite you again.` and never sent to accept; `--dataset` must be a dataset id, and an empty or mistyped value is refused before GitHub is asked.
+  After `sent` or `resent`, `nemar dataset invite` now prints the owner's hint, "The collaborator accepts from GitHub’s email, or with \`nemar dataset invitations --accept\`."
+- **An existing account can be recovered by the ORCID iD it lists (#2970, fixes #2691; ADR 0170).**
+  Signing in with ORCID as an iD that one live account lists in its profile, with no ORCID sign-in recorded for it, no longer leads to the sign-up form and an `orcid_in_use` refusal.
+  If an owner attested that iD on the account, the person is signed in at once; otherwise the callback sends them to the website's claim page, which mails a code to the account's address on record (`POST /auth/orcid/claim/request`) and redeems it (`POST /auth/orcid/claim/verify`), linking the iD and verifying the address.
+  A code lasts 10 minutes and takes 5 wrong guesses; an account is sent at most 1 code a minute and 5 an hour, and 15 wrong guesses in 24 hours across all its codes lock it out of claims (`claim_locked`) until the window passes.
+  Two accounts listing the iD redirect to `/login?error=orcid_claim_ambiguous`; an account that is not a person account, an owner account, an account flagged with an identity conflict, or one that already signs in with another iD redirect to `orcid_claim_unavailable`; each refusal carries its `claim.*` sentence, such as `More than one NEMAR account lists this ORCID iD. Write to support@nemar.org and an admin will help.`
+  A change to the account's address, iD or standing between the code and its use writes nothing and answers `claim_expired`; a revoke or a delete ends the account's open claims.
+  Every sign-in redirect's `next` path now refuses ASCII control characters and backslashes, raw or percent-decoded.
+- **`nemar admin users collaborations USERNAME` reads, and repairs, one account's collaborator grants on GitHub (#2934, #2941).**
+  A dry run by default: `--apply` records the state GitHub shows for every collaborator of each dataset read, `--reinvite` says what would be renewed, and `--reinvite --apply` renews the account's `expired` and `absent` grants (GitHub mails the account once per invitation), at most 50 renewals a call.
+  Datasets are read in dataset id order, `--limit` per call (`--dataset` narrows to one); while datasets remain it prints the next command with `--after`.
+  A `--reinvite --apply` call that gets no answer says the outcome is unknown and invitations may have been sent, prints the same batch's dry run, and says that running the same command again is safe.
+  It calls the new `POST /admin/collaborators/reconcile`, which writes one `collaborators_reconciled` audit row with counts and dataset ids.
+- **`nemar admin users iam-cleanup [--all] [--resolve ID]` lists, and resolves, deferred IAM cleanups (#2927, #2941).**
+  A revoke or a delete that could not fully remove an account's IAM user now leaves one open record of it (`GET /admin/users/iam-cleanup`, admins); `--resolve ID` (owner only, `POST /admin/users/iam-cleanup/:id/resolve`) records an owner's statement that it was cleaned up by hand, with `verified_in_aws: false`, since NEMAR asks AWS nothing for either.
+  `--resolve` asks for confirmation on standard error, needs `--yes` without a terminal, and cannot be combined with `--all`; an owner cannot resolve a record about their own account (403), and a second resolve is 409.
+  `duplicates` and `iam-cleanup` are now reserved usernames, because each is a fixed path under `/admin/users/`.
+- **GitHub removals that could not be finished are recorded and retried (#2933).**
+  `GET /admin/github-removals` (admins, `?all=1` for closed ones too) lists them; `POST /admin/github-removals/:id/close` (owner only) closes a record the daily job has marked as needing a person, as an owner's statement with `verified_on_github: false`.
+  There is no CLI command for these two routes yet.
+
+### Changed
+
+- **An upload or a push checks every annexed file's size at the S3 remote before it completes (#2924, #2940, #2953; #1934, #941).**
+  The copy lists the dataset's own prefix once before it copies, and a file the location log records at the remote that the listing shows at another size, or not at all, is withdrawn from the log and sent again, once per run.
+  If the run sent anything, the prefix is listed again after the copy; a file still not there at the size its annex key declares fails the run with `S3 upload failed the size check:` (`S3 push failed` from `nemar dataset push` and `update`), names the file with both sizes, or as not at the remote, says that a re-run lists, withdraws and sends it once more, and asks the person to write to support@nemar.org if the same file fails again.
+  Nothing is pushed to GitHub after a failed size check, and a push that stopped after it sent or recorded anything no longer offers `nemar dataset push --no-s3`.
+  After the remote is set up, the copy asks S3 only for object writes and `ListObjectsV2` of `<id>/objects/`, plus, once per clone when git-annex has not verified `nemar-s3`, a `ListObjectsV2` of `<id>/objects/annex-uuid` (`max-keys=1`) and a `GetObject` of that marker, all inside the dataset's prefix: no `HeadObject`, no `git annex copy` without `--fast`, no `fsck --from`; whether a recorded key is at the remote is decided by that one listing (ADR 0169, "Recorded keys are judged by one listing of the dataset's prefix", which replaces ADR 0094's check of recorded files and leaves its save-step skip standing).
+  A credential that may list only its own prefix is then enough for every upload and push after set-up; narrowing the session policy is ADR 0165 ("Session credentials list only their own prefix", proposed, the owner's decision), and this release does not change it.
+  The only skip is the six-hour size-check stamp, for an upload with nothing to copy; the recorded-check stamp is retired.
+  A push with AWS credentials from the environment rather than NEMAR's says that object sizes were NOT checked, and why; it too copies with `--fast`, so a file whose record an earlier run withdrew is sent again, not recorded present from a `HEAD`.
+- **`nemar dataset update` copies through the push path and stops before the pull request on failure (#2944).**
+  It asks for upload credentials, sets up `nemar-s3`, checks NEMAR vouches for it and that it stores where NEMAR lists the dataset's objects, all before it creates the branch; a failure there exits 1 with no commit made.
+  A 403 on the credentials request (a contributor without write access) still opens the pull request, without the data.
+  After the commit, a failed copy or a refused branch or git-annex branch exits 1, keeps the update committed on its branch, and prints the `nemar dataset push --pr` command that finishes it, with the title and body saved in the git directory.
+- **The update banner names the update command for the installation (#2916).**
+  `bun install -g nemar-cli@latest`, `npm install -g nemar-cli@latest` or `bunx nemar-cli@latest`, declared once in `shared/cli-update.ts` and read by the CLI and the Worker; the old `bun update -g nemar-cli` stays inside the caret range Bun recorded and never crosses a minor version.
+- **A collaborator grant records what GitHub confirmed, and inviting again renews it (#2926, #2934; ADR 0167).**
+  `POST /datasets/:id/invite` and the access-request approve route read GitHub back after asking it to invite, and record the grant only when GitHub shows an open invitation or a collaborator who can push; a refusal or an unreadable answer records nothing new.
+  An existing row no longer answers 409 "already has access": an expired invitation is deleted and a new one sent (`resent`), an open one is reported (`still_pending`, nothing sent), and only a collaborator GitHub already shows with push access is 409 (`already_accepted`).
+  Each answer carries `code`, `message` (the declared `collaborator.invite.*` sentence) and `github_state`; the success `message` is that sentence instead of "User 'x' invited to NAME", and the whole GitHub exchange is bounded at 12 seconds.
+  A grant whose recorded GitHub account id is nowhere on the repository, while the profile's handle names another account, is refused as `github_handle_changed` and sent nothing.
+  The repository reconcile run by uploads, publication, visibility changes and the fleet matches a writer with a recorded GitHub account id by that id only, so a renamed account is kept, and a writer removed by hand on GitHub is no longer re-added by those paths (#2928).
+- **Ending access cancels the open GitHub invitation too (#2933).**
+  Removing a collaborator, revoking an account and deleting one now delete the NEMAR-side grant and upload permission before asking GitHub anything, then remove the collaborator on GitHub and cancel any open invitation, which before outlived the removal and gave push when accepted.
+  What GitHub could not finish is recorded in `github_removals_owed` and worked by the daily `github-removals-owed` job.
+  The revoke and delete answers replace `failed_removals` with `owed: [{ repo, reason }]` (reasons `unavailable`, `budget`, `failed`); `nemar admin users revoke` prints the owed repositories with `still owed; the daily owed-removals job retries them, and so does revoking again:`.
+- **`nemar auth login` and `nemar auth signup` name the recovery ladder (#2973).**
+  After the URL and code they print once "If the sign-in page offers to send a code to an existing NEMAR account, accept it to finish linking your ORCID iD." followed by the key holder's hint, "On a machine where this account still has an API key, run \`nemar auth profile orcid link\`."
+  A device code that expired or was declined (`device_code_expired`, `device_code_denied`) adds those two lines and "This could not be finished here. Write to support@nemar.org from the account’s address and an admin will help."; other refusals print no ladder, and exit codes are unchanged.
+  `nemar auth login --help` and `nemar login --help` say how to add an ORCID sign-in to an account that already has an API key.
+- **The identity refusals name what works (#2915, #2970).**
+  None says "Sign in to that account instead" any more, since ORCID was often the only way to sign in.
+  `orcid_in_use` and `orcid_already_linked` now begin "That ORCID iD already belongs to a NEMAR account. If that account is yours, sign out and sign in with ORCID: NEMAR signs you in to it, or sends a code to that account's address on record to finish linking the iD."; `email_in_use` points to `nemar auth profile orcid link` on a machine where the account still has an API key, or to support@nemar.org from that address, and `github_in_use` to the account's Settings, or to support@nemar.org when the person cannot sign in to it (`IDENTITY_CONFLICT_MESSAGES` in `shared/contract/identity.ts`).
+- **`nemar admin users backfill-usernames` sends no mail (#2939, fixes #2315; ADR 0168).**
+  With or without `--apply` it assigns usernames and mails nobody, and no admin sweep selects accounts by a predicate and mails them (ADR 0168, "No admin sweep mails an account", partially superseding ADR 0042 on backfill mail).
+  `--apply` now reads "Write the usernames"; the response drops `verify_retries` and every `verify_*` count, and the `usernames_backfilled` audit row drops `verify_sent`.
+  A web account asks for a code from the dashboard and a CLI account re-requests its link with `nemar auth resend-verification`.
+- **nemar-floor and nemar-ica 1.0.0-b5 in the registry (#2945; nemarOrg/nemar-process#175, #177; ADR 0171, amending ADR 0152).**
+  The floor cleans line noise only at the dataset's one mains, decided by a survey of its recordings and by the declared `PowerLineFrequency` only when they cannot decide (the basis recorded as `line_basis` in every row and in the dataset record's mains block), only where a line stands and only in chunks with a detected peak, and undoes a round that does not lower the line by 1.0 dB; each recording states one of nine `line_step` words, a stretch flat in every channel is annotated instead of failing the recording, and the window step runs at the pipeline's defaults.
+  `nemar-ica` scales each component to a mixing column with a root mean square (RMS) of 1 before ICLabel, as EEGLAB does, so its four stored matrices, ICLabel's probabilities and its classes can differ from b4's while the decomposition, `variance_pct` and `mir_nats` do not.
+  1.0.0-b4 is retired with its checkpoint map; the recipe version fixture is the v0.1.10 image's `nemar-recipe version`, and no memory constant moves.
+  CI's nemar-process checkout, pinned to the commit before the b5 recipes during this release (#2937), reads `dev` again.
+  The owner repins `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.10 image right after the deploy; see this release's deploy note.
+
+### Fixed
+
+- **The S3 endpoint override is honored only outside production (#1987).**
+  `S3_ENDPOINT_URL` now reaches the data plane, the page bundle, manifest coverage and the Neurobagel writer only when `ENVIRONMENT` names a non-production environment; production, or an unset or unknown `ENVIRONMENT`, ignores it.
+  Production and staging set no `S3_ENDPOINT_URL`, so nothing deployed changes.
+- **The processing host no longer reads an overlong deploy tag as a small version (#2925).**
+  A version field above 2^63 wrapped, so a signed `deploy/v18446744073709551618.0.0` read as `2.0.0`, deployed, and refused every later tag as a downgrade.
+  Deploy and release tags now take at most nine digits per field, the bound the release workflow signs under; a longer tag is named in a warning and never deployed.
+- **A refused git-annex branch fails the upload's push step (#2917).**
+  `Main branch pushed, but the git-annex branch was not` now stops the upload with exit 1 and no stamp, so a re-run pushes the branch; a resumed upload checks that a branch an earlier run pushed is still on GitHub.
+- **A corrupt `config.json` is reported before any command runs (#2914).**
+  The two lines name the file, what is wrong with it, and how to move it aside; every command but `nemar doctor` and `nemar completion bash|zsh|fish` exits 1, and no command reports it as a network failure any more.
+- **A file that outlasts a credential lease is named (#2943).**
+  After two refusals with nothing delivered, the copy names the largest pending file with its size.
+  Only when the refusal came in the last tenth of the lease does it say the file outlasted the lease, with the lease length (`The upload credential expired during the copy twice in a row with no file delivered`).
+  An earlier refusal says how far into the lease it came, with the lease length (`refused 3 min into a 2 h lease`), and asks for the clock to be checked; credentials expired on arrival point to the clock, and a lease with no stated expiration is called of unknown length.
+  The credentials line states the lease (`Upload credentials received (expires in 2 h)`).
+- **A revoke whose IAM cleanup failed is recorded, not lost in a 500 (#2927, part of #1267).**
+  The cascade bound a status the `users` table refuses, so the revoke answered 500 after the keys were revoked and the IAM columns were nulled, and nothing kept the name of the IAM user still in AWS.
+  The status written is now always `revoked`, and an open `iam_cleanup_pending` record joins the same batch; the 207 body adds `iam_cleanup.reason` and `iam_cleanup.pending_id`, and `iam_revoked` is true only when no access key can remain (also for an account that never had an IAM user).
+  The owner-only delete writes the same record before the tombstone and answers `steps.iam_cleanup_pending_id`; no IAM response body or error text reaches a response, a log line or a record.
+- **A repeat revoke finishes an interrupted one (#2964, fixes #2929).**
+  When the batch that removes the account's dataset grants failed after `revoked` was committed, the route answered 500 and every later revoke was refused with 409, leaving the grants, the upload permissions and the GitHub access in place.
+  Revoking again now reruns those steps and answers 200 with `already_revoked: true`, `remained`, `removed`, `repos_removed` and `owed`; a failed grant batch answers 500 with the account shown as revoked and `left`, the counts still recorded.
+  The revocation email and the `user_revoked` audit row are written once per revocation, by whichever request writes the row first; every other request writes `user_revoke_finished`.
+- **Account-bound codes work only for the flow that issued them (#2962, fixes #2913).**
+  A verification code for an address the account had since moved away from was accepted by `POST /auth/email/change/verify` and moved the account back to it.
+  Codes now carry their purpose (`email_verify` or `email_change`), and each verify route looks up only its own; sign-in codes are unchanged.
+  A code issued before this release has no purpose and is refused as `code_expired`; the person asks for a new one.
+- **Usernames are encoded in every request path that carries one (#2963, #2972, fixes #2936, #2966).**
+  The access approve and deny calls and the admin approve, revoke, role, kind and keys calls put the typed name into the path unencoded, so `..` or a name with a slash addressed a different route; see the first section for what the commands now refuse.
+
 ## 0.10.72 - 2026-12-06
 
 **Deploy note.**

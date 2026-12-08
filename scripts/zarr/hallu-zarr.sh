@@ -315,7 +315,13 @@ TRUST_FILE="${ZARR_TRUST_FILE:-${HOME}/.config/nemar/zarr-deploy-allowed-signers
 # --test deploys `deploy-dev/` tags, under the same anchor and the same rules.
 DEPLOY_TAG_PREFIX="deploy"
 [[ -n "$TEST_PREPASS_SEEN" ]] && DEPLOY_TAG_PREFIX="deploy-dev"
-DEPLOY_TAG_RE="^${DEPLOY_TAG_PREFIX}/v([0-9]+)\.([0-9]+)\.([0-9]+)\$"
+# A field is at most nine digits, as sign-deploy-tag.sh signs them: bash arithmetic
+# wraps above 2^63, so a longer field would read as some other, lower version.
+# Leading zeros are accepted on purpose (10# makes them harmless), though the signer
+# refuses them: do not align the two.
+DEPLOY_TAG_RE="^${DEPLOY_TAG_PREFIX}/v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})\$"
+# Any digit count: only to name a tag DEPLOY_TAG_RE drops.
+DEPLOY_TAG_ANY_RE="^${DEPLOY_TAG_PREFIX}/v[0-9]+\.[0-9]+\.[0-9]+\$"
 # One line, `<tag> <tag object sha> <commit sha>`: the tag this node last deployed,
 # judged again by its object sha on every run. A tag below it is refused as a
 # downgrade.
@@ -855,7 +861,7 @@ deploy_check_tools() {
   DEPLOY_TOOLS_CHECKED=1
   local gv probe out
   gv="$(git --version 2>/dev/null)"
-  if ! [[ "$gv" =~ ([0-9]+)\.([0-9]+) ]] || version_lt "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0" "2.34.0"; then
+  if ! [[ "$gv" =~ ([0-9]{1,9})\.([0-9]{1,9}) ]] || version_lt "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0" "2.34.0"; then
     DEPLOY_TOOLS_PROBLEM="git 2.34 or later is required to verify SSH-signed tags (found: ${gv:-no git})"
     return 0
   fi
@@ -942,13 +948,22 @@ deploy_fetch() {
 }
 
 # The deploy tag names repo $1 knows of (held, quarantined, recorded), highest first.
+# A name with a version field of more than nine digits is left out, and named.
 deploy_tag_names() {
-  {
+  local names name msg
+  names="$({
     git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/tags/${DEPLOY_TAG_PREFIX}/" 2>/dev/null
     git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/${DEPLOY_TAG_PREFIX}-incoming/" 2>/dev/null |
       sed "s#^#${DEPLOY_TAG_PREFIX}/#"
     [[ -n "$RECORDED_TAG" ]] && echo "$RECORDED_TAG"
-  } | grep -E "$DEPLOY_TAG_RE" | sort -u | sort -rV
+  } | sort -u)"
+  while IFS= read -r name; do
+    [[ "$name" =~ $DEPLOY_TAG_ANY_RE && ! "$name" =~ $DEPLOY_TAG_RE ]] || continue
+    msg="${name} ignored: a version field of more than nine digits cannot be compared safely"
+    # --verify-deploy writes nothing a run reads (and may run before STATE_DIR exists).
+    if [[ -n "$VERIFY_DEPLOY" ]]; then echo "WARN: $msg" >&2; else warn "$msg"; fi
+  done <<<"$names"
+  grep -E "$DEPLOY_TAG_RE" <<<"$names" | sort -rV
 }
 
 # The object that stands for tag $2 in repo $1: the recorded object for the recorded
@@ -1315,7 +1330,7 @@ deploy_verified() {
   done
   if [[ -z "$CHOSEN_TAG" ]]; then
     err "FATAL: no ${DEPLOY_TAG_PREFIX}/vX.Y.Z tag verifies against $TRUST_FILE${RECORDED_TAG:+ at or above the deployed $RECORDED_TAG}. Refusing to convert (exit $EXIT_DEPLOY_UNVERIFIED); the queue is untouched."
-    err "The owner signs and pushes a deploy tag (see .rules/release-and-repull.md); $0 --verify-deploy shows what a run would deploy."
+    err "A deploy tag signed by a key in the anchor is needed: the release workflow signs one per release once configured, the owner otherwise (see .rules/release-and-repull.md); $0 --verify-deploy shows what a run would deploy."
     [[ -n "$bootstrap" ]] && safe_rm "$DRIVER_REPO"
     exit "$EXIT_DEPLOY_UNVERIFIED"
   fi
@@ -1347,14 +1362,15 @@ deploy_verified() {
 }
 
 # A release with no deploy tag yet is the normal state between auto-tag and the
-# owner's signature; say so on every run, so a node left behind is visible. A failed
+# signature (the release workflow's, or the owner's by hand); say so on every run,
+# so a node left behind is visible. A failed
 # ls-remote says nothing: freshness is a report, never a reason to stop. Staging
 # (--test) numbers its deploy-dev/ tags independently of releases, so it is skipped.
 deploy_freshness() {
   [[ -n "$TEST_PREPASS_SEEN" ]] && return 0
   local newest
   newest="$(git -C "$DRIVER_REPO" ls-remote --refs origin 'refs/tags/v*' 2>/dev/null | cut -f2 |
-    sed 's#^refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
+    sed 's#^refs/tags/##' | grep -E '^v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$' | sort -V | tail -n1)"
   [[ -n "$newest" ]] || return 0
   if version_lt "$(deploy_version "$DEPLOYED_TAG")" "${newest#v}"; then
     warn "${newest} released, no signed deploy tag; running ${DEPLOYED_TAG}"

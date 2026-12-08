@@ -915,10 +915,11 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture(scope="session")
 def deploy_keys(tmp_path_factory) -> dict[str, Path]:
-    """One key the anchor trusts and one it does not, made once per session."""
+    """One key the anchor trusts, one it does not, and a second signer (the release
+    workflow's key) that a test adds to the anchor itself; made once per session."""
     keys = tmp_path_factory.mktemp("deploy-keys")
     out = {}
-    for name in ("trusted", "unknown"):
+    for name in ("trusted", "unknown", "ci"):
         subprocess.run(
             ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(keys / name)],
             check=True,
@@ -2876,6 +2877,157 @@ def test_a_signed_newer_deploy_tag_deploys(deploy) -> None:
     assert "# a reviewed change" in deploy.uv_log.read_text()
 
 
+@pytest.mark.parametrize(
+    "absurd_name",
+    [
+        # Wraps to 1.0.0: below the record, so it would only be refused as a downgrade.
+        "deploy/v18446744073709551617.0.0",
+        # Wraps to 2.0.0: above the record, so it would deploy and block every later tag.
+        "deploy/v18446744073709551618.0.0",
+        # Ten digits: the first length past the bound.
+        "deploy/v1000000000.0.0",
+    ],
+)
+def test_a_signed_deploy_tag_with_an_overlong_field_never_deploys(
+    deploy, absurd_name: str
+) -> None:
+    """A version field of more than nine digits wraps in bash arithmetic, so the host
+    ignores such a tag (the release workflow never signs one), names it, and a later
+    ordinary tag still deploys."""
+    new = commit_marker(deploy.upstream, "# a reviewed change")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
+
+    absurd = commit_marker(deploy.upstream, "# an overlong version")
+    sign_tag(deploy.upstream, absurd_name, absurd, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == new
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
+    assert f"WARN: {absurd_name} ignored: a version field of more than nine digits" in proc.stderr
+
+    # --verify-deploy names it too, on stderr only: it writes nothing a run reads.
+    log = deploy.state_dir / ".nm-zarr.log"
+    log_before = log.read_bytes()
+    proc = deploy.run(args=["--verify-deploy"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"WARN: {absurd_name} ignored: a version field of more than nine digits" in proc.stderr
+    assert "No such file" not in proc.stderr
+    assert f"verdict: the next run deploys deploy/v1.1.0 {new}" in proc.stdout
+    assert log.read_bytes() == log_before
+
+    later = commit_marker(deploy.upstream, "# the next release")
+    sign_tag(deploy.upstream, "deploy/v1.2.0", later, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == later
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.2.0")
+
+
+def test_a_signed_deploy_tag_with_a_nine_digit_field_deploys(deploy) -> None:
+    """Nine digits is the bound itself, the largest field the release workflow signs."""
+    top = commit_marker(deploy.upstream, "# the largest signable version")
+    sign_tag(deploy.upstream, "deploy/v999999999.0.0", top, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == top
+    assert deploy.deployed.read_text() == deploy.record("deploy/v999999999.0.0")
+    assert "ignored: a version field" not in proc.stderr
+
+
+def test_a_second_signer_listed_in_the_anchor_deploys_and_an_unlisted_one_does_not(
+    deploy,
+) -> None:
+    """The anchor may list more than one signer (ADR "The release workflow signs the
+    processing host's deploy tag": the owner's key and the release workflow's). A tag
+    signed by either listed key deploys; listing a second key trusts no third one."""
+    ci_pub = deploy.keys["ci"].with_suffix(".pub").read_text().strip()
+    by_ci = commit_marker(deploy.upstream, "# signed by the release workflow")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", by_ci, deploy.keys["ci"])
+
+    # Not listed yet: the second key is a stranger's, and the host stays where it is.
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == deploy.first
+    named = [ln for ln in _error_lines(proc) if "deploy/v1.1.0" in ln]
+    assert len(named) == 1 and "rejected: unknown signer" in named[0], proc.stderr
+
+    # Listed the way sign-deploy-tag.sh lists it for its own check: limited to git
+    # signatures. Such a line is counted as a signer and verifies a tag.
+    with deploy.trust_file.open("a") as anchor:
+        anchor.write(f"# the release workflow's key\nnemar-cli-ci namespaces=\"git\" {ci_pub}\n")
+    out = deploy.run(args=["--verify-deploy"]).stdout
+    assert "signers: 2" in out
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == by_ci
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
+
+    # The owner's key still signs (a rollback, or a release CI did not sign)...
+    by_owner = commit_marker(deploy.upstream, "# signed by the owner")
+    sign_tag(deploy.upstream, "deploy/v1.2.0", by_owner, deploy.keys["trusted"])
+    # ...and a key in neither line is refused under the two-signer anchor.
+    attack = commit_marker(deploy.upstream)
+    sign_tag(deploy.upstream, "deploy/v2.0.0", attack, deploy.keys["unknown"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == by_owner
+    assert not clone_has(deploy.clone, MARKER)
+    named = [ln for ln in _error_lines(proc) if "deploy/v2.0.0" in ln]
+    assert len(named) == 1 and "rejected: unknown signer" in named[0], proc.stderr
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.2.0")
+
+
+def test_a_refused_tag_the_host_never_held_can_be_replaced_on_origin(deploy) -> None:
+    """A tag the host refused was never held and never recorded, so the same name
+    signed again by a listed key is a first sight of it, not a `rewritten` tag. This
+    is how a tag pushed by a signer the anchor does not list is cleared: delete it on
+    origin, sign the name by hand."""
+    new = commit_marker(deploy.upstream, "# a release")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["ci"])  # not in the anchor
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == deploy.first
+    assert "rejected: unknown signer" in proc.stderr
+    assert _git(deploy.clone, "tag", "-l", "deploy/v1.1.0") == ""  # never held
+
+    _git(deploy.upstream, "tag", "-d", "deploy/v1.1.0")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == new
+    assert "rewritten" not in proc.stderr, proc.stderr
+    assert [ln for ln in _error_lines(proc) if "rejected" in ln] == [], proc.stderr
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
+
+
+def test_removing_a_signer_from_the_anchor_stops_a_host_deployed_on_its_tag(deploy) -> None:
+    """Revocation is the owner's, on the host: the deployed tag is judged again on
+    every run, so a host on a tag whose signer left the anchor refuses to convert
+    until a higher tag signed by a listed key exists."""
+    owner_line = deploy.trust_file.read_text()
+    ci_pub = deploy.keys["ci"].with_suffix(".pub").read_text().strip()
+    deploy.trust_file.write_text(owner_line + f"nemar-cli-ci {ci_pub}\n")
+    by_ci = commit_marker(deploy.upstream, "# signed by the release workflow")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", by_ci, deploy.keys["ci"])
+    assert deploy.run().returncode == 0
+    assert deploy.head() == by_ci
+
+    deploy.trust_file.write_text(owner_line)
+    calls = list(deploy.qpy_calls())
+    proc = deploy.run(extra_env={"QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 77, proc.stdout + proc.stderr
+    assert deploy.qpy_calls() == calls  # the queue is untouched
+
+    by_owner = commit_marker(deploy.upstream, "# signed by the owner")
+    sign_tag(deploy.upstream, "deploy/v1.2.0", by_owner, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == by_owner
+
+
 def test_a_merged_commit_without_a_signed_tag_never_reaches_the_host(deploy) -> None:
     """The attack #1379 names: a commit lands on main (a compromised account, an
     admin bypass, a review miss) touching the driver, this script and the pins.
@@ -3266,6 +3418,25 @@ def test_a_release_without_a_deploy_tag_is_named_on_every_run(deploy) -> None:
     proc = deploy.run()
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "WARN: v5.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
+
+
+@pytest.mark.parametrize("overlong", ["v18446744073709551617.0.0", "v1000000000.0.0"])
+def test_an_overlong_release_field_does_not_hide_a_release_without_a_deploy_tag(
+    deploy, overlong: str
+) -> None:
+    unsigned_tag(deploy.upstream, "v5.0.0", deploy.first)
+    unsigned_tag(deploy.upstream, overlong, deploy.first)
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "WARN: v5.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
+    assert f"{overlong} released" not in proc.stderr
+
+
+def test_a_nine_digit_release_without_a_deploy_tag_is_named(deploy) -> None:
+    unsigned_tag(deploy.upstream, "v999999999.0.0", deploy.first)
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "WARN: v999999999.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
 
 
 OLD_SSH_KEYGEN = """#!/bin/sh

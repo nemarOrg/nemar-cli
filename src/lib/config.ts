@@ -16,9 +16,9 @@
  * }
  */
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import Conf from "conf";
 import { z } from "zod";
 import type { GapFieldsStayOptional } from "../../shared/contract/profile-gaps.js";
@@ -269,11 +269,35 @@ interface StoreSchema {
  * Only runs once: if old config exists and new config does not.
  */
 function migrateConfigPath(targetDir: string): void {
-  // Skip migration when using a custom config dir (e.g., tests)
-  if (process.env.NEMAR_CONFIG_DIR) return;
-
   const newConfigFile = join(targetDir, "config.json");
-  if (existsSync(newConfigFile)) return;
+  for (const oldPath of oldLocationConfigFiles(targetDir)) {
+    // A file the store cannot use is not copied: it would only become a broken file at the new
+    // path. It is reported under its own path, and both locations stay as they are.
+    assertOldLocationFileUsable(oldPath);
+    try {
+      mkdirSync(targetDir, { recursive: true });
+      copyFileSync(oldPath, newConfigFile);
+      console.error(
+        `[nemar] Config migrated from ${oldPath} to ${newConfigFile}\n[nemar] You can safely remove the old file.`,
+      );
+      return;
+    } catch (err) {
+      console.error(
+        `[nemar] Failed to migrate config from ${oldPath}:`,
+        err,
+        `\n[nemar] You can manually copy ${oldPath} to ${newConfigFile}`,
+      );
+    }
+  }
+}
+
+/**
+ * The old-location config files {@link migrateConfigPath} would copy from, in its order: none
+ * under a custom config dir (tests) or once the new file exists.
+ */
+function oldLocationConfigFiles(targetDir: string): string[] {
+  if (process.env.NEMAR_CONFIG_DIR) return [];
+  if (existsSync(join(targetDir, "config.json"))) return [];
 
   const oldPaths: string[] = [];
   if (process.platform === "darwin") {
@@ -285,32 +309,30 @@ function migrateConfigPath(targetDir: string): void {
   }
   // Linux default (also check on macOS in case XDG was used)
   oldPaths.push(join(homedir(), ".config", "nemar-nodejs", "config.json"));
-
-  for (const oldPath of oldPaths) {
-    if (existsSync(oldPath)) {
-      try {
-        mkdirSync(targetDir, { recursive: true });
-        copyFileSync(oldPath, newConfigFile);
-        console.error(
-          `[nemar] Config migrated from ${oldPath} to ${newConfigFile}\n[nemar] You can safely remove the old file.`,
-        );
-        return;
-      } catch (err) {
-        console.error(
-          `[nemar] Failed to migrate config from ${oldPath}:`,
-          err,
-          `\n[nemar] You can manually copy ${oldPath} to ${newConfigFile}`,
-        );
-      }
-    }
-  }
+  return oldPaths.filter((oldPath) => existsSync(oldPath));
 }
 
 /**
- * The account config file exists but is not valid JSON (a truncated write, a
- * hand edit). The message names the file and the recovery; the file itself is
- * never touched, because it may hold the only copy of the user's account
- * entries (#2143).
+ * Throw {@link ConfigCorruptError}, naming `oldPath`, when that file cannot be used, by the
+ * store's full rule ({@link openStore}): a file that is valid JSON and still unusable (`[]`, a
+ * field of the wrong type) would otherwise be copied, be refused at the new path, and be copied
+ * again once the user moved the new file aside as told. Every old location is named
+ * config.json, so opening its directory opens that file; `oldPath` exists (the caller's list
+ * holds existing files only), and opening an existing file writes nothing.
+ */
+function assertOldLocationFileUsable(oldPath: string): void {
+  openStore(dirname(oldPath));
+}
+
+/** Why a config file cannot be used; each has its own first sentence in {@link ConfigCorruptError}. */
+export type ConfigCorruptReason = "not-json" | "not-object" | "schema" | "unreadable";
+
+/**
+ * The account config file exists and cannot be used: it is not valid JSON (a truncated write, a
+ * hand edit), it holds JSON that is not an object, a field in it has the wrong type, or the file
+ * cannot be read at all (its permissions, a directory at its path). The message names the file,
+ * the reason and the recovery; the file itself is never touched, because it may hold the only
+ * copy of the user's account entries (#2143).
  *
  * This is a user-state problem with its own instructions, not a defect to file, so the
  * top-level handler (src/index.ts) marks the exit as reported when it escapes. The library
@@ -319,18 +341,57 @@ function migrateConfigPath(targetDir: string): void {
  */
 export class ConfigCorruptError extends Error {
   readonly path: string;
+  readonly reason: ConfigCorruptReason;
 
-  constructor(path: string, cause: unknown) {
-    super(
-      [
-        `The NEMAR config file is not valid JSON: ${path}`,
-        `The file was left as it is. Move it aside (for example mv "${path}" "${path}.bak") and run "nemar auth login" again; the moved file keeps your old account entries.`,
-      ].join("\n"),
-      { cause },
-    );
+  /** `detail` is the store's own account of a wrong field, or the system's error code. */
+  constructor(path: string, cause: unknown, reason: ConfigCorruptReason = "not-json", detail = "") {
+    const note = detail ? ` (${detail})` : "";
+    const first = {
+      "not-json": `The NEMAR config file is not valid JSON: ${path}`,
+      "not-object": `The NEMAR config file does not hold a JSON object: ${path}`,
+      schema: `The NEMAR config file holds a field of the wrong type${note}: ${path}`,
+      unreadable: `The NEMAR config file cannot be read${note}: ${path}`,
+    }[reason];
+    const moveAside = `Move it aside (for example mv "${path}" "${path}.bak") and run "nemar auth login" again`;
+    const second =
+      reason === "unreadable"
+        ? `It was left as it is. Make it a file your user can read, or ${moveAside.replace("Move", "move")}.`
+        : `The file was left as it is. ${moveAside}; the moved file keeps your old account entries.`;
+    super([first, second].join("\n"), { cause });
     this.name = "ConfigCorruptError";
     this.path = path;
+    this.reason = reason;
   }
+}
+
+/**
+ * Throw {@link ConfigCorruptError} when the config file the store would open cannot be used;
+ * return otherwise, a missing file and a missing directory included.
+ *
+ * The CLI calls it once, before any command's action (the root `preAction` hook in src/index.ts),
+ * so a command that catches broadly cannot relabel a broken file as a network failure (#2607).
+ *
+ * What it catches, all through {@link openStore}, which is also how {@link getStore} opens the
+ * file, so the two cannot disagree:
+ * - text that is not JSON (empty, whitespace, a byte-order mark, a cut-off or over-long file);
+ * - JSON that is not an object (`[]`, `null`, a string, a number);
+ * - a field whose type the store's schema refuses;
+ * - a file that exists and cannot be read (no permission, a directory at the path).
+ * And, where the store would first copy a file from the old location: the same four cases in
+ * that old-location file, named under its own path, which {@link migrateConfigPath} refuses to copy.
+ *
+ * What it leaves to the store: nothing about the file's content. What it does not do is what the
+ * store does AFTER opening: it creates no directory (it returns before opening when the file is
+ * absent), changes no file mode, copies nothing from the old location and runs no migration.
+ */
+export function assertConfigFileUsable(): void {
+  const dir = getConfigDir();
+  if (!existsSync(join(dir, "config.json"))) {
+    const oldPath = oldLocationConfigFiles(dir)[0];
+    if (oldPath) assertOldLocationFileUsable(oldPath);
+    return;
+  }
+  openStore(dir);
 }
 
 /**
@@ -343,14 +404,16 @@ let cachedStore: Conf<StoreSchema> | null = null;
 let cachedStoreDir: string | null = null;
 const migrationsRunForDirs = new Set<string>();
 
-function getStore(): Conf<StoreSchema> {
-  const dir = getConfigDir();
-  if (cachedStore && cachedStoreDir === dir) return cachedStore;
-
-  migrateConfigPath(dir);
-
+/**
+ * Open the config file in `dir` as a store, or throw {@link ConfigCorruptError} when the file is
+ * there and cannot be used. This is the ONE place a broken file is told from any other failure;
+ * {@link getStore} and {@link assertConfigFileUsable} both go through it. Opening writes nothing
+ * when the file exists; when it does not, conf creates the directory.
+ */
+function openStore(dir: string): Conf<StoreSchema> {
+  const path = join(dir, "config.json");
   try {
-    cachedStore = new Conf<StoreSchema>({
+    return new Conf<StoreSchema>({
       projectName: "nemar",
       // The config holds a live API key (epic #1272 phase 3): conf 13 honors
       // this regardless of umask, writing through `atomically` (secureConfigFile
@@ -376,11 +439,31 @@ function getStore(): Conf<StoreSchema> {
       cwd: dir,
     });
   } catch (err) {
-    if (err instanceof SyntaxError) {
-      throw new ConfigCorruptError(join(dir, "config.json"), err);
+    if (err instanceof SyntaxError) throw new ConfigCorruptError(path, err);
+    if (err instanceof Error && err.message.startsWith(SCHEMA_VIOLATION)) {
+      // conf lists each refused field as "`name` must be string"; the whole value has no name.
+      const detail = err.message.slice(SCHEMA_VIOLATION.length);
+      if (detail.startsWith("`` ")) throw new ConfigCorruptError(path, err, "not-object");
+      throw new ConfigCorruptError(path, err, "schema", detail.replaceAll("`", ""));
+    }
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "EACCES" || code === "EPERM" || code === "EISDIR") {
+      throw new ConfigCorruptError(path, err, "unreadable", code);
     }
     throw err;
   }
+}
+
+/** How conf 13 starts the message of a file that fails the schema (its `_validate`). */
+const SCHEMA_VIOLATION = "Config schema violation: ";
+
+function getStore(): Conf<StoreSchema> {
+  const dir = getConfigDir();
+  if (cachedStore && cachedStoreDir === dir) return cachedStore;
+
+  migrateConfigPath(dir);
+
+  cachedStore = openStore(dir);
   cachedStoreDir = dir;
 
   // Run structural migrations once per dir. Re-entrancy is gated by the

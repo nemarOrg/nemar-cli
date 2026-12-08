@@ -17,12 +17,13 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { OPEN_RESERVATIONS_SQL, UNVERIFIED_ROWS_SQL } from "../src/services/compute-hold-reaper";
 import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0134_compute_partner.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
@@ -70,31 +71,43 @@ function sqliteEngine(): { engine: Engine; before: Database } {
 }
 
 const ENGINES: Engine[] = [];
-let mf: Miniflare;
+let d1: D1Database;
 let seq = 0;
 
-beforeAll(async () => {
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      const d1 = await mf.getD1Database("DB");
+      await applyMigrations(d1, BEFORE);
+      await d1
+        .prepare(
+          `INSERT INTO compute_jobs (id, source, kind, app_id, app_version, spec_digest, partition, pool,
+             nodes, cores_per_node, minutes) VALUES ('job_00000000000000000000aaaa', 'partner', 'batch', 'a',
+             '1', '${HASH}', 'shared', 'cpu', 1, 1, 1)`,
+        )
+        .run();
+      await applyMigrations(d1, [FILE]);
+      await applyMigrations(
+        d1,
+        migrationFiles().filter((n) => n > FILE),
+      );
+      return { mf, d1 };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ d1 }) => selectOne(d1),
+});
+
+beforeAll(() => {
   ENGINES.push(sqliteEngine().engine);
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, BEFORE);
-  await d1
-    .prepare(
-      `INSERT INTO compute_jobs (id, source, kind, app_id, app_version, spec_digest, partition, pool,
-         nodes, cores_per_node, minutes) VALUES ('job_00000000000000000000aaaa', 'partner', 'batch', 'a',
-         '1', '${HASH}', 'shared', 'cpu', 1, 1, 1)`,
-    )
-    .run();
-  await applyMigrations(d1, [FILE]);
-  await applyMigrations(
-    d1,
-    migrationFiles().filter((n) => n > FILE),
-  );
   ENGINES.push({
     name: "Miniflare D1",
     async run(sql, ...binds) {
@@ -117,10 +130,10 @@ beforeAll(async () => {
       ).results;
     },
   });
-}, 60_000);
+});
 
-afterAll(async () => {
-  await mf?.dispose();
+beforeEach(() => {
+  d1 = kept.current.d1;
 });
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {

@@ -18,6 +18,7 @@ import {
   publishingStanding,
 } from "../../../shared/publication-steps.js";
 
+import { cliUpdateCommand } from "../../../shared/cli-update.js";
 import {
   APPROVAL_CLOSED_DURING_RUN_MESSAGE,
   DECISION_WITH_DISPATCH_TOKEN_MESSAGE,
@@ -1025,7 +1026,7 @@ async function stepRepoPublic(c: ApproveStepContext): Promise<RespondOutcome | u
         console.error(`Repo-spec enforcement failed for ${datasetId} (non-fatal):`, specError);
       }
       // Mirror reconcile removals into D1 (own try/catch; flags a divergence).
-      await mirrorReconcileRemovals(db, datasetId, publishSpec?.reconcile?.removed);
+      await mirrorReconcileRemovals(db, datasetId, publishSpec?.reconcile);
 
       await updateProgress("repo_public");
     } catch (err) {
@@ -2903,8 +2904,7 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
     return c.json(
       {
         error: "Outdated nemar-cli; please upgrade to >=0.8.5 for S3 lock streaming",
-        message:
-          "This server uses S3 ListObjectsV2 continuation tokens for s3_lock. Upgrade with `bun add -g @nemarOrg/nemar-cli@latest` and re-run.",
+        message: `This server uses S3 ListObjectsV2 continuation tokens for s3_lock. Upgrade with \`${cliUpdateCommand("bun")}\` and re-run.`,
       },
       // 426 Upgrade Required signals a strictly-non-retryable client problem
       // so the CLI's transient-error retry classifier won't mask it.

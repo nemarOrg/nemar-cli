@@ -1093,6 +1093,100 @@ describe("device flow reached through a brand-new ORCID sign-in", () => {
 });
 
 // --------------------------------------------------------------------------
+// the claim path: an existing account recovered by the iD it lists (#2691)
+// --------------------------------------------------------------------------
+
+describe("device flow reached through the claim of an existing account", () => {
+  test("a listed, unproven iD completes the claim and the device grant, and the key is the account's", async () => {
+    // The ADR "An existing account is recovered by proving the iD it lists": the browser half of
+    // `nemar auth login` signs in with ORCID, lands on the claim page instead of the sign-up, proves
+    // the inbox, and follows `next` back to the confirm page. The key the CLI collects belongs to
+    // the account that listed the iD, not to a new one.
+    const iD = await orcid.mintUser({ given: "Claim", family: "Device" });
+    db.run(
+      `INSERT INTO users (email, status, role, signup_source, email_verified, account_kind, orcid, orcid_verified)
+       VALUES ('device-claim@nemar.test', 'approved', 'member', 'cli', 1, 'person', ?, 0)`,
+      [iD],
+    );
+    const accountId = db
+      .query<{ id: number }, []>("SELECT id FROM users WHERE email = 'device-claim@nemar.test'")
+      .get()?.id as number;
+    const usersBefore = (db.query("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n;
+
+    const { deviceCode, userCode } = await startCode("claim-laptop");
+    const next = `/cli/authorize?code=${userCode}`;
+
+    const started = await app.request(
+      `${APP}/auth/orcid/start?next=${encodeURIComponent(next)}`,
+      {},
+      env(),
+    );
+    const csrf = new URL(started.headers.get("Location") as string).searchParams.get("state");
+    const stateCookie = started.headers
+      .getSetCookie()
+      .map((ck) => ck.split(";")[0] as string)
+      .find((ck) => ck.startsWith(`${STATE_COOKIE_NAME}=`));
+    if (!csrf || !stateCookie) throw new Error("start did not arm a state cookie");
+
+    const callbackRes = await app.request(
+      `${APP}/auth/orcid/callback?state=${csrf}&code=${await orcid.code(iD)}`,
+      { headers: { Cookie: stateCookie } },
+      env(),
+    );
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get("Location")).toBe(
+      `${APP}/auth/orcid/claim?next=${encodeURIComponent(next)}`,
+    );
+    const pendingCookie = callbackRes.headers
+      .getSetCookie()
+      .map((ck) => ck.split(";")[0] as string)
+      .find((ck) => ck.startsWith(`${PENDING_COOKIE_NAME}=`));
+    if (!pendingCookie) throw new Error("callback did not set the claim cookie");
+
+    const requestRes = await app.request(
+      `${APP}/auth/orcid/claim/request`,
+      { method: "POST", headers: { Origin: ORIGIN, Cookie: pendingCookie } },
+      env(),
+    );
+    expect(requestRes.status).toBe(200);
+    const sent = (await requestRes.json()) as { dev_code?: string };
+    if (!sent.dev_code) throw new Error("claim request echoed no code");
+
+    const verifyRes = await app.request(
+      `${APP}/auth/orcid/claim/verify`,
+      {
+        method: "POST",
+        headers: { Origin: ORIGIN, "content-type": "application/json", Cookie: pendingCookie },
+        body: JSON.stringify({ code: sent.dev_code }),
+      },
+      env(),
+    );
+    expect(verifyRes.status).toBe(200);
+    expect(((await verifyRes.json()) as { next: string }).next).toBe(next);
+    const sessionCookie = verifyRes.headers
+      .getSetCookie()
+      .map((ck) => ck.split(";")[0] as string)
+      .find((ck) => ck.startsWith("nemar_session="));
+    if (!sessionCookie) throw new Error("claim verify did not set a session cookie");
+
+    expect((await confirm(userCode, sessionCookie)).status).toBe(200);
+    const tokenRes = await pollToken(deviceCode);
+    expect(tokenRes.status).toBe(200);
+    expect(((await tokenRes.json()) as { user: { email: string } }).user.email).toBe(
+      "device-claim@nemar.test",
+    );
+    const owners = db
+      .query<{ user_id: number }, []>("SELECT user_id FROM tokens WHERE revoked_at IS NULL")
+      .all()
+      .map((r) => r.user_id);
+    expect(owners).toEqual([accountId]);
+    expect((db.query("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n).toBe(
+      usersBefore,
+    );
+  });
+});
+
+// --------------------------------------------------------------------------
 // contract compliance: every response shape matches its published schema
 // --------------------------------------------------------------------------
 

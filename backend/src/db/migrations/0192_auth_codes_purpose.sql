@@ -1,0 +1,21 @@
+-- Bind each account-bound code to the flow that issued it (#2913).
+--
+-- Since 0066 an account-bound code (user_id set) is looked up by (email, user_id) alone, and two
+-- flows write one: the email change (POST /auth/email/change/request, a code for the address the
+-- account wants to move to) and the email verification (POST /auth/email/verify/request, a code
+-- for the account's own address). Nothing told the two apart, so a verification code for address A
+-- stayed a valid change code to A once the account had moved to B: POST /auth/email/change/verify
+-- with that code moved the account back to A, although no change to A was ever requested.
+--
+-- purpose  'email_verify'  issued by /auth/email/verify/request, or with an ORCID sign-up;
+--                          redeemed only by /auth/email/verify.
+--          'email_change'  issued by /auth/email/change/request;
+--                          redeemed only by /auth/email/change/verify.
+--          NULL            a sign-in code (user_id NULL, unchanged), or an account-bound code
+--                          written before this migration. Both account-bound lookups match on
+--                          purpose, so such a code is refused by both; it expires within 10 minutes
+--                          of being issued, and the user requests a new one.
+--
+-- Additive and nullable: no rebuild, existing rows unaffected. The CHECK passes for the existing
+-- NULLs and refuses a misspelled purpose at the INSERT.
+ALTER TABLE auth_codes ADD COLUMN purpose TEXT CHECK (purpose IN ('email_verify', 'email_change'));

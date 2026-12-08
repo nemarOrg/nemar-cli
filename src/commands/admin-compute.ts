@@ -267,7 +267,7 @@ policyCommand
   .addHelpText("after", POLICY_SHOW_HELP)
   .action(async (o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     try {
       const res = await getComputePolicy();
       if (json) console.log(JSON.stringify(res, null, 2));
@@ -291,7 +291,7 @@ policyCommand
   .action(
     async (o: { file?: string; note?: string; forcePartnerOff?: boolean; json?: boolean }) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (o.file === undefined) {
         failMessage("--file <path> names the policy to write.", { json, answered: true });
         return;
@@ -448,7 +448,7 @@ poolCommand
       json?: boolean;
     }) => {
       const json = o.json === true;
-      if (!requireSignedIn(json)) return;
+      if (!requireSignedIn()) return;
       if (o.account !== undefined && o.platform) {
         failMessage("Use one of --account and --platform.", { json, answered: true });
         return;
@@ -528,7 +528,7 @@ poolCommand
   .addHelpText("after", POOL_GRANT_HELP)
   .action(async (amountText: string, o: WriteOptions) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const holder = holderArg(o, json);
     if (!holder) return;
     const pool = poolArg(o.pool, json);
@@ -563,7 +563,7 @@ poolCommand
   .addHelpText("after", POOL_ADJUST_HELP)
   .action(async (amountText: string, o: WriteOptions) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     const holder = holderArg(o, json);
     if (!holder) return;
     const pool = poolArg(o.pool, json);
@@ -725,7 +725,7 @@ const statusCommand = new Command("status")
   .addHelpText("after", STATUS_HELP)
   .action(async (o: { json?: boolean }) => {
     const json = o.json === true;
-    if (!requireSignedIn(json)) return;
+    if (!requireSignedIn()) return;
     try {
       const res = await getComputeStatus();
       if (json) console.log(JSON.stringify(res, null, 2));

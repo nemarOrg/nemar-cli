@@ -407,26 +407,6 @@ export const backfillUsernameOutcomeSchema = z.enum([
 export type BackfillUsernameOutcome = z.infer<typeof backfillUsernameOutcomeSchema>;
 
 /**
- * What happened to the one verify-your-email message an `--apply` run sends to
- * a row it just gave a username to (ADR 0042, #1253).
- *
- * `skipped_fence` is not a failure: outside production `issueEmailVerificationCode`
- * refuses any address that is not a synthetic test target and writes nothing at
- * all (AGENTS.md — the dev D1 holds ~609 real addresses behind a live Resend
- * key). Reporting it as `failed` would send an operator hunting a bug in the
- * one behaviour that is protecting real people.
- */
-export const backfillVerifyOutcomeSchema = z.enum([
-  "sent",
-  "already_verified",
-  "skipped_fence",
-  "rate_limited",
-  "failed",
-  "not_attempted",
-]);
-export type BackfillVerifyOutcome = z.infer<typeof backfillVerifyOutcomeSchema>;
-
-/**
  * `GET /auth/profile/username-suggestion` (ADR 0042, #1253).
  *
  * `suggestion` is null for both non-"name" cases, and they are kept apart

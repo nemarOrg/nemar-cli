@@ -642,30 +642,34 @@ describe("what a run refuses, before it writes anything", () => {
     await nothingWritten(env);
   });
 
-  test("the service account missing, of the wrong kind, unapproved or deleted is pipelines_account_missing", async () => {
-    for (const make of [
-      async (e: Bindings) => {
-        await seedUser(e.DB, { username: "someone-else" });
-      },
-      async (e: Bindings) => {
-        await seedPipelinesAccount(e, { kind: "person" });
-      },
-      async (e: Bindings) => {
-        await seedPipelinesAccount(e, { status: "pending" });
-      },
-      async (e: Bindings) => {
-        await seedPipelinesAccount(e, { deleted: true });
-      },
-    ]) {
-      await fx.reset();
-      const env = fx.env();
-      await make(env);
-      await fundPipelines(env);
-      await seedEegDataset(env, "nm000104");
-      expect(await run(env)).toMatchObject({ ok: false, code: "pipelines_account_missing" });
-      await nothingWritten(env);
-    }
-  });
+  test(
+    "the service account missing, of the wrong kind, unapproved or deleted is pipelines_account_missing",
+    async () => {
+      for (const make of [
+        async (e: Bindings) => {
+          await seedUser(e.DB, { username: "someone-else" });
+        },
+        async (e: Bindings) => {
+          await seedPipelinesAccount(e, { kind: "person" });
+        },
+        async (e: Bindings) => {
+          await seedPipelinesAccount(e, { status: "pending" });
+        },
+        async (e: Bindings) => {
+          await seedPipelinesAccount(e, { deleted: true });
+        },
+      ]) {
+        await fx.reset();
+        const env = fx.env();
+        await make(env);
+        await fundPipelines(env);
+        await seedEegDataset(env, "nm000104");
+        expect(await run(env)).toMatchObject({ ok: false, code: "pipelines_account_missing" });
+        await nothingWritten(env);
+      }
+    },
+    COMPUTE_RESET_BUDGET_MS,
+  );
 
   test("the account name is the Tapis owner's literal", () => {
     expect(PIPELINES_ACCOUNT_USERNAME).toBe("nemar-pipelines");
@@ -807,22 +811,26 @@ describe("the stamp follows its job to the end", () => {
     expect((await getStamp(env.DB, stampId))?.refusal_code).toBe("outputs_missing");
   });
 
-  test("a record that is not JSON, not the recipe's shape, or another recipe's fails the stamp", async () => {
-    for (const [text, word] of [
-      ["not json{", "record_unreadable"],
-      [JSON.stringify({ extensions: {} }), "record_unreadable"],
-      [recipeRecord({ recipe: { id: "nemar-ica", version: "1.0.0" } }), "record_mismatch"],
-    ] as const) {
-      await fx.reset();
-      const { env, jobId, stampId } = await dispatched();
-      await finishAtTapis(fx, env, jobId, { outputs: floorOutputs(text) });
-      await syncPipelineStamps(env);
-      expect([text.slice(0, 20), (await getStamp(env.DB, stampId))?.refusal_code]).toEqual([
-        text.slice(0, 20),
-        word,
-      ]);
-    }
-  });
+  test(
+    "a record that is not JSON, not the recipe's shape, or another recipe's fails the stamp",
+    async () => {
+      for (const [text, word] of [
+        ["not json{", "record_unreadable"],
+        [JSON.stringify({ extensions: {} }), "record_unreadable"],
+        [recipeRecord({ recipe: { id: "nemar-ica", version: "1.0.0" } }), "record_mismatch"],
+      ] as const) {
+        await fx.reset();
+        const { env, jobId, stampId } = await dispatched();
+        await finishAtTapis(fx, env, jobId, { outputs: floorOutputs(text) });
+        await syncPipelineStamps(env);
+        expect([text.slice(0, 20), (await getStamp(env.DB, stampId))?.refusal_code]).toEqual([
+          text.slice(0, 20),
+          word,
+        ]);
+      }
+    },
+    COMPUTE_RESET_BUDGET_MS,
+  );
 
   test("an engine string over the stamp's 64 characters ends the stamp failed (record_unreadable), not open for ever", async () => {
     const { env, jobId, stampId } = await dispatched();

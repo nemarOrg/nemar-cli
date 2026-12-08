@@ -20,12 +20,13 @@ import {
 import { addCi } from "../api/admin.js";
 import type { NemarMetadataPayload } from "../api/datasets.js";
 import { ApiError, errorDetail } from "../api/errors.js";
-import { printStepFailure } from "../cli-output.js";
+import { printAnnexBranchRefused, printStepFailure } from "../cli-output.js";
 import { updateLastUpload } from "../dataset-config.js";
 import { displayNames } from "../display-name.js";
 import { type SkipContentCheckEntry, pushToGitHub, saveDataset } from "../git-annex/clone-push.js";
 import { shouldAnnex } from "../git-annex/policy.js";
 import type { ExpectedRemotes } from "../git-annex/remote-verify.js";
+import { runCommand } from "../git-annex/run-command.js";
 import {
   type UploadProgress,
   clearStepCompleted,
@@ -291,7 +292,49 @@ export async function saveDatasetStep(
 }
 
 /**
- * Step 12: Push metadata to GitHub (gated; partial-success warns).
+ * Whether the git-annex branch this repository holds is on `origin`, read from the local
+ * remote-tracking ref with no network: `pushed` only when `refs/remotes/origin/git-annex` exists
+ * and contains the local `git-annex` branch. A push that succeeds leaves the tracking ref there
+ * (`pushToGitHub` advances it itself), so a clean upload reads `pushed` afterwards.
+ *
+ * A git command that fails for any other reason is `error`, never `pushed`: the caller fails
+ * the step on it.
+ */
+async function readBackAnnexBranchPush(
+  path: string,
+): Promise<{ state: "pushed" | "not-pushed" } | { state: "error"; error: string }> {
+  const local = "refs/heads/git-annex";
+  const tracking = "refs/remotes/origin/git-annex";
+  const failure = (what: string, res: { exitCode: number; stderr: string }) => ({
+    state: "error" as const,
+    error: `${what} failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`,
+  });
+  for (const ref of [local, tracking]) {
+    // Exit 1 is "no such ref, or one whose file git cannot parse"; either way nothing confirms
+    // the push. Any other exit that is not 0 (a ref naming a missing object, say) is an error.
+    const exists = await runCommand(["git", "show-ref", "--verify", "--quiet", ref], {
+      cwd: path,
+    });
+    if (exists.exitCode === 1) return { state: "not-pushed" };
+    if (exists.exitCode !== 0) return failure(`git show-ref ${ref}`, exists);
+  }
+  const contained = await runCommand(["git", "merge-base", "--is-ancestor", local, tracking], {
+    cwd: path,
+  });
+  if (contained.exitCode === 0) return { state: "pushed" };
+  if (contained.exitCode === 1) return { state: "not-pushed" };
+  return failure("git merge-base --is-ancestor", contained);
+}
+
+/**
+ * Step 12: Push metadata to GitHub (gated). The step is done only when `main` AND the git-annex
+ * branch are on GitHub: the objects are in S3 and `main` holds the pointers, but only the
+ * git-annex branch says where the objects are, so without it no clone can get the data.
+ *
+ * `pushToGitHub` reports "main pushed, git-annex branch refused" as `success` with a `warning`.
+ * Here that is a failure of the step: nothing is stamped, and a re-run pushes the branch. A
+ * recorded `github_push` stamp is trusted only after {@link readBackAnnexBranchPush} confirms it,
+ * which also repairs a progress file an older CLI stamped after that warning.
  *
  * The push vouches for an unverified special remote (git-annex 10.20261113 and later, #2675) only
  * when it is in `expectedRemotes`, the `nemar-s3` the S3 step configured in this invocation from
@@ -304,6 +347,34 @@ export async function pushMetadata(
   progress: UploadProgress,
   expectedRemotes: ExpectedRemotes = {},
 ): Promise<Step> {
+  if (isStepCompleted(progress, "github_push")) {
+    const readBack = await readBackAnnexBranchPush(absolutePath);
+    if (readBack.state === "error") {
+      const spinner = ora("Checking the earlier push to GitHub...").start();
+      printStepFailure(
+        spinner,
+        "Could not confirm that the git-annex branch was pushed",
+        readBack.error,
+      );
+      console.log();
+      console.log(chalk.yellow("Re-run the same command to resume from this step."));
+      console.log(
+        chalk.yellow(
+          "If this repeats, run `git update-ref -d refs/remotes/origin/git-annex` in the dataset directory and re-run.",
+        ),
+      );
+      return FAIL;
+    }
+    if (readBack.state === "not-pushed") {
+      console.log(
+        chalk.yellow(
+          "  The git-annex branch here has changes that are not on GitHub; pushing it now.",
+        ),
+      );
+      clearStepCompleted(progress, "github_push");
+    }
+  }
+
   if (!isStepCompleted(progress, "github_push")) {
     const spinner = ora("Pushing metadata to GitHub...").start();
 
@@ -318,13 +389,18 @@ export async function pushMetadata(
       return FAIL;
     }
 
+    // Main moved but the git-annex branch did not: the step is not done, so it is not stamped.
     if (githubPushResult.warning) {
-      spinner.warn("Metadata pushed to GitHub (with warning)");
-      console.log(chalk.yellow(`  ${githubPushResult.warning}`));
-    } else {
-      spinner.succeed("Metadata pushed to GitHub");
+      writeUploadProgress(absolutePath, progress);
+      printAnnexBranchRefused(
+        spinner,
+        githubPushResult.warning,
+        "Re-run the same command (nothing is copied again; it pushes the git-annex branch).",
+      );
+      return FAIL;
     }
 
+    spinner.succeed("Metadata pushed to GitHub");
     markStepCompleted(progress, "github_push");
     writeUploadProgress(absolutePath, progress);
   } else {

@@ -8,6 +8,10 @@
  */
 
 import {
+  ACCOUNT_CLAIM_CODE_TTL_MINUTES,
+  ACCOUNT_CLAIM_MAX_ATTEMPTS,
+} from "../../../shared/contract/account-claim.js";
+import {
   COMMUNITY_MAIL_CATEGORIES,
   type CommunityMailPreferences,
 } from "../../../shared/contract/mail-categories.js";
@@ -279,25 +283,99 @@ export class DevEmailFenceError extends Error {
 }
 
 /**
+ * Top-level domains reserved by RFC 2606 and RFC 6761 that can never deliver
+ * mail. A `@domain` entry on DEV_EMAIL_ALLOWLIST counts only under one of
+ * these (issue #1280): `@nemar.org` once let every fixture notice reach that
+ * domain's catch-all, which now opens a production support ticket each.
+ */
+const UNDELIVERABLE_TLDS: ReadonlySet<string> = new Set([
+  "test",
+  "example",
+  "invalid",
+  "localhost",
+]);
+
+function allowlistEntries(allowlist: string | undefined): string[] {
+  return (allowlist ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** True for a `@domain` entry whose domain sits under a reserved, undeliverable TLD. */
+function isUndeliverableDomainEntry(entry: string): boolean {
+  if (!entry.startsWith("@")) return false;
+  const lastLabel = entry.slice(entry.lastIndexOf(".") + 1);
+  return UNDELIVERABLE_TLDS.has(lastLabel);
+}
+
+/**
+ * A recipient string that is not one plain address: more than one `@`, any
+ * whitespace, or a list or display-name character. Taking the domain from
+ * the last `@` of `v@gmail.com,a@nemar.test` or `v@gmail.com@nemar.test`
+ * would otherwise read `@nemar.test` and admit a real inbox.
+ */
+const NOT_ONE_ADDRESS = /\s|[,;<>"()]/;
+
+/**
  * Parse DEV_EMAIL_ALLOWLIST -- comma-separated exact addresses and/or
- * `@domain` suffixes -- and test `to` against it, case-insensitively.
+ * `@domain` entries -- and test `to` against it, case-insensitively.
+ * An exact address matches only itself. A `@domain` entry matches a
+ * recipient whose domain equals it exactly (no subdomain, no suffix), and
+ * only when the domain is under a reserved TLD that can never deliver
+ * (`.test`, `.example`, `.invalid`, `.localhost`); a `@domain` entry for
+ * any real domain admits nothing, so the allow-list can only ever name
+ * real people one address at a time. The secret is write-only, so nobody
+ * can inspect its value, and this rule has to live in code. A recipient that is
+ * not one plain address (see NOT_ONE_ADDRESS) matches nothing.
  * Exported so a test drives this exact parsing/matching instead of a
  * hand-copied re-implementation (`.rules/testing.md`).  An empty/unset
  * allowlist matches nothing (fail-closed): unset means "no one is
  * allow-listed," not "everyone is."
  */
 export function isRecipientAllowlisted(to: string, allowlist: string | undefined): boolean {
-  const entries = (allowlist ?? "")
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
+  const entries = allowlistEntries(allowlist);
   if (entries.length === 0) return false;
 
   const recipient = to.trim().toLowerCase();
+  if (NOT_ONE_ADDRESS.test(recipient)) return false;
+  if (recipient.indexOf("@") !== recipient.lastIndexOf("@")) return false;
   const at = recipient.lastIndexOf("@");
   const domain = at >= 0 ? recipient.slice(at) : ""; // includes the leading "@"
 
-  return entries.some((entry) => (entry.startsWith("@") ? domain === entry : recipient === entry));
+  return entries.some((entry) =>
+    entry.startsWith("@")
+      ? isUndeliverableDomainEntry(entry) && domain === entry
+      : recipient === entry,
+  );
+}
+
+/**
+ * True when DEV_EMAIL_ALLOWLIST holds a `@domain` entry outside the reserved
+ * TLDs, which {@link isRecipientAllowlisted} ignores.
+ */
+export function allowlistHasIgnoredDomainEntry(allowlist: string | undefined): boolean {
+  return allowlistEntries(allowlist).some(
+    (entry) => entry.startsWith("@") && !isUndeliverableDomainEntry(entry),
+  );
+}
+
+/**
+ * The one sentence a refused send's log line appends when DEV_EMAIL_ALLOWLIST
+ * holds an ignored `@domain` entry, or "" when it holds none. sendEmail and
+ * services/broadcast.ts's sendBroadcast both use it, so whoever set the
+ * secret learns why the entry admits nothing. It names no entry value.
+ */
+export function ignoredDomainEntryNote(allowlist: string | undefined): string {
+  return allowlistHasIgnoredDomainEntry(allowlist)
+    ? "DEV_EMAIL_ALLOWLIST holds a domain entry outside .test, .example, .invalid and .localhost, which is ignored; list exact addresses"
+    : "";
+}
+
+/** {@link ignoredDomainEntryNote} as a "; "-led suffix for a log line, or "". */
+export function ignoredDomainEntrySuffix(allowlist: string | undefined): string {
+  const note = ignoredDomainEntryNote(allowlist);
+  return note ? `; ${note}` : "";
 }
 
 /**
@@ -699,10 +777,10 @@ export async function sendEmail(
   const extraHeaders = validateMailHeaders(headers, deliveryEnv?.API_BASE_URL);
   if (!isEmailDeliveryAllowed(to, deliveryEnv)) {
     console.warn(
-      `[email] suppressed send to ${redactRecipient(to)} (subject: "${subject}"): ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"} is not production and the recipient is not on DEV_EMAIL_ALLOWLIST`,
+      `[email] suppressed send to ${redactRecipient(to)} (subject: "${subject}"): ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"} is not production and the recipient is not on DEV_EMAIL_ALLOWLIST${ignoredDomainEntrySuffix(deliveryEnv?.DEV_EMAIL_ALLOWLIST)}`,
     );
     throw new DevEmailFenceError(
-      `Refusing to deliver to a non-allow-listed recipient from a non-production worker (ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"}). Add the recipient (or its @domain) to DEV_EMAIL_ALLOWLIST to permit this send.`,
+      `Refusing to deliver to a non-allow-listed recipient from a non-production worker (ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"}). Add the exact recipient address to DEV_EMAIL_ALLOWLIST to permit this send.`,
     );
   }
 
@@ -3539,6 +3617,64 @@ export async function sendEmailChangeCodeEmail(
   await sendEmail(
     to,
     "Confirm your new NEMAR email address",
+    html,
+    resendApiKey,
+    fromEmail,
+    replyTo,
+    isDev,
+    deliveryEnv,
+  );
+}
+
+/**
+ * The code that finishes linking an ORCID iD to the existing account that lists it (#2691; the
+ * ADR "An existing account is recovered by proving the iD it lists"). Sent only to the account's
+ * own address on record, only when the person who signed in with that iD asks for it on the claim
+ * page; services/account-claim.ts fences it outside production. Same code hygiene as the other
+ * code mails: the code is kept out of the subject line.
+ */
+export async function sendAccountClaimCodeEmail(
+  to: string,
+  code: string,
+  resendApiKey: string,
+  fromEmail: string,
+  replyTo?: string,
+  isDev?: boolean,
+  deliveryEnv?: EmailDeliveryEnv,
+): Promise<void> {
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <h1 style="color: #2563eb;">Link your ORCID iD to your NEMAR account</h1>
+
+  <p>Someone signed in to NEMAR with the ORCID iD this account lists and asked to link it to this account. Enter the code below on NEMAR to finish linking your ORCID iD; after that you sign in with ORCID.</p>
+
+  <p style="text-align: center; margin: 30px 0;">
+    <span style="display: inline-block; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 32px; letter-spacing: 8px; padding: 16px 24px; background-color: #f4f4f5; border-radius: 8px; color: #111;">
+      ${escapeHtml(code)}
+    </span>
+  </p>
+
+  <p style="color: #666; font-size: 14px;">This code expires in ${ACCOUNT_CLAIM_CODE_TTL_MINUTES} minutes. After ${ACCOUNT_CLAIM_MAX_ATTEMPTS} incorrect attempts the code is invalidated; sign in with ORCID again to ask for a new one.</p>
+
+  <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
+
+  <p style="color: #999; font-size: 12px;">
+    <a href="https://nemar.org" style="color: #999;">NEMAR</a> - Neuroelectromagnetic Data Archive and Tools Resource<br>
+    Didn't request this? Do not share the code, and write to support@nemar.org. Your account has not been changed.
+  </p>
+</body>
+</html>
+  `;
+
+  await sendEmail(
+    to,
+    "Link your ORCID iD to your NEMAR account",
     html,
     resendApiKey,
     fromEmail,

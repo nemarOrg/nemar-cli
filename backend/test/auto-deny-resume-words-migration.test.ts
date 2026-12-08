@@ -9,10 +9,11 @@
  * CI TIER: unit-pure. Hermetic: an in-process Miniflare D1.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { AUTO_DENY_RESUME_WHY } from "../../shared/publication-auto-deny";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { type MiniflareD1, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0168_publication_auto_deny_resume_words.sql";
 const HEAD = "a".repeat(40);
@@ -23,16 +24,16 @@ interface Shape {
   indexes: { name: string; sql: string | null }[];
 }
 
-async function shapeOf(): Promise<Shape> {
+async function shapeOf(on: MiniflareD1 = d1): Promise<Shape> {
   const columns = (
-    await d1
+    await on
       .prepare(
         "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('publication_reviews')",
       )
       .all<Shape["columns"][number]>()
   ).results;
   const indexes = (
-    await d1
+    await on
       .prepare(
         "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'publication_reviews' ORDER BY name",
       )
@@ -42,12 +43,11 @@ async function shapeOf(): Promise<Shape> {
 }
 
 let before: Shape;
-let mf: Miniflare;
-let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
+let d1: MiniflareD1;
 
 /** A reported first run (or a confirming one), ended `not_eligible` with `why`. */
-function insert(id: number, why: string | null, confirmOf: number | null = null) {
-  return d1
+function insert(on: MiniflareD1, id: number, why: string | null, confirmOf: number | null = null) {
+  return on
     .prepare(
       `INSERT INTO publication_reviews (id, request_id, dataset_id, head_sha, anonymous, requested_by,
                                         state, verdict, report, decided_at, confirm_of,
@@ -69,35 +69,44 @@ function insert(id: number, why: string | null, confirmOf: number | null = null)
 
 async function refused(id: number, why: string, confirmOf: number | null = null) {
   try {
-    await insert(id, why, confirmOf);
+    await insert(d1, id, why, confirmOf);
     return false;
   } catch {
     return true;
   }
 }
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(
-    d1,
-    migrationFiles().filter((f) => f < FILE),
-  );
-  // A row the resume ended under 0167, and one with no word.
-  await insert(1, "decided");
-  await insert(2, null);
-  before = await shapeOf();
-  // This migration alone: a later one (0169 rebuilds the table and adds an index) is not 0168's.
-  await applyMigrations(d1, [FILE]);
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: ["DB"],
+    });
+    try {
+      const d1 = await mf.getD1Database("DB");
+      await applyMigrations(
+        d1,
+        migrationFiles().filter((f) => f < FILE),
+      );
+      // A row the resume ended under 0167, and one with no word.
+      await insert(d1, 1, "decided");
+      await insert(d1, 2, null);
+      before = await shapeOf(d1);
+      // This migration alone: a later one (0169 rebuilds the table and adds an index) is not 0168's.
+      await applyMigrations(d1, [FILE]);
+      return { mf, d1 };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ d1 }) => selectOne(d1),
 });
 
-afterAll(async () => {
-  await mf.dispose();
+beforeEach(async () => {
+  d1 = kept.current.d1;
 });
 
 describe("0168 on D1", () => {

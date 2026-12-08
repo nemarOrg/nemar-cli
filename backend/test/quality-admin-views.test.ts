@@ -21,10 +21,9 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
-import { Miniflare } from "miniflare";
 import {
   QUALITY_ADMIN_ROUTE_WORDS,
   QUALITY_RECORD_FORMAT,
@@ -46,6 +45,7 @@ import {
 } from "./helpers/compute-app";
 import { freshDb, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { newJobId, productFiles, seedDerivative, seedIcaStamp } from "./helpers/quality-fixture";
 
 // biome-ignore lint/suspicious/noExplicitAny: answers are read field by field
@@ -71,8 +71,9 @@ const UNDECLARED = [...PRODUCT].find(
 ) as [string, Uint8Array];
 
 let db: Database;
-let host: Miniflare;
 let bucket: R2Bucket;
+
+const buckets = r2ForFile("COMPUTE_DERIVATIVES");
 /** Store reads a request made (the calls go to Miniflare's R2; this only counts them). */
 let reads: number;
 const handle = makeComputeApp();
@@ -101,20 +102,6 @@ const env = (over: Partial<Bindings> = {}): Bindings =>
     ...over,
   }) as Bindings;
 
-beforeAll(async () => {
-  host = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2024-12-01",
-    r2Buckets: ["COMPUTE_DERIVATIVES"],
-  });
-  bucket = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-}, 120_000);
-
-afterAll(async () => {
-  await host?.dispose();
-}, 30_000);
-
 async function emptyBucket(): Promise<void> {
   for (;;) {
     const listed = await bucket.list({ limit: 1000 });
@@ -136,6 +123,7 @@ function seedDataset(id: string, anonymous = 0): void {
 let userIds: Record<ComputeWho, number>;
 
 beforeEach(async () => {
+  bucket = buckets.get("COMPUTE_DERIVATIVES") as unknown as R2Bucket;
   db = freshDb();
   userIds = await seedComputeUsers(db);
   seedDataset(DATASET);

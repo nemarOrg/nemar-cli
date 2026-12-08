@@ -1437,21 +1437,25 @@ describe("every keying check of the ADR, each failed alone", () => {
     expect((await one(env)).stamp_id).toBe(made.stampId);
   });
 
-  test("a recording that ended out_of_memory is transient, and so are internal_error, disk_error, time_budget and read_unavailable (transient_failure)", async () => {
-    for (const code of [
-      "out_of_memory",
-      "internal_error",
-      "disk_error",
-      "time_budget",
-      "read_unavailable",
-    ]) {
-      await fx.reset();
-      await emptyDerivatives();
-      standin.log.length = 0;
-      await seedComputeUsers(fx.harness.db);
-      await expectUnkeyable(() => zarrJob({ codes: [code] }), "transient_failure");
-    }
-  });
+  test(
+    "a recording that ended out_of_memory is transient, and so are internal_error, disk_error, time_budget and read_unavailable (transient_failure)",
+    async () => {
+      for (const code of [
+        "out_of_memory",
+        "internal_error",
+        "disk_error",
+        "time_budget",
+        "read_unavailable",
+      ]) {
+        await fx.reset();
+        await emptyDerivatives();
+        standin.log.length = 0;
+        await seedComputeUsers(fx.harness.db);
+        await expectUnkeyable(() => zarrJob({ codes: [code] }), "transient_failure");
+      }
+    },
+    COMPUTE_RESET_BUDGET_MS,
+  );
 
   test("a recording that ended load_failed is deterministic and is keyed", async () => {
     const env = envOf();
@@ -1812,24 +1816,28 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
       "stores_unread",
     ));
 
-  test("an unread store with a transient code is transient_failure, each of the five (MUTATION: drop the unread rows' transient check)", async () => {
-    for (const code of [
-      "out_of_memory",
-      "internal_error",
-      "disk_error",
-      "time_budget",
-      "read_unavailable",
-    ]) {
-      await fx.reset();
-      await emptyDerivatives();
-      standin.log.length = 0;
-      await seedComputeUsers(fx.harness.db);
-      await expectUnkeyable(
-        () => partial({ unreadRows: [unreadRow({ code })] }),
-        "transient_failure",
-      );
-    }
-  });
+  test(
+    "an unread store with a transient code is transient_failure, each of the five (MUTATION: drop the unread rows' transient check)",
+    async () => {
+      for (const code of [
+        "out_of_memory",
+        "internal_error",
+        "disk_error",
+        "time_budget",
+        "read_unavailable",
+      ]) {
+        await fx.reset();
+        await emptyDerivatives();
+        standin.log.length = 0;
+        await seedComputeUsers(fx.harness.db);
+        await expectUnkeyable(
+          () => partial({ unreadRows: [unreadRow({ code })] }),
+          "transient_failure",
+        );
+      }
+    },
+    COMPUTE_RESET_BUDGET_MS,
+  );
 
   test("a scheme that is not version 3 is digest_scheme_unknown (MUTATION: treat any stated scheme as version 3)", () =>
     expectUnkeyable(
