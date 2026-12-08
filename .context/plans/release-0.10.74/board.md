@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-08T01:17-08:00 |
-| Next tick | 2026-12-08T01:47-08:00 |
+| Last tick | 2026-12-08T04:05-08:00 |
+| Next tick | 2026-12-08T04:35-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-07T23:17-08:00 |
 
@@ -73,8 +73,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  | - | done | K1 | 3009 | r1 code+tests: ready, 1 sugg fixed (83f06d5f), manager verified | 2026-12-08T00:40 | 2h | merged into epic |
 | K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  | - | done | K7 | 3012 | r1 code+tests+errors: ready, 1 test sugg fixed (f0c1cd46), manager verified | 2026-12-08T00:45 | 1d | merged into epic; #2975 stays open for O7 |
 | K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  | - | done | K6 | 3014 | r1 panel 5 imp 3 sugg fixed; r2 ready, 2 sugg fixed (468de903), manager verified | 2026-12-08T01:05 | 1d | merged into epic |
-| R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  | - | review | R1,R2,R3 | 3016 | r1 1 crit 4 imp 1 sugg fixed; r2 1 imp 1 sugg 1 nit fixed (1570278e), manager verified | 2026-12-08T01:20 | 6h | merge after DOCS2 merges and CI green |
-| R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  | - | review | R3 | 3017 | r1 panel: 1 crit (birthday hidden by shift) 6 imp 5 sugg, all accepted with rulings | 2026-12-08T01:20 | 1d | r2 delta review running at aba138fc (20 mutations, MNE oracle committed) |
+| R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  | - | review | R1,R2,R3 | 3016 | r1 1 crit 4 imp 1 sugg fixed; r2 1 imp 1 sugg 1 nit fixed (1570278e), manager verified | 2026-12-08T01:20 | 6h | CI red only on docs-anchors (needs docs#176); merge after DOCS2 |
+| R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  | - | review | R3 | 3017 | r1 panel: 1 crit (birthday hidden by shift) 6 imp 5 sugg, all accepted with rulings | 2026-12-08T01:20 | 1d | CI: raw-hash checkpoint test failed (file untouched by PR); rerun --failed once; r2 review running |
 | H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  | codex | active | K9 |  |  | 2026-12-08T02:30 | 3h | worker running (Sol medium) |
 | H2 | [db-backup heartbeat source](cards/H2.md) |  | implement |  | - | done |  | 3011 | r1 code+tests+errors: 2 imp (private links/paths) 1 sugg fixed (91c7dbc6); no r2: 13-line src diff verified by manager, 73+14 pass | 2026-12-08T01:05 | 2h | merged into epic |
 | WEB | [the dataset page states availability up front (website#646)](cards/WEB.md) |  | implement |  | - | done | K10 | 654 | r1 1 imp 3 sugg fixed (a202024e), manager verified | 2026-12-08T00:35 | 1d | website#654 merged to staging 5a16d03e; website#646 closed; ships with website 0.2.51 after nemar-cli 0.10.74 |

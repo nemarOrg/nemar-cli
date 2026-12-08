@@ -116,3 +116,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T01:46-08:00 | R4 r2: ID-field downgrade in mef3/snirf/eeglab; EDF stats before fold; remedy line. Last fix dispatched. |
 | 2026-12-08T01:47-08:00 | BUDGET: Agents today reached 40/40; the R4 round-2 fix (dispatched in the same batch as the refused spend) is agent 41, over the limit without approval. No further dispatch until the owner answers O8. |
 | 2026-12-08T04:05-08:00 | O8: limit 60. K9 #3014 merged. R4 final 1570278e. R5 fixes aba138fc; r2 running. docs#176 review running. H1 dispatched. |
+| 2026-12-08T04:05-08:00 | Tick 04:05 (machine slept ~02:30-04:05). R4 waits docs#176. R5 raw-hash checkpoint failure unrelated to diff; rerun. H1 resumed. |
