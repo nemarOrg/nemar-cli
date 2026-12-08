@@ -1,17 +1,13 @@
 /**
- * The FIF reader (`.fif`, `.fif.gz`; OpenNeuro 24-hour plan, card R1): Neuromag, Elekta, MEGIN
- * and MNE-Python recordings and their derivatives.
+ * The FIF reader (`.fif`, `.fif.gz`): Neuromag, Elekta, MEGIN and MNE-Python recordings and their
+ * derivatives.
  *
  * FIF is a list of tags. Each tag is a 16-byte header (kind, type, size and next, 32-bit
  * big-endian) and `size` bytes of data; blocks open and close with `FIFF_BLOCK_START` and
- * `FIFF_BLOCK_END` tags whose data is the block's kind. The reader walks the tags from the start
- * of the file (`next` 0 means the next tag follows; a file's tag directory usually sits at its end,
- * so it is never used) and stops when the measurement info block (`FIFFB_MEAS_INFO`) inside the
- * measurement block (`FIFFB_MEAS`) closes. It
- * reads the data of the few tags below and skips every other tag by its size without reading it,
- * so the signal (`FIFF_DATA_BUFFER` and the other data kinds) is never read. MNE-Python's
- * `mne/_fiff/constants.py` and `tag.py` are the specification read for the numbers; nothing is
- * ported.
+ * `FIFF_BLOCK_END` tags whose data is the block's kind. The reader uses the tag directory when
+ * present and otherwise follows `next` to the end (`next` 0 means the next tag follows). It reads
+ * only the payloads it needs and skips signal tags by their size or the directory's offsets.
+ * MNE-Python's `mne/_fiff/constants.py` and `tag.py` describe the tag numbers and layout.
  *
  * A `.fif.gz` file is inflated as a stream (`DecompressionStream`, gzip), only as far as the walk
  * needs, and the bytes it skips are inflated and dropped; its gzip header's `FNAME` and `FCOMMENT`
@@ -19,7 +15,7 @@
  * carries its own measurement info in each part, so each part is read on its own and a missing
  * part is not a finding.
  *
- * The rules, by field (card R1, and the owner's decision of 2026-12-03 on dates and persons):
+ * The rules, by field:
  *
  * - Subject block (`FIFFB_SUBJECT`): a first, middle or last name that is not a placeholder
  *   ({@link readFifName}) is `fif-subject-name` (identifier; review when it is the file's own
@@ -36,6 +32,7 @@
  *   and project id name no participant and are not scanned (as EEGLAB's `filepath`); the
  *   experimenter, an operator's name, must still be read whole (see the coverage below).
  * - The gzip header's `FNAME` and `FCOMMENT`: the free-text rules.
+ * - MNE annotation descriptions: the free-text rules and the person-name rule for event labels.
  * - Digitized head points are coordinates, not identity, and are not read.
  *
  * The free-text rules are the text-header readers': a path into someone's home directory or
@@ -43,10 +40,9 @@
  * carries a fixed field word and a shape, never a value.
  *
  * Bounds: 20,000 tags, blocks nested 32 deep, the registry's byte budget (8 MiB fetched) and its
- * inflation cap (256 MiB per file); past any of them the read is `partial` with what it found,
- * and since the walk ends when the measurement info closes, a bound can only stop it before then,
- * with the subject block, the description or a name possibly unread: `person-field-unread`
- * (ADR 0157), never `limit`. A file that does not start with a FIF file id, a tag that runs past
+ * inflation cap (256 MiB per file); past any of them the read is `partial` with what it found.
+ * Any unread tag may carry a person field, so a bound gives `person-field-unread`.
+ * A file that does not start with a FIF file id, a tag that runs past
  * the end of the file or has a negative size, a block that closes with none open, an integer tag
  * of the wrong size (`FIFF_BLOCK_START` and the project id 4 bytes, the measurement date 4 or 8),
  * a jump backward in a `.fif.gz` stream, or a gzip stream that does not inflate is `partial`
@@ -54,9 +50,8 @@
  * string of one of these (or of the gzip header's name or comment) cut at the string bound or
  * past the text rules' 4,096 characters, or one of these tags given twice in its block (MNE-Python
  * keeps the last, so the earlier is never screened), is `partial` (`person-field-unread`),
- * whatever else stopped the walk: a field that can hold a person and was not read is never one the
- * acknowledgment's credited partial reads cover (ADR 0157, lead ruling 2026-12-03). Blocks after
- * the measurement info are not read (#2829).
+ * whatever else stopped the walk. "The server acknowledges a mirror's unread formats and names
+ * every held cause" excludes these reads from acknowledgment.
  */
 
 import type {
@@ -67,6 +62,7 @@ import type {
   ReaderResult,
 } from "../identifier-readers";
 import { type Finding, type FindingKind, scanTextForLocalPaths, shapeOf } from "../identifier-scan";
+import { personNameIn } from "./eeglab";
 import { EMPTY_VALUES } from "./hdf5-generic";
 import { foldFindings } from "./mat-generic";
 import { REDACTION_MARKERS } from "./person-fields";
@@ -81,6 +77,7 @@ import { capText, contactIn } from "./text-header";
 export const FIFF = {
   FILE_ID: 100,
   DIR_POINTER: 101,
+  DIRECTORY: 102,
   BLOCK_ID: 103,
   BLOCK_START: 104,
   BLOCK_END: 105,
@@ -104,10 +101,10 @@ export const FIFF = {
 } as const;
 
 /** Block kinds the reader acts on. */
-export const FIFFB = { MEAS: 100, MEAS_INFO: 101, SUBJECT: 106 } as const;
+export const FIFFB = { MEAS: 100, MEAS_INFO: 101, SUBJECT: 106, MNE_ANNOTATIONS: 3810 } as const;
 
 /** Data types the reader decodes. */
-const FIFFT = { INT: 3, FLOAT: 4, JULIAN: 6, STRING: 10, ID_STRUCT: 31 } as const;
+const FIFFT = { INT: 3, FLOAT: 4, JULIAN: 6, STRING: 10, ID_STRUCT: 31, DIR_ENTRY: 32 } as const;
 
 /**
  * The tag kinds that hold recorded data: raw data buffers, skips and epochs. Never read; one seen
@@ -131,7 +128,7 @@ const JULIAN_1970 = 2440588;
 // Bounds
 // ---------------------------------------------------------------------------------------
 
-/** The most tags one file's walk reads (card R1). */
+/** The most tags one file's walk reads. */
 export const FIF_MAX_TAGS = 20_000;
 /** The deepest nesting of blocks the walk follows (card R1). */
 export const FIF_MAX_DEPTH = 32;
@@ -160,7 +157,7 @@ export const FIF_BOUNDS: Readonly<FifBounds> = {
   maxStringBytes: FIF_STRING_MAX_BYTES,
 };
 
-/** The FIF reader's limits: 8 MiB fetched, 256 MiB inflated (card R1). */
+/** The FIF reader's limits: 8 MiB fetched, 256 MiB inflated. */
 export const FIF_READER_LIMITS: ReaderLimits = {
   maxBytes: 8 * 1024 * 1024,
   maxReads: 2000,
@@ -215,6 +212,8 @@ export interface FifHeader {
   projName: string | null;
   /** Every subject block, in file order (MNE-Python reads one, inside the measurement info). */
   subjects: FifSubject[];
+  /** The encoded description list from each MNE annotation comment tag. */
+  annotations?: string[];
 }
 
 export interface FifRead {
@@ -222,7 +221,7 @@ export interface FifRead {
   incomplete?: ReaderIncompleteReason;
   /** Tags walked. */
   tags: number;
-  /** Whether the measurement info block closed (the walk stopped there). */
+  /** Whether the measurement info block closed. */
   measInfoClosed: boolean;
   /** Whether a data tag came before the measurement info closed. */
   dataBeforeMeasInfo: boolean;
@@ -245,7 +244,7 @@ export interface FifRead {
    */
   located: FifLocatedTag[];
   /**
-   * The position of every tag header the walk read (each 16 bytes), the file id's included, in
+   * The position of every tag header the walk visited (each 16 bytes), the file id's included, in
    * walk order: a scrub refuses a range that would overwrite one (`shared/scrub/fif-patch.ts`).
    */
   tagPositions: number[];
@@ -285,15 +284,17 @@ const isLimitError = (e: unknown) => e instanceof Error && e.name === "LimitExce
 // Byte streams: the file's bytes directly, or inflated from gzip
 // ---------------------------------------------------------------------------------------
 
-/** A forward view of the FIF bytes, by position. */
+/** A view of the FIF bytes, by position. */
 interface FifBytes {
+  /** File size if known without inflating. */
+  readonly size?: number;
   /** Up to `n` bytes at `pos`; fewer only at the end of the stream. */
   read(pos: number, n: number): Promise<Uint8Array>;
 }
 
 /** The file's own bytes. A jump anywhere is a read anywhere. */
 function directBytes(src: RangeSource): FifBytes {
-  return { read: (pos, n) => src.read(pos, n) };
+  return { size: src.size, read: (pos, n) => src.read(pos, n) };
 }
 
 /** Compressed bytes are fetched 4 KiB first, doubling up to 64 KiB (as the MAT walker does). */
@@ -309,7 +310,7 @@ const SKIP_SLICE = 1024 * 1024;
  */
 class InflatedBytes implements FifBytes {
   private pos = 0;
-  private readonly reader: {
+  private reader: {
     read(): Promise<{ done: boolean; value?: Uint8Array }>;
     cancel(): Promise<void>;
   };
@@ -320,9 +321,14 @@ class InflatedBytes implements FifBytes {
   private sourceError: { error: unknown } | undefined;
 
   constructor(
-    src: RangeSource,
+    private readonly src: RangeSource,
     private readonly maxInflated: number,
   ) {
+    this.reader = this.open();
+  }
+
+  private open(): InflatedBytes["reader"] {
+    const { src } = this;
     let at = 0;
     let chunk = COMPRESSED_FIRST;
     const failed = (error: unknown) => {
@@ -344,11 +350,23 @@ class InflatedBytes implements FifBytes {
         if (got.length < want) controller.close();
       },
     });
-    this.reader = compressed
+    return compressed
       .pipeThrough(
         new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>,
       )
       .getReader();
+  }
+
+  /** Replay for a backward directory seek. All passes share the inflation cap. */
+  async seekDirectoryEntry(pos: number): Promise<void> {
+    if (pos >= this.pos) return;
+    await this.close();
+    this.pos = 0;
+    this.buffered = [];
+    this.bufferedBytes = 0;
+    this.done = false;
+    this.sourceError = undefined;
+    this.reader = this.open();
   }
 
   /** Buffer `n` bytes, or as many as the stream has. */
@@ -397,7 +415,7 @@ class InflatedBytes implements FifBytes {
     while (this.pos < pos) {
       const step = Math.min(pos - this.pos, SKIP_SLICE);
       await this.fill(step);
-      if (this.bufferedBytes === 0) return new Uint8Array(0);
+      if (this.bufferedBytes === 0) throw new FifProblem("corrupt");
       this.consume(step, false);
     }
     await this.fill(n);
@@ -479,6 +497,83 @@ interface TagHeader {
 }
 
 const view = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+
+function decodeTag(v: DataView, offset = 0): TagHeader {
+  return {
+    kind: v.getInt32(offset),
+    type: v.getUint32(offset + 4),
+    size: v.getInt32(offset + 8),
+    next: v.getInt32(offset + 12),
+  };
+}
+
+async function tagAt(bytes: FifBytes, pos: number): Promise<TagHeader | null> {
+  const b = await bytes.read(pos, TAG_HEADER_BYTES);
+  if (b.length === 0) return null;
+  if (b.length < TAG_HEADER_BYTES) throw new FifProblem("corrupt");
+  return decodeTag(view(b));
+}
+
+async function dataAt(bytes: FifBytes, pos: number, size: number): Promise<Uint8Array> {
+  const b = await bytes.read(pos + TAG_HEADER_BYTES, size);
+  if (b.length < size) throw new FifProblem("corrupt");
+  return b;
+}
+
+/** A directory entry stores the tag's absolute offset where a tag header stores `next`. */
+function* directoryTags(directory: DataView) {
+  for (let offset = 0; offset < directory.byteLength; offset += TAG_HEADER_BYTES) {
+    const { next: pos, ...entry } = decodeTag(directory, offset);
+    if (entry.kind === -1 && offset + TAG_HEADER_BYTES === directory.byteLength) return;
+    if (entry.kind < 0 || pos < 0) throw new FifProblem("corrupt");
+    if (pos === 0 && entry.kind === FIFF.FILE_ID) continue; // Already read.
+    yield { pos, tag: { ...entry, next: 0 }, listed: true };
+  }
+}
+
+/** Use directory entries in block order; otherwise follow the tag headers and their links. */
+async function* fileTags(
+  bytes: FifBytes,
+  startPos: number | null,
+  startTag: TagHeader | null,
+  maxTags: number,
+) {
+  let pos = startPos;
+  let tag = startTag;
+  if (tag?.kind === FIFF.DIR_POINTER && pos !== null) {
+    if (tag.type !== FIFFT.INT || tag.size !== 4) throw new FifProblem("corrupt");
+    const directoryPos = view(await dataAt(bytes, pos, 4)).getInt32(0);
+    if (directoryPos > 0) {
+      const directory = await tagAt(bytes, directoryPos);
+      if (
+        directory?.kind !== FIFF.DIRECTORY ||
+        directory.type !== FIFFT.DIR_ENTRY ||
+        directory.size <= 0 ||
+        directory.size % TAG_HEADER_BYTES !== 0
+      ) {
+        throw new FifProblem("corrupt");
+      }
+      // A directory can include a sentinel beyond the last real tag.
+      if (directory.size / TAG_HEADER_BYTES > maxTags + 1) throw new FifProblem("limit");
+      const entries = view(await dataAt(bytes, directoryPos, directory.size));
+      yield* directoryTags(entries);
+      return;
+    }
+  }
+
+  while (pos !== null && tag !== null) {
+    yield { pos, tag, listed: false };
+    const next = nextPosition(pos, tag);
+    if (next === null) {
+      if (bytes instanceof InflatedBytes) await bytes.read(pos + TAG_HEADER_BYTES + tag.size, 0);
+      return;
+    }
+    const following = await tagAt(bytes, next);
+    if (following === null && tag.next > 0) throw new FifProblem("corrupt");
+    tag = following;
+    pos = next;
+  }
+}
 
 function idOf(bytes: Uint8Array): FifId {
   const v = view(bytes);
@@ -569,12 +664,11 @@ const SUBJECT_FIELD: Readonly<Partial<Record<keyof FifSubject, string>>> = {
   comment: "fif.subject.comment",
 };
 
+const ANNOTATION_DESCRIPTION = "fif.annotation.description";
+
 /**
- * Walk a FIF file's tags up to the end of its measurement info, under the reader contract: the
- * registry's refusal past its limits ends the walk with what it found, and so do the walk's own
- * bounds, as `person-field-unread` (the walk ends when the measurement info closes, so a bound
- * always stops it with that block open); a malformed file ends it as `corrupt`; any other source
- * failure is rethrown, a failed read.
+ * Walk the full tag list. A bound ends the walk as `person-field-unread` with what it found.
+ * A malformed file ends it as `corrupt`; other source failures are rethrown.
  */
 export async function readFif(
   src: RangeSource & { readonly limited?: boolean },
@@ -593,14 +687,8 @@ export async function readFif(
   let header = emptyHeader(null);
   let inflated: InflatedBytes | null = null;
   const finish = (incomplete?: ReaderIncompleteReason): FifRead => {
-    // A person field cut short outranks every other reason: it is the one no credit may cover.
-    // So does a bound (tags, depth, bytes, inflation) that stopped the walk before the
-    // measurement info closed: its subject block, description and the rest may be unread. The
-    // walk returns as soon as the measurement info closes, so every bound stops it before then
-    // and `limit` never reaches the result; `measInfoClosed` is checked only as a defense should
-    // the walk ever read on.
-    const stoppedEarly = incomplete === "limit" && !state.measInfoClosed;
-    const reason = cut.size > 0 || stoppedEarly ? "person-field-unread" : incomplete;
+    // A bound can leave person fields unread even after the measurement info closed.
+    const reason = cut.size > 0 || incomplete === "limit" ? "person-field-unread" : incomplete;
     const base = { header, cut, located, tagPositions, ...state };
     return reason === undefined ? base : { ...base, incomplete: reason };
   };
@@ -637,21 +725,8 @@ async function walkTags(
   located: FifLocatedTag[],
   tagPositions: number[],
 ): Promise<void> {
-  const tagAt = async (pos: number): Promise<TagHeader | null> => {
-    const b = await bytes.read(pos, TAG_HEADER_BYTES);
-    if (b.length === 0) return null;
-    if (b.length < TAG_HEADER_BYTES) throw new FifProblem("corrupt");
-    const v = view(b);
-    return { kind: v.getInt32(0), type: v.getUint32(4), size: v.getInt32(8), next: v.getInt32(12) };
-  };
-  const dataAt = async (pos: number, size: number): Promise<Uint8Array> => {
-    const b = await bytes.read(pos + TAG_HEADER_BYTES, size);
-    if (b.length < size) throw new FifProblem("corrupt");
-    return b;
-  };
-
   // A FIF file starts with its file id (MNE-Python `_fiff_open`).
-  const first = await tagAt(0);
+  const first = await tagAt(bytes, 0);
   if (
     first === null ||
     first.kind !== FIFF.FILE_ID ||
@@ -660,7 +735,7 @@ async function walkTags(
   ) {
     throw new FifProblem("corrupt");
   }
-  header.fileId = idOf(await dataAt(0, ID_STRUCT_BYTES));
+  header.fileId = idOf(await dataAt(bytes, 0, ID_STRUCT_BYTES));
   state.tags = 1;
   tagPositions.push(0);
 
@@ -670,18 +745,34 @@ async function walkTags(
     measInfo: { id: null as FifId | null, parent: null as FifId | null },
   };
   let subject: FifSubject | null = null;
-  let pos = nextPosition(0, first);
+  const secondPos = nextPosition(0, first);
+  const second = secondPos === null ? null : await tagAt(bytes, secondPos);
+  if (second === null && first.next > 0) throw new FifProblem("corrupt");
 
-  while (pos !== null) {
-    const tag = await tagAt(pos);
-    if (tag === null) break;
+  for await (const { pos, tag, listed } of fileTags(bytes, secondPos, second, bounds.maxTags)) {
     tagPositions.push(pos);
     if (++state.tags > bounds.maxTags) throw new FifProblem("limit");
-    if (tag.size < 0) throw new FifProblem("corrupt");
+    if (
+      tag.size < 0 ||
+      pos + TAG_HEADER_BYTES + tag.size > (bytes.size ?? Number.POSITIVE_INFINITY)
+    ) {
+      throw new FifProblem("corrupt");
+    }
     const top = stack[stack.length - 1];
+    const raw = async () => {
+      // Check the on-disk header before reading a payload the directory says is metadata.
+      if (listed) {
+        if (bytes instanceof InflatedBytes) await bytes.seekDirectoryEntry(pos);
+        const actual = await tagAt(bytes, pos);
+        if (actual?.kind !== tag.kind || actual.type !== tag.type || actual.size !== tag.size) {
+          throw new FifProblem("corrupt");
+        }
+      }
+      return dataAt(bytes, pos, tag.size);
+    };
     const ints = async () => {
       if (tag.size % 4 !== 0) throw new FifProblem("corrupt");
-      const v = view(await dataAt(pos as number, tag.size));
+      const v = view(await raw());
       return Array.from({ length: tag.size / 4 }, (_, i) => v.getInt32(4 * i));
     };
     /** A string tag's text, or undefined (and `cut` noted) when it is longer than is read. */
@@ -694,13 +785,13 @@ async function walkTags(
         if (field !== null) cut.add(field);
         return undefined;
       }
-      return fifString(await dataAt(pos as number, tag.size));
+      return fifString(await raw());
     };
 
     switch (tag.kind) {
       case FIFF.BLOCK_START: {
         // A block's kind is one integer; any other size is a damaged or hostile tag, never read.
-        if (tag.size !== 4) throw new FifProblem("corrupt");
+        if (tag.size !== 4 || tag.type !== FIFFT.INT) throw new FifProblem("corrupt");
         const [kind] = await ints();
         if (kind === undefined) throw new FifProblem("corrupt");
         stack.push(kind);
@@ -713,14 +804,19 @@ async function walkTags(
       }
       case FIFF.BLOCK_END: {
         const closed = stack.pop();
-        if (closed === undefined) throw new FifProblem("corrupt");
+        if (closed === undefined || tag.size !== 4 || tag.type !== FIFFT.INT) {
+          throw new FifProblem("corrupt");
+        }
+        const [kind] = await ints();
+        if (kind !== closed) throw new FifProblem("corrupt");
         if (closed === FIFFB.SUBJECT) subject = null;
-        // The measurement info of the recording sits in its measurement block; a copy elsewhere
-        // (inside a derivative's own blocks) does not end the walk.
-        if (closed === FIFFB.MEAS_INFO && stack[stack.length - 1] === FIFFB.MEAS) {
+        if (
+          !state.measInfoClosed &&
+          closed === FIFFB.MEAS_INFO &&
+          stack[stack.length - 1] === FIFFB.MEAS
+        ) {
           state.measInfoClosed = true;
           header.measId = chooseMeasId(ids, header.fileId);
-          return;
         }
         break;
       }
@@ -729,7 +825,7 @@ async function walkTags(
         const owner =
           top === FIFFB.MEAS ? ids.meas : top === FIFFB.MEAS_INFO ? ids.measInfo : undefined;
         if (owner && tag.type === FIFFT.ID_STRUCT && tag.size === ID_STRUCT_BYTES) {
-          const id = idOf(await dataAt(pos, ID_STRUCT_BYTES));
+          const id = idOf(await raw());
           if (tag.kind === FIFF.BLOCK_ID) owner.id = id;
           else owner.parent = id;
         }
@@ -739,33 +835,35 @@ async function walkTags(
         // The measurement info's own tags are read from the one inside the measurement block,
         // as MNE-Python reads them: a copy elsewhere neither sets them nor carries the marks.
         if (top === FIFFB.MEAS_INFO) {
-          if (stack[stack.length - 2] === FIFFB.MEAS) {
+          if (!state.measInfoClosed && stack[stack.length - 2] === FIFFB.MEAS) {
             await measInfoTag(tag, header, cut, ints, text);
           }
         } else if (top === FIFFB.SUBJECT && subject !== null) {
           const at = { subject: header.subjects.length - 1, offset: pos + TAG_HEADER_BYTES };
-          await subjectTag(
-            tag,
-            subject,
-            cut,
-            ints,
-            text,
-            () => dataAt(pos as number, tag.size),
-            (v) =>
-              located.push({ ...at, kind: tag.kind, type: tag.type, size: tag.size, value: v }),
+          await subjectTag(tag, subject, cut, ints, text, raw, (v) =>
+            located.push({ ...at, kind: tag.kind, type: tag.type, size: tag.size, value: v }),
           );
-        } else if (FIFF_DATA_KINDS.has(tag.kind) && !stack.includes(FIFFB.MEAS_INFO)) {
+        } else if (top === FIFFB.MNE_ANNOTATIONS && tag.kind === FIFF.DESCRIPTION) {
+          const descriptions = await text(ANNOTATION_DESCRIPTION);
+          if (descriptions !== undefined) {
+            header.annotations ??= [];
+            header.annotations.push(descriptions);
+          }
+        } else if (
+          !state.measInfoClosed &&
+          FIFF_DATA_KINDS.has(tag.kind) &&
+          !stack.includes(FIFFB.MEAS_INFO)
+        ) {
           // Recorded data outside the measurement info (not an HPI epoch inside it) before the
           // measurement info has closed: the walk reads past signal to reach it.
           state.dataBeforeMeasInfo = true;
         }
     }
-    if (tag.next > 0) state.jumped = true;
-    pos = nextPosition(pos, tag);
+    if (!state.measInfoClosed && tag.next > 0) state.jumped = true;
   }
   // The tags ended. Inside an open block, the file was cut short.
   if (stack.length > 0) throw new FifProblem("corrupt");
-  header.measId = chooseMeasId(ids, header.fileId);
+  if (!state.measInfoClosed) header.measId = chooseMeasId(ids, header.fileId);
 }
 
 /** The next tag's position: `next` 0 follows on, a positive `next` jumps, -1 ends the list. */
@@ -1061,18 +1159,21 @@ export function stampToIso(secs: number, usecs: number): string | null {
 /** A date finer than the year: not null and not 1 January (the year-only form). */
 const dayPrecise = (iso: string | null): iso is string => iso !== null && !iso.endsWith("-01-01");
 
-/** The free-text rules on one value: a home-directory path or contact details. */
-function freeText(value: string, field: string, cut: Set<string>): Finding[] {
+/** The free-text rules on one value, with the event-label name rule for annotations. */
+function freeText(value: string, field: string, cut: Set<string>, checkName = false): Finding[] {
   const capped = capText(value);
   if (capped.cut) cut.add(field);
   const text = capped.text;
-  if (scanTextForLocalPaths(text).length === 0 && contactIn(text) === null) return [];
-  return [{ kind: "fif-freetext", severity: "review", field, shape: shapeOf(text) }];
+  const name = checkName ? personNameIn(text) : null;
+  if (name === null && scanTextForLocalPaths(text).length === 0 && contactIn(text) === null) {
+    return [];
+  }
+  return [{ kind: "fif-freetext", severity: "review", field, shape: shapeOf(name ?? text) }];
 }
 
 /**
  * The FIF rules over a walked header, for the file at `path`. Fields named in `cut` were read
- * only in part; one this adds (a value past the text rules' bound) makes the read `limit` too.
+ * only in part; a value past the text rules' bound also makes the read `person-field-unread`.
  */
 export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>): Finding[] {
   const out: Finding[] = [];
@@ -1114,6 +1215,13 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
 
   if (header.description !== null) {
     out.push(...freeText(ruleText(header.description), "fif.description", cut));
+  }
+  for (const list of header.annotations ?? []) {
+    // MNE separates descriptions with colons and escapes a literal colon as {COLON}.
+    for (const description of list.split(":")) {
+      const text = ruleText(description.replaceAll("{COLON}", ":"));
+      out.push(...freeText(text, ANNOTATION_DESCRIPTION, cut, true));
+    }
   }
   const dated: Array<[string, string | null]> = [
     ["fif.meas_date", header.measDate && stampToIso(header.measDate[0], header.measDate[1])],
