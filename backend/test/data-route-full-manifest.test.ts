@@ -19,10 +19,12 @@ import { __resetServerErrorCapForTests } from "../src/middleware/server-errors";
 import { MAX_MANIFEST_JSON_ENTRIES } from "../src/routes/data";
 import {
   FULL_MANIFEST_FORMAT,
+  ensureFullList,
   fullListBuildsInFlight,
   setFullListDeadlineForTests,
 } from "../src/services/full-manifest";
 import { resetManifestAnswerMemo } from "../src/services/manifest-source";
+import { s3OptionsFromEnv } from "../src/services/s3";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import {
@@ -74,9 +76,12 @@ const ANON_TEXT = JSON.stringify({
   },
 });
 
+/** Every promise the Worker handed to `waitUntil`, kept so a test can see what outlives a request. */
+const deferred: Promise<unknown>[] = [];
 const ctx = {
   waitUntil: (p: Promise<unknown>) => {
     p.catch(() => {});
+    deferred.push(p);
   },
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
@@ -409,14 +414,19 @@ describe("a stalled build is not waited on past its deadline", () => {
 
   test("its requests answer 503 at the deadline, and a later request replaces it", async () => {
     const DEADLINE = 300;
+    let handedOver: Promise<unknown>[] = [];
     setFullListDeadlineForTests(DEADLINE);
     const url = `${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`;
     // The manifest stops arriving after its first kilobyte, for every read from now on.
     const stall = s3.stallBody(SMALL_MANIFEST, 1024);
     try {
       const started = Date.now();
+      const before = deferred.length;
       const [first, joined] = await Promise.all([call(url), Bun.sleep(50).then(() => call(url))]);
       const waited = Date.now() - started;
+      // Only the stalled build was started by these two requests; whatever else they handed to
+      // waitUntil (the rate limiter's cache writes) settles to something that is not an outcome.
+      handedOver = deferred.slice(before);
       for (const res of [first, joined]) {
         expect(res.status).toBe(503);
         expect(res.headers.get("Retry-After")).toBe("30");
@@ -440,6 +450,32 @@ describe("a stalled build is not waited on past its deadline", () => {
     for (let i = 0; i < 100 && putsOf(SMALL_LIST) < 2; i++) await Bun.sleep(20);
     expect(putsOf(SMALL_LIST)).toBe(2);
     expect(fullListBuildsInFlight()).toBe(0);
+    // The stalled build was handed to waitUntil, which is what let it finish after its
+    // requests were answered; its promise settles to that build's outcome.
+    const outcomes = (await Promise.all(handedOver)).filter(
+      (v) => typeof v === "object" && v !== null && "kind" in v,
+    );
+    expect(outcomes).toEqual([
+      { kind: "ready", key: `${SMALL}/version/v1.1.1-files.json.gz`, built: true },
+    ]);
+  });
+});
+
+describe("a key S3 cannot be asked for", () => {
+  // Unreachable through the route: the gate admits only valid dataset ids, and a version comes
+  // from the dataset's own D1 rows. So the module is driven directly, as the route drives it.
+  test("is a permanent refusal, decided before any request to S3", async () => {
+    const outcome = await ensureFullList({
+      s3: s3OptionsFromEnv(env()),
+      datasetId: "nm000132#x",
+      version: "v1.1.1",
+      dataOrigin: DATA_ORIGIN,
+      entryOf: () => {
+        throw new Error("no entry is built for a refused key");
+      },
+    });
+    expect(outcome).toMatchObject({ kind: "store_failed", transient: false, status: null });
+    expect(s3.log).toEqual([]);
   });
 });
 

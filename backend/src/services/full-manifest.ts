@@ -339,10 +339,12 @@ export type EnsureOutcome =
   /** S3 could not say: a HEAD or manifest read that failed or broke off. A transient condition. */
   | { kind: "unavailable"; detail: string }
   /**
-   * The list was built and S3 did not store it. `status` is what S3 answered, null when the PUT
-   * could not be sent at all: a 5xx or null is transient, any other status a refusal.
+   * The list was not stored. `transient` when S3 answered a 5xx or the PUT could not be sent (a
+   * network fault); otherwise a refusal a retry will not change: S3 answered another status, or
+   * the key is not one S3 can be asked for. `status` is what S3 answered, null when it answered
+   * nothing.
    */
-  | { kind: "store_failed"; status: number | null; detail: string }
+  | { kind: "store_failed"; transient: boolean; status: number | null; detail: string }
   /**
    * The manifest cannot be listed: its keys do not strictly ascend (so a path could be listed
    * twice), an entry is not one the entry builder accepts, or the document is not a manifest.
@@ -440,6 +442,14 @@ export async function ensureFullList(args: {
 }): Promise<EnsureOutcome> {
   const { s3, datasetId, version, dataOrigin } = args;
   const key = fullManifestKey(datasetId, version);
+  // A key S3 cannot be asked for is permanent: checked once, before any request, so it is never
+  // mistaken for a transient fault of the HEAD or the PUT that would otherwise throw on it.
+  try {
+    assertValidS3Key(key);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return { kind: "store_failed", transient: false, status: null, detail };
+  }
 
   let stored: StoredListMeta | null;
   try {
@@ -503,10 +513,15 @@ export async function ensureFullList(args: {
         status = await putStoredList(s3, key, result.body, { sourceEtag, dataOrigin });
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
-        return { kind: "store_failed", status: null, detail };
+        return { kind: "store_failed", transient: true, status: null, detail };
       }
       if (status < 200 || status > 299) {
-        return { kind: "store_failed", status, detail: `S3 answered the PUT with HTTP ${status}` };
+        return {
+          kind: "store_failed",
+          transient: status >= 500,
+          status,
+          detail: `S3 answered the PUT with HTTP ${status}`,
+        };
       }
       console.log(
         `[data] files.json.gz built dataset=${datasetId} version=${version} entries=${result.entries} gzip_bytes=${result.body.byteLength}`,

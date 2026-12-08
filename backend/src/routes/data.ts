@@ -1863,9 +1863,9 @@ async function fullManifestHandler(
     console.error(
       `[data] files.json.gz not stored dataset=${datasetId} version=${resolved.version}: ${outcome.detail}`,
     );
-    // A 5xx or a fault on the way is S3 being unable for now; any other answer is a refusal
-    // (a permission or a request S3 will not take) that a retry will not change.
-    if (outcome.status === null || outcome.status >= 500) return fullListStoreFailed();
+    // A 5xx or a fault on the way is S3 being unable for now; any other answer, or a key S3
+    // cannot be asked for, is a refusal that a retry will not change.
+    if (outcome.transient) return fullListStoreFailed();
     return fullListError(
       "This version's file list was built but could not be stored.",
       datasetId,
