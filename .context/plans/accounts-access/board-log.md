@@ -14,6 +14,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T12:21-08:00 | owner: merge docs#172 now, ahead of the release (2026-12-07) | owner |  |
 | 2026-12-07T13:32-08:00 | fold G4a and G5a into milestone 0.10.73 (next release); numbers 0.10.77/0.10.78 skipped and closed; #941 to 0.10.80; epic titles say 0.10.73 | owner |  |
 | 2026-12-07T20:49-08:00 | Release window: prepare 0.10.73 now | owner |  |
+| 2026-12-07T23:04-08:00 | Owner 2026-12-08: no re-invite by NEMAR; Bruno is told by email (notify id 9) that #2196 is fixed and re-invites hbanville himself if needed (321 private, 7 public) | owner |  |
 
 ## Log
 
