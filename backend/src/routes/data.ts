@@ -1621,10 +1621,7 @@ async function fileOrIndexHandler(
     );
     headers.set("Accept-Ranges", "bytes");
     headers.set("Access-Control-Allow-Origin", "*");
-    headers.set(
-      "Access-Control-Expose-Headers",
-      "Accept-Ranges, Content-Length, Content-Range, ETag",
-    );
+    // `Access-Control-Expose-Headers` is added by `exposeFileHeaders`, after the global cors().
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
     if (delivery.contentRange) {
@@ -2473,6 +2470,38 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
     },
   });
 });
+
+// A cross-origin reader of a file (a notebook or a viewer on any origin) needs the range headers: the
+// api's global cors() sets `Access-Control-Expose-Headers` before the handler runs, and that preset
+// value overwrites any list the handler sets (#2401). So the file answers' names are appended here,
+// after the handler, to whatever is listed. A file answer is told by its `ETag`, which every file
+// answer carries (`fileResponseHeaders`) and no directory listing or refusal does. A HEAD of a file
+// sets no `Access-Control-Allow-Origin` of its own and cors() gives none to an origin outside NEMAR,
+// so a HEAD without one gets `*`, as the file's GET answers do: this is anonymous public data and the
+// request carries no credentials. `Content-Length` is CORS-safelisted and needs no entry. Every header
+// is added to the response on its way out, never to a stored copy.
+const FILE_EXPOSED = ["Accept-Ranges", "Content-Range", "ETag"] as const;
+const FILE_ANSWER_STATUSES: ReadonlySet<number> = new Set([200, 206, 416]);
+export const exposeFileHeaders: MiddlewareHandler<{
+  Bindings: Bindings;
+  Variables: Variables;
+}> = async (c, next) => {
+  await next();
+  if (!FILE_ANSWER_STATUSES.has(c.res.status) || !c.res.headers.has("ETag")) return;
+  const listed = c.res.headers.get("Access-Control-Expose-Headers");
+  const names = new Set((listed ?? "").split(",").map((n) => n.trim().toLowerCase()));
+  const missing = FILE_EXPOSED.filter((name) => !names.has(name.toLowerCase()));
+  if (missing.length > 0) {
+    c.res.headers.set(
+      "Access-Control-Expose-Headers",
+      [...(listed ? [listed] : []), ...missing].join(","),
+    );
+  }
+  if (c.req.method === "HEAD" && !c.res.headers.has("Access-Control-Allow-Origin")) {
+    c.res.headers.set("Access-Control-Allow-Origin", "*");
+  }
+};
+dataRoutes.use("/:datasetId/:version/*", exposeFileHeaders);
 
 // Hono v4 auto-derives HEAD from the registered GET handler -- it
 // re-dispatches the original Request (method still "HEAD") through
