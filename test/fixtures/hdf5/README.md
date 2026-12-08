@@ -67,6 +67,11 @@ SHA-256:
 
 - `snirf-two-groups.snirf`: `187f523b7e6932a6b3730065ab232320241497d84a78e3e0f307613fcfcf150c`
 - `snirf-subject-name.snirf`: `b4db1af8df8559fd9b0566a7af8c54138c464270beb20d409b15905de1663b3a`
+
+`snirf-operator.snirf` is a copy of `snirf-subject-name.snirf` with `h5copy` copying
+`/nirs/metaDataTags/SubjectID` to `/nirs/metaDataTags/Operator` in the destination.
+The same value in both fields lets the test distinguish a subject ID from a name field.
+SHA-256: `846cdcde579d4e8ad867e02e182010b3f80937340ff77993470b807a3a8a77a0`.
 - `identifier-fields.h5`: `549c223d5b72e1a9b622045526778f8235718c4212167ad7b11da07f089b7268`
 
 ## Variants for review round 1 of card A4

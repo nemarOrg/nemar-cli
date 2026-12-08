@@ -152,13 +152,21 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
       const value = textOf(entry);
       const reading = readSubjectId(value, path);
       if (reading === "none") continue;
-      const name = reading === "name";
-      out.push({
-        kind: name ? "eeglab-subject-name" : "eeglab-subject-freetext",
-        severity: name ? "identifier" : "review",
-        field: "eeglab.subject",
-        shape: shapeOf(value),
-      });
+      out.push(
+        reading === "name"
+          ? {
+              kind: "eeglab-subject-name",
+              severity: "identifier",
+              field: "eeglab.subject",
+              shape: shapeOf(value),
+            }
+          : {
+              kind: "eeglab-subject-freetext",
+              severity: "review",
+              field: "eeglab.subject",
+              shape: shapeOf(value),
+            },
+      );
       continue;
     }
     // `history` and `setname`: the person-name rule only, never the path rule (lead rulings:
@@ -193,11 +201,16 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
       }
       continue;
     }
+    const operator = top === "operator" && f.length === 1;
     const word =
-      top === "#refs#" ? "eeglab.cell" : NAMED_FIELDS.has(top) ? `eeglab.${top}` : "eeglab.field";
+      top === "#refs#"
+        ? "eeglab.cell"
+        : operator || NAMED_FIELDS.has(top)
+          ? `eeglab.${top}`
+          : "eeglab.field";
     // EEG.BIDS mirrors the dataset's BIDS sidecars and tables, whose keys are BIDS's own words:
     // the identifier-key, path and contact rules, not the person-field rule (lead ruling 5).
-    out.push(...scanMatText(entry, word, { personFields: top !== "BIDS" }));
+    out.push(...scanMatText(entry, word, { personFields: top !== "BIDS", nameField: operator }));
   }
   return out;
 }

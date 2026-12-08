@@ -30,7 +30,8 @@
  * lazy fetch, so a partial clone's missing blob is "missing", never a hidden download. git-annex is
  * not run at all (it can auto-initialize a repository); the annex object store is read directly.
  *
- * NOTHING PRINTED NAMES ANYTHING: kinds, counts and fixed words only, as on the server.
+ * Reports carry kinds, counts and fixed words. The local display adds example paths for
+ * constant-name findings.
  */
 
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
@@ -68,7 +69,7 @@ import {
   LOCAL_READER_CLASS_LIMITS,
   readerForEntry,
 } from "../../shared/identifier-report-builder.js";
-import { bidsPhotoCount } from "../../shared/identifier-scan.js";
+import { type ConstantNameDetails, bidsPhotoCount } from "../../shared/identifier-scan.js";
 import {
   type Copy,
   LOCAL_COPY,
@@ -480,6 +481,8 @@ export async function localScannerId(
 
 export interface LocalScreen {
   report: ScreenReport;
+  /** Local display only. These details never enter the report. */
+  constantNames: (ConstantNameDetails & { field: string })[];
   /** The verdict, from the report's scan. */
   status: DatasetStatus;
   /** The scanner's id, as the report carries it. */
@@ -552,12 +555,14 @@ export async function screenLocalDataset(
 
     // History: every path that ever existed, and the recordings an earlier commit held that the
     // tree no longer does, read when their content is here.
+    const constantNames: LocalScreen["constantNames"] = [];
     const extras: ScanExtras = {
       extraIncompleteReasons: [
         ...(unlisted > 0 ? ["tree-truncated"] : []),
         ...(tree && tree.gitlinks > 0 ? ["submodule-unread"] : []),
       ],
       readers,
+      onConstantName: (field, details) => constantNames.push({ field, ...details }),
     };
     let supersededNotRead = 0;
     // BIDS photographs over the tree and the history, as the publication screen counts them, only
@@ -653,6 +658,7 @@ export async function screenLocalDataset(
     if (!scan || report.scanner === null) throw new LocalScreenError("report-refused");
     return {
       report,
+      constantNames,
       status: scan.status,
       scannerId: report.scanner,
       source: options.committed ? "committed" : "working-tree",
@@ -685,7 +691,7 @@ export function localNotRead(result: LocalScreen): { banner: string; copies: Cop
 
 /** The terminal text of a local screen: the report as the server words it, then what was not read. */
 export function renderLocalScreen(result: LocalScreen): { head: string[]; body: string[] } {
-  const description = describeScreen(result.status, result.report);
+  const description = describeScreen(result.status, result.report, { local: true });
   // With no commit the report carries the null object id: its "commit" line would say nothing.
   const noCommit = result.commit === null;
   const lines = noCommit
@@ -693,13 +699,22 @@ export function renderLocalScreen(result: LocalScreen): { head: string[]; body: 
     : description.lines;
   const { banner, copies } = localNotRead(result);
   const own = copies.flatMap((copy) => [copy.statement, ...remedyLines(copy)]);
+  const constantNames = result.constantNames.flatMap(({ field, subjectCount, examplePaths }) => [
+    LOCAL_COPY.constantName(field, subjectCount),
+    ...examplePaths.map(LOCAL_COPY.constantNameExample),
+  ]);
   return {
     head: [banner],
     body: identifierScreenLines(
       {
         state: result.status,
         ...description,
-        lines: [...lines, LOCAL_COPY.scannerKind(result.scannerKind, result.scannerId), ...own],
+        lines: [
+          ...lines,
+          ...constantNames,
+          LOCAL_COPY.scannerKind(result.scannerKind, result.scannerId),
+          ...own,
+        ],
       },
       0,
     ),

@@ -73,7 +73,13 @@ import type {
   ReaderLimits,
   ReaderResult,
 } from "../identifier-readers";
-import { type Finding, type FindingKind, scanTextForLocalPaths, shapeOf } from "../identifier-scan";
+import {
+  type Finding,
+  type FindingKind,
+  nameFinding,
+  scanTextForLocalPaths,
+  shapeOf,
+} from "../identifier-scan";
 import { personNameIn } from "./eeglab";
 import { EMPTY_VALUES } from "./hdf5-generic";
 import { foldFindings } from "./mat-generic";
@@ -1421,13 +1427,17 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
       if (value === undefined) continue;
       const read = nameRule(value, path, experimenter);
       if (read.cut) cut.add(field);
-      if (read.severity !== null) add("fif-subject-name", read.severity, field, read.text);
+      if (read.severity !== null) {
+        if (read.cut) add("fif-subject-name", read.severity, field, read.text);
+        else out.push(nameFinding("fif-subject-name", read.severity, field, read.text));
+      }
     }
     if (s.hisId !== undefined) {
       const read = hisIdRule(s.hisId, path);
-      if (read.cut) cut.add(SUBJECT_FIELD.hisId as string);
+      const field = SUBJECT_FIELD.hisId as string;
+      if (read.cut) cut.add(field);
       if (read.severity !== null) {
-        add("fif-subject-id", read.severity, SUBJECT_FIELD.hisId as string, read.text.trim());
+        add("fif-subject-id", read.severity, field, read.text.trim());
       }
     }
     // A birthday in a file MNE-Python anonymized was shifted with the measurement date: the

@@ -34,6 +34,8 @@ import {
   type FindingKind,
   canonical,
   identifierKeySeverity,
+  mergeNameDigests,
+  nameDigests,
 } from "../identifier-scan";
 import {
   MAT_HEADER_BYTES,
@@ -320,7 +322,7 @@ const MAT_KIND: Partial<Record<FindingKind, FindingKind>> = {
 export function scanMatText(
   entry: MatEntry,
   field: string,
-  options: { personFields?: boolean } = {},
+  options: { personFields?: boolean; nameField?: boolean } = {},
 ): Finding[] {
   const leaf = leafName(entry);
   // A location field records where the researcher kept a file, and FieldTrip's provenance
@@ -348,7 +350,10 @@ export function scanMatText(
     shape: entry.dims,
     value,
   };
-  return scanEntryText(asHdf5, field).map((f) => ({ ...f, kind: MAT_KIND[f.kind] ?? f.kind }));
+  return scanEntryText(asHdf5, field, options.nameField).map((f) => {
+    f.kind = MAT_KIND[f.kind] ?? f.kind;
+    return f;
+  });
 }
 
 /**
@@ -361,8 +366,15 @@ export function foldFindings(findings: readonly Finding[]): Finding[] {
   for (const f of findings) {
     const key = `${f.kind}\u0000${f.field}`;
     const held = byKey.get(key);
-    if (held) held.count = (held.count ?? 1) + 1;
-    else byKey.set(key, { ...f, count: 1 });
+    if (held) {
+      held.count = (held.count ?? 1) + 1;
+      mergeNameDigests(held, f);
+    } else {
+      const first = { ...f, count: 1 };
+      const digest = nameDigests.get(f);
+      if (digest !== undefined) nameDigests.set(first, digest);
+      byKey.set(key, first);
+    }
   }
   return [...byKey.values()];
 }

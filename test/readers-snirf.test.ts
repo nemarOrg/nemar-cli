@@ -23,6 +23,7 @@ import {
   cachedSource,
   readerFor,
 } from "../shared/identifier-readers";
+import { readRecordings } from "../shared/identifier-report-builder";
 import { DATE_KINDS, DIRECT_KINDS, type Finding } from "../shared/identifier-scan";
 import { INCOMPLETE_COPY, KIND_COPY } from "../shared/identifier-screen-copy";
 import { HDF5_GENERIC_READER } from "../shared/readers/hdf5-generic";
@@ -124,6 +125,35 @@ describe("real SNIRF files", () => {
     expect(name[0]?.field).toBe("snirf.SubjectID");
     // The finding carries a shape, never the value.
     expect(JSON.stringify(result.findings)).not.toContain("Quillfeather");
+  });
+
+  test("the same SNIRF SubjectID stays blocking while Operator folds across five subjects", async () => {
+    const bytes = load("snirf-operator.snirf");
+    const entries = Array.from({ length: 5 }, (_, i) => ({
+      path: BIDS_PATH.replaceAll("07", String(i + 10)),
+      size: bytes.length,
+    }));
+    const outcome = await readRecordings({
+      entries,
+      open: () => bufferSource(bytes),
+      concurrency: 2,
+      now: () => 0,
+      datasetTimeMs: 60_000,
+      failureClass: () => "unexpected",
+    });
+    expect(outcome.tallies.snirf.read).toBe(5);
+    expect(outcome.findings.filter((f) => f.field === "snirf.SubjectID")).toEqual(
+      Array(5).fill(
+        expect.objectContaining({ kind: "snirf-subject-name", severity: "identifier" }),
+      ),
+    );
+    expect(outcome.findings.filter((f) => f.field === "snirf.Operator")).toEqual([
+      expect.objectContaining({
+        kind: "constant-name",
+        severity: "review",
+        constantName: expect.objectContaining({ subjectCount: 5 }),
+      }),
+    ]);
   });
 
   test("two nirs groups: both are screened", async () => {

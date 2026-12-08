@@ -25,7 +25,7 @@ import {
   readerFor,
 } from "../shared/identifier-readers";
 import { readRecordings } from "../shared/identifier-report-builder";
-import { DATE_KINDS, DIRECT_KINDS, type Finding } from "../shared/identifier-scan";
+import { DATE_KINDS, DIRECT_KINDS, type Finding, shapeOf } from "../shared/identifier-scan";
 import { KIND_COPY, READER_LABEL } from "../shared/identifier-screen-copy";
 import {
   FIF_BOUNDS,
@@ -49,7 +49,7 @@ import {
   planFifPatch,
   proveFifPatch,
 } from "../shared/scrub/fif-patch";
-import { screenLocalDataset } from "../src/lib/dataset-screen";
+import { renderLocalScreen, screenLocalDataset } from "../src/lib/dataset-screen";
 import { Repo, cleanScratch } from "./helpers/dataset-screen-fixture";
 
 afterAll(cleanScratch);
@@ -375,6 +375,102 @@ describe("real files", () => {
     const clean = await screenLocalDataset(real.dir, { committed: true });
     expect(clean.report.scan?.status).toBe("dates-only");
     expect(clean.report.scan?.incomplete).toBe(false);
+  });
+});
+
+describe("constant names across subjects", () => {
+  const pathFor = (subject: string, run = 1) =>
+    `sub-${subject}/meg/sub-${subject}_task-rest_run-${run}_meg.fif`;
+
+  const recording = (value: string, field = 403) =>
+    fifFile(...meas(...subjectBlock(name(field, value))));
+
+  test.each([4, 5])("reports the last name across %i distinct subjects", async (subjects) => {
+    const repo = new Repo("fif-constant-name");
+    for (let i = 1; i <= subjects; i++) {
+      repo.file(pathFor(String(i)), recording(i % 2 === 0 ? " MARLOW " : "Marlow"));
+    }
+    repo.file(pathFor("1", 2), recording("Marlow")).commit("recordings");
+
+    const local = await screenLocalDataset(repo.dir, { committed: true });
+    expect(local.report.scan?.status).toBe(subjects === 5 ? "review" : "direct-identifiers");
+    expect(local.report.scan?.findings_by_kind).toEqual(
+      subjects === 5 ? { "constant-name": 1 } : { "fif-subject-name": 5 },
+    );
+    if (subjects === 5) {
+      const displayed = renderLocalScreen(local).body.join("\n");
+      expect(displayed).toContain(KIND_COPY["constant-name"].statement);
+      expect(displayed).not.toContain("Marlow");
+      expect(JSON.stringify(local.report)).not.toContain(pathFor("1"));
+    }
+  });
+
+  test("a byte-limited FIF does not join four completely read names", async () => {
+    const repo = new Repo("fif-partial-name");
+    for (let i = 1; i <= 4; i++) repo.file(pathFor(String(i)), recording("Marlow"));
+    // The name fits on the first page, but the tag following this signal buffer does not.
+    const limited = fifFile(
+      ...meas(...subjectBlock(name(403, "Marlow")), tag(300, T.FLOAT, new Uint8Array(64 * 1024))),
+    );
+    repo.file(pathFor("5"), limited).commit("recordings");
+    const local = await screenLocalDataset(repo.dir, {
+      committed: true,
+      readers: [{ ...FIF_READER, limits: { ...FIF_READER.limits, maxBytes: 64 * 1024 } }],
+    });
+    const scan = local.report.scan;
+    expect(scan?.read_by_format?.fif).toEqual({ files: 5, read: 4, partial: 1, failed: 0 });
+    expect(scan?.incomplete_reasons).toContain("limit");
+    expect(scan?.status).toBe("direct-identifiers");
+    expect(scan?.findings_by_kind).toEqual({ "fif-subject-name": 5 });
+  });
+
+  test("the same name-valued his_id for five subjects stays blocking", async () => {
+    const repo = new Repo("fif-repeated-his-id");
+    for (let i = 1; i <= 5; i++) repo.file(pathFor(String(i)), recording("Marlow", 410));
+    repo.commit("recordings");
+    const local = await screenLocalDataset(repo.dir, { committed: true });
+    expect(local.report.scan?.status).toBe("direct-identifiers");
+    expect(local.report.scan?.findings_by_kind).toEqual({ "fif-subject-id": 5 });
+  });
+
+  test("keeps field and value distinct and lists one example per subject", async () => {
+    const entries = Array.from({ length: 5 }, (_, i) => ({
+      path: pathFor(String(i + 1)),
+      bytes: recording("Marlow"),
+    }));
+    entries.push(
+      { path: pathFor("1", 2), bytes: recording("Marlow") },
+      { path: pathFor("6"), bytes: recording("Marlow", 401) },
+      { path: pathFor("7"), bytes: recording("Kendal") },
+      { path: "meg/task-rest_meg.fif", bytes: recording("Marlow") },
+      {
+        path: pathFor("8"),
+        bytes: fifFile(
+          ...meas(...subjectBlock(name(403, "Marlow")), ...subjectBlock(name(403, "Kendal"))),
+        ),
+      },
+    );
+    const outcome = await readRecordings({
+      entries: entries.map((entry) => ({ ...entry, size: entry.bytes.length })),
+      open: (entry) => bufferSource(entry.bytes),
+      concurrency: 2,
+      now: () => 0,
+      datasetTimeMs: 60_000,
+      failureClass: () => "unexpected",
+    });
+    const aggregate = outcome.findings.filter((finding) => finding.kind === "constant-name");
+    expect(aggregate).toEqual([
+      {
+        kind: "constant-name",
+        severity: "review",
+        field: "fif.subject.last_name",
+        shape: shapeOf("Marlow"),
+        constantName: { subjectCount: 5, examplePaths: ["1", "2", "3"].map((id) => pathFor(id)) },
+      },
+    ]);
+    expect(outcome.findings.filter((finding) => finding.kind === "fif-subject-name")).toHaveLength(
+      4,
+    );
   });
 });
 

@@ -7,10 +7,11 @@
  * I/O, no dependencies, so the CLI preflight, the publication gate and a fleet sweep all ask
  * the same question.
  *
- * **A finding never carries a value.** It names the kind, a field name from a CLOSED set (a
- * header field, or the canonical spelling of a matched column or key; never an ancestor key,
- * a path or the text itself), and the SHAPE of what was there. `shapeOf` is the only way to
- * build a {@link Shape}: uppercase letters of any script become `A`, other letters `a`,
+ * **A finding never carries the text read from a field.** It names the kind, a field name from a
+ * CLOSED set (a header field, or the canonical spelling of a matched column or key), and the SHAPE
+ * of what was there. `constantName.examplePaths` carries paths in memory for the local screen only.
+ * `shapeOf` is the only way to build a {@link Shape}: uppercase letters of any script become
+ * `A`, other letters `a`,
  * digits `9`, printable ASCII punctuation stays, and every other character (symbols, marks,
  * control characters) becomes `?`, so a report cannot repeat a participant's name.
  *
@@ -35,6 +36,7 @@ import { REDACTION_MARKERS } from "./readers/person-fields";
 export type Severity = "identifier" | "review";
 
 export type FindingKind =
+  | "constant-name"
   | "edf-unreadable"
   | "edf-patient-nonascii"
   | "edf-recording-nonascii"
@@ -148,6 +150,11 @@ export const DATE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
 /** The shape of some text: produced only by {@link shapeOf}, so a raw value cannot be assigned to it. */
 export type Shape = string & { readonly __brand: "Shape" };
 
+export interface ConstantNameDetails {
+  subjectCount: number;
+  examplePaths: string[];
+}
+
 export interface Finding {
   kind: FindingKind;
   severity: Severity;
@@ -162,6 +169,46 @@ export interface Finding {
    * counts this finding once.
    */
   count?: number;
+  /** Dataset-local details for a constant-name. The publication report carries only kind counts. */
+  constantName?: ConstantNameDetails;
+}
+
+/** In-memory comparison keys, kept outside the finding so they cannot be serialized. */
+export const nameDigests = new WeakMap<Finding, Promise<string | undefined>>();
+
+/** A deduplicated finding can contribute only when every hit describes the same value and field. */
+export function mergeNameDigests(kept: Finding, duplicate: Finding): void {
+  const first = nameDigests.get(kept);
+  if (first === undefined) return;
+  const next = nameDigests.get(duplicate);
+  if (next === undefined || kept.field !== duplicate.field) {
+    nameDigests.delete(kept);
+  } else {
+    nameDigests.set(
+      kept,
+      Promise.all([first, next]).then(([a, b]) => (a === b ? a : undefined)),
+    );
+  }
+}
+
+/** Build a name finding with a fingerprint of the whole field for dataset-level comparison. */
+export function nameFinding(
+  kind: FindingKind,
+  severity: Severity,
+  field: string,
+  text: string,
+): Finding {
+  const normalized = text.trim().normalize("NFC").toLowerCase();
+  const finding = { kind, severity, field, shape: shapeOf(text) };
+  nameDigests.set(
+    finding,
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized)).then(
+      (buffer) =>
+        Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+      () => undefined,
+    ),
+  );
+  return finding;
 }
 
 /** Size of the fixed EDF/BDF header, which holds the identification fields this module reads. */
@@ -812,7 +859,8 @@ export function scanEdfHeader(bytes: Uint8Array): Finding[] {
   if (structuredSlots) {
     const [code, , birth, name] = tokens as [string, string, string, string];
     if (isNameLike(clean(code), true)) add("edf-patient-code", "identifier", "patient.code", code);
-    if (isNameLike(clean(name), true)) add("edf-patient-name", "identifier", "patient.name", name);
+    if (isNameLike(clean(name), true))
+      findings.push(nameFinding("edf-patient-name", "identifier", "patient.name", name));
     // The birth slot holds X or a placeholder, a bare birth year, an age, or a date. Any other
     // content cannot be shown to be clean, so it is reported as a birth date.
     const birthOk =

@@ -47,6 +47,8 @@ import {
   datePrecision,
   hasDateFinerThanYear,
   isNameLike,
+  mergeNameDigests,
+  nameFinding,
   shapeOf,
 } from "../identifier-scan";
 import { isPersonField } from "./person-fields";
@@ -265,10 +267,14 @@ function screenSubjectBlock(
 ): { cut: boolean } {
   // Every rule below reads one entry's value, on its own line: a line that is no entry is unread.
   let cut = hasUnreadLine(section);
-  const seen = new Set<string>();
+  const seen = new Map<string, Finding>();
   const once = (finding: Finding) => {
-    if (seen.has(finding.kind)) return;
-    seen.add(finding.kind);
+    const held = seen.get(finding.kind);
+    if (held) {
+      mergeNameDigests(held, finding);
+      return;
+    }
+    seen.set(finding.kind, finding);
     findings.push(finding);
   };
   for (const { key, value } of section?.entries ?? []) {
@@ -293,13 +299,16 @@ function screenSubjectBlock(
       if (PLACEHOLDER.test(v) || !nameIsNameLike(v)) continue;
       const reading = readSubjectId(v, path);
       if (reading === "none") continue;
-      const name = reading === "name";
-      once({
-        kind: name ? "nirx-subject-name" : "nirx-subject-freetext",
-        severity: name ? "identifier" : "review",
-        field: key,
-        shape: shapeOf(v),
-      });
+      once(
+        reading === "name"
+          ? nameFinding("nirx-subject-name", "identifier", key, v)
+          : {
+              kind: "nirx-subject-freetext",
+              severity: "review",
+              field: key,
+              shape: shapeOf(v),
+            },
+      );
     } else if (isPersonField(key, { bareName: "person" })) {
       if (PLACEHOLDER.test(v) || !nameIsNameLike(v) || isSubjectLabel(v, path)) continue;
       once({ kind: "nirx-subject-name", severity: "identifier", field: key, shape: shapeOf(v) });
