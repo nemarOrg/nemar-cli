@@ -66,10 +66,10 @@
  *                      chunk set or listing, a spent chunk-request budget, or a bad first chunk answer
  *   annex-missing      neither the plain object nor any chunk exists (`delivery.kind === "missing"`)
  *   s3-manifest-unavailable  the data plane could not read a version manifest from S3 (a 5xx, a network
- *                      error, or a signed retry that could not be made) and answered 503 with `Retry-After`
- *                      rather than "Version not published" (`manifestUnavailable`, #1507); on
+ *                      error, or a signed retry that could not be made or was refused with 403)
+ *                      and answered 503 with `Retry-After` (`manifestUnavailable`); on
  *                      `files.json.gz` also a failed HEAD of the stored list (a network error, or a
- *                      status outside 2xx other than 403 and 404) and a build of the list not finished
+ *                      status outside 2xx other than 404, including 403) and a build of the list not finished
  *                      30 s after it started; counted under a cap of its own, `manifest`
  *   full-list-store-failed   the data plane built a version's full file list (`files.json.gz`, #1506)
  *                      and S3 could not store it: a 5xx or a network error; answered 503 with
