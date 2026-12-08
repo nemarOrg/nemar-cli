@@ -12,10 +12,11 @@
  *     the only way to see that the handler is wired into the default export.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { clampUtf8Bytes } from "../src/lib/utf8";
 import { INBOUND_REJECT_REASON, handleInboundEmail } from "../src/services/inbound-mail";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import {
   type WorkerModule,
   bundleWorkerModules,
@@ -68,17 +69,30 @@ class CapturingLog extends Log {
   }
 }
 
-let mf: Miniflare;
 let bucket: R2Bucket;
 
-beforeAll(async () => {
-  mf = new Miniflare({ modules: true, script: "export default {}", r2Buckets: ["MAIL_INBOUND"] });
-  bucket = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
+/** The `MAIL_INBOUND` bucket in Miniflare's R2, kept by the lifecycle helper; each test reads it there. */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default {}",
+      r2Buckets: ["MAIL_INBOUND"],
+    });
+    try {
+      const inbound = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
+      return { mf, bucket: inbound };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ bucket }) => bucket.list({ limit: 1 }),
 });
 
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+beforeEach(() => {
+  bucket = kept.current.bucket;
+});
 
 async function keys(b: R2Bucket = bucket): Promise<string[]> {
   return (await b.list({ prefix: "inbound/raw/" })).objects.map((o) => o.key);
@@ -272,17 +286,46 @@ describe("the deployed Worker's email() export", () => {
       { method: "POST", body: raw },
     );
 
-  beforeAll(async () => {
+  beforeAll(() => {
     bundle = bundleWorkerModules();
-    withBucket = worker({ r2Buckets: ["MAIL_INBOUND"] });
-    withoutBucket = worker({ log: rejectionLog });
-    await Promise.all([withBucket.ready, withoutBucket.ready]);
-    deployedBucket = (await withBucket.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
   }, 120_000);
 
-  afterAll(async () => {
-    await Promise.all([withBucket?.dispose(), withoutBucket?.dispose()]);
-  }, 30_000);
+  /** The Worker with the bucket its deployed `email()` export writes to. */
+  const withBucketKept = keepMiniflareForFile({
+    start: async () => {
+      const mf = worker({ r2Buckets: ["MAIL_INBOUND"] });
+      try {
+        await mf.ready;
+        const inbound = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
+        return { mf, bucket: inbound };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+  });
+
+  /** The Worker with no bucket, whose refused store is logged to `rejectionLog`. */
+  const withoutBucketKept = keepMiniflareForFile({
+    start: async () => {
+      const mf = worker({ log: rejectionLog });
+      try {
+        await mf.ready;
+        return { mf };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+  });
+
+  beforeEach(() => {
+    withBucket = withBucketKept.current.mf;
+    deployedBucket = withBucketKept.current.bucket;
+    withoutBucket = withoutBucketKept.current.mf;
+  });
 
   test("a message routed to the Worker is stored in the bucket", async () => {
     const raw = rawMessage("deployed");
