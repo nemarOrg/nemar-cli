@@ -57,7 +57,7 @@ const EEGLAB =
 const MATLAB_TEXT =
   "every character array of a MATLAB file (EEGLAB .set, Homer .nirs or .mat), walking its structs and cells; numeric arrays only under an identifier-key name, and signal data never";
 const FIF =
-  "the subject and measurement info blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data";
+  "the subject, measurement info and annotation blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data";
 const FIF_REMEDY =
   "Blank the field or replace it with a code (MNE-Python's raw.anonymize() does it for every field this names), save the file and upload again.";
 const MATLAB_REMEDY =
@@ -354,10 +354,16 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "Remove or coarsen the date if it could identify someone.",
     "fif-meas-date",
   ),
-  "fif-freetext": kind(
-    "A subject comment or measurement description of a FIF file, or the file name or comment of its gzip header, holds a path into someone's home directory or contact details.",
+  "fif-annotation-name": kind(
+    "An annotation description of a FIF file looks like a person's name.",
     FIF,
-    "Remove the path or the contact details from the field, save the file and upload again.",
+    "Check the annotation descriptions. If a description contains a person's name, remove it, save the file and upload again.",
+    "fif-annotation-name",
+  ),
+  "fif-freetext": kind(
+    "A subject comment, measurement description or annotation field of a FIF file, or the file name or comment in its gzip header, holds a path into someone's home directory or contact details.",
+    FIF,
+    "Remove the path or contact details from the field. If the field also contains a person's name, remove it too. Save the file and upload again.",
     "fif-freetext",
   ),
   "brainvision-marker-text": kind(

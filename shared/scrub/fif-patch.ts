@@ -25,8 +25,8 @@
  * What cannot be done in place is refused with a fixed word, never skipped: a `.fif.gz` (a
  * compressed stream has no byte that is the tag; told by its gzip magic or by its name), a birthday
  * tag that is not a Julian day, tags whose data overlap, and a range that would overwrite any tag
- * header the walk read (both only from a hostile `next` chain). A read the reader could not finish is
- * reported as `incomplete`: the caller decides, and never vouches such a file clean.
+ * header the walk read or inferred (both only from a hostile `next` chain).
+ * A read the reader could not finish is reported as `incomplete`. The caller never vouches it clean.
  *
  * Nothing here prints or returns a value it found; the replacement bytes are the subject label
  * (which is the file's own path) or NUL bytes, and a year's first day.
@@ -164,11 +164,19 @@ export function patchOfRead(read: FifRead, path: string): FifPatchPlan {
     }
     unique.push(r);
   }
-  // A range is a tag's data and never its header or any other tag's: one that covers a header the
-  // walk read would change the file's structure, which only a hostile `next` chain could ask for.
-  const covers = (h: number) =>
-    unique.some((r) => h < r.offset + r.bytes.length && h + TAG_HEADER_BYTES > r.offset);
-  if (read.tagPositions.some(covers)) {
+  // A replacement that covers a walked or inferred header could change the file's structure.
+  const overwritesHeader = unique.some((r) => {
+    const covers = (h: number) => h < r.offset + r.bytes.length && h + TAG_HEADER_BYTES > r.offset;
+    return (
+      read.tagPositions.some(covers) ||
+      read.inferredTagRuns.some(({ start, stride, count }) => {
+        // Find the first header whose end is past the start of the replacement.
+        const index = Math.max(0, Math.floor((r.offset - TAG_HEADER_BYTES - start) / stride) + 1);
+        return index < count && covers(start + index * stride);
+      })
+    );
+  });
+  if (overwritesHeader) {
     return { ...base, ranges: [], refused: "fif-range-covers-tag-header" };
   }
   return { ...base, ranges: unique };

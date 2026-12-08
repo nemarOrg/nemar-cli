@@ -98,6 +98,7 @@ const KIND_TABLE: Record<FindingKind, true> = {
   "fif-subject-id": true,
   "fif-birthday": true,
   "fif-meas-date": true,
+  "fif-annotation-name": true,
   "fif-freetext": true,
   "nifti-freetext": true,
   "nifti-dicom-patient-name": true,
