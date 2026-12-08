@@ -27,8 +27,6 @@ const ALLOWLIST: Record<string, string> = {
   "backend/test/d1-guard.test.ts": "moves in card T3 of #2859",
   "backend/test/inbound-mail.test.ts": "moves in card T3 of #2859",
   "backend/test/license-permission.test.ts": "moves in card T3 of #2859",
-  "backend/test/mail-admin-routes.test.ts": "moves in card T3 of #2859",
-  "backend/test/mail-screening.test.ts": "moves in card T3 of #2859",
   "backend/test/oidc-token-store.test.ts": "moves in card T3 of #2859",
   "backend/test/publication-review-inputs.test.ts": "moves in card T3 of #2859",
   "backend/test/site-binding-identity.test.ts": "moves in card T3 of #2859",
