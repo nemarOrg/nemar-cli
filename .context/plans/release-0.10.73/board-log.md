@@ -22,6 +22,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T17:00-08:00 | T3: E1 merged on dev (a360a9f04) satisfies its dependency; the epic takes dev at GATE | lead |  |
 | 2026-12-07T17:10-08:00 | D5 r1: accept conditional-GET freshness and route path; HEAD build not adopted; build runs under waitUntil with a join deadline; PUT 5xx=503 full-list-store-failed, 4xx=500 full-list-store-refused; unordered/bad=500 full-list-refused | lead |  |
 | 2026-12-07T18:15-08:00 | GATE: #520 Fixes stands (narrowed to the cache header in its 2026-12-07 comment); #2839 becomes Refs and closes by hand when docs#173 merges; all Fixes close by hand at release (dev is not default) | lead |  |
+| 2026-12-07T19:54-08:00 | Merge #2992 into dev with a merge commit | owner |  |
 
 ## Log
 
@@ -104,3 +105,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T18:47-08:00 | Tick: #2992 full CI running at 91448f1ec |
 | 2026-12-07T18:49-08:00 | #2992 CI: 56 pass, unit-pure shard 1/6 failed at compute-derivatives.test.ts:3788 (errored=1 in the 1,500-file storing tick; the stand-in-drop flake class of #2898); one rerun started |
 | 2026-12-07T19:01-08:00 | #2992 green at 91448f1ec after one rerun of unit-pure shard 1/6 (58 pass); epic->dev waits for the owner's approval (.rules/git.md) |
+| 2026-12-07T19:54-08:00 | #2992 merged into dev as 27b1323b2; every 0.10.73 step done |
