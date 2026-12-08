@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 25 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 27 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -67,12 +67,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | K5 | [#2776 daily tick summary](cards/K5.md) |  | hard |  | codex | dropped |  |  |  | 2026-12-07T23:21 | 5h | stopped at diagnosis; prod read: 2026-12-08 daily row finished (650 calls/1,522 stmts); #2776 commented, closes after 3 finished dailies |
 | K7 | [#2993 S3 403 is a refusal](cards/K7.md) |  | hard |  | - | done |  | 3003 | r1 panel 6 important 5 sugg fixed (a7a155b2); r2 delta ready, revert checks run | 2026-12-07T23:20 | 1d | merged into epic |
 | K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | - | done |  | 3000 | r1 panel 4 imp 8 sugg fixed; r2 delta ready, 2 sugg fixed (42b15f08), manager verified | 2026-12-07T23:21 | 6h | merged a1635aae into epic; owner step: remeasure pre-0181 mirrors |
-| R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  | - | review |  | 3006 | r1 2 crit 3 imp fixed; r2 1 imp 2 sugg fixed (1ea88090), manager verified | 2026-12-08T00:05 | 6h | copy fix dd972ac4 done; waits DOCS merge, then CI |
+| R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  | - | review |  | 3006 | r1 2 crit 3 imp fixed; r2 1 imp 2 sugg fixed (1ea88090), manager verified | 2026-12-08T00:05 | 6h | rerun --failed (docs-anchors ran before docs#175 merged); merge on green |
 | R2 | [#2828 unknown keys](cards/R2.md) |  | implement |  | - | done |  | 3002 | r1 3 imp 2 sugg fixed; r2 2 imp 1 sugg fixed (6fd8bc7d), manager verified diff + 220 pass | 2026-12-07T23:40 | 4h | merged 28f4006f into epic |
-| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | - | review |  | 3005 | r1 1 crit 4 imp 2 sugg fixed; r2 1 imp 3 sugg fixed (68536c7d), manager verified, 81 pass | 2026-12-07T23:58 | 6h | copy fix 8294ac01 done; waits DOCS merge, then CI rerun |
+| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | - | review |  | 3005 | r1 1 crit 4 imp 2 sugg fixed; r2 1 imp 3 sugg fixed (68536c7d), manager verified, 81 pass | 2026-12-07T23:58 | 6h | rerun --failed (docs-anchors pre-merge; 5 s publication-review timeout, unrelated); merge on green |
 | K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  | - | done | K1 | 3009 | r1 code+tests: ready, 1 sugg fixed (83f06d5f), manager verified | 2026-12-08T00:40 | 2h | merged into epic |
-| K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  | - | review | K7 | 3012 | r1 code+tests+errors: ready, 1 test sugg fixed (f0c1cd46), manager verified | 2026-12-08T00:45 | 1d | merge on green CI |
-| K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  | - | review | K6 | 3014 |  | 2026-12-08T01:05 | 1d | r1 panel running (concurrency: atomic claim?) |
+| K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  | - | done | K7 | 3012 | r1 code+tests+errors: ready, 1 test sugg fixed (f0c1cd46), manager verified | 2026-12-08T00:45 | 1d | merged into epic; #2975 stays open for O7 |
+| K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  | - | review | K6 | 3014 | r1 panel code+errors, tests: atomic claim verified; 5 imp 3 sugg accepted | 2026-12-08T01:05 | 1d | r2 delta review running at 4805d097 (17 mutations); checks no test reaches Resend |
 | R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  |  | todo | R1,R2,R3 |  |  |  | 6h | dispatch |
 | R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  |  | todo | R3 |  |  |  | 1d | dispatch |
 | H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  |  | todo | K9 |  |  |  | 3h | dispatch after K9 merges (both touch src/commands/admin.ts) |

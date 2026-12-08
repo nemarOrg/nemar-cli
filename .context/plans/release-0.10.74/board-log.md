@@ -25,6 +25,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:24-08:00 | R1 read rule kept (bridge <=64 KiB, <=64 reads): per round trip 8-40x coverage; 8 MiB equals the existing per-file maxBytes | lead |  |
 | 2026-12-08T00:30-08:00 | K8: ADR 0072 forbids caching visibility; drop the unused version-list read from the file branch (2 -> 1 statement per GET); #2975 stays open for a per-client 429 decision | lead |  |
 | 2026-12-08T00:34-08:00 | Docs#175: fix copy at the source (FIF read text on R3; 'a person's name' and plain partial-annotations note on R1), regenerate, and add a 'from nemar-cli 0.10.74' note above the generated block so the public page is accurate before release | lead |  |
+| 2026-12-08T00:51-08:00 | K9: backward compatibility over the card's code name: review start keeps 409 code running plus a run field; 'earlier request landed' only on a confirmed lost response via pre-POST snapshot | lead |  |
 
 ## Log
 
@@ -92,3 +93,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:44-08:00 | DOCS regenerated e4b41669 (note present, no old wording); waits docs CI. |
 | 2026-12-08T00:45-08:00 | K4 #3010 merged. K8 test fix f0c1cd46 verified (411 pass). |
 | 2026-12-08T00:46-08:00 | docs#175 merged. R1/R3 fresh CI running on new heads (docs anchors now on main). K9 PR #3014 opened (no migration); r1 panel running. |
+| 2026-12-08T00:51-08:00 | K9 r1 panel in: claim atomic; CLI message, old-CLI compat, clock compare, 4 missing tests; fix dispatched. |
+| 2026-12-08T01:03-08:00 | K9 fixes 4805d097 (464+200+32 pass, 17 mutations); r2 delta running; worker noted an early fixture hit Resend (rejected) — r2 checks the committed tests stay on loopback. |
+| 2026-12-08T01:04-08:00 | K8 #3012 merged. R1/R3 reruns started (anchor failures predate docs#175 merge). |
