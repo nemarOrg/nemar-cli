@@ -302,6 +302,8 @@ describe("files.json.gz refuses what it cannot list", () => {
     expect(res.headers.get("Retry-After")).toBe("30");
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(putsOf(BIG_LIST)).toBe(0);
+    // The route looked for its stored list first, then asked for the manifest.
+    expect(s3.log.filter((r) => r.path === BIG_LIST).map((r) => r.method)).toEqual(["HEAD"]);
   });
 
   test("a stored list S3 cannot HEAD answers 503 with Retry-After", async () => {
@@ -323,12 +325,16 @@ describe("files.json.gz refuses what it cannot list", () => {
     const res = await call(`${DATA_ORIGIN}/${PRIVATE}/v1.0.0/files.json.gz`);
     expect(res.status).toBe(404);
     expect(s3.log.filter((r) => r.path.startsWith(`/${PRIVATE}/`))).toEqual([]);
+    // The same manifest under a public dataset is listed: the gate, not the manifest, refused.
+    s3.put(`/${ANON}/version/v1.0.0.json`, ANON_TEXT);
+    expect((await call(`${DATA_ORIGIN}/${ANON}/v1.0.0/files.json.gz`)).status).toBe(302);
   });
 
   test("a version with no manifest is not published", async () => {
     s3.remove(`/${ANON}/version/v1.0.0.json`);
     const res = await call(`${DATA_ORIGIN}/${ANON}/v1.0.0/files.json.gz`);
     expect(res.status).toBe(404);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(((await res.json()) as { error: string }).error).toBe("Version not published");
   });
 });
