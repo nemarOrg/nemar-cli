@@ -82,6 +82,17 @@ The anonymity sweep's declared `version_artifacts` limit now names this object t
 The scrub tool's plan and delete-old stages accept the new file under `<id>/version/`, and delete-old deletes every current one by id after its prune, so none built from a manifest before the tags moved survives the scrub.
 Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
 
+The links the data plane writes into a body are now built from the host the request was made to (#1785).
+On `data.nemar.org`, the over-bound `manifest.json` 413's `listing_url` named `https://data.nemar.org/data/<id>/<version>/?format=json`, which answered 404; it now names `https://data.nemar.org/<id>/<version>/?format=json`.
+On `api.nemar.org/data`, a file 404's `last_seen_url` dropped the `/data` mount; it now keeps it, as `api.nemar.org/nemar/data` does.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
+A data-plane file answer (a `GET` or `HEAD` 200, a 206 or a 416) now adds `Accept-Ranges`, `Content-Range` and `ETag` to `Access-Control-Expose-Headers`, beside the shared list, so a cross-origin reader can read them (#2401); the handler's own list was overwritten before.
+A `HEAD` of a file with no `Origin`, or from an origin outside NEMAR, now carries `Access-Control-Allow-Origin: *`, as the file's `GET` already did.
+A browser still cannot send a multi-range, suffix (`bytes=-N`) or `If-Range` request across origins, because the preflight does not allow `Range` or `If-Range`; that is #2987.
+The 302 to S3 is unchanged: the redirected answer's exposed headers come from the bucket's CORS rule.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
 **Deploy note for the accounts and access epic.**
 Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0190.
 Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.
@@ -182,6 +193,12 @@ Admins update the CLI before running `nemar admin users backfill-usernames` agai
 
 ### Fixed
 
+- **The S3 endpoint override is honored only outside production (#1987).**
+  `S3_ENDPOINT_URL` now reaches the data plane, the page bundle, manifest coverage and the Neurobagel writer only when `ENVIRONMENT` names a non-production environment; production, or an unset or unknown `ENVIRONMENT`, ignores it.
+  Production and staging set no `S3_ENDPOINT_URL`, so nothing deployed changes.
+- **The processing host no longer reads an overlong deploy tag as a small version (#2925).**
+  A version field above 2^63 wrapped, so a signed `deploy/v18446744073709551618.0.0` read as `2.0.0`, deployed, and refused every later tag as a downgrade.
+  Deploy and release tags now take at most nine digits per field, the bound the release workflow signs under; a longer tag is named in a warning and never deployed.
 - **A refused git-annex branch fails the upload's push step (#2917).**
   `Main branch pushed, but the git-annex branch was not` now stops the upload with exit 1 and no stamp, so a re-run pushes the branch; a resumed upload checks that a branch an earlier run pushed is still on GitHub.
 - **A corrupt `config.json` is reported before any command runs (#2914).**
