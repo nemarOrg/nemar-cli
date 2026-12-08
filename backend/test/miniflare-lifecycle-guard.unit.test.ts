@@ -46,10 +46,7 @@ const ALLOWLIST: Record<string, string> = {
   "backend/test/site-binding-identity.test.ts": "moves in card T3 of #2859",
   "backend/test/ticket-retention.test.ts": "moves in card T3 of #2859",
   "backend/test/tickets-ingest.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-backfill-d1.test.ts": "moves in card T3 of #2859",
   "backend/test/upstream-repull-merge-sent-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-repull-scheduler-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-repull-weekly-d1.test.ts": "moves in card T3 of #2859",
 };
 
 interface Scan {

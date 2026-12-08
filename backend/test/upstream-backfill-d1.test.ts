@@ -13,12 +13,17 @@
  * stored spelling is never read.
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
 import { Miniflare } from "miniflare";
 import { CURSOR_RE, runUpstreamBackfill } from "../src/services/upstream-backfill";
 import type { Bindings } from "../src/types/bindings";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import {
+  MINIFLARE_START_BUDGET_MS,
+  keepMiniflareForFile,
+  selectOne,
+} from "./helpers/miniflare-lifecycle";
 
 /** The raw content host: `/nemarDatasets/<repo>/<ref>/dataset_description.json`, and a log. */
 const files = new Map<string, string>();
@@ -40,24 +45,44 @@ beforeAll(() => {
 });
 afterAll(() => raw.stop(true));
 
-let mf: Miniflare;
 let d1: D1Database;
+let counter = 0;
+
+/** One database per test, each with every migration applied in its `beforeEach`. */
+const DB_COUNT = 4;
+
+/**
+ * Four databases on one instance, one per test: each test takes the next. A replacement instance has
+ * all four untouched, so its start resets the count with it.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: Array.from({ length: DB_COUNT }, (_, i) => `DB${i + 1}`),
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
+});
 
 beforeEach(async () => {
   files.clear();
   log.length = 0;
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+  counter += 1;
+  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+  d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
-});
-afterEach(async () => {
-  await mf.dispose();
-});
+}, MINIFLARE_START_BUDGET_MS);
 
 const env = () =>
   ({
