@@ -73,7 +73,7 @@ import {
 } from "./github-auth.js";
 import { GITHUB_API, ORG_NAME } from "./github/shared.js";
 import { githubFetchWithRetry } from "./github/transport.js";
-import { getZarrIndex } from "./s3.js";
+import { getZarrIndex, s3OptionsFromEnv } from "./s3.js";
 
 /** Each GitHub request (and the wait for an installation token) is abandoned after this. */
 export const ZARR_SOURCE_GITHUB_TIMEOUT_MS = 5_000;
@@ -342,15 +342,7 @@ async function indexCommit(
   let info: Awaited<ReturnType<typeof getZarrIndex>>;
   try {
     info = await withTimeout(
-      getZarrIndex(
-        {
-          bucket: env.S3_BUCKET,
-          region: env.AWS_REGION,
-          accessKeyId: env.AWS_ACCESS_KEY_ID,
-          secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-        },
-        datasetId,
-      ),
+      getZarrIndex(s3OptionsFromEnv(env), datasetId),
       ZARR_SOURCE_INDEX_TIMEOUT_MS,
     );
   } catch {

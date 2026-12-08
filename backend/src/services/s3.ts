@@ -707,9 +707,8 @@ export async function uploadManifest(
 
 /**
  * Get a manifest from S3. Returns null when it reads as absent (see
- * {@link fetchManifestObject}: a 404, or a 403 that survives the signed
- * retry); throws when S3 could not say (#1507): a 5xx, a network error, or a
- * signed retry that could not be built or sent. A caller that treats null as
+ * {@link fetchManifestObject}: a 404); throws when S3 could not say: a 5xx, a
+ * network error, or a signed retry that failed or was refused. A caller that treats null as
  * "missing" therefore never heals, regenerates or reports over a manifest it
  * merely could not read because of an outage.
  *
@@ -730,36 +729,31 @@ export async function getManifest(
 ): Promise<string | null> {
   const fetched = await fetchManifestObject(options, datasetId, version);
   if (fetched.kind === "unavailable") {
+    if (fetched.reason === "signed-fallback-refused") {
+      throw new S3ReadError(
+        `Failed to get manifest after signed retry: ${fetched.cause}`,
+        "permission",
+        403,
+      );
+    }
     throw new Error(`Failed to get manifest: ${fetched.reason}`);
   }
   return fetched.kind === "found" ? fetched.response.text() : null;
 }
 
 /**
- * Why S3 could not say whether a manifest exists (#1507), as an outcome
- * rather than a throw. There is one today:
- *
- * - `signed-fallback-failed`: the unsigned request was refused (403) and the
- *   signed retry could not be built or sent (missing or malformed
- *   credentials, a signing or network fault).
- *
- * A 403 that survives the signed retry is NOT one of these: it reads as
- * absent. The Worker's IAM user holds `s3:ListBucket` on the bucket
- * (read-only check, 2026-12-07), so a signed request for a missing key
- * answers 404; a 403 that survives the signed retry is a refusal, which this
- * release still reads as absent (#2993). The records this code was written
- * against (ADR 0141, "The dispatcher stages the serving index and the launch
- * specification is version 2", item 3) assumed the grant was missing; both
- * carry a 2026-12-07 amendment.
+ * The manifest could not be read. The signed retry failed to reach S3 or S3 refused it.
+ * The Worker holds `s3:ListBucket`, so a missing key answers a signed request with 404.
  */
-export type ManifestUnavailableReason = "signed-fallback-failed";
+export type ManifestUnavailable =
+  | { kind: "unavailable"; reason: "signed-fallback-failed" }
+  | { kind: "unavailable"; reason: "signed-fallback-refused"; cause: "HTTP 403" };
 
 /**
  * What {@link fetchManifestObject} found. `not_modified` is only ever
- * returned for a conditional request. `absent` is a 404, or a 403 that
- * survives the signed retry (see {@link ManifestUnavailableReason} for why).
- * `unavailable` means the signed retry could not be made, which proves
- * nothing about the object (#1507); a reader answers it as a transient
+ * returned for a conditional request. `absent` is a 404.
+ * A signed retry that fails or is refused leaves the object `unavailable`;
+ * a reader answers it as a transient
  * failure ("A transient backend condition answers 503 with Retry-After"),
  * never as "not published". A 5xx or a network error on the request itself
  * is not an outcome here: it throws, and a reader that wants one answer for
@@ -770,7 +764,7 @@ export type ManifestObjectFetch =
   | { kind: "found"; response: Response }
   | { kind: "not_modified" }
   | { kind: "absent" }
-  | { kind: "unavailable"; reason: ManifestUnavailableReason };
+  | ManifestUnavailable;
 
 /**
  * GET a version manifest and hand back the response unread, so the caller
@@ -804,8 +798,8 @@ export async function fetchManifestObject(
 
   let response = await fetch(url, headers ? { headers } : undefined);
   if (response.status === 403) {
-    // Object exists but is not public-read (private dataset / pre-publish),
-    // or the key is missing (no ListBucket). Try a signed GET as fallback.
+    // An unsigned request cannot establish whether the key exists.
+    // Retry as the Worker, which can read private and pre-publish manifests.
     // The refusal's body is never read, so release it rather than leave the
     // connection to the collector.
     await response.body?.cancel().catch(() => {});
@@ -827,15 +821,11 @@ export async function fetchManifestObject(
   if (response.status === 304 && conditional) return { kind: "not_modified" };
   if (response.status === 404) return { kind: "absent" };
   if (response.status === 403) {
-    // Still 403 after the signed fallback. The Worker holds s3:ListBucket, so
-    // a missing key would have answered 404: this is a refusal (dead
-    // credentials, a missing GetObject grant). This release still reads it as
-    // absent (#2993) and logs it (see ManifestUnavailableReason).
     await response.body?.cancel().catch(() => {});
     console.error(
-      `[s3] getManifest 403 after fallback (missing key without ListBucket, or credentials/permissions) dataset=${datasetId} version=${version}`,
+      `[s3] getManifest signed retry refused (HTTP 403) dataset=${datasetId} version=${version}`,
     );
-    return { kind: "absent" };
+    return { kind: "unavailable", reason: "signed-fallback-refused", cause: "HTTP 403" };
   }
   if (!response.ok) {
     throw new Error(`Failed to get manifest: HTTP ${response.status}`);
@@ -853,14 +843,14 @@ export async function fetchManifestObject(
 export type ManifestHead =
   | { kind: "found"; etag: string | null }
   | { kind: "absent" }
-  | { kind: "unavailable"; reason: ManifestUnavailableReason };
+  | ManifestUnavailable;
 
 /**
  * HEAD a version manifest for its ETag, moving none of its bytes (epic #1586,
  * phase 4: the Neurobagel writer fingerprints a dataset by it). Same access
  * strategy and outcomes as {@link fetchManifestObject}: unsigned first, a
- * signed retry on 403, `absent` for a 404 or a 403 that survives the retry,
- * `unavailable` when the retry cannot be made, a throw for anything else.
+ * signed retry on 403, `absent` for a 404, `unavailable` when the signed
+ * retry cannot be made or is refused, and a throw for any other failure.
  * `endpointUrl` is the same test-only origin override every function here honors.
  */
 export async function headManifestObject(
@@ -890,7 +880,9 @@ export async function headManifestObject(
       return { kind: "unavailable", reason: "signed-fallback-failed" };
     }
   }
-  if (response.status === 404 || response.status === 403) return { kind: "absent" };
+  if (response.status === 404) return { kind: "absent" };
+  if (response.status === 403)
+    return { kind: "unavailable", reason: "signed-fallback-refused", cause: "HTTP 403" };
   if (!response.ok) throw new Error(`Failed to HEAD manifest: HTTP ${response.status}`);
   return { kind: "found", etag: response.headers.get("ETag") };
 }
@@ -937,14 +929,18 @@ export class S3ReadError extends Error {
   }
 }
 
+/** The signed S3 request reached the bucket and S3 refused it. */
+export function isS3ReadRefusal(err: unknown): err is S3ReadError {
+  return err instanceof S3ReadError && err.status === 403;
+}
+
 /**
  * Shared loader for a per-version JSON sibling artifact (summary/records).
  * Same public-read strategy as getManifest(): unsigned-fetch-first so the
  * route survives a Worker-credentials outage; signed 403 fallback for
  * private / pre-publish artifacts. 404 -> null. A 403 that survives the
- * fallback throws, so the route returns an uncached 500 instead of letting
- * the CDN pin a transient failure as a 404 (these endpoints' 404s are
- * briefly CDN-cached).
+ * fallback throws a permission error. The standalone routes answer that
+ * refusal with an uncached 503 and Retry-After.
  */
 async function loadVersionJson(
   options: PresignedUrlOptions,
@@ -966,6 +962,7 @@ async function loadVersionJson(
   // S3ReadError), as it always has.
   let response = await fetch(url);
   if (response.status === 403) {
+    await response.body?.cancel().catch(() => {});
     const fallbackFailed = (err: unknown, kind: S3ReadError["kind"]) =>
       new S3ReadError(
         `${label} signed-fallback failed dataset=${datasetId} version=${version}: ${
@@ -990,8 +987,12 @@ async function loadVersionJson(
     }
   }
 
-  if (response.status === 404) return null;
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
   if (response.status === 403) {
+    await response.body?.cancel().catch(() => {});
     throw new S3ReadError(
       `${label} 403 after fallback (credentials/permissions) for dataset=${datasetId} version=${version}`,
       "permission",
@@ -1391,19 +1392,8 @@ export interface ZarrIndexInfo {
  * authoritative (no need to LIST `.zarr` prefixes). Used by the admin
  * zarr-sweep backfill to reconcile the stale zarr_status column from S3.
  *
- * Returns the parsed facts on 200, null on 404/403 (not converted). A 403 is
- * treated as absent (not thrown), following the same rationale as `headArchiveKey`:
- * the Worker's IAM user holds s3:ListBucket (read-only check, 2026-12-07), so a
- * missing object answers 404 and a 403 is a refusal, which this release still
- * reads as absent (#2993). Throwing on 403 would make the sweep never
- * converge — every legitimately-zarr-less public dataset would error on every run
- * instead of being stamped checked. (Unlike `headArchiveKey`, which retries a 403
- * before treating it as absent, this does a single GET; and unlike
- * `headVersionArtifact`, which throws on 403, this returns null.) Any OTHER
- * non-2xx still throws (a true infra failure, recorded per-dataset). The "creds
- * globally broken -> mass-mark absent" risk is bounded by the operator inspecting
- * the sweep's ready/absent counts before draining (a known-converted dataset
- * coming back absent flags it).
+ * Returns the parsed facts on 200 and null on 404. This is a signed read,
+ * so a 403 is a refusal and leaves the candidate eligible for a later sweep.
  *
  * Also runs `aggregateRecordingStats` over the same parsed body (epic #1144
  * Phase 2) -- zero extra network, since the whole index is already fetched
@@ -1413,28 +1403,9 @@ export async function getZarrIndex(
   options: PresignedUrlOptions,
   datasetId: string,
 ): Promise<ZarrIndexInfo | null> {
-  const { bucket, region } = options;
   const key = `${datasetId}/zarr/index.json`;
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
-  const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
-
-  // Signed GET: works whether or not the public-read carve-out is in place for
-  // this prefix, and a present object always 200s with valid Worker creds.
-  const aws = createS3Client(options);
-  const signed = await aws.sign(url, { method: "GET" });
-  const response = await fetch(signed);
-
-  if (response.status === 404) return null;
-  if (response.status === 403) {
-    // A refusal (the Worker holds s3:ListBucket, so a missing object is 404).
-    // Still treated as absent (mirrors headArchiveKey, #2993); the sweep
-    // stamps zarr_checked_at and moves on.
-    console.warn(`getZarrIndex: 403 for ${key} (missing-without-ListBucket or creds) — absent`);
-    return null;
-  }
-  if (!response.ok) {
-    throw new Error(`getZarrIndex ${response.status} for ${key} (infra failure)`);
-  }
+  const response = await getZarrIndexResponse(options, datasetId);
+  if (response === null) return null;
 
   const etag = response.headers.get("etag");
   let parsed: ZarrIndexJson & { source_commit?: unknown; engine_version?: unknown };
@@ -1460,32 +1431,32 @@ export async function getZarrIndex(
 
 /**
  * The response of a signed GET of `<id>/zarr/index.json`, unread, for a caller that needs the exact
- * bytes (the serving index a pipeline job is handed, ADR 0141): null on 404 (the index is absent),
- * `"forbidden"` on 403, the response on 200, and a throw for any other status. Unlike {@link getZarrIndex},
- * whose sweep must converge and so reads a 403 as absent, a 403 here is handed back as it is, and the
- * caller reads it with the dataset row's copy. The Worker's IAM user holds `s3:ListBucket` (read-only
- * check, 2026-12-07), so a missing object answers 404 and a 403 is a refusal (#2993). The caller bounds
- * the read and the wait; this never reads the body.
+ * bytes ("The dispatcher stages the serving index, and the launch specification is version 2").
+ * Returns null on 404, the unread response on success, and throws on refusal or other failure.
  */
 export async function getZarrIndexResponse(
   options: PresignedUrlOptions,
   datasetId: string,
   signal?: AbortSignal,
-): Promise<Response | null | "forbidden"> {
-  const { bucket, region } = options;
+): Promise<Response | null> {
+  const { bucket, region, endpointUrl } = options;
   const key = `${datasetId}/zarr/index.json`;
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
-  const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
+  const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
+    /\/+$/,
+    "",
+  );
+  const url = `${origin}/${encodedKey}`;
   const aws = createS3Client(options);
   const signed = await aws.sign(url, { method: "GET" });
   const response = await fetch(signed, signal === undefined ? undefined : { signal });
-  if (response.status === 404 || response.status === 403) {
-    await response.body?.cancel().catch(() => {});
-    return response.status === 404 ? null : "forbidden";
-  }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    throw new Error(`getZarrIndexResponse ${response.status} (infra failure)`);
+    if (response.status === 404) return null;
+    if (response.status === 403) {
+      throw new S3ReadError(`Signed GET of ${key} refused: HTTP 403`, "permission", 403);
+    }
+    throw new Error(`Signed GET of ${key} failed: HTTP ${response.status}`);
   }
   return response;
 }
@@ -2103,16 +2074,12 @@ async function headArchiveKey(options: PresignedUrlOptions, key: string): Promis
     if (status !== 403 && status < 500) break;
   }
 
-  // A persistent 403 is a refusal (the Worker holds s3:ListBucket, so a
-  // missing object answers 404; #2993); it is not downloadable, so
-  // report "not available" (the caller returns a clean 404) rather than 503ing
-  // the user. Log for operators -- a genuine credentials outage also breaks
-  // the manifest/summary routes, so it will not go unnoticed.
   if (lastStatus === 403) {
-    console.warn(
-      `headArchiveKey: persistent 403 for ${key} (missing object without s3:ListBucket, or credentials issue); treating as not available`,
+    throw new S3ReadError(
+      `Signed HEAD of archive ${key} refused after ${MAX_ATTEMPTS} attempts: HTTP 403`,
+      "permission",
+      403,
     );
-    return false;
   }
   throw new Error(`Failed to HEAD ${key} after ${MAX_ATTEMPTS} attempts: ${lastError}`);
 }

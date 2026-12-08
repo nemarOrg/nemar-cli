@@ -40,7 +40,7 @@ import {
 } from "./data-router";
 import { parseNemarMetadata } from "./datacite";
 import { ORG_NAME } from "./github";
-import { loadSummary, s3OptionsFromEnv } from "./s3";
+import { isS3ReadRefusal, loadSummary, s3OptionsFromEnv } from "./s3";
 
 export interface CatalogRow {
   dataset_id: string;
@@ -387,9 +387,8 @@ function printableMessage(err: unknown): string {
  *   - `summary_missing`: S3 answered 404 for a published version, so the
  *     generator never wrote it.
  *
- * Both are cured by `POST /admin/manifest/dispatch` for that version. Not
- * reported: no version resolved (no summary expected) and an unparseable body
- * (`SummaryParseError`, logged on its own).
+ * The backfill can regenerate these artifacts via `POST /admin/manifest/dispatch`.
+ * A signed summary refusal is propagated before this check and needs an access fix.
  */
 export type BackfillReason = "summary_unreadable" | "summary_missing";
 
@@ -542,6 +541,9 @@ export async function buildPageBundle(
     summaryPromise,
     loadCatalogRow(env, datasetId),
   ]);
+  if (summaryResult.status === "rejected" && isS3ReadRefusal(summaryResult.reason)) {
+    throw summaryResult.reason;
+  }
 
   const metadataComponent = settled(metadataResult, `metadata dataset=${datasetId}`);
   const summary = settled(

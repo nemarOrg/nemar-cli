@@ -507,18 +507,10 @@ function indexObjectUrl(options: ZarrFidelityS3Options, datasetId: string): stri
 }
 
 /**
- * Signed GET of a dataset's `index.json`, own implementation rather than
- * `s3.ts`'s `getZarrIndex` (which this module must not edit, and which does
- * not expose the full `stores[]`/`groups[]` shape this sweep needs) --
- * mirrors that function's 404/403-as-absent, other-non-2xx-throws contract.
- * `fetchImpl` is the DI seam a test substitutes with a local receiver.
- *
- * 403 is treated as absence. The Worker holds `s3:ListBucket` (read-only check,
- * 2026-12-07), so a missing key answers 404 and a 403 on this signed GET is a
- * refusal, which this release still reads as absent (#2993). That refusal is a
- * credentials or bucket-policy regression, and that shape is
- * catalog-wide rather than per dataset. The caller's error string says so, so an
- * incident does not read as "every dataset lost its index.json".
+ * Signed GET of a dataset's full `index.json`, including the `stores[]` and
+ * `groups[]` the sweep needs. The Worker holds `s3:ListBucket`, so 404 means
+ * the key is absent. A refusal (403) or other failed read throws so the
+ * sweep can record the error and leave the dataset eligible for verification.
  */
 async function fetchFidelityIndex(
   options: ZarrFidelityS3Options,
@@ -533,7 +525,10 @@ async function fetchFidelityIndex(
   });
   const signed = await aws.sign(indexObjectUrl(options, datasetId), { method: "GET" });
   const response = await fetchImpl(signed);
-  if (response.status === 404 || response.status === 403) return null;
+  if (response.status === 404) return null;
+  if (response.status === 403) {
+    throw new Error(`zarr-fidelity-sweep: index.json read for ${datasetId} refused: HTTP 403`);
+  }
   if (!response.ok) {
     throw new Error(
       `zarr-fidelity-sweep: HTTP ${response.status} fetching index.json for ${datasetId}`,
@@ -911,19 +906,10 @@ async function verifyDataset(
     };
   }
   if (!index) {
-    // 404, or a 403 that S3 returns for a missing key when the caller cannot
-    // list the bucket. The second reading matters during an incident: a rotated
-    // key or a changed bucket policy 403s EVERY object, so this same message
-    // appears for every candidate at once. "absent or unreadable" says which
-    // question to ask; "absent" alone sent an operator looking for a converter
-    // bug per dataset.
     return {
       status: null,
       ...empty,
-      error:
-        "zarr_status=ready but index.json is absent or unreadable (404, or 403 -- " +
-        "which is also how rotated credentials or a changed bucket policy look; " +
-        "if every candidate reports this, suspect access, not the converter)",
+      error: "zarr_status=ready but index.json is absent (404)",
     };
   }
 
