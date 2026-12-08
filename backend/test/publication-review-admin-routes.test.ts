@@ -1145,6 +1145,7 @@ describe("GET /admin/publish/:id/review", () => {
         "request_status",
         "anonymous",
         "identifier_screen",
+        "identifier_screen_dispatched_at",
         "screen_acknowledgment",
         "block_reason",
         "resubmission_note",
