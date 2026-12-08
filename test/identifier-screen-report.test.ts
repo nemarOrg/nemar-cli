@@ -152,6 +152,32 @@ describe("parseScreenReport: what passes", () => {
       parseScreenReport(report({ scan: scan({ findings_by_kind: kinds }) })).scan?.findings_by_kind,
     ).toEqual(kinds as never);
   });
+
+  test("FIF annotation names are reported as review findings with their own copy", () => {
+    const parsed = parseScreenReport(
+      report({
+        version: 2,
+        scan: scan({
+          status: "review",
+          read_by_format: {
+            edf: { files: 4, read: 4, partial: 0, failed: 0 },
+            fif: { files: 1, read: 1, partial: 0, failed: 0 },
+          },
+          readers: { edf: "1", fif: "2" },
+          companion_missing: 0,
+          findings_by_kind: { "fif-annotation-name": 1 },
+          edf_bdf_files_by_kind: {},
+          edf_bdf_files_flagged: 0,
+          unscreened_formats: {},
+          read_failures: {},
+        }),
+      }),
+    );
+    expect(stateOf(parsed)).toBe("review");
+    const text = describeScreen("review", parsed).lines.join("\n");
+    expect(text).toContain("An annotation description of a FIF file looks like a person's name.");
+    expect(text).toContain("#kind-fif-annotation-name");
+  });
 });
 
 describe("parseScreenReport: what is refused, without quoting it", () => {

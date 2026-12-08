@@ -83,6 +83,7 @@ export type FindingKind =
   | "fif-subject-id"
   | "fif-birthday"
   | "fif-meas-date"
+  | "fif-annotation-name"
   | "fif-freetext"
   | "nifti-freetext"
   | "nifti-dicom-patient-name"

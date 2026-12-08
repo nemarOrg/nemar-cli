@@ -348,8 +348,14 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "Remove or coarsen the date if it could identify someone.",
     "fif-meas-date",
   ),
+  "fif-annotation-name": kind(
+    "An annotation description of a FIF file looks like a person's name.",
+    FIF,
+    "Check the annotation descriptions. Remove any names, save the file and upload again.",
+    "fif-annotation-name",
+  ),
   "fif-freetext": kind(
-    "A subject comment or measurement description of a FIF file, or the file name or comment of its gzip header, holds a path into someone's home directory or contact details.",
+    "A subject comment, measurement description or annotation field of a FIF file, or the name or comment of its gzip header, holds a path into someone's home directory or contact details.",
     FIF,
     "Remove the path or the contact details from the field, save the file and upload again.",
     "fif-freetext",
