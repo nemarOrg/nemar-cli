@@ -11,13 +11,17 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import worker from "../src/index";
 import { __resetServerErrorCapForTests } from "../src/middleware/server-errors";
 import { MAX_MANIFEST_JSON_ENTRIES } from "../src/routes/data";
-import { FULL_MANIFEST_FORMAT, fullListBuildsInFlight } from "../src/services/full-manifest";
+import {
+  FULL_MANIFEST_FORMAT,
+  fullListBuildsInFlight,
+  setFullListDeadlineForTests,
+} from "../src/services/full-manifest";
 import { resetManifestAnswerMemo } from "../src/services/manifest-source";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -385,6 +389,45 @@ describe("files.json.gz refuses what it cannot list", () => {
     expect(res.status).toBe(404);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(((await res.json()) as { error: string }).error).toBe("Version not published");
+  });
+});
+
+describe("a stalled build is not waited on past its deadline", () => {
+  afterEach(() => setFullListDeadlineForTests(null));
+
+  test("its requests answer 503 at the deadline, and a later request replaces it", async () => {
+    const DEADLINE = 300;
+    setFullListDeadlineForTests(DEADLINE);
+    const url = `${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`;
+    // The manifest stops arriving after its first kilobyte, for every read from now on.
+    const stall = s3.stallBody(SMALL_MANIFEST, 1024);
+    try {
+      const started = Date.now();
+      const [first, joined] = await Promise.all([call(url), Bun.sleep(50).then(() => call(url))]);
+      const waited = Date.now() - started;
+      for (const res of [first, joined]) {
+        expect(res.status).toBe(503);
+        expect(res.headers.get("Retry-After")).toBe("30");
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+      }
+      expect(waited).toBeGreaterThanOrEqual(DEADLINE - 10);
+      expect(waited).toBeLessThan(DEADLINE + 2000);
+      expect(putsOf(SMALL_LIST)).toBe(0);
+      // The stalled build is still in flight; it is too old to join, so it is replaced.
+      expect(fullListBuildsInFlight()).toBe(1);
+      stall.stopNew();
+      expectRedirectTo(await call(url), `${SMALL}/version/v1.1.1-files.json.gz`);
+      expect(putsOf(SMALL_LIST)).toBe(1);
+      // The replacement settled and left the map; the stalled build is no longer in it.
+      expect(fullListBuildsInFlight()).toBe(0);
+    } finally {
+      stall.release();
+    }
+    // Released, the stalled build runs to its end (it was handed to waitUntil) and stores the
+    // same list again, without putting anything back in the map.
+    for (let i = 0; i < 100 && putsOf(SMALL_LIST) < 2; i++) await Bun.sleep(20);
+    expect(putsOf(SMALL_LIST)).toBe(2);
+    expect(fullListBuildsInFlight()).toBe(0);
   });
 });
 

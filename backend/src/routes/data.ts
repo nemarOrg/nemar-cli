@@ -1835,6 +1835,7 @@ async function fullManifestHandler(
   env: Bindings,
   datasetId: string,
   versionParam: string,
+  defer: Defer | undefined,
 ): Promise<Response> {
   const dataset = await loadPublishedDataset(env, datasetId);
   if (!dataset) return notFound("Dataset not found");
@@ -1849,6 +1850,7 @@ async function fullManifestHandler(
     version: resolved.version,
     dataOrigin: resolveDataBaseOrigin(env),
     entryOf: publicManifestEntryBuilder(env, datasetId, resolved.version, tally),
+    defer,
   });
   if (outcome.kind === "unavailable") {
     console.error(
@@ -1892,7 +1894,7 @@ async function fullManifestHandler(
 
 dataRoutes.get(`/:datasetId/:version/${FULL_MANIFEST_FILE}`, (c) => {
   const { datasetId, version } = c.req.param();
-  return fullManifestHandler(c.env, datasetId, version);
+  return fullManifestHandler(c.env, datasetId, version, deferOf(c));
 });
 
 /**

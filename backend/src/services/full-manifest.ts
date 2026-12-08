@@ -350,20 +350,76 @@ export type EnsureOutcome =
    */
   | { kind: "refused"; reason: string };
 
-/** One in-flight build per (dataset, version, source ETag) on this isolate. */
-const inFlight = new Map<string, Promise<EnsureOutcome>>();
+/**
+ * How long a request waits on a build, and how old a build may be and still be joined: 30 seconds,
+ * the default CPU budget of one invocation. A build that has not settled by then has stalled (its
+ * manifest stopped arriving, or the request that started it was cancelled), so a request waiting on
+ * it answers 503 with `Retry-After` and a later one starts a build of its own.
+ */
+export const FULL_LIST_BUILD_DEADLINE_MS = 30_000;
+
+let deadlineMs = FULL_LIST_BUILD_DEADLINE_MS;
+
+/** Test seam: a shorter deadline, so a test can reach the deadline path; `null` restores it. */
+export function setFullListDeadlineForTests(ms: number | null): void {
+  deadlineMs = ms ?? FULL_LIST_BUILD_DEADLINE_MS;
+}
+
+/** A build in flight, and when it started. */
+interface Flight {
+  promise: Promise<EnsureOutcome>;
+  startedAt: number;
+}
+
+/** One in-flight build per (dataset, version, source ETag, data origin) on this isolate. */
+const inFlight = new Map<string, Flight>();
 
 /** Builds currently in flight on this isolate; for tests. */
 export function fullListBuildsInFlight(): number {
   return inFlight.size;
 }
 
-function sharedBuild(key: string, build: () => Promise<EnsureOutcome>): Promise<EnsureOutcome> {
+/**
+ * Join the build in flight under `key`, or start one. A build older than the deadline is never
+ * joined: it is replaced, and its own completion then leaves the replacement's entry alone. A
+ * started build is handed to `defer` (`executionCtx.waitUntil` in a Worker), so it runs to the end
+ * even when the request that started it goes away, and the requests that joined it are answered.
+ */
+function joinOrStart(
+  key: string,
+  build: () => Promise<EnsureOutcome>,
+  defer: ((work: Promise<unknown>) => void) | undefined,
+): { flight: Flight; mine: boolean } {
+  const now = Date.now();
   const existing = inFlight.get(key);
-  if (existing) return existing;
-  const started = build().finally(() => inFlight.delete(key));
-  inFlight.set(key, started);
-  return started;
+  if (existing && now - existing.startedAt < deadlineMs) return { flight: existing, mine: false };
+  const flight: Flight = { startedAt: now, promise: Promise.resolve({ kind: "absent" }) };
+  flight.promise = build().finally(() => {
+    if (inFlight.get(key) === flight) inFlight.delete(key);
+  });
+  inFlight.set(key, flight);
+  defer?.(flight.promise.catch(() => {}));
+  return { flight, mine: true };
+}
+
+/** The build's outcome, or `unavailable` once the build is older than the deadline. */
+async function awaitFlight(flight: Flight): Promise<EnsureOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<EnsureOutcome>((resolve) => {
+    timer = setTimeout(
+      () =>
+        resolve({
+          kind: "unavailable",
+          detail: `the build did not finish within ${deadlineMs} ms of starting`,
+        }),
+      Math.max(0, flight.startedAt + deadlineMs - Date.now()),
+    );
+  });
+  try {
+    return await Promise.race([flight.promise, expired]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /**
@@ -379,6 +435,8 @@ export async function ensureFullList(args: {
   version: string;
   dataOrigin: string;
   entryOf: EntryBuilder;
+  /** `executionCtx.waitUntil` in a Worker: a build outlives the request that started it. */
+  defer?: (work: Promise<unknown>) => void;
 }): Promise<EnsureOutcome> {
   const { s3, datasetId, version, dataOrigin } = args;
   const key = fullManifestKey(datasetId, version);
@@ -418,44 +476,46 @@ export async function ensureFullList(args: {
   const body = response.body;
   if (body === null) return { kind: "refused", reason: "the manifest answered with no body" };
   const flightKey = `${datasetId}\n${toVersionTag(version)}\n${sourceEtag}\n${dataOrigin}`;
-  let mine = false;
-  const outcome = await sharedBuild(flightKey, async () => {
-    mine = true;
-    let result: BuildResult;
-    try {
-      result = await buildFullList(body, args.entryOf);
-    } catch (err) {
-      // The manifest broke off mid-read: S3 could not say.
-      return { kind: "unavailable", detail: err instanceof Error ? err.message : String(err) };
-    }
-    if (result.kind === "unordered") {
-      return { kind: "refused", reason: `its keys do not strictly ascend at ${result.at}` };
-    }
-    if (result.kind === "bad_entry") {
-      return { kind: "refused", reason: `its entry ${result.at} is unusable: ${result.message}` };
-    }
-    if (result.kind === "malformed") {
-      return { kind: "refused", reason: `the manifest is not valid JSON: ${result.message}` };
-    }
-    if (result.kind === "no_files") {
-      return { kind: "refused", reason: "the manifest has no usable files member" };
-    }
-    let status: number;
-    try {
-      status = await putStoredList(s3, key, result.body, { sourceEtag, dataOrigin });
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      return { kind: "store_failed", status: null, detail };
-    }
-    if (status < 200 || status > 299) {
-      return { kind: "store_failed", status, detail: `S3 answered the PUT with HTTP ${status}` };
-    }
-    console.log(
-      `[data] files.json.gz built dataset=${datasetId} version=${version} entries=${result.entries} gzip_bytes=${result.body.byteLength}`,
-    );
-    return { kind: "ready", key, built: true };
-  });
-  // A request that joined another's build never read its own body.
+  const { flight, mine } = joinOrStart(
+    flightKey,
+    async (): Promise<EnsureOutcome> => {
+      let result: BuildResult;
+      try {
+        result = await buildFullList(body, args.entryOf);
+      } catch (err) {
+        // The manifest broke off mid-read: S3 could not say.
+        return { kind: "unavailable", detail: err instanceof Error ? err.message : String(err) };
+      }
+      if (result.kind === "unordered") {
+        return { kind: "refused", reason: `its keys do not strictly ascend at ${result.at}` };
+      }
+      if (result.kind === "bad_entry") {
+        return { kind: "refused", reason: `its entry ${result.at} is unusable: ${result.message}` };
+      }
+      if (result.kind === "malformed") {
+        return { kind: "refused", reason: `the manifest is not valid JSON: ${result.message}` };
+      }
+      if (result.kind === "no_files") {
+        return { kind: "refused", reason: "the manifest has no usable files member" };
+      }
+      let status: number;
+      try {
+        status = await putStoredList(s3, key, result.body, { sourceEtag, dataOrigin });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        return { kind: "store_failed", status: null, detail };
+      }
+      if (status < 200 || status > 299) {
+        return { kind: "store_failed", status, detail: `S3 answered the PUT with HTTP ${status}` };
+      }
+      console.log(
+        `[data] files.json.gz built dataset=${datasetId} version=${version} entries=${result.entries} gzip_bytes=${result.body.byteLength}`,
+      );
+      return { kind: "ready", key, built: true };
+    },
+    args.defer,
+  );
+  // A request that joined another's build never reads its own body: it lets it go first.
   if (!mine) await body.cancel().catch(() => {});
-  return outcome;
+  return awaitFlight(flight);
 }
