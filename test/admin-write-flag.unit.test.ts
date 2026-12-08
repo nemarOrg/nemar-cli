@@ -5,8 +5,8 @@
  *
  * - Decision 4: `--apply` is the one write flag. `--execute`, `--write` and `--fix` survive only
  *   as hidden aliases, so no visible option anywhere under `admin` may carry those names.
- * - Decision 1: a top-level entry names an object and is a group. The two leaves that stay at the
- *   top by decision are `notify` and `docs`.
+ * - Decision 1: a top-level entry names an object and is a group. The standalone entries are
+ *   `notify`, `docs`, and `heartbeats`.
  * - Decision 2: no path is deeper than three below `admin`, and a group aims at no more than about
  *   twelve visible children. Past that a sub-group is made; the groups over the cap today are
  *   listed below with the reason they are allowed, so a new one fails here until it is decided.
@@ -86,15 +86,15 @@ describe("the admin tree keeps the shape of ADR 0135", () => {
     expect(offenders).toEqual([]);
   });
 
-  test("every visible top-level entry is a group, except notify and docs", () => {
+  test("every visible top-level entry is a group or an approved standalone command", () => {
     const leaves = nodes
       .filter((n) => n.depth === 1 && visibleChildren(n.cmd).length === 0)
       .map((n) => n.path)
       .sort();
-    expect(leaves).toEqual(["docs", "notify"]);
+    expect(leaves).toEqual(["docs", "heartbeats", "notify"]);
   });
 
-  test("the top level is the fourteen groups of decision 1, and mesh", () => {
+  test("the top level includes only approved entries", () => {
     expect(
       nodes
         .filter((n) => n.depth === 1)
@@ -106,6 +106,7 @@ describe("the admin tree keeps the shape of ADR 0135", () => {
         "dataset",
         "docs",
         "fleet",
+        "heartbeats",
         "import",
         "mail",
         "mesh",

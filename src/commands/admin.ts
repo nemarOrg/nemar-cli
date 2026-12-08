@@ -280,6 +280,7 @@ import {
   stillWithdrawn,
 } from "../lib/withdrawn-datasets.js";
 import { computeCommand } from "./admin-compute.js";
+import { heartbeatsCommand } from "./admin-heartbeats.js";
 import { importHeldCommand } from "./admin-import-held.js";
 import { importMetricsCommand } from "./admin-import-metrics.js";
 import { mailCommand } from "./admin-mail.js";
@@ -11637,6 +11638,7 @@ adminCommand.addCommand(oidcCommand);
 adminCommand.addCommand(mailCommand);
 adminCommand.addCommand(meshCommand);
 adminCommand.addCommand(computeCommand);
+adminCommand.addCommand(heartbeatsCommand);
 
 // Last, so every live command is registered before the moved-command stubs are checked
 // against the tree (ADR 0135 decision 5).
