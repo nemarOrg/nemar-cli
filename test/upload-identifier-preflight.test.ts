@@ -158,6 +158,39 @@ describe("a clean dataset proceeds, and its record is what will be sent", () => 
     bidsWith(recording(NAMED_PATIENT, "bdf"), "sub-01/eeg/sub-01_task-rest_eeg.bdf");
     expect((await scanLocalDataset(root)).status).toBe("direct-identifiers");
   });
+
+  test("a long EDF+ carries the annotation coverage note in a clean upload preflight", async () => {
+    const records = 600;
+    const headerBytes = 768;
+    const recordBytes = 16 * 1024;
+    const annotationSamples = 32;
+    const waveformSamples = recordBytes / 2 - annotationSamples;
+    const edf = new Uint8Array(headerBytes + records * recordBytes);
+    edf.set(edfHeader());
+    edf.fill(0x20, 256, headerBytes);
+    put(edf, String(headerBytes), 184, 8);
+    put(edf, "EDF+C", 192, 44);
+    put(edf, String(records), 236, 8);
+    put(edf, "2", 252, 4);
+    put(edf, "EEG Fp1", 256, 16);
+    put(edf, "EDF Annotations", 272, 16);
+    put(edf, String(waveformSamples), 688, 8);
+    put(edf, String(annotationSamples), 696, 8);
+    const encoder = new TextEncoder();
+    for (let record = 0; record < records; record++) {
+      const offset = headerBytes + record * recordBytes + waveformSamples * 2;
+      edf.set(encoder.encode(`+${record}\x14\x14\0`), offset);
+    }
+    bidsWith(edf);
+
+    const scan = await scanLocalDataset(root);
+    expect(scan.status).toBe("clean");
+    expect(scan.annotations_partially_read).toEqual({
+      files: 1,
+      records_read: 512,
+      records_total: records,
+    });
+  });
 });
 
 describe("direct identifiers refuse the upload, with no way around it", () => {

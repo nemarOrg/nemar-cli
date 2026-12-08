@@ -10,6 +10,7 @@ const SAMPLE_COUNT_OFFSET = 216; // Sum of the per-signal field widths before sa
 const MAX_ANNOTATION_GAP = 64 * 1024;
 const MAX_READS_AFTER_FIXED_HEADER = 64;
 const ANNOTATION_SEPARATOR = "\x14";
+const ANNOTATION_NEUTRAL_WORDS = new Set(["button", "obstructive", "photic"]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: EDF+ uses byte 21 before the duration.
 const TAL_TIME = /^([+-]\d+(?:\.\d+)?)(?:\x15\d+(?:\.\d+)?)?$/;
 
@@ -61,7 +62,7 @@ function scanTals(bytes: Uint8Array, findings: Finding[]): boolean {
       from = to + 1;
       to = decoded.indexOf(ANNOTATION_SEPARATOR, from);
       complete &&= !cut;
-      const name = personNameIn(text);
+      const name = personNameIn(text, ANNOTATION_NEUTRAL_WORDS);
       if (name === null) continue;
       findings.push({
         kind: "edf-annotation-name",

@@ -315,9 +315,6 @@ const NEUTRAL_WORDS = new Set([
   "post",
   "stim",
   "stimulation",
-  "button",
-  "obstructive",
-  "photic",
   "sham",
   "active",
   "of",
@@ -424,9 +421,11 @@ function isCodeLike(token: string): boolean {
   return isPlaceholder(token) || SUBJECT_LABEL.test(token) || /^\d+$/.test(token);
 }
 
-function isNeutral(word: string): boolean {
+function isNeutral(word: string, extraNeutral?: ReadonlySet<string>): boolean {
   const lower = word.toLowerCase();
-  return NEUTRAL_WORDS.has(lower) || PLACEHOLDER_WORDS.has(lower);
+  return (
+    NEUTRAL_WORDS.has(lower) || PLACEHOLDER_WORDS.has(lower) || extraNeutral?.has(lower) === true
+  );
 }
 
 /** Anything that is not a letter, a digit, or a character a name may contain splits a token. */
@@ -439,11 +438,15 @@ const PART_SPLIT = /[^\p{L}\p{N}'._-]+/u;
  * name-like only when it holds an alphabetic run of four or more letters that is not a neutral
  * word, so a study code like `S_01` is not, and a short name fused to digits is a known miss.
  */
-function isNameLikePart(part: string, strict: boolean): boolean {
+function isNameLikePart(
+  part: string,
+  strict: boolean,
+  extraNeutral?: ReadonlySet<string>,
+): boolean {
   if (part === "" || isCodeLike(part)) return false;
   const exempt = strict
     ? (w: string) => SLOT_PLACEHOLDERS.has(w.toLowerCase()) || GROUP_WORDS.has(w.toLowerCase())
-    : isNeutral;
+    : (w: string) => isNeutral(w, extraNeutral);
   if (/^[\p{L}'._-]+$/u.test(part)) {
     const pieces = part.split(/['._-]+/).filter((p) => p !== "");
     return pieces.length > 0 && !pieces.every(exempt);
@@ -458,9 +461,13 @@ function isNameLikePart(part: string, strict: boolean): boolean {
  * are exempt, not the neutral vocabulary.
  * Exported for the text-header readers (`shared/readers/`), so every format asks the same question.
  */
-export function isNameLike(token: string, strict = false): boolean {
+export function isNameLike(
+  token: string,
+  strict = false,
+  extraNeutral?: ReadonlySet<string>,
+): boolean {
   if (token === "" || isCodeLike(token)) return false;
-  return token.split(PART_SPLIT).some((part) => isNameLikePart(part, strict));
+  return token.split(PART_SPLIT).some((part) => isNameLikePart(part, strict, extraNeutral));
 }
 
 function hasNonAscii(bytes: Uint8Array, start: number, end: number): boolean {

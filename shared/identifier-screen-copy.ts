@@ -448,7 +448,8 @@ export const NOTE_COPY: Record<ReaderNote | "annotations-partially-read", Copy> 
     anchor: "note-companion-name-mismatch",
   },
   "annotations-partially-read": {
-    statement: "The read budget covered only a prefix of the EDF+/BDF+ annotations.",
+    statement:
+      "The read budget covered only a prefix of the EDF+/BDF+ annotations. This does not change the verdict.",
     read: "annotation text from the start of each affected recording, within the read and byte budget",
     remedy: "Check the remaining annotations for personal names.",
     anchor: "note-annotations-partially-read",

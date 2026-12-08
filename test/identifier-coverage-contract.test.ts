@@ -687,6 +687,9 @@ describe("every kind, state and reason has its words", () => {
     expect(report.scan?.annotations_partially_read).toEqual(note);
     expect(report.scan?.status).toBe("clean");
     expect(screenGate("clean")).toBe("clear");
+    expect(describeScreen("clean", report).lines).toContain(
+      "Note (x2): The read budget covered only a prefix of the EDF+/BDF+ annotations. This does not change the verdict.",
+    );
     const scan = v2Scan({ annotations_partially_read: note });
     const { id: _id, version: _version, ...preflight } = scan;
     expect(
