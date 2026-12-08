@@ -237,9 +237,9 @@ test("technical NIRx values under unknown keys pass", async () => {
   const edited = text(HDR)
     .replace(
       "[GeneralInfo]",
-      '[GeneralInfo]\nMode="Continuous"\nUnits="volts"\nMontage="Frontal cortex"\nAccelerometer="Yes"\nConfig="C:\\NIRx\\Configurations\\Default.cfg"',
+      '[GeneralInfo]\nMode="Continuous"\nSoftware="Aurora fNIRS"\nUnits="volts"\nMontage="Frontal cortex"\nAccelerometer="Yes"\nConfig="C:\\NIRx\\Configurations\\Default.cfg"',
     )
-    .replace("[Paradigm]", '[Paradigm]\nCondition="Fingertapping"');
+    .replace("[Paradigm]", '[Paradigm]\nStimulusDuration="5"\nCondition="Fingertapping"');
   expect(kinds(await scan(encode(edited), HDR))).toEqual(["nirx-header-date"]);
 });
 
@@ -248,10 +248,76 @@ test.each([
   "Quintavius/ Hollberry",
   "Lowpass Butterworth",
   "Continuous Manual",
+  "Frontal Cortex",
+  "Motor Cortex",
+  "Visual Oddball",
+  "Standard Montage",
+  "Ground Electrode",
+  "Reference Channel",
+  "Brain Products",
+  "BrainVision Recorder",
+  "Brain Analyzer",
+  "NIRx Medical",
+  "Left Hemisphere",
+  "Resting State",
+  "Eyes Closed",
+  "Brain Vision",
+  "Easy Cap",
 ])("unknown NIRx values skip technical tokens: %s", async (value) => {
   const edited = `${text(HDR)}\n[Extra]\nValue="${value}"\n`;
   expect(kinds(await scan(encode(edited), HDR))).toEqual(["nirx-header-date"]);
 });
+
+test.each([
+  ["ExtraField", "Jane Smith"],
+  ["Operator", "Smith"],
+  ["Experimenter", "Hollberry"],
+  ["Technician", "Quintavius"],
+  ["Operator", "J. Smith"],
+  ["Operator", "Dr. Smith"],
+  ["Operator", "SMITH"],
+  ["Operator", "smith"],
+  ["Operator", "O'Brien"],
+  ["Operator", "Smith-Jones"],
+  ["Operator", "Smith, J."],
+  ["Recorded by", "Smith"],
+  ["Investigator", "Hollberry"],
+  ["Name", "Hollberry"],
+  ["Experimenter", "Prof. Hollberry"],
+  ["Operator", "Müller"],
+])("screens a NIRx name under %s: %s", async (key, value) => {
+  const edited = text(HDR).replace("[GeneralInfo]", `[GeneralInfo]\n${key}="${value}"`);
+  const result = await scan(encode(edited), HDR);
+  expect(result).toMatchObject({
+    coverage: "complete",
+    findings: [
+      { kind: "nirx-header-date" },
+      {
+        kind: "nirx-freetext",
+        field: key.includes(" ") ? "[GeneralInfo]" : `[GeneralInfo] ${key}`,
+      },
+    ],
+  });
+});
+
+test.each(['Operator="Dr."', 'Subject="Hollberry"'])(
+  "keeps NIRx handling for an isolated title or known subject key: %s",
+  async (entry) => {
+    const edited = text(HDR).replace("[GeneralInfo]", `[GeneralInfo]\n${entry}`);
+    expect(kinds(await scan(encode(edited), HDR))).toEqual(["nirx-header-date"]);
+  },
+);
+
+test.each(["Operator: Hollberry", "Recorded by Hollberry", "Experimenter Hollberry"])(
+  "screens a NIRx name on an unknown section line: %s",
+  async (line) => {
+    const edited = `${text(HDR)}\n[Extra]\n${line}\n`;
+    expect(await scan(encode(edited), HDR)).toMatchObject({
+      coverage: "complete",
+      findings: [{ kind: "nirx-header-date" }, { kind: "nirx-freetext", field: "[Extra]" }],
+    });
+  },
+);
 
 describe("nirx-header-date", () => {
   test("NIRStar's Date= is a date kind", async () => {

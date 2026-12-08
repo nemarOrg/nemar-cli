@@ -15,7 +15,7 @@ import {
   scanTextForLocalPaths,
   shapeOf,
 } from "../identifier-scan";
-import { isPersonField } from "./person-fields";
+import { fieldTokens, isPersonField } from "./person-fields";
 
 /** A text header is read whole up to this many bytes; past it the read is `partial` (`limit`). */
 export const TEXT_HEADER_MAX_BYTES = 1024 * 1024;
@@ -280,9 +280,6 @@ export function checkReference(
   return resolved.toLowerCase() === expected.toLowerCase() ? "match" : "mismatch";
 }
 
-// Which field names hold a person is one rule for every reader: `isPersonField` in
-// `./person-fields.ts`.
-
 /**
  * The most characters of one value the free-text and name rules read. A longer value is cut to
  * this and the read is `partial` (`limit`): the rules' regular expressions then run on bounded
@@ -339,14 +336,45 @@ const HEADER_WORDS = new Set([
   "standard",
   "automatic",
   "manual",
+  // Anatomy, paradigms and hardware used in recording metadata.
+  "cortex",
+  "lobe",
+  "gyrus",
+  "hemisphere",
+  "oddball",
+  "paradigm",
+  "stimulus",
+  "electrode",
+  "amplifier",
+  "products",
+  "vision",
+  "medical",
+  "cap",
 ]);
+// Cues for the unknown-header heuristic, in addition to the structured person-field rule.
+const HEADER_PERSON_KEYS = new Set([
+  "technician",
+  "investigator",
+  "researcher",
+  "examiner",
+  "author",
+  "user",
+  "recorded by",
+  "acquired by",
+  "operator",
+  "experimenter",
+  "subject name",
+]);
+const PERSON_PREFIX = /^(?:\p{L}\.|(?:dr|prof|mr|ms|mrs)\.?)$/iu;
 const NAME_WORD = /^\p{Lu}[\p{Ll}\p{M}'’-]*[\p{Ll}\p{M}]$/u;
 const PERSON_VALUE_WORD = /^\p{L}[\p{L}\p{M}'’-]*[\p{L}\p{M}]$/u;
 const FIELD_KEY = /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u;
 const FIELD_SECTION = /^[\p{L}\p{N}_ .-]{1,64}$/u;
 
 function isHeaderPersonKey(key: string): boolean {
-  return isPersonField(key, { bareName: "person" });
+  return (
+    HEADER_PERSON_KEYS.has(fieldTokens(key).join(" ")) || isPersonField(key, { bareName: "person" })
+  );
 }
 
 /** Require consecutive capitalized words, or one following a person key. */
@@ -356,9 +384,11 @@ function headerTextHasName(
   afterPersonKey: boolean,
 ): boolean {
   let previousName = false;
+  let previousKeyWord = "";
   let personKey = afterPersonKey;
   for (const token of text.split(/\s+/)) {
     if (token === "") continue;
+    if (personKey && PERSON_PREFIX.test(token)) continue;
     const word = token.replace(/^[^\p{L}]+|[^\p{L}\p{M}]+$/gu, "");
     const nameLike =
       !/[\p{N}\\/]/u.test(token) &&
@@ -368,7 +398,11 @@ function headerTextHasName(
       isNameLike(word);
     if (nameLike && (previousName || personKey)) return true;
     previousName = nameLike;
-    personKey = /^\p{L}+:?$/u.test(token) && isHeaderPersonKey(word);
+    personKey =
+      /^\p{L}+:?$/u.test(token) &&
+      (isHeaderPersonKey(word) ||
+        HEADER_PERSON_KEYS.has(`${previousKeyWord} ${word.toLowerCase()}`));
+    previousKeyWord = /^\p{L}+$/u.test(token) ? word.toLowerCase() : "";
   }
   return false;
 }

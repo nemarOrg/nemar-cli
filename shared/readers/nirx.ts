@@ -201,6 +201,9 @@ const NIRX_WORDS = new Set([
   "example",
 ]);
 
+// Unknown fields also hold metadata about companion BrainVision equipment and software.
+const NIRX_HEADER_WORDS = new Set([...NIRX_WORDS, "brain", "brainvision", "recorder"]);
+
 /**
  * A subject name that reads as a person's name. camelCase seams and `_`/`-` split it into words
  * (`TestRecording` is two), words that name the device or the recording are dropped, and the
@@ -376,7 +379,7 @@ export function scanNirxText(
           ? KNOWN_SECTIONS.has(section)
           : (HEADER_KEYS.get(section)?.has(key.toLowerCase()) ?? false) ||
             (section === "experimentnotes" && isSubjectBlockKey(key)),
-      NIRX_WORDS,
+      NIRX_HEADER_WORDS,
       "nirx-freetext",
     );
     personCut ||= unknownCut;

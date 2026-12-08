@@ -276,23 +276,119 @@ describe("BrainVision names in extra metadata", () => {
     },
   );
 
-  test.each(["Recorded by Quintavius Hollberry", "Quintavius Hollberry=1"])(
-    "screens extra header lines and keys: %s",
-    async (line) => {
-      const edited = `${text("test.vhdr")}\n[Extra]\n${line}\n`;
-      expect(await scan(encode(edited), "test.vhdr")).toMatchObject({
-        findings: [{ kind: "brainvision-comment-name", field: "[Extra]" }],
-        coverage: "complete",
-      });
-    },
-  );
+  test.each([
+    "Recorded by Quintavius Hollberry",
+    "Recorded by Hollberry",
+    "Acquired by Hollberry",
+    "Operator: Hollberry",
+    "Experimenter Hollberry",
+    "Quintavius Hollberry=1",
+  ])("screens extra header lines and keys: %s", async (line) => {
+    const edited = `${text("test.vhdr")}\n[Extra]\n${line}\n`;
+    expect(await scan(encode(edited), "test.vhdr")).toMatchObject({
+      findings: [{ kind: "brainvision-comment-name", field: "[Extra]" }],
+      coverage: "complete",
+    });
+  });
 
-  test("technical BrainVision values under unknown keys pass", async () => {
-    const edited = text("test.vhdr").replace(
-      "[Common Infos]",
-      "[Common Infos]\nUnits=microvolts\nMontage=Standard\nFilter=Lowpass Butterworth\nAmplifier=actiCHamp Plus",
-    );
+  test.each([
+    "Software=BrainVision Recorder",
+    "Units=microvolts",
+    "Reference=Average",
+    "Amplifier=actiCHamp Plus",
+    "Task=Resting state eyes closed",
+    "Montage=Standard",
+    "Lab=Swartz Center",
+    "Timestamp=2020-01-01T10:00",
+    "Filter=Lowpass Butterworth",
+    "ExtraField=Frontal Cortex",
+    "ExtraField=Motor Cortex",
+    "ExtraField=Visual Oddball",
+    "ExtraField=Standard Montage",
+    "ExtraField=Ground Electrode",
+    "ExtraField=Reference Channel",
+    "ExtraField=Brain Products",
+    "ExtraField=NIRx Medical",
+    "ExtraField=Left Hemisphere",
+    "ExtraField=Resting State",
+    "ExtraField=Eyes Closed",
+    "ExtraField=Brain Vision",
+    "ExtraField=Easy Cap",
+  ])("technical BrainVision values under unknown keys pass: %s", async (entry) => {
+    const edited = text("test.vhdr").replace("[Common Infos]", `[Common Infos]\n${entry}`);
     expect(await scan(encode(edited), "test.vhdr")).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test("an isolated operator title is not a BrainVision name", async () => {
+    const path = "test.vhdr";
+    const edited = text(path).replace("[Common Infos]", "[Common Infos]\nOperator=Dr.");
+    expect(await scan(encode(edited), path)).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test.each([
+    ["ExtraField", "Jane Smith"],
+    ["Operator", "Smith"],
+    ["Experimenter", "Hollberry"],
+    ["Technician", "Quintavius"],
+    ["Operator", "J. Smith"],
+    ["Operator", "Dr. Smith"],
+    ["Operator", "SMITH"],
+    ["Operator", "smith"],
+    ["Operator", "O'Brien"],
+    ["Operator", "Smith-Jones"],
+    ["Operator", "Smith, J."],
+    ["Recorded by", "Smith"],
+    ["Investigator", "Hollberry"],
+    ["Name", "Hollberry"],
+    ["Subject", "Hollberry"],
+    ["Experimenter", "Prof. Hollberry"],
+    ["Operator", "Müller"],
+    ["Researcher", "Hollberry"],
+    ["Examiner", "Hollberry"],
+    ["Author", "Hollberry"],
+    ["User", "Hollberry"],
+    ["Subject Name", "Hollberry"],
+    ["Operator", "Mr. J. Smith"],
+    ["Operator", "Ms Smith"],
+    ["Operator", "Mrs Smith"],
+  ])("screens a BrainVision name under %s: %s", async (key, value) => {
+    const path = "test.vhdr";
+    const edited = text(path).replace("[Common Infos]", `[Common Infos]\n${key}=${value}`);
+    expect(await scan(encode(edited), path)).toMatchObject({
+      findings: [
+        {
+          kind: "brainvision-comment-name",
+          field: key.includes(" ") ? "[Common Infos]" : `[Common Infos] ${key}`,
+        },
+      ],
+      coverage: "complete",
+    });
+  });
+
+  test.each([
+    ["test.vhdr", "Channel User Infos", "Ch1=EEG\nCh2=EOG\nCh3=Trigger"],
+    ["test.vhdr", "Channel User Infos", "Ch1=Fp1,,,EEG"],
+    ["test.vhdr", "Coordinates", "Ch1=1,90,0"],
+    ["testv2.vmrk", "Marker User Infos", "Mk1=Comment,Recording started"],
+  ])("keeps known BrainVision metadata in %s [%s]: %s", async (path, section, entries) => {
+    const base = text(path);
+    const title = `[${section}]`;
+    const edited = base.includes(title)
+      ? base.replace(title, `${title}\n${entries}`)
+      : `${base}\n${title}\n${entries}\n`;
+    expect(await scan(encode(edited), path)).toMatchObject({ findings: [], coverage: "complete" });
+  });
+
+  test("screens a name after a BrainVision comment heading with an equals sign", async () => {
+    const path = "test.vhdr";
+    const edited = text(path).replace(
+      "[Comment]",
+      "[Comment]\nSampling Rate=1000 Hz Recorded by Quintavius",
+    );
+    expect(await scan(encode(edited), path)).toMatchObject({
+      findings: [{ kind: "brainvision-comment-name", field: "Comment" }],
+      coverage: "complete",
+    });
   });
 
   test.each([
