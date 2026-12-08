@@ -85,6 +85,27 @@ export async function selectOne(d1: {
   await d1.prepare("SELECT 1").first();
 }
 
+/**
+ * Build an instance with `create`, wait until it is ready and run `setup` on it, for a keeper's start.
+ * When `setup` throws, the instance is disposed before the error goes on, so no workerd outlives a
+ * failed start. Write `create` as an arrow function inside the keeper call: the guard expects a
+ * `new Miniflare(` there.
+ */
+export async function startMiniflare<T extends object = object>(
+  create: () => Miniflare,
+  setup?: (mf: Miniflare) => Promise<T>,
+): Promise<{ mf: Miniflare } & T> {
+  const mf = create();
+  try {
+    await mf.ready;
+    const extra = setup ? await setup(mf) : ({} as T);
+    return { mf, ...extra };
+  } catch (err) {
+    await mf.dispose().catch(() => {});
+    throw err;
+  }
+}
+
 /** The file name a log line shows: the test file relative to the working directory. */
 function fileName(spec: { file?: string }): string {
   return relative(process.cwd(), spec.file ?? Bun.main) || (spec.file ?? Bun.main);
