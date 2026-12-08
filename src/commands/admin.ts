@@ -2786,6 +2786,15 @@ doiCommand
   .option(NO_OPTION, NO_DESCRIPTION)
   .action(
     async (datasetId: string, options: { llm?: boolean; sandbox?: boolean } & ConfirmOptions) => {
+      const interactive = !options.yes && !options.no;
+      if (interactive && !process.stdin.isTTY) {
+        console.error(
+          "DOI enrichment requires a terminal; pass -y/--yes or -n/--no to run non-interactively.",
+        );
+        markReportedExit();
+        process.exitCode = 1;
+        return;
+      }
       if (!requireAuth()) return;
 
       const spinner = ora("Fetching dataset and existing enrichment...").start();
@@ -3057,17 +3066,19 @@ doiCommand
         }
       }
 
-      const { updateAuthors } = await inquirer.prompt([
-        {
-          type: "confirm",
-          name: "updateAuthors",
-          message:
-            authorNames.length > 0
-              ? "Add or correct author ORCIDs?"
-              : "Add author ORCIDs manually?",
-          default: false,
-        },
-      ]);
+      const { updateAuthors } = interactive
+        ? await inquirer.prompt([
+            {
+              type: "confirm",
+              name: "updateAuthors",
+              message:
+                authorNames.length > 0
+                  ? "Add or correct author ORCIDs?"
+                  : "Add author ORCIDs manually?",
+              default: false,
+            },
+          ])
+        : { updateAuthors: false };
 
       if (updateAuthors) {
         const authors: Record<string, { orcid?: string; affiliations?: Array<{ name: string }> }> =
