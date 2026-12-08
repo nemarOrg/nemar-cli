@@ -73,3 +73,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:23-08:00 | Dispatched T3 (Haiku max) from epic 0a009300e; M1 review started (single reviewer, four lenses) |
 | 2026-12-07T16:24-08:00 | D4 r1 fixes bd7c00477 verified (17 pass); CI watch |
 | 2026-12-07T16:25-08:00 | M1 r1: 0 Critical, 2 Important (shared constant with page-bundle, CHANGELOG public-contract line), 2 suggestions; sent back, scope widened to pageBundleHandler header + CHANGELOG |
+| 2026-12-07T16:32-08:00 | M1 r1 fixes 846a5d4c3 verified (shared EDGE_CACHE_POLICY, CHANGELOG line); CI watch |
+| 2026-12-07T16:36-08:00 | D4 #2985 merged on 22 green |
+| 2026-12-07T16:37-08:00 | Dispatched D5 (Opus high) from epic 882da3fdd |
