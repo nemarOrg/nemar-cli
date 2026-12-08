@@ -36,12 +36,17 @@
  * exists) before it calls this module, and the answer is a short-lived signed redirect.
  */
 
-import { AwsClient } from "aws4fetch";
 import type { PublicManifestEntry } from "./data-router";
 import { toVersionTag } from "./data-router";
 import type { ManifestFile } from "./manifest";
 import { type FilesVisitor, type ScanResult, scanManifestStream } from "./manifest-scan";
-import { type PresignedUrlOptions, fetchManifestObject, fetchS3Object } from "./s3";
+import {
+  type PresignedUrlOptions,
+  assertValidS3Key,
+  createS3Client,
+  fetchManifestObject,
+  fetchS3Object,
+} from "./s3";
 
 /** Names the entry shape a stored list holds. Bump it when that shape changes. */
 export const FULL_MANIFEST_FORMAT = "v1";
@@ -279,14 +284,9 @@ export async function putStoredList(
     /\/+$/,
     "",
   );
+  assertValidS3Key(key);
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
-  const aws = new AwsClient({
-    accessKeyId: s3.accessKeyId,
-    secretAccessKey: s3.secretAccessKey,
-    region: s3.region,
-    service: "s3",
-  });
-  const signed = await aws.sign(`${origin}/${encodedKey}`, {
+  const signed = await createS3Client(s3).sign(`${origin}/${encodedKey}`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",

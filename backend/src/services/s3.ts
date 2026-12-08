@@ -69,7 +69,7 @@ interface GenerateUrlsParams {
 /**
  * Create an AWS client for S3 operations
  */
-function createS3Client(options: PresignedUrlOptions): AwsClient {
+export function createS3Client(options: PresignedUrlOptions): AwsClient {
   return new AwsClient({
     accessKeyId: options.accessKeyId,
     secretAccessKey: options.secretAccessKey,
@@ -97,7 +97,7 @@ function createS3Client(options: PresignedUrlOptions): AwsClient {
  * `label` only names the thing in the error message: `generatePresignedPutUrls`
  * passes `"file path"` because the upload routes map that wording to a 400.
  */
-function assertValidS3Key(key: string, label = "S3 key"): void {
+export function assertValidS3Key(key: string, label = "S3 key"): void {
   let decoded: string;
   try {
     decoded = decodeURIComponent(key);
