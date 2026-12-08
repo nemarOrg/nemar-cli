@@ -34,6 +34,7 @@ import {
   type FindingKind,
   canonical,
   identifierKeySeverity,
+  nameDigests,
 } from "../identifier-scan";
 import {
   MAT_HEADER_BYTES,
@@ -361,8 +362,24 @@ export function foldFindings(findings: readonly Finding[]): Finding[] {
   for (const f of findings) {
     const key = `${f.kind}\u0000${f.field}`;
     const held = byKey.get(key);
-    if (held) held.count = (held.count ?? 1) + 1;
-    else byKey.set(key, { ...f, count: 1 });
+    const digest = nameDigests.get(f);
+    if (held) {
+      held.count = (held.count ?? 1) + 1;
+      // A file's single folded finding can stand for several different field values.
+      const firstDigest = nameDigests.get(held);
+      if (firstDigest && digest) {
+        nameDigests.set(
+          held,
+          Promise.all([firstDigest, digest]).then(([a, b]) => (a === b ? a : undefined)),
+        );
+      } else {
+        nameDigests.delete(held);
+      }
+    } else {
+      const first = { ...f, count: 1 };
+      if (digest !== undefined) nameDigests.set(first, digest);
+      byKey.set(key, first);
+    }
   }
   return [...byKey.values()];
 }

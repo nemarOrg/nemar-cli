@@ -39,8 +39,10 @@ import {
   type Finding,
   type FindingKind,
   edfIdentificationText,
+  nameDigests,
 } from "./identifier-scan";
 import type { DatasetStatus, IncompleteReason, ReaderTally } from "./identifier-screen-report";
+import { bidsSubjectLabel } from "./readers/snirf";
 
 // ---------------------------------------------------------------------------------------
 // The verdict
@@ -99,6 +101,58 @@ export function classifyDataset(input: ClassifyInput): DatasetStatus {
 
 /** The subject a path belongs to, for sampling and the distinct-subject count. */
 export const subjectOf = (path: string): string => /sub-([^/_]+)/.exec(path)?.[1] ?? "?";
+
+interface NameGroup {
+  exampleBySubject: Map<string, string>;
+  members: Finding[];
+}
+
+/**
+ * Fold complete name matches before deriving a verdict. Example paths stay in memory under
+ * "Publication requests are screened for identifiers in CI, and the admin mail waits for the verdict".
+ */
+async function constantNames(
+  findings: Finding[],
+  paths: ReadonlyMap<Finding, string>,
+): Promise<Finding[]> {
+  const groups = new Map<string, NameGroup>();
+  for (const [finding, path] of paths) {
+    const subject = bidsSubjectLabel(path);
+    const digest = await nameDigests.get(finding);
+    if (subject === null || digest === undefined) continue;
+    const key = `${finding.field}\0${digest}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { exampleBySubject: new Map(), members: [] };
+      groups.set(key, group);
+    }
+    const previous = group.exampleBySubject.get(subject);
+    if (previous === undefined || path < previous) group.exampleBySubject.set(subject, path);
+    group.members.push(finding);
+  }
+
+  const replacements = new Map<Finding, Finding | null>();
+  for (const { exampleBySubject, members } of groups.values()) {
+    if (exampleBySubject.size < 5) continue;
+    const [first, ...rest] = members;
+    if (!first) continue;
+    replacements.set(first, {
+      kind: "constant_name",
+      severity: "review",
+      field: first.field,
+      shape: first.shape,
+      constantName: {
+        subjectCount: exampleBySubject.size,
+        examplePaths: [...exampleBySubject.values()].sort().slice(0, 3),
+      },
+    });
+    for (const member of rest) replacements.set(member, null);
+  }
+  return findings.flatMap((finding) => {
+    const replacement = replacements.get(finding);
+    return replacement === null ? [] : [replacement ?? finding];
+  });
+}
 
 /** What {@link readRecordings} needs to know about one entry. */
 export interface RecordingEntry {
@@ -409,6 +463,7 @@ export async function readRecordings<E extends RecordingEntry>(
     byReader.set(reader, [...(byReader.get(reader) ?? []), entry]);
   }
   const work: { entry: E; reader: FormatReader }[] = [];
+  const namePaths = new Map<Finding, string>();
   for (const [reader, entries] of byReader) {
     const chosen = options.select ? options.select(reader, entries) : entries;
     out.tallies[reader.id].files = entries.length;
@@ -485,7 +540,12 @@ export async function readRecordings<E extends RecordingEntry>(
       out.notApplicable[extension] = (out.notApplicable[extension] ?? 0) + 1;
       return;
     }
-    for (const f of result.findings) out.findings.push(f);
+    for (const f of result.findings) {
+      out.findings.push(f);
+      if (result.coverage === "complete" && !source.limited && nameDigests.has(f)) {
+        namePaths.set(f, entry.path);
+      }
+    }
     for (const [key, n] of Object.entries(result.unscreened ?? {})) {
       out.notApplicable[key] = (out.notApplicable[key] ?? 0) + n;
     }
@@ -554,6 +614,7 @@ export async function readRecordings<E extends RecordingEntry>(
     const t = out.tallies[id];
     if (id !== "edf" && t.read + t.partial < t.files) out.reasons.add("recordings-unread");
   }
+  if (namePaths.size > 0) out.findings = await constantNames(out.findings, namePaths);
   return out;
 }
 

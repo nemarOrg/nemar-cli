@@ -7,7 +7,7 @@
  * I/O, no dependencies, so the CLI preflight, the publication gate and a fleet sweep all ask
  * the same question.
  *
- * **A finding never carries a value.** It names the kind, a field name from a CLOSED set (a
+ * **A finding never carries the text read from a field.** It names the kind, a field name from a CLOSED set (a
  * header field, or the canonical spelling of a matched column or key; never an ancestor key,
  * a path or the text itself), and the SHAPE of what was there. `shapeOf` is the only way to
  * build a {@link Shape}: uppercase letters of any script become `A`, other letters `a`,
@@ -35,6 +35,7 @@ import { REDACTION_MARKERS } from "./readers/person-fields";
 export type Severity = "identifier" | "review";
 
 export type FindingKind =
+  | "constant_name"
   | "edf-unreadable"
   | "edf-patient-nonascii"
   | "edf-recording-nonascii"
@@ -162,6 +163,31 @@ export interface Finding {
    * counts this finding once.
    */
   count?: number;
+  /** Dataset-local details for a constant_name. The publication report carries only kind counts. */
+  constantName?: { subjectCount: number; examplePaths: string[] };
+}
+
+/** In-memory comparison keys, kept outside the finding so they cannot be serialized. */
+export const nameDigests = new WeakMap<Finding, Promise<string | undefined>>();
+
+/** Build a name finding with a fingerprint of the whole field for dataset-level comparison. */
+export function nameFinding(
+  kind: FindingKind,
+  severity: Severity,
+  field: string,
+  text: string,
+): Finding {
+  const normalized = text.trim().normalize("NFC").toLowerCase();
+  const finding = { kind, severity, field, shape: shapeOf(text) };
+  nameDigests.set(
+    finding,
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized)).then(
+      (buffer) =>
+        Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+      () => undefined,
+    ),
+  );
+  return finding;
 }
 
 /** Size of the fixed EDF/BDF header, which holds the identification fields this module reads. */

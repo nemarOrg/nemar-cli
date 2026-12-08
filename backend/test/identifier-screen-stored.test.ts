@@ -12,6 +12,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { KIND_COPY } from "../../shared/identifier-screen-copy";
 import {
   DATASET_STATUSES,
   describeScreen,
@@ -245,6 +246,18 @@ describe("screenView", () => {
       state: null,
       ...describeScreen(null, null),
     });
+  });
+
+  test("the stored review report displays the constant name finding", () => {
+    const body = JSON.parse(report("review"));
+    body.version = 2;
+    body.scan.files = { total: 5, edf_bdf: 0, header_read: 0, header_read_failed: 0 };
+    body.scan.read_by_format = { fif: { files: 5, read: 5, partial: 0, failed: 0 } };
+    body.scan.findings_by_kind = { constant_name: 1 };
+    const json = JSON.stringify(body);
+    expect(stored.readStoredReport(json)?.scan?.findings_by_kind).toEqual({ constant_name: 1 });
+    const view = stored.screenView("nm000123", "review", json);
+    expect(view.lines.join("\n")).toContain(KIND_COPY.constant_name.statement);
   });
 
   test("an id that only looks like a sandbox id is screened, never waved through", () => {

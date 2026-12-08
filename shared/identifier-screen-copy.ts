@@ -78,6 +78,12 @@ const kind = (statement: string, read: string, remedy: string, name: FindingKind
 });
 
 export const KIND_COPY: Record<FindingKind, Copy> = {
+  constant_name: kind(
+    "The same name appears in the same field for at least five subjects.",
+    "the name fields in recording metadata across subjects",
+    "Check whether the name belongs to the lab or investigator, and record a reason for acknowledging it or scrub the field.",
+    "constant_name",
+  ),
   "edf-unreadable": kind(
     "An EDF/BDF header did not parse, so its identification fields were not checked.",
     HEADER,
