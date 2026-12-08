@@ -39,6 +39,7 @@ import {
   holdIdForJob,
 } from "../../shared/contract/compute-partner";
 import { adjustPool, platformPool } from "../src/services/compute-ledger";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   type PartnerPerson,
@@ -633,36 +634,40 @@ describe("idempotency", () => {
 });
 
 describe("the review round: a key that raced, a day that turned, a policy that moved (PR #2077)", () => {
-  test("the partner contract is closed until the owner confirms NEMAR can see the tenant (I2): 503 partner_not_enabled, nothing written", async () => {
-    await fx.reset();
-    w = await buildPartnerWorld(fx, { confirmed: false });
-    const person = await newPartnerPerson(w);
-    const before = snapshot();
-    const res = await post(person, holdBody());
-    expect([res.status, res.json?.code]).toEqual([503, "partner_not_enabled"]);
-    expect(snapshot()).toEqual(before);
-    // The owner's word opens it.
-    await setPartnerPolicy(w.env().DB, fx.ownerId, {
-      clients: {
-        [w.client.clientId]: { maxOpenReservations: 10, maxReservedMilliPerDay: 1_000_000_000 },
-      },
-    });
-    expect((await post(person, holdBody())).status).toBe(201);
-    // Withdrawing the confirmation closes it again.
-    // Turning it off with a reservation open freezes that reservation, so the write needs the owner's word.
-    await setPolicy(
-      w.env().DB,
-      fx.ownerId,
-      {
-        partner: { tapisVisibilityConfirmed: false },
+  test(
+    "the partner contract is closed until the owner confirms NEMAR can see the tenant (I2): 503 partner_not_enabled, nothing written",
+    async () => {
+      await fx.reset();
+      w = await buildPartnerWorld(fx, { confirmed: false });
+      const person = await newPartnerPerson(w);
+      const before = snapshot();
+      const res = await post(person, holdBody());
+      expect([res.status, res.json?.code]).toEqual([503, "partner_not_enabled"]);
+      expect(snapshot()).toEqual(before);
+      // The owner's word opens it.
+      await setPartnerPolicy(w.env().DB, fx.ownerId, {
         clients: {
           [w.client.clientId]: { maxOpenReservations: 10, maxReservedMilliPerDay: 1_000_000_000 },
         },
-      },
-      true,
-    );
-    expect((await post(person, holdBody())).json?.code).toBe("partner_not_enabled");
-  });
+      });
+      expect((await post(person, holdBody())).status).toBe(201);
+      // Withdrawing the confirmation closes it again.
+      // Turning it off with a reservation open freezes that reservation, so the write needs the owner's word.
+      await setPolicy(
+        w.env().DB,
+        fx.ownerId,
+        {
+          partner: { tapisVisibilityConfirmed: false },
+          clients: {
+            [w.client.clientId]: { maxOpenReservations: 10, maxReservedMilliPerDay: 1_000_000_000 },
+          },
+        },
+        true,
+      );
+      expect((await post(person, holdBody())).json?.code).toBe("partner_not_enabled");
+    },
+    COMPUTE_RESET_BUDGET_MS,
+  );
 
   test("a policy that confirms the partner contract must name the execution system (I2)", async () => {
     const { putPolicy } = await import("../src/services/compute-policy");
@@ -697,37 +702,41 @@ describe("the review round: a key that raced, a day that turned, a policy that m
     }
   });
 
-  test("a same-key request that loses to a winner between its key read and its checks is answered with the winner, not a refusal (I1, Sonnet)", async () => {
-    const { raceAfterRead } = await import("./helpers/compute-partner-world");
-    // The pre-check path: the person's one live job is the winner's by the time the loser counts.
-    await caps(10, 1_000_000_000, { maxLiveJobsPerPerson: 1 });
-    const person = await newPartnerPerson(w);
-    const winner = () => post(person, holdBody(), "late-key").then(() => undefined);
-    const loser = await partnerCall(w, "POST", "/compute/holds", {
-      token: person.token,
-      json: holdBody(),
-      key: "late-key",
-      env: { DB: raceAfterRead(w.env().DB, "compute_idempotency_keys", winner) } as never,
-    });
-    expect([loser.status, loser.json?.replayed]).toEqual([201, true]);
-    expect(count("compute_jobs")).toBe(1);
+  test(
+    "a same-key request that loses to a winner between its key read and its checks is answered with the winner, not a refusal (I1, Sonnet)",
+    async () => {
+      const { raceAfterRead } = await import("./helpers/compute-partner-world");
+      // The pre-check path: the person's one live job is the winner's by the time the loser counts.
+      await caps(10, 1_000_000_000, { maxLiveJobsPerPerson: 1 });
+      const person = await newPartnerPerson(w);
+      const winner = () => post(person, holdBody(), "late-key").then(() => undefined);
+      const loser = await partnerCall(w, "POST", "/compute/holds", {
+        token: person.token,
+        json: holdBody(),
+        key: "late-key",
+        env: { DB: raceAfterRead(w.env().DB, "compute_idempotency_keys", winner) } as never,
+      });
+      expect([loser.status, loser.json?.replayed]).toEqual([201, true]);
+      expect(count("compute_jobs")).toBe(1);
 
-    // The hold's own statement: the client's one open reservation is the winner's by the time it runs.
-    await fx.reset();
-    w = await buildPartnerWorld(fx);
-    await caps(1, 1_000_000_000);
-    const other = await newPartnerPerson(w);
-    const winner2 = () => post(other, holdBody(), "late-key-2").then(() => undefined);
-    const loser2 = await partnerCall(w, "POST", "/compute/holds", {
-      token: other.token,
-      json: holdBody(),
-      key: "late-key-2",
-      // The second read of the key is the hold's own (the first is the route's).
-      env: { DB: raceAfterRead(w.env().DB, "compute_idempotency_keys", winner2, 2) } as never,
-    });
-    expect([loser2.status, loser2.json?.replayed]).toEqual([201, true]);
-    expect(count("compute_jobs")).toBe(1);
-  });
+      // The hold's own statement: the client's one open reservation is the winner's by the time it runs.
+      await fx.reset();
+      w = await buildPartnerWorld(fx);
+      await caps(1, 1_000_000_000);
+      const other = await newPartnerPerson(w);
+      const winner2 = () => post(other, holdBody(), "late-key-2").then(() => undefined);
+      const loser2 = await partnerCall(w, "POST", "/compute/holds", {
+        token: other.token,
+        json: holdBody(),
+        key: "late-key-2",
+        // The second read of the key is the hold's own (the first is the route's).
+        env: { DB: raceAfterRead(w.env().DB, "compute_idempotency_keys", winner2, 2) } as never,
+      });
+      expect([loser2.status, loser2.json?.replayed]).toEqual([201, true]);
+      expect(count("compute_jobs")).toBe(1);
+    },
+    COMPUTE_RESET_BUDGET_MS,
+  );
 
   test("the client's daily cap counts from UTC midnight: a hold a minute before it is yesterday's, one at 00:00 is today's (M4, Sonnet)", async () => {
     await caps(10, 4000);
