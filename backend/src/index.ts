@@ -41,7 +41,7 @@ import { authPrivateRoutes } from "./routes/auth-private";
 import { authWebRoutes } from "./routes/auth-web";
 import { computeRoutes } from "./routes/compute";
 import { computeRunnerRoutes } from "./routes/compute-runners";
-import { catalogIndexResponse, dataRoutes } from "./routes/data";
+import { catalogIndexResponse, dataPreflightCors, dataRoutes } from "./routes/data";
 import { datasetRoutes } from "./routes/datasets";
 import { mailRoutes } from "./routes/mail";
 import { mcpRoutes } from "./routes/mcp";
@@ -170,6 +170,8 @@ const api = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 // Global middleware
 api.use("*", secureHeaders());
+// Both API mounts and the data host rewrite reach this route before global CORS.
+api.options("/data/*", dataPreflightCors);
 api.use(
   "*",
   cors({
