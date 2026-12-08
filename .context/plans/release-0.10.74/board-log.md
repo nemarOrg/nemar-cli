@@ -96,3 +96,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:51-08:00 | K9 r1 panel in: claim atomic; CLI message, old-CLI compat, clock compare, 4 missing tests; fix dispatched. |
 | 2026-12-08T01:03-08:00 | K9 fixes 4805d097 (464+200+32 pass, 17 mutations); r2 delta running; worker noted an early fixture hit Resend (rejected) — r2 checks the committed tests stay on loopback. |
 | 2026-12-08T01:04-08:00 | K8 #3012 merged. R1/R3 reruns started (anchor failures predate docs#175 merge). |
+| 2026-12-08T01:06-08:00 | K9 r2 ready (network-guarded runs: no external host). 2 suggestions dispatched. Backend outbound network guard gap filed to 0.10.76. |
+| 2026-12-08T01:10-08:00 | K9 final 468de903 verified (4 files, 15+47 pass). R1/R3 reruns nearly green. |
+| 2026-12-08T01:18-08:00 | R1 #3006 and R3 #3005 merged. K9 conflict: base merge dispatched. R4 and R5 dispatched. |

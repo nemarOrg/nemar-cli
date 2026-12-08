@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-08T00:46-08:00 |
-| Next tick | 2026-12-08T01:16-08:00 |
+| Last tick | 2026-12-08T01:17-08:00 |
+| Next tick | 2026-12-08T01:47-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-07T23:17-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 27 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 31 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -67,14 +67,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | K5 | [#2776 daily tick summary](cards/K5.md) |  | hard |  | codex | dropped |  |  |  | 2026-12-07T23:21 | 5h | stopped at diagnosis; prod read: 2026-12-08 daily row finished (650 calls/1,522 stmts); #2776 commented, closes after 3 finished dailies |
 | K7 | [#2993 S3 403 is a refusal](cards/K7.md) |  | hard |  | - | done |  | 3003 | r1 panel 6 important 5 sugg fixed (a7a155b2); r2 delta ready, revert checks run | 2026-12-07T23:20 | 1d | merged into epic |
 | K10 | [Record availability, ADR 0164](cards/K10.md) |  | hard |  | - | done |  | 3000 | r1 panel 4 imp 8 sugg fixed; r2 delta ready, 2 sugg fixed (42b15f08), manager verified | 2026-12-07T23:21 | 6h | merged a1635aae into epic; owner step: remeasure pre-0181 mirrors |
-| R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  | - | review |  | 3006 | r1 2 crit 3 imp fixed; r2 1 imp 2 sugg fixed (1ea88090), manager verified | 2026-12-08T00:05 | 6h | rerun --failed (docs-anchors ran before docs#175 merged); merge on green |
+| R1 | [#2827 EDF+ annotations](cards/R1.md) |  | implement |  | - | done |  | 3006 | r1 2 crit 3 imp fixed; r2 1 imp 2 sugg fixed (1ea88090), manager verified | 2026-12-08T00:05 | 6h | merged into epic |
 | R2 | [#2828 unknown keys](cards/R2.md) |  | implement |  | - | done |  | 3002 | r1 3 imp 2 sugg fixed; r2 2 imp 1 sugg fixed (6fd8bc7d), manager verified diff + 220 pass | 2026-12-07T23:40 | 4h | merged 28f4006f into epic |
-| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | - | review |  | 3005 | r1 1 crit 4 imp 2 sugg fixed; r2 1 imp 3 sugg fixed (68536c7d), manager verified, 81 pass | 2026-12-07T23:58 | 6h | rerun --failed (docs-anchors pre-merge; 5 s publication-review timeout, unrelated); merge on green |
+| R3 | [#2829 FIF trailing blocks](cards/R3.md) |  | hard |  | - | done |  | 3005 | r1 1 crit 4 imp 2 sugg fixed; r2 1 imp 3 sugg fixed (68536c7d), manager verified, 81 pass | 2026-12-07T23:58 | 6h | merged into epic |
 | K6 | [the queue-limit refusal names only flags the command has (#2](cards/K6.md) |  | implement |  | - | done | K1 | 3009 | r1 code+tests: ready, 1 sugg fixed (83f06d5f), manager verified | 2026-12-08T00:40 | 2h | merged into epic |
 | K8 | [one file GET does not cost a D1 read each time (#2975)](cards/K8.md) |  | hard |  | - | done | K7 | 3012 | r1 code+tests+errors: ready, 1 test sugg fixed (f0c1cd46), manager verified | 2026-12-08T00:45 | 1d | merged into epic; #2975 stays open for O7 |
-| K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  | - | review | K6 | 3014 | r1 panel code+errors, tests: atomic claim verified; 5 imp 3 sugg accepted | 2026-12-08T01:05 | 1d | r2 delta review running at 4805d097 (17 mutations); checks no test reaches Resend |
-| R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  |  | todo | R1,R2,R3 |  |  |  | 6h | dispatch |
-| R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  |  | todo | R3 |  |  |  | 1d | dispatch |
+| K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  | codex | review | K6 | 3014 | r1 panel 5 imp 3 sugg fixed; r2 ready, 2 sugg fixed (468de903), manager verified | 2026-12-08T01:05 | 1d | base merge to resolve conflict; then CI; merge |
+| R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  | codex | active | R1,R2,R3 |  |  | 2026-12-08T01:20 | 6h | worker running (Sol medium) |
+| R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  | codex | active | R3 |  |  | 2026-12-08T01:20 | 1d | worker running (Sol xhigh) |
 | H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  |  | todo | K9 |  |  |  | 3h | dispatch after K9 merges (both touch src/commands/admin.ts) |
 | H2 | [db-backup heartbeat source](cards/H2.md) |  | implement |  | - | done |  | 3011 | r1 code+tests+errors: 2 imp (private links/paths) 1 sugg fixed (91c7dbc6); no r2: 13-line src diff verified by manager, 73+14 pass | 2026-12-08T01:05 | 2h | merged into epic |
 | WEB | [the dataset page states availability up front (website#646)](cards/WEB.md) |  | implement |  | - | done | K10 | 654 | r1 1 imp 3 sugg fixed (a202024e), manager verified | 2026-12-08T00:35 | 1d | website#654 merged to staging 5a16d03e; website#646 closed; ships with website 0.2.51 after nemar-cli 0.10.74 |
@@ -115,3 +115,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | codex-K8 | implementer | codex | gpt-6.2-sol xhigh | K8 | 2026-12-08T00:45 | done (PR #3012 2fed6cb3) |
 | codex-DOCS | implementer | codex | gpt-6.2-sol medium | DOCS | 2026-12-08T00:55 | done (docs#175 942c658) |
 | codex-K9 | implementer | codex | gpt-6.2-sol xhigh | K9 | 2026-12-08T01:05 | done (PR #3014 ed548a86) |
+| codex-R4 | implementer | codex | gpt-6.2-sol medium | R4 | 2026-12-08T01:20 | running |
+| codex-R5 | implementer | codex | gpt-6.2-sol xhigh | R5 | 2026-12-08T01:20 | running |
