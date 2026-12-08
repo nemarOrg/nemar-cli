@@ -12,12 +12,12 @@
  * word (0, 1, 2, 3 and 4 of four public datasets), so a column read at the wrong index shows.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { MAX_QUERY_TERMS, termFrequencies } from "../src/services/search-query";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
-let mf: Miniflare;
 let counter = 0;
 
 // zorbal is in three public datasets, quillon in two, tavrix in one, nupwick in none; notes is in
@@ -33,7 +33,7 @@ const ROWS = [
 
 async function seededD1(): Promise<D1Database> {
   counter += 1;
-  const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   for (const r of ROWS) {
     await d1
@@ -47,18 +47,24 @@ async function seededD1(): Promise<D1Database> {
   return d1;
 }
 
-beforeAll(() => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: 8 }, (_, i) => [`DB${i + 1}`, `search-tf-${i + 1}`]),
-    ),
-  });
-});
-
-afterAll(async () => {
-  await mf.dispose();
+/**
+ * Eight databases on one instance, one per test: each `seededD1` call takes the next. A replacement
+ * instance has all eight untouched, so its start resets the count with it.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    counter = 0;
+    return {
+      mf: new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok'); } }",
+        d1Databases: Object.fromEntries(
+          Array.from({ length: 8 }, (_, i) => [`DB${i + 1}`, `search-tf-${i + 1}`]),
+        ),
+      }),
+    };
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
 });
 
 describe("termFrequencies on D1", () => {
