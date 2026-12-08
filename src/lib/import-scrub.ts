@@ -1214,8 +1214,6 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
 
   // A re-import's tree is the dataset NEMAR already holds, which may be public: no date is changed.
   const normalizeDates = !input.reimport;
-  // The FIF amendment applies to a first import. A re-pull keeps the identifier-only FIF rule.
-  const normalizeFifDates = normalizeDates && input.ledgerAction !== "repull-scrubbed";
 
   // 1. Read every header that can be read, and decide.
   const gitHeld: string[] = [];
@@ -1287,7 +1285,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
       const judged = await judgeLocalFif(
         join(datasetPath, path),
         path,
-        normalizeFifDates,
+        normalizeDates,
         input.fifReadTimeMs,
       );
       if (judged === null) {
@@ -1374,7 +1372,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
         src,
         u.path,
         input.fifReadTimeMs,
-        normalizeFifDates ? "scrub-and-dates" : "scrub",
+        normalizeDates ? "scrub-and-dates" : "scrub",
       );
       return { ok: true as const, judged: judgeFif(plan) };
     } catch (err) {
@@ -1509,7 +1507,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     const tmp = `${abs}.nemar-scrub-download`;
     const got = await input.reader.download(f.source, tmp);
     const patch = async () => {
-      if (f.fif) await patchFifInPlace(tmp, f.path, f.fif, normalizeFifDates, input.fifReadTimeMs);
+      if (f.fif) await patchFifInPlace(tmp, f.path, f.fif, normalizeDates, input.fifReadTimeMs);
       else patchInPlace(tmp, normalizeDates);
     };
     if (!f.change.scrub) {
@@ -1560,7 +1558,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     const abs = join(datasetPath, f.path);
     if (f.fif) {
       try {
-        await patchGitHeldFif(abs, f.path, f.fif, normalizeFifDates, input.fifReadTimeMs);
+        await patchGitHeldFif(abs, f.path, f.fif, normalizeDates, input.fifReadTimeMs);
       } catch (error) {
         if (f.change.scrub) throw error;
         counts.headers_dates_failed++;

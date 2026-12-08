@@ -202,7 +202,7 @@ function rawRecording(bufferCount: number, changedBuffer = -1, tail: Uint8Array[
 describe("registration", () => {
   test(".fif and .fif.gz are FIF's, and count as read, not unscreened", () => {
     expect(readerFor("sub-01/meg/a_meg.FIF")?.id).toBe("fif");
-    expect(readerFor("sub-01/meg/a_meg.FIF")?.version).toBe("2");
+    expect(readerFor("sub-01/meg/a_meg.FIF")?.version).toBe("3");
     expect(readerFor("derivatives/a_ica.fif.gz")?.id).toBe("fif");
     expect(READERS).toContain(FIF_READER);
     const coverage = formatCoverage(["sub-01/meg/a_meg.fif", "sub-01/meg/b_split-01_meg.fif.gz"]);

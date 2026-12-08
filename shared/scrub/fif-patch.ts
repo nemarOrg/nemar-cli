@@ -40,6 +40,7 @@ import {
   type FifRead,
   type FifScrubbedField,
   TAG_HEADER_BYTES,
+  fifMeasurementDay,
   fifString,
   locateFifIdentifiers,
   readFif,
@@ -91,6 +92,10 @@ export interface FifPatchPlan {
   /** Set when the tags found cannot be replaced in place. */
   refused?: FifPatchRefusal;
   dates?: FifDatePlan;
+  /** A day-level acquisition date was observed, even if the date plan was refused. */
+  hasDayPreciseDate?: true;
+  /** The original measurement day for birthday screening of a proposed date patch. */
+  originalMeasurementDay?: string;
 }
 
 /** Julian day number of 1970-01-01 (MNE `_julian_to_date`), as the reader uses it. */
@@ -279,6 +284,7 @@ async function datePlanOfRead(
     FIF_BOUNDS,
     true,
   );
+  // A malformed next chain may alias another tag's payload without covering its header.
   if (after.incomplete || after.dates.length !== read.dates.length) return refused;
   if (
     read.dates.some((before, i) => {
@@ -305,40 +311,63 @@ async function datePlanOfRead(
  *
  * The read has the screen's time bound (`FIF_READER_LIMITS.timeMs`, as the screen's `runReader`
  * applies it): past it the plan is `incomplete` with reason `time`, nothing found, and the read
- * still running is abandoned and never committed. `timeMs` is that bound unless a caller names
- * another (the stage CLIs and their tests do).
+ * still running is abandoned and never committed. Date planning and proof get their own bound
+ * and time out as a date refusal, leaving the original header judgment intact.
  */
 export async function planFifPatch(
   src: RangeSource,
   path: string,
   timeMs: number = FIF_READER_LIMITS.timeMs,
   mode: "scrub" | "dates" | "scrub-and-dates" = "scrub",
+  dateProofTimeMs: number = timeMs,
 ): Promise<FifPatchPlan> {
   const cached = cachedSource(src, FIF_READER_LIMITS);
-  const work = (async () => {
-    const read = await readFif(cached, FIF_READER_LIMITS, FIF_BOUNDS, mode !== "scrub");
-    const plan: FifPatchPlan =
-      mode === "dates"
-        ? {
-            ...(read.incomplete ? { incomplete: read.incomplete } : {}),
-            tags: [],
-            fields: [],
-            ranges: [],
-          }
-        : patchOfRead(read, path);
-    if (mode === "scrub") return plan;
-    return { ...plan, dates: await datePlanOfRead(read, path, cached, plan.ranges) };
-  })();
-  // A read still running when its time is up is abandoned: its result is never used.
-  work.catch(() => undefined);
+  const read = await withinFifTime(
+    () => readFif(cached, FIF_READER_LIMITS, FIF_BOUNDS, mode !== "scrub"),
+    timeMs,
+  );
+  if (read === "time") return { incomplete: "time", tags: [], ranges: [], fields: [] };
+  const plan: FifPatchPlan =
+    mode === "dates"
+      ? {
+          ...(read.incomplete ? { incomplete: read.incomplete } : {}),
+          tags: [],
+          fields: [],
+          ranges: [],
+        }
+      : patchOfRead(read, path);
+  if (mode === "scrub") return plan;
+  const result = await withinFifTime(
+    () => datePlanOfRead(read, path, cached, plan.ranges),
+    dateProofTimeMs,
+  );
+  const dates: FifDatePlan = result === "time" ? { refused: true, ranges: [] } : result;
+  const hasDayPreciseDate = read.dates.some((tag) => {
+    const day = tag.bytes && stampToIso(Math.floor(tag.seconds), tag.microseconds);
+    return day !== null && !day.endsWith("-01-01");
+  });
+  const originalMeasurementDay = fifMeasurementDay(read.header);
+  return {
+    ...plan,
+    dates,
+    ...(hasDayPreciseDate ? { hasDayPreciseDate: true } : {}),
+    ...(originalMeasurementDay && !originalMeasurementDay.endsWith("-01-01")
+      ? { originalMeasurementDay }
+      : {}),
+  };
+}
+
+/** A timed-out read can finish privately. Its result is discarded. */
+async function withinFifTime<T>(work: () => Promise<T>, timeMs: number): Promise<T | "time"> {
+  const deadline = performance.now() + timeMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<"time">((resolve) => {
     timer = setTimeout(() => resolve("time"), timeMs);
   });
   try {
-    const plan = await Promise.race([work, expired]);
-    if (plan === "time") return { incomplete: "time", tags: [], ranges: [], fields: [] };
-    return plan;
+    const result = await Promise.race([work(), expired]);
+    // A cached walk can run entirely in microtasks before its timer can fire.
+    return performance.now() >= deadline ? "time" : result;
   } finally {
     clearTimeout(timer);
   }
@@ -435,9 +464,12 @@ export async function proveFifPatch(
       reasons.add("range-bytes-differ");
     }
   }
-  const findings = scanFifHeader(now.header, path, new Set());
+  const measurementDay = fifMeasurementDay(was.header);
+  const originalMeasurementDay =
+    measurementDay && !measurementDay.endsWith("-01-01") ? measurementDay : undefined;
+  const findings = scanFifHeader(now.header, path, new Set(), originalMeasurementDay);
   if (
-    locateFifIdentifiers(now, path).length > 0 ||
+    locateFifIdentifiers(now, path, originalMeasurementDay).length > 0 ||
     findings.some((f) => f.severity === "identifier")
   ) {
     reasons.add("after-identifier");

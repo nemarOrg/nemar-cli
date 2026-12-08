@@ -177,7 +177,11 @@ An annotation's absolute measurement timestamp follows the same shift as the mea
 
 The change is all or nothing per file and size-preserving.
 If a date cannot be changed safely in place or the result cannot be proven, all acquisition dates are left and the outcome is reported under the existing date policy.
-The FIF reader verifies the patched fields, and MNE-Python read-back verifies compatibility as it does for the subject patch.
+The FIF reader verifies the patched fields.
+The MNE-Python read-back in `test/fixtures/fif/dates/` records the patched measurement timestamp and identical sample and data-tag checksums.
+Birthday screening uses the original measurement day when known.
+A year-only measurement date on its own bounds plausible birthdays through 31 December of that year.
 The rule never touches already-published data.
 This supersedes ADR 0159's exclusion of FIF measurement dates on first import.
-Identifier corrections, re-imports and upstream re-pulls retain their existing FIF behavior.
+Upstream re-pulls apply the same FIF date rule to added and changed paths only.
+Identifier corrections and re-imports leave FIF acquisition dates as they are.

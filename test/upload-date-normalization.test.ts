@@ -33,7 +33,10 @@ import {
 } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { bufferSource } from "../shared/identifier-readers";
 import { normalizeEdfDates } from "../shared/identifier-scrub";
+import { applyPatchRanges, planFifPatch, proveFifPatch } from "../shared/scrub/fif-patch";
 import { runCommand } from "../src/lib/git-annex/run-command";
 import {
   applyUploadDates,
@@ -117,7 +120,7 @@ const EDF = "sub-01/eeg/sub-01_task-rest_eeg.edf";
 const FIF = "sub-01/meg/sub-01_task-rest_meg.fif";
 
 /** The measurement date is beyond the first range the reader fetches. */
-function fifRecording(seconds: number): Buffer {
+function fifRecording(seconds: number | null, birthday?: string): Buffer {
   const ints = (...values: number[]) => {
     const out = Buffer.alloc(4 * values.length);
     values.forEach((value, i) => out.writeInt32BE(value, i * 4));
@@ -126,11 +129,18 @@ function fifRecording(seconds: number): Buffer {
   const tag = (kind: number, type: number, bytes: Uint8Array) =>
     Buffer.concat([ints(kind, type, bytes.length, 0), bytes]);
   return Buffer.concat([
-    tag(100, 31, ints(1, 11, 22, seconds, 123456)),
+    tag(100, 31, ints(1, 11, 22, seconds ?? 0, seconds === null ? 2 ** 31 - 1 : 123456)),
     tag(104, 3, ints(100)),
     tag(104, 3, ints(101)),
     tag(999, 4, Buffer.alloc(70 * 1024, 0x5a)),
-    tag(204, 3, ints(seconds, 123456)),
+    ...(seconds === null ? [] : [tag(204, 3, ints(seconds, 123456))]),
+    ...(birthday
+      ? [
+          tag(104, 3, ints(106)),
+          tag(404, 6, ints(Date.parse(birthday) / 86_400_000 + 2440588)),
+          tag(105, 3, ints(106)),
+        ]
+      : []),
     tag(105, 3, ints(101)),
     tag(105, 3, ints(100)),
   ]);
@@ -385,6 +395,73 @@ test("upload preflight projects every FIF range and the confirmed apply preserve
   const second = await recheckIdentifierPreflight(root, first.value);
   if (second.status !== "ok") throw new Error("expected the recheck to pass");
   expect(second.value.scan.findings_by_kind?.["fif-meas-date"]).toBeUndefined();
+});
+
+test("upload preflight uses the original acquisition day to judge FIF birthdays", async () => {
+  const measured = Date.parse("2020-06-01T10:11:12Z") / 1000;
+  write(FIF, fifRecording(measured, "2020-03-15"));
+  // The original measurement day also rules out a filler after the actual recording.
+  write(FIF.replace("task-rest", "task-filler"), fifRecording(measured, "2020-09-15"));
+  const plan = await planUploadDates(root);
+  expect(plan.items).toHaveLength(2);
+  const projected = await scanLocalDataset(root, plan);
+  expect(projected.status).toBe("direct-identifiers");
+  expect(projected.findings_by_kind?.["fif-birthday"]).toBe(1);
+  expect(projected.findings_by_kind?.["fif-meas-date"]).toBeUndefined();
+});
+
+test("the final FIF screen uses the whole year when only the January date is available", async () => {
+  const measured = Date.parse("2020-06-01T10:11:12Z") / 1000;
+  write(FIF, fifRecording(measured, "2020-03-15"));
+  write(FIF.replace("task-rest", "task-filler"), fifRecording(measured, "2021-01-02"));
+  const plan = await planUploadDates(root);
+  expect(applyUploadDates(root, plan)).toMatchObject({ set: 2, left: 0 });
+  const screened = await scanLocalDataset(root);
+  expect(screened.status).toBe("direct-identifiers");
+  expect(screened.findings_by_kind?.["fif-birthday"]).toBe(1);
+  expect(screened.findings_by_kind?.["fif-meas-date"]).toBeUndefined();
+});
+
+test("FIF patch proof judges birthdays against the original acquisition day", async () => {
+  const bytes = fifRecording(Date.parse("2020-06-01T10:11:12Z") / 1000, "2020-09-15");
+  const source = bufferSource(new Uint8Array(bytes));
+  const plan = await planFifPatch(source, FIF, undefined, "scrub-and-dates");
+  expect(plan.dates?.ranges).toHaveLength(2);
+  expect(plan.ranges).toEqual([]);
+  const patched = applyPatchRanges(bytes, plan.dates?.ranges ?? []);
+  expect(await proveFifPatch(source, bufferSource(patched), FIF, plan.ranges, true)).toEqual({
+    ok: true,
+  });
+});
+
+test("a dated compressed FIF is reported as unverified and stays byte-identical", async () => {
+  const path = `${FIF}.gz`;
+  const original = gzipSync(fifRecording(Date.parse("2024-03-02T10:11:12Z") / 1000));
+  write(path, original);
+  const plan = await planUploadDates(root);
+  expect(plan.items).toEqual([]);
+  expect(plan.left.unverified).toBe(1);
+  expect(applyUploadDates(root, plan)).toMatchObject({ set: 0 });
+  expect(Buffer.from(read(path))).toEqual(original);
+});
+
+test("an incomplete FIF read is counted only when it found a day-level date", async () => {
+  for (const [task, seconds] of [
+    ["undated", null],
+    ["january", Date.parse("2024-01-01T10:11:12Z") / 1000],
+  ] as const) {
+    // Cut off the measurement block end after the reader has seen all the stamps.
+    const incomplete = fifRecording(seconds).subarray(0, -20);
+    const path = FIF.replace("task-rest", `task-${task}`);
+    write(path, incomplete);
+    const plan = await planUploadDates(root);
+    expect(plan.items).toEqual([]);
+    expect(plan.left.unverified).toBe(0);
+  }
+  write(FIF, fifRecording(Date.parse("2024-03-02T10:11:12Z") / 1000).subarray(0, -20));
+  const plan = await planUploadDates(root);
+  expect(plan.items).toEqual([]);
+  expect(plan.left.unverified).toBe(1);
 });
 
 describe("applying the plan", () => {

@@ -389,7 +389,7 @@ const DESCRIPTION = {
   bytes: text('{"Name": "fif", "BIDSVersion": "1.9.0"}\n'),
 };
 
-test("date-only FIFs change on first import, with unsupported dates and re-import left alone", async () => {
+test("date-only FIFs change on first import and the re-pull delta, but not re-import", async () => {
   const path = "sub-01/meg/sub-01_task-date_meg.fif";
   const unsupported = "sub-01/meg/sub-01_task-date_meg.fif.gz";
   const seconds = Date.parse("2024-03-02T10:11:12Z") / 1000;
@@ -447,9 +447,36 @@ test("date-only FIFs change on first import, with unsupported dates and re-impor
     ledgerAction: "repull-scrubbed",
     scope: new Set([path, unsupported]),
   });
-  expect(repull.counts.headers_dates_normalized).toBe(0);
-  expect(await listAnnexedKeys(existing)).toEqual(oldKeys);
+  expect(repull.counts.headers_dates_normalized).toBe(1);
+  expect(await listAnnexedKeys(existing)).toEqual(keys);
 }, 120_000);
+
+test.skipIf(process.getuid?.() === 0)(
+  "a git-held date-only FIF that cannot be patched on disk is counted and kept",
+  async () => {
+    const seconds = Date.parse("2024-03-02T10:11:12Z") / 1000;
+    const original = builtFif([tagOf(204, 3, int32(seconds, 345678))]);
+    const upstream = await buildUpstream([DESCRIPTION, { path: HELD, bytes: original }]);
+    const { clone } = await cloneForImport(upstream);
+    const path = join(clone, HELD);
+    const parent = dirname(path);
+    expect((await listAnnexedKeys(clone)).has(HELD)).toBe(false);
+    // The original reads normally, but creating its private patch copy must fail.
+    chmodSync(parent, 0o555);
+    try {
+      const result = await prepare(clone);
+      expect(result.scrub.counts).toMatchObject({
+        headers_dates_failed: 1,
+        headers_dates_left: 1,
+        headers_dates_normalized: 0,
+      });
+      expect(readFileSync(path)).toEqual(Buffer.from(original));
+    } finally {
+      chmodSync(parent, 0o755);
+    }
+  },
+  120_000,
+);
 
 /** Import `files` and return the refusal, which must have moved nothing. */
 async function refusal(

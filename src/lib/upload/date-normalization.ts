@@ -118,6 +118,8 @@ export interface DatePlanItem {
   gid: number;
   /** Proven date changes and their original bytes. */
   ranges: CheckedPatchRange[];
+  /** Original FIF measurement day, used only in memory for birthday screening. */
+  originalMeasurementDay?: string;
 }
 
 export interface DatePlan {
@@ -221,12 +223,15 @@ export async function gitView(root: string, candidates: string[]): Promise<GitVi
   }
 }
 
-async function planRecording(path: string, rel: string): Promise<CheckedPatchRange[]> {
+async function planRecording(
+  path: string,
+  rel: string,
+): Promise<Pick<DatePlanItem, "ranges" | "originalMeasurementDay"> | "unverified"> {
   let fd: number;
   try {
     fd = openSync(path, "r");
   } catch {
-    return [];
+    return { ranges: [] };
   }
   try {
     if (FIF_RECORDING.test(rel)) {
@@ -236,12 +241,17 @@ async function planRecording(path: string, rel: string): Promise<CheckedPatchRan
         undefined,
         "dates",
       );
-      if (plan.incomplete || plan.dates?.refused) throw new Error("unverified FIF dates");
-      return plan.dates?.ranges ?? [];
+      if (plan.dates?.refused && plan.hasDayPreciseDate) return "unverified";
+      return {
+        ranges: plan.dates?.ranges ?? [],
+        ...(plan.originalMeasurementDay
+          ? { originalMeasurementDay: plan.originalMeasurementDay }
+          : {}),
+      };
     }
     const original = readFileRange(fd, 0, EDF_HEADER_BYTES);
     const result = normalizeEdfDates(original);
-    return result.changed ? [{ offset: 0, original, bytes: result.header }] : [];
+    return { ranges: result.changed ? [{ offset: 0, original, bytes: result.header }] : [] };
   } finally {
     try {
       closeSync(fd);
@@ -279,12 +289,6 @@ function inNestedRepository(root: string, rel: string, cache: Map<string, boolea
   return false;
 }
 
-interface Candidate {
-  path: string;
-  rel: string;
-  ranges: CheckedPatchRange[];
-}
-
 /**
  * What the upload would change, and nothing changed. Read-only: it lists the tree the way the
  * preflight does, reads each recording's header, and asks the shared rule. A file whose dates the
@@ -307,19 +311,24 @@ export async function planUploadDates(root: string): Promise<DatePlan> {
 async function fillPlan(root: string, plan: DatePlan): Promise<void> {
   const rootDev = statSync(root).dev;
   const tree = walkDatasetTree(root);
-  const candidates: Candidate[] = [];
+  const candidates: Pick<DatePlanItem, "path" | "rel" | "ranges" | "originalMeasurementDay">[] = [];
   for (const entry of tree.entries) {
-    if (!EDF_RECORDING.test(entry.path) && !FIF_RECORDING.test(entry.path)) continue;
+    const fif = FIF_RECORDING.test(entry.path);
+    if (!fif && !EDF_RECORDING.test(entry.path)) continue;
     const path = tree.readable.get(entry.url);
     if (path === undefined) continue;
     try {
-      const ranges = await planRecording(path, entry.path);
-      if (ranges.length > 0) candidates.push({ path, rel: entry.path, ranges });
+      const planned = await planRecording(path, entry.path);
+      if (planned === "unverified") {
+        plan.left.unverified++;
+        dlog("date normalization: FIF dates could not be verified");
+      } else if (planned.ranges.length > 0) {
+        candidates.push({ path, rel: entry.path, ...planned });
+      }
     } catch (error) {
       if (error instanceof ScrubRefused) continue;
-      // An unproven result, or any fault in the rule: this file keeps its dates and is warned
-      // about, and the upload is not stopped over a change it was never asked to make.
-      plan.left.unverified++;
+      // The screen reports an unreadable FIF. Only a date the planner actually found is counted.
+      if (!fif) plan.left.unverified++;
       dlog(
         `date normalization: a header was not planned (${error instanceof Error ? error.name : "unknown"})`,
       );
@@ -375,15 +384,13 @@ async function fillPlan(root: string, plan: DatePlan): Promise<void> {
       continue;
     }
     plan.items.push({
-      path: c.path,
-      rel: c.rel,
+      ...c,
       dev: st.dev,
       ino: st.ino,
       size: st.size,
       mtimeMs: st.mtimeMs,
       mode: st.mode,
       gid: st.gid,
-      ranges: c.ranges,
     });
   }
 }

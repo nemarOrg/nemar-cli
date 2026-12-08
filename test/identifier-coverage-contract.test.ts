@@ -172,7 +172,7 @@ describe("recordings are read through the registry", () => {
       "homer-nirs": "1",
       mat: "1",
       zip: "1",
-      fif: "2",
+      fif: "3",
       nifti: "1",
       mef3: "1",
     });

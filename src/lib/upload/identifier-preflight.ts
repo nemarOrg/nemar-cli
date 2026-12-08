@@ -56,7 +56,7 @@ import {
   createContext,
   scanDatasetFromManifest,
 } from "../../../scripts/identifier-fleet-lib.js";
-import type { FormatReader } from "../../../shared/identifier-readers.js";
+import { type FormatReader, READERS } from "../../../shared/identifier-readers.js";
 import { LOCAL_READER_CLASS_LIMITS } from "../../../shared/identifier-report-builder.js";
 import { ACKNOWLEDGE_WHY, PREFLIGHT_REFUSAL } from "../../../shared/identifier-screen-copy.js";
 import {
@@ -75,6 +75,7 @@ import {
   parseUploaderPreflight,
   screenGate,
 } from "../../../shared/identifier-screen-report.js";
+import { FIF_READER, scanFif } from "../../../shared/readers/fif.js";
 import { type PatchRange, overlayPatchRanges } from "../../../shared/scrub/fif-patch.js";
 import { CONTRIBUTOR_TERMS_URL } from "../attestation.js";
 import { markReportedExit } from "../debug-log.js";
@@ -217,16 +218,32 @@ export function createLocalReader(
 /**
  * Screen a dataset directory and return the scan, in the contract's vocabulary. Throws when no
  * verdict could be produced (a bug, never a property of the dataset); the caller fails closed.
- * `planned` holds byte ranges the upload will write before it sends anything (ADR 0091), by absolute
- * path: the scan is then of the tree as it will be sent. `readers` replaces the registry (tests
+ * `datePlan` holds byte ranges the upload will write before it sends anything (ADR 0091).
+ * Project those ranges while giving the FIF birthday rule its original measurement day.
+ * `readers` replaces the registry (tests
  * register stand-in readers through it, as `nemar dataset screen` allows).
  */
 export async function scanLocalDataset(
   root: string,
-  planned?: ReadonlyMap<string, readonly PatchRange[]>,
+  datePlan?: DatePlan,
   options: { readers?: readonly FormatReader[] } = {},
 ): Promise<PreflightScan> {
   const tree = walkDatasetTree(root);
+  const planned = new Map(datePlan?.items.map((item) => [item.path, item.ranges]));
+  const originalDays = new Map<string, string>();
+  for (const item of datePlan?.items ?? []) {
+    if (item.originalMeasurementDay) originalDays.set(item.rel, item.originalMeasurementDay);
+  }
+  const projectedFif: FormatReader = {
+    ...FIF_READER,
+    scan: (src, path, limits) => scanFif(src, path, limits, originalDays.get(path)),
+  };
+  const readers =
+    originalDays.size === 0
+      ? options.readers
+      : (options.readers ?? READERS).map((reader) =>
+          reader === FIF_READER ? projectedFif : reader,
+        );
   const ctx = createContext({
     fileConcurrency: PREFLIGHT_CONCURRENCY,
     // At most 2 MAT/EEGLAB, HDF5 or ZIP files at once on the depositor's machine (risk R15).
@@ -244,7 +261,7 @@ export async function scanLocalDataset(
   });
   const record = await scanDatasetFromManifest(ctx, "local", null, tree.entries, "clone", {
     extraIncompleteReasons: tree.unlisted > 0 ? ["tree-truncated"] : [],
-    ...(options.readers ? { readers: options.readers } : {}),
+    ...(readers ? { readers } : {}),
   });
   // Only the fields a preflight carries. `finding_fields`, the distinct-value counts and the
   // sampling table stay behind: a preflight is kinds and counts, and names no dataset.
@@ -488,10 +505,9 @@ export async function identifierPreflightStep(
     spinner.fail("Identifier preflight: the dataset path is not a directory");
     return FAIL;
   }
-  const planned = new Map((datePlan?.items ?? []).map((item) => [item.path, item.ranges]));
   let scan: PreflightScan;
   try {
-    scan = await scanLocalDataset(absolutePath, planned);
+    scan = await scanLocalDataset(absolutePath, datePlan);
   } catch (error) {
     printScanFailure(spinner, error);
     return FAIL;
