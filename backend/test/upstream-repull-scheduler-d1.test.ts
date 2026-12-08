@@ -11,9 +11,8 @@
  * of the Worker's own.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
-import { Miniflare } from "miniflare";
 import {
   CANDIDATE_BLOCKERS_SQL,
   CANDIDATE_HELD_AUDIT_SQL,
@@ -26,12 +25,11 @@ import {
   runRepullSchedulerCron,
 } from "../src/services/upstream-repull-scheduler";
 import type { Bindings } from "../src/types/bindings";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { startOpenNeuroStandin } from "./helpers/openneuro-standin";
 import { startRawHost } from "./helpers/raw-mirror-standin";
 import { type Row, SHA, rowAt } from "./helpers/repull-rows";
 
-let mf: Miniflare;
 let d1: D1Database;
 let openneuro: ReturnType<typeof startOpenNeuroStandin>;
 let raw: ReturnType<typeof startRawHost>;
@@ -39,15 +37,14 @@ let github: Server;
 const sent: Array<Record<string, string>> = [];
 let previousBase: string | undefined;
 
+/** The file's Miniflare D1 with every migration applied; each test reads it from the keeper. */
+const kept = miniflareD1ForFile();
+
+beforeEach(() => {
+  d1 = kept.d1;
+});
+
 beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
   openneuro = startOpenNeuroStandin();
   openneuro.synthetic(true);
   raw = startRawHost();
@@ -69,7 +66,6 @@ afterAll(async () => {
   openneuro?.stop();
   raw?.stop();
   github?.stop(true);
-  await mf?.dispose();
 }, 30_000);
 
 async function insert(table: string, row: Row): Promise<void> {

@@ -13,12 +13,12 @@
  * stored spelling is never read.
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
-import { Miniflare } from "miniflare";
 import { CURSOR_RE, runUpstreamBackfill } from "../src/services/upstream-backfill";
 import type { Bindings } from "../src/types/bindings";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { applyMigrations, d1PoolForFile, migrationFiles } from "./helpers/miniflare-d1";
+import { MINIFLARE_RESET_BUDGET_MS } from "./helpers/miniflare-lifecycle";
 
 /** The raw content host: `/nemarDatasets/<repo>/<ref>/dataset_description.json`, and a log. */
 const files = new Map<string, string>();
@@ -40,24 +40,17 @@ beforeAll(() => {
 });
 afterAll(() => raw.stop(true));
 
-let mf: Miniflare;
 let d1: D1Database;
+
+/** Four databases, one per test: each test's `beforeEach` takes the next and migrates it. */
+const pool = d1PoolForFile(4);
 
 beforeEach(async () => {
   files.clear();
   log.length = 0;
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+  d1 = (await pool.next()) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
-});
-afterEach(async () => {
-  await mf.dispose();
-});
+}, MINIFLARE_RESET_BUDGET_MS);
 
 const env = () =>
   ({

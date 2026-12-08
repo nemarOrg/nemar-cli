@@ -23,12 +23,13 @@
  * resolves fine (Hono's logger was one such source; it is no longer bundled).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { NEMAR_API_RPC_ENTRYPOINT } from "../../shared/contract/private-site.js";
 import { hashApiKey } from "../src/services/token";
 import { hashCookieId } from "../src/services/web-session";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { bundleWorkerModules, wranglerCompatibility } from "./helpers/worker-bundle";
 
 const API_KEY = "nm_rpc-entry-test-key-0123456789abcdef012345";
@@ -80,15 +81,15 @@ export default {
   },
 };`;
 
-let mf: Miniflare;
 let d1: D1Database;
+let apiModules: ReturnType<typeof bundleWorkerModules>;
 
 /** Call a binding method from inside the caller Worker. `getWorker()` rather
  *  than `dispatchFetch`, because under bun `dispatchFetch` cannot route by
  *  hostname (Miniflare carries the URL in an undici dispatcher, which bun's
  *  `fetch` ignores), so it always reaches the FIRST worker, which is the API. */
 async function call(method: string, ...args: unknown[]): Promise<unknown> {
-  const caller = await mf.getWorker("caller");
+  const caller = await kept.current.mf.getWorker("caller");
   const res = await caller.fetch("http://caller.test/", {
     method: "POST",
     body: JSON.stringify({ method, args }),
@@ -105,7 +106,7 @@ async function callBuilt(
   value: string,
   placement: "whole" | "element",
 ): Promise<unknown> {
-  const caller = await mf.getWorker("caller");
+  const caller = await kept.current.mf.getWorker("caller");
   const res = await caller.fetch("http://caller.test/", {
     method: "POST",
     body: JSON.stringify({ method: "describeAccounts", build: { credential, value, placement } }),
@@ -119,7 +120,10 @@ async function callBuilt(
  *  `getWorker()`, whose proxy path refuses any `Origin` Miniflare does not
  *  itself host, and the grant route needs one. */
 async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
-  return (await mf.dispatchFetch(`http://localhost${path}`, init as never)) as unknown as Response;
+  return (await kept.current.mf.dispatchFetch(
+    `http://localhost${path}`,
+    init as never,
+  )) as unknown as Response;
 }
 
 /** The browser's `state` and the grant request that carries it. */
@@ -136,59 +140,77 @@ const GRANT_REQUEST = {
 
 let userId: number;
 
-beforeAll(async () => {
-  const { date, flags } = wranglerCompatibility();
-  mf = new Miniflare({
-    workers: [
-      {
-        name: "nemar-api",
-        modules: bundleWorkerModules(),
-        compatibilityDate: date,
-        compatibilityFlags: flags,
-        d1Databases: { DB: "nemar-db-rpc-entry-test" },
-        // The documented rate-limit bypass, as the worker-driven bun tests use.
-        bindings: { ENVIRONMENT: "development" },
-      },
-      {
-        name: "caller",
-        modules: true,
-        script: CALLER,
-        compatibilityDate: date,
-        serviceBindings: { API: { name: "nemar-api", entrypoint: NEMAR_API_RPC_ENTRYPOINT } },
-      },
-    ],
-  });
-  d1 = (await mf.getD1Database("DB", "nemar-api")) as unknown as D1Database;
-
-  await applyMigrations(d1, migrationFiles());
-
-  await d1
-    .prepare(
-      `INSERT INTO users (username, email, password_hash, status, role, signup_source, email_verified, account_kind)
-       VALUES ('rpcentry', 'rpcentry@nemar.test', 'x', 'verified', 'member', 'web', 1, 'person')`,
-    )
-    .run();
-  const row = await d1
-    .prepare("SELECT id FROM users WHERE username = 'rpcentry'")
-    .first<{ id: number }>();
-  if (!row) throw new Error("seed failed");
-  userId = row.id;
-  await d1
-    .prepare("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
-    .bind(userId, await hashApiKey(API_KEY), API_KEY.slice(0, 8))
-    .run();
-  await d1
-    .prepare(
-      `INSERT INTO web_sessions (user_id, cookie_id_hash, expires_at, auth_method)
-       VALUES (?, ?, datetime('now', '+1 hour'), 'orcid')`,
-    )
-    .bind(userId, await hashCookieId(APP_COOKIE))
-    .run();
+/** The API Worker's modules are bundled once, in a hook with its own budget, not in each start. */
+beforeAll(() => {
+  apiModules = bundleWorkerModules();
 }, 60_000);
 
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+/**
+ * The API Worker and the caller, with the account the tests use and its token and session. A
+ * replacement instance gets the same account from the same start.
+ */
+const kept = keepMiniflareForFile({
+  start: () => {
+    const { date, flags } = wranglerCompatibility();
+    return startMiniflare(
+      () =>
+        new Miniflare({
+          workers: [
+            {
+              name: "nemar-api",
+              modules: apiModules,
+              compatibilityDate: date,
+              compatibilityFlags: flags,
+              d1Databases: { DB: "nemar-db-rpc-entry-test" },
+              // The documented rate-limit bypass, as the worker-driven bun tests use.
+              bindings: { ENVIRONMENT: "development" },
+            },
+            {
+              name: "caller",
+              modules: true,
+              script: CALLER,
+              compatibilityDate: date,
+              serviceBindings: { API: { name: "nemar-api", entrypoint: NEMAR_API_RPC_ENTRYPOINT } },
+            },
+          ],
+        }),
+      async (mf) => {
+        const d1 = (await mf.getD1Database("DB", "nemar-api")) as unknown as D1Database;
+
+        await applyMigrations(d1, migrationFiles());
+
+        await d1
+          .prepare(
+            `INSERT INTO users (username, email, password_hash, status, role, signup_source, email_verified, account_kind)
+       VALUES ('rpcentry', 'rpcentry@nemar.test', 'x', 'verified', 'member', 'web', 1, 'person')`,
+          )
+          .run();
+        const row = await d1
+          .prepare("SELECT id FROM users WHERE username = 'rpcentry'")
+          .first<{ id: number }>();
+        if (!row) throw new Error("seed failed");
+        userId = row.id;
+        await d1
+          .prepare("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
+          .bind(userId, await hashApiKey(API_KEY), API_KEY.slice(0, 8))
+          .run();
+        await d1
+          .prepare(
+            `INSERT INTO web_sessions (user_id, cookie_id_hash, expires_at, auth_method)
+       VALUES (?, ?, datetime('now', '+1 hour'), 'orcid')`,
+          )
+          .bind(userId, await hashCookieId(APP_COOKIE))
+          .run();
+        return { d1 };
+      },
+    );
+  },
+  probe: ({ d1 }) => selectOne(d1),
+});
+
+beforeEach(() => {
+  d1 = kept.current.d1;
+});
 
 describe("src/worker.ts in workerd", () => {
   test("the default export is still the HTTP app", async () => {
@@ -278,7 +300,7 @@ describe("src/worker.ts in workerd", () => {
     test("the control: a plain array of ids built in the caller is answered", async () => {
       // Shows the harness reaches the method with a request that is valid, so the
       // refusals above are the method's and not a failure of the path.
-      const caller = await mf.getWorker("caller");
+      const caller = await kept.current.mf.getWorker("caller");
       const res = await caller.fetch("http://caller.test/", {
         method: "POST",
         body: JSON.stringify({

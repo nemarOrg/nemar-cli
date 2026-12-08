@@ -11,39 +11,35 @@
  * no server of the Worker's own.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { beforeEach, describe, expect, test } from "bun:test";
 import type { DispatchStatus } from "../../shared/repull-state";
 import { SYSTEM_USER_ID } from "../src/lib/constants";
 import { gatherRepullFacts, gatherRepullWeek } from "../src/services/upstream-repull-weekly";
 import type { Bindings } from "../src/types/bindings";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { DISPATCH_INSERT_SQL, type Row, SHA, dispatchBinds, rowAt } from "./helpers/repull-rows";
 
-let mf: Miniflare;
 let d1: D1Database;
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: ["DB"],
-  });
-  d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
+/**
+ * The file's Miniflare D1 with every migration applied and the administrator the audit rows name. A
+ * replacement instance gets the same rows from the same seed.
+ */
+const kept = miniflareD1ForFile({
   // D1 enforces foreign keys, so the administrator whose audit rows these are exists.
-  await d1
-    .prepare(
-      `INSERT INTO users (id, username, email, password_hash, status, role, email_verified)
-       VALUES (7, 'weeklyadmin', 'weeklyadmin@example.org', 'x', 'approved', 'admin', 1)`,
-    )
-    .run();
-}, 60_000);
+  seed: async (d1) => {
+    await d1
+      .prepare(
+        `INSERT INTO users (id, username, email, password_hash, status, role, email_verified)
+         VALUES (7, 'weeklyadmin', 'weeklyadmin@example.org', 'x', 'approved', 'admin', 1)`,
+      )
+      .run();
+  },
+});
 
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+beforeEach(() => {
+  d1 = kept.d1;
+});
 
 async function insert(table: string, row: Row): Promise<number> {
   const cols = Object.keys(row);

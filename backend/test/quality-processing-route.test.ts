@@ -23,10 +23,9 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
-import { Miniflare } from "miniflare";
 import { UNRECORDED_CODE } from "../../shared/compute-checkpoints";
 import { declaredCheckpoints } from "../../shared/compute-recipes";
 import { resultsOutputKey } from "../../shared/contract/compute-launch";
@@ -49,6 +48,7 @@ import type { Bindings, Variables } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import {
   ICA,
   newJobId,
@@ -113,9 +113,10 @@ const MIXED_TABLE = `${[HEADER, SUCCEEDED, FAILED_PREPROCESS, FAILED_ICA, SKIPPE
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
-let host: Miniflare;
 let bucket: R2Bucket;
 let results: R2Bucket;
+
+const buckets = r2ForFile("COMPUTE_DERIVATIVES", "COMPUTE_RESULTS");
 
 const env = (over: Partial<Bindings> = {}): Bindings =>
   ({
@@ -125,21 +126,6 @@ const env = (over: Partial<Bindings> = {}): Bindings =>
     COMPUTE_DERIVATIVES_BUCKET_NAME: "nemar-compute-derivatives",
     ...over,
   }) as Bindings;
-
-beforeAll(async () => {
-  host = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2024-12-01",
-    r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_RESULTS"],
-  });
-  bucket = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-  results = (await host.getR2Bucket("COMPUTE_RESULTS")) as unknown as R2Bucket;
-}, 120_000);
-
-afterAll(async () => {
-  await host?.dispose();
-}, 30_000);
 
 async function emptyBucket(which: R2Bucket = bucket): Promise<void> {
   for (;;) {
@@ -215,6 +201,8 @@ async function word(res: Response): Promise<string> {
 const PASSED = { status: "passed", code: null, step: null };
 
 beforeEach(async () => {
+  bucket = buckets.get("COMPUTE_DERIVATIVES") as unknown as R2Bucket;
+  results = buckets.get("COMPUTE_RESULTS") as unknown as R2Bucket;
   db = freshDb();
   app = new Hono();
   app.route("/", dataRoutes);

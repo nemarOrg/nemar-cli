@@ -35,6 +35,9 @@ import type { Miniflare } from "miniflare";
  */
 export const MINIFLARE_START_BUDGET_MS = 10_000;
 
+/** The budget of a hook or test that applies migrations or a seed, the work a replacement instance repeats. */
+export const MINIFLARE_RESET_BUDGET_MS = MINIFLARE_START_BUDGET_MS;
+
 /**
  * How long a live instance may take to answer the probe. A warm `SELECT 1` or a one-key list answers in
  * milliseconds; a workerd that bun has signalled while a request was in flight never answers, and its
@@ -83,6 +86,27 @@ export async function selectOne(d1: {
   prepare(sql: string): { first(): Promise<unknown> };
 }): Promise<void> {
   await d1.prepare("SELECT 1").first();
+}
+
+/**
+ * Build an instance with `create`, wait until it is ready and run `setup` on it, for a keeper's start.
+ * When `setup` throws, the instance is disposed before the error goes on, so no workerd outlives a
+ * failed start. Write `create` as an arrow function inside the keeper call: the guard expects a
+ * `new Miniflare(` there.
+ */
+export async function startMiniflare<T extends object = object>(
+  create: () => Miniflare,
+  setup?: (mf: Miniflare) => Promise<T>,
+): Promise<{ mf: Miniflare } & T> {
+  const mf = create();
+  try {
+    await mf.ready;
+    const extra = setup ? await setup(mf) : ({} as T);
+    return { mf, ...extra };
+  } catch (err) {
+    await mf.dispose().catch(() => {});
+    throw err;
+  }
 }
 
 /** The file name a log line shows: the test file relative to the working directory. */

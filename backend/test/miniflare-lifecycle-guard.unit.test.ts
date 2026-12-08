@@ -5,16 +5,17 @@
  *
  * The check reads the syntax tree of backend/test and test/, the trees the pure tier runs. A
  * `new Miniflare(` must sit inside a `keepMiniflareForFile(...)` or `MiniflareKeeper.start(...)` call,
- * or inside the function that such a call receives as its `start`. A file that constructs one outside
- * that shape is named in ALLOWLIST with the card that moves it; an allowlisted file that no longer does
- * fails here too, so the list shrinks as the families move. Every other use of the name Miniflare fails
- * unless it is a type reference or an import specifier: an alias, a namespace or default import, a
- * require, a dynamic import, a subclass, a parenthesised or called class, a property read, a value
- * argument or an export each defeat the syntax check, and the cases below name each shape.
+ * or inside the function that such a call receives as its `start`. There is no exemption list: a file
+ * that constructs one outside that shape fails this test, and an exemption takes a reviewed edit of this
+ * test. The scan must also find at least 30 constructions inside a helper start, so a scan that matches
+ * nothing cannot pass. Every other use of the name Miniflare fails unless it is a type reference or an
+ * import specifier: an alias, a namespace or default import, a require, a dynamic import, a subclass, a
+ * parenthesized or called class, a property read, a value argument or an export each defeat the syntax
+ * check, and the cases below name each shape.
  */
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
@@ -22,43 +23,9 @@ import ts from "typescript";
 const REPO = join(import.meta.dir, "../..");
 const TREES = ["backend/test", "test"];
 
-/** Files that still construct a Miniflare outside a helper start, each with the card that moves it. */
-const ALLOWLIST: Record<string, string> = {
-  "backend/test/d1-guard.test.ts": "moves in card T3 of #2859",
-  "backend/test/email-send-binding.test.ts": "moves in card T3 of #2859",
-  "backend/test/heartbeat-check-workerd.test.ts": "moves in card T3 of #2859",
-  "backend/test/identifier-screen-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/identifier-sweep-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/inbound-mail.test.ts": "moves in card T3 of #2859",
-  "backend/test/license-permission.test.ts": "moves in card T3 of #2859",
-  "backend/test/mail-admin-routes.test.ts": "moves in card T3 of #2859",
-  "backend/test/mail-screening.test.ts": "moves in card T3 of #2859",
-  "backend/test/news-media-routes.test.ts": "moves in card T3 of #2859",
-  "backend/test/oidc-cascade-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/oidc-jwks-memo-identity.test.ts": "moves in card T3 of #2859",
-  "backend/test/oidc-token-store.test.ts": "moves in card T3 of #2859",
-  "backend/test/private-site-rpc-entry.test.ts": "moves in card T3 of #2859",
-  "backend/test/publication-review-gate-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/publication-review-inputs.test.ts": "moves in card T3 of #2859",
-  "backend/test/publication-review-mail-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/quality-admin-route.test.ts": "moves in card T3 of #2859",
-  "backend/test/quality-admin-views.test.ts": "moves in card T3 of #2859",
-  "backend/test/quality-processing-route.test.ts": "moves in card T3 of #2859",
-  "backend/test/quality-route.test.ts": "moves in card T3 of #2859",
-  "backend/test/search-term-frequency-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/site-binding-identity.test.ts": "moves in card T3 of #2859",
-  "backend/test/test-account-sweep-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/ticket-retention.test.ts": "moves in card T3 of #2859",
-  "backend/test/tickets-ingest.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-backfill-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-repull-admin-reads-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-repull-merge-sent-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-repull-scheduler-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-repull-weekly-d1.test.ts": "moves in card T3 of #2859",
-  "backend/test/upstream-status-d1.test.ts": "moves in card T3 of #2859",
-};
-
 interface Scan {
+  /** Constructions of Miniflare inside a helper start. */
+  kept: number;
   /** Constructions of Miniflare that are not inside a helper start. */
   unkept: number;
   /** Uses of the name the syntax check cannot follow: aliases, namespaces, requires and value uses. */
@@ -154,7 +121,7 @@ function refusedUse(id: ts.Identifier): string | null {
 /** The guard's reading of one file's text: its constructions outside a helper start, and its refused uses. */
 function scanSource(file: string, text: string): Scan {
   const refused: string[] = [];
-  if (!/miniflare/i.test(text)) return { unkept: 0, refused };
+  if (!/miniflare/i.test(text)) return { kept: 0, unkept: 0, refused };
   const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const starts = new Set<string>();
   const constructions: ts.NewExpression[] = [];
@@ -204,7 +171,8 @@ function scanSource(file: string, text: string): Scan {
     ts.forEachChild(node, visit);
   };
   visit(tree);
-  return { unkept: constructions.filter((node) => !isKept(node, starts)).length, refused };
+  const kept = constructions.filter((node) => isKept(node, starts)).length;
+  return { kept, unkept: constructions.length - kept, refused };
 }
 
 function scan(file: string): Scan {
@@ -219,7 +187,7 @@ const REFUSED: [string, string, string][] = [
     "subclass or heritage",
   ],
   [
-    "a parenthesised callee",
+    "a parenthesized callee",
     'import { Miniflare } from "miniflare";\nexport const mf = new (Miniflare)({ modules: true });\n',
     "parenthesized use",
   ],
@@ -323,19 +291,14 @@ describe("Miniflare instances are kept by the lifecycle helper", () => {
     expect(refused).toEqual([]);
   });
 
-  test("every construction outside a helper start is on the allowlist", () => {
-    const unguarded = files.filter(
-      (file) => (scans.get(file)?.unkept ?? 0) > 0 && !Object.hasOwn(ALLOWLIST, file),
-    );
-    expect(unguarded).toEqual([]);
+  test("no file constructs a Miniflare outside a helper start", () => {
+    const offending = files.filter((file) => (scans.get(file)?.unkept ?? 0) > 0);
+    expect(offending).toEqual([]);
   });
 
-  test("every allowlisted file still constructs one outside a helper start, so the list shrinks as files move", () => {
-    const stale = Object.keys(ALLOWLIST).filter(
-      (file) =>
-        !files.includes(file) || !existsSync(join(REPO, file)) || scans.get(file)?.unkept === 0,
-    );
-    expect(stale).toEqual([]);
+  test("the scan finds at least 30 constructions inside a helper start, so a scan that matches nothing fails", () => {
+    const kept = [...scans.values()].reduce((sum, found) => sum + found.kept, 0);
+    expect(kept).toBeGreaterThanOrEqual(30);
   });
 
   test.each(REFUSED)("refuses %s", (_shape, source, words) => {
@@ -343,6 +306,7 @@ describe("Miniflare instances are kept by the lifecycle helper", () => {
   });
 
   test.each(ACCEPTED)("accepts %s", (_shape, source, unkept) => {
-    expect(scanSource("fixture.ts", source)).toEqual({ unkept, refused: [] });
+    const found = scanSource("fixture.ts", source);
+    expect({ unkept: found.unkept, refused: found.refused }).toEqual({ unkept, refused: [] });
   });
 });
