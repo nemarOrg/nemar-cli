@@ -366,8 +366,8 @@ describe("the persistence canary in workerd (#1716)", () => {
           }),
       );
     },
-    // The probe reads the API's database, which no request to the API's isolate touches, so the
-    // limiter's read-back stays unclaimed for the test below.
+    // The probe never sends the API a fetch: it reads the API's database binding, so the limiter's
+    // read-back stays unclaimed for the test below.
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB", "nemar-api")),
   });
 

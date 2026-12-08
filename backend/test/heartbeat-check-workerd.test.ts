@@ -119,7 +119,9 @@ beforeAll(async () => {
 
 /**
  * The api Worker in workerd with its database, kept by the lifecycle helper. A replacement instance
- * starts from the same first-run ledger a new one does, with every migration applied and no row.
+ * starts from the same first-run ledger a new one does, with every migration applied and no row. Its
+ * later tests share that one ledger, so a replacement mid-file still fails them: the ledger starts
+ * empty again, and the tests after it expect the rows an earlier tick wrote.
  */
 const kept = keepMiniflareForFile({
   start: () => {

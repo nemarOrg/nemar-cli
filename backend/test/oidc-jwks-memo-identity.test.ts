@@ -16,8 +16,9 @@ import { Miniflare } from "miniflare";
 import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 /**
- * The Worker with one D1 binding, kept by the lifecycle helper. The probe reads the binding, never
- * the Worker, so no request reaches the isolate before the test's own first request.
+ * The Worker with one D1 binding, kept by the lifecycle helper. The probe never sends the Worker a
+ * fetch: it reads the D1 binding, a separate call into workerd, so no request reaches the isolate
+ * before the test's own first request.
  */
 const kept = keepMiniflareForFile({
   start: () =>
