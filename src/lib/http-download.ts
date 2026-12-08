@@ -304,13 +304,25 @@ export async function fetchFullManifest(
   datasetId: string,
   version: string,
 ): Promise<DataPlaneManifestEntry[]> {
-  return getDocument(
-    `${dataPlaneBase()}/${fullManifestPath(datasetId, version)}`,
-    dataPlaneManifestSchema,
-    `The full file list for ${datasetId} ${version}`,
-    () =>
-      `${datasetId} ${version} lists more files than manifest.json sends in one response, and this data service does not serve its full file list (files.json.gz); it may predate it. Install git-annex and run the download again without --http, which fetches any version.`,
-  );
+  const what = `The full file list for ${datasetId} ${version}`;
+  try {
+    return await getDocument(
+      `${dataPlaneBase()}/${fullManifestPath(datasetId, version)}`,
+      dataPlaneManifestSchema,
+      what,
+      () =>
+        `${datasetId} ${version} lists more files than manifest.json sends in one response. Its full file list (files.json.gz) is how an HTTP download reads such a version, and this data service does not serve it (it may predate the route, or the version is no longer public). Install git-annex and run the download again without --http, which fetches any version.`,
+    );
+  } catch (err) {
+    // A 413 here is not one this path can step around: the sentence getDocument wrote for it
+    // points at the full list, which is the step that just failed.
+    if (err instanceof ManifestOverBoundError) {
+      throw new DataPlaneUnavailableError(
+        `${what} was refused (HTTP 413). Install git-annex and run the download again without --http, which fetches any version.`,
+      );
+    }
+    throw err;
+  }
 }
 
 export function selectEntries(

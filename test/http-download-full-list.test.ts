@@ -36,6 +36,8 @@ const FILES: { path: string; git: boolean; body: string }[] = [
 let cli: IsolatedCli;
 let api = "";
 let work: string;
+/** How the stand-in answers the full list's own path. */
+let listAnswer: "redirect" | 404 | 413 | 503 = "redirect";
 
 function entries(): Record<string, unknown>[] {
   return FILES.map((f) => {
@@ -70,6 +72,18 @@ function answer(req: RecordedRequest): Response {
       { status: 413 },
     );
   }
+  if (req.path === LIST_PATH && listAnswer === 404) {
+    return Response.json({ error: "Dataset not found" }, { status: 404 });
+  }
+  if (req.path === LIST_PATH && listAnswer === 503) {
+    return Response.json(
+      { error: "Service Unavailable", message: "Try again shortly.", retry_after: 30 },
+      { status: 503, headers: { "Retry-After": "30", "Cache-Control": "no-store" } },
+    );
+  }
+  if (req.path === LIST_PATH && listAnswer === 413) {
+    return Response.json({ error: "Too large for this test" }, { status: 413 });
+  }
   if (req.path === LIST_PATH) {
     return new Response(null, {
       status: 302,
@@ -99,7 +113,17 @@ afterAll(() => {
   rmSync(work, { recursive: true, force: true });
 });
 
-beforeEach(() => cli.reset());
+beforeEach(() => {
+  cli.reset();
+  listAnswer = "redirect";
+});
+
+/** The requests for a file's bytes: none may be made when the list could not be read. */
+function fileRequests(): string[] {
+  return cli.requests
+    .map((r) => r.path)
+    .filter((p) => FILES.some((f) => p === `/data/${ID}/${VERSION}/${f.path}`));
+}
 
 function landed(out: string): string[] {
   return FILES.filter((f) => existsSync(join(out, f.path))).map((f) => f.path);
@@ -147,6 +171,53 @@ describe("dataset download --http over the manifest bound", () => {
       expect(cli.requests.map((r) => r.path)).not.toContain(
         `/data/${ID}/${VERSION}/sub-02/eeg/sub-02_task-rest_eeg.set`,
       );
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "a data service without the full list says so, names git-annex, and fetches nothing",
+    async () => {
+      listAnswer = 404;
+      const out = join(work, "no-list");
+      const run = await cli.run(["dataset", "download", ID, "--http", "-o", out]);
+      expect(run.exitCode).not.toBe(0);
+      const said = `${run.stdout}${run.stderr}`;
+      expect(said).toContain("Install git-annex");
+      expect(said).toContain(
+        "does not serve it (it may predate the route, or the version is no longer public)",
+      );
+      expect(cli.requests.map((r) => r.path)).toContain(LIST_PATH);
+      expect(fileRequests()).toEqual([]);
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "a full list the service cannot read now is reported with its status, and nothing is fetched",
+    async () => {
+      listAnswer = 503;
+      const out = join(work, "list-503");
+      const run = await cli.run(["dataset", "download", ID, "--http", "-o", out]);
+      expect(run.exitCode).not.toBe(0);
+      expect(`${run.stdout}${run.stderr}`).toContain("HTTP 503");
+      expect(fileRequests()).toEqual([]);
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "a 413 from the full list itself does not point back at the full list",
+    async () => {
+      listAnswer = 413;
+      const out = join(work, "list-413");
+      const run = await cli.run(["dataset", "download", ID, "--http", "-o", out]);
+      expect(run.exitCode).not.toBe(0);
+      const said = `${run.stdout}${run.stderr}`;
+      expect(said).toContain(`The full file list for ${ID} ${VERSION} was refused (HTTP 413)`);
+      expect(said).toContain("Install git-annex");
+      expect(said).not.toContain("full file list (files.json.gz) instead");
+      expect(fileRequests()).toEqual([]);
     },
     TIMEOUT_MS,
   );
