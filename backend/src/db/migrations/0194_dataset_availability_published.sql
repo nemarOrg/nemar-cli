@@ -6,5 +6,6 @@ CREATE TABLE dataset_availability_published (
   measured_at TEXT NOT NULL,
   source TEXT NOT NULL CHECK (source IN ('import_check', 'content_recovery')),
   version TEXT,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  CHECK (keys_total >= 0 AND keys_present BETWEEN 0 AND keys_total)
 );

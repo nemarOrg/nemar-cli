@@ -1571,6 +1571,8 @@ async function licenseAddedRecorded(db: D1Database, datasetId: string): Promise<
   return row !== null;
 }
 
+class AvailabilitySnapshotError extends Error {}
+
 async function stepCreateTag(c: ApproveStepContext): Promise<RespondOutcome | undefined> {
   const stepsToRun = c.stepsToRun;
   const datasetId = c.datasetId;
@@ -1607,23 +1609,31 @@ async function stepCreateTag(c: ApproveStepContext): Promise<RespondOutcome | un
 
       // The public repository now has the version tag. Read the tag itself,
       // since an idempotent create may have found it at an earlier commit.
-      await publishImportAvailability(c.db, c.requestId, tag, async (verified) => {
-        const tagged = await tagCommit(repoName, tag, {
-          ok: true,
-          token: pat,
-          userAgent: "NEMAR-API",
-          onUnauthorized: () => {},
+      try {
+        await publishImportAvailability(c.db, c.requestId, tag, async (verified) => {
+          const tagged = await tagCommit(repoName, tag, {
+            ok: true,
+            token: pat,
+            userAgent: "NEMAR-API",
+            onUnauthorized: () => {},
+          });
+          if (!tagged.ok)
+            throw new Error(`Could not read ${tag} for availability: ${tagged.reason}`);
+          // Approval adds a DOI and a license to the checked tree before tagging.
+          return dataCoversHead(c.env, datasetId, verified, tagged.commit, {
+            failOnReadError: true,
+            additionalPath: (path) =>
+              path === "dataset_description.json" ||
+              path === "LICENSE" ||
+              PUBLISH_README_ORDER.some((readme) => readme === path),
+          });
         });
-        if (!tagged.ok) throw new Error(`Could not read ${tag} for availability: ${tagged.reason}`);
-        // Approval adds a DOI and a license to the checked tree before tagging.
-        return dataCoversHead(c.env, datasetId, verified, tagged.commit, {
-          failOnReadError: true,
-          additionalPath: (path) =>
-            path === "dataset_description.json" ||
-            path === "LICENSE" ||
-            PUBLISH_README_ORDER.some((readme) => readme === path),
-        });
-      });
+      } catch (err) {
+        throw new AvailabilitySnapshotError(
+          `Tag created; availability snapshot failed: ${errorMessage(err)}`,
+          { cause: err },
+        );
+      }
       await updateProgress("create_tag", undefined, createTagAttempts);
     } catch (err) {
       const msg = errorMessage(err);
@@ -1631,7 +1641,7 @@ async function stepCreateTag(c: ApproveStepContext): Promise<RespondOutcome | un
       await updateProgress("create_tag", msg);
       return c.json(
         {
-          error: `Tag creation failed: ${msg}`,
+          error: err instanceof AvailabilitySnapshotError ? msg : `Tag creation failed: ${msg}`,
           step: "create_tag",
           steps_completed: completed,
           step_results: stepResults,

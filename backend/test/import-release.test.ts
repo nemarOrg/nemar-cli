@@ -70,6 +70,7 @@ let server: Server;
 let dispatches: Dispatch[] = [];
 let mainHead = SCREENED_HEAD;
 let tagHead: string | undefined;
+let tagUnreadable = false;
 /** The BIDS validation conclusion each repository's runs answer; `none` is no run. */
 let runs: Record<string, "success" | "failure" | "running" | "none"> = {};
 /** What `GET /compare/<a>...<b>` answers: the files it lists and its status. */
@@ -134,6 +135,7 @@ beforeAll(() => {
         return new Response(null, { status: 201 });
       }
       if (p === `${repo}/commits/refs/tags/v1.0.0` && tagHead) {
+        if (tagUnreadable) return new Response("denied", { status: 403 });
         return Response.json({ sha: tagHead });
       }
       if (/^\/repos\/nemarDatasets\/[^/]+\/compare\//.test(p)) {
@@ -208,6 +210,7 @@ afterEach(() => {
   dispatches = [];
   mainHead = SCREENED_HEAD;
   tagHead = undefined;
+  tagUnreadable = false;
   runs = {};
   compare = null;
   compareUnreadable = false;
@@ -451,6 +454,25 @@ describe("a public release tag snapshots the import check", () => {
     expect(tagHead).toBe(mainHead);
 
     compareUnreadable = false;
+    expect((await approveTag()).status).toBe(200);
+    expect(stored()).toEqual([expect.objectContaining({ version: "v1.0.0", keys_total: 3 })]);
+  });
+
+  test("a failed snapshot tag read reports that the tag was created and allows a retry", async () => {
+    resumeAtTag();
+    tagUnreadable = true;
+    const first = await approveTag();
+    const error =
+      "Tag created; availability snapshot failed: Could not read v1.0.0 for availability: github_unreadable";
+    expect(first.status).toBe(500);
+    expect(await first.json()).toMatchObject({ error, step: "create_tag" });
+    expect(db.query("SELECT last_error FROM publication_requests").get()).toEqual({
+      last_error: error,
+    });
+    expect(stored()).toEqual([]);
+    expect(tagHead).toBe(mainHead);
+
+    tagUnreadable = false;
     expect((await approveTag()).status).toBe(200);
     expect(stored()).toEqual([expect.objectContaining({ version: "v1.0.0", keys_total: 3 })]);
   });

@@ -11,6 +11,9 @@ import type { Bindings, Variables } from "../src/types/bindings";
 import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 
 const MEASURED = "2026-12-01 12:34:56";
+const INSERT_AVAILABILITY = `INSERT INTO dataset_availability_published
+  (dataset_id, keys_present, keys_total, measured_at, source, version, updated_at)
+  VALUES (?, ?, ?, ?, 'import_check', 'v1.0.0', ?)`;
 const availability = (share: number, missing: number, total: number) => ({
   keys_present_share: share,
   keys_missing: missing,
@@ -53,11 +56,7 @@ const db = miniflareD1ForFile({
         .run();
       if (expected) {
         await d1
-          .prepare(
-            `INSERT INTO dataset_availability_published
-               (dataset_id, keys_present, keys_total, measured_at, source, version, updated_at)
-             VALUES (?, ?, ?, ?, 'import_check', 'v1.0.0', ?)`,
-          )
+          .prepare(INSERT_AVAILABILITY)
           .bind(
             id,
             expected.keys_total - expected.keys_missing,
@@ -154,6 +153,19 @@ test("GET /datasets adds one D1 statement for availability on both one-row and f
     const row = datasets.find((dataset) => dataset.dataset_id === id);
     expect(row).toBeDefined();
     expect(row?.availability).toEqual(expected);
+  }
+});
+
+test("D1 rejects invalid published availability counts", async () => {
+  const insert = db.d1.prepare(INSERT_AVAILABILITY);
+  for (const [present, total] of [
+    [0, -1],
+    [-1, 1],
+    [2, 1],
+  ] as const) {
+    await expect(insert.bind("on090005", present, total, MEASURED, MEASURED).run()).rejects.toThrow(
+      /CHECK constraint failed/,
+    );
   }
 });
 
