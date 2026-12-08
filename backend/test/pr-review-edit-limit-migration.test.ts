@@ -34,7 +34,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const TARGET = "0099_pr_review_edit_limit.sql";
 const TARGET_SQL = readFileSync(join(MIGRATIONS_DIR, TARGET), "utf-8");
@@ -579,22 +579,17 @@ describe("migration 0099: the new word and the new count", () => {
 describe("migration 0099 on Miniflare D1", () => {
   // One instance for the file, with a database per test; the helper replaces it if it dies.
   const kept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        // One fresh database per test below.
-        d1Databases: ["DB1", "DB2", "DB3", "DB4"],
-      });
-      try {
-        await mf.ready;
-        return { mf };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            // One fresh database per test below.
+            d1Databases: ["DB1", "DB2", "DB3", "DB4"],
+          }),
+      ),
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
   });
 

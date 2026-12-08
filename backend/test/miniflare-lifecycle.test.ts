@@ -46,6 +46,7 @@ import {
   MINIFLARE_START_BUDGET_MS,
   keepMiniflareForFile,
   selectOne,
+  startMiniflare,
 } from "./helpers/miniflare-lifecycle";
 import { r2ForFile } from "./helpers/miniflare-r2";
 
@@ -197,23 +198,22 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
 } else if (SCENARIO === "keeper") {
   // A file that builds its own instance, probes it its own way, and serves its bucket through a map.
   const kept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        r2Buckets: ["RECORDS"],
-        d1Databases: ["DB"],
-      });
-      try {
-        const bucket = (await mf.getR2Bucket("RECORDS")) as unknown as R2Bucket;
-        await bucket.list({ limit: 1 });
-        return { mf, bucket };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            r2Buckets: ["RECORDS"],
+            d1Databases: ["DB"],
+          }),
+        async (mf) => {
+          const bucket = (await mf.getR2Bucket("RECORDS")) as unknown as R2Bucket;
+          await bucket.list({ limit: 1 });
+          return { bucket };
+        },
+      ),
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
   });
   /** What the S3 stand-in serves, read on every request. */
@@ -262,23 +262,22 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
   const key = "lifecycle-record";
   const contents = "lifecycle setup";
   const kept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        r2Buckets: ["RECORDS"],
-      });
-      try {
-        const bucket = await mf.getR2Bucket("RECORDS");
-        await bucket.list({ limit: 1 });
-        await bucket.put(key, contents);
-        return { mf, bucket };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            r2Buckets: ["RECORDS"],
+          }),
+        async (mf) => {
+          const bucket = await mf.getR2Bucket("RECORDS");
+          await bucket.list({ limit: 1 });
+          await bucket.put(key, contents);
+          return { bucket };
+        },
+      ),
     probe: ({ bucket }) => bucket.list({ limit: 1 }),
   });
 

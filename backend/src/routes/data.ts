@@ -12,6 +12,7 @@
  */
 
 import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { cors } from "hono/cors";
 import {
   FULL_MANIFEST_FILE,
   PUBLISHED_FILE_MISSING_ERROR,
@@ -2676,6 +2677,14 @@ export const exposeFileHeaders: MiddlewareHandler<{
   }
 };
 dataRoutes.use("/:datasetId/:version/*", exposeFileHeaders);
+
+// Anonymous browser reads can preflight range and cache validators.
+export const dataPreflightCors = cors({
+  origin: "*",
+  allowMethods: ["GET", "HEAD"],
+  allowHeaders: ["Range", "If-Range", "If-None-Match", "If-Modified-Since"],
+  maxAge: 86400,
+});
 
 // Hono v4 auto-derives HEAD from the registered GET handler -- it
 // re-dispatches the original Request (method still "HEAD") through

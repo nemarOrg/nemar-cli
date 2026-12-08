@@ -21,6 +21,7 @@
 
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { isVersionTag } from "../../shared/contract/version.js";
 import {
   COPY_OBJECT_LIMIT,
   type KeyRecoveryOutcome,
@@ -268,6 +269,8 @@ export interface DatasetRecoveryOutcome {
    * measured outcome.
    */
   tree?: { count: number; digest: string };
+  /** Published version tag at the measured checkout, when one is known. */
+  version?: string;
   error?: string;
 }
 
@@ -276,6 +279,8 @@ export interface ContentRecoveryOptions {
   /** Copy. Without it nothing is written and every key reports would-recover. */
   apply?: boolean;
   originUrl?: string;
+  /** Measure this release tag even when the default branch has advanced. */
+  version?: string;
   remoteName?: string;
   /** Act on at most this many keys, cheapest first. */
   limit?: number;
@@ -376,6 +381,24 @@ export async function recoverDatasetContent(
   }
 
   try {
+    let version = options.version;
+    if (version) {
+      const checkout = await runCommand(["git", "checkout", "--detach", `refs/tags/${version}`], {
+        cwd: datasetPath,
+      });
+      if (checkout.exitCode !== 0) {
+        throw new Error(`Could not check out ${version}: ${checkout.stderr.trim()}`);
+      }
+    } else {
+      const tags = await runCommand(
+        ["git", "tag", "--points-at", "HEAD", "--sort=-version:refname"],
+        { cwd: datasetPath },
+      );
+      if (tags.exitCode !== 0)
+        throw new Error(`Could not read checkout tags: ${tags.stderr.trim()}`);
+      version = tags.stdout.split("\n").find(isVersionTag);
+    }
+    const tagged = version ? { version } : {};
     const keyPaths = await annexedKeyPaths(datasetPath);
     const held = await objects(datasetId);
     // Not `held.has(key)`: a zero-byte object left by a failed copy carries the
@@ -384,7 +407,7 @@ export async function recoverDatasetContent(
       (key) => !isKeyPresentAtDeclaredSize(key, held),
     );
     const tree = { count: keyPaths.size, digest: keySetDigest(keyPaths.keys()) };
-    if (missingKeys.length === 0) return { ...tally(datasetId, [], []), tree };
+    if (missingKeys.length === 0) return { ...tally(datasetId, [], []), tree, ...tagged };
 
     const pins = await readPinnedSources(datasetPath, missingKeys);
     // Always list upstream for an imported dataset, even when every key has a
@@ -447,7 +470,12 @@ export async function recoverDatasetContent(
     ).finally(async () => {
       lockLeft = (await lock?.release()) ?? undefined;
     });
-    return { ...tally(datasetId, planned, outcomes), tree, ...(lockLeft ? { lockLeft } : {}) };
+    return {
+      ...tally(datasetId, planned, outcomes),
+      tree,
+      ...tagged,
+      ...(lockLeft ? { lockLeft } : {}),
+    };
   } catch (error) {
     // Anything thrown in here -- a failed pin read, an upstream listing that
     // refused, a truncated cat-file -- means the dataset was not measured. Its

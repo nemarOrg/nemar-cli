@@ -42,7 +42,7 @@ import {
 } from "../src/services/publication-review-rows";
 import { freshDb, realD1 } from "./helpers/d1";
 import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 import {
   SCREENED_HEAD,
   evidenceFor,
@@ -520,21 +520,16 @@ describe("the SQL fragments select what their names promise (bun:sqlite)", () =>
 describe("the SQL fragments on Miniflare D1", () => {
   // The start has no setup of its own: the test applies the migrations itself.
   const kept = keepMiniflareForFile({
-    start: async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-        compatibilityDate: "2024-12-01",
-        d1Databases: ["DB1"],
-      });
-      try {
-        await mf.ready;
-        return { mf };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    },
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+            compatibilityDate: "2024-12-01",
+            d1Databases: ["DB1"],
+          }),
+      ),
     probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
   });
 

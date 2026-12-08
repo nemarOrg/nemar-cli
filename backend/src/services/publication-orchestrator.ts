@@ -33,7 +33,10 @@ import {
   ACKNOWLEDGMENT_MIN_LENGTH,
 } from "../../../shared/publication-limits.js";
 import { REASON_CODES } from "../../../shared/publication-review.js";
-import { selectPublishReadmes } from "../../../shared/standard-edits/readme.js";
+import {
+  PUBLISH_README_ORDER,
+  selectPublishReadmes,
+} from "../../../shared/standard-edits/readme.js";
 import {
   AUDIT_IF_PREVIOUS_CHANGED_SQL,
   type AuditLogEntry,
@@ -65,6 +68,7 @@ import {
   publishEzidVersionDoiViaCentral,
 } from "./central-manifest";
 import { type DataCiteEnrichment, nemarMetadataToEnrichment, parseNemarMetadata } from "./datacite";
+import { publishImportAvailability } from "./dataset-availability";
 import { runEnrichmentForDataset } from "./dataset-reindex";
 import {
   type DoiProvider,
@@ -95,7 +99,12 @@ import {
 } from "./github";
 import { getDatasetsToken } from "./github-auth";
 import { checkApprovalScreenGate } from "./identifier-screen";
-import { DATA_UNVERIFIED, DATA_UNVERIFIED_MESSAGE, importDataUnverified } from "./import-release";
+import {
+  DATA_UNVERIFIED,
+  DATA_UNVERIFIED_MESSAGE,
+  dataCoversHead,
+  importDataUnverified,
+} from "./import-release";
 import { generateManifest } from "./manifest";
 import { scheduleNeurobagelSync } from "./neurobagel-hooks.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
@@ -124,6 +133,7 @@ import {
   requiresUploaderName,
   resolveOwnerIdentity,
 } from "./uploader-identity";
+import { tagCommit } from "./zarr-source-check";
 
 export { PUBLICATION_STEPS };
 export type { PublicationStep };
@@ -1561,6 +1571,8 @@ async function licenseAddedRecorded(db: D1Database, datasetId: string): Promise<
   return row !== null;
 }
 
+class AvailabilitySnapshotError extends Error {}
+
 async function stepCreateTag(c: ApproveStepContext): Promise<RespondOutcome | undefined> {
   const stepsToRun = c.stepsToRun;
   const datasetId = c.datasetId;
@@ -1595,6 +1607,33 @@ async function stepCreateTag(c: ApproveStepContext): Promise<RespondOutcome | un
         "create_tag",
       );
 
+      // The public repository now has the version tag. Read the tag itself,
+      // since an idempotent create may have found it at an earlier commit.
+      try {
+        await publishImportAvailability(c.db, c.requestId, tag, async (verified) => {
+          const tagged = await tagCommit(repoName, tag, {
+            ok: true,
+            token: pat,
+            userAgent: "NEMAR-API",
+            onUnauthorized: () => {},
+          });
+          if (!tagged.ok)
+            throw new Error(`Could not read ${tag} for availability: ${tagged.reason}`);
+          // Approval adds a DOI and a license to the checked tree before tagging.
+          return dataCoversHead(c.env, datasetId, verified, tagged.commit, {
+            failOnReadError: true,
+            additionalPath: (path) =>
+              path === "dataset_description.json" ||
+              path === "LICENSE" ||
+              PUBLISH_README_ORDER.some((readme) => readme === path),
+          });
+        });
+      } catch (err) {
+        throw new AvailabilitySnapshotError(
+          `Tag created; availability snapshot failed: ${errorMessage(err)}`,
+          { cause: err },
+        );
+      }
       await updateProgress("create_tag", undefined, createTagAttempts);
     } catch (err) {
       const msg = errorMessage(err);
@@ -1602,7 +1641,7 @@ async function stepCreateTag(c: ApproveStepContext): Promise<RespondOutcome | un
       await updateProgress("create_tag", msg);
       return c.json(
         {
-          error: `Tag creation failed: ${msg}`,
+          error: err instanceof AvailabilitySnapshotError ? msg : `Tag creation failed: ${msg}`,
           step: "create_tag",
           steps_completed: completed,
           step_results: stepResults,

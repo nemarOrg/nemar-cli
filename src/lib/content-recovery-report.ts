@@ -59,6 +59,7 @@ export function recoveryReportBody(
     unrecoverable_digest: keySetDigest(absent.map((k) => k.key)),
     tree_keys: outcome.tree.count,
     tree_digest: outcome.tree.digest,
+    ...(outcome.version ? { version: outcome.version } : {}),
   };
 }
 

@@ -14,7 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { MIGRATIONS_DIR, applyMigrations } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0109_ticket_word_refs.sql";
 const before = () =>
@@ -246,23 +246,22 @@ function miniflareEngine(d1: D1Database): Engine {
 // migration, so a replacement is in the same state as the first.
 let d1Pre: Snapshot | undefined;
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB1"],
-    });
-    try {
-      const d1 = (await mf.getD1Database("DB1")) as unknown as D1Database;
-      await applyMigrations(d1, before());
-      d1Pre = (await prepare(miniflareEngine(d1))).pre;
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB1"],
+        }),
+      async (mf) => {
+        const d1 = (await mf.getD1Database("DB1")) as unknown as D1Database;
+        await applyMigrations(d1, before());
+        d1Pre = (await prepare(miniflareEngine(d1))).pre;
+        return { d1 };
+      },
+    ),
   probe: ({ d1 }) => selectOne(d1),
 });
 

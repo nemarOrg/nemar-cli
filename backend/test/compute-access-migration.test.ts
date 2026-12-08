@@ -25,7 +25,7 @@ import { Miniflare } from "miniflare";
 import { COMPUTE_ACCESS_STATES } from "../../shared/compute-access-state";
 import { COMPUTE_TERMS_VERSION } from "../../shared/contract/compute-terms";
 import { MIGRATIONS_DIR, applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0131_compute_access.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
@@ -73,32 +73,31 @@ const ENGINES: Engine[] = [];
 let d1: D1Database;
 
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(d1, BEFORE);
-      await d1
-        .prepare(
-          "INSERT INTO users (username, email, password_hash, status, role) VALUES ('before', 'before@example.org', 'x', 'verified', 'member')",
-        )
-        .run();
-      await applyMigrations(d1, [FILE]);
-      await applyMigrations(
-        d1,
-        migrationFiles().filter((n) => n > FILE),
-      );
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB"],
+        }),
+      async (mf) => {
+        const d1 = await mf.getD1Database("DB");
+        await applyMigrations(d1, BEFORE);
+        await d1
+          .prepare(
+            "INSERT INTO users (username, email, password_hash, status, role) VALUES ('before', 'before@example.org', 'x', 'verified', 'member')",
+          )
+          .run();
+        await applyMigrations(d1, [FILE]);
+        await applyMigrations(
+          d1,
+          migrationFiles().filter((n) => n > FILE),
+        );
+        return { d1 };
+      },
+    ),
   probe: ({ d1 }) => selectOne(d1),
 });
 

@@ -21,7 +21,7 @@ import {
   migrationCall,
   migrationFiles,
 } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const FILE = "0171_compute_parent_key.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
@@ -127,25 +127,24 @@ const derivative = (n: number, over: Row = {}): Row => ({
 
 // The start migrates the instance up to 0171, so a replacement is in the same state as the first.
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    try {
-      const d1 = await mf.getD1Database("DB");
-      await applyMigrations(
-        d1,
-        migrationFiles().filter((f) => f < FILE),
-      );
-      return { mf, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+          compatibilityDate: "2024-12-01",
+          d1Databases: ["DB"],
+        }),
+      async (mf) => {
+        const d1 = await mf.getD1Database("DB");
+        await applyMigrations(
+          d1,
+          migrationFiles().filter((f) => f < FILE),
+        );
+        return { d1 };
+      },
+    ),
   probe: ({ d1 }) => selectOne(d1),
 });
 

@@ -8,7 +8,14 @@
  */
 
 import type { CompanionCheck, RangeSource } from "../identifier-readers";
-import { type Finding, type FindingKind, scanTextForLocalPaths, shapeOf } from "../identifier-scan";
+import {
+  type Finding,
+  type FindingKind,
+  isNameLike,
+  scanTextForLocalPaths,
+  shapeOf,
+} from "../identifier-scan";
+import { fieldTokens, isPersonField } from "./person-fields";
 
 /** A text header is read whole up to this many bytes; past it the read is `partial` (`limit`). */
 export const TEXT_HEADER_MAX_BYTES = 1024 * 1024;
@@ -160,8 +167,21 @@ export interface IniEntry {
 
 /** A section: its `key=value` entries in order, and every raw line (for free-text sections). */
 export interface IniSection {
+  name: string;
   entries: IniEntry[];
   lines: string[];
+}
+
+export function iniEntry(raw: string): IniEntry | undefined {
+  if (/^\s*;/.test(raw)) return undefined;
+  const eq = raw.indexOf("=");
+  if (eq <= 0) return undefined;
+  const key = raw.slice(0, eq).trim();
+  let value = raw.slice(eq + 1).trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    value = value.slice(1, -1).trim();
+  }
+  return { key, value };
 }
 
 /**
@@ -171,26 +191,20 @@ export interface IniSection {
  */
 export function parseIni(text: string): Map<string, IniSection> {
   const sections = new Map<string, IniSection>();
-  let current: IniSection = { entries: [], lines: [] };
+  let current: IniSection = { name: "", entries: [], lines: [] };
   sections.set("", current);
   for (const raw of text.split(/\r\n|\r|\n/)) {
     const header = /^\s*\[([^\]]*)\]\s*$/.exec(raw);
     if (header) {
-      const name = (header[1] as string).trim().toLowerCase();
-      current = sections.get(name) ?? { entries: [], lines: [] };
-      sections.set(name, current);
+      const name = (header[1] as string).trim();
+      const key = name.toLowerCase();
+      current = sections.get(key) ?? { name, entries: [], lines: [] };
+      sections.set(key, current);
       continue;
     }
     current.lines.push(raw);
-    if (/^\s*;/.test(raw)) continue;
-    const eq = raw.indexOf("=");
-    if (eq <= 0) continue;
-    const key = raw.slice(0, eq).trim();
-    let value = raw.slice(eq + 1).trim();
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-      value = value.slice(1, -1).trim();
-    }
-    current.entries.push({ key, value });
+    const entry = iniEntry(raw);
+    if (entry) current.entries.push(entry);
   }
   return sections;
 }
@@ -266,9 +280,6 @@ export function checkReference(
   return resolved.toLowerCase() === expected.toLowerCase() ? "match" : "mismatch";
 }
 
-// Which field names hold a person is one rule for every reader: `isPersonField` in
-// `./person-fields.ts`.
-
 /**
  * The most characters of one value the free-text and name rules read. A longer value is cut to
  * this and the read is `partial` (`limit`): the rules' regular expressions then run on bounded
@@ -281,6 +292,155 @@ export function capText(value: string): { text: string; cut: boolean } {
   return value.length > FREE_TEXT_MAX_CHARS
     ? { text: value.slice(0, FREE_TEXT_MAX_CHARS), cut: true }
     : { text: value, cut: false };
+}
+
+const HEADER_WORDS = new Set([
+  "v",
+  "volt",
+  "volts",
+  "microvolt",
+  "microvolts",
+  "millivolt",
+  "millivolts",
+  "nanovolt",
+  "nanovolts",
+  "µv",
+  "uv",
+  "mv",
+  "nv",
+  "hz",
+  "khz",
+  "ms",
+  "µs",
+  "us",
+  "lowpass",
+  "highpass",
+  "bandpass",
+  "bandstop",
+  "butterworth",
+  "notch",
+  "bessel",
+  "chebyshev",
+  "yes",
+  "no",
+  "on",
+  "off",
+  "true",
+  "false",
+  "enabled",
+  "disabled",
+  "continuous",
+  "segmented",
+  "epoched",
+  "triggered",
+  "standard",
+  "automatic",
+  "manual",
+  // Anatomy, paradigms and hardware used in recording metadata.
+  "cortex",
+  "lobe",
+  "gyrus",
+  "hemisphere",
+  "oddball",
+  "paradigm",
+  "stimulus",
+  "electrode",
+  "amplifier",
+  "products",
+  "vision",
+  "medical",
+  "cap",
+]);
+// Cues for the unknown-header heuristic, in addition to the structured person-field rule.
+const HEADER_PERSON_KEYS = new Set([
+  "technician",
+  "investigator",
+  "researcher",
+  "examiner",
+  "author",
+  "user",
+  "recorded by",
+  "acquired by",
+  "operator",
+  "experimenter",
+  "subject name",
+]);
+const PERSON_PREFIX = /^(?:\p{L}\.|(?:dr|prof|mr|ms|mrs)\.?)$/iu;
+const NAME_WORD = /^\p{Lu}[\p{Ll}\p{M}'’-]*[\p{Ll}\p{M}]$/u;
+const PERSON_VALUE_WORD = /^\p{L}[\p{L}\p{M}'’-]*[\p{L}\p{M}]$/u;
+const FIELD_KEY = /^[\p{L}_][\p{L}\p{N}_.-]{0,63}$/u;
+const FIELD_SECTION = /^[\p{L}\p{N}_ .-]{1,64}$/u;
+
+function isHeaderPersonKey(key: string): boolean {
+  return (
+    HEADER_PERSON_KEYS.has(fieldTokens(key).join(" ")) || isPersonField(key, { bareName: "person" })
+  );
+}
+
+/** Require consecutive capitalized words, or one following a person key. */
+function headerTextHasName(
+  text: string,
+  exempt: ReadonlySet<string>,
+  afterPersonKey: boolean,
+): boolean {
+  let previousName = false;
+  let previousKeyWord = "";
+  let personKey = afterPersonKey;
+  for (const token of text.split(/\s+/)) {
+    if (token === "") continue;
+    if (personKey && PERSON_PREFIX.test(token)) continue;
+    const word = token.replace(/^[^\p{L}]+|[^\p{L}\p{M}]+$/gu, "");
+    const nameLike =
+      !/[\p{N}\\/]/u.test(token) &&
+      (personKey ? PERSON_VALUE_WORD : NAME_WORD).test(word) &&
+      !HEADER_WORDS.has(word.toLowerCase()) &&
+      !exempt.has(word.toLowerCase()) &&
+      isNameLike(word);
+    if (nameLike && (previousName || personKey)) return true;
+    previousName = nameLike;
+    personKey =
+      /^\p{L}+:?$/u.test(token) &&
+      (isHeaderPersonKey(word) ||
+        HEADER_PERSON_KEYS.has(`${previousKeyWord} ${word.toLowerCase()}`));
+    previousKeyWord = /^\p{L}+$/u.test(token) ? word.toLowerCase() : "";
+  }
+  return false;
+}
+
+/** Screen unknown keys and values, plus non-entry lines in unknown sections. Keep one shaped
+ * finding and check every candidate's length so truncated text still makes the read partial. */
+export function unknownIniNames(
+  sections: ReadonlyMap<string, IniSection>,
+  isKnown: (section: string, key?: string) => boolean,
+  exempt: ReadonlySet<string>,
+  kind: FindingKind,
+): { finding: Finding | undefined; cut: boolean } {
+  let finding: Finding | undefined;
+  let cut = false;
+  const screen = (raw: string, field: string, personKey = false) => {
+    const capped = capText(raw);
+    cut ||= capped.cut;
+    if (!finding && headerTextHasName(capped.text, exempt, personKey)) {
+      finding = { kind, severity: "review", field, shape: shapeOf(capped.text) };
+    }
+  };
+  for (const [section, { name, lines }] of sections) {
+    const location = FIELD_SECTION.test(name) ? `[${name}]` : "";
+    const knownSection = section === "" || isKnown(section);
+    for (const line of lines) {
+      const entry = iniEntry(line);
+      if (!entry) {
+        if (!knownSection) screen(line, location || "Header text");
+        continue;
+      }
+      const { key, value } = entry;
+      if (isKnown(section, key)) continue;
+      const field = [location, FIELD_KEY.test(key) ? key : ""].filter(Boolean).join(" ");
+      screen(key, location || "Header text");
+      screen(value, field || "Header text", isHeaderPersonKey(key));
+    }
+  }
+  return { finding, cut };
 }
 
 /** An email address, matched only inside a window around one `@`. */
