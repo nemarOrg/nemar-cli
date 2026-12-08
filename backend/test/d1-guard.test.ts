@@ -29,16 +29,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  setSystemTime,
-  test,
-} from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -76,6 +67,7 @@ import { hashCookieId } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { type BatchedStatement, freshDb, interceptingD1, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import { startOidcHarness } from "./helpers/oidc-harness";
 import { wranglerCompatibility } from "./helpers/worker-bundle";
 
@@ -1127,22 +1119,31 @@ describe("batch with something that is not an array", () => {
 });
 
 describe("batch on Miniflare's D1, the binding workerd hands a Worker", () => {
-  let mf: Miniflare;
   let d1: D1Database;
 
-  beforeAll(async () => {
-    mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: ["DB"],
-    });
-    d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
-    await d1.prepare("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)").run();
+  /** The table `t`, created by the start; each test's afterEach empties it, so every test starts empty. */
+  const kept = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response(null); } };",
+        compatibilityDate: "2024-12-01",
+        d1Databases: ["DB"],
+      });
+      try {
+        const db = (await mf.getD1Database("DB")) as unknown as D1Database;
+        await db.prepare("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)").run();
+        return { mf, d1: db };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: ({ d1 }) => selectOne(d1),
   });
 
-  afterAll(async () => {
-    await mf.dispose();
+  beforeEach(() => {
+    d1 = kept.current.d1;
   });
 
   afterEach(async () => {
@@ -1241,13 +1242,12 @@ describe("under workerd, with the deployed compatibility settings", () => {
   // per-invocation state lives in an `AsyncLocalStorage` store, which must reach an awaited nested call
   // (a host fork's sub-app) and a job handed to `ctx.waitUntil` after a timer. Not the guard itself:
   // workerd's local D1 cannot be made to return a transient text, so its retries are proven under Bun.
-  let mf: Miniflare;
-
-  beforeAll(() => {
-    const { date, flags } = wranglerCompatibility();
-    mf = new Miniflare({
-      modules: true,
-      script: `
+  const kept = keepMiniflareForFile({
+    start: async () => {
+      const { date, flags } = wranglerCompatibility();
+      const mf = new Miniflare({
+        modules: true,
+        script: `
         import { AsyncLocalStorage } from "node:async_hooks";
         const als = new AsyncLocalStorage();
         const seen = [];
@@ -1271,16 +1271,23 @@ describe("under workerd, with the deployed compatibility settings", () => {
           },
         };
       `,
-      compatibilityDate: date,
-      compatibilityFlags: flags,
-    });
-  });
-
-  afterAll(async () => {
-    await mf.dispose();
+        compatibilityDate: date,
+        compatibilityFlags: flags,
+      });
+      try {
+        await mf.ready;
+        return { mf };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    // A read of the Worker's own record, which changes nothing the tests below count.
+    probe: ({ mf }) => mf.dispatchFetch("http://localhost/seen"),
   });
 
   test("an AsyncLocalStorage store reaches a nested call and a waitUntil job", async () => {
+    const { mf } = kept.current;
     const answer = (await (await mf.dispatchFetch("http://localhost/a")).json()) as {
       expected: string;
       nested: string | null;

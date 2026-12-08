@@ -23,9 +23,7 @@ const REPO = join(import.meta.dir, "../..");
 const TREES = ["backend/test", "test"];
 
 /** Files that still construct a Miniflare outside a helper start, each with the card that moves it. */
-const ALLOWLIST: Record<string, string> = {
-  "backend/test/d1-guard.test.ts": "moves in card T3 of #2859",
-};
+const ALLOWLIST: Record<string, string> = {};
 
 interface Scan {
   /** Constructions of Miniflare that are not inside a helper start. */
