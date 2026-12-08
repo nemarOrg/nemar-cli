@@ -86,3 +86,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T17:10-08:00 | D5 r1: 0 Critical, 5 Important (hung shared build, PUT failure class, named reasons, CLI fallback tests, CLI streaming), 10 suggestions; sent back; r2 delta review planned (concurrency) |
 | 2026-12-07T17:14-08:00 | Tick 17:14: T3 and D5 committing r1 fixes; O3 still not run |
 | 2026-12-07T17:28-08:00 | D5 r1 fixes b878dd4dd verified (18 pass); workerd abort check shows waitUntil keeps the shared build alive; CLI RSS ~500 MB unchanged (parse-dominated, accepted); r2 delta review started |
+| 2026-12-07T17:31-08:00 | D5 r2: 0 Critical/Important, 3 suggestions sent back (waitUntil test, key check, CLI comment) |
