@@ -4166,7 +4166,7 @@ export type OpenNeuroDispatchResult =
 export async function dispatchOpenNeuroImportWorkflow(
   dsIds: string[],
   tag?: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; overLimitAdvice?: string } = {},
 ): Promise<OpenNeuroDispatchResult> {
   const { runCommand } = await import("../lib/git-annex/run-command.js");
   const { recordDispatchLease } = await import("../lib/api/admin.js");
@@ -4188,7 +4188,7 @@ export async function dispatchOpenNeuroImportWorkflow(
     if (dsIds.length > ONBOARD_QUEUE_LIMIT && !opts.force) {
       return {
         ok: false,
-        error: `${dsIds.length} datasets is more than ${ONBOARD_QUEUE_LIMIT} at once; send fewer, or pass --force to send them all past the queue's headroom`,
+        error: `${dsIds.length} datasets is more than ${ONBOARD_QUEUE_LIMIT} at once; ${opts.overLimitAdvice ?? "send fewer"}`,
       };
     }
     if (!opts.force) {
@@ -4617,6 +4617,7 @@ const importOpenneuroCommand = new Command("openneuro")
 
       const dispatch = await dispatchOpenNeuroImportWorkflow(ids, options.tag, {
         force: options.force,
+        overLimitAdvice: "send fewer, or pass --force to send them all past the queue's headroom",
       });
       if (!dispatch.ok) {
         console.error(chalk.red(`Failed to dispatch workflow: ${dispatch.error}`));
@@ -5138,7 +5139,9 @@ Description:
           ),
         );
       }
-      const dispatch = await dispatchOpenNeuroImportWorkflow(dsIds);
+      const dispatch = await dispatchOpenNeuroImportWorkflow(dsIds, undefined, {
+        overLimitAdvice: `recover them in groups of at most ${ONBOARD_QUEUE_LIMIT}`,
+      });
 
       // Best-effort: push next_retry_at forward for the just-dispatched
       // targets so the Phase-2 retry cron (sweepImportRetries) doesn't
