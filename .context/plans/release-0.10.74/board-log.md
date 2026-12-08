@@ -21,6 +21,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:55-08:00 | R1: annotation ranges planned (gap <=64 KiB bridged, <=64 reads); unread remainder is a non-blocking coverage note, not person-field-unread (no worse than before, when annotations were unread); new review kind edf-annotation-name with personNameIn | lead |  |
 | 2026-12-07T23:55-08:00 | Diagnosis (same defect twice, R1 and R3): reader cards lacked a long-recording read-cost acceptance. Every later reader card (R5) must assert reads and bytes on a long file | lead |  |
 | 2026-12-08T00:17-08:00 | WEB display: panel and badge only when keys_missing > 0; floor the percent, never 100% while keys are missing | lead |  |
+| 2026-12-08T00:24-08:00 | docs-anchors test reads docs main: new screen kinds need a nemarOrg/docs PR merged first; lead merges it for the owner (authorization of 2026-12-04) | lead |  |
 
 ## Log
 
@@ -66,3 +67,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:14-08:00 | H2 PR #3011 dc0c094d: sent back in-round (test/heartbeat-registry.unit.test.ts:214 fails). |
 | 2026-12-08T00:16-08:00 | H2 82edc77e verified (4 files, 14+69 pass); r1 review running. |
 | 2026-12-08T00:17-08:00 | K10 #3000 squash-merged a1635aae. R3 final fixes 68536c7d verified (sleep_raw 6 reads 370 KB complete). WEB dispatched on website staging. |
+| 2026-12-08T00:20-08:00 | H2 r1: private run links/paths would print in the public tracking issue; fix dispatched. Prod secret names checked (names only): GITHUB_APP_INSTALLATION_ID_NEMAR_ORG is set; Actions:read on nemar-db-backup shows on first check run. |
+| 2026-12-08T00:23-08:00 | R2 #3002 merged 28f4006f; K3 #3008 merged 8b66fbce. K4 PR #3010 (integration-dev spread 1:59 measured, was 6-10 min); r1 review running. |
+| 2026-12-08T00:24-08:00 | R1 CI: docs-anchors fails (kind-edf-annotation-name, note-annotations-partially-read missing on docs main). Not a code defect; DOCS step added, R3 will need it too. |
