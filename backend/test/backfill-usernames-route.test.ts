@@ -54,10 +54,11 @@ function env(): Bindings {
     ENVIRONMENT: "test",
     ORCID_PUB_API_BASE: pubBase,
     RESEND_API_KEY: "fake-resend-key",
-    // Everything the fence would let through in a non-production environment.
-    // The synthetic-target rule inside issueEmailVerificationCode is narrower
-    // still (@nemar.test only), which is what the fence tests below rely on.
-    DEV_EMAIL_ALLOWLIST: "@nemar.test,@example.org",
+    // What the fence lets through in a non-production environment: the
+    // synthetic domain only. An @domain entry admits nothing outside the
+    // reserved test domains, so a real domain could be listed only address
+    // by address, and the sweep sends no mail, so it needs none.
+    DEV_EMAIL_ALLOWLIST: "@nemar.test",
     FROM_EMAIL: "NEMAR <noreply@nemar.org>",
     ENCRYPTION_KEY: "backfill-usernames-test-encryption-key-0123",
   } as unknown as Bindings;

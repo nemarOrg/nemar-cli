@@ -1248,12 +1248,13 @@ describe("ticket notifications", () => {
       MAIL_INBOUND: bucket,
     } as never);
     expect(binding.sent.length).toBe(0);
-    envOverrides = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "@example.org" };
+    const admins = "mail-admin@example.org,mail-owner@example.org,mail-owner2@example.org";
+    envOverrides = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: admins };
     await deliver("support@nemar.org");
     expect(binding.sent.length).toBe(0);
     envOverrides = {
       ENVIRONMENT: "development",
-      DEV_EMAIL_ALLOWLIST: "@example.org",
+      DEV_EMAIL_ALLOWLIST: admins,
       DEV_ADMIN_NOTIFICATIONS: "1",
     };
     await deliver("support@nemar.org");
