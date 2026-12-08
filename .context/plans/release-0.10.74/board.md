@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-07T23:21-08:00 |
-| Next tick | 2026-12-07T23:51-08:00 |
+| Last tick | 2026-12-07T23:52-08:00 |
+| Next tick | 2026-12-08T00:22-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-07T23:17-08:00 |
 
@@ -61,7 +61,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | K1 | [#2997 doi enrich -y](cards/K1.md) |  | implement |  | codex | done |  | 2999 | r1 code+tests+errors: 0 crit/imp, 2 sugg fixed (9d6abde6); no r2 (fixes not substantial, diff verified) | 2026-12-07T23:22 | 3h | merged 0ad455a7 into epic |
-| K2 | [#2987 preflight Range/If-Range](cards/K2.md) |  | implement |  | - | review |  | 3004 | r1 code+tests+errors: 1 important (stale comment) 3 sugg, all accepted | 2026-12-08T00:20 | 3h | fix pass queued (K2f) for next codex slot; no r2 unless substantial |
+| K2 | [#2987 preflight Range/If-Range](cards/K2.md) |  | implement |  | codex | review |  | 3004 | r1 code+tests+errors: 1 important (stale comment) 3 sugg, all accepted | 2026-12-08T00:20 | 3h | fix pass running (Sol medium) |
 | K3 | [#2990 Miniflare starts](cards/K3.md) |  | implement |  |  | todo |  |  |  |  | 4h | dispatch |
 | K4 | [#2996 integration-dev shards](cards/K4.md) |  | implement |  |  | todo |  |  |  |  | 3h | dispatch |
 | K5 | [#2776 daily tick summary](cards/K5.md) |  | hard |  | codex | dropped |  |  |  | 2026-12-07T23:21 | 5h | stopped at diagnosis; prod read: 2026-12-08 daily row finished (650 calls/1,522 stmts); #2776 commented, closes after 3 finished dailies |

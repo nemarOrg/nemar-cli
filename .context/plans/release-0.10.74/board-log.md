@@ -39,3 +39,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:48-08:00 | K2 r1 in: 1 important 3 sugg; fix prompt queued |
 | 2026-12-07T23:49-08:00 | R3 r1: critical regression on real MNE raws (partial after 8 MiB); lead ruling recorded; R3f queued ahead of K2f |
 | 2026-12-07T23:52-08:00 | R1 PR #3006 6ed43903 opened (exact-range read added); r1 review running. Flaky concurrency test seen twice -> #3007 filed. R3 fix dispatched. K10 fix pass pushed 99c69dea (migration 0194, 16 mutations); r2 delta review running. K2f queued. |
+| 2026-12-07T23:52-08:00 | Tick 23:52: 4 Codex fix passes live (K7, R2, R3, K2); reviews running on R1 r1 and K10 r2; K3, K4, K6, H2 wait for slots; disk 21 GiB free |
