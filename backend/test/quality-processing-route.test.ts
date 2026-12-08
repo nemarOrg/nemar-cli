@@ -23,7 +23,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
 import { Miniflare } from "miniflare";
@@ -49,6 +49,7 @@ import type { Bindings, Variables } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
+import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
 import {
   ICA,
   newJobId,
@@ -113,9 +114,32 @@ const MIXED_TABLE = `${[HEADER, SUCCEEDED, FAILED_PREPROCESS, FAILED_ICA, SKIPPE
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
-let host: Miniflare;
 let bucket: R2Bucket;
 let results: R2Bucket;
+
+/**
+ * The derivatives and results buckets in Miniflare's R2, kept by the lifecycle helper. A replacement
+ * instance has both empty, which each test starts from anyway.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const host = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response('ok') } }",
+      compatibilityDate: "2024-12-01",
+      r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_RESULTS"],
+    });
+    try {
+      const derivatives = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+      const resultsBucket = (await host.getR2Bucket("COMPUTE_RESULTS")) as unknown as R2Bucket;
+      return { mf: host, bucket: derivatives, results: resultsBucket };
+    } catch (err) {
+      await host.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ bucket }) => bucket.list({ limit: 1 }),
+});
 
 const env = (over: Partial<Bindings> = {}): Bindings =>
   ({
@@ -125,21 +149,6 @@ const env = (over: Partial<Bindings> = {}): Bindings =>
     COMPUTE_DERIVATIVES_BUCKET_NAME: "nemar-compute-derivatives",
     ...over,
   }) as Bindings;
-
-beforeAll(async () => {
-  host = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2024-12-01",
-    r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_RESULTS"],
-  });
-  bucket = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-  results = (await host.getR2Bucket("COMPUTE_RESULTS")) as unknown as R2Bucket;
-}, 120_000);
-
-afterAll(async () => {
-  await host?.dispose();
-}, 30_000);
 
 async function emptyBucket(which: R2Bucket = bucket): Promise<void> {
   for (;;) {
@@ -215,6 +224,8 @@ async function word(res: Response): Promise<string> {
 const PASSED = { status: "passed", code: null, step: null };
 
 beforeEach(async () => {
+  bucket = kept.current.bucket;
+  results = kept.current.results;
   db = freshDb();
   app = new Hono();
   app.route("/", dataRoutes);
