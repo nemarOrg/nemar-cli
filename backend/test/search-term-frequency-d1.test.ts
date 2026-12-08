@@ -15,6 +15,7 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_QUERY_TERMS, termFrequencies } from "../src/services/search-query";
 import { applyMigrations, d1PoolForFile, migrationFiles } from "./helpers/miniflare-d1";
+import { MINIFLARE_RESET_BUDGET_MS } from "./helpers/miniflare-lifecycle";
 
 // zorbal is in three public datasets, quillon in two, tavrix in one, nupwick in none; notes is in
 // all four, other in two, plain in one. The private dataset holds zorbal, quillon and tavrix too
@@ -48,65 +49,95 @@ async function seededD1(): Promise<D1Database> {
 const pool = d1PoolForFile(8);
 
 describe("termFrequencies on D1", () => {
-  test("a phrase of more than five distinct words is counted in one statement, each at its own count", async () => {
-    const d1 = await seededD1();
-    const words = ["nupwick", "tavrix", "quillon", "zorbal", "notes", "plain", "other"];
-    expect(words.length).toBeGreaterThan(5);
-    const { corpusSize, ratios } = await termFrequencies(d1, words);
-    expect(corpusSize).toBe(4);
-    expect(Object.fromEntries(ratios)).toEqual({
-      nupwick: 0,
-      tavrix: 1 / 4,
-      quillon: 2 / 4,
-      zorbal: 3 / 4,
-      notes: 4 / 4,
-      plain: 1 / 4,
-      other: 2 / 4,
-    });
-  });
+  test(
+    "a phrase of more than five distinct words is counted in one statement, each at its own count",
+    async () => {
+      const d1 = await seededD1();
+      const words = ["nupwick", "tavrix", "quillon", "zorbal", "notes", "plain", "other"];
+      expect(words.length).toBeGreaterThan(5);
+      const { corpusSize, ratios } = await termFrequencies(d1, words);
+      expect(corpusSize).toBe(4);
+      expect(Object.fromEntries(ratios)).toEqual({
+        nupwick: 0,
+        tavrix: 1 / 4,
+        quillon: 2 / 4,
+        zorbal: 3 / 4,
+        notes: 4 / 4,
+        plain: 1 / 4,
+        other: 2 / 4,
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("the order of the words does not move a count", async () => {
-    const d1 = await seededD1();
-    const { ratios } = await termFrequencies(d1, ["other", "zorbal", "plain", "nupwick", "notes"]);
-    expect(Object.fromEntries(ratios)).toEqual({
-      other: 2 / 4,
-      zorbal: 3 / 4,
-      plain: 1 / 4,
-      nupwick: 0,
-      notes: 4 / 4,
-    });
-  });
+  test(
+    "the order of the words does not move a count",
+    async () => {
+      const d1 = await seededD1();
+      const { ratios } = await termFrequencies(d1, [
+        "other",
+        "zorbal",
+        "plain",
+        "nupwick",
+        "notes",
+      ]);
+      expect(Object.fromEntries(ratios)).toEqual({
+        other: 2 / 4,
+        zorbal: 3 / 4,
+        plain: 1 / 4,
+        nupwick: 0,
+        notes: 4 / 4,
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("the largest word list the analyzer passes is counted too", async () => {
-    const d1 = await seededD1();
-    const words = Array.from({ length: MAX_QUERY_TERMS }, (_, i) =>
-      i === 0 ? "zorbal" : `absent${i}`,
-    );
-    const { corpusSize, ratios } = await termFrequencies(d1, words);
-    expect(corpusSize).toBe(4);
-    expect(ratios.size).toBe(MAX_QUERY_TERMS);
-    expect(ratios.get("zorbal")).toBeCloseTo(3 / 4, 10);
-    expect(ratios.get("absent7")).toBe(0);
-  });
+  test(
+    "the largest word list the analyzer passes is counted too",
+    async () => {
+      const d1 = await seededD1();
+      const words = Array.from({ length: MAX_QUERY_TERMS }, (_, i) =>
+        i === 0 ? "zorbal" : `absent${i}`,
+      );
+      const { corpusSize, ratios } = await termFrequencies(d1, words);
+      expect(corpusSize).toBe(4);
+      expect(ratios.size).toBe(MAX_QUERY_TERMS);
+      expect(ratios.get("zorbal")).toBeCloseTo(3 / 4, 10);
+      expect(ratios.get("absent7")).toBe(0);
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("a private dataset is not part of the population", async () => {
-    const d1 = await seededD1();
-    const { corpusSize, ratios } = await termFrequencies(d1, ["zorbal", "tavrix"]);
-    expect(corpusSize).toBe(4);
-    expect(ratios.get("zorbal")).toBeCloseTo(3 / 4, 10);
-    expect(ratios.get("tavrix")).toBeCloseTo(1 / 4, 10);
-  });
+  test(
+    "a private dataset is not part of the population",
+    async () => {
+      const d1 = await seededD1();
+      const { corpusSize, ratios } = await termFrequencies(d1, ["zorbal", "tavrix"]);
+      expect(corpusSize).toBe(4);
+      expect(ratios.get("zorbal")).toBeCloseTo(3 / 4, 10);
+      expect(ratios.get("tavrix")).toBeCloseTo(1 / 4, 10);
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("no words is the corpus alone", async () => {
-    const d1 = await seededD1();
-    const { corpusSize, ratios } = await termFrequencies(d1, []);
-    expect(corpusSize).toBe(4);
-    expect(ratios.size).toBe(0);
-  });
+  test(
+    "no words is the corpus alone",
+    async () => {
+      const d1 = await seededD1();
+      const { corpusSize, ratios } = await termFrequencies(d1, []);
+      expect(corpusSize).toBe(4);
+      expect(ratios.size).toBe(0);
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("a repeated word is one word", async () => {
-    const d1 = await seededD1();
-    const { ratios } = await termFrequencies(d1, ["zorbal", "zorbal"]);
-    expect(ratios.size).toBe(1);
-  });
+  test(
+    "a repeated word is one word",
+    async () => {
+      const d1 = await seededD1();
+      const { ratios } = await termFrequencies(d1, ["zorbal", "zorbal"]);
+      expect(ratios.size).toBe(1);
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 });

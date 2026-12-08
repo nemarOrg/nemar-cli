@@ -34,6 +34,7 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { SCREENED_HEAD } from "./helpers/identifier-screen";
 import { applyMigrations, d1PoolForFile, migrationFiles } from "./helpers/miniflare-d1";
+import { MINIFLARE_RESET_BUDGET_MS } from "./helpers/miniflare-lifecycle";
 import { failingReport, screenReportBodyFor } from "./helpers/publication-review";
 
 const DATASET = "nm000491";
@@ -88,7 +89,7 @@ async function seededD1(): Promise<D1Database> {
  */
 function d1Test(name: string, run: (d1: D1Database) => Promise<void>): void {
   databasesNeeded += 1;
-  test(name, async () => run(await seededD1()));
+  test(name, async () => run(await seededD1()), MINIFLARE_RESET_BUDGET_MS);
 }
 
 function env(d1: D1Database): Bindings {

@@ -20,6 +20,7 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { cleanScreenReportBody } from "./helpers/identifier-screen";
 import { applyMigrations, d1PoolForFile, migrationFiles } from "./helpers/miniflare-d1";
+import { MINIFLARE_RESET_BUDGET_MS } from "./helpers/miniflare-lifecycle";
 import { asSend, withFakeResend } from "./helpers/resend";
 
 const DATASET = "nm000470";
@@ -77,149 +78,169 @@ async function screenRow(d1: D1Database) {
 const pool = d1PoolForFile(6);
 
 describe("the screen's statements on D1", () => {
-  test("store once, claim and send once, and a replay stores nothing", async () => {
-    const d1 = await seededD1();
-    await withFakeResend(async (calls) => {
-      const stored = await storeScreenResult(env(d1), {
+  test(
+    "store once, claim and send once, and a replay stores nothing",
+    async () => {
+      const d1 = await seededD1();
+      await withFakeResend(async (calls) => {
+        const stored = await storeScreenResult(env(d1), {
+          requestId: 1,
+          datasetId: DATASET,
+          nonce: "n1",
+          body: cleanScreenReportBody(DATASET),
+        });
+        expect(stored).toEqual({ stored: true, state: "clean", blocked: false });
+        expect((await screenRow(d1))?.identifier_screen_nonce).toBeNull();
+
+        const again = await storeScreenResult(env(d1), {
+          requestId: 1,
+          datasetId: DATASET,
+          nonce: "n1",
+          body: cleanScreenReportBody(DATASET),
+        });
+        expect(again).toEqual({ stored: false });
+
+        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
+        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("not-claimed");
+        const sends = calls.filter((c) => c.path === "/emails").map(asSend);
+        expect(sends).toHaveLength(1);
+        expect(sends[0].subject).toEndWith("IDENTIFIER SCREEN: clean");
+        expect((await screenRow(d1))?.identifier_screen_emailed_at).not.toBeNull();
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
+
+  test(
+    "a send that reaches nobody is released by compare-and-set",
+    async () => {
+      const d1 = await seededD1();
+      await storeScreenResult(env(d1), {
         requestId: 1,
         datasetId: DATASET,
         nonce: "n1",
         body: cleanScreenReportBody(DATASET),
       });
-      expect(stored).toEqual({ stored: true, state: "clean", blocked: false });
-      expect((await screenRow(d1))?.identifier_screen_nonce).toBeNull();
+      await withFakeResend(
+        async () => {
+          expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("undelivered");
+        },
+        { status: 500 },
+      );
+      expect((await screenRow(d1))?.identifier_screen_emailed_at).toBeNull();
+      expect((await screenRow(d1))?.identifier_screen_mail_claimed_at).toBeNull();
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-      const again = await storeScreenResult(env(d1), {
+  test(
+    "a live lease holds off a second sender; an expired one is taken",
+    async () => {
+      const d1 = await seededD1();
+      await storeScreenResult(env(d1), {
         requestId: 1,
         datasetId: DATASET,
         nonce: "n1",
         body: cleanScreenReportBody(DATASET),
       });
-      expect(again).toEqual({ stored: false });
-
-      expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
-      expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("not-claimed");
-      const sends = calls.filter((c) => c.path === "/emails").map(asSend);
-      expect(sends).toHaveLength(1);
-      expect(sends[0].subject).toEndWith("IDENTIFIER SCREEN: clean");
-      expect((await screenRow(d1))?.identifier_screen_emailed_at).not.toBeNull();
-    });
-  });
-
-  test("a send that reaches nobody is released by compare-and-set", async () => {
-    const d1 = await seededD1();
-    await storeScreenResult(env(d1), {
-      requestId: 1,
-      datasetId: DATASET,
-      nonce: "n1",
-      body: cleanScreenReportBody(DATASET),
-    });
-    await withFakeResend(
-      async () => {
-        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("undelivered");
-      },
-      { status: 500 },
-    );
-    expect((await screenRow(d1))?.identifier_screen_emailed_at).toBeNull();
-    expect((await screenRow(d1))?.identifier_screen_mail_claimed_at).toBeNull();
-  });
-
-  test("a live lease holds off a second sender; an expired one is taken", async () => {
-    const d1 = await seededD1();
-    await storeScreenResult(env(d1), {
-      requestId: 1,
-      datasetId: DATASET,
-      nonce: "n1",
-      body: cleanScreenReportBody(DATASET),
-    });
-    await d1
-      .prepare(
-        "UPDATE publication_requests SET identifier_screen_mail_claimed_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE id = 1",
-      )
-      .run();
-    await withFakeResend(async (calls) => {
-      expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("not-claimed");
       await d1
         .prepare(
-          "UPDATE publication_requests SET identifier_screen_mail_claimed_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-6 minutes') WHERE id = 1",
+          "UPDATE publication_requests SET identifier_screen_mail_claimed_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE id = 1",
         )
         .run();
-      expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
-      expect(calls.filter((c) => c.path === "/emails")).toHaveLength(1);
-      const row = await screenRow(d1);
-      expect(row?.identifier_screen_emailed_at).not.toBeNull();
-      expect(row?.identifier_screen_mail_claimed_at).toBeNull();
-    });
-  });
+      await withFakeResend(async (calls) => {
+        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("not-claimed");
+        await d1
+          .prepare(
+            "UPDATE publication_requests SET identifier_screen_mail_claimed_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-6 minutes') WHERE id = 1",
+          )
+          .run();
+        expect(await notifyAdminsOfScreen(env(d1), 1)).toBe("sent");
+        expect(calls.filter((c) => c.path === "/emails")).toHaveLength(1);
+        const row = await screenRow(d1);
+        expect(row?.identifier_screen_emailed_at).not.toBeNull();
+        expect(row?.identifier_screen_mail_claimed_at).toBeNull();
+      });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("the watchdog's two passes: overdue becomes unreported and mailed; a lost mail is retried", async () => {
-    const d1 = await seededD1();
-    await d1
-      .prepare(
-        "UPDATE publication_requests SET identifier_screen_dispatched_at = datetime('now', '-2 hours') WHERE id = 1",
-      )
-      .run();
-    await withFakeResend(async (calls) => {
-      const first = await sweepIdentifierScreens(env(d1));
-      expect(first).toMatchObject({ timedOut: 1, emailed: 1, errors: 0 });
-      expect((await screenRow(d1))?.identifier_screen_status).toBe("unreported");
-      // The nonce stays, so the run's late report is still accepted.
-      expect((await screenRow(d1))?.identifier_screen_nonce).toBe("n1");
-
-      // Lose the mail, age the result, and the second pass sends it again.
+  test(
+    "the watchdog's two passes: overdue becomes unreported and mailed; a lost mail is retried",
+    async () => {
+      const d1 = await seededD1();
       await d1
         .prepare(
-          `UPDATE publication_requests SET identifier_screen_emailed_at = NULL,
+          "UPDATE publication_requests SET identifier_screen_dispatched_at = datetime('now', '-2 hours') WHERE id = 1",
+        )
+        .run();
+      await withFakeResend(async (calls) => {
+        const first = await sweepIdentifierScreens(env(d1));
+        expect(first).toMatchObject({ timedOut: 1, emailed: 1, errors: 0 });
+        expect((await screenRow(d1))?.identifier_screen_status).toBe("unreported");
+        // The nonce stays, so the run's late report is still accepted.
+        expect((await screenRow(d1))?.identifier_screen_nonce).toBe("n1");
+
+        // Lose the mail, age the result, and the second pass sends it again.
+        await d1
+          .prepare(
+            `UPDATE publication_requests SET identifier_screen_emailed_at = NULL,
                   identifier_screen_at = datetime('now', '-10 minutes') WHERE id = 1`,
-        )
-        .run();
-      const second = await sweepIdentifierScreens(env(d1));
-      expect(second).toMatchObject({ timedOut: 0, emailed: 1, errors: 0 });
-      expect(calls.filter((c) => c.path === "/emails")).toHaveLength(2);
+          )
+          .run();
+        const second = await sweepIdentifierScreens(env(d1));
+        expect(second).toMatchObject({ timedOut: 0, emailed: 1, errors: 0 });
+        expect(calls.filter((c) => c.path === "/emails")).toHaveLength(2);
 
-      const late = await storeScreenResult(env(d1), {
-        requestId: 1,
-        datasetId: DATASET,
-        nonce: "n1",
-        body: cleanScreenReportBody(DATASET),
+        const late = await storeScreenResult(env(d1), {
+          requestId: 1,
+          datasetId: DATASET,
+          nonce: "n1",
+          body: cleanScreenReportBody(DATASET),
+        });
+        expect(late).toEqual({ stored: true, state: "clean", blocked: false });
+        const row = await screenRow(d1);
+        expect(row?.identifier_screen_emailed_at).toBeNull();
+        expect(row?.identifier_screen_nonce).toBeNull();
       });
-      expect(late).toEqual({ stored: true, state: "clean", blocked: false });
-      const row = await screenRow(d1);
-      expect(row?.identifier_screen_emailed_at).toBeNull();
-      expect(row?.identifier_screen_nonce).toBeNull();
-    });
-  });
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 
-  test("an acknowledgment attaches only to the state it was given for", async () => {
-    const d1 = await seededD1();
-    await d1
-      .prepare("UPDATE publication_requests SET identifier_screen_status = 'review' WHERE id = 1")
-      .run();
-    const reason = "Read every flagged header by hand; serial numbers only.";
-    expect(
-      await recordScreenAcknowledgment(d1, {
-        requestId: 1,
-        datasetId: DATASET,
-        adminUserId: 2,
-        reason,
-        state: "unchecked",
-      }),
-    ).toBe(false);
-    expect(
-      await recordScreenAcknowledgment(d1, {
-        requestId: 1,
-        datasetId: DATASET,
-        adminUserId: 2,
-        reason,
-        state: "review",
-      }),
-    ).toBe(true);
-    expect((await screenRow(d1))?.identifier_screen_ack_by).toBe(2);
-    const audit = await d1
-      .prepare(
-        "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'identifier_screen_acknowledged'",
-      )
-      .first<{ n: number }>();
-    expect(audit?.n).toBe(1);
-  });
+  test(
+    "an acknowledgment attaches only to the state it was given for",
+    async () => {
+      const d1 = await seededD1();
+      await d1
+        .prepare("UPDATE publication_requests SET identifier_screen_status = 'review' WHERE id = 1")
+        .run();
+      const reason = "Read every flagged header by hand; serial numbers only.";
+      expect(
+        await recordScreenAcknowledgment(d1, {
+          requestId: 1,
+          datasetId: DATASET,
+          adminUserId: 2,
+          reason,
+          state: "unchecked",
+        }),
+      ).toBe(false);
+      expect(
+        await recordScreenAcknowledgment(d1, {
+          requestId: 1,
+          datasetId: DATASET,
+          adminUserId: 2,
+          reason,
+          state: "review",
+        }),
+      ).toBe(true);
+      expect((await screenRow(d1))?.identifier_screen_ack_by).toBe(2);
+      const audit = await d1
+        .prepare(
+          "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'identifier_screen_acknowledged'",
+        )
+        .first<{ n: number }>();
+      expect(audit?.n).toBe(1);
+    },
+    MINIFLARE_RESET_BUDGET_MS,
+  );
 });

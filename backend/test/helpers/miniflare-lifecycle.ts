@@ -35,6 +35,9 @@ import type { Miniflare } from "miniflare";
  */
 export const MINIFLARE_START_BUDGET_MS = 10_000;
 
+/** The budget of a hook or test that applies migrations or a seed, the work a replacement instance repeats. */
+export const MINIFLARE_RESET_BUDGET_MS = MINIFLARE_START_BUDGET_MS;
+
 /**
  * How long a live instance may take to answer the probe. A warm `SELECT 1` or a one-key list answers in
  * milliseconds; a workerd that bun has signalled while a request was in flight never answers, and its
