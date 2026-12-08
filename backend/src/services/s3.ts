@@ -2097,8 +2097,9 @@ async function headArchiveKey(options: PresignedUrlOptions, key: string): Promis
     lastStatus = status;
     lastError = `HTTP ${status}`;
     // Retry transient 5xx and a 403 (a cold S3 edge can 403 transiently; the
-    // Worker holds s3:ListBucket, so a missing object answers 404). Break
-    // immediately on any other 4xx (a real client bug).
+    // Worker holds s3:ListBucket, so a missing object answers 404 and the 403
+    // retry now covers refusals only). Break immediately on any other 4xx (a
+    // real client bug).
     if (status !== 403 && status < 500) break;
   }
 

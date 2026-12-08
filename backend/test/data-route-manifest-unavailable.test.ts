@@ -222,6 +222,7 @@ describe("absence still answers 404 Version not published", () => {
   }
 
   for (const p of PRIMARY) {
+    // The stand-in models a bucket without the grant, not production, where the Worker holds it (#2993).
     test(`a missing key on a bucket without ListBucket (403): ${p.name} answers 404`, async () => {
       s3.setMissingKeyStatus(403);
       s3.remove(V1);

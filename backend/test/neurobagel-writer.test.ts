@@ -1238,6 +1238,7 @@ describe("failures never replace a good artifact with a worse one", () => {
     expect(await storeKeys(h.bucket)).toEqual([]);
   });
 
+  // The stand-in models a bucket without the grant, not production, where the Worker holds it (#2993).
   test("a missing manifest the bucket answers 403 for (no ListBucket) is still manifest_absent (#1507)", async () => {
     const id = nextTestDatasetId();
     seedSynthetic(h, id);
