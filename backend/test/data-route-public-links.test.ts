@@ -153,6 +153,14 @@ describe("the over-bound manifest.json names a listing that answers on its own h
         const listing = await call(body.listing_url, c.dataHostname);
         expect(listing.status).toBe(200);
         expect(listing.headers.get("Content-Type")).toContain("application/json");
+
+        // The full list (#1506) is named on the same base, and answers there with its redirect.
+        const full = (body as unknown as { full_manifest_url: string }).full_manifest_url;
+        expect(full).toBe(`${c.base}/${BIG}/v1.0.3/files.json.gz`);
+        expect(body.error).toContain(full);
+        const fullRes = await call(full, c.dataHostname);
+        expect(fullRes.status).toBe(302);
+        expect(fullRes.headers.get("Location")).toContain(`/${BIG}/version/v1.0.3-files.json.gz?`);
       },
       TIMEOUT_MS,
     );

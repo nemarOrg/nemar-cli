@@ -146,7 +146,11 @@ export const ANONYMITY_DECLARED_SCOPE_LIMITS: readonly string[] = [
   "deposit_subdirectory_files",
   // The version artifacts the central manifest workflow writes to S3 --
   // `<id>/version/v<version>.json` and its `-summary` / `-records` siblings
-  // (`versionArtifactKey` in `services/s3.ts`). Declared in #1447, when an
+  // (`versionArtifactKey` in `services/s3.ts`) -- and the full file list the
+  // data plane builds from that manifest on first request,
+  // `<id>/version/v<version>-files.json.gz` (`services/full-manifest.ts`,
+  // #1506), which carries manifest.json's entries and none of the manifest's
+  // DOIs or storage keys. Declared in #1447, when an
   // anonymous release started producing them: the release runs `version_doi`,
   // which dispatches the manifest job, so a concealed deposit now HAS these
   // objects, and `s3_public_read` has already run by then.

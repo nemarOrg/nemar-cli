@@ -32,6 +32,14 @@
  *    first n matching requests are answered normally and only later ones get
  *    the fixed status (the data plane reads one manifest twice per
  *    `manifest.json`, a count and then the entries, #1507);
+ *  - `PUT /<key>` stores the request's body as the object (signed requests only,
+ *    as S3 refuses an anonymous write to this bucket), with the
+ *    `Content-Type`, `Content-Encoding` and `x-amz-meta-*` headers it carried,
+ *    which GET and HEAD then answer with, as S3 does for object metadata
+ *    (#1506's stored file list is written and read back this way);
+ *  - `stallBody(path, afterBytes)` makes a GET of that object send its first
+ *    `afterBytes` bytes and then wait, until the returned release is called
+ *    (a manifest that stops arriving mid-read, #1506);
  *  - `setMissingKeyStatus(403)` answers a key with no object 403
  *    AccessDenied, signed or not, instead of 404 NoSuchKey. That is what the
  *    production bucket does for the Worker, whose credentials lack
@@ -68,6 +76,8 @@ export interface StandinObject {
   private: boolean;
   /** Serve the body as a stream that errors after this many bytes. */
   breakAfter?: number;
+  /** `Content-Type`, `Content-Encoding` and `x-amz-meta-*`, as a `PUT` stored them. */
+  headers?: Record<string, string>;
 }
 
 export interface StandinRequest {
@@ -116,13 +126,16 @@ export interface S3ManifestStandin {
   setFixedStatus(
     path: string,
     status: number | null,
-    method?: "GET" | "HEAD",
+    method?: "GET" | "HEAD" | "PUT",
     error?: StandinS3Error,
     opts?: { after?: number },
   ): void;
   /** What a key with no object answers: 404 NoSuchKey (the default) or 403 AccessDenied, as S3 does
    *  for a caller without `s3:ListBucket`. */
   setMissingKeyStatus(status: 403 | 404): void;
+  /** From now on, a 200 GET of `path` sends `afterBytes` bytes and waits. `stopNew` answers later
+   *  GETs at once and leaves the waiting ones waiting; `release` also sends every waiting body. */
+  stallBody(path: string, afterBytes: number): { stopNew(): void; release(): void };
   stop(): void;
 }
 
@@ -142,6 +155,7 @@ export function startS3ManifestStandin(): S3ManifestStandin {
     { status: number; method?: string; error?: StandinS3Error; after: number; seen: number }
   >();
   let missingKeyStatus: 403 | 404 = 404;
+  const stalls = new Map<string, { afterBytes: number; released: Promise<void> }>();
 
   const server = Bun.serve({
     port: 0,
@@ -212,6 +226,28 @@ export function startS3ManifestStandin(): S3ManifestStandin {
         });
       }
 
+      if (req.method === "PUT") {
+        if (!signed) {
+          entry.status = 403;
+          return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+        }
+        const body = new Uint8Array(await req.arrayBuffer());
+        const headers: Record<string, string> = {};
+        for (const [name, value] of req.headers) {
+          if (
+            name === "content-type" ||
+            name === "content-encoding" ||
+            name.startsWith("x-amz-meta-")
+          ) {
+            headers[name] = value;
+          }
+        }
+        const etag = etagFor(body);
+        objects.set(path, { body, etag, private: false, headers });
+        entry.status = 200;
+        return new Response(null, { status: 200, headers: { ETag: etag } });
+      }
+
       const obj = objects.get(path);
       if (!obj) {
         entry.status = missingKeyStatus;
@@ -266,8 +302,29 @@ export function startS3ManifestStandin(): S3ManifestStandin {
         ETag: obj.etag,
         "Content-Length": String(obj.body.length),
         "Content-Type": "application/json",
+        ...obj.headers,
       };
       if (req.method === "HEAD") return new Response(null, { status: 200, headers });
+      const stall = req.method === "GET" ? stalls.get(path) : undefined;
+      if (stall) {
+        const { afterBytes, released } = stall;
+        entry.bytesSent = obj.body.length;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(obj.body.slice(0, afterBytes));
+              await released;
+              try {
+                controller.enqueue(obj.body.slice(afterBytes));
+                controller.close();
+              } catch {
+                // The reader went away while the body was stalled.
+              }
+            },
+          }),
+          { status: 200, headers },
+        );
+      }
       if (obj.breakAfter !== undefined) {
         const cut = obj.body.slice(0, obj.breakAfter);
         entry.bytesSent = cut.length;
@@ -309,6 +366,23 @@ export function startS3ManifestStandin(): S3ManifestStandin {
     },
     setMissingKeyStatus(status) {
       missingKeyStatus = status;
+    },
+    stallBody(path, afterBytes) {
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      stalls.set(path, { afterBytes, released });
+      const stopNew = () => {
+        if (stalls.get(path)?.released === released) stalls.delete(path);
+      };
+      return {
+        stopNew,
+        release: () => {
+          stopNew();
+          release();
+        },
+      };
     },
     put(path, body, opts) {
       const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;

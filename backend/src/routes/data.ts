@@ -12,7 +12,11 @@
  */
 
 import { type Context, Hono, type MiddlewareHandler } from "hono";
-import { PUBLISHED_FILE_MISSING_ERROR } from "../../../shared/contract/data-plane";
+import {
+  FULL_MANIFEST_FILE,
+  PUBLISHED_FILE_MISSING_ERROR,
+  fullManifestPath,
+} from "../../../shared/contract/data-plane";
 import { checkDataMissBudget } from "../middleware/rateLimit";
 import { withErrorReason } from "../middleware/server-errors";
 import { recordAccess } from "../services/access-metrics";
@@ -60,6 +64,11 @@ import {
 import { parseNemarMetadata } from "../services/datacite";
 import { isValidDatasetId } from "../services/datasetId";
 import { resolveDataBaseOrigin } from "../services/environment";
+import {
+  type EntryBuilder,
+  FULL_MANIFEST_SIGNED_SECONDS,
+  ensureFullList,
+} from "../services/full-manifest";
 import {
   gitFileCacheKey,
   matchGitFileCache,
@@ -567,7 +576,8 @@ export const MAX_MANIFEST_JSON_ENTRIES = 38_000;
 /**
  * The refusal for a manifest over its bound. 413 because the refusal is about
  * size and is permanent for this version; a client should not retry it. It
- * names the way to enumerate the files that does scale: the per-directory JSON
+ * names the two ways to enumerate the files that do scale: the whole list in
+ * one gzipped document (`full_manifest_url`, #1506), and the per-directory JSON
  * listing, one directory per request.
  */
 function manifestJsonTooLarge(
@@ -577,14 +587,17 @@ function manifestJsonTooLarge(
   version: string,
   limit: number,
 ): Response {
-  const listing = `${publicDataBase(request, env)}/${datasetId}/${encodeURIComponent(version)}/?format=json`;
+  const base = publicDataBase(request, env);
+  const listing = `${base}/${datasetId}/${encodeURIComponent(version)}/?format=json`;
+  const fullList = `${base}/${fullManifestPath(datasetId, version)}`;
   return new Response(
     JSON.stringify({
-      error: `This version has more than ${limit} files, which is more than manifest.json can list in one response. Enumerate it one directory at a time instead: ${listing} lists the top level, and each directory's URL with ?format=json lists that directory's own files and subdirectories.`,
+      error: `This version has more than ${limit} files, which is more than manifest.json can list in one response. ${fullList} lists every file, with the same fields as manifest.json, as one gzipped JSON array. To browse it one directory at a time instead, ${listing} lists the top level, and each directory's URL with ?format=json lists that directory's own files and subdirectories.`,
       dataset_id: datasetId,
       version,
       limit,
       listing_url: listing,
+      full_manifest_url: fullList,
     }),
     {
       status: 413,
@@ -645,19 +658,39 @@ function buildManifestEntries(
   files: Record<string, ManifestFile>,
 ): PublicManifestEntry[] {
   const tally: ChecksumTally = { repaired: 0, malformed: 0, firstMalformed: null };
-  const entries = Object.entries(files).map(([path, file]) => {
+  const entryOf = publicManifestEntryBuilder(env, datasetId, version, tally);
+  const entries = Object.entries(files).map(([path, file]) => entryOf(path, file));
+  reportChecksumTally(datasetId, version, tally);
+  return entries;
+}
+
+/**
+ * One `manifest.json` entry, built the one way both `manifest.json` and the stored full list
+ * (`files.json.gz`, #1506) build it: the shared fields, with `url` equal to `bytes_url`.
+ */
+function publicManifestEntryBuilder(
+  env: Bindings,
+  datasetId: string,
+  version: string,
+  tally: ChecksumTally,
+): EntryBuilder {
+  return (path, file) => {
     const base = manifestEntryBase(env, datasetId, version, path, file, tally);
     return { ...base, url: base.bytes_url };
-  });
-  // A stored digest with the wrong shape is repaired from its key when the key
-  // allows it (#2118); one that cannot be is still served, so the entry stays
-  // listed, but it is reported here and not left to a client's verification.
+  };
+}
+
+/**
+ * A stored digest with the wrong shape is repaired from its key when the key allows it (#2118);
+ * one that cannot be is still served, so the entry stays listed, but it is reported here and not
+ * left to a client's verification.
+ */
+function reportChecksumTally(datasetId: string, version: string, tally: ChecksumTally): void {
   if (tally.repaired > 0 || tally.malformed > 0) {
     console.error(
       `[data] MANIFEST CHECKSUM: dataset=${datasetId} version=${version} repaired=${tally.repaired} malformed=${tally.malformed}${tally.firstMalformed === null ? "" : ` first_malformed=${tally.firstMalformed}`}`,
     );
   }
-  return entries;
 }
 
 /**
@@ -1739,6 +1772,129 @@ async function fileOrIndexHandler(
 dataRoutes.get("/:datasetId/:version/manifest.json", (c) => {
   const { datasetId, version } = c.req.param();
   return manifestJsonHandler(c.env, c.req.raw, datasetId, version, deferOf(c));
+});
+
+/**
+ * GET /<id>/<version>/files.json.gz -> every file of the version, the way `manifest.json` lists
+ * them, as one gzipped JSON array (#1506). It serves any version, and exists for the ones
+ * `manifest.json` refuses with a 413.
+ *
+ * Behind the same visibility gate as every data-plane route. The list is built from the manifest
+ * when its ETag changes and stored beside it in S3 (`services/full-manifest.ts`); the
+ * answer is a 302 to a URL signed for {@link FULL_MANIFEST_SIGNED_SECONDS} seconds, so a link
+ * handed out before a visibility change cannot outlive the 300-second bound of ADR "The data plane
+ * brokers git-tracked files under manifest capability", with
+ * `Cache-Control: no-store` so no cache holds the redirect either. A transient S3 fault is the
+ * manifest's 503 with `Retry-After` ("A transient backend condition answers 503 with
+ * Retry-After"), never a 404 a client would treat as final.
+ */
+/** A 500 for a full list that cannot be served, with its reason for `recordServerErrors`. */
+function fullListError(
+  message: string,
+  datasetId: string,
+  version: string,
+  reason: "full-list-refused" | "full-list-store-refused",
+): Response {
+  return withErrorReason(
+    new Response(JSON.stringify({ error: message, dataset_id: datasetId, version }), {
+      status: 500,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    }),
+    reason,
+  );
+}
+
+/**
+ * The 503 for a full list S3 could not store for now (a 5xx or a network fault), shaped like
+ * {@link manifestUnavailable} but with its own sentence and reason, `full-list-store-failed`:
+ * the manifest was read, so this is not an unreadable manifest.
+ */
+function fullListStoreFailed(): Response {
+  const retryAfter = MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS;
+  return withErrorReason(
+    new Response(
+      JSON.stringify({
+        error: "Service Unavailable",
+        message: "The version's file list could not be stored. Try again shortly.",
+        retry_after: retryAfter,
+      }),
+      {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "Retry-After": String(retryAfter),
+        },
+      },
+    ),
+    "full-list-store-failed",
+  );
+}
+
+async function fullManifestHandler(
+  env: Bindings,
+  datasetId: string,
+  versionParam: string,
+  defer: Defer | undefined,
+): Promise<Response> {
+  const dataset = await loadPublishedDataset(env, datasetId);
+  if (!dataset) return notFound("Dataset not found");
+  const resolved = await resolveVersion(env.DB, datasetId, versionParam);
+  if (!resolved.ok) return notFound("Version not found");
+
+  const s3 = s3OptionsFromEnv(env);
+  const tally: ChecksumTally = { repaired: 0, malformed: 0, firstMalformed: null };
+  const outcome = await ensureFullList({
+    s3,
+    datasetId,
+    version: resolved.version,
+    dataOrigin: resolveDataBaseOrigin(env),
+    entryOf: publicManifestEntryBuilder(env, datasetId, resolved.version, tally),
+    defer,
+  });
+  if (outcome.kind === "unavailable") {
+    console.error(
+      `[data] files.json.gz unavailable dataset=${datasetId} version=${resolved.version}: ${outcome.detail}`,
+    );
+    return manifestUnavailable();
+  }
+  if (outcome.kind === "absent") return notFound("Version not published", undefined, true);
+  if (outcome.kind === "store_failed") {
+    console.error(
+      `[data] files.json.gz not stored dataset=${datasetId} version=${resolved.version}: ${outcome.detail}`,
+    );
+    // A 5xx or a fault on the way is S3 being unable for now; any other answer, or a key S3
+    // cannot be asked for, is a refusal that a retry will not change.
+    if (outcome.transient) return fullListStoreFailed();
+    return fullListError(
+      "This version's file list was built but could not be stored.",
+      datasetId,
+      resolved.version,
+      "full-list-store-refused",
+    );
+  }
+  if (outcome.kind === "refused") {
+    console.error(
+      `[data] files.json.gz refused dataset=${datasetId} version=${resolved.version}: ${outcome.reason}`,
+    );
+    return fullListError(
+      "This version's file list cannot be built from its manifest.",
+      datasetId,
+      resolved.version,
+      "full-list-refused",
+    );
+  }
+  if (outcome.built) reportChecksumTally(datasetId, resolved.version, tally);
+  const location = await generatePresignedGetUrl(s3, outcome.key, FULL_MANIFEST_SIGNED_SECONDS);
+  return new Response(null, {
+    status: 302,
+    headers: { Location: location, "Cache-Control": "no-store" },
+  });
+}
+
+dataRoutes.get(`/:datasetId/:version/${FULL_MANIFEST_FILE}`, (c) => {
+  const { datasetId, version } = c.req.param();
+  return fullManifestHandler(c.env, datasetId, version, deferOf(c));
 });
 
 /**

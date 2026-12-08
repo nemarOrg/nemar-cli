@@ -699,6 +699,41 @@ describe.concurrent("delete-old: pruning noncurrent versions", () => {
     }),
     BATCH_SLOW,
   );
+
+  test(
+    "deletes the stored file list built before the manifest was rewritten, every version of it",
+    scoped(async (lane) => {
+      const { standin, writeProofs, deleteArgs, executeArgs } = lane();
+      writeProofs();
+      // The data plane's full file list (#1506), built twice before the tags moved: once from
+      // the manifest as published, once more. Both carry what the rewrite replaced.
+      const list = `${DATASET}/version/v1.0.0-files.json.gz`;
+      standin.putObject(BUCKET, list, Bun.gzipSync(body('[{"path":"before"}]')));
+      standin.putObject(BUCKET, list, Bun.gzipSync(body('[{"path":"before, again"}]')));
+      const prune = ["--prune-noncurrent", `${DATASET}/version/`];
+
+      const dry = await runScrub(standin, deleteArgs(prune));
+      expect(dry.exitCode, dry.all).toBe(0);
+      expect(dry.stdout).toContain("would delete stored file lists=1");
+      expect(standin.versions(BUCKET, list).length).toBe(2);
+
+      const r = await runScrub(standin, executeArgs(prune));
+      expect(r.exitCode, r.all).toBe(0);
+      expect(r.stdout).toContain("prune noncurrent versions=1 markers=0");
+      expect(r.stdout).toContain("delete-old: stored file lists=1 deleted");
+      expect(standin.versions(BUCKET, list)).toEqual([]);
+      // By id, so no delete marker stands in for it, and never with the bypass.
+      expect(standin.current(BUCKET, list)).toBeUndefined();
+      const listDeletes = batchDeleted(standin).filter((x) => x.key === list);
+      expect(listDeletes.length).toBe(2);
+      for (const del of listDeletes) {
+        expect(del.versionId).toBeTruthy();
+        expect(del.bypass).toBe(false);
+      }
+      expect(r.stdout).toContain("no history under archives/, version/, zarr/");
+    }),
+    BATCH_SLOW,
+  );
 });
 
 describe("delete-old: refusals before any S3 call (the assembly)", () => {
