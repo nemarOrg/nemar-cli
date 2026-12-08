@@ -299,7 +299,10 @@ function renderBody(report: CheckReport, keys: string[], mention: boolean): stri
   ];
   for (const { entry, status, row } of report.jobs) {
     if (status === "on_time") continue;
-    const link = entry.source === "github" ? runLink(entry.repo, row?.last_run_url ?? null) : null;
+    const link =
+      entry.source === "github" && !PRIVATE_REPOS.has(entry.repo)
+        ? runLink(entry.repo, row?.last_run_url ?? null)
+        : null;
     lines.push(
       `| ${entry.id} | ${entry.source} | ${status} | ${row?.last_ok_at ?? "-"} | ${row?.last_outcome ?? "-"} | ${link ? `[run](${link})` : "-"} |`,
     );
@@ -521,13 +524,17 @@ export async function runHeartbeatCheckCron(
       unreadableRepos.push(repo);
       continue;
     }
+    const isPrivate = PRIVATE_REPOS.has(repo);
     for (const { path } of page.workflow_runs) {
       const workflow = `${repo}/${path}`;
       if (!registeredPaths.has(workflow)) {
-        const key = `workflow:${workflow}`;
+        // Both the text and the deduplication marker appear in a public issue.
+        const key = `workflow:${isPrivate ? repo : workflow}`;
         unregistered.set(key, {
           key,
-          text: `unregistered scheduled workflow \`${repo}\` \`${path}\``,
+          text: isPrivate
+            ? `an unregistered scheduled workflow in \`${repo}\``
+            : `unregistered scheduled workflow \`${repo}\` \`${path}\``,
         });
       }
     }
