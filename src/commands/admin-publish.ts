@@ -38,13 +38,13 @@ import { ApiError } from "../lib/api/errors.js";
 import {
   acknowledgeBatch,
   denyPublication,
-  dispatchRecordedSince,
+  dispatchRunOf,
   listPublishRequests,
   readDispatchAfterFailure,
+  readDispatchSnapshot,
   recordLicensePermission,
   rerunIdentifierScreen,
   restorePublication,
-  reviewErrorCode,
 } from "../lib/api/publish.js";
 import {
   type ConfirmOptions,
@@ -550,7 +550,7 @@ Examples:
     const datasetId = checkedDatasetId(datasetArg);
     if (datasetId === null) return;
     const spinner = ora(`Re-running the identifier screen for ${datasetId}...`).start();
-    const sentAt = Date.now();
+    const before = await readDispatchSnapshot(datasetId);
     try {
       const result = await rerunIdentifierScreen(datasetId);
       if (result.status === "pending") {
@@ -573,21 +573,27 @@ Examples:
       if (
         error instanceof ApiError &&
         error.statusCode === 409 &&
-        reviewErrorCode(error) === "already_in_flight"
+        error.code === "identifier_screen_pending"
       ) {
-        spinner.succeed(
-          `An earlier request landed. An identifier screen is already in flight for ${datasetId}.`,
-        );
-        return;
+        const run = dispatchRunOf(error);
+        if (run) {
+          spinner.succeed(
+            `Identifier screen #${run.id} (${run.state}, started ${plain(run.started_at)}) is already in flight; not started again.`,
+          );
+          return;
+        }
       }
       const detail = await readDispatchAfterFailure(datasetId, error);
       const state = detail?.identifier_screen?.state;
+      const dispatchedAt = detail?.identifier_screen_dispatched_at;
       if (
+        before?.identifier_screen_dispatched_at !== undefined &&
+        dispatchedAt &&
+        dispatchedAt !== before.identifier_screen_dispatched_at &&
         state &&
         state !== "error" &&
         state !== "unreported" &&
-        state !== "exempt" &&
-        dispatchRecordedSince(detail?.identifier_screen_dispatched_at, sentAt)
+        state !== "exempt"
       ) {
         spinner.succeed(
           `The earlier request landed. Identifier screen for ${datasetId} is ${state}.`,

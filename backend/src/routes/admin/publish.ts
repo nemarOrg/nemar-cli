@@ -741,8 +741,9 @@ export function registerPublishRoutes(admin: AdminRouter): void {
    *   403 origin_not_allowed    a cookie request from a non-NEMAR origin (the router's guard)
    *   409 approval_in_progress  the request's approval has started publishing;
    *                             it passed the screen when it started
-   *   409 already_in_flight { run }  a screen dispatched under
+   *   409 identifier_screen_pending { run }  a screen dispatched under
    *                             SCREEN_REPORT_DEADLINE_MINUTES ago has not reported
+   *   409 screen_state_changed  the claim lost but no running screen remains
    *
    * The body is optional (none, or an empty one, is a single screen): `{ batch_id }` makes this one screen of a paced re-screen
    * (`services/screen-batch.ts`, `nemar admin dataset publish screen-batch`). The dispatch, the stored
@@ -911,24 +912,18 @@ export function registerPublishRoutes(admin: AdminRouter): void {
         // The claim lost to a result this batch had just counted: nothing is settled again.
         return c.json(ALREADY_SCREENED, 409);
       }
-      // A repeated call for a request this batch already dispatched finds its screen pending:
-      // that screen is still the batch's to wait for, so it is not settled a second time.
-      if (batchId === null || now?.batch !== batchId) {
-        await refused(
-          !now || !["requested", "blocked", "approving"].includes(now.status)
-            ? "no-request"
-            : now.status === "approving" && hasStartedPublishing(now.steps_completed)
-              ? "publishing-started"
-              : "screen-running",
-        );
-      }
+      // A screen this batch already dispatched is still accounted for by its callback or sweep.
+      const ownedByBatch = batchId !== null && now?.batch === batchId;
       if (!now || !["requested", "blocked", "approving"].includes(now.status)) {
+        if (!ownedByBatch) await refused("no-request");
         return c.json({ error: "not_found", message: "No active publication request found" }, 404);
       }
       if (now.status === "approving" && hasStartedPublishing(now.steps_completed)) {
+        if (!ownedByBatch) await refused("publishing-started");
         return c.json(APPROVAL_IN_PROGRESS, 409);
       }
       const run = await readRunningScreen(db, datasetId);
+      if (!ownedByBatch) await refused(run === null ? "screen_state_changed" : "screen-running");
       if (run === null) {
         return c.json(
           {
@@ -942,7 +937,6 @@ export function registerPublishRoutes(admin: AdminRouter): void {
       return c.json(
         {
           error: "identifier_screen_pending",
-          code: "already_in_flight",
           run,
           message: `A screen of this dataset is already in flight. The admins are mailed when it reports; a screen that has not reported after ${SCREEN_REPORT_DEADLINE_MINUTES} minutes can be re-run.`,
         },

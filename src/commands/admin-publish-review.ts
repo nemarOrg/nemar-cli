@@ -28,10 +28,11 @@ import { ApiError } from "../lib/api/errors.js";
 import {
   type PublishRequestsResponse,
   type StartedPublicationReview,
-  dispatchRecordedSince,
+  dispatchRunOf,
   getPublicationReview,
   listPublishRequests,
   readDispatchAfterFailure,
+  readDispatchSnapshot,
   reviewErrorCode,
   startPublicationReview,
 } from "../lib/api/publish.js";
@@ -249,16 +250,18 @@ function sentenceOf(error: unknown, fallback: string): string {
  * that did not happen, and a script has to be able to tell.
  */
 async function attemptStart(datasetId: string, again = false): Promise<StartAnswer> {
-  const sentAt = Date.now();
+  const before = await readDispatchSnapshot(datasetId);
   try {
     return { kind: "started", body: await startPublicationReview(datasetId, { again }) };
   } catch (error) {
     const word = reviewErrorCode(error);
     const sentence = sentenceOf(error, "The review could not be started.");
     if (error instanceof ApiError && error.statusCode === 409 && word !== undefined) {
-      if (word === "already_in_flight" || word === "running" || word === "has_result") {
-        const message =
-          word === "already_in_flight" ? `An earlier request landed. ${sentence}` : sentence;
+      if (word === "running" || word === "has_result") {
+        const run = word === "running" ? dispatchRunOf(error) : undefined;
+        const message = run
+          ? `Review #${run.id} (${run.state}, started ${plain(run.started_at)}) is already in flight; not started again.`
+          : sentence;
         return { kind: "has_review", word, sentence: message, body: error.rawBody };
       }
       return { kind: "not_started", word, sentence, platformLimit: word === "platform_limit" };
@@ -266,9 +269,10 @@ async function attemptStart(datasetId: string, again = false): Promise<StartAnsw
     const detail = await readDispatchAfterFailure(datasetId, error);
     const review = detail?.review;
     if (
+      before &&
       review &&
       (review.state === "dispatched" || review.state === "reported") &&
-      dispatchRecordedSince(review.created_at, sentAt)
+      (review.id !== before.review?.id || review.created_at !== before.review?.created_at)
     ) {
       const message = `The earlier request landed. Review #${review.id} is ${review.state}.`;
       return {

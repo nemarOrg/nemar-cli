@@ -1084,6 +1084,31 @@ describe("a request settles once, and the digest waits for what was stored", () 
     });
   });
 
+  test("a screen that finishes after the claim loses is recorded as changed in the batch digest", async () => {
+    seedRequest(A);
+    await withFakeResend(async (calls) => {
+      expect((await screen(A)).status).toBe(202);
+      const batchId = await createBatch([A]);
+      const racing = env();
+      racing.DB = interceptingD1(racing.DB, async (sql) => {
+        if (sql.includes("identifier_screen_status AS state")) {
+          expect((await callback(A, reportBody(A, "clean"))).status).toBe(200);
+        }
+      });
+
+      const refused = await screen(A, batchId, racing);
+
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ error: "screen_state_changed" });
+      expect(JSON.parse(batchRow(batchId).refused ?? "[]")).toEqual([[A, "screen_state_changed"]]);
+      expect(batchRow(batchId).reported).toBe(1);
+      expect(digestsOf(calls)[0]?.html).toContain(
+        "its screen changed before the batch could start it",
+      );
+      expect(dispatches).toHaveLength(1);
+    });
+  });
+
   test("a refused request the batch dispatched and a single screen then replaced is named as screened again, not as refused", async () => {
     seedRequest(A);
     seedRequest(B);

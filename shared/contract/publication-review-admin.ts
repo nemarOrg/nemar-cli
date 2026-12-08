@@ -464,7 +464,6 @@ export const PUBLICATION_REVIEW_ERROR_CODES = [
   "request_not_requested",
   "screen_not_ready",
   "running",
-  "already_in_flight",
   "has_result",
   "auto_deny_active",
   "platform_limit",
@@ -483,6 +482,7 @@ export type PublicationReviewErrorCode = (typeof PUBLICATION_REVIEW_ERROR_CODES)
 export interface PublicationReviewErrorBody {
   error: string;
   code: PublicationReviewErrorCode;
+  /** The active run on a `running` refusal, when the Worker has the run details. */
   run?: PublicationDispatchRun;
 }
 

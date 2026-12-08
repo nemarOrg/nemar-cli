@@ -10,7 +10,7 @@
  *                                          errored, never reported or is past its deadline;
  *                                          a body of {"again": true} replaces a review that
  *                                          has reported with a new one (it stays as history)
- *                                          409 already_in_flight carries the existing run
+ *                                          409 running carries the existing run
  *
  * Admin-only through the router's `authMiddleware` and `adminMiddleware`. A read needs no switch:
  * `PUBLICATION_REVIEW_ENABLED` gates the REVIEW, not the view of it, so with the review off a
@@ -192,7 +192,7 @@ export function startResponseOf(
   if (reason === "running" && outcome.run) {
     return {
       status: 409,
-      body: { ...START_REFUSALS.running, code: "already_in_flight", run: outcome.run },
+      body: { ...START_REFUSALS.running, run: outcome.run },
     };
   }
   if (isOneOf(START_REFUSED_REASONS, reason)) return { status: 409, body: START_REFUSALS[reason] };
