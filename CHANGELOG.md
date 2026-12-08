@@ -66,6 +66,17 @@ and the Neurobagel writer reports the dataset as a transient error of the run in
 A 403 that survives the signed retry still reads as a missing manifest everywhere, as before.
 Failures recorded as `s3-manifest-unavailable` count under a cap of their own, 10 points per isolate per minute, so an S3 outage cannot hide every other server failure.
 
+A new data-plane route, `GET /<id>/<version>/files.json.gz`, lists every file of a version, including one with more files than `manifest.json` lists in one response (#1506).
+Its document is a JSON array of exactly the entries `manifest.json` serves (`path`, `size`, `checksum_algorithm`, `checksum`, `bytes_url`, `url`), gzipped and served with `Content-Type: application/json` and `Content-Encoding: gzip`.
+The route answers a 302 to a URL signed for 300 seconds, with `Cache-Control: no-store`; a reader follows the redirect and must not store the signed URL.
+Behind the same gate as every data-plane route, a private, withdrawn or unknown dataset or version answers 404; a version whose manifest is missing answers 404 "Version not published"; a transient S3 fault answers the 503 above with `Retry-After: 30`; a manifest whose paths do not strictly ascend, which the publication pipeline does not write, answers 500.
+The list is built from the version manifest on the first request and stored in S3 beside it as `<id>/version/<tag>-files.json.gz`; it is rebuilt whenever the manifest's ETag changes, so a re-pull, a checksum repair or a scrub needs no step of its own.
+The 413 body of an over-bound `manifest.json` gains `full_manifest_url`, the route's URL on the host the request was made to, and its `error` sentence names it before the per-directory listing, which `listing_url` still names.
+`nemar dataset download --http` now downloads such a version: on the 413 it reads the full list from its own data-plane base (it never follows the URL in the body), where it printed that git-annex was needed; a data service that predates the route still gets that advice.
+The anonymity sweep's declared `version_artifacts` limit now names this object too; it carries no DOI and no storage key.
+The scrub tool's plan and delete-old stages accept the new file under `<id>/version/`, and delete-old deletes every current one by id after its prune, so none built from a manifest before the tags moved survives the scrub.
+Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
+
 **Deploy note for the accounts and access epic.**
 Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0190.
 Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.
