@@ -164,6 +164,18 @@ export interface IniSection {
   lines: string[];
 }
 
+export function iniEntry(raw: string): IniEntry | undefined {
+  if (/^\s*;/.test(raw)) return undefined;
+  const eq = raw.indexOf("=");
+  if (eq <= 0) return undefined;
+  const key = raw.slice(0, eq).trim();
+  let value = raw.slice(eq + 1).trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    value = value.slice(1, -1).trim();
+  }
+  return { key, value };
+}
+
 /**
  * Parse INI-like text into sections, keyed by the lowercased section name. Lines before the first
  * section belong to the section `""`. A line starting with `;` is a comment and is no entry, but
@@ -182,15 +194,8 @@ export function parseIni(text: string): Map<string, IniSection> {
       continue;
     }
     current.lines.push(raw);
-    if (/^\s*;/.test(raw)) continue;
-    const eq = raw.indexOf("=");
-    if (eq <= 0) continue;
-    const key = raw.slice(0, eq).trim();
-    let value = raw.slice(eq + 1).trim();
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-      value = value.slice(1, -1).trim();
-    }
-    current.entries.push({ key, value });
+    const entry = iniEntry(raw);
+    if (entry) current.entries.push(entry);
   }
   return sections;
 }
@@ -281,6 +286,29 @@ export function capText(value: string): { text: string; cut: boolean } {
   return value.length > FREE_TEXT_MAX_CHARS
     ? { text: value.slice(0, FREE_TEXT_MAX_CHARS), cut: true }
     : { text: value, cut: false };
+}
+
+/** Screen values outside the format's known section/key pairs. Keep one shaped finding, and
+ * check every value's length so a truncated field still makes the read partial. */
+export function unknownIniNames(
+  sections: ReadonlyMap<string, IniSection>,
+  isKnown: (section: string, key: string) => boolean,
+  hasName: (text: string) => boolean,
+  kind: FindingKind,
+): { finding: Finding | undefined; cut: boolean } {
+  let finding: Finding | undefined;
+  let cut = false;
+  for (const [section, { entries }] of sections) {
+    for (const { key, value } of entries) {
+      if (isKnown(section, key)) continue;
+      const capped = capText(value);
+      cut ||= capped.cut;
+      if (!finding && hasName(capped.text)) {
+        finding = { kind, severity: "review", field: "Header text", shape: shapeOf(capped.text) };
+      }
+    }
+  }
+  return { finding, cut };
 }
 
 /** An email address, matched only inside a window around one `@`. */

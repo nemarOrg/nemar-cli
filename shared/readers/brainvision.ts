@@ -4,10 +4,10 @@
  *
  * What it reports:
  *
- * - `brainvision-comment-name` (review): a name-like word in the header's `[Comment]` section,
- *   which Recorder fills with the amplifier setup. Recorder's own words, the header's channel
- *   labels and units, electrode labels, short acronyms, and tokens with a digit or a path are not
- *   tested, so a setup that holds no name fires nothing. Measured on 337 public headers from 162
+ * - `brainvision-comment-name` (review): a name-like word in a `[Comment]` section or an unknown
+ *   field. Recorder fills the header comment with the amplifier setup. The rule exempts Recorder's
+ *   own words, channel labels and units, electrode labels, short acronyms, and tokens with a digit
+ *   or path. The header comment rule was measured on 337 public headers from 162
  *   OpenNeuro datasets before merging (the A2 pull request has the counts).
  * - `brainvision-segment-date` (a date kind, ADR 0090): a `New Segment` marker whose timestamp
  *   (`YYYYMMDDhhmmssuuuuuu`) is a date that is not 1 January. One finding per marker file.
@@ -24,8 +24,8 @@
  * the header was read in full and the `.eeg` is never read. Marker files are read up to 16 MiB,
  * headers up to 1 MiB.
  *
- * Coverage: a file past its byte limit, a `[Comment]` line or a marker description past the
- * free-text rules' 4,096 characters is `partial` (`person-field-unread`), which no acknowledgment
+ * Coverage: a file past its byte limit, or an unknown value, `[Comment]` line or marker description
+ * past the free-text rules' 4,096 characters is `partial` (`person-field-unread`), which no acknowledgment
  * credits (ADR 0157): each can name a person, and an unread rest can hold either. A `DataFile` or
  * `MarkerFile` past that bound is `partial` (`limit`). A file the reader could not place is
  * `partial` (`person-field-unread`): outside `[Comment]` its lines go through the free-text rules,
@@ -50,6 +50,7 @@ import {
   decodeHeader,
   entryValue,
   freeTextFindings,
+  iniEntry,
   isAnotherFormat,
   pairByName,
   parseIni,
@@ -57,6 +58,7 @@ import {
   splitPath,
   startsBinary,
   stem,
+  unknownIniNames,
   unplacedTextFindings,
 } from "./text-header";
 
@@ -341,12 +343,15 @@ function channelWords(section: IniSection | undefined): Set<string> {
  * Every name-like token of a header's `[Comment]` section, in order, each line capped to
  * {@link FREE_TEXT_MAX_CHARS}; `cut` says a line was longer.
  */
-function commentNameTokens(sections: Map<string, IniSection>): { tokens: string[]; cut: boolean } {
-  const exempt = new Set([...RECORDER_WORDS, ...channelWords(sections.get("channel infos"))]);
+function commentNameTokens(
+  sections: Map<string, IniSection>,
+  exempt = new Set([...RECORDER_WORDS, ...channelWords(sections.get("channel infos"))]),
+  markerFile = false,
+): { tokens: string[]; cut: boolean } {
   const tokens: string[] = [];
   let cut = false;
   for (const raw of sections.get("comment")?.lines ?? []) {
-    const line = capText(raw);
+    const line = capText(markerFile ? (iniEntry(raw)?.value ?? raw) : raw);
     cut ||= line.cut;
     if (SPACED_HEADING.test(line.text)) continue;
     for (const token of line.text.split(/\s+/)) {
@@ -423,6 +428,44 @@ export const BRAINVISION_SECTIONS = [
   "ASCII Infos",
   "Channel User Infos",
 ] as const;
+
+// Fixed keys from the BrainVision Core Data Format and the Data Exchange layouts.
+const HEADER_KEYS = new Map<string, ReadonlySet<string>>([
+  [
+    "common infos",
+    new Set([
+      "codepage",
+      "datafile",
+      "markerfile",
+      "dataformat",
+      "dataorientation",
+      "datatype",
+      "numberofchannels",
+      "datapoints",
+      "samplinginterval",
+      "averaged",
+      "averagedsegments",
+      "segmentdatapoints",
+      "segmentationtype",
+    ]),
+  ],
+  ["binary infos", new Set(["binaryformat", "usebigendianorder"])],
+  ["ascii infos", new Set(["decimalsymbol", "skiplines", "skipcolumns"])],
+]);
+
+function isKnownKey(section: string, key: string, isHeader: boolean): boolean {
+  if (section === "comment") return !isHeader; // The marker comment pass separates keys and values.
+  if (!isHeader) {
+    return (
+      (section === "common infos" && /^(?:codepage|datafile)$/i.test(key)) ||
+      (section === "marker infos" && /^mk\d+$/i.test(key))
+    );
+  }
+  return (
+    (HEADER_KEYS.get(section)?.has(key.toLowerCase()) ?? false) ||
+    ((section === "channel infos" || section === "coordinates") && /^ch\d+$/i.test(key))
+  );
+}
 
 /**
  * Every content rule over a file the reader could not place: the `[Comment]` name rule, the
@@ -506,7 +549,7 @@ export function scanBrainVisionText(
       ]
     : [["DataFile", `${base}${EEG}`]];
   let pathFlagged = false;
-  // A companion name cut (no person's field), and a comment or marker description cut.
+  // Track companion names and text that can name a person separately.
   let cut = false;
   let personCut = false;
   for (const [field, expected] of references) {
@@ -528,19 +571,19 @@ export function scanBrainVisionText(
     }
   }
 
-  if (isHeader) {
-    const comment = commentNameTokens(sections);
-    personCut ||= comment.cut;
-    const token = comment.tokens[0];
-    if (token !== undefined) {
-      findings.push({
-        kind: "brainvision-comment-name",
-        severity: "review",
-        field: "Comment",
-        shape: shapeOf(token),
-      });
-    }
-  } else {
+  const exempt = new Set([...RECORDER_WORDS, ...channelWords(sections.get("channel infos"))]);
+  const comment = commentNameTokens(sections, exempt, !isHeader);
+  personCut ||= comment.cut;
+  const token = comment.tokens[0];
+  if (token !== undefined) {
+    findings.push({
+      kind: "brainvision-comment-name",
+      severity: "review",
+      field: "Comment",
+      shape: shapeOf(token),
+    });
+  }
+  if (!isHeader) {
     const markers = sections.get("marker infos");
     const text = markerText(markers);
     personCut ||= text.cut;
@@ -559,10 +602,18 @@ export function scanBrainVisionText(
     }
   }
 
+  const unknown = unknownIniNames(
+    sections,
+    (section, key) => isKnownKey(section, key, isHeader),
+    (value) => value.split(/\s+/).some((word) => commentTokenIsNameLike(word, exempt)),
+    "brainvision-comment-name",
+  );
+  personCut ||= unknown.cut;
+  if (unknown.finding && token === undefined) findings.push(unknown.finding);
+
   const notes = unmatched ? { notes: ["companion-name-mismatch" as const] } : {};
-  // A `[Comment]` line or a marker description past the free-text cap, or a file past the byte
-  // limit (whose rest can hold either), leaves a field that can name a person unread, which no
-  // acknowledgment credits (ADR 0157). A `DataFile` or `MarkerFile` past the cap is `limit`.
+  // Truncated text can leave a name unread, which "The server acknowledges a mirror's unread
+  // formats and names every held cause" excludes from credit. A truncated companion name is a limit.
   if (!whole || personCut) {
     return { findings, coverage: "partial", incomplete: "person-field-unread", ...notes };
   }

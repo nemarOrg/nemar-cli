@@ -19,6 +19,7 @@
  * - `nirx-freetext` (review) and `local-user-path`: an email address, a phone number or a
  *   home-directory path in a contact or notes field (`Contact Information`, `Notes`, and
  *   NIRSport2's `experiment_subject_contact_info` and `experiment_remarks`).
+ *   Unknown header fields also report a name-like value as `nirx-freetext`.
  * - `nirx-header-date` (a date kind, ADR 0090): the header's acquisition `Date=`, unless it is
  *   empty or a year-only date. A date in a layout the scanner cannot parse is reported too: the
  *   field holds nothing but the acquisition date.
@@ -31,7 +32,7 @@
  * A file with the extension that does not start like a NIRx text header (an Analyze `.hdr` of an
  * MRI, a Windows driver `.inf`) is `not-applicable`: counted as unscreened, never `unchecked`.
  *
- * Coverage: a file past 1 MiB, whose rest can hold a subject block, or a subject block's value (a
+ * Coverage: a file past 1 MiB, or an unknown header value or subject-block value (a
  * name, a birth date, contact or notes text) past the free-text rules' 4,096 characters is
  * `partial` (`person-field-unread`), which no acknowledgment credits (ADR 0157); a date or file
  * name past that bound is `partial` (`limit`). A file without its own section is `partial`
@@ -65,6 +66,7 @@ import {
   splitPath,
   startsBinary,
   stem,
+  unknownIniNames,
   unplacedTextFindings,
 } from "./text-header";
 
@@ -102,6 +104,64 @@ const PLACEHOLDER = /^(|0+(\.0+)?|-+|n\/?a|none|unknown|x+|\?+|00[./-]00[./-]0{2
 const BIRTH_FIELD = /birth|\bdob\b/i;
 /** A free-text field that may hold contact details. */
 const FREE_TEXT_FIELD = /contact|notes|remarks/i;
+
+// Technical section/key pairs documented by NIRStar or written by Aurora.
+const HEADER_KEYS = new Map<string, ReadonlySet<string>>([
+  [
+    "generalinfo",
+    new Set([
+      "filename",
+      "date",
+      "time",
+      "device",
+      "source",
+      "mod",
+      "apd",
+      "nirstar",
+      "subject",
+      "version",
+      "device id",
+      "sources",
+      "detectors",
+      "sampling rate",
+      "amplitude details",
+      "triggers",
+    ]),
+  ],
+  [
+    "imagingparameters",
+    new Set([
+      "sources",
+      "detectors",
+      "shortbundles",
+      "shortdetindex",
+      "steps",
+      "wavelengths",
+      "trigins",
+      "trigouts",
+      "anins",
+      "samplingrate",
+      "mod amp",
+      "threshold",
+    ]),
+  ],
+  ["paradigm", new Set(["stimulustype"])],
+  [
+    "experimentnotes",
+    new Set(["experiment_name", "experiment_subject_age", "experiment_subject_gender"]),
+  ],
+  ["gainsettings", new Set(["gains"])],
+  ["markers", new Set(["events"])],
+  ["datastructure", new Set(["s-d-key", "s-d-mask", "channel mask", "channel indices"])],
+  ["darknoise", new Set(["wavelength1", "wavelength2"])],
+  ["channelsdistance", new Set(["chandis"])],
+]);
+
+function isSubjectBlockKey(key: string): boolean {
+  return (
+    BIRTH_FIELD.test(key) || FREE_TEXT_FIELD.test(key) || isPersonField(key, { bareName: "person" })
+  );
+}
 
 /** The BIDS subject label of a path (`sub-<label>`), lowercased, or null. */
 function subjectLabel(path: string): string | null {
@@ -308,6 +368,16 @@ export function scanNirxText(
     }
     // NIRSport2 keeps the subject in the header's experiment notes; NIRStar keeps notes there.
     personCut ||= screenSubjectBlock(sections.get("experimentnotes"), path, findings).cut;
+    const { finding, cut: unknownCut } = unknownIniNames(
+      sections,
+      (section, key) =>
+        (HEADER_KEYS.get(section)?.has(key.toLowerCase()) ?? false) ||
+        (section === "experimentnotes" && isSubjectBlockKey(key)),
+      nameIsNameLike,
+      "nirx-freetext",
+    );
+    personCut ||= unknownCut;
+    if (finding && !findings.some(({ kind }) => kind === finding.kind)) findings.push(finding);
   } else {
     personCut ||= screenSubjectBlock(section, path, findings, true).cut;
   }

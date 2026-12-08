@@ -198,6 +198,22 @@ describe("contact and notes text", () => {
   });
 });
 
+test("screens unknown keys and sections in a NIRx header", async () => {
+  const base = text(HDR);
+  for (const edited of [
+    base.replace("[GeneralInfo]", '[GeneralInfo]\nExtraField="Quintavius Hollberry"'),
+    base.replace("[ExperimentNotes]", '[ExperimentNotes]\nExtraField="Quintavius Hollberry"'),
+    `${base}\n[Extra Metadata]\nFileName="Quintavius Hollberry"\n`,
+  ]) {
+    const result = await scan(encode(edited), HDR);
+    expect(result.coverage).toBe("complete");
+    expect(result.findings).toMatchObject([
+      { kind: "nirx-header-date" },
+      { kind: "nirx-freetext", severity: "review", field: "Header text" },
+    ]);
+  }
+});
+
 describe("nirx-header-date", () => {
   test("NIRStar's Date= is a date kind", async () => {
     const r = await scan(fixture(HDR), `sourcedata/sub-01/${HDR}`);

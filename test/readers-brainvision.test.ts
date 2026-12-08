@@ -236,6 +236,67 @@ describe("DataFile and MarkerFile name the companion beside the header (a note, 
   });
 });
 
+describe("BrainVision names in extra metadata", () => {
+  test("known segmentation keys keep their existing handling", async () => {
+    const edited = text("test.vhdr").replace(
+      "[Common Infos]",
+      "[Common Infos]\nSegmentationType=NOTSEGMENTED",
+    );
+    expect(await scan(encode(edited), "test.vhdr")).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test.each(["test.vhdr", "testv2.vmrk"])(
+    "screens unknown keys and sections in %s",
+    async (path) => {
+      const base = text(path);
+      for (const edited of [
+        base.replace("[Common Infos]", "[Common Infos]\nExtraField=Quintavius Hollberry"),
+        `${base}\n[Extra Metadata]\nDataFile=Quintavius Hollberry\n`,
+      ]) {
+        const result = await scan(encode(edited), path);
+        expect(result.coverage).toBe("complete");
+        expect(result.findings).toMatchObject([
+          { kind: "brainvision-comment-name", severity: "review", field: "Header text" },
+        ]);
+      }
+    },
+  );
+
+  test("screens free-text lines in a marker file's [Comment] section", async () => {
+    const edited = `${text("testv2.vmrk")}\n[Comment]\n; Quintavius Hollberry\n`;
+    const result = await scan(encode(edited), "testv2.vmrk");
+    expect(result.coverage).toBe("complete");
+    expect(result.findings).toEqual([
+      {
+        kind: "brainvision-comment-name",
+        severity: "review",
+        field: "Comment",
+        shape: shapeOf("Quintavius"),
+      },
+    ]);
+  });
+
+  test("screens values rather than key labels in marker file comments", async () => {
+    const base = text("testv2.vmrk");
+    const neutral = `${base}\n[Comment]\nCustomLabel=none\n`;
+    expect(kinds(await scan(encode(neutral), "testv2.vmrk"))).toEqual([]);
+    const edited = `${neutral}Field1=Quintavius\n`;
+    expect(await scan(encode(edited), "testv2.vmrk")).toMatchObject({
+      findings: [{ kind: "brainvision-comment-name", field: "Comment" }],
+      coverage: "complete",
+    });
+  });
+
+  test("a truncated unknown value leaves the read partial even after a name was found", async () => {
+    const edited = `${text("test.vhdr")}\n[Extra]\nFirst=Quintavius Hollberry\nSecond=${"1".repeat(5000)}\n`;
+    expect(await scan(encode(edited), "test.vhdr")).toMatchObject({
+      findings: [{ kind: "brainvision-comment-name" }],
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+  });
+});
+
 describe("marker descriptions", () => {
   const marker = (description: string) =>
     encode(
