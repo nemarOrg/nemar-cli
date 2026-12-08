@@ -84,3 +84,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T17:06-08:00 | T3 r1: 0 Critical, 2 Important (start budget for bundling starts, vacuous guard test) + suggestions sent back; D5 #2989 1e267159e verified (12 pass, peak 38-50 MB < 64), panel of two started |
 | 2026-12-07T17:08-08:00 | D5: prod IAM read (nemar-worker-prod-inline): PutObject on arn:aws:s3:::nemar/* covers <id>/version/<tag>-files.json.gz; no owner grant needed |
 | 2026-12-07T17:10-08:00 | D5 r1: 0 Critical, 5 Important (hung shared build, PUT failure class, named reasons, CLI fallback tests, CLI streaming), 10 suggestions; sent back; r2 delta review planned (concurrency) |
+| 2026-12-07T17:14-08:00 | Tick 17:14: T3 and D5 committing r1 fixes; O3 still not run |
