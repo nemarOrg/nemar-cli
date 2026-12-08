@@ -30,6 +30,7 @@ import {
   datePrecision,
   identifierKeySeverity,
   isNameLike,
+  nameFinding,
   scanTextForLocalPaths,
   shapeOf,
 } from "../identifier-scan";
@@ -88,7 +89,7 @@ export function readPersonText(text: string): "name" | "freetext" | "none" {
  * The text rules over one entry. `field` is the fixed word findings carry (`hdf5.attribute`,
  * `snirf.stim-name`, ...); the entry's own name decides only which rules apply.
  */
-export function scanEntryText(entry: Hdf5Entry, field: string): Finding[] {
+export function scanEntryText(entry: Hdf5Entry, field: string, nameField = false): Finding[] {
   const numbers = numbersOf(entry);
   if (numbers.length > 0) return scanNumericIdentifier(entry, numbers);
   const values = stringsOf(entry);
@@ -114,8 +115,13 @@ export function scanEntryText(entry: Hdf5Entry, field: string): Finding[] {
   } else if (isPersonField(entry.name)) {
     const name = filled.find((v) => readPersonText(v) === "name");
     const other = filled.find((v) => readPersonText(v) === "freetext");
-    if (name !== undefined) add("hdf5-freetext-name", "identifier", field, name);
-    else if (other !== undefined) add("hdf5-freetext", "review", field, other);
+    if (name !== undefined) {
+      if (nameField && filled.length === 1) {
+        out.push(nameFinding("hdf5-freetext-name", "identifier", field, name));
+      } else {
+        add("hdf5-freetext-name", "identifier", field, name);
+      }
+    } else if (other !== undefined) add("hdf5-freetext", "review", field, other);
   }
   // A home-directory path or contact details (the text header readers' rules), once per entry.
   for (const v of values) {

@@ -422,7 +422,9 @@ function subjectIdFindings(value: string, field: string, path: string): Finding[
   const reading = readSubjectId(value, path);
   if (reading === "none") return [];
   const text = value.trim();
-  if (reading === "name") return [nameFinding("mef3-subject-name", "identifier", field, text)];
+  if (reading === "name") {
+    return [{ kind: "mef3-subject-name", severity: "identifier", field, shape: shapeOf(text) }];
+  }
   return [
     {
       kind: "mef3-subject-id",
@@ -437,7 +439,10 @@ function subjectIdFindings(value: string, field: string, path: string): Finding[
 export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[] {
   const out: Finding[] = [];
   const addHiddenName = (field: string, hidden: string) => {
-    const finding = nameFinding("mef3-subject-name", "identifier", field, hidden);
+    const finding: Finding =
+      field === "mef3.subject_ID"
+        ? { kind: "mef3-subject-name", severity: "identifier", field, shape: shapeOf(hidden) }
+        : nameFinding("mef3-subject-name", "identifier", field, hidden);
     const visible = out.find((f) => f.kind === finding.kind && f.field === field);
     if (visible) mergeNameDigests(visible, finding);
     else out.push(finding);
@@ -458,11 +463,19 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
     }
   }
   // The anonymized label is a code by design (`MAYO_017`): only the rule's name reading fires.
-  out.push(
-    ...subjectIdFindings(metadata.anonymizedName, "mef3.anonymized_name", path).filter(
-      (f) => f.kind === "mef3-subject-name",
-    ),
-  );
+  if (
+    !isMef3Placeholder(metadata.anonymizedName, path) &&
+    readSubjectId(metadata.anonymizedName, path) === "name"
+  ) {
+    out.push(
+      nameFinding(
+        "mef3-subject-name",
+        "identifier",
+        "mef3.anonymized_name",
+        metadata.anonymizedName.trim(),
+      ),
+    );
+  }
   if (metadata.anonymizedNameAfterNul !== null) {
     addHiddenName("mef3.anonymized_name", metadata.anonymizedNameAfterNul);
   }

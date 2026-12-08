@@ -29,7 +29,7 @@
 
 import type { Hdf5Entry } from "../hdf5-meta";
 import type { FormatReader, ReaderIncompleteReason } from "../identifier-readers";
-import { type Finding, datePrecision, isNameLike, nameFinding, shapeOf } from "../identifier-scan";
+import { type Finding, datePrecision, isNameLike, shapeOf } from "../identifier-scan";
 import {
   EMPTY_VALUES,
   HDF5_READER_LIMITS,
@@ -47,6 +47,7 @@ const NIRS = String.raw`/nirs\d*`;
 // Writers differ in letter case (`SubjectId`, `measurementdate`); the tag is the same.
 const SUBJECT_ID = new RegExp(`^${NIRS}/metaDataTags/SubjectID$`, "i");
 const MEASUREMENT_DATE = new RegExp(`^${NIRS}/metaDataTags/MeasurementDate$`, "i");
+const OPERATOR = new RegExp(`^${NIRS}/metaDataTags/Operator$`, "i");
 const STIM_OR_AUX_NAME = new RegExp(`^${NIRS}/(stim|aux)\\d+/name$`);
 
 /** The BIDS subject label in a path (`sub-<label>`, the last one), or null. */
@@ -91,7 +92,14 @@ export function scanSubjectId(value: string, path: string): Finding[] {
   if (reading === "none") return [];
   const text = value.trim();
   if (reading === "name") {
-    return [nameFinding("snirf-subject-name", "identifier", "snirf.SubjectID", text)];
+    return [
+      {
+        kind: "snirf-subject-name",
+        severity: "identifier",
+        field: "snirf.SubjectID",
+        shape: shapeOf(text),
+      },
+    ];
   }
   return [
     {
@@ -129,7 +137,8 @@ export function scanSnirfEntries(entries: readonly Hdf5Entry[], path: string): F
       }
       continue;
     }
-    out.push(...scanEntryText(entry, fieldOf(entry)));
+    const operator = entry.kind === "dataset" && OPERATOR.test(entry.path);
+    out.push(...scanEntryText(entry, operator ? "snirf.Operator" : fieldOf(entry), operator));
   }
   return out;
 }

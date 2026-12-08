@@ -691,7 +691,7 @@ export function localNotRead(result: LocalScreen): { banner: string; copies: Cop
 
 /** The terminal text of a local screen: the report as the server words it, then what was not read. */
 export function renderLocalScreen(result: LocalScreen): { head: string[]; body: string[] } {
-  const description = describeScreen(result.status, result.report);
+  const description = describeScreen(result.status, result.report, { local: true });
   // With no commit the report carries the null object id: its "commit" line would say nothing.
   const noCommit = result.commit === null;
   const lines = noCommit

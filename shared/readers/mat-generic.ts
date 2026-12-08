@@ -322,7 +322,7 @@ const MAT_KIND: Partial<Record<FindingKind, FindingKind>> = {
 export function scanMatText(
   entry: MatEntry,
   field: string,
-  options: { personFields?: boolean } = {},
+  options: { personFields?: boolean; nameField?: boolean } = {},
 ): Finding[] {
   const leaf = leafName(entry);
   // A location field records where the researcher kept a file, and FieldTrip's provenance
@@ -350,7 +350,10 @@ export function scanMatText(
     shape: entry.dims,
     value,
   };
-  return scanEntryText(asHdf5, field).map((f) => ({ ...f, kind: MAT_KIND[f.kind] ?? f.kind }));
+  return scanEntryText(asHdf5, field, options.nameField).map((f) => {
+    f.kind = MAT_KIND[f.kind] ?? f.kind;
+    return f;
+  });
 }
 
 /**

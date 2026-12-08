@@ -70,6 +70,9 @@ const NIFTI_REMEDY =
 const MEF3 =
   "the universal header and the time-series metadata (sections 1 to 3) of every MEF3 .tmet file, never the signal (.tdat), the records (.rdat) or video metadata (.vmet), and never an encrypted section";
 
+const CONSTANT_NAME_REMEDY =
+  "Check whether the name belongs to the lab or investigator, and record a reason for acknowledging it or scrub the field.";
+
 const kind = (statement: string, read: string, remedy: string, name: FindingKind): Copy => ({
   statement,
   read,
@@ -81,7 +84,7 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
   "constant-name": kind(
     "The same name appears in the same field for at least five subjects.",
     "the name fields in recording metadata across subjects",
-    "Run 'nemar dataset screen' locally to see the field and example files. Check whether the name belongs to the lab or investigator, and record a reason for acknowledging it or scrub the field.",
+    `Run 'nemar dataset screen' locally to see the field and example files. ${CONSTANT_NAME_REMEDY}`,
     "constant-name",
   ),
   "edf-unreadable": kind(
@@ -1032,6 +1035,7 @@ export type LocalScannerKind = "checkout" | "release";
  * here; the other statements name counts and fixed words.
  */
 export const LOCAL_COPY = {
+  constantNameRemedy: CONSTANT_NAME_REMEDY,
   constantName: (field: string, subjectCount: number) =>
     `The field ${field} carries this name for ${subjectCount} subjects.`,
   constantNameExample: (path: string) => `Example file ${JSON.stringify(path)}`,

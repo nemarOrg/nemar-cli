@@ -118,14 +118,19 @@ describe("real files", () => {
     }
   });
 
-  test("the same EEGLAB subject name needs five complete reads to become one review finding", async () => {
-    const bytes = load(MAT, "eeglab-data-edited.set");
+  test("EEGLAB subject stays blocking and operator needs five complete reads to fold", async () => {
+    const subject = load(MAT, "eeglab-data-edited.set");
+    // Reuse the real MAT file. Struct field names occupy fixed-width slots padded with NULs.
+    const operator = Buffer.from(subject);
+    const field = operator.indexOf("subject\0\0");
+    expect(field).toBeGreaterThan(0);
+    operator.write("operator\0", field);
     const entries = Array.from({ length: 5 }, (_, i) => ({
       path: `sub-0${i + 1}/eeg/eeglab_data.set`,
-      size: bytes.length,
+      size: subject.length,
     }));
     const companions = entries.map(({ path }) => path.replace(/\.set$/, ".fdt"));
-    const read = (present: string[]) =>
+    const read = (bytes: Uint8Array, present: string[]) =>
       readRecordings({
         entries,
         paths: [...entries.map((entry) => entry.path), ...present],
@@ -136,19 +141,30 @@ describe("real files", () => {
         failureClass: () => "unexpected",
       });
 
-    const complete = await read(companions);
+    const ids = await read(subject, companions);
+    expect(ids.tallies.eeglab.read).toBe(5);
+    expect(ids.findings).toEqual(
+      Array(5).fill(
+        expect.objectContaining({
+          kind: "eeglab-subject-name",
+          severity: "identifier",
+          field: "eeglab.subject",
+        }),
+      ),
+    );
+    const complete = await read(operator, companions);
     expect(complete.tallies.eeglab.read).toBe(5);
     expect(complete.findings).toEqual([
       expect.objectContaining({
         kind: "constant-name",
         severity: "review",
-        field: "eeglab.subject",
+        field: "eeglab.operator",
       }),
     ]);
-    const missing = await read(companions.slice(0, 4));
+    const missing = await read(operator, companions.slice(0, 4));
     expect(missing.tallies.eeglab).toEqual({ files: 5, read: 4, partial: 1, failed: 0 });
     expect(missing.reasons.has("companion-missing")).toBe(true);
-    expect(missing.findings.map((f) => f.kind)).toEqual(Array(5).fill("eeglab-subject-name"));
+    expect(missing.findings.map((f) => f.kind)).toEqual(Array(5).fill("mat-freetext-name"));
   });
 
   test("a finding repeated across an event table is one finding with its count", async () => {

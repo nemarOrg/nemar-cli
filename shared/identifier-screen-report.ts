@@ -32,6 +32,7 @@ import {
   INCOMPLETE_COPY,
   KIND_COPY,
   LINES,
+  LOCAL_COPY,
   NOTE_COPY,
   READER_LABEL,
   READ_FAILURE_COPY,
@@ -980,7 +981,7 @@ function scanLinesV1(scan: ScanLineInput): string[] {
  * The counts of a version-2 scan: the recordings each reader read, then each finding kind and
  * each reason the scan fell short, each followed by its remedy and its docs link.
  */
-function scanLinesV2(scan: ScanLineInput): string[] {
+function scanLinesV2(scan: ScanLineInput, local: boolean): string[] {
   const lines: string[] = [];
   if (scan.files) lines.push(LINES.files(scan.files.total));
   if (scan.read_by_format) {
@@ -998,7 +999,9 @@ function scanLinesV2(scan: ScanLineInput): string[] {
   if (kinds) lines.push(LINES.kinds(kinds));
   for (const [name, n] of Object.entries(scan.findings_by_kind ?? {}) as [FindingKind, number][]) {
     const copy = KIND_COPY[name];
-    lines.push(LINES.kind(name, n, copy), ...remedyLines(copy));
+    const remedy =
+      local && name === "constant-name" ? { ...copy, remedy: LOCAL_COPY.constantNameRemedy } : copy;
+    lines.push(LINES.kind(name, n, copy), ...remedyLines(remedy));
   }
   if (scan.edf_bdf_files_flagged) lines.push(LINES.flagged(scan.edf_bdf_files_flagged));
   const formats = Object.entries(scan.unscreened_formats ?? {});
@@ -1036,8 +1039,8 @@ function scanLinesV2(scan: ScanLineInput): string[] {
 }
 
 /** The counts of a scan as lines, in the words of its version. */
-function scanLines(scan: ScanLineInput, version: ReportVersion): string[] {
-  return version === 1 ? scanLinesV1(scan) : scanLinesV2(scan);
+function scanLines(scan: ScanLineInput, version: ReportVersion, local = false): string[] {
+  return version === 1 ? scanLinesV1(scan) : scanLinesV2(scan, local);
 }
 
 /** A version-2 description opens with what its state means, what to do, and where to read more. */
@@ -1056,6 +1059,7 @@ function stateLines(state: ScreenState, version: ReportVersion | null): string[]
 export function describeScreen(
   state: ScreenState | null,
   report: ScreenReport | null,
+  { local = false }: { local?: boolean } = {},
 ): ScreenDescription {
   if (state === null) {
     return {
@@ -1075,7 +1079,7 @@ export function describeScreen(
   if (report?.error) lines.push(LINES.cause(ERROR_TEXT[report.error]));
   const scan = report?.scan;
   if (scan) {
-    lines.push(...scanLines(scan, report.version));
+    lines.push(...scanLines(scan, report.version, local));
     lines.push(...dateWarningLines(scan));
     lines.push(SCREEN_NOT_READ);
     lines.push(LINES.scanner(report.scanner, report.head?.slice(0, 12)));

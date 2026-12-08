@@ -127,8 +127,8 @@ describe("real SNIRF files", () => {
     expect(JSON.stringify(result.findings)).not.toContain("Quillfeather");
   });
 
-  test("the same SNIRF SubjectID name for five subjects is one review finding", async () => {
-    const bytes = load("snirf-subject-name.snirf");
+  test("the same SNIRF SubjectID stays blocking while Operator folds across five subjects", async () => {
+    const bytes = load("snirf-operator.snirf");
     const entries = Array.from({ length: 5 }, (_, i) => ({
       path: BIDS_PATH.replaceAll("07", String(i + 10)),
       size: bytes.length,
@@ -142,11 +142,16 @@ describe("real SNIRF files", () => {
       failureClass: () => "unexpected",
     });
     expect(outcome.tallies.snirf.read).toBe(5);
-    expect(outcome.findings.filter((f) => !DATE_KINDS.has(f.kind))).toEqual([
+    expect(outcome.findings.filter((f) => f.field === "snirf.SubjectID")).toEqual(
+      Array(5).fill(
+        expect.objectContaining({ kind: "snirf-subject-name", severity: "identifier" }),
+      ),
+    );
+    expect(outcome.findings.filter((f) => f.field === "snirf.Operator")).toEqual([
       expect.objectContaining({
         kind: "constant-name",
         severity: "review",
-        field: "snirf.SubjectID",
+        constantName: expect.objectContaining({ subjectCount: 5 }),
       }),
     ]);
   });

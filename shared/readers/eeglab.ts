@@ -39,7 +39,7 @@
  */
 
 import type { FormatReader, ReaderResult } from "../identifier-readers";
-import { type Finding, isNameLike, nameFinding, shapeOf } from "../identifier-scan";
+import { type Finding, isNameLike, shapeOf } from "../identifier-scan";
 import type { MatEntry } from "../mat-meta";
 import {
   MAT_READER_LIMITS,
@@ -154,7 +154,12 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
       if (reading === "none") continue;
       out.push(
         reading === "name"
-          ? nameFinding("eeglab-subject-name", "identifier", "eeglab.subject", value)
+          ? {
+              kind: "eeglab-subject-name",
+              severity: "identifier",
+              field: "eeglab.subject",
+              shape: shapeOf(value),
+            }
           : {
               kind: "eeglab-subject-freetext",
               severity: "review",
@@ -196,11 +201,16 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
       }
       continue;
     }
+    const operator = top === "operator" && f.length === 1;
     const word =
-      top === "#refs#" ? "eeglab.cell" : NAMED_FIELDS.has(top) ? `eeglab.${top}` : "eeglab.field";
+      top === "#refs#"
+        ? "eeglab.cell"
+        : operator || NAMED_FIELDS.has(top)
+          ? `eeglab.${top}`
+          : "eeglab.field";
     // EEG.BIDS mirrors the dataset's BIDS sidecars and tables, whose keys are BIDS's own words:
     // the identifier-key, path and contact rules, not the person-field rule (lead ruling 5).
-    out.push(...scanMatText(entry, word, { personFields: top !== "BIDS" }));
+    out.push(...scanMatText(entry, word, { personFields: top !== "BIDS", nameField: operator }));
   }
   return out;
 }

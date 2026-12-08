@@ -208,6 +208,7 @@ describe("exit status through the real entry point", () => {
     const text = await nemar(args);
     expect(text.code).toBe(2);
     expect(text.stdout).toContain("The field patient.name carries this name for 5 subjects.");
+    expect(text.stdout).not.toContain("Run 'nemar dataset screen' locally");
     for (const path of paths.slice(0, 3)) {
       expect(text.stdout).toContain(`Example file "${path}"`);
     }
@@ -216,6 +217,9 @@ describe("exit status through the real entry point", () => {
     const report = parseScreenReport(JSON.parse(json.stdout));
     expect(report.scan?.status).toBe("review");
     expect(report.scan?.findings_by_kind).toEqual({ "constant-name": 1 });
+    expect(report.scan?.edf_bdf_files_flagged).toBe(0);
+    expect(report.scan?.edf_bdf_files_by_kind).toEqual({});
+    expect(report.scan?.distinct_patient_field_values_in_flagged_files).toBe(0);
     expect(text.out).not.toContain(NAME);
     for (const path of paths) expect(json.stdout).not.toContain(path);
   });

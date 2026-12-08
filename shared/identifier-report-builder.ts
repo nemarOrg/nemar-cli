@@ -113,9 +113,8 @@ interface NameGroup {
  * for the verdict", which limits reports to counts.
  */
 async function constantNames(
-  findings: Finding[],
   paths: ReadonlyMap<Finding, string>,
-): Promise<Finding[]> {
+): Promise<Map<Finding, Finding | null>> {
   const groups = new Map<string, NameGroup>();
   for (const [finding, path] of paths) {
     const subject = bidsSubjectLabel(path);
@@ -149,10 +148,7 @@ async function constantNames(
     });
     for (const member of rest) replacements.set(member, null);
   }
-  return findings.flatMap((finding) => {
-    const replacement = replacements.get(finding);
-    return replacement === null ? [] : [replacement ?? finding];
-  });
+  return replacements;
 }
 
 /** What {@link readRecordings} needs to know about one entry. */
@@ -465,6 +461,7 @@ export async function readRecordings<E extends RecordingEntry>(
   }
   const work: { entry: E; reader: FormatReader }[] = [];
   const namePaths = new Map<Finding, string>();
+  const edfFindings: { patient: string | null; findings: Finding[] }[] = [];
   for (const [reader, entries] of byReader) {
     const chosen = options.select ? options.select(reader, entries) : entries;
     out.tallies[reader.id].files = entries.length;
@@ -582,13 +579,7 @@ export async function readRecordings<E extends RecordingEntry>(
         }
       }
       e.subjects.add(subjectOf(entry.path));
-      if (result.findings.some((f) => f.severity === "identifier")) {
-        e.flaggedFiles++;
-        if (patient !== null) e.flaggedPatientValues.add(patient);
-      }
-      for (const kind of new Set(result.findings.map((f) => f.kind))) {
-        e.flaggedKinds[kind] = (e.flaggedKinds[kind] ?? 0) + 1;
-      }
+      if (result.findings.length > 0) edfFindings.push({ patient, findings: result.findings });
     }
     out.companionMissing += lacking;
     if (complete) {
@@ -614,7 +605,25 @@ export async function readRecordings<E extends RecordingEntry>(
     const t = out.tallies[id];
     if (id !== "edf" && t.read + t.partial < t.files) out.reasons.add("recordings-unread");
   }
-  if (namePaths.size > 0) out.findings = await constantNames(out.findings, namePaths);
+  const folded = await constantNames(namePaths);
+  if (folded.size > 0) {
+    out.findings = out.findings.flatMap((finding) => {
+      const replacement = folded.get(finding);
+      return replacement === null ? [] : [replacement ?? finding];
+    });
+  }
+  // A folded name is a dataset finding. Only findings that remain on a file count here.
+  for (const { patient, findings } of edfFindings) {
+    const remaining = findings.filter((finding) => !folded.has(finding));
+    const e = out.edf;
+    if (remaining.some((f) => f.severity === "identifier")) {
+      e.flaggedFiles++;
+      if (patient !== null) e.flaggedPatientValues.add(patient);
+    }
+    for (const kind of new Set(remaining.map((f) => f.kind))) {
+      e.flaggedKinds[kind] = (e.flaggedKinds[kind] ?? 0) + 1;
+    }
+  }
   return out;
 }
 

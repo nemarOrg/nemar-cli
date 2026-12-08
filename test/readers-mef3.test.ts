@@ -238,14 +238,17 @@ describe("the real and edited files", () => {
     ]);
   });
 
-  test("MEF3 name fields aggregate across five subjects, with ambiguous repeats kept blocking", async () => {
+  test.each([
+    ["visible", "Avery"],
+    ["after a NUL", "\0Avery"],
+  ])("MEF3 name fields aggregate while a subject ID %s stays blocking", async (_, subjectId) => {
     const base = load(REAL_2);
     const entries = Array.from({ length: 5 }, (_, i) => {
       const path = `sub-0${i + 1}/ieeg/run.mefd/channel.timd/channel.tmet`;
       let bytes = withText(base, SUBJECT_NAME_1, 128, "Marlow\0Marlow");
-      bytes = withText(bytes, SUBJECT_NAME_2, 128, "\0Kendal");
-      bytes = withText(bytes, SUBJECT_ID, 128, "Avery");
-      bytes = withText(bytes, 564, 256, `Morrow\0Hidden${i}`);
+      bytes = withText(bytes, SUBJECT_NAME_2, 128, `Kendal\0Hidden${i}`);
+      bytes = withText(bytes, SUBJECT_ID, 128, subjectId);
+      bytes = withText(bytes, 564, 256, "Morrow");
       return { path, bytes, size: bytes.length };
     });
     const outcome = await readRecordings({
@@ -264,17 +267,17 @@ describe("the real and edited files", () => {
     expect(outcome.tallies.mef3.read).toBe(5);
     const names = outcome.findings.filter((f) => f.kind === "constant-name");
     expect(names.map((f) => f.field).sort()).toEqual([
-      "mef3.subject_ID",
+      "mef3.anonymized_name",
       "mef3.subject_name_1",
-      "mef3.subject_name_2",
     ]);
     expect(names.every((f) => f.severity === "review" && f.constantName?.subjectCount === 5)).toBe(
       true,
     );
     const direct = outcome.findings.filter((f) => f.kind === "mef3-subject-name");
-    expect(direct.map((f) => [f.field, f.severity])).toEqual(
-      Array(5).fill(["mef3.anonymized_name", "identifier"]),
-    );
+    expect(direct.map((f) => [f.field, f.severity]).sort()).toEqual([
+      ...Array(5).fill(["mef3.subject_ID", "identifier"]),
+      ...Array(5).fill(["mef3.subject_name_2", "identifier"]),
+    ]);
   });
 
   test("a phone number, a home path and an email address are free-text findings", async () => {
