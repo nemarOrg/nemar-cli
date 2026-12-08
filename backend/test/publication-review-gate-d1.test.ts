@@ -16,7 +16,6 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
-import { Miniflare } from "miniflare";
 import { parseScreenReport } from "../../shared/identifier-screen-report";
 import {
   parsePublicationReviewReport,
@@ -34,8 +33,7 @@ import {
 } from "../src/services/publication-review-gate";
 import type { Bindings } from "../src/types/bindings";
 import { SCREENED_HEAD } from "./helpers/identifier-screen";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { applyMigrations, d1PoolForFile, migrationFiles } from "./helpers/miniflare-d1";
 import { failingReport, screenReportBodyFor } from "./helpers/publication-review";
 
 const DATASET = "nm000491";
@@ -44,7 +42,6 @@ const ADMIN = 2;
 const OTHER_ADMIN = 3;
 
 let server: Server;
-let counter = 0;
 /** How many databases the tests below need: one each, counted as they are declared. */
 let databasesNeeded = 0;
 /**
@@ -54,8 +51,7 @@ let databasesNeeded = 0;
 const SPARE_DATABASES = 4;
 
 async function seededD1(): Promise<D1Database> {
-  counter += 1;
-  const d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await pool.next()) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   await d1
     .prepare(
@@ -138,33 +134,9 @@ function evaluate(
 }
 
 /**
- * One database per declared test, plus the spares, on one instance. Each `seededD1` call takes the
- * next; a replacement instance has them all untouched, so its start resets the count with it.
+ * One database per declared test, plus the spares: each `seededD1` call takes the next.
  */
-const kept = keepMiniflareForFile({
-  start: async () => {
-    counter = 0;
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-      compatibilityDate: "2024-12-01",
-      d1Databases: Object.fromEntries(
-        Array.from({ length: databasesNeeded + SPARE_DATABASES }, (_, i) => [
-          `DB${i + 1}`,
-          `DB${i + 1}`,
-        ]),
-      ),
-    });
-    try {
-      await mf.ready;
-      return { mf };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB1")),
-});
+const pool = d1PoolForFile(() => databasesNeeded + SPARE_DATABASES);
 
 beforeAll(() => {
   server = Bun.serve({
