@@ -99,8 +99,9 @@ function isGzip(bytes: Uint8Array): boolean {
  * A body's text, decompressed on the way when it is gzip that nothing on the way decoded. The full
  * file list is stored gzipped and served with `Content-Encoding: gzip`, which `fetch` normally
  * undoes itself; a proxy that strips the header leaves the gzip bytes. Either way the body is read
- * as a stream, through `DecompressionStream` when its first bytes are gzip's, straight into text:
- * the compressed body and the decompressed bytes are never held whole beside the string.
+ * as a stream, through `DecompressionStream` when its first bytes are gzip's, so the compressed
+ * body is never held whole. `Response.text()` still collects the decompressed body before it
+ * decodes it into the string.
  */
 async function bodyText(response: Response): Promise<string> {
   const body = response.body;
