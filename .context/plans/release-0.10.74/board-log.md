@@ -23,6 +23,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:17-08:00 | WEB display: panel and badge only when keys_missing > 0; floor the percent, never 100% while keys are missing | lead |  |
 | 2026-12-08T00:24-08:00 | docs-anchors test reads docs main: new screen kinds need a nemarOrg/docs PR merged first; lead merges it for the owner (authorization of 2026-12-04) | lead |  |
 | 2026-12-08T00:24-08:00 | R1 read rule kept (bridge <=64 KiB, <=64 reads): per round trip 8-40x coverage; 8 MiB equals the existing per-file maxBytes | lead |  |
+| 2026-12-08T00:30-08:00 | K8: ADR 0072 forbids caching visibility; drop the unused version-list read from the file branch (2 -> 1 statement per GET); #2975 stays open for a per-client 429 decision | lead |  |
+| 2026-12-08T00:34-08:00 | Docs#175: fix copy at the source (FIF read text on R3; 'a person's name' and plain partial-annotations note on R1), regenerate, and add a 'from nemar-cli 0.10.74' note above the generated block so the public page is accurate before release | lead |  |
 
 ## Log
 
@@ -72,3 +74,18 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:23-08:00 | R2 #3002 merged 28f4006f; K3 #3008 merged 8b66fbce. K4 PR #3010 (integration-dev spread 1:59 measured, was 6-10 min); r1 review running. |
 | 2026-12-08T00:24-08:00 | R1 CI: docs-anchors fails (kind-edf-annotation-name, note-annotations-partially-read missing on docs main). Not a code defect; DOCS step added, R3 will need it too. |
 | 2026-12-08T00:24-08:00 | R1 r2: keep read rule; 1 imp (preflight note untested) 2 sugg (button global neutral, note copy); final fix dispatched. DOCS card written. |
+| 2026-12-08T00:26-08:00 | H2 privacy fixes 91c7dbc6 verified (no run link or path for private repos; key without path). |
+| 2026-12-08T00:26-08:00 | K7 #3003 squash-merged. K8 dispatched. |
+| 2026-12-08T00:26-08:00 | K4 r1 ready; 2 comment suggestions (label projection, add measured line and command loop) dispatched. |
+| 2026-12-08T00:29-08:00 | R1 final 1ea88090 verified. K4 comment fixes 54d9df7b. DOCS dispatched. |
+| 2026-12-08T00:30-08:00 | K8 stopped at ADR 0072 gate (measured 2 stmts/GET); lead ruling; continuation dispatched; #2975 commented; O7 asked. |
+| 2026-12-08T00:31-08:00 | K6 #3009 merged. R3 CI: docs anchors (expected) and DataCite 10 s timeouts (external, not the diff); one rerun after DOCS. |
+| 2026-12-08T00:31-08:00 | K9 dispatched. WEB website#654 opened (9202 tests, 4 Playwright); r1 review running. DOCS stop ruled; continuing. |
+| 2026-12-08T00:33-08:00 | WEB r1: partial availability object renders NaN; 3 sugg; fix dispatched. Merge with --subject to keep the marker out of staging history. |
+| 2026-12-08T00:33-08:00 | DOCS docs#175 opened (3 anchors added, 3 reworded; anchor suite 31 pass, build 118 pages); r1 review running. |
+| 2026-12-08T00:34-08:00 | Docs#175 r1: copy fixes routed to R3 (dispatched) and R1 (queued); docs regen + version note after. |
+| 2026-12-08T00:37-08:00 | K8 PR #3012 (pinned GET 2->1 stmt, latest 3->2, 407 pass); review running. WEB fixes a202024e verified. R1 copy fix dispatched. |
+| 2026-12-08T00:38-08:00 | R3 copy fix 8294ac01 (FIF read text names annotation blocks; 115+81 pass). |
+| 2026-12-08T00:40-08:00 | K8 r1 ready; directory/missing-path count test added; pre-existing gap (withdrawn version still served) filed to 0.10.76. |
+| 2026-12-08T00:41-08:00 | R1 copy fix dd972ac4. DOCS regen dispatched. |
+| 2026-12-08T00:41-08:00 | H2 #3011 merged. website#654 merged to staging 5a16d03e (plain subject); website#646 closed by hand. |
