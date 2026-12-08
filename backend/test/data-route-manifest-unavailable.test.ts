@@ -14,8 +14,10 @@
  *
  * `metadata.json` keeps serving without its digest (ADR 0005, availability is reported, never a
  * precondition for serving) but is not cacheable while the digest is missing because S3 could not
- * say. The tombstone hint and the "removed since" footer keep degrading silently. The API host's
- * `GET /datasets/<id>/manifest/<version>` answers the same 503 on a 5xx and keeps its 404 on a 403.
+ * say. A whole answer takes the page bundle's edge policy; a degraded one (the digest unavailable, or
+ * the pipeline namespaces left out) is `no-store`. The tombstone hint and the "removed since" footer
+ * keep degrading silently. The API host's `GET /datasets/<id>/manifest/<version>` answers the same 503
+ * on a 5xx and keeps its 404 on a 403.
  *
  * Driven through the real worker entry (`worker.fetch`), so the host fork, the no-store middleware
  * and the error recorder are all on the path. Real SQLite with every migration, a loopback HTTP
@@ -240,7 +242,15 @@ describe("absence still answers 404 Version not published", () => {
   });
 });
 
-describe("metadata.json keeps its 200 but is uncacheable when the digest was unavailable", () => {
+/**
+ * metadata.json's edge policy for a whole answer: the policy the page bundle gives a complete bundle.
+ */
+const WHOLE_EDGE_POLICY = "public, max-age=60, s-maxage=300, stale-while-revalidate=86400";
+
+/** The latest version's summary: with its manifest, what the page bundle needs to be complete. */
+const SUMMARY = `/${ID}/version/v1.1.0-summary.json`;
+
+describe("metadata.json: edge policy when whole, no-store when degraded", () => {
   for (const status of [500, 503]) {
     test(`S3 ${status} on the latest manifest: 200 with no-store and no BIDS index`, async () => {
       s3.setFixedStatus(V2, status);
@@ -252,24 +262,53 @@ describe("metadata.json keeps its 200 but is uncacheable when the digest was una
     });
   }
 
-  test("a 403 that survives the signed retry reads as absent: the 60-second lifetime stays", async () => {
+  test("a 403 that survives the signed retry reads as absent: the edge policy applies", async () => {
     s3.setFixedStatus(V2, 403);
     const r = await call(`${BASE}/metadata.json`);
     expect(r.status).toBe(200);
-    expect(r.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect(r.headers.get("Cache-Control")).toBe(WHOLE_EDGE_POLICY);
   });
 
-  test("control: a readable manifest keeps the 60-second lifetime", async () => {
+  test("control: a readable manifest has the edge policy", async () => {
     const r = await call(`${BASE}/metadata.json`);
     expect(r.status).toBe(200);
-    expect(r.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect(r.headers.get("Cache-Control")).toBe(WHOLE_EDGE_POLICY);
   });
 
-  test("control: an absent manifest is a stable answer and keeps the 60-second lifetime", async () => {
+  test("control: an absent manifest is a stable answer and has the edge policy", async () => {
     s3.remove(V2);
     const r = await call(`${BASE}/metadata.json`);
     expect(r.status).toBe(200);
-    expect(r.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect(r.headers.get("Cache-Control")).toBe(WHOLE_EDGE_POLICY);
+  });
+
+  test("whole answer has the page bundle's policy, degraded is no-store", async () => {
+    s3.put(SUMMARY, "{}");
+    try {
+      const bundle = await call(`${BASE}/page-bundle.json`);
+      expect(bundle.status).toBe(200);
+      expect((JSON.parse(bundle.body) as { complete: boolean }).complete).toBe(true);
+      expect(bundle.headers.get("Cache-Control")).toBe(WHOLE_EDGE_POLICY);
+
+      const whole = await call(`${BASE}/metadata.json`);
+      expect(whole.status).toBe(200);
+      expect(whole.headers.get("Cache-Control")).toBe(bundle.headers.get("Cache-Control"));
+
+      s3.setFixedStatus(V2, 503);
+      const unreadable = await call(`${BASE}/metadata.json`);
+      expect(unreadable.status).toBe(200);
+      expect(unreadable.headers.get("Cache-Control")).toBe("no-store");
+      s3.setFixedStatus(V2, null);
+
+      // A real failure of the pipeline read: the table it reads is gone, as in
+      // metadata-json-quality.test.ts.
+      db.run("DROP TABLE compute_quality_documents");
+      const pipeline = await call(`${BASE}/metadata.json`);
+      expect(pipeline.status).toBe(200);
+      expect(pipeline.headers.get("Cache-Control")).toBe("no-store");
+    } finally {
+      s3.remove(SUMMARY);
+    }
   });
 });
 
