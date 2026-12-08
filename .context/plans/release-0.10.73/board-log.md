@@ -67,3 +67,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:11-08:00 | Dispatched D4 (Opus medium) and M1 (Haiku max) from epic 4495e864d; both edit data.ts in separate regions |
 | 2026-12-07T16:12-08:00 | Tick 16:12: D4, M1 working; T2 CI 9 pass 11 pending on 222a7bedc |
 | 2026-12-07T16:16-08:00 | D4 #2985 75abb6659 verified (scope +timings row, 14 pass, revert 13 fail); review panel code+errors, tests+comments started |
+| 2026-12-07T16:21-08:00 | D4 r1: 0 Critical, 0 Important, 10 suggestions (7 fix items after merging duplicates) sent back; Range preflight filed as #2987 (index.ts, out of scope) |
