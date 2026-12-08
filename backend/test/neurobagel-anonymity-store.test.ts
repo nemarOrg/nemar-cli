@@ -35,7 +35,11 @@ import {
 } from "../src/services/neurobagel-store";
 import type { Bindings } from "../src/types/bindings";
 import { realD1 } from "./helpers/d1";
-import { type Harness, startHarness } from "./helpers/neurobagel-harness";
+import {
+  type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
+  startHarness,
+} from "./helpers/neurobagel-harness";
 import { type CapturedEmail, sendsTo, withFakeResend } from "./helpers/resend";
 
 let h: Harness;
@@ -63,7 +67,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await h.reset();
-});
+}, NEUROBAGEL_RESET_BUDGET_MS);
 
 const DEPOSIT = "nm000910";
 const OTHER = "nm000911";
@@ -203,56 +207,67 @@ describe("the Neurobagel store invariant", () => {
     (id: string) => `${id}${ARTIFACT_SUFFIX.description}`,
   ];
 
-  test("each real name the writer produces is found, stamped or not, as the only object of the deposit", async () => {
-    expect(WRITER_NAMES.map((n) => n(DEPOSIT))).toEqual([
-      "nm000910.jsonld",
-      "nm000910_annotated.json",
-      "nm000910_dataset_description.json",
-    ]);
-    for (const name of WRITER_NAMES) {
-      // Unstamped: no writer metadata, so the listing files it as an object it does not recognise.
-      await h.reset();
-      seedDeposit();
-      await h.bucket.put(name(DEPOSIT), "{}");
-      const unstamped = await runAnonymitySweep(env(), { seams: seams() });
-      expect(
-        unstamped.results[0]?.findings.map((f) => f.check),
-        name(DEPOSIT),
-      ).toContain(NEUROBAGEL_STORE_CHECK);
-    }
-    for (const kind of ARTIFACT_KINDS) {
-      // Stamped, alone: a partial set the writer would have written.
-      await h.reset();
-      seedDeposit();
-      await plantArtifact(DEPOSIT, kind);
-      const stamped = await runAnonymitySweep(env(), { seams: seams() });
-      expect(
-        stamped.results[0]?.findings.map((f) => f.check),
-        kind,
-      ).toContain(NEUROBAGEL_STORE_CHECK);
-    }
-  });
+  test(
+    "each real name the writer produces is found, stamped or not, as the only object of the deposit",
+    async () => {
+      expect(WRITER_NAMES.map((n) => n(DEPOSIT))).toEqual([
+        "nm000910.jsonld",
+        "nm000910_annotated.json",
+        "nm000910_dataset_description.json",
+      ]);
+      for (const name of WRITER_NAMES) {
+        // Unstamped: no writer metadata, so the listing files it as an object it does not recognise.
+        await h.reset();
+        seedDeposit();
+        await h.bucket.put(name(DEPOSIT), "{}");
+        const unstamped = await runAnonymitySweep(env(), { seams: seams() });
+        expect(
+          unstamped.results[0]?.findings.map((f) => f.check),
+          name(DEPOSIT),
+        ).toContain(NEUROBAGEL_STORE_CHECK);
+      }
+      for (const kind of ARTIFACT_KINDS) {
+        // Stamped, alone: a partial set the writer would have written.
+        await h.reset();
+        seedDeposit();
+        await plantArtifact(DEPOSIT, kind);
+        const stamped = await runAnonymitySweep(env(), { seams: seams() });
+        expect(
+          stamped.results[0]?.findings.map((f) => f.check),
+          kind,
+        ).toContain(NEUROBAGEL_STORE_CHECK);
+      }
+    },
+    NEUROBAGEL_RESET_BUDGET_MS,
+  );
 
-  test("the id anywhere in the index is enough, whatever follows it", async () => {
-    for (const [label, body] of [
-      ["an index that names it and nothing else", JSON.stringify({ note: `see ${DEPOSIT}` })],
-      [
-        "an index that names an artifact file",
-        JSON.stringify({ name: `${DEPOSIT}_annotated.json` }),
-      ],
-      ["an index that is not JSON at all", `broken ${DEPOSIT} {`],
-      ["an index with the id before an underscore", `{"x": "${DEPOSIT}_dataset_description.json"}`],
-    ] as const) {
-      await h.reset();
-      seedDeposit();
-      await h.bucket.put(NEUROBAGEL_INDEX_KEY, body);
-      const res = await runAnonymitySweep(env(), { seams: seams() });
-      expect(
-        res.results[0]?.findings.map((f) => f.check),
-        label,
-      ).toContain(NEUROBAGEL_STORE_CHECK);
-    }
-  });
+  test(
+    "the id anywhere in the index is enough, whatever follows it",
+    async () => {
+      for (const [label, body] of [
+        ["an index that names it and nothing else", JSON.stringify({ note: `see ${DEPOSIT}` })],
+        [
+          "an index that names an artifact file",
+          JSON.stringify({ name: `${DEPOSIT}_annotated.json` }),
+        ],
+        ["an index that is not JSON at all", `broken ${DEPOSIT} {`],
+        [
+          "an index with the id before an underscore",
+          `{"x": "${DEPOSIT}_dataset_description.json"}`,
+        ],
+      ] as const) {
+        await h.reset();
+        seedDeposit();
+        await h.bucket.put(NEUROBAGEL_INDEX_KEY, body);
+        const res = await runAnonymitySweep(env(), { seams: seams() });
+        expect(
+          res.results[0]?.findings.map((f) => f.check),
+          label,
+        ).toContain(NEUROBAGEL_STORE_CHECK);
+      }
+    },
+    NEUROBAGEL_RESET_BUDGET_MS,
+  );
 
   test("an id that merely contains the deposit's does not count: a seventh digit or a letter before is another name", async () => {
     seedDeposit("nm000910");

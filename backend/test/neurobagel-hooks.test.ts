@@ -34,6 +34,7 @@ import { wrapD1 } from "./helpers/d1";
 import { SCREENED_HEAD, markDatasetScreensClean } from "./helpers/identifier-screen";
 import {
   type Harness,
+  NEUROBAGEL_RESET_BUDGET_MS,
   recordWrites,
   rerouteBucketHostToStandin,
   seedSynthetic,
@@ -57,7 +58,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await h.reset();
-});
+}, NEUROBAGEL_RESET_BUDGET_MS);
 afterEach(() => {
   globalThis.fetch = realFetch;
   console.error = quiet.error;
@@ -907,19 +908,25 @@ describe("the reconcile cron wrapper", () => {
     expect(h.standin.log).toEqual([]);
   });
 
-  test("an unset or misspelled ENVIRONMENT is production, and runs", async () => {
-    seedSynthetic(h, "nm000995");
-    for (const environment of [undefined, "prod", ""] as const) {
-      await h.reset();
+  test(
+    "an unset or misspelled ENVIRONMENT is production, and runs",
+    async () => {
       seedSynthetic(h, "nm000995");
-      const rerouted = routeS3ToStandin();
-      const result = await runNeurobagelReconcileCron(h.env({ ENVIRONMENT: environment as never }));
-      expect(result?.status).toBe("ok");
-      // "ok" holds even when the manifest HEAD fails, so prove the read reached the stand-in.
-      expect(rerouted.length, String(environment)).toBeGreaterThan(0);
-      globalThis.fetch = realFetch;
-    }
-  });
+      for (const environment of [undefined, "prod", ""] as const) {
+        await h.reset();
+        seedSynthetic(h, "nm000995");
+        const rerouted = routeS3ToStandin();
+        const result = await runNeurobagelReconcileCron(
+          h.env({ ENVIRONMENT: environment as never }),
+        );
+        expect(result?.status).toBe("ok");
+        // "ok" holds even when the manifest HEAD fails, so prove the read reached the stand-in.
+        expect(rerouted.length, String(environment)).toBeGreaterThan(0);
+        globalThis.fetch = realFetch;
+      }
+    },
+    NEUROBAGEL_RESET_BUDGET_MS,
+  );
 
   test("in production it reconciles, bounded and in order, and an exemplar is never federated", async () => {
     for (const id of ["nm000995", "nm000996", "nm000997"]) seedSynthetic(h, id);
