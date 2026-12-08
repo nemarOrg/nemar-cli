@@ -59,7 +59,7 @@ afterEach(() => {
   cacheStorage.caches = originalCaches;
 });
 
-async function getFile(version = VERSION, path = FIRST_FILE) {
+async function getData(version = VERSION, path = FIRST_FILE) {
   const env = {
     DB: db.d1 as unknown as D1Database,
     ENVIRONMENT: "test",
@@ -79,7 +79,7 @@ async function getFile(version = VERSION, path = FIRST_FILE) {
   } as ExecutionContext;
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
   const request = new Request(`http://${HOST}/${DATASET}/${version}/${encodedPath}`, {
-    headers: { "CF-Connecting-IP": "192.0.2.1" },
+    headers: { Accept: "text/html", "CF-Connecting-IP": "192.0.2.1" },
   });
   const result = await countD1(() => backend.fetch(request, env, ctx));
   await Promise.all(deferred);
@@ -92,14 +92,26 @@ test.each([
   ["another file GET in the same pinned version", 1, VERSION, OTHER_FILE, true],
   ["latest file GET", 2, "latest", FIRST_FILE, false],
 ] as const)("%s has a D1 statement count of %i", async (_name, expected, version, path, warm) => {
-  if (warm) expect((await getFile()).value.status).toBe(302);
-  const { value, statements } = await getFile(version, path);
+  if (warm) expect((await getData()).value.status).toBe(302);
+  const { value, statements } = await getData(version, path);
   expect(value.status).toBe(302);
   expect(statements).toBe(expected);
 });
 
+test.each([
+  ["pinned HTML directory GET", 2, VERSION, "stimuli/task-N170/cars scrambled/", 200],
+  ["latest HTML directory GET", 3, "latest", "stimuli/task-N170/cars scrambled/", 200],
+  ["pinned missing-path GET", 2, VERSION, "missing-file.txt", 404],
+  ["latest missing-path GET", 3, "latest", "missing-file.txt", 404],
+] as const)("%s has a D1 statement count of %i", async (_name, expected, version, path, status) => {
+  const { value, statements } = await getData(version, path);
+  expect(value.status).toBe(status);
+  expect(value.headers.get("Content-Type")).toStartWith("text/html");
+  expect(statements).toBe(expected);
+});
+
 test("the next file GET refuses a dataset flipped private with a warm manifest", async () => {
-  expect((await getFile()).value.status).toBe(302);
+  expect((await getData()).value.status).toBe(302);
   await db.d1
     .prepare("UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?")
     .bind(DATASET)
@@ -107,7 +119,7 @@ test("the next file GET refuses a dataset flipped private with a warm manifest",
   try {
     // The data plane streams a manifest and revalidates its edge copy: the
     // visibility read runs on every request, ahead of the warm manifest.
-    const { value } = await getFile();
+    const { value } = await getData();
     expect(value.status).toBe(404);
   } finally {
     await db.d1
