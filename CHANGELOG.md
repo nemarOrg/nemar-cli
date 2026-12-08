@@ -94,7 +94,7 @@ The 302 to S3 is unchanged: the redirected answer's exposed headers come from th
 Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
 
 **Deploy note for the accounts and access epic.**
-Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0190.
+Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0187 or 0190.
 Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.
 Neither is in `DEV_CRON_ALLOWLIST`, each refuses outside exact production on its own, and each has a heartbeat registry entry; no new binding, secret or var.
 The website's claim page (`/auth/orcid/claim`) must be on production before this release, because the ORCID callback redirects to it, and the website's copy must carry the new `collaborator.*` and `claim.*` keys and the reworded identity sentences.
