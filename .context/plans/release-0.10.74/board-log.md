@@ -46,3 +46,17 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:54-08:00 | K10 r2 delta: ready, 2 suggestions (migration CHECK, error wording); fix queued |
 | 2026-12-07T23:54-08:00 | R2 r2: 12 false positives gone; 2 important (capitalized technical pairs, initials) + 1 sugg; final fix queued |
 | 2026-12-07T23:55-08:00 | R1 r1: 2 critical (2,000 serial reads on long EDF+, false positives in a direct kind); rulings recorded; R1f queued |
+| 2026-12-07T23:56-08:00 | K2 fixes verified at 71571bc6 (4 files, 31 pass, maxAge mutation fails); awaiting CI. R1 fix pass dispatched. |
+| 2026-12-07T23:58-08:00 | K7 fix pass pushed a7a155b2 (11 findings, 551 pass); r2 delta review running. R2 round-2 fix dispatched. |
+| 2026-12-08T00:00-08:00 | K3 PR #3008 d2115868: 26 test files only, 573 pass guarded; r1 review running. K10 r2 fixes dispatched. K2 CI 10 pending. |
+| 2026-12-08T00:00-08:00 | K7 r2 delta: ready (5 reverts each fail). CI pending on #3003 and #3004. Scratch copy k7r2 left (rm denied; not retried). |
+| 2026-12-08T00:01-08:00 | K3 r1 ready + 1 sugg; fix queued |
+| 2026-12-08T00:04-08:00 | R2 final fixes 6fd8bc7d verified (4 files, 220 pass, fixtures unchanged); merge on green. K3 fix dispatched. |
+| 2026-12-08T00:05-08:00 | R3 fixes fbabaf05: big_raw.fif 3 reads 137 KB complete (was partial); r2 delta review running. K6 dispatched. |
+| 2026-12-08T00:06-08:00 | K10 r2 fixes 42b15f08 verified (migration CHECK + error wording, 109 pass); merge on green. K4 dispatched. |
+| 2026-12-08T00:07-08:00 | K3 fix dab63ad8 verified. K7 CI shard 1 failed from the diff (old test pins Retry-After on serving_index_deferred); fix attempt 1 dispatched. |
+| 2026-12-08T00:08-08:00 | R3 r2: tag cap counts skipped buffers (>5.5 h raws partial); 3 test/doc gaps; final fix queued |
+| 2026-12-08T00:09-08:00 | R1 fixes 6049adae: 3 reads but 8.4 MB for 509/3600 records on long EDF+; r2 review asked to weigh cost and recommend a rule. R3 round-2 fix dispatched. |
+| 2026-12-08T00:09-08:00 | K6 PR #3009 23e91bb5 verified (2 files, 6 pass); r1 review running. H2 dispatched. |
+| 2026-12-08T00:09-08:00 | budget reset (daily): Agents today was 40 |
+| 2026-12-08T00:09-08:00 | Daily budget reset at the first tick of 2026-12-08 (00:09); 12-07 ended at 40/40. The K6 review and H2 dispatch launched at 00:08 were charged to 12-08 (2). |
