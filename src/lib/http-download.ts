@@ -204,11 +204,12 @@ export async function getDocument<T>(
  * when it is there (and ignored when the body is not JSON, which is what a
  * proxy error page is).
  *
- * A 413 is `manifest.json` declining a version with more files than it lists
- * in one response (nemarOrg/nemar-cli#1502; nm000281 among them). It is not a
- * dead end: {@link fetchManifest} reads the version's full file list
- * (`files.json.gz`, #1506) instead, so the sentence says that, with the
- * data plane's own reason.
+ * A 503 is the data plane saying it cannot answer for now ("A transient backend
+ * condition answers 503 with Retry-After"): its `error` is only "Service
+ * Unavailable", so the sentence carries its `message` instead, and says how
+ * long to wait from `Retry-After`. A 413 needs no sentence of its own: the
+ * callers that can get one, {@link fetchManifest} and {@link fetchFullManifest},
+ * answer it themselves.
  */
 async function refusalSentence(response: Response, what: string): Promise<string> {
   let body: Record<string, unknown> = {};
@@ -218,16 +219,27 @@ async function refusalSentence(response: Response, what: string): Promise<string
   } catch {
     // Not JSON: the status alone is all there is to say.
   }
-  const detail = typeof body.error === "string" ? body.error : null;
-  if (response.status === 413) {
-    return [
-      `${what} was refused (HTTP 413): ${detail ?? "it lists more files than the data service sends in one response."}`,
-      "A plain-HTTP download reads this version's full file list (files.json.gz) instead.",
-    ].join(" ");
-  }
-  return detail
+  const error = typeof body.error === "string" ? body.error : null;
+  const message = typeof body.message === "string" ? body.message : null;
+  const detail = response.status === 503 ? (message ?? error) : error;
+  const sentence = detail
     ? `${what} could not be read (HTTP ${response.status}): ${detail}`
     : `${what} could not be read (HTTP ${response.status}).`;
+  const retryAfter = response.status === 503 ? retryAfterSeconds(response, body) : null;
+  return retryAfter === null
+    ? sentence
+    : `${sentence} The data service asks to retry after ${retryAfter} seconds.`;
+}
+
+/**
+ * A 503's wait in seconds: the `Retry-After` header when it is a whole number of seconds, else the
+ * body's `retry_after`; null when neither says (an HTTP-date `Retry-After` is not read).
+ */
+function retryAfterSeconds(response: Response, body: Record<string, unknown>): number | null {
+  const header = response.headers.get("Retry-After")?.trim();
+  if (header && /^\d+$/.test(header)) return Number(header);
+  const field = body.retry_after;
+  return typeof field === "number" && Number.isInteger(field) && field >= 0 ? field : null;
 }
 
 /** Published versions of a dataset, newest first, as the data plane sees them. */
@@ -315,8 +327,8 @@ export async function fetchFullManifest(
         `${datasetId} ${version} lists more files than manifest.json sends in one response. Its full file list (files.json.gz) is how an HTTP download reads such a version, and this data service does not serve it (it may predate the route, or the version is no longer public). Install git-annex and run the download again without --http, which fetches any version.`,
     );
   } catch (err) {
-    // A 413 here is not one this path can step around: the sentence getDocument wrote for it
-    // points at the full list, which is the step that just failed.
+    // A 413 here is not one this path can step around: the full list is the step that just
+    // failed, so the sentence names the one way left.
     if (err instanceof ManifestOverBoundError) {
       throw new DataPlaneUnavailableError(
         `${what} was refused (HTTP 413). Install git-annex and run the download again without --http, which fetches any version.`,

@@ -194,13 +194,15 @@ describe("dataset download --http over the manifest bound", () => {
   );
 
   test(
-    "a full list the service cannot read now is reported with its status, and nothing is fetched",
+    "a full list the service cannot read now is reported with its message and wait, and nothing is fetched",
     async () => {
       listAnswer = 503;
       const out = join(work, "list-503");
       const run = await cli.run(["dataset", "download", ID, "--http", "-o", out]);
       expect(run.exitCode).not.toBe(0);
-      expect(`${run.stdout}${run.stderr}`).toContain("HTTP 503");
+      const said = `${run.stdout}${run.stderr}`;
+      expect(said).toContain("HTTP 503): Try again shortly.");
+      expect(said).toContain("The data service asks to retry after 30 seconds.");
       expect(fileRequests()).toEqual([]);
     },
     TIMEOUT_MS,

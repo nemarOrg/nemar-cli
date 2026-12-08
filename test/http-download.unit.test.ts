@@ -511,8 +511,8 @@ describe("output directory identity", () => {
 
 // The real data plane's refusal, read by the real CLI reader: the backend's
 // `dataRoutes` over a real D1 and a local S3 stand-in serve a manifest over
-// the manifest.json bound (#1502), and `getDocument` has to turn the 413 into
-// a sentence that says what to do, not "could not be read (HTTP 413)".
+// the manifest.json bound (#1502), and `getDocument` has to tell the 413 apart
+// (its callers answer it) and carry the data plane's own reason for any refusal.
 describe("a refusal from the data plane reaches the user with its reason", () => {
   let s3: S3ManifestStandin;
   let plane: Server;
@@ -579,6 +579,17 @@ describe("a refusal from the data plane reaches the user with its reason", () =>
         if (new URL(req.url).pathname === "/gz-raw") {
           return new Response(gz, { headers: { "Content-Type": "application/octet-stream" } });
         }
+        if (new URL(req.url).pathname === "/unavailable") {
+          // The data plane's own 503 ("A transient backend condition answers 503 with Retry-After").
+          return Response.json(
+            {
+              error: "Service Unavailable",
+              message: "The version's file list could not be read from storage. Try again shortly.",
+              retry_after: 30,
+            },
+            { status: 503, headers: { "Retry-After": "30", "Cache-Control": "no-store" } },
+          );
+        }
         if (new URL(req.url).pathname === "/json-error") {
           return Response.json({ error: "Upstream content host unavailable" }, { status: 503 });
         }
@@ -608,7 +619,6 @@ describe("a refusal from the data plane reaches the user with its reason", () =>
     const message = (error as Error).message;
     expect(message).toContain("HTTP 413");
     expect(message).toContain(`more than ${MAX_MANIFEST_JSON_ENTRIES} files`);
-    expect(message).toContain("reads this version's full file list (files.json.gz) instead");
     expect(message).not.toContain("install git-annex");
     expect(message).toContain(`${base}/nm000281/v1.0.3/files.json.gz`);
     expect(message).toContain(listing);
@@ -632,6 +642,12 @@ describe("a refusal from the data plane reaches the user with its reason", () =>
   test("another refusal with a JSON reason carries the reason", async () => {
     await expect(read(`${plainBase}/json-error`)).rejects.toThrow(
       "Manifest for nm000281 v1.0.3 could not be read (HTTP 503): Upstream content host unavailable",
+    );
+  });
+
+  test("a 503 carries the data plane's message and how long to wait", async () => {
+    await expect(read(`${plainBase}/unavailable`)).rejects.toThrow(
+      "Manifest for nm000281 v1.0.3 could not be read (HTTP 503): The version's file list could not be read from storage. Try again shortly. The data service asks to retry after 30 seconds.",
     );
   });
 
