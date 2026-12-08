@@ -298,13 +298,16 @@ export async function headStoredList(
   };
 }
 
-/** Store a built list with the metadata that dates it. Throws when S3 does not accept it. */
+/**
+ * Store a built list with the metadata that dates it. Returns the status S3 answered; throws when
+ * the request could not be made or sent (a network fault).
+ */
 export async function putStoredList(
   s3: PresignedUrlOptions,
   key: string,
   body: Uint8Array,
   meta: { sourceEtag: string; dataOrigin: string },
-): Promise<void> {
+): Promise<number> {
   const origin = (s3.endpointUrl ?? `https://${s3.bucket}.s3.${s3.region}.amazonaws.com`).replace(
     /\/+$/,
     "",
@@ -324,20 +327,26 @@ export async function putStoredList(
   });
   const res = await fetch(signed);
   await res.body?.cancel().catch(() => {});
-  if (!res.ok) throw new Error(`PUT of the file list answered HTTP ${res.status}`);
+  return res.status;
 }
 
 /** What {@link ensureFullList} found. */
 export type EnsureOutcome =
   /** The stored list is current, or was just built and stored. */
   | { kind: "ready"; key: string; built: boolean }
-  /** No manifest for this version, or one that is not a manifest (logged). */
+  /** No manifest for this version: S3 reports it missing. */
   | { kind: "absent" }
-  /** S3 could not say, or would not store: a transient condition. */
+  /** S3 could not say: a HEAD or manifest read that failed or broke off. A transient condition. */
   | { kind: "unavailable"; detail: string }
   /**
+   * The list was built and S3 did not store it. `status` is what S3 answered, null when the PUT
+   * could not be sent at all: a 5xx or null is transient, any other status a refusal.
+   */
+  | { kind: "store_failed"; status: number | null; detail: string }
+  /**
    * The manifest cannot be listed: its keys do not strictly ascend (so a path could be listed
-   * twice), or an entry is not one the entry builder accepts. Refused, never served partial.
+   * twice), an entry is not one the entry builder accepts, or the document is not a manifest.
+   * Refused, never served partial, and never reported as a version that is not published.
    */
   | { kind: "refused"; reason: string };
 
@@ -407,7 +416,7 @@ export async function ensureFullList(args: {
   const response = fetched.response;
   const sourceEtag = response.headers.get("ETag") ?? "";
   const body = response.body;
-  if (body === null) return { kind: "absent" };
+  if (body === null) return { kind: "refused", reason: "the manifest answered with no body" };
   const flightKey = `${datasetId}\n${toVersionTag(version)}\n${sourceEtag}\n${dataOrigin}`;
   let mine = false;
   const outcome = await sharedBuild(flightKey, async () => {
@@ -425,16 +434,21 @@ export async function ensureFullList(args: {
     if (result.kind === "bad_entry") {
       return { kind: "refused", reason: `its entry ${result.at} is unusable: ${result.message}` };
     }
-    if (result.kind !== "built") {
-      console.error(
-        `[data] files.json.gz: the manifest did not scan (${result.kind}) dataset=${datasetId} version=${version}`,
-      );
-      return { kind: "absent" };
+    if (result.kind === "malformed") {
+      return { kind: "refused", reason: `the manifest is not valid JSON: ${result.message}` };
     }
+    if (result.kind === "no_files") {
+      return { kind: "refused", reason: "the manifest has no usable files member" };
+    }
+    let status: number;
     try {
-      await putStoredList(s3, key, result.body, { sourceEtag, dataOrigin });
+      status = await putStoredList(s3, key, result.body, { sourceEtag, dataOrigin });
     } catch (err) {
-      return { kind: "unavailable", detail: err instanceof Error ? err.message : String(err) };
+      const detail = err instanceof Error ? err.message : String(err);
+      return { kind: "store_failed", status: null, detail };
+    }
+    if (status < 200 || status > 299) {
+      return { kind: "store_failed", status, detail: `S3 answered the PUT with HTTP ${status}` };
     }
     console.log(
       `[data] files.json.gz built dataset=${datasetId} version=${version} entries=${result.entries} gzip_bytes=${result.body.byteLength}`,

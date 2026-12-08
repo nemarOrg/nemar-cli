@@ -1788,6 +1788,49 @@ dataRoutes.get("/:datasetId/:version/manifest.json", (c) => {
  * manifest's 503 with `Retry-After` ("A transient backend condition answers 503 with
  * Retry-After"), never a 404 a client would treat as final.
  */
+/** A 500 for a full list that cannot be served, with its reason for `recordServerErrors`. */
+function fullListError(
+  message: string,
+  datasetId: string,
+  version: string,
+  reason: "full-list-refused" | "full-list-store-refused",
+): Response {
+  return withErrorReason(
+    new Response(JSON.stringify({ error: message, dataset_id: datasetId, version }), {
+      status: 500,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    }),
+    reason,
+  );
+}
+
+/**
+ * The 503 for a full list S3 could not store for now (a 5xx or a network fault), shaped like
+ * {@link manifestUnavailable} but with its own sentence and reason, `full-list-store-failed`:
+ * the manifest was read, so this is not an unreadable manifest.
+ */
+function fullListStoreFailed(): Response {
+  const retryAfter = MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS;
+  return withErrorReason(
+    new Response(
+      JSON.stringify({
+        error: "Service Unavailable",
+        message: "The version's file list could not be stored. Try again shortly.",
+        retry_after: retryAfter,
+      }),
+      {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "Retry-After": String(retryAfter),
+        },
+      },
+    ),
+    "full-list-store-failed",
+  );
+}
+
 async function fullManifestHandler(
   env: Bindings,
   datasetId: string,
@@ -1814,20 +1857,29 @@ async function fullManifestHandler(
     return manifestUnavailable();
   }
   if (outcome.kind === "absent") return notFound("Version not published", undefined, true);
+  if (outcome.kind === "store_failed") {
+    console.error(
+      `[data] files.json.gz not stored dataset=${datasetId} version=${resolved.version}: ${outcome.detail}`,
+    );
+    // A 5xx or a fault on the way is S3 being unable for now; any other answer is a refusal
+    // (a permission or a request S3 will not take) that a retry will not change.
+    if (outcome.status === null || outcome.status >= 500) return fullListStoreFailed();
+    return fullListError(
+      "This version's file list was built but could not be stored.",
+      datasetId,
+      resolved.version,
+      "full-list-store-refused",
+    );
+  }
   if (outcome.kind === "refused") {
     console.error(
       `[data] files.json.gz refused dataset=${datasetId} version=${resolved.version}: ${outcome.reason}`,
     );
-    return new Response(
-      JSON.stringify({
-        error: "This version's file list cannot be built from its manifest.",
-        dataset_id: datasetId,
-        version: resolved.version,
-      }),
-      {
-        status: 500,
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-      },
+    return fullListError(
+      "This version's file list cannot be built from its manifest.",
+      datasetId,
+      resolved.version,
+      "full-list-refused",
     );
   }
   if (outcome.built) reportChecksumTally(datasetId, resolved.version, tally);

@@ -15,6 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import worker from "../src/index";
+import { __resetServerErrorCapForTests } from "../src/middleware/server-errors";
 import { MAX_MANIFEST_JSON_ENTRIES } from "../src/routes/data";
 import { FULL_MANIFEST_FORMAT, fullListBuildsInFlight } from "../src/services/full-manifest";
 import { resetManifestAnswerMemo } from "../src/services/manifest-source";
@@ -79,6 +80,8 @@ const ctx = {
 let s3: S3ManifestStandin;
 let db: Database;
 let bigEtag: string;
+/** The failures `recordServerErrors` wrote, through the Analytics Engine binding. */
+let points: AnalyticsEngineDataPoint[] = [];
 
 beforeAll(() => {
   s3 = startS3ManifestStandin();
@@ -119,8 +122,15 @@ beforeEach(() => {
   s3.setFixedStatus(BIG_MANIFEST, null);
   s3.setFixedStatus(BIG_LIST, null);
   s3.log.length = 0;
+  points = [];
+  __resetServerErrorCapForTests();
   resetManifestAnswerMemo();
 });
+
+/** Each recorded failure as [status, reason]. */
+function recorded(): [unknown, unknown][] {
+  return points.map((pt) => [pt.doubles?.[0], pt.blobs?.[6]]);
+}
 
 function env(): Bindings {
   return {
@@ -132,6 +142,11 @@ function env(): Bindings {
     AWS_REGION: "us-east-2",
     AWS_ACCESS_KEY_ID: "AKIATEST",
     AWS_SECRET_ACCESS_KEY: "secret",
+    ANALYTICS_ERRORS: {
+      writeDataPoint: (point?: AnalyticsEngineDataPoint) => {
+        if (point) points.push(point);
+      },
+    } as AnalyticsEngineDataset,
   } as Bindings;
 }
 
@@ -293,6 +308,7 @@ describe("files.json.gz refuses what it cannot list", () => {
       expect(res.headers.get("Cache-Control")).toBe("no-store");
       expect(((await res.json()) as { error: string }).error).toContain("cannot be built");
       expect(putsOf(`/${UNSORTED}/version/v1.0.0-files.json.gz`)).toBe(0);
+      expect(recorded()).toEqual([[500, "full-list-refused"]]);
     },
     TIMEOUT_MS,
   );
@@ -306,6 +322,16 @@ describe("files.json.gz refuses what it cannot list", () => {
     expect(putsOf(BIG_LIST)).toBe(0);
     // The route looked for its stored list first, then asked for the manifest.
     expect(s3.log.filter((r) => r.path === BIG_LIST).map((r) => r.method)).toEqual(["HEAD"]);
+    expect(recorded()).toEqual([[503, "s3-manifest-unavailable"]]);
+  });
+
+  test("a manifest that is not JSON is a server fault, not an unpublished version", async () => {
+    s3.put(`/${UNSORTED}/version/v1.0.0.json`, '{"files": {"a": ');
+    const res = await call(`${DATA_ORIGIN}/${UNSORTED}/v1.0.0/files.json.gz`);
+    expect(res.status).toBe(500);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.text()).not.toContain("Version not published");
+    expect(recorded()).toEqual([[500, "full-list-refused"]]);
   });
 
   test("a stored list S3 cannot HEAD answers 503 with Retry-After", async () => {
@@ -315,12 +341,33 @@ describe("files.json.gz refuses what it cannot list", () => {
     expect(res.headers.get("Retry-After")).toBe("30");
   });
 
-  test("a list S3 will not store answers 503 with Retry-After", async () => {
+  test("a list S3 cannot store for now answers 503 with Retry-After, under its own reason", async () => {
     s3.setFixedStatus(SMALL_LIST, 500, "PUT");
-    const res = await call(`${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`);
-    expect(res.status).toBe(503);
-    expect(res.headers.get("Retry-After")).toBe("30");
-    s3.setFixedStatus(SMALL_LIST, null);
+    try {
+      const res = await call(`${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`);
+      expect(res.status).toBe(503);
+      expect(res.headers.get("Retry-After")).toBe("30");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      const body = (await res.json()) as { message: string };
+      expect(body.message).toBe("The version's file list could not be stored. Try again shortly.");
+      expect(recorded()).toEqual([[503, "full-list-store-failed"]]);
+    } finally {
+      s3.setFixedStatus(SMALL_LIST, null);
+    }
+  });
+
+  test("a list S3 refuses to store answers 500, not a retry", async () => {
+    s3.setFixedStatus(SMALL_LIST, 403, "PUT");
+    try {
+      const res = await call(`${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`);
+      expect(res.status).toBe(500);
+      expect(res.headers.get("Retry-After")).toBeNull();
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(((await res.json()) as { error: string }).error).toContain("could not be stored");
+      expect(recorded()).toEqual([[500, "full-list-store-refused"]]);
+    } finally {
+      s3.setFixedStatus(SMALL_LIST, null);
+    }
   });
 
   test("a private dataset is not listed, and nothing is read or stored", async () => {
