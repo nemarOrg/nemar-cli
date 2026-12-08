@@ -22,6 +22,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:55-08:00 | Diagnosis (same defect twice, R1 and R3): reader cards lacked a long-recording read-cost acceptance. Every later reader card (R5) must assert reads and bytes on a long file | lead |  |
 | 2026-12-08T00:17-08:00 | WEB display: panel and badge only when keys_missing > 0; floor the percent, never 100% while keys are missing | lead |  |
 | 2026-12-08T00:24-08:00 | docs-anchors test reads docs main: new screen kinds need a nemarOrg/docs PR merged first; lead merges it for the owner (authorization of 2026-12-04) | lead |  |
+| 2026-12-08T00:24-08:00 | R1 read rule kept (bridge <=64 KiB, <=64 reads): per round trip 8-40x coverage; 8 MiB equals the existing per-file maxBytes | lead |  |
 
 ## Log
 
@@ -70,3 +71,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T00:20-08:00 | H2 r1: private run links/paths would print in the public tracking issue; fix dispatched. Prod secret names checked (names only): GITHUB_APP_INSTALLATION_ID_NEMAR_ORG is set; Actions:read on nemar-db-backup shows on first check run. |
 | 2026-12-08T00:23-08:00 | R2 #3002 merged 28f4006f; K3 #3008 merged 8b66fbce. K4 PR #3010 (integration-dev spread 1:59 measured, was 6-10 min); r1 review running. |
 | 2026-12-08T00:24-08:00 | R1 CI: docs-anchors fails (kind-edf-annotation-name, note-annotations-partially-read missing on docs main). Not a code defect; DOCS step added, R3 will need it too. |
+| 2026-12-08T00:24-08:00 | R1 r2: keep read rule; 1 imp (preflight note untested) 2 sugg (button global neutral, note copy); final fix dispatched. DOCS card written. |
