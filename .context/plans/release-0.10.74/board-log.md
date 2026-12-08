@@ -18,6 +18,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:34-08:00 | K10 r1 rulings: published-figure table written at release, content_recovery_reports as second source, no code backfill (owner step), present whenever measured, keys_total added, no fail-open catch | lead |  |
 | 2026-12-07T23:45-08:00 | O6: #2720 split into #2720 defacing and #3001 all OpenNeuro, both 0.10.80 | owner |  |
 | 2026-12-07T23:49-08:00 | R3 critical: chain walk reads every data-buffer page. Ruling: predict uniform data runs and verify with <=2 page reads, binary-search back-off; directory must tile the file; new fif-annotation-name kind; reader version 2; 1 MiB annotation bound | lead |  |
+| 2026-12-07T23:55-08:00 | R1: annotation ranges planned (gap <=64 KiB bridged, <=64 reads); unread remainder is a non-blocking coverage note, not person-field-unread (no worse than before, when annotations were unread); new review kind edf-annotation-name with personNameIn | lead |  |
+| 2026-12-07T23:55-08:00 | Diagnosis (same defect twice, R1 and R3): reader cards lacked a long-recording read-cost acceptance. Every later reader card (R5) must assert reads and bytes on a long file | lead |  |
 
 ## Log
 
@@ -40,3 +42,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T23:49-08:00 | R3 r1: critical regression on real MNE raws (partial after 8 MiB); lead ruling recorded; R3f queued ahead of K2f |
 | 2026-12-07T23:52-08:00 | R1 PR #3006 6ed43903 opened (exact-range read added); r1 review running. Flaky concurrency test seen twice -> #3007 filed. R3 fix dispatched. K10 fix pass pushed 99c69dea (migration 0194, 16 mutations); r2 delta review running. K2f queued. |
 | 2026-12-07T23:52-08:00 | Tick 23:52: 4 Codex fix passes live (K7, R2, R3, K2); reviews running on R1 r1 and K10 r2; K3, K4, K6, H2 wait for slots; disk 21 GiB free |
+| 2026-12-07T23:53-08:00 | R2 fix pass pushed 60286620 (14 mutations, fixtures unchanged); r2 delta review running. K3 dispatched. |
+| 2026-12-07T23:54-08:00 | K10 r2 delta: ready, 2 suggestions (migration CHECK, error wording); fix queued |
+| 2026-12-07T23:54-08:00 | R2 r2: 12 false positives gone; 2 important (capitalized technical pairs, initials) + 1 sugg; final fix queued |
+| 2026-12-07T23:55-08:00 | R1 r1: 2 critical (2,000 serial reads on long EDF+, false positives in a direct kind); rulings recorded; R1f queued |
