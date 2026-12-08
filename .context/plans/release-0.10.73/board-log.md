@@ -21,6 +21,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:22-08:00 | M1: an absent manifest (404, or 403 after signed retry) is a stable answer and takes the edge policy; pipeline-degraded is no-store like page-bundle complete=false; the 300 s private-switch window is ADR 0066's, accepted | lead |  |
 | 2026-12-07T17:00-08:00 | T3: E1 merged on dev (a360a9f04) satisfies its dependency; the epic takes dev at GATE | lead |  |
 | 2026-12-07T17:10-08:00 | D5 r1: accept conditional-GET freshness and route path; HEAD build not adopted; build runs under waitUntil with a join deadline; PUT 5xx=503 full-list-store-failed, 4xx=500 full-list-store-refused; unordered/bad=500 full-list-refused | lead |  |
+| 2026-12-07T18:15-08:00 | GATE: #520 Fixes stands (narrowed to the cache header in its 2026-12-07 comment); #2839 becomes Refs and closes by hand when docs#173 merges; all Fixes close by hand at release (dev is not default) | lead |  |
 
 ## Log
 
@@ -96,3 +97,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T18:03-08:00 | DOC docs#173 green at 2600363; left open to merge with the release |
 | 2026-12-07T18:06-08:00 | T3 #2988 merged on 21 green |
 | 2026-12-07T18:06-08:00 | Dispatched GATE (Opus high): merge dev, gates, epic-to-dev PR; manager runs the seam review |
+| 2026-12-07T18:15-08:00 | GATE #2992 b687d8f59 open (dev merged clean, 975 targeted tests pass); seam review started |

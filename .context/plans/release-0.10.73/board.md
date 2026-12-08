@@ -72,7 +72,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E1 | [Land PR 2772 dev mail fence 1280](cards/E1.md) | - | implement | none | claude-worker | done | - | 2772 | r1 code+errors+comments, tests: 0 crit/imp, 6 suggestions fixed (3e9eefb3c); no r2 (small fixes) | 2026-12-07T14:15 | 2h | - |
 | DOC | [Docs PR 2839 and behavior changes](cards/DOC.md) | - | implement | none | claude-worker | done | D2,D3,D4,D5,M1 | docs#173 | r1 comments+code: 1 Important + 8 suggestions fixed (2600363); merges with the release | 2026-12-07T18:00 | 3h | docs#173 open, green at 2600363; merges with the release |
 | T3 | [Lifecycle helper, remaining suites 2859](cards/T3.md) | - | simple | none | claude-worker | done | T2,E1 | 2988 | r1 panel: 2 Important + 9 suggestions fixed, renames not adopted, #2990 filed; r2 delta: 2 suggestions fixed (5082f095d) | 2026-12-07T16:40 | 5h | after T2 and E1 |
-| GATE | [Seam review, epic to dev](cards/GATE.md) | - | hard | none | claude-worker | active | D1,D2,D3,D4,D5,M1,P1,T1,T2,T3,DOC | - | - | 2026-12-07T18:40 | 4h | lead merges |
+| GATE | [Seam review, epic to dev](cards/GATE.md) | - | hard | none | claude-worker | review | D1,D2,D3,D4,D5,M1,P1,T1,T2,T3,DOC | 2992 | - | 2026-12-07T18:40 | 4h | lead merges |
 
 ## Questions
 
