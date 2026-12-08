@@ -7,10 +7,10 @@
  * and `Cache-Control: no-store` ("A transient backend condition answers 503 with Retry-After"),
  * recorded as `s3-manifest-unavailable` under a cap of its own.
  *
- * A 403 that survives the signed retry still answers 404 "Version not published": the Worker's
- * credentials lack `s3:ListBucket`, so the production bucket answers a MISSING key with 403, and
- * reading that as unavailable would make every missing manifest a permanent 503. The stand-in's
- * `setMissingKeyStatus(403)` reproduces that bucket.
+ * A 403 that survives the signed retry still answers 404 "Version not published" in this release.
+ * The Worker's IAM user holds `s3:ListBucket` (read-only check, 2026-12-07), so production answers a
+ * missing key with 404 and a surviving 403 is a refusal; changing how it reads is #2993. The stand-in's
+ * `setMissingKeyStatus(403)` models a bucket without the grant, which pins the current behavior.
  *
  * `metadata.json` keeps serving without its digest (ADR 0005, availability is reported, never a
  * precondition for serving) but is not cacheable while the digest is missing because S3 could not

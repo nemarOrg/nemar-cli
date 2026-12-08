@@ -41,9 +41,10 @@
  *    `afterBytes` bytes and then wait, until the returned release is called
  *    (a manifest that stops arriving mid-read, #1506);
  *  - `setMissingKeyStatus(403)` answers a key with no object 403
- *    AccessDenied, signed or not, instead of 404 NoSuchKey. That is what the
- *    production bucket does for the Worker, whose credentials lack
- *    `s3:ListBucket` (ADR 0141, item 3); the default stays 404.
+ *    AccessDenied, signed or not, instead of 404 NoSuchKey, as S3 does for a
+ *    caller without `s3:ListBucket`. The production Worker holds that grant
+ *    (read-only check, 2026-12-07), so this models a refusal path, not
+ *    production's answer for a missing key (#2993); the default stays 404.
  *
  * Every request is logged with the headers that matter, so a test asserts
  * on what was actually sent and answered rather than on what the code under

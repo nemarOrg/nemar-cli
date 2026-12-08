@@ -48,7 +48,7 @@ The 503 carries `Retry-After: 30`, `Cache-Control: no-store` and the JSON body `
 It covers an S3 5xx (a 500, or a 503 SlowDown), a network error, and a 403 whose signed retry could not be made (missing or unusable Worker credentials).
 A client may repeat the request after `Retry-After`; it should not report the version as missing.
 A 404 "Version not published" still answers a manifest S3 reports missing, a 403 that survives the signed retry, and a manifest with no usable file list.
-The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBucket`, so S3 answers a missing key with 403; it can mean "unavailable" only once a prefix-limited list is granted.
+The Worker's IAM user holds `s3:ListBucket` on the bucket (read-only check, 2026-12-07), so a signed request for a missing key answers 404; a 403 that survives the signed retry is a refusal, which this release still reads as absent (#2993).
 `/<id>/metadata.json` still answers 200 without its BIDS index when the latest manifest cannot be read (ADR 0005), but now with `Cache-Control: no-store` in place of `public, max-age=60`, so the degraded document is not cached.
 A whole `/<id>/metadata.json` answer now sends `Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=86400`, the policy `/<id>/page-bundle.json` sends for a complete bundle (#520); a degraded one (the manifest unreadable, or the pipeline namespaces left out) sends `no-store`.
 The tombstone hint (`last_seen_version` on a file 404) and the "removed since" footer of a directory page still leave themselves out without an error when an older manifest cannot be read.

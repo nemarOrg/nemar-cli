@@ -242,8 +242,8 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
  *
  * The answer is three-way ({@link ManifestQueryResult}, #1507): `ok`,
  * `absent` when the manifest reads as absent (a 404, or a 403 that survives
- * the signed retry, which is how S3 answers a missing key without
- * s3:ListBucket; or a document with no usable `files`, logged the way it
+ * the signed retry, a refusal this release still reads as absent, #2993;
+ * or a document with no usable `files`, logged the way it
  * always was), and `unavailable` when S3 could not say: a 5xx, a network
  * error, or a signed retry that could not be made. The primary answers (manifest.json,
  * a file, a directory, HEAD) turn `unavailable` into {@link manifestUnavailable}'s
@@ -339,8 +339,8 @@ async function queryManifest<T>(
  * happened:
  *
  * - `ok`: the manifest was read and `answer` is the query's answer.
- * - `absent`: S3 said 404, or a 403 survived the signed retry (how S3
- *   answers a missing key without s3:ListBucket; see
+ * - `absent`: S3 said 404, or a 403 survived the signed retry (a refusal,
+ *   since the Worker holds s3:ListBucket, still read as absent, #2993; see
  *   `ManifestUnavailableReason` in s3.ts), or the document had no usable
  *   `files` (logged). The route's answer is a 404 ("Version not published"
  *   for the primary answers).
