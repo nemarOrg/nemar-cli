@@ -71,3 +71,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:21-08:00 | D4 r1: 0 Critical, 0 Important, 10 suggestions (7 fix items after merging duplicates) sent back; Range preflight filed as #2987 (index.ts, out of scope) |
 | 2026-12-07T16:22-08:00 | T2 #2984 merged 0a009300e on 22 green; M1 #2986 1a4fa5657 verified (42 pass); review panel started |
 | 2026-12-07T16:23-08:00 | Dispatched T3 (Haiku max) from epic 0a009300e; M1 review started (single reviewer, four lenses) |
+| 2026-12-07T16:24-08:00 | D4 r1 fixes bd7c00477 verified (17 pass); CI watch |
+| 2026-12-07T16:25-08:00 | M1 r1: 0 Critical, 2 Important (shared constant with page-bundle, CHANGELOG public-contract line), 2 suggestions; sent back, scope widened to pageBundleHandler header + CHANGELOG |
