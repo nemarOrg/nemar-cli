@@ -66,3 +66,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:10-08:00 | D3 #2983 merged 4495e864d into epic on 22 green checks |
 | 2026-12-07T16:11-08:00 | Dispatched D4 (Opus medium) and M1 (Haiku max) from epic 4495e864d; both edit data.ts in separate regions |
 | 2026-12-07T16:12-08:00 | Tick 16:12: D4, M1 working; T2 CI 9 pass 11 pending on 222a7bedc |
+| 2026-12-07T16:16-08:00 | D4 #2985 75abb6659 verified (scope +timings row, 14 pass, revert 13 fail); review panel code+errors, tests+comments started |
