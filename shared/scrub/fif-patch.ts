@@ -17,8 +17,8 @@
  *   integer): set to 1 January of its own year, as ADR 0091 sets a date, so the year, and with it
  *   the age in years, is kept.
  *
- * Sex, hand, weight, height, the numeric id and the comment are never touched; nor is any
- * measurement date (a correction of published data never changes one, ADR 0091). A file with
+ * Sex, hand, weight, height, the numeric id and the comment are never touched by the scrub.
+ * Acquisition dates have a separate rule for new recordings. A file with
  * MNE-Python's anonymize marks fires no birthday, so its shifted birthday is left; a file whose
  * subject block fires nothing is left whole.
  *
@@ -28,17 +28,19 @@
  * header the walk read or inferred (both only from a hostile `next` chain).
  * A read the reader could not finish is reported as `incomplete`. The caller never vouches it clean.
  *
- * Nothing here prints or returns a value it found; the replacement bytes are the subject label
- * (which is the file's own path) or NUL bytes, and a year's first day.
+ * The original tag values stay in memory for planning and proof. The patchers do not log them.
  */
 
 import { type RangeSource, type ReaderIncompleteReason, cachedSource } from "../identifier-readers";
 import {
+  FIF_BOUNDS,
   FIF_READER_LIMITS,
+  type FifDateTag,
   type FifIdentifierTag,
   type FifRead,
   type FifScrubbedField,
   TAG_HEADER_BYTES,
+  fifMeasurementDay,
   fifString,
   locateFifIdentifiers,
   readFif,
@@ -46,6 +48,7 @@ import {
   readFifName,
   ruleText,
   scanFifHeader,
+  stampToIso,
 } from "../readers/fif";
 import { bidsSubjectLabel } from "../readers/snirf";
 
@@ -53,6 +56,17 @@ import { bidsSubjectLabel } from "../readers/snirf";
 export interface PatchRange {
   offset: number;
   bytes: Uint8Array;
+}
+
+export interface CheckedPatchRange extends PatchRange {
+  /** Original bytes at the same offset, checked before writing the replacement. */
+  original: Uint8Array;
+}
+
+interface FifDatePlan {
+  ranges: CheckedPatchRange[];
+  /** A date or its patch could not be verified. All acquisition dates are left. */
+  refused?: true;
 }
 
 /** Why a FIF file's identifiers cannot be replaced in place. */
@@ -77,6 +91,11 @@ export interface FifPatchPlan {
   fields: FifScrubbedField[];
   /** Set when the tags found cannot be replaced in place. */
   refused?: FifPatchRefusal;
+  dates?: FifDatePlan;
+  /** A day-level acquisition date was observed, even if the date plan was refused. */
+  hasDayPreciseDate?: true;
+  /** The original measurement day for birthday screening of a proposed date patch. */
+  originalMeasurementDay?: string;
 }
 
 /** Julian day number of 1970-01-01 (MNE `_julian_to_date`), as the reader uses it. */
@@ -152,15 +171,23 @@ export function patchOfRead(read: FifRead, path: string): FifPatchPlan {
       ranges.push({ offset: t.offset, bytes: replacementString(t.field, t.size, path) });
     }
   }
+  const checked = checkedRanges(read, ranges);
+  return { ...base, ...checked };
+}
+
+function checkedRanges<T extends PatchRange>(
+  read: FifRead,
+  ranges: T[],
+): { ranges: T[]; refused?: FifPatchRefusal } {
   ranges.sort((a, b) => a.offset - b.offset);
-  const unique: PatchRange[] = [];
+  const unique: T[] = [];
   for (const r of ranges) {
     const last = unique[unique.length - 1];
     // The same tag reached twice (a `next` chain that loops back) is one range; any other overlap
     // means two tags share bytes, which no writer produces, and is refused.
     if (last && last.offset === r.offset && last.bytes.length === r.bytes.length) continue;
     if (last && r.offset < last.offset + last.bytes.length) {
-      return { ...base, ranges: [], refused: "fif-tag-overlap" };
+      return { ranges: [], refused: "fif-tag-overlap" };
     }
     unique.push(r);
   }
@@ -177,9 +204,104 @@ export function patchOfRead(read: FifRead, path: string): FifPatchPlan {
     );
   });
   if (overwritesHeader) {
-    return { ...base, ranges: [], refused: "fif-range-covers-tag-header" };
+    return { ranges: [], refused: "fif-range-covers-tag-header" };
   }
-  return { ...base, ranges: unique };
+  return { ranges: unique };
+}
+
+/** Target seconds, with the UTC clock and any fractional seconds preserved. */
+function januarySeconds(tag: FifDateTag): number | null {
+  const { seconds, microseconds, secondsBytes } = tag;
+  if (tag.bytes === null || !Number.isFinite(seconds)) return null;
+  const whole = Math.floor(seconds);
+  const iso = stampToIso(whole, microseconds);
+  if (iso === null && seconds === 0 && Number.isInteger(microseconds)) return seconds;
+  if (
+    iso === null ||
+    !Number.isInteger(microseconds) ||
+    microseconds < 0 ||
+    microseconds >= 1_000_000 ||
+    (tag.bytes.length > secondsBytes && !Number.isInteger(seconds))
+  )
+    return null;
+  if (iso.endsWith("-01-01")) return seconds;
+  const date = new Date(whole * 1000);
+  const first = date.setUTCMonth(0, 1) / 1000;
+  const fraction = seconds - whole;
+  const target = first + fraction;
+  if (target - first !== fraction || (secondsBytes === 4 && (target | 0) !== target)) {
+    return null;
+  }
+  return target;
+}
+
+/**
+ * "A new recording's acquisition dates are set to 1 January of their year, on upload and on
+ * import, and nothing already published is changed." Patch only the seconds word of each stamp.
+ * Read the proposed file through the same cache as the original, so verification does not fetch
+ * the signal or refetch its distant headers. Apply callers check and write only these ranges.
+ */
+async function datePlanOfRead(
+  read: FifRead,
+  path: string,
+  source: RangeSource,
+  scrub: readonly PatchRange[],
+): Promise<FifDatePlan> {
+  const refused: FifDatePlan = { refused: true, ranges: [] };
+  if (read.incomplete) return refused;
+  const ranges: CheckedPatchRange[] = [];
+  const measured = read.header.measDate?.[0] ?? read.header.measId?.secs;
+  let measurementShift = 0;
+  const annotationShifts: number[] = [];
+  for (const tag of read.dates) {
+    const target = januarySeconds(tag);
+    if (target === null || tag.bytes === null) return refused;
+    if (tag.annotationOrigin) annotationShifts.push(target - tag.seconds);
+    else if (tag.seconds === measured) measurementShift = target - tag.seconds;
+    if (target === tag.seconds) continue;
+    const bytes = new Uint8Array(tag.secondsBytes);
+    const view = new DataView(bytes.buffer);
+    if (tag.secondsBytes === 4) view.setInt32(0, target);
+    else view.setFloat64(0, target);
+    ranges.push({ offset: tag.offset, original: tag.bytes.subarray(0, tag.secondsBytes), bytes });
+  }
+  if (ranges.length === 0) return { ranges };
+  // Changing the annotation anchor by a different number of days changes its offset in the raw.
+  if (measured !== undefined && annotationShifts.some((shift) => shift !== measurementShift)) {
+    return refused;
+  }
+  if (read.header.gzip !== null || GZIP_NAME.test(path)) return refused;
+  const combined = [...scrub, ...ranges];
+  if (checkedRanges(read, combined).ranges.length !== combined.length) return refused;
+  const proposed: RangeSource = {
+    size: source.size,
+    read: async (offset, length) =>
+      overlayPatchRanges(await source.read(offset, length), offset, ranges),
+  };
+  const after = await readFif(
+    cachedSource(proposed, FIF_READER_LIMITS),
+    FIF_READER_LIMITS,
+    FIF_BOUNDS,
+    true,
+  );
+  // A malformed next chain may alias another tag's payload without covering its header.
+  if (after.incomplete || after.dates.length !== read.dates.length) return refused;
+  if (
+    read.dates.some((before, i) => {
+      const now = after.dates[i];
+      return (
+        now === undefined ||
+        now.offset !== before.offset ||
+        now.kind !== before.kind ||
+        now.type !== before.type ||
+        now.bytes?.length !== before.bytes?.length ||
+        now.seconds !== januarySeconds(before) ||
+        now.microseconds !== before.microseconds
+      );
+    })
+  )
+    return refused;
+  return { ranges };
 }
 
 /**
@@ -189,29 +311,81 @@ export function patchOfRead(read: FifRead, path: string): FifPatchPlan {
  *
  * The read has the screen's time bound (`FIF_READER_LIMITS.timeMs`, as the screen's `runReader`
  * applies it): past it the plan is `incomplete` with reason `time`, nothing found, and the read
- * still running is abandoned and never committed. `timeMs` is that bound unless a caller names
- * another (the stage CLIs and their tests do).
+ * still running is abandoned and never committed. Date planning and proof get their own bound
+ * and time out as a date refusal, leaving the original header judgment intact.
  */
 export async function planFifPatch(
   src: RangeSource,
   path: string,
   timeMs: number = FIF_READER_LIMITS.timeMs,
+  mode: "scrub" | "dates" | "scrub-and-dates" = "scrub",
+  dateProofTimeMs: number = timeMs,
 ): Promise<FifPatchPlan> {
   const cached = cachedSource(src, FIF_READER_LIMITS);
-  const work = readFif(cached, FIF_READER_LIMITS);
-  // A read still running when its time is up is abandoned: its result is never used.
-  work.catch(() => undefined);
+  const read = await withinFifTime(
+    () => readFif(cached, FIF_READER_LIMITS, FIF_BOUNDS, mode !== "scrub"),
+    timeMs,
+  );
+  if (read === "time") return { incomplete: "time", tags: [], ranges: [], fields: [] };
+  const plan: FifPatchPlan =
+    mode === "dates"
+      ? {
+          ...(read.incomplete ? { incomplete: read.incomplete } : {}),
+          tags: [],
+          fields: [],
+          ranges: [],
+        }
+      : patchOfRead(read, path);
+  if (mode === "scrub") return plan;
+  const result = await withinFifTime(
+    () => datePlanOfRead(read, path, cached, plan.ranges),
+    dateProofTimeMs,
+  );
+  const dates: FifDatePlan = result === "time" ? { refused: true, ranges: [] } : result;
+  const hasDayPreciseDate = read.dates.some((tag) => {
+    const day = tag.bytes && stampToIso(Math.floor(tag.seconds), tag.microseconds);
+    return day !== null && !day.endsWith("-01-01");
+  });
+  const originalMeasurementDay = fifMeasurementDay(read.header);
+  return {
+    ...plan,
+    dates,
+    ...(hasDayPreciseDate ? { hasDayPreciseDate: true } : {}),
+    ...(originalMeasurementDay && !originalMeasurementDay.endsWith("-01-01")
+      ? { originalMeasurementDay }
+      : {}),
+  };
+}
+
+/** A timed-out read can finish privately. Its result is discarded. */
+async function withinFifTime<T>(work: () => Promise<T>, timeMs: number): Promise<T | "time"> {
+  const deadline = performance.now() + timeMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<"time">((resolve) => {
     timer = setTimeout(() => resolve("time"), timeMs);
   });
   try {
-    const read = await Promise.race([work, expired]);
-    if (read === "time") return { incomplete: "time", tags: [], ranges: [], fields: [] };
-    return patchOfRead(read, path);
+    const result = await Promise.race([work(), expired]);
+    // A cached walk can run entirely in microtasks before its timer can fire.
+    return performance.now() >= deadline ? "time" : result;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Overlay the parts of the patch that intersect this read, in the caller's own buffer. */
+export function overlayPatchRanges(
+  bytes: Uint8Array,
+  offset: number,
+  ranges: readonly PatchRange[],
+): Uint8Array {
+  for (const range of ranges) {
+    const start = Math.max(offset, range.offset);
+    const end = Math.min(offset + bytes.length, range.offset + range.bytes.length);
+    if (start < end)
+      bytes.set(range.bytes.subarray(start - range.offset, end - range.offset), start - offset);
+  }
+  return bytes;
 }
 
 /** A copy of `bytes` with every range written over it. Throws when a range leaves the bytes. */
@@ -266,10 +440,13 @@ export async function proveFifPatch(
   after: RangeSource,
   path: string,
   ranges: readonly PatchRange[],
+  locateDates = false,
 ): Promise<{ ok: true } | { ok: false; reasons: FifPatchProofFailure[] }> {
   const reasons = new Set<FifPatchProofFailure>();
-  const was = await readFif(cachedSource(before, FIF_READER_LIMITS), FIF_READER_LIMITS);
-  const now = await readFif(cachedSource(after, FIF_READER_LIMITS), FIF_READER_LIMITS);
+  const read = (source: RangeSource) =>
+    readFif(cachedSource(source, FIF_READER_LIMITS), FIF_READER_LIMITS, FIF_BOUNDS, locateDates);
+  const was = await read(before);
+  const now = await read(after);
   const planned = patchOfRead(was, path);
   const key = (r: { offset: number; length: number }) => `${r.offset}:${r.length}`;
   const want = planned.ranges.map((r) => key({ offset: r.offset, length: r.bytes.length }));
@@ -287,9 +464,12 @@ export async function proveFifPatch(
       reasons.add("range-bytes-differ");
     }
   }
-  const findings = scanFifHeader(now.header, path, new Set());
+  const measurementDay = fifMeasurementDay(was.header);
+  const originalMeasurementDay =
+    measurementDay && !measurementDay.endsWith("-01-01") ? measurementDay : undefined;
+  const findings = scanFifHeader(now.header, path, new Set(), originalMeasurementDay);
   if (
-    locateFifIdentifiers(now, path).length > 0 ||
+    locateFifIdentifiers(now, path, originalMeasurementDay).length > 0 ||
     findings.some((f) => f.severity === "identifier")
   ) {
     reasons.add("after-identifier");

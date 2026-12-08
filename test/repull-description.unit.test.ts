@@ -176,6 +176,16 @@ describe("a scrubbed git-held FIF recording is explained (ADR 0159)", () => {
       await explainEdit("sub-B07/meg/sub-B07_meg.fif", git(upstream), annexOf(scrubbed), alive),
     ).toBeNull();
   });
+
+  test("an existing date-normalized key is recognized from the upstream FIF", async () => {
+    const upstream = readFileSync(FIF);
+    const plan = await planFifPatch(bufferSource(upstream), PATH, undefined, "scrub-and-dates");
+    expect(plan.dates?.ranges.length).toBeGreaterThan(0);
+    const normalized = applyPatchRanges(upstream, [...plan.ranges, ...(plan.dates?.ranges ?? [])]);
+    expect(await explainEdit(PATH, git(upstream), annexOf(normalized), alive)).toBe(
+      "scrubbed-git-held",
+    );
+  });
 });
 
 describe("bytesPhrase and orphanPhrase", () => {
