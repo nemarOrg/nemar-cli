@@ -267,9 +267,10 @@ describe("the deployed Worker's email() export", () => {
   let deployedBucket: R2Bucket;
   const rejectionLog = new CapturingLog(LogLevel.INFO);
 
-  const worker = (extra: Record<string, unknown>) => {
+  /** The options of the Worker under test; each start constructs its own Miniflare from them. */
+  const workerOptions = (extra: Record<string, unknown>) => {
     const { date, flags } = wranglerCompatibility();
-    return new Miniflare({
+    return {
       modules: bundle,
       compatibilityDate: date,
       compatibilityFlags: flags,
@@ -277,7 +278,7 @@ describe("the deployed Worker's email() export", () => {
       // Serves /cdn-cgi/handler/email, the local stand-in for Email Routing.
       unsafeTriggerHandlers: true,
       ...extra,
-    });
+    };
   };
 
   const deliver = (m: Miniflare, raw: Uint8Array, from: string, to: string) =>
@@ -293,7 +294,7 @@ describe("the deployed Worker's email() export", () => {
   /** The Worker with the bucket its deployed `email()` export writes to. */
   const withBucketKept = keepMiniflareForFile({
     start: async () => {
-      const mf = worker({ r2Buckets: ["MAIL_INBOUND"] });
+      const mf = new Miniflare(workerOptions({ r2Buckets: ["MAIL_INBOUND"] }));
       try {
         await mf.ready;
         const inbound = (await mf.getR2Bucket("MAIL_INBOUND")) as unknown as R2Bucket;
@@ -309,7 +310,7 @@ describe("the deployed Worker's email() export", () => {
   /** The Worker with no bucket, whose refused store is logged to `rejectionLog`. */
   const withoutBucketKept = keepMiniflareForFile({
     start: async () => {
-      const mf = worker({ log: rejectionLog });
+      const mf = new Miniflare(workerOptions({ log: rejectionLog }));
       try {
         await mf.ready;
         return { mf };
