@@ -98,3 +98,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T18:06-08:00 | T3 #2988 merged on 21 green |
 | 2026-12-07T18:06-08:00 | Dispatched GATE (Opus high): merge dev, gates, epic-to-dev PR; manager runs the seam review |
 | 2026-12-07T18:15-08:00 | GATE #2992 b687d8f59 open (dev merged clean, 975 targeted tests pass); seam review started |
+| 2026-12-07T18:16-08:00 | Tick 18:16: #2992 CI 8 pass 44 pending; seam review running |
