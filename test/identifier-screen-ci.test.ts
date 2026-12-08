@@ -55,10 +55,17 @@ import {
   runScreen,
   walkHistory,
 } from "../scripts/identifier-screen-ci-lib";
-import { EDF_READER, bufferSource, cachedSource } from "../shared/identifier-readers";
+import {
+  EDF_READER,
+  type ReaderResult,
+  bufferSource,
+  cachedSource,
+} from "../shared/identifier-readers";
+import { DIRECT_KINDS } from "../shared/identifier-scan";
 import {
   type DatasetRecord,
   type ScreenReport,
+  describeScreen,
   parseScreenReport,
 } from "../shared/identifier-screen-report";
 
@@ -100,9 +107,16 @@ function recording(patient?: string, family: "edf" | "bdf" = "edf"): Uint8Array 
 const CLEAN = "P01 F X X";
 const named = (n: number) => `P0${n} F X Quillfeather`;
 const NAME = "Quillfeather";
+const ANNOTATION_NAME = "Quintavius Hollberry";
 
-/** Two data records with adjacent annotation channels, optionally beside a waveform channel. */
-function plusRecording(name: string, family: "edf" | "bdf" = "edf", waveform = true): Uint8Array {
+/** Data records with adjacent annotation channels, optionally beside a waveform channel. */
+function plusRecording(
+  name: string,
+  family: "edf" | "bdf" = "edf",
+  waveformSamples = 300,
+  records = 2,
+): Uint8Array {
+  const waveform = waveformSamples > 0;
   const bytesPerSample = family === "edf" ? 2 : 3;
   const prefix = family.toUpperCase();
   const labels = [
@@ -110,14 +124,14 @@ function plusRecording(name: string, family: "edf" | "bdf" = "edf", waveform = t
     `${prefix} Annotations`,
     `${prefix} Annotations`,
   ];
-  const samples = [...(waveform ? [300] : []), 24, 24];
+  const samples = [...(waveform ? [waveformSamples] : []), 24, 24];
   const headBytes = 256 * (labels.length + 1);
   const recordBytes = samples.reduce((sum, n) => sum + n * bytesPerSample, 0);
-  const out = new Uint8Array(headBytes + recordBytes * 2);
+  const out = new Uint8Array(headBytes + recordBytes * records);
   out.set(edfHeader(CLEAN, family));
   put(out, String(headBytes), 184, 8);
   put(out, `${prefix}+D`, 192, 44);
-  put(out, "2", 236, 8);
+  put(out, String(records), 236, 8);
   put(out, waveform ? "1" : "0", 244, 8);
   put(out, String(labels.length), 252, 4);
   let fieldStart = 256;
@@ -140,14 +154,21 @@ function plusRecording(name: string, family: "edf" | "bdf" = "edf", waveform = t
     }
   }
   const text = new TextEncoder();
-  // These bytes happen to encode a TAL, but sit in the waveform and must never be interpreted.
-  if (waveform) out.set(text.encode("+0\x14Outofband\x14\0"), headBytes);
-  const start = headBytes + (waveform ? 300 * bytesPerSample : 0);
-  out.set(text.encode("+0\x14\x141\x14\0"), start);
-  out.set(text.encode("+5\x14\x141\x14\0"), start + recordBytes);
+  const start = headBytes + waveformSamples * bytesPerSample;
+  for (let record = 0; record < records; record++) {
+    const offset = start + record * recordBytes;
+    out.set(text.encode(`+${record}\x14\x14\0`), offset);
+    // These waveform bytes also form a TAL. A bridged gap must never be interpreted as one.
+    if (waveform) {
+      out.set(
+        text.encode(`+${record}\x14${ANNOTATION_NAME}\x14\0`),
+        offset - waveformSamples * bytesPerSample,
+      );
+    }
+  }
   out.set(
     text.encode(`-0.5\x151.25\x141\x14${name}\x14\0`),
-    start + recordBytes + 24 * bytesPerSample,
+    start + recordBytes * (records - 1) + 24 * bytesPerSample,
   );
   return out;
 }
@@ -609,27 +630,27 @@ describe("the screen: what a run reports", () => {
   );
 
   test(
-    "the screen reads only the EDF+ header and exact annotation ranges",
+    "the screen finds a name in the last EDF+ record and ignores bridged waveform bytes",
     async () => {
-      for (const name of [NAME, "1"]) {
+      for (const name of [ANNOTATION_NAME, "1"]) {
         fresh();
         const repo = new Repo();
         repo.annexed("sub-01/eeg/sub-01_task-rest_eeg.edf", plusRecording(name), s3, "symlink");
         repo.commit("annotations");
         const result = await runScript(repo);
         const scan = scanOf(result);
-        expect(scan.status).toBe(name === NAME ? "direct-identifiers" : "clean");
-        expect(scan.findings_by_kind?.["edf-recording-freetext"]).toBe(
-          name === NAME ? 1 : undefined,
+        expect(scan.status).toBe(name === ANNOTATION_NAME ? "review" : "clean");
+        expect(scan.findings_by_kind?.["edf-annotation-name"]).toBe(
+          name === ANNOTATION_NAME ? 1 : undefined,
         );
         expect(scan.incomplete).toBe(false);
+        expect(scan.annotations_partially_read).toBeUndefined();
         expect(result.posted).toHaveLength(1);
-        expect(JSON.stringify(result.posted)).not.toContain(NAME);
+        expect(JSON.stringify(result.posted)).not.toContain(ANNOTATION_NAME);
         expect(s3.requests.map((r) => r.range)).toEqual([
           "bytes=0-255",
           "bytes=256-1023",
-          "bytes=1624-1719",
-          "bytes=2320-2415",
+          "bytes=1624-2415",
         ]);
       }
     },
@@ -923,11 +944,91 @@ describe("the screen: what a run reports", () => {
 
 describe("EDF+ and BDF+ annotation readers", () => {
   const path = "sub-01/eeg/sub-01_task-rest_eeg";
+  const limits = EDF_READER.limits;
+  const tals = (text: string) => {
+    const data = plusRecording("1", "edf", 0);
+    data.fill(0, 768);
+    data.set(new TextEncoder().encode(text), 768);
+    return EDF_READER.scan(bufferSource(data), `${path}.edf`, limits);
+  };
+  const malformed: ReaderResult = {
+    findings: [],
+    coverage: "partial",
+    incomplete: "person-field-unread",
+  };
+
+  test.each([
+    "Lights off",
+    "Sleep stage W",
+    "Arousal",
+    "Recording starts",
+    "Hypopnea",
+    "Movement",
+    "Spike",
+    "Seizure",
+    "boundary",
+    "Impedance check",
+    "Button Press",
+    "Obstructive Apnea",
+    "Photic Hz",
+    "Eyes closed",
+  ])("a routine annotation is clean: %s", async (label) => {
+    expect(await tals(`+0\x14${label}\x14\0`)).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test("two adjacent name words are a review finding in an otherwise complete read", async () => {
+    const result = await tals(`+0\x14${ANNOTATION_NAME} entered\x14\0`);
+    expect(result).toMatchObject({
+      coverage: "complete",
+      findings: [{ kind: "edf-annotation-name", severity: "review", field: "annotations[+0s]" }],
+    });
+    expect(result.annotationsPartiallyRead).toBeUndefined();
+    expect(DIRECT_KINDS.has("edf-annotation-name")).toBe(false);
+  });
+
+  test("an onset must start with a sign", async () => {
+    expect(await tals(`0\x14${ANNOTATION_NAME}\x14\0`)).toEqual(malformed);
+  });
+
+  test("a TAL must have a trailing annotation separator", async () => {
+    expect(await tals(`+0\x14${ANNOTATION_NAME}\0`)).toEqual(malformed);
+  });
+
+  test("zero padding between TALs is skipped", async () => {
+    expect(await tals(`+0\x141\x14\0\0\0+1\x14${ANNOTATION_NAME}\x14\0`)).toMatchObject({
+      coverage: "complete",
+      findings: [{ field: "annotations[+1s]" }],
+    });
+  });
+
+  test("a timekeeping-only first TAL is complete and the next TAL is screened", async () => {
+    expect(await tals(`+0\x14\x14\0+1\x14${ANNOTATION_NAME}\x14\0`)).toMatchObject({
+      coverage: "complete",
+      findings: [{ field: "annotations[+1s]" }],
+    });
+  });
+
+  test("a TAL that fills a channel still needs a NUL terminator", async () => {
+    const unterminated = `+0\x14${ANNOTATION_NAME}`.padEnd(47);
+    expect(await tals(`${unterminated}\x14`)).toEqual(malformed);
+  });
+
+  test("an EDF+ signal table without an annotation channel is complete", async () => {
+    const data = plusRecording(ANNOTATION_NAME, "edf", 0);
+    put(data, "EEG Fp1", 256, 16);
+    put(data, "EEG Fp2", 272, 16);
+    const source = cachedSource(bufferSource(data), limits);
+    expect(await EDF_READER.scan(source, `${path}.edf`, limits)).toEqual({
+      findings: [],
+      coverage: "complete",
+    });
+    expect(source.tally).toEqual({ reads: 2, bytes: 768 });
+  });
 
   test("the TAL's onset locates the name, and adjacent slices share one charged read", async () => {
     fresh();
     const limits = { ...EDF_READER.limits, maxBytes: 960, maxReads: 3 };
-    const data = plusRecording("Élodie", "edf", false);
+    const data = plusRecording("Élodie Hollberry", "edf", 0);
     const repo = new Repo();
     const key = repo.annexed(`${path}.edf`, data, s3);
     const presign = createPresigner(inProcessConfig(repo));
@@ -939,7 +1040,7 @@ describe("EDF+ and BDF+ annotation readers", () => {
     const result = await EDF_READER.scan(source, `${path}.edf`, limits);
     expect(result.coverage).toBe("complete");
     expect(result.findings).toMatchObject([
-      { kind: "edf-recording-freetext", severity: "identifier", field: "annotations[-0.5s]" },
+      { kind: "edf-annotation-name", severity: "review", field: "annotations[-0.5s]" },
     ]);
     expect(source.tally).toEqual({ reads: 3, bytes: 960 });
     expect((await source.read(0, 256)).length).toBe(256);
@@ -951,23 +1052,89 @@ describe("EDF+ and BDF+ annotation readers", () => {
     ]);
   });
 
-  test.each([
-    { maxBytes: 1167, maxReads: 4 },
-    { maxBytes: 1216, maxReads: 3 },
-  ])("an unread annotation stays partial under %j", async (budget) => {
-    const limits = { ...EDF_READER.limits, ...budget };
-    const source = cachedSource(bufferSource(plusRecording(NAME)), limits);
+  test("the byte plan charges bridged gaps and stops at the last whole record", async () => {
+    const limits = { ...EDF_READER.limits, maxBytes: 1815 };
+    const source = cachedSource(bufferSource(plusRecording(ANNOTATION_NAME)), limits);
     expect(await EDF_READER.scan(source, `${path}.edf`, limits)).toEqual({
       findings: [],
-      coverage: "partial",
-      incomplete: "person-field-unread",
+      coverage: "complete",
+      annotationsPartiallyRead: { files: 1, records_read: 1, records_total: 2 },
     });
-    expect(source.limited).toBe(true);
+    expect(source.limited).toBe(false);
     expect(source.tally).toEqual({ reads: 3, bytes: 1120 });
   });
 
+  test.each([
+    { waveformSamples: 32768, recordsRead: 2, bytes: 66752 },
+    { waveformSamples: 32769, recordsRead: 1, bytes: 1120 },
+  ])("the read plan bridges at most 64 KiB with one data read: %j", async (boundary) => {
+    const limits = { ...EDF_READER.limits, maxReads: 3 };
+    const { waveformSamples, recordsRead, bytes } = boundary;
+    const source = cachedSource(bufferSource(plusRecording("1", "edf", waveformSamples)), limits);
+    expect(await EDF_READER.scan(source, `${path}.edf`, limits)).toEqual({
+      findings: [],
+      coverage: "complete",
+      ...(recordsRead === 1
+        ? { annotationsPartiallyRead: { files: 1, records_read: 1, records_total: 2 } }
+        : {}),
+    });
+    expect(source.limited).toBe(false);
+    expect(source.tally).toEqual({ reads: 3, bytes });
+  });
+
+  test("large gaps are limited to 64 reads after the fixed header", async () => {
+    const source = cachedSource(bufferSource(plusRecording("1", "edf", 32769, 65)), limits);
+    expect(await EDF_READER.scan(source, `${path}.edf`, limits)).toEqual({
+      findings: [],
+      coverage: "complete",
+      annotationsPartiallyRead: { files: 1, records_read: 63, records_total: 65 },
+    });
+    expect(source.tally).toEqual({ reads: 65, bytes: 7072 });
+  });
+
+  test("the scan reports the bounded prefix of a 3,600-record file without changing its verdict", async () => {
+    const data = plusRecording("1", "edf", 8192, 3600);
+    const scanRecording = async () => {
+      const requests: number[] = [];
+      const ctx = createContext({
+        readEntryHead: async (_entry, length, options) => {
+          requests.push(length);
+          const offset = options.offset ?? 0;
+          return data.slice(offset, offset + length);
+        },
+      });
+      const record = await scanDatasetFromManifest(
+        ctx,
+        ID,
+        null,
+        [{ path: `${path}.edf`, size: data.length, url: "mem:recording" }],
+        "clone",
+      );
+      return {
+        report: finalizeScanReport(record, "identifier-scan@abcdef1", "a".repeat(40)),
+        requests,
+      };
+    };
+    const { report, requests } = await scanRecording();
+    expect(requests.length).toBeLessThanOrEqual(65);
+    expect(requests).toEqual([256, 768, 8371936]);
+    expect(report.scan).toMatchObject({
+      status: "clean",
+      incomplete: false,
+      incomplete_reasons: [],
+      annotations_partially_read: { files: 1, records_read: 509, records_total: 3600 },
+    });
+    expect(describeScreen("clean", report).lines).toContain(
+      "Annotation coverage: 509 of 3600 data records read across the affected files.",
+    );
+    put(data, "", 192, 44); // The same scan with only the fixed header in scope.
+    const base = await scanRecording();
+    expect(base.requests).toEqual([256]);
+    expect(base.report.scan?.status).toBe(report.scan?.status);
+  });
+
   test("BDF+ uses three-byte samples and refuses a TAL cut at the end of a signal", async () => {
-    const bytes = plusRecording(NAME, "bdf");
+    const bytes = plusRecording(ANNOTATION_NAME, "bdf");
     const limits = EDF_READER.limits;
     const read = (data: Uint8Array) => EDF_READER.scan(bufferSource(data), `${path}.bdf`, limits);
     const result = await read(bytes);

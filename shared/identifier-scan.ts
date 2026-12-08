@@ -20,8 +20,7 @@
  * "nothing found" from "nothing looked at"; a caller must not call a dataset clean while that
  * count is non-zero. Only the EDF/BDF identification fields are parsed here: the patient
  * identification, the recording identification and the start date and time of the 256-byte
- * header. Signal-header fields (transducer, prefilter), reserved bytes and EDF+ annotation
- * channels are not read.
+ * header. The EDF+/BDF+ reader separately screens the annotation channels.
  *
  * Policy owned here, not by a library (make-versus-take). A birth date is an identifier
  * unless it is year-only (1 January in any common layout; a token that can be read two ways is
@@ -48,6 +47,7 @@ export type FindingKind =
   | "edf-patient-birthdate"
   | "edf-recording-startdate"
   | "edf-recording-freetext"
+  | "edf-annotation-name"
   | "edf-recording-technician"
   | "edf-startdate"
   | "edf-startdate-unparsed"
@@ -315,6 +315,9 @@ const NEUTRAL_WORDS = new Set([
   "post",
   "stim",
   "stimulation",
+  "button",
+  "obstructive",
+  "photic",
   "sham",
   "active",
   "of",

@@ -315,6 +315,13 @@ export interface CompanionCheck {
 export const READER_NOTES = ["companion-name-mismatch"] as const;
 export type ReaderNote = (typeof READER_NOTES)[number];
 
+/** Aggregate counts for the EDF+/BDF+ files whose annotation read stopped at its budget. */
+export interface AnnotationsPartiallyRead {
+  files: number;
+  records_read: number;
+  records_total: number;
+}
+
 export interface ReaderResult {
   findings: Finding[];
   /**
@@ -326,6 +333,8 @@ export interface ReaderResult {
   incomplete?: ReaderIncompleteReason;
   /** Informational notes, one per kind per file (see {@link READER_NOTES}). */
   notes?: ReaderNote[];
+  /** Non-blocking annotation coverage note, present only when a prefix was planned. */
+  annotationsPartiallyRead?: AnnotationsPartiallyRead;
   /**
    * Recording data inside the file that no reader read, by format name: an archive's entries as
    * `zip:<ext>`. The caller counts them as unscreened, as it counts `not-applicable` files.
@@ -387,16 +396,14 @@ export const EDF_READER: FormatReader = {
   id: "edf",
   extensions: [".edf", ".bdf"],
   limits: { ...DEFAULT_READER_LIMITS, maxInflatedBytes: 0, timeMs: 5 * 60_000 },
-  version: "2",
+  version: "3",
   async scan(src, _path, limits) {
     const source = "readExact" in src ? (src as CachedSource) : cachedSource(src, limits);
     const head = await source.readExact(0, EDF_HEADER_BYTES);
     if (head.length < EDF_HEADER_BYTES) throw new ReadFailure("short-body");
     const findings = scanEdfHeader(head);
     try {
-      if (await scanEdfAnnotations(source, head, findings, limits)) {
-        return { findings, coverage: "complete" };
-      }
+      return await scanEdfAnnotations(source, head, findings, limits);
     } catch (error) {
       if (
         !(error instanceof LimitExceeded) &&
@@ -405,8 +412,8 @@ export const EDF_READER: FormatReader = {
         throw error;
       }
     }
-    // Unread annotation text can name a person. See “On an OpenNeuro mirror the server
-    // acknowledges the identifier screen itself” for why this coverage gap cannot be credited.
+    // The signal table or a planned range could not be read. The annotation budget is accounted
+    // for by the plan before any record reads and does not take this path.
     return { findings, coverage: "partial", incomplete: "person-field-unread" };
   },
 };

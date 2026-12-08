@@ -1075,6 +1075,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
   test("findings: no rule, a scrub fix, a date slot with text", async () => {
     const cases: [Record<string, number>, string][] = [
       [{ "local-user-path": 1, "image-or-document-file": 1 }, "no-rule"],
+      [{ "edf-annotation-name": 1 }, "no-rule"],
       [{ "json-identifier-key": 2 }, "scrub-needed"],
       [{ "edf-startdate-unparsed": 1 }, "dates"],
     ];

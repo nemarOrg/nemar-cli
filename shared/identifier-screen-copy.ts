@@ -150,6 +150,12 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     EDF_REMEDY,
     "edf-recording-freetext",
   ),
+  "edf-annotation-name": kind(
+    "An EDF+/BDF+ annotation contains words that look like a person's name.",
+    "text in the recording's annotation signals, with the annotation onset as its location",
+    "Review the annotation at the reported onset. Remove any personal name or replace it with a code before uploading again.",
+    "edf-annotation-name",
+  ),
   "edf-recording-technician": kind(
     "The recording field of an EDF/BDF header names a technician.",
     HEADER,
@@ -432,7 +438,7 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
  * Notes a reader makes that are neither findings nor gaps: counted and printed with a remedy, and
  * never gating. A `Record` over {@link ReaderNote}, so a note without words fails the typecheck.
  */
-export const NOTE_COPY: Record<ReaderNote, Copy> = {
+export const NOTE_COPY: Record<ReaderNote | "annotations-partially-read", Copy> = {
   "companion-name-mismatch": {
     statement:
       "A recording's header names its data or marker file by a name other than the header's own BIDS base name. The header was read in full; this does not change the verdict.",
@@ -440,6 +446,12 @@ export const NOTE_COPY: Record<ReaderNote, Copy> = {
     remedy:
       "Correct the DataFile or MarkerFile entry (or NIRx FileName) to the BIDS file name of its companion, and upload again.",
     anchor: "note-companion-name-mismatch",
+  },
+  "annotations-partially-read": {
+    statement: "The read budget covered only a prefix of the EDF+/BDF+ annotations.",
+    read: "annotation text from the start of each affected recording, within the read and byte budget",
+    remedy: "Check the remaining annotations for personal names.",
+    anchor: "note-annotations-partially-read",
   },
 };
 
@@ -948,6 +960,8 @@ export const LINES = {
   notScreened: (phrase: string) => `Not screened (format x files): ${phrase}.`,
   companionMissing: (count: number) => `Companion files missing: ${count}.`,
   note: (count: number, copy: Copy) => `Note (x${count}): ${copy.statement}`,
+  annotationRecords: (read: number, total: number) =>
+    `Annotation coverage: ${read} of ${total} data records read across the affected files.`,
   incomplete: (reasons: string) => `Incomplete: ${reasons}.`,
   reason: (name: string, copy: Copy) => `Incomplete (${name}): ${copy.statement}`,
   readFailure: (key: string, count: number, copy: Copy) =>
