@@ -118,12 +118,12 @@ export const ZARR_COPY_SQL =
   "SELECT zarr_status, zarr_store_count FROM datasets WHERE dataset_id = ?1";
 
 /**
- * What a 403 on the index means. The Worker's S3 credentials lack `s3:ListBucket`, so a MISSING object
- * answers 403 too, and a 403 alone cannot tell an absent index from a refused read. The dataset row decides:
+ * What a 403 on the index means. This code assumed the Worker's S3 credentials lack `s3:ListBucket`, so
+ * that a 403 could not tell an absent index from a refused read; they hold it (read-only check, 2026-12-07),
+ * so a missing object answers 404 and a 403 is a refusal (#2993). The dataset row still decides:
  * a copy that is not `ready`, or has no store, has no index to stage (`no_index`, the run goes ahead at once);
  * a `ready` copy with stores should have one, so the 403 is a fault (`index_unreadable`, the run is deferred).
- * A row that cannot be read is a fault too. Granting the credentials `s3:ListBucket` would make S3 answer 404
- * for a missing object; that is the owner's infrastructure change, not this code's.
+ * A row that cannot be read is a fault too.
  */
 async function forbiddenReason(
   env: Bindings,

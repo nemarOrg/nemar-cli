@@ -275,8 +275,8 @@ describe("files.json.gz lists a version over the manifest.json bound", () => {
   );
 
   test("a missing stored list that S3 answers 403 for is built once", async () => {
-    // Without s3:ListBucket, S3 answers a HEAD of a missing key 403, not 404 (ADR "The dispatcher
-    // stages the serving index and the launch specification is version 2", item 3).
+    // Without s3:ListBucket, S3 answers a HEAD of a missing key 403, not 404. The Worker holds the
+    // grant (read-only check, 2026-12-07), so this pins how a 403 reads today (#2993).
     s3.setMissingKeyStatus(403);
     const url = `${DATA_ORIGIN}/${SMALL}/v1.1.1/files.json.gz`;
     expectRedirectTo(await call(url), `${SMALL}/version/v1.1.1-files.json.gz`);

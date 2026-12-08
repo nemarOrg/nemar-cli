@@ -513,9 +513,10 @@ function indexObjectUrl(options: ZarrFidelityS3Options, datasetId: string): stri
  * mirrors that function's 404/403-as-absent, other-non-2xx-throws contract.
  * `fetchImpl` is the DI seam a test substitutes with a local receiver.
  *
- * 403 is treated as absence because S3 answers a GET for a missing key with 403
- * rather than 404 when the caller lacks `s3:ListBucket` -- but it is ALSO what a
- * credentials or bucket-policy regression looks like, and that shape is
+ * 403 is treated as absence. The Worker holds `s3:ListBucket` (read-only check,
+ * 2026-12-07), so a missing key answers 404 and a 403 on this signed GET is a
+ * refusal, which this release still reads as absent (#2993). That refusal is a
+ * credentials or bucket-policy regression, and that shape is
  * catalog-wide rather than per dataset. The caller's error string says so, so an
  * incident does not read as "every dataset lost its index.json".
  */

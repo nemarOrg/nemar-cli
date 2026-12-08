@@ -13,7 +13,7 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
-## Unreleased
+## 0.10.73 - 2026-12-08
 
 **What a script can observe.**
 Three changes reach a script's exit status, and one its standard output, all from the deposit-path epic (#2911):
@@ -48,7 +48,7 @@ The 503 carries `Retry-After: 30`, `Cache-Control: no-store` and the JSON body `
 It covers an S3 5xx (a 500, or a 503 SlowDown), a network error, and a 403 whose signed retry could not be made (missing or unusable Worker credentials).
 A client may repeat the request after `Retry-After`; it should not report the version as missing.
 A 404 "Version not published" still answers a manifest S3 reports missing, a 403 that survives the signed retry, and a manifest with no usable file list.
-The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBucket`, so S3 answers a missing key with 403; it can mean "unavailable" only once a prefix-limited list is granted.
+The Worker's IAM user holds `s3:ListBucket` on the bucket (read-only check, 2026-12-07), so a signed request for a missing key answers 404; a 403 that survives the signed retry is a refusal, which this release still reads as absent (#2993).
 `/<id>/metadata.json` still answers 200 without its BIDS index when the latest manifest cannot be read (ADR 0005), but now with `Cache-Control: no-store` in place of `public, max-age=60`, so the degraded document is not cached.
 A whole `/<id>/metadata.json` answer now sends `Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=86400`, the policy `/<id>/page-bundle.json` sends for a complete bundle (#520); a degraded one (the manifest unreadable, or the pipeline namespaces left out) sends `no-store`.
 The tombstone hint (`last_seen_version` on a file 404) and the "removed since" footer of a directory page still leave themselves out without an error when an older manifest cannot be read.
@@ -93,11 +93,15 @@ A browser still cannot send a multi-range, suffix (`bytes=-N`) or `If-Range` req
 The 302 to S3 is unchanged: the redirected answer's exposed headers come from the bucket's CORS rule.
 Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
 
-**Deploy note for the accounts and access epic.**
-Five migrations, applied before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0190.
+**Deploy note.**
+The website's claim page (`/auth/orcid/claim`) must be on production before this release (the website release carrying it ships first), because the ORCID callback redirects to it, and the website's copy must carry the new `collaborator.*` and `claim.*` keys and the reworded identity sentences.
+Five migrations, applied by the deploy workflow before the Worker deploys: `0188_iam_cleanup_pending.sql`, `0189_collaborator_github_state.sql`, `0191_github_removals_owed.sql`, `0192_auth_codes_purpose.sql` and `0193_account_claims.sql` (three new tables, nullable columns on `dataset_collaborators` and `auth_codes`, and their indexes; `users` is not rebuilt and nothing is backfilled); no migration is numbered 0187 or 0190.
 Two new production-only daily jobs run in the existing daily tick, with no new cron trigger: `collaborator-reconcile`, which reads GitHub and writes only the `github_*` columns of collaborator rows, and `github-removals-owed`, which removes collaborators and cancels invitations on GitHub that a removal, revoke or delete could not finish.
 Neither is in `DEV_CRON_ALLOWLIST`, each refuses outside exact production on its own, and each has a heartbeat registry entry; no new binding, secret or var.
-The website's claim page (`/auth/orcid/claim`) must be on production before this release, because the ORCID callback redirects to it, and the website's copy must carry the new `collaborator.*` and `claim.*` keys and the reworded identity sentences.
+The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.10 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:ce3b9a491646ff600e3f04485e10994f53ef9d866eb8d5e7ed12d2306064fcdd`) right after the deploy, with no registered-runner dispatch or admin `queue` run in between, and before the 03:00 UTC pipeline dispatch: a job dispatched in that window claims the b5 tuple on the b4 image and is held as `tuple_mismatch`, and the hold does not clear by time (repinning before the deploy does the same to b4 jobs).
+Staging has its own Worker and its own secret, and needs the same repin right after the `dev` deploy of #2945; a job dispatched before the `dev` deploy is unaffected, and one dispatched between the deploy and the repin is held as `tuple_mismatch`, as in production.
+Optional: CI signs `deploy/v<version>` once the owner has done two things by hand: stored the key as the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment (restricted to `main` first, which `scripts/ci/check-deploy-signing-environment.sh` reads back before anything is stored, with the public half in the repository variable `DEPLOY_SIGNING_PUBKEY`), and added the key's line to the host's anchor; the commands are in `.rules/release-and-repull.md` (ADR 0166, under Added).
+Until then, right after auto-tag creates `v0.10.73`, the owner signs and pushes `deploy/v0.10.73` by hand, as before.
 Before the release the owner reviews the existing ORCID attestations with the read-only query in ADR 0170, because from this release each one lets whoever proves that iD at ORCID sign in to the account.
 Admins update the CLI before running `nemar admin users backfill-usernames` against this backend: a CLI released before it prints `verify_sent=undefined` in its summary line.
 
@@ -105,7 +109,7 @@ Admins update the CLI before running `nemar admin users backfill-usernames` agai
 
 - **The release workflow can sign the processing host's deploy tag (ADR 0166, proposed; amends ADR 0154; asked for by the owner on 2026-12-06).**
   A new workflow, `sign-deploy-tag.yml`, starts when auto-tag completes on `main` and runs `scripts/ci/sign-deploy-tag.sh`, which signs `deploy/vX.Y.Z` on `vX.Y.Z^{commit}` with a dedicated SSH key, checks the tag the way the host does and pushes that one ref, never forced.
-  Nothing changes until the owner has done two things by hand: stored the key as the `DEPLOY_SIGNING_KEY` secret of the `deploy-signing` environment (restricted to `main` first, which `scripts/ci/check-deploy-signing-environment.sh` reads back before anything is stored, with the public half in the repository variable `DEPLOY_SIGNING_PUBKEY`), and added the key's line to the host's anchor; the commands are in `.rules/release-and-repull.md`.
+  Nothing changes until the owner has done the two setup steps in this release's deploy note.
   Without the secret the run is green with a notice and the owner signs by hand as before.
   It signs only a stable release whose tag is on origin, whose commit is on `main` with the same version in `package.json`, and whose version is above every well-formed deploy tag on origin (a version field is at most nine digits); staging `deploy-dev/` tags and rollbacks stay the owner's.
   A deploy tag already on origin is never replaced: an SSH-signed tag object naming the release's commit is a green notice that says whether the CI key or another key signed it, and a name taken any other way (another commit, lightweight, unsigned, a tag of a tag) is a red run, since the host would never get that release.
@@ -183,13 +187,12 @@ Admins update the CLI before running `nemar admin users backfill-usernames` agai
   With or without `--apply` it assigns usernames and mails nobody, and no admin sweep selects accounts by a predicate and mails them (ADR 0168, "No admin sweep mails an account", partially superseding ADR 0042 on backfill mail).
   `--apply` now reads "Write the usernames"; the response drops `verify_retries` and every `verify_*` count, and the `usernames_backfilled` audit row drops `verify_sent`.
   A web account asks for a code from the dashboard and a CLI account re-requests its link with `nemar auth resend-verification`.
-- **CI's nemar-process checkout was pinned to the commit before its 1.0.0-b5 recipes (#2937) and reads `dev` again with #2945.**
 - **nemar-floor and nemar-ica 1.0.0-b5 in the registry (#2945; nemarOrg/nemar-process#175, #177; ADR 0171, amending ADR 0152).**
   The floor cleans line noise only at the dataset's one mains, decided by a survey of its recordings and by the declared `PowerLineFrequency` only when they cannot decide (the basis recorded as `line_basis` in every row and in the dataset record's mains block), only where a line stands and only in chunks with a detected peak, and undoes a round that does not lower the line by 1.0 dB; each recording states one of nine `line_step` words, a stretch flat in every channel is annotated instead of failing the recording, and the window step runs at the pipeline's defaults.
   `nemar-ica` scales each component to a mixing column with a root mean square (RMS) of 1 before ICLabel, as EEGLAB does, so its four stored matrices, ICLabel's probabilities and its classes can differ from b4's while the decomposition, `variance_pct` and `mir_nats` do not.
   1.0.0-b4 is retired with its checkpoint map; the recipe version fixture is the v0.1.10 image's `nemar-recipe version`, and no memory constant moves.
-  The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.10 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:ce3b9a491646ff600e3f04485e10994f53ef9d866eb8d5e7ed12d2306064fcdd`) right after the deploy, with no registered-runner dispatch or admin `queue` run in between, and before the 03:00 UTC pipeline dispatch: a job dispatched in that window claims the b5 tuple on the b4 image and is held as `tuple_mismatch`, and the hold does not clear by time (repinning before the deploy does the same to b4 jobs).
-  Staging has its own Worker and its own secret, and needs the same repin right after the `dev` deploy of #2945; a job dispatched before the `dev` deploy is unaffected, and one dispatched between the deploy and the repin is held as `tuple_mismatch`, as in production.
+  CI's nemar-process checkout, pinned to the commit before the b5 recipes during this release (#2937), reads `dev` again.
+  The owner repins `COMPUTE_RUNTIME_IMAGE` to the b5 images right after the deploy; see this release's deploy note.
 
 ### Fixed
 

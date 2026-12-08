@@ -744,15 +744,13 @@ export async function getManifest(
  *   credentials, a signing or network fault).
  *
  * A 403 that survives the signed retry is NOT one of these: it reads as
- * absent. The Worker's credentials lack `s3:ListBucket`, so S3 answers a
- * missing key with 403, not 404 (the same fact `getZarrIndex` and ADR 0141,
- * "The dispatcher stages the serving index and the launch specification is
- * version 2", item 3, rest on). Reading that 403 as unavailable would turn
- * every missing manifest into a permanent 503 that clients retry forever, and
- * stop the manifest sweep, the doctor and the Neurobagel writer from ever
- * seeing a manifest as missing. A surviving 403 can mean unavailable only
- * after the owner grants a prefix-limited `s3:ListBucket`, which makes a
- * missing key answer 404 (an open owner question).
+ * absent. The Worker's IAM user holds `s3:ListBucket` on the bucket
+ * (read-only check, 2026-12-07), so a signed request for a missing key
+ * answers 404; a 403 that survives the signed retry is a refusal, which this
+ * release still reads as absent (#2993). The records this code was written
+ * against (ADR 0141, "The dispatcher stages the serving index and the launch
+ * specification is version 2", item 3) assumed the grant was missing; both
+ * carry a 2026-12-07 amendment.
  */
 export type ManifestUnavailableReason = "signed-fallback-failed";
 
@@ -829,10 +827,10 @@ export async function fetchManifestObject(
   if (response.status === 304 && conditional) return { kind: "not_modified" };
   if (response.status === 404) return { kind: "absent" };
   if (response.status === 403) {
-    // Still 403 after the signed fallback. Without s3:ListBucket that is how
-    // S3 answers a missing key, so it reads as absent; it is also what dead
-    // credentials or a missing GetObject grant look like, which is why it is
-    // logged (see ManifestUnavailableReason).
+    // Still 403 after the signed fallback. The Worker holds s3:ListBucket, so
+    // a missing key would have answered 404: this is a refusal (dead
+    // credentials, a missing GetObject grant). This release still reads it as
+    // absent (#2993) and logs it (see ManifestUnavailableReason).
     await response.body?.cancel().catch(() => {});
     console.error(
       `[s3] getManifest 403 after fallback (missing key without ListBucket, or credentials/permissions) dataset=${datasetId} version=${version}`,
@@ -1395,8 +1393,9 @@ export interface ZarrIndexInfo {
  *
  * Returns the parsed facts on 200, null on 404/403 (not converted). A 403 is
  * treated as absent (not thrown), following the same rationale as `headArchiveKey`:
- * with the Worker's S3 creds (which lack s3:ListBucket), a missing object returns
- * 403 (AccessDenied), not 404. Throwing on 403 would make the sweep never
+ * the Worker's IAM user holds s3:ListBucket (read-only check, 2026-12-07), so a
+ * missing object answers 404 and a 403 is a refusal, which this release still
+ * reads as absent (#2993). Throwing on 403 would make the sweep never
  * converge — every legitimately-zarr-less public dataset would error on every run
  * instead of being stamped checked. (Unlike `headArchiveKey`, which retries a 403
  * before treating it as absent, this does a single GET; and unlike
@@ -1427,8 +1426,9 @@ export async function getZarrIndex(
 
   if (response.status === 404) return null;
   if (response.status === 403) {
-    // Missing object without s3:ListBucket, or a creds issue. Treat as absent
-    // (mirrors headArchiveKey); the sweep stamps zarr_checked_at and moves on.
+    // A refusal (the Worker holds s3:ListBucket, so a missing object is 404).
+    // Still treated as absent (mirrors headArchiveKey, #2993); the sweep
+    // stamps zarr_checked_at and moves on.
     console.warn(`getZarrIndex: 403 for ${key} (missing-without-ListBucket or creds) — absent`);
     return null;
   }
@@ -1462,9 +1462,10 @@ export async function getZarrIndex(
  * The response of a signed GET of `<id>/zarr/index.json`, unread, for a caller that needs the exact
  * bytes (the serving index a pipeline job is handed, ADR 0141): null on 404 (the index is absent),
  * `"forbidden"` on 403, the response on 200, and a throw for any other status. Unlike {@link getZarrIndex},
- * whose sweep must converge and so reads a 403 as absent, a 403 here is handed back as it is: the Worker's
- * credentials lack `s3:ListBucket`, so a missing object answers 403 too, and only the caller can tell the
- * two apart (the dataset row's copy). The caller bounds the read and the wait; this never reads the body.
+ * whose sweep must converge and so reads a 403 as absent, a 403 here is handed back as it is, and the
+ * caller reads it with the dataset row's copy. The Worker's IAM user holds `s3:ListBucket` (read-only
+ * check, 2026-12-07), so a missing object answers 404 and a 403 is a refusal (#2993). The caller bounds
+ * the read and the wait; this never reads the body.
  */
 export async function getZarrIndexResponse(
   options: PresignedUrlOptions,
@@ -2095,14 +2096,15 @@ async function headArchiveKey(options: PresignedUrlOptions, key: string): Promis
     if (status === 404) return false;
     lastStatus = status;
     lastError = `HTTP ${status}`;
-    // Retry transient 5xx and an ambiguous 403 (a cold S3 edge can 403
-    // transiently; a missing object also 403s when the Worker creds lack
-    // s3:ListBucket). Break immediately on any other 4xx (a real client bug).
+    // Retry transient 5xx and a 403 (a cold S3 edge can 403 transiently; the
+    // Worker holds s3:ListBucket, so a missing object answers 404 and the 403
+    // retry now covers refusals only). Break immediately on any other 4xx (a
+    // real client bug).
     if (status !== 403 && status < 500) break;
   }
 
-  // A persistent 403 means the object is missing (no s3:ListBucket to get a
-  // 404) or the credentials are wrong; either way it is not downloadable, so
+  // A persistent 403 is a refusal (the Worker holds s3:ListBucket, so a
+  // missing object answers 404; #2993); it is not downloadable, so
   // report "not available" (the caller returns a clean 404) rather than 503ing
   // the user. Log for operators -- a genuine credentials outage also breaks
   // the manifest/summary routes, so it will not go unnoticed.

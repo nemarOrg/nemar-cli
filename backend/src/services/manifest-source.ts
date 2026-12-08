@@ -209,8 +209,9 @@ export type ManifestRead<T> =
     }
   /**
    * The manifest reads as absent: a 404, or a 403 that survived the signed
-   * fallback (without s3:ListBucket that is how S3 answers a missing key;
-   * see `ManifestUnavailableReason` in s3.ts).
+   * fallback (a refusal, since the Worker holds s3:ListBucket, which this
+   * release still reads as absent, #2993; see `ManifestUnavailableReason` in
+   * s3.ts).
    */
   | { kind: "absent" }
   /**

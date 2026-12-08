@@ -280,8 +280,9 @@ export interface StoredListMeta {
 }
 
 /**
- * HEAD the stored list. `null` when there is none (404, or the 403 S3 answers for a missing key
- * without `s3:ListBucket`); throws on any other failure, which the route answers as transient.
+ * HEAD the stored list. `null` when there is none (404), or on a 403 (a refusal, since the Worker
+ * holds `s3:ListBucket`, still read as absent, #2993); throws on any other failure, which the route
+ * answers as transient.
  */
 export async function headStoredList(
   s3: PresignedUrlOptions,
