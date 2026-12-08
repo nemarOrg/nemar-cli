@@ -47,7 +47,20 @@ const LEDGER = {
   future_field: { keep: true },
 };
 
-async function readLedger(args: string[], ledger: Record<string, unknown> = LEDGER) {
+async function invokeHeartbeats(
+  args: string[],
+  {
+    ledger = LEDGER,
+    response,
+    offline = false,
+    config = { activeAccount: "local", accounts: { local: { apiKey: KEY } } },
+  }: {
+    ledger?: Record<string, unknown>;
+    response?: { status: number; error: string };
+    offline?: boolean;
+    config?: Record<string, unknown>;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "nemar-heartbeats-cli-"));
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -62,16 +75,18 @@ async function readLedger(args: string[], ledger: Record<string, unknown> = LEDG
       if (req.headers.get("authorization") !== `Bearer ${KEY}`) {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
+      if (response) {
+        return Response.json({ error: response.error }, { status: response.status });
+      }
       return Response.json(ledger);
     },
   });
   try {
-    writeFileSync(
-      join(dir, "config.json"),
-      JSON.stringify({ activeAccount: "local", accounts: { local: { apiKey: KEY } } }),
-    );
+    const apiUrl = server.url.origin;
+    if (offline) await server.stop(true);
+    writeFileSync(join(dir, "config.json"), JSON.stringify(config));
     const proc = Bun.spawn(
-      [process.execPath, "--no-env-file", "run", CLI, "admin", "heartbeats", ...args],
+      [process.execPath, "--no-env-file", "run", CLI, "admin", "heartbeats", "list", ...args],
       {
         env: {
           HOME: dir,
@@ -79,7 +94,7 @@ async function readLedger(args: string[], ledger: Record<string, unknown> = LEDG
           NEMAR_CONFIG_DIR: dir,
           NEMAR_NO_UPDATE_CHECK: "1",
           NO_COLOR: "1",
-          [API_URL_OVERRIDE_ENV]: server.url.origin,
+          [API_URL_OVERRIDE_ENV]: apiUrl,
         },
         stdin: "ignore",
         stdout: "pipe",
@@ -91,12 +106,17 @@ async function readLedger(args: string[], ledger: Record<string, unknown> = LEDG
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
     ]);
-    expect([exit, stderr]).toEqual([0, ""]);
-    return stdout;
+    return { exit, stdout, stderr };
   } finally {
-    server.stop(true);
+    await server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+async function readLedger(args: string[], ledger?: Record<string, unknown>) {
+  const { exit, stdout, stderr } = await invokeHeartbeats(args, { ledger });
+  expect([exit, stderr]).toEqual([0, ""]);
+  return stdout;
 }
 
 test("prints job status, tick readings and credential counts", async () => {
@@ -113,14 +133,27 @@ test("prints job status, tick readings and credential counts", async () => {
   expect(output).not.toContain("private-fixture");
 });
 
-test("--late shows both late and failing jobs and keeps the other two sections", async () => {
+test("--late shows jobs that are late, failing or never reported", async () => {
   const output = await readLedger(["--late"]);
   expect(output).toContain("tick-daily");
   expect(output).toContain("tick-30m");
   expect(output).not.toContain("tick-mesh");
-  expect(output).not.toContain("tick-import-release");
+  expect(output).toContain("tick-import-release  unreadable");
   expect(output).toContain("Recent ticks");
   expect(output).toContain("Credential states");
+});
+
+test("explains empty sections when every job is on time and no ticks or credentials exist", async () => {
+  const output = await readLedger(["--late"], {
+    ...LEDGER,
+    jobs: LEDGER.jobs.filter(({ status }) => status === "on_time"),
+    ticks: [],
+    credentials: [],
+    credential_counts: { ok: 0, expiring: 0, expired: 0, rejected: 0, no_expiry: 0 },
+  });
+  expect(output).toContain("No late, failing or never reported jobs.");
+  expect(output).toContain("No tick runs recorded.");
+  expect(output).toContain("No credential states recorded.");
 });
 
 test("--json passes through the full response, including with --late", async () => {
@@ -135,5 +168,42 @@ test("counts credential rows when an older Worker omits the summary", async () =
     credential_counts: undefined,
     credentials: [...LEDGER.credentials, { ...LEDGER.credentials[0], label: "another-fixture" }],
   });
-  expect(output).toContain("Credential states\n  expiring: 2");
+  expect(output.trimEnd().split("\n\n").at(-1)).toBe(
+    "Credential states\n  ok: 0\n  expiring: 2\n  expired: 0\n  rejected: 0\n  no_expiry: 0",
+  );
 });
+
+const failures = [
+  {
+    name: "HTTP 401",
+    options: { response: { status: 401, error: "Unauthorized" } },
+    message: "Unauthorized",
+  },
+  {
+    name: "HTTP 503",
+    options: { response: { status: 503, error: "Service unavailable" } },
+    message: "Service unavailable",
+  },
+  {
+    name: "a network failure",
+    options: { offline: true },
+    message: "Network error: Could not connect",
+  },
+  {
+    name: "a config without an API key",
+    options: { config: {} },
+    message: "Run 'nemar auth login' first",
+  },
+];
+
+for (const { name, options, message } of failures) {
+  test(`reports ${name} on stderr in both modes`, async () => {
+    for (const args of [[], ["--json"]]) {
+      const { exit, stdout, stderr } = await invokeHeartbeats(args, options);
+      expect(exit).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toContain(message);
+      expect(stderr).not.toMatch(/^\s+at\s+\S/m);
+    }
+  });
+}

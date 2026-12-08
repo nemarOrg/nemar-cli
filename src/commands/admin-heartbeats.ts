@@ -21,10 +21,13 @@ interface HeartbeatLedger {
 
 function printLedger(ledger: HeartbeatLedger, lateOnly: boolean): void {
   const jobs = lateOnly
-    ? ledger.jobs.filter(({ status }) => status === "late" || status === "failing")
+    ? ledger.jobs.filter(
+        ({ status }) => status === "late" || status === "failing" || status === "unreadable",
+      )
     : ledger.jobs;
   console.log("Jobs (UTC)");
-  if (jobs.length === 0) console.log(lateOnly ? "  No late or failing jobs." : "  No jobs.");
+  if (jobs.length === 0)
+    console.log(lateOnly ? "  No late, failing or never reported jobs." : "  No jobs.");
   for (const { id, status, row } of jobs) {
     console.log(
       `  ${plain(id)}  ${plain(status)}  last ok: ${plain(row?.last_ok_at) || "never"}  last outcome: ${plain(row?.last_outcome) || "none"}`,
@@ -41,19 +44,28 @@ function printLedger(ledger: HeartbeatLedger, lateOnly: boolean): void {
 
   console.log("\nCredential states");
   // Older Workers provide the same states as individual rows.
-  const counts = new Map(Object.entries(ledger.credential_counts ?? {}));
+  const counts = new Map(
+    Object.entries(
+      ledger.credential_counts ?? { ok: 0, expiring: 0, expired: 0, rejected: 0, no_expiry: 0 },
+    ),
+  );
   if (ledger.credential_counts === undefined) {
     for (const { state } of ledger.credentials) counts.set(state, (counts.get(state) ?? 0) + 1);
   }
-  if (counts.size === 0) console.log("  No credential states recorded.");
+  if (ledger.credentials.length === 0) console.log("  No credential states recorded.");
   for (const [state, count] of counts) console.log(`  ${plain(state)}: ${count}`);
 }
 
 /** Read the administrator view from "Every scheduled job reports to one heartbeat ledger". */
-export const heartbeatsCommand = new Command("heartbeats")
+export const heartbeatsCommand = new Command("heartbeats").description(
+  "Scheduled job heartbeat ledger",
+);
+
+heartbeatsCommand
+  .command("list")
   .description("Read scheduled job heartbeats, tick D1 counts, and credential states")
   .option("--json", "Print the ledger as returned by the API")
-  .option("--late", "Show only late or failing jobs in text output")
+  .option("--late", "Show only jobs that are late, failing or never reported in text output")
   .addHelpText("after", "\nExit codes: 0 when the ledger was read; 1 on failure.")
   .action(async (options: { json?: boolean; late?: boolean }) => {
     const json = options.json === true;
@@ -63,6 +75,6 @@ export const heartbeatsCommand = new Command("heartbeats")
       if (json) console.log(JSON.stringify(ledger, null, 2));
       else printLedger(ledger, options.late === true);
     } catch (error) {
-      failWith(error, null, "Failed to read the heartbeat ledger", undefined, { json });
+      failWith(error, null, "Failed to read the heartbeat ledger", undefined, { json: true });
     }
   });

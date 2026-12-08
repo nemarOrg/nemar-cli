@@ -87,6 +87,11 @@ The owner decided on 2026-12-06 that `users` may hold more than twelve visible c
 It holds fourteen with `collaborations` (one account's collaborator grants on GitHub) and `iam-cleanup` (deferred IAM cleanups), kept with the other account commands because that is where an operator looks for them.
 It joins the exceptions of the amendment of 2026-11-23, and `test/admin-write-flag.unit.test.ts` lists it.
 
+## Amendment 2026-12-08
+
+`heartbeats`, the ledger of scheduled jobs (#2804), is the sixteenth top-level entry.
+Its read command is `nemar admin heartbeats list`.
+
 ## Receipts
 
 - Owner decisions of 2026-11-21 on the admin tree.
