@@ -65,3 +65,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-07T16:08-08:00 | T2 round 2 pushed 222a7bedc: COMPUTE_RESET_BUDGET_MS on in-test resets across six compute files; CI watch b82uslceb |
 | 2026-12-07T16:10-08:00 | D3 #2983 merged 4495e864d into epic on 22 green checks |
 | 2026-12-07T16:11-08:00 | Dispatched D4 (Opus medium) and M1 (Haiku max) from epic 4495e864d; both edit data.ts in separate regions |
+| 2026-12-07T16:12-08:00 | Tick 16:12: D4, M1 working; T2 CI 9 pass 11 pending on 222a7bedc |
