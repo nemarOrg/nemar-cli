@@ -226,7 +226,7 @@ test("screens unknown keys and sections in a NIRx header", async () => {
 test("free-text finding copy covers NIRx names and contact details", () => {
   const { statement, remedy } = KIND_COPY["nirx-freetext"];
   for (const copy of [statement, remedy]) {
-    expect(copy).toContain("person name");
+    expect(copy).toContain("a person's name");
     expect(copy).toContain(".hdr");
     expect(copy).toContain(".inf");
   }

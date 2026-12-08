@@ -60,6 +60,7 @@ import {
   type ScreenGate,
   type ScreenReport,
   describeScreen,
+  parsePreflightScan,
   parseScreenReport,
   screenGate,
 } from "../shared/identifier-screen-report";
@@ -342,6 +343,25 @@ describe("recordings are read through the registry", () => {
 // ---------------------------------------------------------------------------------------
 
 describe("the registry and the page cache", () => {
+  test("a plain EDF costs one 256-byte read through the scan", async () => {
+    const data = bytes(4096);
+    data.set(edfHeader());
+    const requests: [number, number][] = [];
+    const { report } = await scan({ "sub-01/eeg/a.edf": data }, READERS, {
+      readEntryHead: async (
+        _entry: ManifestEntry,
+        length: number,
+        { offset = 0 }: { offset?: number },
+      ) => {
+        requests.push([offset, length]);
+        return data.slice(offset, offset + length);
+      },
+    });
+    expect(requests).toEqual([[0, 256]]);
+    expect(report.scan?.status).toBe("clean");
+    expect(report.scan?.annotations_partially_read).toBeUndefined();
+  });
+
   test("the longest extension wins, and only registered readers count", () => {
     const fif = stubReader({ id: "hdf5", extensions: [".gz"] });
     const fifGz = stubReader({ id: "zip", extensions: [".fif.gz"] });
@@ -387,8 +407,7 @@ describe("the registry and the page cache", () => {
     expect(src.tally).toEqual({ reads: 1, bytes: 256 });
   });
 
-  test("the EDF/BDF reader keeps its 256 bytes", () => {
-    expect(EDF_READER.limits.maxBytes).toBe(256);
+  test("the reader registry keeps its declared order", () => {
     expect(READERS.map((r) => r.id)).toEqual([
       "edf",
       "brainvision",
@@ -628,6 +647,9 @@ describe("every kind, state and reason has its words", () => {
     expect(docsLink(KIND_COPY["edf-patient-name"])).toBe(
       `${SCREEN_DOCS_URL}#kind-edf-patient-name`,
     );
+    const edfAnnotation = KIND_COPY["edf-annotation-name"];
+    expect(edfAnnotation.statement).toContain("a person's name");
+    expect(edfAnnotation.remedy).toContain("a person's name");
     const anchors = [
       ...Object.values(KIND_COPY),
       ...Object.values(STATUS_COPY),
@@ -660,6 +682,41 @@ describe("every kind, state and reason has its words", () => {
     }
     // Counts and fixed words: no value, and the kind's count is the report's.
     expect(lines.join("\n")).not.toMatch(/John|Smith/);
+  });
+
+  test("annotation coverage is optional, numeric and non-blocking in reports and preflights", () => {
+    const note = { files: 2, records_read: 509, records_total: 3602 };
+    const report = parseScreenReport(v2({ annotations_partially_read: note }));
+    expect(report.scan?.annotations_partially_read).toEqual(note);
+    expect(report.scan?.status).toBe("clean");
+    expect(screenGate("clean")).toBe("clear");
+    const lines = describeScreen("clean", report).lines;
+    expect(lines).toContain(
+      "Note (x2): Only the first part of the recording's EDF+/BDF+ annotations was read. This does not change the verdict.",
+    );
+    expect(lines).toContain(
+      "What to do: Check the remaining annotations in that recording for a person's name, and upload again if you change any.",
+    );
+    const scan = v2Scan({ annotations_partially_read: note });
+    const { id: _id, version: _version, ...preflight } = scan;
+    expect(
+      parsePreflightScan({
+        ...preflight,
+        findings_by_kind: {},
+        edf_bdf_files_flagged: 0,
+        unscreened_formats: {},
+        read_failures: {},
+      }).annotations_partially_read,
+    ).toEqual(note);
+    for (const off of [
+      { ...note, records_total: 510 },
+      { ...note, records_read: "509" },
+      { ...note, text: "a value that must never be stored" },
+    ]) {
+      expect(() => parseScreenReport(v2({ annotations_partially_read: off }))).toThrow(
+        "scan-count",
+      );
+    }
   });
 });
 

@@ -20,8 +20,7 @@
  * "nothing found" from "nothing looked at"; a caller must not call a dataset clean while that
  * count is non-zero. Only the EDF/BDF identification fields are parsed here: the patient
  * identification, the recording identification and the start date and time of the 256-byte
- * header. Signal-header fields (transducer, prefilter), reserved bytes and EDF+ annotation
- * channels are not read.
+ * header. The EDF+/BDF+ reader separately screens the annotation channels.
  *
  * Policy owned here, not by a library (make-versus-take). A birth date is an identifier
  * unless it is year-only (1 January in any common layout; a token that can be read two ways is
@@ -48,6 +47,7 @@ export type FindingKind =
   | "edf-patient-birthdate"
   | "edf-recording-startdate"
   | "edf-recording-freetext"
+  | "edf-annotation-name"
   | "edf-recording-technician"
   | "edf-startdate"
   | "edf-startdate-unparsed"
@@ -421,9 +421,11 @@ function isCodeLike(token: string): boolean {
   return isPlaceholder(token) || SUBJECT_LABEL.test(token) || /^\d+$/.test(token);
 }
 
-function isNeutral(word: string): boolean {
+function isNeutral(word: string, extraNeutral?: ReadonlySet<string>): boolean {
   const lower = word.toLowerCase();
-  return NEUTRAL_WORDS.has(lower) || PLACEHOLDER_WORDS.has(lower);
+  return (
+    NEUTRAL_WORDS.has(lower) || PLACEHOLDER_WORDS.has(lower) || extraNeutral?.has(lower) === true
+  );
 }
 
 /** Anything that is not a letter, a digit, or a character a name may contain splits a token. */
@@ -436,11 +438,15 @@ const PART_SPLIT = /[^\p{L}\p{N}'._-]+/u;
  * name-like only when it holds an alphabetic run of four or more letters that is not a neutral
  * word, so a study code like `S_01` is not, and a short name fused to digits is a known miss.
  */
-function isNameLikePart(part: string, strict: boolean): boolean {
+function isNameLikePart(
+  part: string,
+  strict: boolean,
+  extraNeutral?: ReadonlySet<string>,
+): boolean {
   if (part === "" || isCodeLike(part)) return false;
   const exempt = strict
     ? (w: string) => SLOT_PLACEHOLDERS.has(w.toLowerCase()) || GROUP_WORDS.has(w.toLowerCase())
-    : isNeutral;
+    : (w: string) => isNeutral(w, extraNeutral);
   if (/^[\p{L}'._-]+$/u.test(part)) {
     const pieces = part.split(/['._-]+/).filter((p) => p !== "");
     return pieces.length > 0 && !pieces.every(exempt);
@@ -455,9 +461,13 @@ function isNameLikePart(part: string, strict: boolean): boolean {
  * are exempt, not the neutral vocabulary.
  * Exported for the text-header readers (`shared/readers/`), so every format asks the same question.
  */
-export function isNameLike(token: string, strict = false): boolean {
+export function isNameLike(
+  token: string,
+  strict = false,
+  extraNeutral?: ReadonlySet<string>,
+): boolean {
   if (token === "" || isCodeLike(token)) return false;
-  return token.split(PART_SPLIT).some((part) => isNameLikePart(part, strict));
+  return token.split(PART_SPLIT).some((part) => isNameLikePart(part, strict, extraNeutral));
 }
 
 function hasNonAscii(bytes: Uint8Array, start: number, end: number): boolean {

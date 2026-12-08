@@ -150,6 +150,12 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     EDF_REMEDY,
     "edf-recording-freetext",
   ),
+  "edf-annotation-name": kind(
+    "An EDF+/BDF+ annotation contains words that look like a person's name.",
+    "text in the recording's annotation signals, with the annotation onset as its location",
+    "Review the annotation at the reported onset. If you find a person's name, remove it or replace it with a code before uploading again.",
+    "edf-annotation-name",
+  ),
   "edf-recording-technician": kind(
     "The recording field of an EDF/BDF header names a technician.",
     HEADER,
@@ -241,9 +247,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "hdf5-identifier-field",
   ),
   "brainvision-comment-name": kind(
-    "A section or field of a BrainVision .vhdr header or .vmrk marker file holds text that may be a name.",
+    "A section or field of a BrainVision .vhdr header or .vmrk marker file holds text that may be a person's name.",
     BRAINVISION,
-    "Check the reported location in the .vhdr or .vmrk file. Remove any person name and upload again.",
+    "Check the reported location in the .vhdr or .vmrk file. If you find a person's name, remove it and upload again.",
     "brainvision-comment-name",
   ),
   "brainvision-segment-date": kind(
@@ -271,9 +277,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "nirx-demographics",
   ),
   "nirx-freetext": kind(
-    "Text in a NIRx .hdr header or .inf subject file may contain a person name, an email address or a phone number.",
+    "Text in a NIRx .hdr header or .inf subject file may contain a person's name, an email address or a phone number.",
     NIRX,
-    "Check the reported section or field in the NIRx .hdr or .inf file. Remove any person name or contact details and upload again.",
+    "Check the reported section or field in the NIRx .hdr or .inf file. If you find a person's name or contact details, remove them and upload again.",
     "nirx-freetext",
   ),
   "eeglab-subject-name": kind(
@@ -432,7 +438,7 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
  * Notes a reader makes that are neither findings nor gaps: counted and printed with a remedy, and
  * never gating. A `Record` over {@link ReaderNote}, so a note without words fails the typecheck.
  */
-export const NOTE_COPY: Record<ReaderNote, Copy> = {
+export const NOTE_COPY: Record<ReaderNote | "annotations-partially-read", Copy> = {
   "companion-name-mismatch": {
     statement:
       "A recording's header names its data or marker file by a name other than the header's own BIDS base name. The header was read in full; this does not change the verdict.",
@@ -440,6 +446,14 @@ export const NOTE_COPY: Record<ReaderNote, Copy> = {
     remedy:
       "Correct the DataFile or MarkerFile entry (or NIRx FileName) to the BIDS file name of its companion, and upload again.",
     anchor: "note-companion-name-mismatch",
+  },
+  "annotations-partially-read": {
+    statement:
+      "Only the first part of the recording's EDF+/BDF+ annotations was read. This does not change the verdict.",
+    read: "annotation text from the start of each affected recording, within the read and byte budget",
+    remedy:
+      "Check the remaining annotations in that recording for a person's name, and upload again if you change any.",
+    anchor: "note-annotations-partially-read",
   },
 };
 
@@ -948,6 +962,8 @@ export const LINES = {
   notScreened: (phrase: string) => `Not screened (format x files): ${phrase}.`,
   companionMissing: (count: number) => `Companion files missing: ${count}.`,
   note: (count: number, copy: Copy) => `Note (x${count}): ${copy.statement}`,
+  annotationRecords: (read: number, total: number) =>
+    `Annotation coverage: ${read} of ${total} data records read across the affected files.`,
   incomplete: (reasons: string) => `Incomplete: ${reasons}.`,
   reason: (name: string, copy: Copy) => `Incomplete (${name}): ${copy.statement}`,
   readFailure: (key: string, count: number, copy: Copy) =>

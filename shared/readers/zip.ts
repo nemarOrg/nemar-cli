@@ -48,6 +48,7 @@
  */
 
 import type {
+  AnnotationsPartiallyRead,
   CachedSource,
   FormatCoverage,
   FormatReader,
@@ -624,6 +625,11 @@ export async function scanZip(
     unscreened[k] = (unscreened[k] ?? 0) + 1;
   };
   const findings: Finding[] = [];
+  const annotationCoverage: AnnotationsPartiallyRead = {
+    files: 0,
+    records_read: 0,
+    records_total: 0,
+  };
 
   const directory = await readZipDirectory(src, kit.pageBytes);
   if (directory.incomplete) reason(directory.incomplete);
@@ -730,6 +736,11 @@ export async function scanZip(
         continue;
       }
       for (const f of result.findings) findings.push(f);
+      if (result.annotationsPartiallyRead) {
+        annotationCoverage.files += result.annotationsPartiallyRead.files;
+        annotationCoverage.records_read += result.annotationsPartiallyRead.records_read;
+        annotationCoverage.records_total += result.annotationsPartiallyRead.records_total;
+      }
       // Companions by name, and the ones the entry's content names (an EEGLAB `.set`'s `.fdt`).
       const lacking =
         (missing.get(entry.name) ?? 0) +
@@ -758,6 +769,7 @@ export async function scanZip(
     coverage: reasons.length === 0 ? "complete" : "partial",
   };
   if (reasons.length > 0) out.incomplete = reasons[0] as ReaderIncompleteReason;
+  if (annotationCoverage.files > 0) out.annotationsPartiallyRead = annotationCoverage;
   if (Object.keys(unscreened).length > 0) out.unscreened = unscreened;
   return out;
 }
