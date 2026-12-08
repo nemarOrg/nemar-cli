@@ -647,6 +647,9 @@ describe("every kind, state and reason has its words", () => {
     expect(docsLink(KIND_COPY["edf-patient-name"])).toBe(
       `${SCREEN_DOCS_URL}#kind-edf-patient-name`,
     );
+    const edfAnnotation = KIND_COPY["edf-annotation-name"];
+    expect(edfAnnotation.statement).toContain("a person's name");
+    expect(edfAnnotation.remedy).toContain("a person's name");
     const anchors = [
       ...Object.values(KIND_COPY),
       ...Object.values(STATUS_COPY),
@@ -687,8 +690,12 @@ describe("every kind, state and reason has its words", () => {
     expect(report.scan?.annotations_partially_read).toEqual(note);
     expect(report.scan?.status).toBe("clean");
     expect(screenGate("clean")).toBe("clear");
-    expect(describeScreen("clean", report).lines).toContain(
-      "Note (x2): The read budget covered only a prefix of the EDF+/BDF+ annotations. This does not change the verdict.",
+    const lines = describeScreen("clean", report).lines;
+    expect(lines).toContain(
+      "Note (x2): Only the first part of the recording's EDF+/BDF+ annotations was read. This does not change the verdict.",
+    );
+    expect(lines).toContain(
+      "What to do: Check the remaining annotations in that recording for a person's name, and upload again if you change any.",
     );
     const scan = v2Scan({ annotations_partially_read: note });
     const { id: _id, version: _version, ...preflight } = scan;

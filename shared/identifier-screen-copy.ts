@@ -153,7 +153,7 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
   "edf-annotation-name": kind(
     "An EDF+/BDF+ annotation contains words that look like a person's name.",
     "text in the recording's annotation signals, with the annotation onset as its location",
-    "Review the annotation at the reported onset. Remove any personal name or replace it with a code before uploading again.",
+    "Review the annotation at the reported onset. If you find a person's name, remove it or replace it with a code before uploading again.",
     "edf-annotation-name",
   ),
   "edf-recording-technician": kind(
@@ -247,9 +247,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "hdf5-identifier-field",
   ),
   "brainvision-comment-name": kind(
-    "A section or field of a BrainVision .vhdr header or .vmrk marker file holds text that may be a name.",
+    "A section or field of a BrainVision .vhdr header or .vmrk marker file holds text that may be a person's name.",
     BRAINVISION,
-    "Check the reported location in the .vhdr or .vmrk file. Remove any person name and upload again.",
+    "Check the reported location in the .vhdr or .vmrk file. If you find a person's name, remove it and upload again.",
     "brainvision-comment-name",
   ),
   "brainvision-segment-date": kind(
@@ -277,9 +277,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "nirx-demographics",
   ),
   "nirx-freetext": kind(
-    "Text in a NIRx .hdr header or .inf subject file may contain a person name, an email address or a phone number.",
+    "Text in a NIRx .hdr header or .inf subject file may contain a person's name, an email address or a phone number.",
     NIRX,
-    "Check the reported section or field in the NIRx .hdr or .inf file. Remove any person name or contact details and upload again.",
+    "Check the reported section or field in the NIRx .hdr or .inf file. If you find a person's name or contact details, remove them and upload again.",
     "nirx-freetext",
   ),
   "eeglab-subject-name": kind(
@@ -449,9 +449,10 @@ export const NOTE_COPY: Record<ReaderNote | "annotations-partially-read", Copy> 
   },
   "annotations-partially-read": {
     statement:
-      "The read budget covered only a prefix of the EDF+/BDF+ annotations. This does not change the verdict.",
+      "Only the first part of the recording's EDF+/BDF+ annotations was read. This does not change the verdict.",
     read: "annotation text from the start of each affected recording, within the read and byte budget",
-    remedy: "Check the remaining annotations for personal names.",
+    remedy:
+      "Check the remaining annotations in that recording for a person's name, and upload again if you change any.",
     anchor: "note-annotations-partially-read",
   },
 };
