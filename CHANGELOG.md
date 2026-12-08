@@ -13,7 +13,7 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
-## Unreleased
+## 0.10.73 - 2026-12-08
 
 **What a script can observe.**
 Three changes reach a script's exit status, and one its standard output, all from the deposit-path epic (#2911):
