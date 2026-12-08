@@ -63,11 +63,14 @@ const kept = keepMiniflareForFile({
   },
 });
 
-function preflight(url: string, method = "GET", requestedHeaders = "range, if-range") {
+function preflight(
+  url: string,
+  { origin = "https://example.org", method = "GET", requestedHeaders = "range, if-range" } = {},
+) {
   return kept.current.mf.dispatchFetch(`http://localhost/?target=${encodeURIComponent(url)}`, {
     method: "OPTIONS",
     headers: {
-      Origin: "https://example.org",
+      Origin: origin,
       "Access-Control-Request-Method": method,
       "Access-Control-Request-Headers": requestedHeaders,
     },
@@ -76,29 +79,31 @@ function preflight(url: string, method = "GET", requestedHeaders = "range, if-ra
 
 const file = "/nm000778/v1.0.0/participants.tsv";
 
-test.each([
-  ["data host", `http://data.test${file}`],
-  ["root API mount", `http://api.test/data${file}`],
-  ["prefixed API mount", `http://api.test/nemar/data${file}`],
-  ["root API catalog", "http://api.test/data"],
-  ["prefixed API catalog", "http://api.test/nemar/data"],
-])("%s allows a third-party range preflight", async (_name, url) => {
-  const res = await preflight(url);
-  expect(res.status).toBe(204);
-  expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
-  expect(res.headers.get("Access-Control-Allow-Methods")).toBe("GET,HEAD");
-  expect(res.headers.get("Access-Control-Allow-Headers")?.toLowerCase()).toBe(
-    "range,if-range,if-none-match,if-modified-since",
-  );
-  expect(res.headers.get("Access-Control-Allow-Credentials")).toBeNull();
-});
+for (const origin of ["https://example.org", "https://nemar.org"]) {
+  test.each([
+    ["data host", `http://data.test${file}`],
+    ["root API mount", `http://api.test/data${file}`],
+    ["prefixed API mount", `http://api.test/nemar/data${file}`],
+    ["root API catalog", "http://api.test/data"],
+    ["prefixed API catalog", "http://api.test/nemar/data"],
+  ])(`%s allows an anonymous range preflight from ${origin}`, async (_name, url) => {
+    const res = await preflight(url, { origin });
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(res.headers.get("Access-Control-Allow-Methods")).toBe("GET,HEAD");
+    expect(res.headers.get("Access-Control-Allow-Headers")?.toLowerCase()).toBe(
+      "range,if-range,if-none-match,if-modified-since",
+    );
+    expect(res.headers.get("Access-Control-Allow-Credentials")).toBeNull();
+    expect(res.headers.get("Access-Control-Max-Age")).toBe("86400");
+  });
+}
 
 test("a conditional HEAD can preflight", async () => {
-  const res = await preflight(
-    `http://data.test${file}`,
-    "HEAD",
-    "if-none-match, if-modified-since",
-  );
+  const res = await preflight(`http://data.test${file}`, {
+    method: "HEAD",
+    requestedHeaders: "if-none-match, if-modified-since",
+  });
   expect(res.status).toBe(204);
   expect(res.headers.get("Access-Control-Allow-Methods")).toContain("HEAD");
   expect(res.headers.get("Access-Control-Allow-Headers")?.toLowerCase()).toContain(

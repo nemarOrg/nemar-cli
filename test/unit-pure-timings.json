@@ -227,6 +227,7 @@
     "backend/test/data-integrity-sweep-route.test.ts": 474,
     "backend/test/data-papers-shape.test.ts": 7,
     "backend/test/data-papers-sync.test.ts": 974,
+    "backend/test/data-preflight-cors.test.ts": 2072,
     "backend/test/data-qa-unpresignable-key.test.ts": 406,
     "backend/test/data-route-expose-headers.test.ts": 633,
     "backend/test/data-route-full-manifest.test.ts": 3203,
@@ -1287,8 +1288,7 @@
     "test/zarr-gate-superset.unit.test.ts": 12,
     "test/zarr-read-report.test.ts": 853,
     "test/zarr-schema-contract.test.ts": 407,
-    "test/zarr-write-out.test.ts": 67,
-    "backend/test/data-preflight-cors.test.ts": 2072
+    "test/zarr-write-out.test.ts": 67
   },
   "version": 1
 }

@@ -2683,6 +2683,7 @@ export const dataPreflightCors = cors({
   origin: "*",
   allowMethods: ["GET", "HEAD"],
   allowHeaders: ["Range", "If-Range", "If-None-Match", "If-Modified-Since"],
+  maxAge: 86400,
 });
 
 // Hono v4 auto-derives HEAD from the registered GET handler -- it
