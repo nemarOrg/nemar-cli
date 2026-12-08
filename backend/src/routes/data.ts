@@ -1886,11 +1886,11 @@ dataRoutes.get("/:datasetId/:version/records.json", (c) => {
 });
 
 /**
- * The edge policy of a whole answer: the same one `pageBundleHandler` sends for a complete bundle.
- * It is written out in both places; the metadata.json test compares the two live headers, so a change
- * to one alone fails there.
+ * The edge policy of a whole answer and of a complete page bundle. `pageBundleHandler` and
+ * `metadataJsonHandler` both send it, so the two endpoints cannot drift apart. The metadata.json test
+ * pins its value as a literal and compares the two live headers.
  */
-const WHOLE_ANSWER_CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-while-revalidate=86400";
+const EDGE_CACHE_POLICY = "public, max-age=60, s-maxage=300, stale-while-revalidate=86400";
 
 /**
  * GET /<id>/metadata.json -> dataset-level neuroschema v0.6.2 document.
@@ -1901,9 +1901,10 @@ const WHOLE_ANSWER_CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-whil
  * collapse to 404 with no existence leak. Partial-enrichment cases never
  * 500: missing inputs degrade to null fields in the response.
  *
- * Cache: a whole answer takes the page bundle's edge policy. A degraded one
- * (S3 could not say for the digest, or the pipeline namespaces could not be
- * read) is `no-store`, as the bundle's `complete=false` is.
+ * Cache: a whole answer takes the page bundle's edge policy (`EDGE_CACHE_POLICY`). A degraded one
+ * (S3 could not say for the digest, or the pipeline namespaces could not be read) is `no-store`, as
+ * the bundle's `complete=false` is. A corrupt `enrichment_json` is deliberately cacheable, because
+ * page-bundle's `isBundleComplete` treats it as complete.
  *
  * MUST be registered before `/:datasetId/:version` -- otherwise Hono's
  * param-matching captures `metadata.json` as a version string.
@@ -2041,8 +2042,7 @@ async function metadataJsonHandler(
   return new Response(JSON.stringify(payload), {
     headers: {
       "Content-Type": "application/json",
-      "Cache-Control":
-        digestUnavailable || pipelineDegraded ? "no-store" : WHOLE_ANSWER_CACHE_CONTROL,
+      "Cache-Control": digestUnavailable || pipelineDegraded ? "no-store" : EDGE_CACHE_POLICY,
     },
   });
 }
@@ -2099,9 +2099,7 @@ async function pageBundleHandler(
   return new Response(JSON.stringify(bundle), {
     headers: {
       "Content-Type": "application/json",
-      "Cache-Control": bundle.complete
-        ? "public, max-age=60, s-maxage=300, stale-while-revalidate=86400"
-        : "no-store",
+      "Cache-Control": bundle.complete ? EDGE_CACHE_POLICY : "no-store",
     },
   });
 }
