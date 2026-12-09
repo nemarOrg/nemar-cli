@@ -114,3 +114,8 @@ a daily check reports any job that is late or failing within a day.
 - `.context/plans/reliability-floor/plan-g2b.md` (the design and its owner questions).
 - ADR 0052, ADR 0053, ADR 0054; the ADR "A transient backend condition answers 503 with Retry-After" (the D1 guard the counts live in).
 - Migration `0184_job_heartbeats.sql`; `backend/src/services/heartbeat.ts`; `backend/src/services/heartbeat-registry.ts`.
+
+## Amendment, 2026-12-09
+
+The owner confirmed on 2026-12-07 that the daily check reads the `nemar-db-backup` workflow through the nemarOrg GitHub App installation's Actions read permission.
+The workflow's registry entry sets `private: true` to hide its run links and workflow paths from the public tracking issue.

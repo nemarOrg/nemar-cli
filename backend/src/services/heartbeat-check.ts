@@ -33,7 +33,6 @@ const TRACKING_LABEL = "scheduled-late";
 const TRACKING_TITLE = "Scheduled jobs late or failing";
 const READ_TIMEOUT_MS = 15_000;
 const DAY_MS = 86_400_000;
-const PRIVATE_REPOS = new Set(["nemarOrg/nemar-db-backup"]);
 
 const SEED_JOB = `INSERT OR IGNORE INTO job_heartbeats (job_id, source, first_seen_at, updated_at)
   VALUES (?, ?, ?, ?)`;
@@ -300,7 +299,7 @@ function renderBody(report: CheckReport, keys: string[], mention: boolean): stri
   for (const { entry, status, row } of report.jobs) {
     if (status === "on_time") continue;
     const link =
-      entry.source === "github" && !PRIVATE_REPOS.has(entry.repo)
+      entry.source === "github" && !entry.private
         ? runLink(entry.repo, row?.last_run_url ?? null)
         : null;
     lines.push(
@@ -486,21 +485,28 @@ export async function runHeartbeatCheckCron(
 
   const githubEntries = registry.filter((entry) => entry.source === "github");
   const wired = githubEntries.filter((entry) => entry.wired);
-  const discoverable = githubEntries.filter(
-    (entry) => entry.wired || !PRIVATE_REPOS.has(entry.repo),
-  );
+  const discoverable = githubEntries.filter((entry) => entry.wired || !entry.private);
   const repos = [...new Set([TRACKING_REPO, ...discoverable.map((entry) => entry.repo)])];
+  // Discovery names workflows without registry entries. Redact their paths in any repository
+  // with a private entry, since those workflows have no flag of their own.
+  const privateRepos = new Set(
+    githubEntries.filter((entry) => entry.private).map((entry) => entry.repo),
+  );
   const token = await getDatasetsToken(env).catch(() => null);
   const publicRead = actionReader(token, true);
-  const privateRead = repos.some((repo) => PRIVATE_REPOS.has(repo))
+  const privateRead = repos.some((repo) => privateRepos.has(repo))
     ? await privateReader(env)
     : null;
-  const readFor = (repo: string) => (PRIVATE_REPOS.has(repo) ? privateRead : publicRead);
   const [pulls, discovery] = await Promise.all([
-    Promise.all(wired.map((entry) => pullWorkflow(db, entry, readFor(entry.repo), time))),
+    Promise.all(
+      wired.map((entry) => pullWorkflow(db, entry, entry.private ? privateRead : publicRead, time)),
+    ),
     Promise.all(
       repos.map((repo) =>
-        readFor(repo)?.(`/repos/${repo}/actions/runs?event=schedule&per_page=30`, repositoryRuns),
+        (privateRepos.has(repo) ? privateRead : publicRead)?.(
+          `/repos/${repo}/actions/runs?event=schedule&per_page=30`,
+          repositoryRuns,
+        ),
       ),
     ),
   ]);
@@ -524,7 +530,7 @@ export async function runHeartbeatCheckCron(
       unreadableRepos.push(repo);
       continue;
     }
-    const isPrivate = PRIVATE_REPOS.has(repo);
+    const isPrivate = privateRepos.has(repo);
     for (const { path } of page.workflow_runs) {
       const workflow = `${repo}/${path}`;
       if (!registeredPaths.has(workflow)) {

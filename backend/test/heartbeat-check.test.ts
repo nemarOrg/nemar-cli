@@ -708,6 +708,54 @@ describe("daily heartbeat check", () => {
     expect(tracker?.body).not.toContain("nemar-db-backup/actions/runs");
   });
 
+  test("a second private registry entry hides run links and discovered paths", async () => {
+    const bindings = backupAppBindings();
+    const repo = "nemarOrg/another-private-repo";
+    const workflow = "private-check.yml";
+    const discovery = `/repos/${repo}/actions/runs`;
+    const runs = `/repos/${repo}/actions/workflows/${workflow}/runs`;
+    const extra = ".github/workflows/private-extra.yml";
+    const failed = workflowRun(repo, "failure", NOON);
+    overrides.set(
+      runs,
+      Response.json({
+        workflow_runs: [failed, workflowRun(repo, "success", "2026-12-03T12:00:00Z", 41)],
+      }),
+    );
+    overrides.set(discovery, Response.json({ workflow_runs: [{ path: extra }] }));
+    tracker = trackingIssue();
+
+    await check(NOON, bindings, [
+      ...HEARTBEAT_REGISTRY,
+      {
+        id: "another-private-job",
+        source: "github",
+        repo,
+        workflow,
+        cron: "0 12 * * *",
+        everyMinutes: 1440,
+        graceMinutes: 360,
+        environments: "production",
+        wired: true,
+        private: true,
+      },
+    ]);
+
+    expect(heartbeat("another-private-job")?.last_run_url).toBe(failed.html_url);
+    expect(tracker?.body).toContain("| another-private-job | github | failing |");
+    for (const publicText of [tracker?.body, comments[0]]) {
+      expect(publicText).toContain(`an unregistered scheduled workflow in \`${repo}\``);
+      expect(publicText).not.toContain(failed.html_url);
+      expect(publicText).not.toContain(extra);
+      expect(publicText).not.toContain(workflow);
+    }
+    for (const path of [runs, discovery]) {
+      expect(
+        requests.filter((req) => req.path === path).map((req) => req.installationAuthorized),
+      ).toEqual([true]);
+    }
+  });
+
   test.each([
     ["HTTP 403", 403],
     ["HTTP 404", 404],
