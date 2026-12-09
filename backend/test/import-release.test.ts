@@ -71,6 +71,7 @@ let dispatches: Dispatch[] = [];
 let mainHead = SCREENED_HEAD;
 let tagHead: string | undefined;
 let tagUnreadable = false;
+let tagRefStatuses: number[] = [];
 /** The BIDS validation conclusion each repository's runs answer; `none` is no run. */
 let runs: Record<string, "success" | "failure" | "running" | "none"> = {};
 /** What `GET /compare/<a>...<b>` answers: the files it lists and its status. */
@@ -130,6 +131,7 @@ beforeAll(() => {
         return Response.json({ sha: "tag-object" });
       }
       if (req.method === "POST" && p === `${repo}/git/refs`) {
+        tagRefStatuses.push(tagHead ? 422 : 201);
         if (tagHead) return new Response(null, { status: 422 });
         tagHead = mainHead;
         return new Response(null, { status: 201 });
@@ -211,6 +213,7 @@ afterEach(() => {
   mainHead = SCREENED_HEAD;
   tagHead = undefined;
   tagUnreadable = false;
+  tagRefStatuses = [];
   runs = {};
   compare = null;
   compareUnreadable = false;
@@ -460,20 +463,42 @@ describe("a public release tag snapshots the import check", () => {
 
   test("a failed snapshot tag read reports that the tag was created and allows a retry", async () => {
     resumeAtTag();
+    db.exec(`
+      CREATE TABLE availability_writes (version TEXT NOT NULL);
+      CREATE TRIGGER count_availability_insert AFTER INSERT ON dataset_availability_published
+      BEGIN INSERT INTO availability_writes VALUES (NEW.version); END;
+      CREATE TRIGGER count_availability_update AFTER UPDATE ON dataset_availability_published
+      BEGIN INSERT INTO availability_writes VALUES (NEW.version); END;
+    `);
+    const writes = () => db.query("SELECT version FROM availability_writes").all();
     tagUnreadable = true;
     const first = await approveTag();
     const error =
       "Tag created; availability snapshot failed: Could not read v1.0.0 for availability: github_unreadable";
     expect(first.status).toBe(500);
-    expect(await first.json()).toMatchObject({ error, step: "create_tag" });
+    const failure = await first.json();
+    expect(failure).toMatchObject({ error, step: "create_tag" });
+    expect(failure.steps_completed).not.toContain("create_tag");
     expect(db.query("SELECT last_error FROM publication_requests").get()).toEqual({
       last_error: error,
     });
     expect(stored()).toEqual([]);
+    expect(writes()).toEqual([]);
     expect(tagHead).toBe(mainHead);
+    expect(tagRefStatuses).toEqual([201]);
 
     tagUnreadable = false;
     expect((await approveTag()).status).toBe(200);
+    expect(tagRefStatuses).toEqual([201, 422]);
+    expect(
+      db
+        .query(
+          `SELECT status, EXISTS(SELECT 1 FROM json_each(steps_completed) WHERE value = 'create_tag')
+             AS tag_completed FROM publication_requests`,
+        )
+        .get(),
+    ).toEqual({ status: "published", tag_completed: 1 });
+    expect(writes()).toEqual([{ version: "v1.0.0" }]);
     expect(stored()).toEqual([expect.objectContaining({ version: "v1.0.0", keys_total: 3 })]);
   });
 
