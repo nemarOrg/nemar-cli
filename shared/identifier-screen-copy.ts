@@ -13,7 +13,7 @@
  * accepted publication request.
  */
 
-import type { ReaderId } from "./identifier-readers";
+import type { ReaderId, ReaderNote } from "./identifier-readers";
 import type { FindingKind } from "./identifier-scan";
 import type {
   IncompleteReason,
@@ -453,7 +453,7 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
  * Notes a reader makes that are neither findings nor gaps: counted and printed with a remedy, and
  * never gating.
  */
-export const NOTE_COPY = {
+export const NOTE_COPY: Record<ReaderNote, Copy> = {
   "companion-name-mismatch": {
     statement:
       "A recording's header names its data or marker file by a name other than the header's own BIDS base name. The header was read in full; this does not change the verdict.",
