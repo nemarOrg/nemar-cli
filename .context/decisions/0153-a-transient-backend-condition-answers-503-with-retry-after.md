@@ -103,3 +103,8 @@ The primary manifest, full file list, summary, records, page bundle and archive 
 Metadata, tombstone hints and removed-file footers use their existing degradation behavior.
 The missing-manifest recovery checks leave a refused version alone, the page bundle emits no backfill signal for a refused summary, and the Neurobagel writer retries on a later run without a `manifest_absent` record.
 
+
+## Amendment 2026-12-09: the data plane's CORS wraps the guard
+
+`guardD1Requests` is now third on the entry point's `app`, after `recordServerErrors` and `dataUnavailableCors`, and still before the host fork.
+`dataUnavailableCors` wraps the guard so a data-plane 503, including one the guard converts from a transient D1 failure and one from maintenance mode, carries `Access-Control-Allow-Origin: *`, exposes `Retry-After`, and drops `Access-Control-Allow-Credentials`, so a browser on any origin can read the status and retry.
