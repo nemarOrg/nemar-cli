@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 2 | daily | owner raised 40 -> 60 for 2026-12-08 (O8) |
+| Agents today | 60 | 3 | daily | owner raised 40 -> 60 for 2026-12-08 (O8) |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -82,7 +82,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | DOCS | [Docs anchors for new screen kinds](cards/DOCS.md) |  | implement |  | - | done | R1 | docs#175 | r1 comments: 2 imp 2 sugg fixed (copy at source + 0.10.74 note, e4b41669), manager verified | 2026-12-08T00:55 | 2h | docs#175 merged to docs main |
 | DOCS2 | Docs anchor kind-constant-name (nemarOrg/docs) |  | implement |  | - | done | R4 | docs#176 | r1 comments: ready (generator output identical at 1570278e) | 2026-12-08T02:05 | 1h | docs#176 merged |
 | POST | Close remaining milestone issues once 0.10.74 is live on main |  | lead |  | claude-opus | todo | GATE |  |  |  | 7d | manager owns: #2996 (2 green dev runs), #2776 (3 finished dailies), #2804 (QB2/QB4), #2975 (O7), #2869/#2900/#2719/#2713/#2976 (owner writes asked, not taken); #2998 closes on epic merge |
-| SEAM | [Seam review fixes](cards/SEAM.md) |  | hard |  | codex | active | H1 |  |  | 2026-12-09T12:40 | 4h | fix PR into epic; then r1 review; GATE waits |
+| SEAM | [Seam review fixes](cards/SEAM.md) |  | hard |  | codex | review | H1 | 3027 |  | 2026-12-09T12:40 | 4h | r1 review running (opus medium); docs#177 merges with it |
 
 ## Questions
 
@@ -123,4 +123,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | codex-R5 | implementer | codex | gpt-6.2-sol xhigh | R5 | 2026-12-08T01:20 | done (PR #3017 14f13e74) |
 | codex-H1 | implementer | codex | gpt-6.2-sol medium | H1 | 2026-12-08T02:30 | done (PR #3018 6f02b4a0) |
 | review-GATE | reviewer | - | opus medium | GATE | 2026-12-09T12:05 | done (ready-with-fixes: 4 imp, 5 moderate) |
-| codex-SEAM | implementer | codex | gpt-6.2-sol xhigh | SEAM | 2026-12-09T12:40 | running (thread 01a25c77) |
+| codex-SEAM | implementer | codex | gpt-6.2-sol xhigh | SEAM | 2026-12-09T12:40 | done (PR #3027 c32de44d) |
+| review-SEAM | reviewer | - | opus medium | SEAM | 2026-12-09T13:30 | running |
