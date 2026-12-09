@@ -234,7 +234,7 @@ describe("archives built with Info-ZIP", () => {
     expect(kinds(deflated.result.findings)).toEqual(await edfKinds(FLAGGED));
   });
 
-  test("annotation budget notes from inner EDF+ files are added without making the ZIP partial", async () => {
+  test("an inner EDF+ that reaches the annotation budget makes the ZIP partial", async () => {
     const data = new Uint8Array(512 + 2 * 32);
     data.set(FLAGGED.subarray(0, 256));
     data.fill(0x20, 256, 512);
@@ -250,12 +250,8 @@ describe("archives built with Info-ZIP", () => {
       { name: "b.edf", data },
     ]);
     const { result } = await scan(bytes, { reader: createZipReader(kit) });
-    expect(result.coverage).toBe("complete");
-    expect(result.annotationsPartiallyRead).toEqual({
-      files: 2,
-      records_read: 2,
-      records_total: 4,
-    });
+    expect(result.coverage).toBe("partial");
+    expect(result.incomplete).toBe("annotations-budget");
   });
 
   test("a ZIP inside a ZIP is listed by name and counted zip:.zip, never opened", async () => {

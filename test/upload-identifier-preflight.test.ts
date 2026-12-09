@@ -159,7 +159,7 @@ describe("a clean dataset proceeds, and its record is what will be sent", () => 
     expect((await scanLocalDataset(root)).status).toBe("direct-identifiers");
   });
 
-  test("a long EDF+ carries the annotation coverage note in a clean upload preflight", async () => {
+  test("the annotation budget leaves a long EDF+ unchecked in upload preflight", async () => {
     const records = 600;
     const headerBytes = 768;
     const recordBytes = 16 * 1024;
@@ -184,12 +184,9 @@ describe("a clean dataset proceeds, and its record is what will be sent", () => 
     bidsWith(edf);
 
     const scan = await scanLocalDataset(root);
-    expect(scan.status).toBe("clean");
-    expect(scan.annotations_partially_read).toEqual({
-      files: 1,
-      records_read: 512,
-      records_total: records,
-    });
+    expect(scan.status).toBe("unchecked");
+    expect(scan.incomplete_reasons).toContain("annotations-budget");
+    expect(scan.read_by_format?.edf).toEqual({ files: 1, read: 0, partial: 1, failed: 0 });
   });
 });
 

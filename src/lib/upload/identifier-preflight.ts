@@ -280,9 +280,6 @@ export async function scanLocalDataset(
     ...(record.companion_name_mismatch
       ? { companion_name_mismatch: record.companion_name_mismatch }
       : {}),
-    ...(record.annotations_partially_read
-      ? { annotations_partially_read: record.annotations_partially_read }
-      : {}),
     readers: record.readers,
   };
   // Format names come from whatever a file is called, so only the closed list is kept.

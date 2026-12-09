@@ -13,7 +13,7 @@
  * accepted publication request.
  */
 
-import type { ReaderId, ReaderNote } from "./identifier-readers";
+import type { ReaderId } from "./identifier-readers";
 import type { FindingKind } from "./identifier-scan";
 import type {
   IncompleteReason,
@@ -451,9 +451,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
 
 /**
  * Notes a reader makes that are neither findings nor gaps: counted and printed with a remedy, and
- * never gating. A `Record` over {@link ReaderNote}, so a note without words fails the typecheck.
+ * never gating.
  */
-export const NOTE_COPY: Record<ReaderNote | "annotations-partially-read", Copy> = {
+export const NOTE_COPY = {
   "companion-name-mismatch": {
     statement:
       "A recording's header names its data or marker file by a name other than the header's own BIDS base name. The header was read in full; this does not change the verdict.",
@@ -461,14 +461,6 @@ export const NOTE_COPY: Record<ReaderNote | "annotations-partially-read", Copy> 
     remedy:
       "Correct the DataFile or MarkerFile entry (or NIRx FileName) to the BIDS file name of its companion, and upload again.",
     anchor: "note-companion-name-mismatch",
-  },
-  "annotations-partially-read": {
-    statement:
-      "Only the first part of the recording's EDF+/BDF+ annotations was read. This does not change the verdict.",
-    read: "annotation text from the start of each affected recording, within the read and byte budget",
-    remedy:
-      "Check the remaining annotations in that recording for a person's name, and upload again if you change any.",
-    anchor: "note-annotations-partially-read",
   },
 };
 
@@ -727,6 +719,12 @@ export const INCOMPLETE_COPY: Record<IncompleteReason, Copy> = {
     "Check that recording by hand, or report it so the limit can be reviewed.",
     "limit",
   ),
+  "annotations-budget": reason(
+    "The screen reached its read or byte limit before reading the remaining EDF+/BDF+ annotations, so it could not clear the recording.",
+    "annotation text from the start of the recording, within the read and byte limits",
+    "Check the remaining annotations for a person's name, and upload again if you change any.",
+    "annotations-budget",
+  ),
   time: reason(
     "A recording, or the rest of the dataset, ran out of reading time, so it was read only in part.",
     "a recording, up to the time limit",
@@ -977,8 +975,6 @@ export const LINES = {
   notScreened: (phrase: string) => `Not screened (format x files): ${phrase}.`,
   companionMissing: (count: number) => `Companion files missing: ${count}.`,
   note: (count: number, copy: Copy) => `Note (x${count}): ${copy.statement}`,
-  annotationRecords: (read: number, total: number) =>
-    `Annotation coverage: ${read} of ${total} data records read across the affected files.`,
   incomplete: (reasons: string) => `Incomplete: ${reasons}.`,
   reason: (name: string, copy: Copy) => `Incomplete (${name}): ${copy.statement}`,
   readFailure: (key: string, count: number, copy: Copy) =>

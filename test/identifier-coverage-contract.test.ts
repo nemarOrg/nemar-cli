@@ -359,7 +359,6 @@ describe("the registry and the page cache", () => {
     });
     expect(requests).toEqual([[0, 256]]);
     expect(report.scan?.status).toBe("clean");
-    expect(report.scan?.annotations_partially_read).toBeUndefined();
   });
 
   test("the longest extension wins, and only registered readers count", () => {
@@ -684,21 +683,21 @@ describe("every kind, state and reason has its words", () => {
     expect(lines.join("\n")).not.toMatch(/John|Smith/);
   });
 
-  test("annotation coverage is optional, numeric and non-blocking in reports and preflights", () => {
-    const note = { files: 2, records_read: 509, records_total: 3602 };
-    const report = parseScreenReport(v2({ annotations_partially_read: note }));
-    expect(report.scan?.annotations_partially_read).toEqual(note);
-    expect(report.scan?.status).toBe("clean");
-    expect(screenGate("clean")).toBe("clear");
-    const lines = describeScreen("clean", report).lines;
-    expect(lines).toContain(
-      "Note (x2): Only the first part of the recording's EDF+/BDF+ annotations was read. This does not change the verdict.",
-    );
-    expect(lines).toContain(
-      "What to do: Check the remaining annotations in that recording for a person's name, and upload again if you change any.",
-    );
-    const scan = v2Scan({ annotations_partially_read: note });
-    const { id: _id, version: _version, ...preflight } = scan;
+  test("the EDF+ annotation budget is an incomplete reason in reports and preflights", () => {
+    const input = v2({
+      status: "unchecked",
+      incomplete: true,
+      incomplete_reasons: ["annotations-budget"],
+      files: { total: 10, edf_bdf: 2, header_read: 0, header_read_failed: 0 },
+      read_by_format: { edf: { files: 2, read: 0, partial: 2, failed: 0 } },
+    });
+    const report = parseScreenReport(input);
+    expect(report.scan?.incomplete_reasons).toEqual(["annotations-budget"]);
+    expect(screenGate("unchecked")).toBe("acknowledge");
+    const copy = INCOMPLETE_COPY["annotations-budget"];
+    expect(copy.anchor).toBe("incomplete-annotations-budget");
+    expect(describeScreen("unchecked", report).lines).toContain(`More: ${docsLink(copy)}`);
+    const { id: _id, version: _version, ...preflight } = input.scan;
     expect(
       parsePreflightScan({
         ...preflight,
@@ -706,17 +705,8 @@ describe("every kind, state and reason has its words", () => {
         edf_bdf_files_flagged: 0,
         unscreened_formats: {},
         read_failures: {},
-      }).annotations_partially_read,
-    ).toEqual(note);
-    for (const off of [
-      { ...note, records_total: 510 },
-      { ...note, records_read: "509" },
-      { ...note, text: "a value that must never be stored" },
-    ]) {
-      expect(() => parseScreenReport(v2({ annotations_partially_read: off }))).toThrow(
-        "scan-count",
-      );
-    }
+      }).incomplete_reasons,
+    ).toEqual(["annotations-budget"]);
   });
 });
 

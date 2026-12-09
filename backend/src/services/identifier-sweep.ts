@@ -677,9 +677,6 @@ export function projectReport(report: ScreenReport): ScreenReport {
   if (s.companion_name_mismatch !== undefined) {
     scan.companion_name_mismatch = s.companion_name_mismatch;
   }
-  if (s.annotations_partially_read !== undefined) {
-    scan.annotations_partially_read = s.annotations_partially_read;
-  }
   if (s.readers !== undefined) scan.readers = s.readers;
   return parseScreenReport({
     version: report.version,

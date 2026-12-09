@@ -80,9 +80,8 @@ function scanTals(bytes: Uint8Array, findings: Finding[]): boolean {
  * waveform bytes count against the byte budget and are skipped by the TAL parser. At most 64
  * reads follow the fixed header, including the signal table.
  *
- * The fixed-header screen previously returned complete without visiting any annotations.
- * Reaching the annotation plan's budget adds a coverage note so long recordings keep that
- * verdict when the inspected prefix has no findings. A damaged header or TAL still reads partial.
+ * Stopping at the budget leaves annotations unread, so even a prefix with no findings
+ * gives partial coverage.
  */
 export async function scanEdfAnnotations(
   source: CachedSource,
@@ -171,11 +170,8 @@ export async function scanEdfAnnotations(
     }
     if (bytes.length !== length) return incomplete;
   }
-  const result = complete ? headerOnly : incomplete;
-  return recordsRead === records
-    ? result
-    : {
-        ...result,
-        annotationsPartiallyRead: { files: 1, records_read: recordsRead, records_total: records },
-      };
+  if (!complete) return incomplete;
+  if (recordsRead < records)
+    return { findings, coverage: "partial", incomplete: "annotations-budget" };
+  return headerOnly;
 }
