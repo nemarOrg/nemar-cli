@@ -421,6 +421,7 @@ async function dataUnavailableCors(
 
   const headers = c.res.headers;
   headers.set("Access-Control-Allow-Origin", "*");
+  headers.delete("Access-Control-Allow-Credentials");
   if (!headers.has("Retry-After")) {
     headers.set("Retry-After", S3_UNAVAILABLE_HEADERS["Retry-After"]);
   }

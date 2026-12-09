@@ -256,6 +256,7 @@ function request(
 function assertRetryableCors(res: Response, retryAfter: string): void {
   expect(res.status).toBe(503);
   expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  expect(res.headers.get("Access-Control-Allow-Credentials")).toBeNull();
   expect(
     res.headers
       .get("Access-Control-Expose-Headers")
