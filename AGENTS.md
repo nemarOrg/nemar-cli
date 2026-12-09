@@ -121,6 +121,16 @@ and the ONE gap rule is `computeProfileGaps` in [`shared/contract/profile-gaps.t
 Change a sentence or a rule there, never at a call site.
 Detail: [`.rules/documentation.md`](.rules/documentation.md).
 
+### An approved epic is the manager's to finish
+
+When a milestone or an epic is approved (check the milestone when planning its epic), the manager owns it end to end:
+every phase PR passes `/project:pr-review-toolkit` with its findings fixed before the manager squash-merges it into the epic branch,
+each issue is closed when its fixing PR lands on the epic branch, the epic PR into `dev` passes a seam review with its findings fixed,
+and the milestone's leftover issues stay the manager's until the release is live on `main`.
+**Merging the epic PR into `dev` is the one step that waits for the owner**;
+production writes, releases to `main`, owner switches and owner questions with no default still go to the owner.
+Detail: [`.rules/git.md`](.rules/git.md).
+
 ### Work in a worktree
 
 Do not edit the primary checkout; concurrent sessions share it: `git worktree add <path> -b <branch> origin/dev`.
