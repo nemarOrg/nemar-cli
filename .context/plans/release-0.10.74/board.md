@@ -81,6 +81,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | GATE | Seam review, epic to dev |  | lead |  | claude-opus | active | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,R1,R2,R3,R4,R5,H1 | 3025 |  | 2026-12-09T11:58 | 1d | seam review running (opus medium); full CI on #3025; fixes on epic branch; owner merges |
 | DOCS | [Docs anchors for new screen kinds](cards/DOCS.md) |  | implement |  | - | done | R1 | docs#175 | r1 comments: 2 imp 2 sugg fixed (copy at source + 0.10.74 note, e4b41669), manager verified | 2026-12-08T00:55 | 2h | docs#175 merged to docs main |
 | DOCS2 | Docs anchor kind-constant-name (nemarOrg/docs) |  | implement |  | - | done | R4 | docs#176 | r1 comments: ready (generator output identical at 1570278e) | 2026-12-08T02:05 | 1h | docs#176 merged |
+| POST | Close remaining milestone issues once 0.10.74 is live on main |  | lead |  | claude-opus | todo | GATE |  |  |  | 7d | manager owns: #2996 (2 green dev runs), #2776 (3 finished dailies), #2804 (QB2/QB4), #2975 (O7), #2869/#2900/#2719/#2713/#2976 (owner writes asked, not taken); #2998 closes on epic merge |
 
 ## Questions
 
