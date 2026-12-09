@@ -135,3 +135,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-09T12:21-08:00 | Seam review: ready-with-fixes. Owner 2026-12-09: R1 budget-cut annotations read partial; K8 scope (2->1 reads, no cache per ADR 0072) accepted. SEAM card dispatched (5 fixes). O5 already confirmed 2026-12-07; GitHub review records rejected (design: recorded in PR bodies). |
 | 2026-12-09T12:34-08:00 | Docs PR #3026 merged to dev (rebase, 3 commits): epic ownership rule in .rules/git.md + AGENTS.md; every published dataset is live; Serena removed. Epic #3025 now 3 behind dev (docs only). |
 | 2026-12-09T12:36-08:00 | SEAM PR #3027 c32de44d: 5 commits, gates pass, 5 revert checks. docs#177 regenerates anchor (incomplete-annotations-budget), anchor test 32/32. r1 review dispatched. |
+| 2026-12-09T13:20-08:00 | SEAM #3027 merged 40695577 (CI: two apt infra failures rerun; anchor test needed docs#177 first). #2996 evidence posted (shard spread 70/89 s). |
