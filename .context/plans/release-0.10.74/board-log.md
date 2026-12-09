@@ -132,3 +132,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-09T11:57-08:00 | Tick 11:58 (resumed after 2026-12-08 sleep). H1 #3018 CI green, merged 3b1dc136. Owner 2026-12-09: run to GATE on own; only epic->dev merge needs owner. |
 | 2026-12-09T11:58-08:00 | Epic PR #3025 opened (dev...epic clean, 0 behind). Seam review dispatched. |
 | 2026-12-09T12:04-08:00 | Owner 2026-12-09: 11 fixed issues closed (#2997 #2987 #2990 #2993 #2828 #2829 #2827 #2991 #2792 #2753 #2811); #3019 #3007 moved to 0.10.75; manager owns closing the rest after 0.10.74 is live (POST). |
+| 2026-12-09T12:21-08:00 | Seam review: ready-with-fixes. Owner 2026-12-09: R1 budget-cut annotations read partial; K8 scope (2->1 reads, no cache per ADR 0072) accepted. SEAM card dispatched (5 fixes). O5 already confirmed 2026-12-07; GitHub review records rejected (design: recorded in PR bodies). |
