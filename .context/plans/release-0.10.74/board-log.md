@@ -126,3 +126,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-08T04:18-08:00 | R4 #3016 merged. |
 | 2026-12-08T04:20-08:00 | H1 fixes e8a154f8 verified. |
 | 2026-12-08T04:20-08:00 | R5 #3017 merged. |
+| 2026-12-08T04:36-08:00 | H1 CI: help-tiers 15-group pin (from diff, fix dispatched); 'the review's statements on D1' 5 s timeout seen twice -> issue filed. |
+| 2026-12-08T04:39-08:00 | H1 CI fix f1b32928 verified (1 test file). |
+| 2026-12-09T11:57-08:00 | budget reset (daily): Agents today was 49 |
+| 2026-12-09T11:57-08:00 | Tick 11:58 (resumed after 2026-12-08 sleep). H1 #3018 CI green, merged 3b1dc136. Owner 2026-12-09: run to GATE on own; only epic->dev merge needs owner. |
+| 2026-12-09T11:58-08:00 | Epic PR #3025 opened (dev...epic clean, 0 behind). Seam review dispatched. |

@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-08T04:05-08:00 |
-| Next tick | 2026-12-08T04:35-08:00 |
+| Last tick | 2026-12-09T11:58-08:00 |
+| Next tick | 2026-12-09T12:28-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-07T23:17-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 48 | daily | owner raised 40 -> 60 for 2026-12-08 (O8) |
+| Agents today | 60 | 1 | daily | owner raised 40 -> 60 for 2026-12-08 (O8) |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -75,10 +75,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | K9 | [publish start and screen are safe to repeat (#2792)](cards/K9.md) |  | hard |  | - | done | K6 | 3014 | r1 panel 5 imp 3 sugg fixed; r2 ready, 2 sugg fixed (468de903), manager verified | 2026-12-08T01:05 | 1d | merged into epic |
 | R4 | [a name identical across every subject is its own finding kin](cards/R4.md) |  | implement |  | - | done | R1,R2,R3 | 3016 | r1 1 crit 4 imp 1 sugg fixed; r2 1 imp 1 sugg 1 nit fixed (1570278e), manager verified | 2026-12-08T01:20 | 6h | merged into epic |
 | R5 | [FIF measurement dates move to 1 January on first import (#28](cards/R5.md) |  | hard |  | - | done | R3 | 3017 | r1 panel 1 crit 6 imp 5 sugg fixed; r2 ready, 1 sugg fixed (ef121a9b), manager verified | 2026-12-08T01:20 | 1d | merged into epic |
-| H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  | - | review | K9 | 3018 | r1 panel 3 imp 2 sugg fixed (e8a154f8); no r2: ADR/test diff verified by manager (groups-only test restored, heartbeats a group), 315+4 pass | 2026-12-08T02:30 | 3h | merge on green CI |
+| H1 | [an admin CLI read of the heartbeat ledger](cards/H1.md) |  | implement |  | - | done | K9 | 3018 | r1 panel 3 imp 2 sugg fixed (e8a154f8); no r2: ADR/test diff verified by manager (groups-only test restored, heartbeats a group), 315+4 pass | 2026-12-08T02:30 | 3h | merged 3b1dc136 into epic |
 | H2 | [db-backup heartbeat source](cards/H2.md) |  | implement |  | - | done |  | 3011 | r1 code+tests+errors: 2 imp (private links/paths) 1 sugg fixed (91c7dbc6); no r2: 13-line src diff verified by manager, 73+14 pass | 2026-12-08T01:05 | 2h | merged into epic |
 | WEB | [the dataset page states availability up front (website#646)](cards/WEB.md) |  | implement |  | - | done | K10 | 654 | r1 1 imp 3 sugg fixed (a202024e), manager verified | 2026-12-08T00:35 | 1d | website#654 merged to staging 5a16d03e; website#646 closed; ships with website 0.2.51 after nemar-cli 0.10.74 |
-| GATE | Seam review, epic to dev |  | lead |  |  | outline | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,R1,R2,R3,R4,R5,H1 |  |  |  | 1d | after all code steps |
+| GATE | Seam review, epic to dev |  | lead |  | claude-opus | active | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,R1,R2,R3,R4,R5,H1 | 3025 |  | 2026-12-09T11:58 | 1d | seam review running (opus medium); full CI on #3025; fixes on epic branch; owner merges |
 | DOCS | [Docs anchors for new screen kinds](cards/DOCS.md) |  | implement |  | - | done | R1 | docs#175 | r1 comments: 2 imp 2 sugg fixed (copy at source + 0.10.74 note, e4b41669), manager verified | 2026-12-08T00:55 | 2h | docs#175 merged to docs main |
 | DOCS2 | Docs anchor kind-constant-name (nemarOrg/docs) |  | implement |  | - | done | R4 | docs#176 | r1 comments: ready (generator output identical at 1570278e) | 2026-12-08T02:05 | 1h | docs#176 merged |
 
@@ -120,3 +120,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | codex-R4 | implementer | codex | gpt-6.2-sol medium | R4 | 2026-12-08T01:20 | done (PR #3016 7eec0fae) |
 | codex-R5 | implementer | codex | gpt-6.2-sol xhigh | R5 | 2026-12-08T01:20 | done (PR #3017 14f13e74) |
 | codex-H1 | implementer | codex | gpt-6.2-sol medium | H1 | 2026-12-08T02:30 | done (PR #3018 6f02b4a0) |
+| review-GATE | reviewer | - | opus medium | GATE | 2026-12-09T12:05 | running |
