@@ -120,6 +120,17 @@ import { qualityHandler } from "./quality";
 
 export const dataRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
+// Set these after Hono has combined the route response with the global CORS headers.
+dataRoutes.use("*", async (c, next) => {
+  await next();
+  if (c.res.status !== 503) return;
+  const headers = c.res.headers;
+  headers.set("Access-Control-Allow-Origin", "*");
+  if (!headers.has("Retry-After"))
+    headers.set("Retry-After", S3_UNAVAILABLE_HEADERS["Retry-After"]);
+  exposeHeaders(headers, ["Retry-After"]);
+});
+
 /**
  * Resolve a dataset id to its public-readable D1 row. Collapses every
  * reject reason into the same `null` return so the route cannot leak
@@ -2657,21 +2668,25 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
 // that returned a stored Response object directly would break it.
 const FILE_EXPOSED = ["Accept-Ranges", "Content-Range", "ETag"] as const;
 const FILE_ANSWER_STATUSES: ReadonlySet<number> = new Set([200, 206, 416]);
+function exposeHeaders(headers: Headers, namesToExpose: readonly string[]): void {
+  const listed = headers.get("Access-Control-Expose-Headers");
+  const names = new Set((listed ?? "").split(",").map((n) => n.trim().toLowerCase()));
+  const missing = namesToExpose.filter((name) => !names.has(name.toLowerCase()));
+  if (missing.length > 0) {
+    headers.set(
+      "Access-Control-Expose-Headers",
+      [...(listed ? [listed] : []), ...missing].join(","),
+    );
+  }
+}
+
 export const exposeFileHeaders: MiddlewareHandler<{
   Bindings: Bindings;
   Variables: Variables;
 }> = async (c, next) => {
   await next();
   if (!FILE_ANSWER_STATUSES.has(c.res.status) || !c.res.headers.has("ETag")) return;
-  const listed = c.res.headers.get("Access-Control-Expose-Headers");
-  const names = new Set((listed ?? "").split(",").map((n) => n.trim().toLowerCase()));
-  const missing = FILE_EXPOSED.filter((name) => !names.has(name.toLowerCase()));
-  if (missing.length > 0) {
-    c.res.headers.set(
-      "Access-Control-Expose-Headers",
-      [...(listed ? [listed] : []), ...missing].join(","),
-    );
-  }
+  exposeHeaders(c.res.headers, FILE_EXPOSED);
   if (c.req.method === "HEAD" && !c.res.headers.has("Access-Control-Allow-Origin")) {
     c.res.headers.set("Access-Control-Allow-Origin", "*");
   }
