@@ -117,5 +117,6 @@ a daily check reports any job that is late or failing within a day.
 
 ## Amendment, 2026-12-09
 
+This settles the **Consequences** residual that the private `nemar-db-backup` workflow "is read only once the owner settles how".
 The owner confirmed on 2026-12-07 that the daily check reads the `nemar-db-backup` workflow through the nemarOrg GitHub App installation's Actions read permission.
 The workflow's registry entry sets `private: true` to hide its run links and workflow paths from the public tracking issue.
