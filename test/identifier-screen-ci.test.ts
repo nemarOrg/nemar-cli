@@ -644,7 +644,7 @@ describe("the screen: what a run reports", () => {
           name === ANNOTATION_NAME ? 1 : undefined,
         );
         expect(scan.incomplete).toBe(false);
-        expect(scan.annotations_partially_read).toBeUndefined();
+        expect(scan.read_by_format?.edf).toEqual({ files: 1, read: 1, partial: 0, failed: 0 });
         expect(result.posted).toHaveLength(1);
         expect(JSON.stringify(result.posted)).not.toContain(ANNOTATION_NAME);
         expect(s3.requests.map((r) => r.range)).toEqual([
@@ -982,7 +982,6 @@ describe("EDF+ and BDF+ annotation readers", () => {
       coverage: "complete",
       findings: [{ kind: "edf-annotation-name", severity: "review", field: "annotations[+0s]" }],
     });
-    expect(result.annotationsPartiallyRead).toBeUndefined();
     expect(DIRECT_KINDS.has("edf-annotation-name")).toBe(false);
   });
 
@@ -1057,8 +1056,8 @@ describe("EDF+ and BDF+ annotation readers", () => {
     const source = cachedSource(bufferSource(plusRecording(ANNOTATION_NAME)), limits);
     expect(await EDF_READER.scan(source, `${path}.edf`, limits)).toEqual({
       findings: [],
-      coverage: "complete",
-      annotationsPartiallyRead: { files: 1, records_read: 1, records_total: 2 },
+      coverage: "partial",
+      incomplete: "annotations-budget",
     });
     expect(source.limited).toBe(false);
     expect(source.tally).toEqual({ reads: 3, bytes: 1120 });
@@ -1073,10 +1072,9 @@ describe("EDF+ and BDF+ annotation readers", () => {
     const source = cachedSource(bufferSource(plusRecording("1", "edf", waveformSamples)), limits);
     expect(await EDF_READER.scan(source, `${path}.edf`, limits)).toEqual({
       findings: [],
-      coverage: "complete",
       ...(recordsRead === 1
-        ? { annotationsPartiallyRead: { files: 1, records_read: 1, records_total: 2 } }
-        : {}),
+        ? { coverage: "partial", incomplete: "annotations-budget" }
+        : { coverage: "complete" }),
     });
     expect(source.limited).toBe(false);
     expect(source.tally).toEqual({ reads: 3, bytes });
@@ -1086,13 +1084,13 @@ describe("EDF+ and BDF+ annotation readers", () => {
     const source = cachedSource(bufferSource(plusRecording("1", "edf", 32769, 65)), limits);
     expect(await EDF_READER.scan(source, `${path}.edf`, limits)).toEqual({
       findings: [],
-      coverage: "complete",
-      annotationsPartiallyRead: { files: 1, records_read: 63, records_total: 65 },
+      coverage: "partial",
+      incomplete: "annotations-budget",
     });
     expect(source.tally).toEqual({ reads: 65, bytes: 7072 });
   });
 
-  test("the scan reports the bounded prefix of a 3,600-record file without changing its verdict", async () => {
+  test("the budget-truncated scan of a 3,600-record EDF+ file cannot clear the dataset", async () => {
     const data = plusRecording("1", "edf", 8192, 3600);
     const scanRecording = async () => {
       const requests: number[] = [];
@@ -1119,18 +1117,18 @@ describe("EDF+ and BDF+ annotation readers", () => {
     expect(requests.length).toBeLessThanOrEqual(65);
     expect(requests).toEqual([256, 768, 8371936]);
     expect(report.scan).toMatchObject({
-      status: "clean",
-      incomplete: false,
-      incomplete_reasons: [],
-      annotations_partially_read: { files: 1, records_read: 509, records_total: 3600 },
+      status: "unchecked",
+      incomplete: true,
+      read_by_format: { edf: { files: 1, read: 0, partial: 1, failed: 0 } },
     });
-    expect(describeScreen("clean", report).lines).toContain(
-      "Annotation coverage: 509 of 3600 data records read across the affected files.",
+    expect(report.scan?.incomplete_reasons).toContain("annotations-budget");
+    expect(describeScreen("unchecked", report).lines).toContain(
+      "Incomplete (annotations-budget): The screen reached its read or byte limit before reading the remaining EDF+/BDF+ annotations, so it could not clear the recording.",
     );
     put(data, "", 192, 44); // The same scan with only the fixed header in scope.
     const base = await scanRecording();
     expect(base.requests).toEqual([256]);
-    expect(base.report.scan?.status).toBe(report.scan?.status);
+    expect(base.report.scan?.status).toBe("clean");
   });
 
   test("BDF+ uses three-byte samples and refuses a TAL cut at the end of a signal", async () => {

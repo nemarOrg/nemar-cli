@@ -15,12 +15,7 @@
  * own state with its own answer, never "clean" and never "no findings".
  */
 
-import {
-  type AnnotationsPartiallyRead,
-  READER_IDS,
-  READER_INCOMPLETE_REASONS,
-  type ReaderId,
-} from "./identifier-readers";
+import { READER_IDS, READER_INCOMPLETE_REASONS, type ReaderId } from "./identifier-readers";
 import {
   DATE_KINDS,
   DIRECTORY_FORMATS,
@@ -190,8 +185,6 @@ export interface DatasetRecord {
    * never gating; absent when there is none.
    */
   companion_name_mismatch?: number;
-  /** Version 2, optional: annotation record counts for recordings whose read was bounded. */
-  annotations_partially_read?: AnnotationsPartiallyRead;
   /**
    * Version 2, optional: BIDS photographs (`*_photo.<image>`) over the screened tree and its
    * history, which the path scan accepts and never flags. Written by the publication screen when it
@@ -506,11 +499,7 @@ const V2_SCAN_KEYS = ["read_by_format", "companion_missing", "readers"] as const
  * the screen read the history, zero included, and the zero matters: an absent count is not zero,
  * and the server's acknowledgment of a mirror refuses a screen without one (ADR 0157).
  */
-const V2_OPTIONAL_SCAN_KEYS = [
-  "companion_name_mismatch",
-  "annotations_partially_read",
-  "bids_photo_files",
-] as const;
+const V2_OPTIONAL_SCAN_KEYS = ["companion_name_mismatch", "bids_photo_files"] as const;
 
 function parseRecord(x: unknown, version: ReportVersion): DatasetRecord {
   if (!isObject(x)) return bad("scan-shape");
@@ -588,22 +577,6 @@ function parseV2Fields(x: Record<string, unknown>, out: Record<string, unknown>)
   if (x.companion_name_mismatch !== undefined) {
     if (!isCount(x.companion_name_mismatch)) bad("scan-count");
     out.companion_name_mismatch = x.companion_name_mismatch;
-  }
-  if (x.annotations_partially_read !== undefined) {
-    const note = x.annotations_partially_read;
-    if (!isObject(note)) bad("scan-count");
-    onlyKeys(note, ["files", "records_read", "records_total"], "scan-count");
-    const { files, records_read, records_total } = note;
-    if (
-      !isCount(files) ||
-      files === 0 ||
-      !isCount(records_read) ||
-      !isCount(records_total) ||
-      records_total - records_read < files
-    ) {
-      bad("scan-count");
-    }
-    out.annotations_partially_read = { files, records_read, records_total };
   }
   if (x.bids_photo_files !== undefined) {
     if (!isCount(x.bids_photo_files)) bad("scan-count");
@@ -947,7 +920,6 @@ type ScanLineInput = Pick<
   | "read_by_format"
   | "companion_missing"
   | "companion_name_mismatch"
-  | "annotations_partially_read"
   | "read_failures"
 >;
 
@@ -1012,15 +984,6 @@ function scanLinesV2(scan: ScanLineInput, local: boolean): string[] {
   if (scan.companion_name_mismatch) {
     const copy = NOTE_COPY["companion-name-mismatch"];
     lines.push(LINES.note(scan.companion_name_mismatch, copy), ...remedyLines(copy));
-  }
-  if (scan.annotations_partially_read) {
-    const { files, records_read, records_total } = scan.annotations_partially_read;
-    const copy = NOTE_COPY["annotations-partially-read"];
-    lines.push(
-      LINES.note(files, copy),
-      LINES.annotationRecords(records_read, records_total),
-      ...remedyLines(copy),
-    );
   }
   for (const [key, n] of Object.entries(scan.read_failures ?? {})) {
     const cls = readFailureClassOf(key);
@@ -1201,7 +1164,6 @@ export interface PreflightScan {
   read_by_format?: Partial<Record<ReaderId, ReaderTally>>;
   companion_missing?: number;
   companion_name_mismatch?: number;
-  annotations_partially_read?: AnnotationsPartiallyRead;
   readers?: Partial<Record<ReaderId, string>>;
 }
 

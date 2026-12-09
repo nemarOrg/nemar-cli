@@ -75,6 +75,7 @@ export const READER_INCOMPLETE_REASONS = [
   // A field that can hold a person (a name, an id, a comment, a free-text description) that the
   // reader could not read or read only in part: never credited by an acknowledgment (ADR 0157).
   "person-field-unread",
+  "annotations-budget",
 ] as const;
 export type ReaderIncompleteReason = (typeof READER_INCOMPLETE_REASONS)[number];
 
@@ -315,13 +316,6 @@ export interface CompanionCheck {
 export const READER_NOTES = ["companion-name-mismatch"] as const;
 export type ReaderNote = (typeof READER_NOTES)[number];
 
-/** Aggregate counts for the EDF+/BDF+ files whose annotation read stopped at its budget. */
-export interface AnnotationsPartiallyRead {
-  files: number;
-  records_read: number;
-  records_total: number;
-}
-
 export interface ReaderResult {
   findings: Finding[];
   /**
@@ -333,8 +327,6 @@ export interface ReaderResult {
   incomplete?: ReaderIncompleteReason;
   /** Informational notes, one per kind per file (see {@link READER_NOTES}). */
   notes?: ReaderNote[];
-  /** Non-blocking annotation coverage note, present only when a prefix was planned. */
-  annotationsPartiallyRead?: AnnotationsPartiallyRead;
   /**
    * Recording data inside the file that no reader read, by format name: an archive's entries as
    * `zip:<ext>`. The caller counts them as unscreened, as it counts `not-applicable` files.
@@ -396,7 +388,7 @@ export const EDF_READER: FormatReader = {
   id: "edf",
   extensions: [".edf", ".bdf"],
   limits: { ...DEFAULT_READER_LIMITS, maxInflatedBytes: 0, timeMs: 5 * 60_000 },
-  version: "3",
+  version: "4",
   async scan(src, _path, limits) {
     const source = "readExact" in src ? (src as CachedSource) : cachedSource(src, limits);
     const head = await source.readExact(0, EDF_HEADER_BYTES);

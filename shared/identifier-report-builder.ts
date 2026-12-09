@@ -15,7 +15,6 @@
  */
 
 import {
-  type AnnotationsPartiallyRead,
   type FormatReader,
   LimitExceeded,
   READERS,
@@ -250,7 +249,6 @@ export interface RecordingsOutcome {
   companionMissing: number;
   /** Files whose header names a companion other than its own base name (a note; never gating). */
   companionNameMismatch: number;
-  annotationsPartiallyRead?: AnnotationsPartiallyRead;
   /**
    * Files a reader found not to be its format (`not-applicable`), by the extension it matched,
    * and recording data inside a file that its reader did not read (an archive's `zip:<ext>`
@@ -542,18 +540,6 @@ export async function readRecordings<E extends RecordingEntry>(
       out.notApplicable[key] = (out.notApplicable[key] ?? 0) + n;
     }
     if (result.notes?.includes("companion-name-mismatch")) out.companionNameMismatch++;
-    if (result.annotationsPartiallyRead) {
-      const note = result.annotationsPartiallyRead;
-      out.annotationsPartiallyRead ??= {
-        files: 0,
-        records_read: 0,
-        records_total: 0,
-      };
-      const total = out.annotationsPartiallyRead;
-      total.files += note.files;
-      total.records_read += note.records_read;
-      total.records_total += note.records_total;
-    }
     // Companions the content names (an EEGLAB `.set`'s `.fdt`), checked against the same paths.
     const lacking =
       pairedLacking +
@@ -647,17 +633,16 @@ export function recordingCounts(outcome: Pick<RecordingsOutcome, "tallies">): {
 
 /**
  * `read_by_format`, `companion_missing`, `companion_name_mismatch` (only when there is one, so a
- * report without the note reads as it always did), the annotation coverage note and `readers`.
+ * report without the note reads as it always did) and `readers`.
  */
 export function coverageFields(
   outcome: Pick<RecordingsOutcome, "tallies" | "present" | "companionMissing"> &
-    Partial<Pick<RecordingsOutcome, "companionNameMismatch" | "annotationsPartiallyRead">>,
+    Partial<Pick<RecordingsOutcome, "companionNameMismatch">>,
   readers: readonly FormatReader[] = READERS,
 ): {
   read_by_format: Partial<Record<ReaderId, ReaderTally>>;
   companion_missing: number;
   companion_name_mismatch?: number;
-  annotations_partially_read?: AnnotationsPartiallyRead;
   readers: Partial<Record<ReaderId, string>>;
 } {
   const read_by_format: Partial<Record<ReaderId, ReaderTally>> = {};
@@ -671,9 +656,6 @@ export function coverageFields(
     read_by_format,
     companion_missing: outcome.companionMissing,
     ...(mismatch > 0 ? { companion_name_mismatch: mismatch } : {}),
-    ...(outcome.annotationsPartiallyRead
-      ? { annotations_partially_read: outcome.annotationsPartiallyRead }
-      : {}),
     readers: versions,
   };
 }

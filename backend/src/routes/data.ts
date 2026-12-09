@@ -2657,21 +2657,25 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
 // that returned a stored Response object directly would break it.
 const FILE_EXPOSED = ["Accept-Ranges", "Content-Range", "ETag"] as const;
 const FILE_ANSWER_STATUSES: ReadonlySet<number> = new Set([200, 206, 416]);
+export function exposeHeaders(headers: Headers, namesToExpose: readonly string[]): void {
+  const listed = headers.get("Access-Control-Expose-Headers");
+  const names = new Set((listed ?? "").split(",").map((n) => n.trim().toLowerCase()));
+  const missing = namesToExpose.filter((name) => !names.has(name.toLowerCase()));
+  if (missing.length > 0) {
+    headers.set(
+      "Access-Control-Expose-Headers",
+      [...(listed ? [listed] : []), ...missing].join(","),
+    );
+  }
+}
+
 export const exposeFileHeaders: MiddlewareHandler<{
   Bindings: Bindings;
   Variables: Variables;
 }> = async (c, next) => {
   await next();
   if (!FILE_ANSWER_STATUSES.has(c.res.status) || !c.res.headers.has("ETag")) return;
-  const listed = c.res.headers.get("Access-Control-Expose-Headers");
-  const names = new Set((listed ?? "").split(",").map((n) => n.trim().toLowerCase()));
-  const missing = FILE_EXPOSED.filter((name) => !names.has(name.toLowerCase()));
-  if (missing.length > 0) {
-    c.res.headers.set(
-      "Access-Control-Expose-Headers",
-      [...(listed ? [listed] : []), ...missing].join(","),
-    );
-  }
+  exposeHeaders(c.res.headers, FILE_EXPOSED);
   if (c.req.method === "HEAD" && !c.res.headers.has("Access-Control-Allow-Origin")) {
     c.res.headers.set("Access-Control-Allow-Origin", "*");
   }

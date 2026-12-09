@@ -78,17 +78,17 @@ function scanBody(datasetId: string, status: string, extra: Record<string, unkno
 const stored = (id: string, status: string, extra: Record<string, unknown> = {}) =>
   JSON.stringify(parseScreenReport(scanBody(id, status, extra)));
 
-test("the sweep preserves the non-blocking EDF+ annotation coverage note", () => {
-  const note = { files: 1, records_read: 510, records_total: 3600 };
-  const body = scanBody("nm000785", "clean", {
-    annotations_partially_read: note,
-    read_by_format: { edf: { files: 4, read: 4, partial: 0, failed: 0 } },
+test("the sweep preserves the EDF+ annotation coverage gap", () => {
+  const body = scanBody("nm000785", "unchecked", {
+    incomplete: true,
+    incomplete_reasons: ["annotations-budget"],
+    read_by_format: { edf: { files: 4, read: 3, partial: 1, failed: 0 } },
     companion_missing: 0,
-    readers: { edf: "3" },
+    readers: { edf: "4" },
   });
   const report = projectReport(parseScreenReport({ ...body, version: 2 }));
-  expect(report.scan?.status).toBe("clean");
-  expect(report.scan?.annotations_partially_read).toEqual(note);
+  expect(report.scan?.status).toBe("unchecked");
+  expect(report.scan?.incomplete_reasons).toEqual(["annotations-budget"]);
 });
 
 /** SQLite's `datetime('now')` shape for an instant. */
