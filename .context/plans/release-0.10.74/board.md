@@ -82,7 +82,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | DOCS | [Docs anchors for new screen kinds](cards/DOCS.md) |  | implement |  | - | done | R1 | docs#175 | r1 comments: 2 imp 2 sugg fixed (copy at source + 0.10.74 note, e4b41669), manager verified | 2026-12-08T00:55 | 2h | docs#175 merged to docs main |
 | DOCS2 | Docs anchor kind-constant-name (nemarOrg/docs) |  | implement |  | - | done | R4 | docs#176 | r1 comments: ready (generator output identical at 1570278e) | 2026-12-08T02:05 | 1h | docs#176 merged |
 | POST | Close remaining milestone issues once 0.10.74 is live on main |  | lead |  | claude-opus | todo | GATE |  |  |  | 7d | manager owns: #2996 (2 green dev runs), #2776 (3 finished dailies), #2804 (QB2/QB4), #2975 (O7), #2869/#2900/#2719/#2713/#2976 (owner writes asked, not taken); #2998 closes on epic merge |
-| SEAM | [Seam review fixes](cards/SEAM.md) |  | hard |  | codex | review | H1 | 3027 | r1 code+tests+errors+comments: 1 imp (middleware 503s: D1 guard, maintenance) 2 sugg; fix dispatched | 2026-12-09T12:40 | 4h | r1 fix running (thread 01a25c89) |
+| SEAM | [Seam review fixes](cards/SEAM.md) |  | hard |  | codex | review | H1 | 3027 | r1: 1 imp 2 sugg fixed (ce538622) + ADR 0153 amendment by lead (ced88f6d); no r2 (small, lead read diff); record posted on PR | 2026-12-09T12:40 | 4h | CI on ced88f6d (prior run: apt infra failure); then merge with docs#177 |
 
 ## Questions
 
@@ -125,4 +125,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | review-GATE | reviewer | - | opus medium | GATE | 2026-12-09T12:05 | done (ready-with-fixes: 4 imp, 5 moderate) |
 | codex-SEAM | implementer | codex | gpt-6.2-sol xhigh | SEAM | 2026-12-09T12:40 | done (PR #3027 c32de44d) |
 | review-SEAM | reviewer | - | opus medium | SEAM | 2026-12-09T13:30 | done |
-| codex-SEAM-r1 | implementer | codex | gpt-6.2-sol xhigh | SEAM | 2026-12-09T13:45 | running (thread 01a25c89) |
+| codex-SEAM-r1 | implementer | codex | gpt-6.2-sol xhigh | SEAM | 2026-12-09T13:45 | done (ce538622) |
