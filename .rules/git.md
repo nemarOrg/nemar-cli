@@ -48,6 +48,26 @@ review that nobody after you can find. Epic #1144 Phase 1 took three review
 rounds and its record lives in a gitignored file; Phases 2 and 2b posted theirs
 and are still readable.
 
+## [STRICT] An approved epic is the manager's to finish
+
+**Why:** the owner approves at the level of the milestone or the epic (2026-12-09).
+Asking again for each phase, merge or issue stalls the work without adding a check the review gates do not already make.
+
+**The rule:**
+
+- **Approval:** a milestone the owner approved, or an epic the owner approved, needs no further approval to start.
+  When planning an epic for a milestone, check first that the milestone is approved.
+- **Ownership:** the manager (an agent or a manager loop) plans the epic, dispatches the phases and drives each one to merged.
+- **Phase PRs:** each passes `/project:pr-review-toolkit` (the two-round cap in `.rules/code_review.md`) with every accepted finding fixed; the manager then squash-merges it into the epic branch.
+- **Issues:** close each issue when the phase PR that fixes it is squash-merged into the epic branch, with a comment naming the PR.
+  A merge into a non-default branch does not close it automatically.
+- **The epic PR into `dev`:** passes the full CI and a `/project:pr-review-toolkit` seam review, with the seam findings fixed through one fix PR into the epic branch.
+- **The one owner step:** merging the epic PR into `dev`. Ask for it only when everything above is done.
+- **After the merge:** the milestone's other open issues stay the manager's, both those with no code in the epic and those with a condition still pending (green `dev` runs, measured production ticks, an owner answer).
+  Close each, with evidence, once the release is live on `main` and its condition is met.
+  Follow-up issues filed during the epic, such as flaky tests, move to the next milestone.
+- **Still the owner's:** production writes, releases to `main`, the owner switches named in `AGENTS.md`, and owner questions that have no default.
+
 ## Merge gates and the epic flow
 
 Multi-phase work is driven with the `/project:epic-dev` skill; do not hand-roll an epic.
@@ -55,7 +75,7 @@ Keep the GitHub issues and PRs and `.claude/epic.local.md` in step.
 
 - **Phase PR -> epic branch:** squash merge once the targeted tests and quick gates pass and the review has converged (`.rules/code_review.md`).
   A phase does not wait for the full suite (`.rules/testing.md`, "Test cost").
-- **Epic branch -> `dev`:** the one PR that waits for the full green CI run (the full `bun test`), plus one integration-scoped review, and for the owner's approval.
+- **Epic branch -> `dev`:** the one PR that waits for the full green CI run (the full `bun test`), plus one integration-scoped review (the seam review), and for the owner's approval, the only owner step in an approved epic.
   The compute program merges it with a merge commit, not a squash (`.context/compute-program/README.md`).
 - **Never admin-merge `dev` or `main`.**
   `--admin` is for a phase PR into an epic branch, never for an integration branch.
