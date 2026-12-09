@@ -687,8 +687,8 @@ async function replaceWithUnavailable(c: GuardContext, state: D1GuardState, caus
 }
 
 /**
- * The entry point's second middleware, directly after `recordServerErrors` and before the host fork:
- * every host's handlers see the guarded env and run in the request's state, and a request that ends
+ * Installed before the host fork, inside `recordServerErrors` and `dataUnavailableCors`.
+ * Every host's handlers see the guarded env and run in the request's state, and a request that ends
  * unavailable answers as the module comment says.
  */
 export async function guardD1Requests(c: GuardContext, next: Next): Promise<void> {

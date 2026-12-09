@@ -20,8 +20,37 @@ const gitKey = `git:${"12".repeat(20)}`;
 const caller = `export default {
   fetch(request, env) {
     const params = new URL(request.url).searchParams;
-    const api = params.has("tokenFault") ? env.TOKEN_FAULT_API : env.API;
+    const api = env[params.get("binding") ?? "API"];
     return api.fetch(new Request(params.get("target"), request));
+  }
+};`;
+
+// Inject the guard suite's overloaded D1 refusal at the statement runner in workerd.
+const d1Fault = `import api from "./api.js";
+export default {
+  fetch(request, env, ctx) {
+    const DB = new Proxy(env.DB, {
+      get(db, name) {
+        if (name === "prepare") {
+          return (sql) => {
+            const statement = db.prepare(sql);
+            if (!sql.includes("FROM datasets WHERE dataset_id = ?")) return statement;
+            return {
+              bind() {
+                return {
+                  async first() {
+                    throw new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
+                  }
+                };
+              }
+            };
+          };
+        }
+        const value = Reflect.get(db, name);
+        return typeof value === "function" ? value.bind(db) : value;
+      }
+    });
+    return api.fetch(request, { ...env, DB }, ctx);
   }
 };`;
 
@@ -97,7 +126,12 @@ const kept = keepMiniflareForFile({
               modules: true,
               script: caller,
               compatibilityDate: date,
-              serviceBindings: { API: "api", TOKEN_FAULT_API: "token-fault-api" },
+              serviceBindings: {
+                API: "api",
+                TOKEN_FAULT_API: "token-fault-api",
+                MAINTENANCE_API: "maintenance-api",
+                D1_FAULT_API: "d1-fault-api",
+              },
             },
             {
               ...worker,
@@ -105,6 +139,21 @@ const kept = keepMiniflareForFile({
               bindings,
             },
             { ...worker, name: "token-fault-api", bindings: { ...bindings, GITHUB_APP_ID: "1" } },
+            {
+              ...worker,
+              name: "maintenance-api",
+              bindings: { ...bindings, MAINTENANCE_MODE: "full" },
+            },
+            {
+              ...worker,
+              name: "d1-fault-api",
+              bindings,
+              script: undefined,
+              modules: [
+                { type: "ESModule", path: "d1-fault.js", contents: d1Fault },
+                { type: "ESModule", path: "api.js", contents: script },
+              ],
+            },
           ],
         }),
       async (mf) => {
@@ -193,17 +242,18 @@ test.each(["/datasets", "/nemar/datasets", "/data-other"])(
   },
 );
 
-async function expectRetryableCors(
+function request(
   url: string,
-  { method = "GET", retryAfter = "30", tokenFault = false } = {},
-): Promise<void> {
-  const params = new URLSearchParams({ target: url });
-  if (tokenFault) params.set("tokenFault", "1");
-  const res = await kept.current.mf.dispatchFetch(`http://localhost/?${params}`, {
+  { method = "GET", binding = "API", origin = "https://example.org" } = {},
+) {
+  const params = new URLSearchParams({ target: url, binding });
+  return kept.current.mf.dispatchFetch(`http://localhost/?${params}`, {
     method,
-    headers: { Origin: "https://example.org" },
+    headers: { Origin: origin },
   });
-  await res.arrayBuffer();
+}
+
+function assertRetryableCors(res: Response, retryAfter: string): void {
   expect(res.status).toBe(503);
   expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
   expect(
@@ -211,8 +261,17 @@ async function expectRetryableCors(
       .get("Access-Control-Expose-Headers")
       ?.toLowerCase()
       .split(/\s*,\s*/),
-  ).toContain("retry-after");
+  ).toEqual(expect.arrayContaining(["retry-after", "x-request-id"]));
   expect(res.headers.get("Retry-After")).toBe(retryAfter);
+}
+
+async function expectRetryableCors(
+  url: string,
+  { method = "GET", retryAfter = "30", binding = "API" } = {},
+): Promise<void> {
+  const res = await request(url, { method, binding });
+  await res.arrayBuffer();
+  assertRetryableCors(res, retryAfter);
 }
 
 const data = `http://data.test/${DATASET}`;
@@ -260,5 +319,37 @@ test("the GitHub throttle 503 exposes the upstream Retry-After", async () => {
 });
 
 test("the GitHub token failure 503 is readable cross-origin", async () => {
-  await expectRetryableCors(`http://data.test${file}`, { tokenFault: true });
+  await expectRetryableCors(`http://data.test${file}`, { binding: "TOKEN_FAULT_API" });
+});
+
+test.each([
+  "http://data.test/",
+  "http://api.test/data",
+  `http://api.test/data${file}`,
+  "http://api.test/nemar/data",
+  `http://api.test/nemar/data${file}`,
+])("the maintenance 503 at %s is readable cross-origin", async (url) => {
+  const res = await request(url, { binding: "MAINTENANCE_API" });
+  expect(await res.json()).toMatchObject({ mode: "full" });
+  assertRetryableCors(res, "3600");
+});
+
+test("a non-data maintenance 503 keeps the API's credentialed CORS", async () => {
+  const origin = "https://nemar.org";
+  const res = await request("http://api.test/data-other", { binding: "MAINTENANCE_API", origin });
+  expect(await res.json()).toMatchObject({ mode: "full" });
+  expect(res.status).toBe(503);
+  expect(res.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+  expect(res.headers.get("Access-Control-Allow-Credentials")).toBe("true");
+  expect(res.headers.get("Retry-After")).toBe("3600");
+});
+
+test("the D1 guard's replacement 503 is readable cross-origin", async () => {
+  const res = await request(`${version}/manifest.json`, { binding: "D1_FAULT_API" });
+  expect(await res.json()).toEqual({
+    error: "Service Unavailable",
+    message: "The database is briefly unavailable. Retry after 30 seconds.",
+    retry_after: 30,
+  });
+  assertRetryableCors(res, "30");
 });
