@@ -45,8 +45,9 @@ several oddities here are deliberate, and the ADR says which.
 
 ### Live datasets
 
-**`nm000103`-`nm000107` are LIVE** (public, DOIs minted).
-Do NOT modify their visibility, S3 data, DOIs or repo settings during development or testing.
+**Every published dataset is LIVE**: more than 1,000 `nm` and `on` datasets are public with minted DOIs, not only the first five (`nm000103`-`nm000107` have no special status).
+Development and testing never modify a published dataset's visibility, S3 data, DOIs or repo settings;
+a change to one goes through the product path that owns it (publication, re-pull, rework), run by an admin.
 For end-to-end testing use `nm099999` (`nemar admin fleet e2e-test`; reset with `POST /admin/datasets/nm099999/reset`).
 `xx`-prefix datasets are blocked from publishing.
 Detail: [`.rules/datasets-and-fixtures.md`](.rules/datasets-and-fixtures.md).

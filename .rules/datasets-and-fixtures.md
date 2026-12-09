@@ -6,9 +6,11 @@ Where this file and an ADR disagree, the ADR wins.
 
 ## [STRICT] Live datasets
 
-**`nm000103`-`nm000107` are LIVE.** Do NOT modify their visibility, S3 data, DOIs, or repo settings during development or testing.
-All five are PUBLIC and carry minted DOIs (verified 2026-09-14: public on GitHub and `visibility: public` in the catalog).
-An earlier version of this rule said they were kept private during dev; that has not been true since they were published, and it is the kind of stale fact that makes someone think a mistake is safe to make.
+**Every published dataset is LIVE.** Do NOT modify a published dataset's visibility, S3 data, DOIs, or repo settings during development or testing.
+More than 1,000 datasets (`nm` and the `on` OpenNeuro mirrors) are public with minted DOIs as of 2026-12.
+This rule once named only `nm000103`-`nm000107`, from when the archive held five datasets; the owner retired that special status (2026-10), so do not write a plan, guard or test that treats the five differently from any other published dataset.
+Some older code and scripts still refuse those five ids by name; that is history, not a rule to copy.
+A sanctioned change to a published dataset goes through the product path that owns it (publication, upstream re-pull, `nemar admin rework`), run by an admin, never through a development or test run.
 
 For end-to-end testing use `nm099999`, created on demand via `POST /admin/datasets/nm099999/reset` (lazily created if missing):
 
@@ -26,7 +28,7 @@ All inside the 0-99999 cap, so `xx900001` is invalid.
 
 | Band | Range | Purpose | Cleanup |
 |---|---|---|---|
-| Pre-allocator `nm` | `nm000001`-`nm000107` | predate `START_NUMBER`; `nm000103`-`nm000107` are LIVE | never |
+| Pre-allocator `nm` | `nm000001`-`nm000107` | predate `START_NUMBER`; published like any other dataset | never |
 | Real datasets | `nm000108`-`nm099899` | allocated upward by `generateDatasetId` | never |
 | **`nm` fixtures (reserved)** | `nm099900`-`nm099999` | standing test fixtures, assigned by name | **never** |
 | Prod sandbox | `xx000001`-`xx089999` | real user sandbox training | 14-day cron (prod) |
