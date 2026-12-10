@@ -1,0 +1,110 @@
+/**
+ * The administrator's rewrite of the bucket policy's derivative carve-outs (ADR 0145, amendment of
+ * 2026-12-10):
+ *
+ *   POST /admin/storage/policy/rewrite   admin   `{}` or `{"dry_run": true}`
+ *
+ * The public S3 bucket keeps the derivative folder of every public dataset whose license tier is
+ * `noderiv` or `unknown` private, with one `<id>/nemar-derivatives/*` entry each. Every policy write
+ * rebuilds them from D1; this route rebuilds them on demand and answers what it added and removed and
+ * the policy's size before and after. A dry run reads the policy and D1 and writes nothing. The private
+ * set is kept as it is. When the exact entries do not fit beside the dataset carve-outs, one closed entry
+ * keeps every derivative folder private in their place (`closed`, logged and alerted); only a policy whose
+ * dataset carve-outs and closed entry pass AWS's cap is refused (`policy_full`, 503) with the full alert,
+ * and nothing is written. A write is audited as counts only (`storage.policy.rewrite`).
+ *
+ * Mounted on the admin router, so it sits behind its authentication, its admin check and its
+ * cookie-origin guard. Nothing here mails anyone but the existing storage alerts, and nothing calls
+ * GitHub.
+ */
+
+import {
+  STORAGE_POLICY_REWRITE_AUDIT_ACTION,
+  type StoragePolicyRewriteResponse,
+  storagePolicyRewriteRequestSchema,
+} from "../../../../shared/contract/storage-policy.js";
+import { auditLogStatement } from "../../db/audit-log.js";
+import { MAX_BUCKET_POLICY_BYTES } from "../../services/bucket-policy.js";
+import { BucketPolicyFullError, rewriteDerivativeCarveOuts } from "../../services/s3.js";
+import { alertIfPolicyFull, notifyIfPolicyNearCap } from "../../services/storage-policy-alert.js";
+import { type AdminRouter, getS3Config } from "./shared.js";
+
+export function registerStoragePolicyRoutes(admin: AdminRouter): void {
+  admin.post("/storage/policy/rewrite", async (c) => {
+    // An EMPTY body is a rewrite; any other body is checked, and one that is not JSON is refused.
+    const text = await c.req.text();
+    let raw: unknown = {};
+    if (text.trim() !== "") {
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        return c.json({ error: "The request body is not JSON.", code: "invalid_body" }, 400);
+      }
+    }
+    const body = storagePolicyRewriteRequestSchema.safeParse(raw);
+    if (!body.success) {
+      return c.json(
+        { error: 'The request body may hold only "dry_run", a boolean.', code: "invalid_body" },
+        400,
+      );
+    }
+    const dryRun = body.data.dry_run === true;
+    const s3 = getS3Config(c.env);
+    try {
+      const result = await rewriteDerivativeCarveOuts(s3, c.env, { dryRun });
+      const answer: StoragePolicyRewriteResponse = {
+        dry_run: dryRun,
+        bucket: s3.bucket,
+        added: result.added,
+        removed: result.removed,
+        entries: result.entries,
+        closed: result.closed,
+        bytes_before: result.bytesBefore,
+        bytes_after: result.bytesAfter,
+        cap_bytes: MAX_BUCKET_POLICY_BYTES,
+        fits: result.fits,
+        written: result.written,
+      };
+      if (result.written) {
+        // Counts only: how many entries changed and the sizes, never an id.
+        await auditLogStatement(c.env.DB, {
+          userId: c.get("user").id,
+          action: STORAGE_POLICY_REWRITE_AUDIT_ACTION,
+          resourceType: "bucket_policy",
+          resourceId: s3.bucket,
+          details: JSON.stringify({
+            added: result.added.length,
+            removed: result.removed.length,
+            entries: result.entries,
+            closed: result.closed,
+            bytes_before: result.bytesBefore,
+            bytes_after: result.bytesAfter,
+          }),
+        }).run();
+        await notifyIfPolicyNearCap(c.env, result.bytesAfter);
+      }
+      return c.json(answer);
+    } catch (err) {
+      if (err instanceof BucketPolicyFullError) {
+        await alertIfPolicyFull(c.env, err);
+        return c.json(
+          {
+            error: `The dataset carve-outs with the closed derivative entry would make the bucket policy ${err.bytes} of ${MAX_BUCKET_POLICY_BYTES} bytes, so nothing was written; free space in the bucket policy first.`,
+            code: "policy_full",
+            bytes_after: err.bytes,
+            cap_bytes: MAX_BUCKET_POLICY_BYTES,
+          },
+          503,
+        );
+      }
+      console.error(
+        "[admin/storage] policy rewrite failed:",
+        err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+      );
+      return c.json(
+        { error: "The bucket policy could not be read or written.", code: "internal" },
+        500,
+      );
+    }
+  });
+}

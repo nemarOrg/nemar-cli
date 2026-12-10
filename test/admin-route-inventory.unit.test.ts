@@ -112,6 +112,8 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "GET /compute/derivatives": 1,
   "GET /compute/derivatives/:key": 1,
   "POST /compute/derivatives/sync": 1,
+  // ADR 0145, amendment of 2026-12-10: the derivative carve-outs rewritten on demand.
+  "POST /storage/policy/rewrite": 1,
   "POST /compute/derivatives/:key/retention": 1,
 
   // Epic #2021 phase D1 (ADR 0118, the compute-access addendum): a person's compute access. One
@@ -472,7 +474,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(303);
+    expect(adminRoutes.routes.length).toBe(304);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware
