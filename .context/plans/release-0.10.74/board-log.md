@@ -136,3 +136,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-09T12:34-08:00 | Docs PR #3026 merged to dev (rebase, 3 commits): epic ownership rule in .rules/git.md + AGENTS.md; every published dataset is live; Serena removed. Epic #3025 now 3 behind dev (docs only). |
 | 2026-12-09T12:36-08:00 | SEAM PR #3027 c32de44d: 5 commits, gates pass, 5 revert checks. docs#177 regenerates anchor (incomplete-annotations-budget), anchor test 32/32. r1 review dispatched. |
 | 2026-12-09T13:20-08:00 | SEAM #3027 merged 40695577 (CI: two apt infra failures rerun; anchor test needed docs#177 first). #2996 evidence posted (shard spread 70/89 s). |
+| 2026-12-09T21:32-08:00 | Epic #3025 merged into dev (a5212b43) on owner approval; #2998 closed; POST started |
+| 2026-12-09T21:38-08:00 | Owner: drive the post-release tasks too; added REL, WREL, P2996, P2776, P2804, P2869, P2900, P2976, P2975 |
+| 2026-12-09T21:40-08:00 | Owner approved the post-release plan; REL started; changelog gap found |
+| 2026-12-09T21:58-08:00 | #3028 changelog merged (7d16cc8e); release PR #3033 opened; filed #3029-#3032 for 0.10.75; dev Tests rerun of 2 flaky shards running |
+| 2026-12-09T22:06-08:00 | Release review done; #3034 (date + #3026 credit) merged 52b4cabc; body updated; dev Tests a5212b43 green after rerun (#2996 run 1) |
+| 2026-12-09T22:19-08:00 | #3033 full CI green on 4e4c8157c (e2e-upload apt rerun); #2637 docs-only noted in body; asked owner to merge |
+| 2026-12-09T22:20-08:00 | Owner approved; #3033 merged into main 8b503f3f |
