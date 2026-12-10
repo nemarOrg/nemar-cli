@@ -92,6 +92,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P2900 | #2900 canary against real S3, then #2719 uncapped import |  | lead |  | claude-opus | todo | REL |  |  |  | 7d | prepare canary command and check; owner runs (O1); then #2719 import start for owner |
 | P2976 | #2976 nm000228 repair: annex sourcedata/BRIS .eeg |  | lead |  | claude-opus | todo | REL |  |  |  | 7d | prepare repair plan and commands; owner approves the write (O4) |
 | P2975 | #2975 O7 answer, re-milestone the 429 bound |  | lead |  | claude-opus | owner | REL |  |  |  | 2d | owner answers O7; then move #2975 to its milestone |
+| PEV | website events follow-ups: observability#130 (6,400 limit, panels), umami#9 (pusher) |  | lead |  | claude-opus | active | WREL | observability#131 |  | 2026-12-09T23:06-08:00 | 3d | #131 review fixes in progress; umami PR pending; merge #131 first (deploys), then umami; owner git pull on nemarring; after 2026-12-12 confirm each of 9 events has Dec 11 counts in Umami |
 
 ## Questions
 
