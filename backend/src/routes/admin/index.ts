@@ -44,6 +44,7 @@ import { registerPublicationReviewRoutes } from "./publication-review";
 import { registerPublishRoutes } from "./publish";
 import { registerPublishCommentRoutes } from "./publish-comment";
 import { registerScreenBatchRoutes } from "./publish-screen-batch";
+import { registerPurgeGateRoutes } from "./purge-gate";
 import { registerQualityViewAdminRoutes } from "./quality-views";
 import type { AdminRouter } from "./shared";
 import { registerUnpublishRoutes } from "./unpublish";
@@ -113,6 +114,8 @@ registerNoticeRoutes(adminRoutes);
 registerNewsRoutes(adminRoutes);
 registerWithdrawRoutes(adminRoutes);
 registerUnpublishRoutes(adminRoutes);
+// The operator's re-purge of one dataset's cached public gate answer (ADR 0173).
+registerPurgeGateRoutes(adminRoutes);
 registerZarrCatalogRoutes(adminRoutes);
 registerZarrFidelitySweepRoutes(adminRoutes);
 registerNeurobagelRoutes(adminRoutes);

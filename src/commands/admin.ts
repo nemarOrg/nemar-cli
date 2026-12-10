@@ -126,6 +126,7 @@ import {
   type NeurobagelStatus,
   type NeurobagelVerification,
   type NeurobagelVerifyResult,
+  type PurgeGateResponse,
   type RecordingStatsSweepBatchResponse,
   type ReindexBulkOptions,
   type ReindexBulkResponse,
@@ -191,6 +192,7 @@ import {
   neurobagelRegenerate,
   neurobagelVerify,
   publishZarrCatalog,
+  purgeDatasetGate,
   readRevokeFailure,
   reconcileCollaborators,
   recordingStatsSweep,
@@ -3780,6 +3782,47 @@ function printUnpublishResult(tag: string, result: UnpublishResponse): void {
   if (!tag && result.visibility.status !== "failed")
     console.log(chalk.dim(`    ${UNPUBLISH_CACHE_NOTE}`));
 }
+
+datasetGroupCommand
+  .command("purge-gate")
+  .description(
+    "Purge one dataset's cached public answer on data.nemar.org, so its next request reads the catalog row again. The retry when an unpublish, withdraw or delete reported that the purge failed.",
+  )
+  .argument("<dataset-id>", "Dataset id (e.g., nm000104)")
+  .option("--json", "Output raw JSON")
+  .addHelpText(
+    "after",
+    `
+The data plane keeps a public dataset's answer for up to 7 days and drops it when the dataset
+stops being public (ADR 0173). This asks Cloudflare to drop it now. It is safe on any dataset:
+a public one only pays one catalog read on its next request. Exits 1 when the purge failed.`,
+  )
+  .action(async (datasetId: string, options: { json?: boolean }) => {
+    if (!requireAuth()) return;
+    if (!checkedDatasetId(datasetId, options.json)) return;
+    const spinner = options.json ? null : ora(`Purging the gate of ${datasetId}...`).start();
+    let result: PurgeGateResponse;
+    try {
+      result = await purgeDatasetGate(datasetId);
+    } catch (error) {
+      failWith(error, spinner, "The gate purge failed", { 400: "Invalid dataset id" }, options);
+      return;
+    }
+    if (options.json) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    const outcome = result.gate_purge;
+    if (outcome.status === "purged") {
+      spinner?.succeed(`Purged ${result.key}`);
+    } else if (outcome.status === "skipped") {
+      spinner?.info(`Nothing to purge (${outcome.reason}): ${result.key}`);
+    } else {
+      // A 502 is thrown above; a failed outcome in a 2xx would be a Worker bug, and still a failure.
+      spinner?.fail(`The gate purge failed: ${outcome.error}`);
+      process.exitCode = 1;
+    }
+  });
 
 addApplyOption(
   datasetGroupCommand

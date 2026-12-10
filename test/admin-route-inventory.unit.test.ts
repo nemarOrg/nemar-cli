@@ -209,6 +209,8 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "PATCH /datasets/:id/visibility": 1,
   // ADR 0125: the one way a published dataset goes back to private. zValidator + handler.
   "POST /datasets/:id/unpublish": 2,
+  // ADR 0173: the operator's re-purge of one dataset's cached public gate answer. One handler.
+  "POST /datasets/:id/purge-gate": 1,
   "GET /fleet/drift": 1,
   "POST /datasets/:id/enforce": 2,
   "POST /datasets/:id/revalidate": 1,
@@ -472,7 +474,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(303);
+    expect(adminRoutes.routes.length).toBe(304);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

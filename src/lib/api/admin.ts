@@ -812,6 +812,32 @@ export async function unpublishDataset(
   );
 }
 
+/** Mirrors backend/src/services/public-gate.ts's GatePurgeOutcome. */
+export type GatePurgeOutcome =
+  | { status: "purged"; attempts: number }
+  | { status: "skipped"; reason: "no-edge-cache" | "not-public" }
+  | { status: "failed"; attempts: number; error: string; key: string; datasetId: string };
+
+/** Mirrors backend/src/routes/admin/purge-gate.ts's PurgeGateResult. */
+export interface PurgeGateResponse {
+  dataset_id: string;
+  key: string;
+  gate_purge: GatePurgeOutcome;
+}
+
+/**
+ * Purge one dataset's cached public gate answer on the data plane (ADR 0173): the retry after an
+ * unpublish, withdrawal or deletion reported `gate_purge_error`. A failed purge is a 502, thrown as
+ * an ApiError.
+ */
+export async function purgeDatasetGate(datasetId: string): Promise<PurgeGateResponse> {
+  return request<PurgeGateResponse>(
+    `/admin/datasets/${datasetId}/purge-gate`,
+    { method: "POST", body: JSON.stringify({}) },
+    true,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Dataset deletion
 // ---------------------------------------------------------------------------

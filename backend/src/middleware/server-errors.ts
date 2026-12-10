@@ -86,7 +86,8 @@
  *                      answer (ADR 0173, `services/public-gate.ts`) failed every attempt, or is not
  *                      configured where a Cache API exists; written by `purgePublicGate` itself, not from
  *                      a response: kind `api`, method empty, blob3 `gate-purge:<cause>` (`private`,
- *                      `delete` or `e2e-reset`), status 500; counted under the response cap
+ *                      `delete` or `e2e-reset`), status 500; and, from a response, the 502 of the
+ *                      operator's `POST /admin/datasets/:id/purge-gate`; counted under the response cap
  *   maintenance        the maintenance mode refused the request (`respond503`)
  *   d1-export          D1 refused a statement while a long-running export held it, and the request's
  *                      failure became a 503 (`lib/d1-guard.ts`, "A transient backend condition answers
