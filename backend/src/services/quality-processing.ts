@@ -331,6 +331,8 @@ export async function serveRecordingProcessing(
   const location = productPath(recording, label(recipe.name), "signalJourney", "json");
   let link: ReturnType<typeof signalJourneyLink>;
   if (scan.row.status === "succeeded") {
+    // The private runner file (D6's `isPrivate`) is never read for a public answer (card D2).
+    if (isPrivate(location)) return refused("record_unreadable", "record_private");
     const record = await readBounded(
       env,
       derivativeFileRef(row, location, isPrivate),

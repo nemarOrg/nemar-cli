@@ -178,7 +178,8 @@ export async function serveRecordingViews(
 
   // 5. A declared file, read again and hashed.
   const declared = views.files.get(asked.sha256);
-  if (declared === undefined) return refused("view_not_declared");
+  // The private runner file (D6's `isPrivate`) is never served, whatever a view declares (card D2).
+  if (declared === undefined || isPrivate(declared.location)) return refused("view_not_declared");
   const file = await readBounded(
     env,
     derivativeFileRef(row, declared.location, isPrivate),
