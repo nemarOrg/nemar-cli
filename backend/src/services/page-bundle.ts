@@ -86,7 +86,7 @@ export interface PageBundle {
  * neuroschema metadata builder uses, plus a few presentation-side fields
  * (license, modalities, tasks, authors) that the website's right-rail
  * surfaces. Returns null if the dataset row doesn't exist; the caller
- * gates the whole bundle on `loadPublishedDataset` so a null here would
+ * gates the whole bundle on `loadPublicGate` so a null here would
  * indicate a row that disappeared mid-request (rare, infra-level).
  */
 async function loadCatalogRow(env: Bindings, datasetId: string): Promise<CatalogRow | null> {
@@ -212,7 +212,7 @@ async function loadEnrichedMetadata(
     }>();
 
   if (!row) {
-    // loadPublishedDataset gates upstream, so a null here is a real anomaly.
+    // loadPublicGate gates upstream, so a null here is a real anomaly.
     throw new Error(`dataset row vanished mid-request: ${datasetId}`);
   }
 
@@ -456,7 +456,7 @@ export function isBundleComplete(input: {
 }
 
 /**
- * Build the bundle. Caller MUST gate visibility (loadPublishedDataset) before
+ * Build the bundle. Caller MUST gate visibility (loadPublicGate) before
  * invoking — this function trusts the dataset exists and is publicly served.
  *
  * `versionParam` is the raw `?v=` value the consumer requested; it may be

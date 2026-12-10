@@ -588,9 +588,10 @@ async function serve(c: Context<{ Bindings: Bindings }>, isHead: boolean, deps: 
   // Gate FIRST, before ANY cache lookup, on every request regardless of hit
   // or miss (#1181 review item 1): a dataset flipped to private must stop
   // being served immediately, not up to a day later when the last-primed
-  // cache entry's TTL happens to expire. One indexed D1 point read; this
-  // mirrors the data.nemar.org route's loadPublishedDataset gate (both
-  // data-plane hosts bypass the api rate limiter by design). A Range
+  // cache entry's TTL happens to expire. One indexed D1 point read, uncached
+  // here; the data.nemar.org route's gate (`loadPublicGate`) asks the same
+  // question but caches a public answer until it is purged (ADR 0173). Both
+  // data-plane hosts bypass the api rate limiter by design. A Range
   // request always paid this cost even before there was a cache to check
   // (Range responses were never cached pre-#1178), so this is not a new
   // cost on that path -- only a now-universal one on the full-object and
