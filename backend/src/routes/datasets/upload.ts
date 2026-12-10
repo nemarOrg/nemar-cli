@@ -38,6 +38,7 @@ import {
   alertIfPolicyFull,
   notifyIfPolicyNearCap,
   notifyStoragePolicyAlert,
+  policyWriteContext,
 } from "../../services/storage-policy-alert";
 import {
   generateDownloadPolicy,
@@ -557,6 +558,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
               endpointUrl: testS3EndpointOverride(c.env),
             },
             datasetId,
+            policyWriteContext(c.env),
           );
           await notifyIfPolicyNearCap(c.env, written);
         } catch (s3Error) {
@@ -835,7 +837,10 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // S3 permission and the claimed row, so a refused create leaves no
       // orphan. No upload URL is ever issued on this path.
       try {
-        await notifyIfPolicyNearCap(c.env, await markDatasetPrivate(createS3Options, datasetId));
+        await notifyIfPolicyNearCap(
+          c.env,
+          await markDatasetPrivate(createS3Options, datasetId, policyWriteContext(c.env)),
+        );
       } catch (s3Error) {
         await alertIfPolicyFull(c.env, s3Error);
         const s3Msg = s3Error instanceof Error ? s3Error.message : String(s3Error);
