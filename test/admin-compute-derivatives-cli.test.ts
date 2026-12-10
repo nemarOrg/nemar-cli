@@ -237,6 +237,36 @@ describe("list and show", () => {
     expect(missing.exitCode).toBe(1);
     expect(missing.stdout + missing.stderr).toContain("derivative_not_found");
   });
+
+  test("show and list carry where a derivative's files are: d/<key>/ for a copied row (MUTATION: drop the location line or field)", async () => {
+    await seedStored();
+    const shown = await runCli("admin", ["show", KEY]);
+    expect(shown.exitCode).toBe(0);
+    expect(shown.stdout).toContain(`  location d/${KEY}/\n`);
+    const list = await runCli("admin", ["list", "--json"]);
+    expect(list.exitCode).toBe(0);
+    const rows = (JSON.parse(list.stdout) as { derivatives: { key: string; location: string }[] })
+      .derivatives;
+    expect(rows.find((r) => r.key === KEY)?.location).toBe(`d/${KEY}/`);
+  });
+
+  test("a row stored direct (location NULL) answers its folder's public prefix (MUTATION: answer the raw column)", async () => {
+    await seedStored();
+    await fx
+      .env()
+      .DB.prepare("UPDATE compute_derivatives SET location = NULL WHERE key = ?1")
+      .bind(KEY)
+      .run();
+    const prefix = `nm000104/nemar-derivatives/nemar-floor_1.0.0_v1.0.0_zarr_job_${KEY.slice(0, 24)}/`;
+    const list = await runCli("admin", ["list", "--json"]);
+    const rows = (JSON.parse(list.stdout) as { derivatives: { key: string; location: string }[] })
+      .derivatives;
+    expect(rows.find((r) => r.key === KEY)?.location).toBe(prefix);
+    const shown = await runCli("admin", ["show", KEY, "--json"]);
+    expect(
+      (JSON.parse(shown.stdout) as { derivative: { location: string } }).derivative.location,
+    ).toBe(prefix);
+  });
 });
 
 describe("a partial derivative (ADR 0123, amendment 2026-12-04)", () => {
