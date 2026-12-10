@@ -69,6 +69,37 @@ export class ProdRepoFenceError extends Error {
   }
 }
 
+/** A dataset's `published` derivatives, where their files are: what a deletion never touches. */
+async function publishedDerivatives(
+  db: D1Database,
+  datasetId: string,
+): Promise<LocatedDerivative[]> {
+  return (
+    await db
+      .prepare(
+        `SELECT dataset_id, version, recipe, recipe_version, input, job_id, location
+           FROM compute_derivatives WHERE dataset_id = ?1 AND retention = 'published'`,
+      )
+      .bind(datasetId)
+      .all<LocatedDerivative>()
+  ).results;
+}
+
+/** The public folders of the rows stored direct among them, which `deleteDatasetObjects` must spare. */
+const publishedFoldersOf = (rows: readonly LocatedDerivative[]): string[] =>
+  rows.filter((r) => r.location === null).map(derivativePublicPrefixOf);
+
+/**
+ * The public derivative folders of a dataset's `published` rows (ADR 0175 decision 8): the `keep` every caller of
+ * `deleteDatasetObjects` passes, so no published folder is deleted by a dataset's deletion or reset.
+ */
+export async function publishedDerivativeFolders(
+  db: D1Database,
+  datasetId: string,
+): Promise<string[]> {
+  return publishedFoldersOf(await publishedDerivatives(db, datasetId));
+}
+
 export async function deleteDatasetCascade(
   db: D1Database,
   env: Bindings,
@@ -151,17 +182,9 @@ export async function deleteDatasetCascade(
     // A `published` derivative is never deleted by code (ADR 0123 decision 5; ADR 0175 decision 8): the folders
     // of the dataset's published rows stored direct are spared, and while any published row remains the
     // dataset's carve-out is kept (card D2 decision 10). A read that fails spares everything under the prefix.
-    let published: Array<LocatedDerivative> | null = null;
+    let published: LocatedDerivative[] | null = null;
     try {
-      published = (
-        await db
-          .prepare(
-            `SELECT dataset_id, version, recipe, recipe_version, input, job_id, location
-               FROM compute_derivatives WHERE dataset_id = ?1 AND retention = 'published'`,
-          )
-          .bind(datasetId)
-          .all<LocatedDerivative>()
-      ).results;
+      published = await publishedDerivatives(db, datasetId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       warnings.push(`S3 deletion skipped: the published derivatives could not be read: ${msg}`);
@@ -169,7 +192,7 @@ export async function deleteDatasetCascade(
     }
     try {
       if (published === null) throw new Error("not attempted");
-      const keep = published.filter((r) => r.location === null).map(derivativePublicPrefixOf);
+      const keep = publishedFoldersOf(published);
       const s3Result = await deleteDatasetObjects(
         s3Options,
         datasetId,
@@ -195,7 +218,11 @@ export async function deleteDatasetCascade(
     // not fail the deletion. KEPT while a published derivative remains (or
     // the published rows could not be read): its folder must not turn public.
     try {
-      if (published === null || published.length > 0) {
+      if (published === null) {
+        warnings.push(
+          "Bucket-policy carve-out kept: the published derivatives could not be read, so one may remain",
+        );
+      } else if (published.length > 0) {
         warnings.push(
           "Bucket-policy carve-out kept: a published derivative of the dataset remains",
         );
