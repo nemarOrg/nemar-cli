@@ -2587,8 +2587,9 @@ export async function deleteObjects(
  *
  * THE ONE EXCEPTION (ADR 0175 decision 8; card D2 decision 10): `keep` names
  * the derivative folders of the dataset's `published` derivatives
- * (`{id}/nemar-derivatives/{folder}/`), which code never deletes; every key
- * under one of them is left. A `keep` entry that is not one of this dataset's
+ * (`{id}/nemar-derivatives/{folder}/`, `publishedDerivativeFolders` in
+ * deletion.ts), which code never deletes; every key under one of them is
+ * left. It is required, so no caller deletes a published folder by default. A `keep` entry that is not one of this dataset's
  * derivative folders is refused, so it can never spare anything else.
  *
  * Validates the dataset ID before proceeding to prevent accidental deletion
@@ -2597,8 +2598,8 @@ export async function deleteObjects(
 export async function deleteDatasetObjects(
   options: PresignedUrlOptions,
   datasetId: string,
-  bypassGovernance = false,
-  keep: readonly string[] = [],
+  bypassGovernance: boolean,
+  keep: readonly string[],
 ): Promise<DeleteResult> {
   if (!isValidDatasetId(datasetId)) {
     throw new Error(`Invalid dataset ID for deletion: "${datasetId}"`);
@@ -2741,6 +2742,11 @@ export interface DerivativePutOptions {
   sha256Hex?: string;
   /** The moment to sign as of, whole seconds (the caller dates the stamp from the same moment). */
   now?: Date;
+  /**
+   * The declared length in bytes, SIGNED as `content-length` (not returned in `headers`: the client sends it
+   * itself), so S3 refuses a body of another length.
+   */
+  contentLength?: number;
 }
 
 export interface DerivativePut {
@@ -2772,11 +2778,23 @@ export async function presignDerivativePut(
       throw new Error("a digest is 64 lowercase hex digits");
     headers["x-amz-checksum-sha256"] = hexDigestToBase64(put.sha256Hex);
   }
+  const signedOnly: Record<string, string> = {};
+  if (put.contentLength !== undefined) {
+    if (!Number.isSafeInteger(put.contentLength) || put.contentLength < 0) {
+      throw new Error("a length is a whole number of bytes");
+    }
+    signedOnly["content-length"] = String(put.contentLength);
+  }
   const url = `${derivativeOrigin(options)}/${encodeDerivativeKey(key)}?X-Amz-Expires=${put.expiresIn}`;
   const signed = await createS3Client(options).sign(url, {
     method: "PUT",
-    headers,
-    aws: { signQuery: true, ...(put.now ? { datetime: amzDateOf(put.now) } : {}) },
+    headers: { ...headers, ...signedOnly },
+    aws: {
+      signQuery: true,
+      // aws4fetch leaves `content-length` out of the signature unless every header is signed.
+      ...(put.contentLength !== undefined ? { allHeaders: true } : {}),
+      ...(put.now ? { datetime: amzDateOf(put.now) } : {}),
+    },
   });
   const date = new URL(signed.url).searchParams.get("X-Amz-Date") ?? "";
   const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(date);

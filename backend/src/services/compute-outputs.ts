@@ -82,7 +82,7 @@ import {
   derivativeRecordsPrefix,
 } from "../../../shared/contract/derivatives.js";
 import type { Bindings } from "../types/bindings.js";
-import { isDerivativeCarveOutTier, isDerivativesPrivate } from "./bucket-policy.js";
+import { isDerivativesPrivate } from "./bucket-policy.js";
 import { type ComputeJobRow, TERMINAL_STATES_SQL, getJob } from "./compute-jobs.js";
 import { pipelineEligibleSql } from "./compute-pipeline-eligibility.js";
 import { getPolicy } from "./compute-policy.js";
@@ -259,6 +259,14 @@ export const RAISE_PRODUCT_SIGNED_SQL = `UPDATE compute_pipeline_stamps
    SET product_signed_until = MAX(COALESCE(product_signed_until, ''), ?2)
  WHERE job_id = ?1`;
 
+/** The license tiers whose datasets' derivatives may be public without a carve-out (card D2 decision 1). */
+export const OPEN_LICENSE_TIERS: ReadonlySet<string> = new Set([
+  "public",
+  "attribution",
+  "sharealike",
+  "noncommercial",
+]);
+
 const isText = (path: string): boolean => path.endsWith(".json") || path.endsWith(".tsv");
 
 /**
@@ -309,9 +317,11 @@ async function decideProduct(
       .reduce((sum, o) => sum + o.size, 0);
     if (text > CHECKED_TEXT_MAX_BYTES) return null;
   }
-  // A dataset whose license forbids derivatives, or is unknown, goes direct only into a folder the bucket policy
-  // keeps private (ADR 0175 decision 8): read now, and a policy that cannot be read is the results bucket.
-  if (isDerivativeCarveOutTier(stamp.license_tier)) {
+  // A dataset goes direct without a carve-out only when its license tier is one that permits a public
+  // derivative; any other value (`noderiv`, `unknown`, a tier this code does not know) goes direct only into a
+  // folder the bucket policy keeps private (ADR 0175 decision 8): read now, and a policy that cannot be read is
+  // the results bucket. Fails closed.
+  if (!OPEN_LICENSE_TIERS.has(stamp.license_tier ?? "")) {
     try {
       const policy = await getBucketPolicy(options);
       if (!isDerivativesPrivate(policy, options.bucket, stamp.dataset_id)) return null;
@@ -455,6 +465,19 @@ export async function handleOutputs(
     } catch {
       return refuse("bad_state");
     }
+    // The 1 GiB rule holds on a replay too (decision 16): a direct product with a file over it was accepted only
+    // with signed checksums, so a replay that is not offered them is refused rather than signed without them.
+    if (
+      product !== null &&
+      !checksums &&
+      outputs.some(
+        (o) =>
+          o.path.startsWith(RECIPE_PRODUCT_OUTPUT_PREFIX) &&
+          o.size > DIRECT_UNCHECKED_FILE_MAX_BYTES,
+      )
+    ) {
+      return refuse("bad_state");
+    }
   } else {
     product = await decideProduct(env, job, outputs, checksums);
   }
@@ -521,15 +544,21 @@ export async function handleOutputs(
   let expires = "";
   for (const o of outputs) {
     const ref = jobOutputRef(job, product, o.path, isPrivate);
+    // A product address also signs the declared length, so a body of another length is refused by the store.
     const sign = { expiresIn: COMPUTE_UPLOAD_SECONDS, now: signedAt };
+    const length = { contentLength: o.size };
     const digest = checksums ? { sha256Hex: o.sha256 } : {};
     let signed: Presigned;
     if (ref.store === "results") {
       signed = await presignPut(s3, "results", resultsKeyOf(ref), { ...sign, ...digest });
     } else if (ref.store === "records") {
-      signed = await presignRecordsPut(s3, ref.key, { ...sign, ...digest });
+      signed = await presignRecordsPut(s3, ref.key, { ...sign, ...digest, ...length });
     } else if (ref.store === "public" && publicOptions !== null) {
-      signed = await presignDerivativePut(publicOptions, ref.key, { ...sign, ...digest });
+      signed = await presignDerivativePut(publicOptions, ref.key, {
+        ...sign,
+        ...digest,
+        ...length,
+      });
     } else {
       return refuse("compute_disabled");
     }
