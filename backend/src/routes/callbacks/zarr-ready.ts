@@ -14,7 +14,11 @@ import {
   ZARR_LAST_ERROR_UNCLASSIFIED,
 } from "../../../../shared/contract/dataset.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
-import { purgeCacheUrls, zarrPurgeTargets } from "../../services/cloudflare.js";
+import {
+  PURGE_URLS_PER_REQUEST,
+  purgeCacheUrls,
+  zarrPurgeTargets,
+} from "../../services/cloudflare.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
 import { deferFromContext } from "../../services/public-gate.js";
 import type { WebhookRouter } from "../webhooks/shared.js";
@@ -567,13 +571,28 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
         );
       }
       purgeTargets = targets.length;
-      const purge = purgeCacheUrls(c.env, targets).then((result) => {
-        if (!result.ok) {
-          console.warn(
-            `[zarr-ready] cache purge incomplete dataset=${datasetId}: ${result.detail ?? "unknown"}`,
+      // One request per batch, each logged as it is sent and as it ends: `waitUntil` work is cut off
+      // about 30 s after the answer, silently, so a purge cut off there shows only as batches that
+      // were sent and never ended, or never sent (review of #3035).
+      const batches = Math.ceil(targets.length / PURGE_URLS_PER_REQUEST);
+      const purge = (async () => {
+        for (let i = 0; i < batches; i++) {
+          const batch = targets.slice(i * PURGE_URLS_PER_REQUEST, (i + 1) * PURGE_URLS_PER_REQUEST);
+          console.log(
+            `[zarr-ready] cache purge batch ${i + 1}/${batches} sent dataset=${datasetId} urls=${batch.length}`,
           );
+          const result = await purgeCacheUrls(c.env, batch);
+          if (result.ok) {
+            console.log(
+              `[zarr-ready] cache purge batch ${i + 1}/${batches} done dataset=${datasetId}`,
+            );
+          } else {
+            console.warn(
+              `[zarr-ready] cache purge batch ${i + 1}/${batches} failed dataset=${datasetId}: ${result.detail ?? "unknown"}`,
+            );
+          }
         }
-      });
+      })();
       const defer = deferFromContext(c);
       if (defer) defer(purge);
       else await purge;

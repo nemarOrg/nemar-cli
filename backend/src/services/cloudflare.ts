@@ -22,7 +22,7 @@ import type { Bindings } from "../types/bindings.js";
 
 /** Cloudflare's single-file purge cap is 30 URLs per request on
  *  Free/Pro/Business plans; chunk larger lists to stay within it. */
-const PURGE_URLS_PER_REQUEST = 30;
+export const PURGE_URLS_PER_REQUEST = 30;
 
 /** How long one purge request may take before it is abandoned and reported as failed. */
 export const PURGE_TIMEOUT_MS = 5000;

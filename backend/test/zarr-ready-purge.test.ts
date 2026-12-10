@@ -18,6 +18,7 @@ import { Hono } from "hono";
 import { registerZarrReadyRoutes } from "../src/routes/callbacks/zarr-ready";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { logged } from "./helpers/logs";
 import { installWorkersTimingSafeEqual } from "./helpers/workers-crypto";
 
 installWorkersTimingSafeEqual();
@@ -127,6 +128,53 @@ describe("the zarr-ready purge", () => {
           `${BASE}/${DATASET}/zarr/sub-01/eeg/sub-01_task-rest_eeg.zarr/zarr.json`,
         ],
       },
+    ]);
+  });
+  test("logs every batch as it is sent and as it ends, so a purge cut off at the waitUntil limit shows by its missing tail", async () => {
+    release();
+    const app = new Hono<{ Bindings: Bindings }>();
+    registerZarrReadyRoutes(app);
+    const deferred: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(work: Promise<unknown>) {
+        deferred.push(work);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+    // 3 documents + 40 stores: 43 URLs, two batches of at most 30.
+    const converted = Array.from({ length: 40 }, (_, i) => `sub-${i}/eeg/sub-${i}_eeg.zarr`);
+    const lines = await logged(async () => {
+      const res = await app.request(
+        "/zarr-ready",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Webhook-Token": TOKEN },
+          body: JSON.stringify({
+            dataset_id: DATASET,
+            status: "ready",
+            store_count: 40,
+            converted,
+          }),
+        },
+        {
+          DB: realD1(db),
+          NEMAR_WEBHOOK_TOKEN: TOKEN,
+          ENVIRONMENT: "test",
+          ZARR_CACHE_BASE_URL: BASE,
+          CLOUDFLARE_CACHE_PURGE_TOKEN: "test-purge-token",
+          CLOUDFLARE_ZONE_ID: "zone123",
+        } as Bindings,
+        ctx,
+      );
+      expect(res.status).toBe(200);
+      await Promise.all(deferred);
+    });
+    expect(purgeBodies.map((b) => b.files?.length)).toEqual([30, 13]);
+    expect(lines.filter((l) => l.startsWith("[zarr-ready] cache purge batch"))).toEqual([
+      `[zarr-ready] cache purge batch 1/2 sent dataset=${DATASET} urls=30`,
+      `[zarr-ready] cache purge batch 1/2 done dataset=${DATASET}`,
+      `[zarr-ready] cache purge batch 2/2 sent dataset=${DATASET} urls=13`,
+      `[zarr-ready] cache purge batch 2/2 done dataset=${DATASET}`,
     ]);
   });
 });
