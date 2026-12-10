@@ -92,7 +92,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P2900 | #2900 canary against real S3, then #2719 uncapped import |  | lead |  | claude-opus | owner | REL |  |  |  | 7d | no part-uploaded 11-100 MiB source on openneuro.org; plan on #2900 uses a nemar nm099999 source; owner runs canary; then #2719 count, one apply, uncapped import |
 | P2976 | #2976 nm000228 repair: annex sourcedata/BRIS .eeg |  | lead |  | claude-opus | owner | REL |  |  |  | 7d | annex fix already on main (d4f6da7); owner: nemar dataset release nm000228 --type patch; then curl check v1.1.1; #3049 filed (4xx not 502) |
 | P2975 | #2975 O7 answer, re-milestone the 429 bound |  | lead |  | claude-opus | done | REL |  |  |  | 2d | moved to 0.10.75 with the cache direction |
-| PEV | website events follow-ups: observability#130 (6,400 limit, panels), umami#9 (pusher) |  | lead |  | claude-opus | active | WREL | observability#131 | #131 r1 ready-with-fixes fixed (deployed 07:10Z); #10 r1 ready-with-fixes (1 imp, 3 sugg) fixed | 2026-12-09T23:06-08:00 | 3d | owner pulled /opt/nemar-umami on nemaring 2026-12-10 ~22:25Z; I check website series on dashboard after the 23:07Z push; after 2026-12-12 verify 9 events have Dec 11 counts |
+| PEV | website events follow-ups: observability#130 (6,400 limit, panels), umami#9 (pusher) |  | lead |  | claude-opus | active | WREL | observability#131 | #131 r1 ready-with-fixes fixed (deployed 07:10Z); #10 r1 ready-with-fixes (1 imp, 3 sugg) fixed | 2026-12-09T23:06-08:00 | 3d | first push after the nemaring pull accepted (health 23:13Z: no pushed_problems, none behind); after 2026-12-12 verify 9 events have Dec 11 counts |
 
 ## Questions
 
