@@ -5,13 +5,20 @@
  * The data plane keeps a dataset's public gate answer in the Workers Cache API for 7 days, and only the
  * purge by URL ends it sooner. So the guarantee is exactly as strong as the set of code paths that lower
  * `datasets.visibility` or delete a row, and a new one added without a purge would leave a dataset
- * downloadable for up to a week after it went private. This file scans `backend/src` for every such
- * write and pins the list: a new write fails the test until it is classified here, either with the
- * purge or with the reason it cannot leave a public answer behind.
+ * downloadable for up to a week after it went private. This file scans `backend/src` and the migrations
+ * added after this test was written for every such write and pins the list: a new write fails the test
+ * until it is classified here, either with the purge or with the reason it cannot leave a public answer
+ * behind.
  *
- * The runtime proofs live beside the routes: `unpublish.test.ts` drives an unpublish against a warm
- * gate and a Cloudflare stand-in, and `review-auto-require-paths.test.ts` pins the purge request the
- * visibility service sends.
+ * What counts as a write (widened in the review of #3035, each shape proven by the self-test below):
+ * `UPDATE`, `UPDATE OR <conflict>`, `DELETE FROM`, `REPLACE INTO`, `INSERT OR REPLACE INTO` and an
+ * `INSERT INTO ... ON CONFLICT ... DO UPDATE SET` on `datasets`, `"datasets"`, `` `datasets` `` or
+ * `main.datasets`, with or without an alias and with or without a `WHERE`; an `UPDATE` whose `SET` list
+ * is interpolated from fragments is `dynamic`; and a string literal that is a bare `visibility = ...`
+ * fragment is pinned on its own.
+ *
+ * The runtime proofs live beside the routes: `unpublish.test.ts`, `public-gate-purge-paths.test.ts` and
+ * `purge-gate-route.test.ts` drive the purges against a Cloudflare stand-in.
  *
  * CI TIER: unit-pure. Reads source files; no D1, no network.
  */
@@ -21,6 +28,9 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 
 const SRC = join(import.meta.dir, "..", "src");
+const MIGRATIONS = join(SRC, "db", "migrations");
+/** The highest migration when this pin was written; every later one is scanned like source. */
+const MIGRATIONS_SCANNED_AFTER = 194;
 
 function sourceFiles(dir: string): string[] {
   const out: string[] = [];
@@ -38,39 +48,82 @@ const rel = (file: string) =>
     .split(sep)
     .join("/");
 
-/** `UPDATE datasets ... WHERE`, however it is wrapped across lines. */
-const DATASET_UPDATE = /UPDATE\s+datasets\s+SET[\s\S]{0,500}?WHERE/gi;
+/** The head of a statement that writes `datasets`, in every spelling SQLite accepts here. */
+const WRITE_HEAD =
+  /\b(UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO|INSERT\s+OR\s+REPLACE\s+INTO|INSERT\s+INTO)\s+["`]?(?:main\.)?datasets\b["`]?/gi;
+/** Where a statement's text ends, as far as the scan is concerned: its binding call, or 800 characters. */
+const STATEMENT_END = /\.(?:bind|run|first|all|raw)\(/;
 /** The value a statement assigns to `visibility`, when it assigns one. */
-const VISIBILITY_VALUE = /\bvisibility\s*=\s*('public'|'private'|\?|[^\s,]+)/i;
-const DATASET_DELETE = /DELETE\s+FROM\s+datasets\b/gi;
-/** An upsert that could take its visibility from the incoming row. */
-const UPSERT_VISIBILITY = /excluded\.visibility/gi;
+const VISIBILITY_VALUE = /\bvisibility\s*=\s*('public'|'private'|\?|[^\s,)]+)/i;
+/** An interpolation that is not inside a quoted SQL string: a column list built elsewhere. */
+const BARE_INTERPOLATION = /(?<!['"])\$\{/;
+/** A string literal that is only a `visibility = ...` fragment, to be joined into a statement. */
+const VISIBILITY_FRAGMENT = /(["'`])\s*,?\s*visibility\s*=\s*(\?|'[a-z]+')\s*\1/gi;
 
-interface Writes {
-  /** Statements that can lower visibility or remove the row: an assigned value other than 'public', or a delete. */
-  lowering: number;
-  /** Statements that set visibility to the literal 'public'. */
-  raising: number;
+type Kind = "lowering" | "raising" | "dynamic";
+
+/** Classify one statement's text, from its head to its end. */
+function classify(statement: string): Kind | null {
+  const head = /^\s*(\w+(?:\s+\w+){0,3})/.exec(statement)?.[1]?.toUpperCase() ?? "";
+  if (head.startsWith("DELETE") || head.startsWith("REPLACE") || head.includes("OR REPLACE")) {
+    return "lowering";
+  }
+  let assignments: string;
+  if (head.startsWith("INSERT")) {
+    const conflict = /ON\s+CONFLICT[\s\S]*?DO\s+UPDATE\s+SET\b([\s\S]*)/i.exec(statement);
+    if (!conflict) return null;
+    if (/excluded\.visibility/i.test(conflict[1])) return "lowering";
+    assignments = conflict[1].split(/\bWHERE\b/i)[0];
+  } else {
+    const set = /\bSET\b([\s\S]*)/i.exec(statement);
+    if (!set) return null;
+    assignments = set[1].split(/\bWHERE\b/i)[0];
+  }
+  const value = VISIBILITY_VALUE.exec(assignments)?.[1];
+  if (value !== undefined) return value === "'public'" ? "raising" : "lowering";
+  return BARE_INTERPOLATION.test(assignments) ? "dynamic" : null;
 }
 
-function scan(): Record<string, Writes> {
-  const found: Record<string, Writes> = {};
-  for (const file of sourceFiles(SRC)) {
-    const text = readFileSync(file, "utf8");
-    let lowering = 0;
-    let raising = 0;
-    for (const match of text.matchAll(DATASET_UPDATE)) {
-      const value = VISIBILITY_VALUE.exec(match[0])?.[1];
-      if (value === undefined) continue;
-      if (value === "'public'") raising++;
-      else lowering++;
-    }
-    lowering += [...text.matchAll(DATASET_DELETE)].length;
-    lowering += [...text.matchAll(UPSERT_VISIBILITY)].length;
-    if (lowering + raising > 0) found[rel(file)] = { lowering, raising };
+interface Found {
+  lowering: number;
+  raising: number;
+  dynamic: number;
+  fragments: number;
+}
+
+function scanText(text: string): Found {
+  const found: Found = { lowering: 0, raising: 0, dynamic: 0, fragments: 0 };
+  for (const match of text.matchAll(WRITE_HEAD)) {
+    const rest = text.slice(match.index, (match.index ?? 0) + 800);
+    const end = STATEMENT_END.exec(rest)?.index ?? rest.length;
+    const kind = classify(rest.slice(0, end));
+    if (kind) found[kind]++;
   }
+  // Fragments are counted in code only: prose in a comment quotes `visibility = 'public'` often.
+  const code = text
+    .split("\n")
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .join("\n");
+  found.fragments = [...code.matchAll(VISIBILITY_FRAGMENT)].length;
   return found;
 }
+
+function scan(): Record<string, Found> {
+  const out: Record<string, Found> = {};
+  for (const file of sourceFiles(SRC)) {
+    const found = scanText(readFileSync(file, "utf8"));
+    if (found.lowering + found.raising + found.dynamic + found.fragments > 0)
+      out[rel(file)] = found;
+  }
+  return out;
+}
+
+const pick = (found: Record<string, Found>, key: keyof Found) =>
+  Object.fromEntries(
+    Object.entries(found)
+      .filter(([, f]) => f[key] > 0)
+      .map(([file, f]) => [file, f[key]]),
+  );
 
 /**
  * Every file that can lower visibility or delete a row, with how many such statements it holds and
@@ -102,27 +155,53 @@ const RAISING_ONLY: Readonly<Record<string, number>> = {
   "services/publication-orchestrator.ts": 3,
 };
 
+/** `UPDATE datasets SET ${...}`: a column list interpolated from elsewhere, read and judged by hand. */
+const DYNAMIC: Readonly<Record<string, { count: number; reason: string }>> = {
+  "services/anonymity.ts": {
+    count: 1,
+    reason:
+      "markAnonymous's concealment: the interpolation is the list of enrichment paths `json_remove` blinds; it sets anonymous, authors and enrichment_json, never visibility",
+  },
+  "services/identifier-sweep.ts": {
+    count: 3,
+    reason:
+      "the identifier sweep's stamps: interpolated json paths and failure-count expressions inside `sweep_stamps` only",
+  },
+  "services/zarr-fidelity-sweep.ts": {
+    count: 1,
+    reason:
+      "the fidelity sweep's verdict stamp: the interpolation is its logic version, a value inside `sweep_stamps`",
+  },
+};
+
+/** Bare `visibility = ...` literals, each read and judged by hand. */
+const FRAGMENTS: Readonly<Record<string, { count: number; reason: string }>> = {
+  "routes/admin/fleet.ts": {
+    count: 2,
+    reason: "WHERE filters of the fleet listings' SELECTs (`?visibility=`), never a SET",
+  },
+};
+
 describe("the writes that take a dataset away from public (ADR 0173)", () => {
   const found = scan();
 
   test("the scan finds exactly the pinned lowering writes; a new one must be classified here", () => {
-    const lowering = Object.fromEntries(
-      Object.entries(found)
-        .filter(([, w]) => w.lowering > 0)
-        .map(([file, w]) => [file, w.lowering]),
-    );
-    expect(lowering).toEqual(
+    expect(pick(found, "lowering")).toEqual(
       Object.fromEntries(Object.entries(LOWERING).map(([file, entry]) => [file, entry.count])),
     );
   });
 
   test("the scan finds exactly the pinned raising writes", () => {
-    const raising = Object.fromEntries(
-      Object.entries(found)
-        .filter(([, w]) => w.raising > 0)
-        .map(([file, w]) => [file, w.raising]),
+    expect(pick(found, "raising")).toEqual(RAISING_ONLY);
+  });
+
+  test("an interpolated SET list or a bare visibility fragment is classified by hand", () => {
+    expect(pick(found, "dynamic")).toEqual(
+      Object.fromEntries(Object.entries(DYNAMIC).map(([file, entry]) => [file, entry.count])),
     );
-    expect(raising).toEqual(RAISING_ONLY);
+    expect(pick(found, "fragments")).toEqual(
+      Object.fromEntries(Object.entries(FRAGMENTS).map(([file, entry]) => [file, entry.count])),
+    );
   });
 
   test("every lowering write that is not exempt purges the gate (MUTATION: drop a purgePublicGate call)", () => {
@@ -133,22 +212,91 @@ describe("the writes that take a dataset away from public (ADR 0173)", () => {
     expect(missing).toEqual([]);
   });
 
-  test("the scanner sees the shapes it claims to (inert, valid and lowering samples)", () => {
-    const sample = (sql: string) => {
-      const value = VISIBILITY_VALUE.exec([...sql.matchAll(DATASET_UPDATE)][0]?.[0] ?? "")?.[1];
-      return value;
-    };
-    expect(sample("UPDATE datasets SET visibility = 'public', x = 1 WHERE id = ?")).toBe(
-      "'public'",
-    );
-    expect(
-      sample("UPDATE datasets\n  SET a = 1, visibility = 'private'\n WHERE dataset_id = ?"),
-    ).toBe("'private'");
-    expect(sample("UPDATE datasets SET visibility = ?${extra} WHERE dataset_id = ?")).toBe("?");
-    expect(sample("UPDATE datasets SET name = ? WHERE visibility = 'private'")).toBeUndefined();
-    expect([..."DELETE FROM datasets WHERE dataset_id = ?".matchAll(DATASET_DELETE)]).toHaveLength(
-      1,
-    );
-    expect([..."DELETE FROM dataset_versions WHERE x".matchAll(DATASET_DELETE)]).toHaveLength(0);
+  test("no migration after the pin lowers visibility or deletes a row without a purge decision", () => {
+    const later = readdirSync(MIGRATIONS)
+      .filter((name) => /^\d{4}_.*\.sql$/.test(name))
+      .filter((name) => Number(name.slice(0, 4)) > MIGRATIONS_SCANNED_AFTER);
+    const writes = later
+      .map((name) => [name, scanText(readFileSync(join(MIGRATIONS, name), "utf8"))] as const)
+      .filter(([, f]) => f.lowering + f.dynamic > 0)
+      .map(([name]) => name);
+    expect(writes).toEqual([]);
+  });
+});
+
+describe("the scanner catches every shape it claims to (review of #3035)", () => {
+  // Each sample is a statement as it would sit in source. A lowering or dynamic one must be caught; a
+  // read, a raise, a WHERE-only mention and another table must not.
+  const CAUGHT: ReadonlyArray<[string, string, Kind]> = [
+    ["plain", "UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?", "lowering"],
+    ["alias", "UPDATE datasets AS d SET visibility = 'private' WHERE d.dataset_id = ?", "lowering"],
+    ["bare alias", "UPDATE datasets d SET visibility = ? WHERE d.id = ?", "lowering"],
+    ["quoted", `UPDATE "datasets" SET visibility = 'private' WHERE dataset_id = ?`, "lowering"],
+    ["backticked", "UPDATE `datasets` SET visibility = 'private'", "lowering"],
+    ["no WHERE", "UPDATE datasets SET visibility = 'private'", "lowering"],
+    [
+      "long SET list",
+      `UPDATE datasets SET ${"x = 1, ".repeat(80)}visibility = 'private' WHERE dataset_id = ?`,
+      "lowering",
+    ],
+    [
+      "parameter with interpolation after it",
+      "UPDATE datasets SET visibility = ?${extra} WHERE",
+      "lowering",
+    ],
+    [
+      "or ignore",
+      "UPDATE OR IGNORE datasets SET visibility = 'private' WHERE dataset_id = ?",
+      "lowering",
+    ],
+    ["schema", "UPDATE main.datasets SET visibility = 'private' WHERE dataset_id = ?", "lowering"],
+    ["dynamic SET", "UPDATE datasets SET ${sets.join(', ')} WHERE dataset_id = ?", "dynamic"],
+    [
+      "replace",
+      "INSERT OR REPLACE INTO datasets (dataset_id, visibility) VALUES (?, 'private')",
+      "lowering",
+    ],
+    ["replace into", "REPLACE INTO datasets (dataset_id) VALUES (?)", "lowering"],
+    [
+      "upsert literal",
+      "INSERT INTO datasets (dataset_id) VALUES (?) ON CONFLICT(dataset_id) DO UPDATE SET visibility = 'private'",
+      "lowering",
+    ],
+    [
+      "upsert excluded",
+      "INSERT INTO datasets (dataset_id, visibility) VALUES (?, ?) ON CONFLICT(dataset_id) DO UPDATE SET visibility = excluded.visibility",
+      "lowering",
+    ],
+    ["delete", "DELETE FROM datasets WHERE dataset_id = ?", "lowering"],
+    ["delete quoted", `DELETE FROM "datasets" WHERE dataset_id = ?`, "lowering"],
+    ["delete schema", "DELETE FROM main.datasets WHERE dataset_id = ?", "lowering"],
+    ["raise", "UPDATE datasets SET visibility = 'public', x = 1 WHERE id = ?", "raising"],
+  ];
+
+  test.each(CAUGHT)("%s is classified", (_name, sql, kind) => {
+    const found = scanText(`db.prepare(\`${sql}\`).bind(id).run();`);
+    expect(found[kind]).toBe(1);
+  });
+
+  const IGNORED: ReadonlyArray<[string, string]> = [
+    ["WHERE-only mention", "UPDATE datasets SET name = ? WHERE visibility = 'private'"],
+    [
+      "json path interpolation",
+      "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '${PATH}', 1) WHERE id = ?",
+    ],
+    ["another table", "DELETE FROM dataset_versions WHERE dataset_id = ?"],
+    ["a plain insert", "INSERT INTO datasets (dataset_id, visibility) VALUES (?, 'private')"],
+    ["a read", "SELECT visibility FROM datasets WHERE dataset_id = ?"],
+  ];
+
+  test.each(IGNORED)("%s is not a write", (_name, sql) => {
+    const found = scanText(`db.prepare(\`${sql}\`).bind(id).run();`);
+    expect(found.lowering + found.raising + found.dynamic).toBe(0);
+  });
+
+  test("a bare visibility fragment is counted in code, not in a comment", () => {
+    expect(scanText("// the row is `visibility = 'private'` here").fragments).toBe(0);
+    expect(scanText(`sets.push("visibility = ?");`).fragments).toBe(1);
+    expect(scanText("const f = `visibility = 'private'`;").fragments).toBe(1);
   });
 });
