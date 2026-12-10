@@ -5,7 +5,8 @@
  * used. The stamp sync (`compute-pipeline.ts`) and the derivative store (`keyStamp`) both read it here, so the
  * two decide from the same bytes by the same rule.
  *
- * A bucket that throws is the caller's (`later`); everything else is an answer.
+ * A bucket that throws, or is not bound, is the caller's (`later`); everything else is an answer. The file is found
+ * and read through `compute-product-location.ts`, as every job output is.
  */
 
 import {
@@ -14,7 +15,7 @@ import {
   type InputStoresRead,
   recipeInputStoresPath,
 } from "../../../shared/compute-recipes.js";
-import { resultsOutputKey } from "../../../shared/contract/compute-launch.js";
+import { NO_PRIVATE_FULL, jobOutputRef, readStoreObject } from "./compute-product-location.js";
 import { sha256Hex } from "./compute-records.js";
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -47,18 +48,13 @@ export async function readInputStores(
 ): Promise<InputStoresRead> {
   const stated = statedStoresFile(block);
   if (stated === null) return { kind: "refused", word: "stores_file_mismatch" };
-  const key = resultsOutputKey(jobId, recipeInputStoresPath(recipe));
-  const head = await results.head(key);
-  if (!head) return { kind: "refused", word: "stores_file_unreadable" };
-  if (head.size > maxBytes) return { kind: "refused", word: "stores_file_unreadable" };
-  if (head.size !== stated.bytes) return { kind: "refused", word: "stores_file_mismatch" };
-  const object = await results.get(key);
-  if (!object) return { kind: "refused", word: "stores_file_unreadable" };
-  // The object read may not be the one the head saw (replaced in between): its own size is checked against the
-  // cap and the stated size before a byte of it is buffered.
-  if (object.size > maxBytes) return { kind: "refused", word: "stores_file_unreadable" };
-  if (object.size !== stated.bytes) return { kind: "refused", word: "stores_file_mismatch" };
-  const bytes = new Uint8Array(await object.arrayBuffer());
+  const ref = jobOutputRef({ id: jobId }, null, recipeInputStoresPath(recipe), NO_PRIVATE_FULL);
+  // The object's size is checked against the cap before a byte of it is buffered, then against the stated size.
+  const read = await readStoreObject({ COMPUTE_RESULTS: results }, ref, maxBytes);
+  if (read.kind === "later") throw new Error("the results store is not bound");
+  if (read.kind !== "ok") return { kind: "refused", word: "stores_file_unreadable" };
+  if (read.size !== stated.bytes) return { kind: "refused", word: "stores_file_mismatch" };
+  const bytes = read.bytes;
   if (bytes.length !== stated.bytes || (await sha256Hex(bytes)) !== stated.sha256) {
     return { kind: "refused", word: "stores_file_mismatch" };
   }

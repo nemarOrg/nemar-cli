@@ -81,10 +81,7 @@ import {
   COMPUTE_PIPELINE_RUN_PER_INVOCATION,
   type ComputePipelineLimitedBy,
 } from "../../../shared/contract/compute-admin.js";
-import {
-  SERVING_INDEX_CONTAINER_PATH,
-  resultsOutputKey,
-} from "../../../shared/contract/compute-launch.js";
+import { SERVING_INDEX_CONTAINER_PATH } from "../../../shared/contract/compute-launch.js";
 import {
   type ComputePolicy,
   type ComputePool,
@@ -132,6 +129,12 @@ import {
 } from "./compute-pipeline-eligibility.js";
 import { reconcilePipelineProgress } from "./compute-pipeline-progress.js";
 import { getPolicy } from "./compute-policy.js";
+import {
+  NO_PRIVATE_FULL,
+  headStoreObject,
+  jobOutputRef,
+  readStoreObject,
+} from "./compute-product-location.js";
 import { sha256Hex } from "./compute-records.js";
 import { readRuntimeImage } from "./compute-runtime-image.js";
 import { computeEnabled, computeRunnersEnabled } from "./compute-switches.js";
@@ -1407,16 +1410,28 @@ async function readFinishedRecord(
   const bucket = env.COMPUTE_RESULTS;
   if (!bucket) return { kind: "later", reason: "results_unbound" };
   const wanted = recipeRequiredOutputs(recipe);
+  // Where the job left its outputs: the results bucket, as every job today (no product location is passed).
+  const job = { id: jobId };
   try {
-    const table = await bucket.head(resultsOutputKey(jobId, wanted.table));
-    const head = await bucket.head(resultsOutputKey(jobId, wanted.record));
-    if (!table || !head) return { kind: "failed", word: "outputs_missing" };
-    if (head.size > RECORD_READ_MAX_BYTES) return { kind: "failed", word: "record_unreadable" };
-    const object = await bucket.get(resultsOutputKey(jobId, wanted.record));
-    if (!object) return { kind: "failed", word: "outputs_missing" };
+    const table = await headStoreObject(
+      env,
+      jobOutputRef(job, null, wanted.table, NO_PRIVATE_FULL),
+    );
+    const read = await readStoreObject(
+      env,
+      jobOutputRef(job, null, wanted.record, NO_PRIVATE_FULL),
+      RECORD_READ_MAX_BYTES,
+    );
+    if (table.kind === "later" || read.kind === "later") {
+      return { kind: "later", reason: "results_unbound" };
+    }
+    if (table.kind === "absent" || read.kind === "absent") {
+      return { kind: "failed", word: "outputs_missing" };
+    }
+    if (read.kind === "too_large") return { kind: "failed", word: "record_unreadable" };
     let value: unknown;
     try {
-      value = JSON.parse(await object.text());
+      value = JSON.parse(new TextDecoder().decode(read.bytes));
     } catch {
       return { kind: "failed", word: "record_unreadable" };
     }

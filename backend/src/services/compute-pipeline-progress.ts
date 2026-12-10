@@ -61,7 +61,6 @@ import {
   recipeQualityPlugins,
   recipeRequiredOutputs,
 } from "../../../shared/compute-recipes.js";
-import { resultsOutputKey } from "../../../shared/contract/compute-launch.js";
 import {
   PROGRESS_MIN_INTERVAL_SECONDS,
   type Progress,
@@ -71,6 +70,12 @@ import { DATA_QUALITY_MAX_BYTES } from "../../../shared/contract/data-quality.js
 import { sha256HexOfBytes } from "../../../shared/contract/view-digest.js";
 import type { Bindings } from "../types/bindings.js";
 import { RECORD_READ_MAX_BYTES, TABLE_READ_MAX_BYTES } from "./compute-derivative-constants.js";
+import {
+  NO_PRIVATE_FULL,
+  type StoreEnv,
+  jobOutputRef,
+  readStoreObject,
+} from "./compute-product-location.js";
 import { type PipelineExtensions, pipelineExtensions } from "./data-router.js";
 import {
   CURRENT_PUBLIC_DERIVATIVE_SQL,
@@ -589,15 +594,25 @@ interface CountsRow {
 
 type BytesRead = { kind: "ok"; bytes: Uint8Array } | { kind: "absent" } | { kind: "too_large" };
 
-async function readBounded(bucket: R2Bucket, key: string, max: number): Promise<BytesRead> {
-  const head = await bucket.head(key);
-  if (!head) return { kind: "absent" };
-  if (head.size > max) return { kind: "too_large" };
-  const object = await bucket.get(key);
-  if (!object) return { kind: "absent" };
-  const bytes = new Uint8Array(await object.arrayBuffer());
-  if (bytes.byteLength > max) return { kind: "too_large" };
-  return { kind: "ok", bytes };
+/**
+ * One output of a run's job, at most `max` bytes, read where the location module says it is (the results bucket,
+ * as every job today: no product location is passed). A store that is not bound throws, as a read that fails
+ * does: each caller answers `later` for both.
+ */
+async function readOutput(
+  env: StoreEnv,
+  jobId: string,
+  path: string,
+  max: number,
+): Promise<BytesRead> {
+  const read = await readStoreObject(
+    env,
+    jobOutputRef({ id: jobId }, null, path, NO_PRIVATE_FULL),
+    max,
+  );
+  if (read.kind === "later") throw new Error("the store is not bound");
+  if (read.kind === "ok") return { kind: "ok", bytes: read.bytes };
+  return { kind: read.kind };
 }
 
 /** Text as an R2 object's `text()` reads it: UTF-8, a byte order mark dropped, a bad sequence replaced. */
@@ -707,7 +722,7 @@ async function runLink(
   if (read !== undefined) {
     record = read;
   } else {
-    const fresh = await readRunRecord(results, stamp, recipe);
+    const fresh = await readRunRecord(env, stamp, recipe);
     if (fresh === "later") return "later";
     record = fresh;
   }
@@ -730,14 +745,15 @@ async function runLink(
 
 /** A run's dataset record (bounded), or `later` when the results bucket did not answer. */
 async function readRunRecord(
-  results: R2Bucket,
+  env: StoreEnv,
   stamp: CandidateRow,
   recipe: Pick<ComputeRecipe, "name">,
 ): Promise<BytesRead | "later"> {
   try {
-    return await readBounded(
-      results,
-      resultsOutputKey(stamp.job_id, recipeRequiredOutputs(recipe).record),
+    return await readOutput(
+      env,
+      stamp.job_id,
+      recipeRequiredOutputs(recipe).record,
       RECORD_READ_MAX_BYTES,
     );
   } catch {
@@ -766,7 +782,7 @@ function statusCounts(rows: readonly RecordingRow[]): ProgressCheckpointCounts {
  */
 async function qualityDocumentStatement(
   db: D1Database,
-  results: R2Bucket,
+  env: StoreEnv,
   stamp: CandidateRow,
   recipe: ComputeRecipe,
   checkpoints: readonly RecipeCheckpoint[],
@@ -782,9 +798,10 @@ async function qualityDocumentStatement(
   if (record.kind === "too_large") return notWritten("record_too_large");
   let document: BytesRead;
   try {
-    document = await readBounded(
-      results,
-      resultsOutputKey(stamp.job_id, recipeQualityDocumentPath(recipe)),
+    document = await readOutput(
+      env,
+      stamp.job_id,
+      recipeQualityDocumentPath(recipe),
       DATA_QUALITY_MAX_BYTES,
     );
   } catch {
@@ -855,11 +872,7 @@ async function reconcileRun(
   const wanted = recipeRequiredOutputs(recipe);
   let table: BytesRead;
   try {
-    table = await readBounded(
-      results,
-      resultsOutputKey(stamp.job_id, wanted.table),
-      TABLE_READ_MAX_BYTES,
-    );
+    table = await readOutput(env, stamp.job_id, wanted.table, TABLE_READ_MAX_BYTES);
   } catch {
     console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=read_failed`);
     return "later";
@@ -934,7 +947,7 @@ async function reconcileRun(
   // succeeded run's record is read once, for its link and for the digest its quality summary must name.
   let record: BytesRead | undefined;
   if (stamp.state === "succeeded") {
-    const read = await readRunRecord(results, stamp, recipe);
+    const read = await readRunRecord(env, stamp, recipe);
     if (read === "later") return "later";
     record = read;
   }
@@ -943,7 +956,7 @@ async function reconcileRun(
   if (record !== undefined) {
     const quality = await qualityDocumentStatement(
       db,
-      results,
+      env,
       stamp,
       recipe,
       checkpoints,

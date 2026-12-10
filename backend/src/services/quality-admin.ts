@@ -12,7 +12,8 @@
  *    500. A row whose date has passed is `expired` before the sync marks it so (the missing-canary case:
  *    its files are deleted or about to be).
  *  - THE RECORDINGS THAT SUCCEEDED, a keyset page of `COMPUTE_RUN_QUALITY_PAGE_SIZE` by path (code-unit
- *    order), from the recordings table stored under the derivative's key (`d/<key>/desc-<label>_recordings.tsv`).
+ *    order), from the recordings table stored with the derivative (`desc-<label>_recordings.tsv` under its location,
+ *    d/<key>/, found through `compute-product-location.ts`).
  *    The table is read only when the row is `stored` and its date has not passed, so its files stand whole;
  *    the read is bounded (`TABLE_READ_MAX_BYTES`, the bound reconciliation reads the same table with: a
  *    larger object's body is never read), parsed by the shared reader (`parseRecordingsTable`) and the sorted
@@ -47,11 +48,16 @@ import {
 import { isQualityRecordingPath } from "../../../shared/contract/quality-route.js";
 import type { Bindings } from "../types/bindings.js";
 import {
-  DERIVATIVE_OBJECT_PREFIX,
   DERIVATIVE_STAMP_OF_SQL,
   TABLE_READ_MAX_BYTES,
   derivativesBound,
 } from "./compute-derivatives.js";
+import {
+  type LocatedDerivative,
+  NO_PRIVATE_FULL,
+  derivativeFileRef,
+  readStoreObject,
+} from "./compute-product-location.js";
 import type { ManifestCache } from "./manifest-source.js";
 import {
   CURRENT_PUBLIC_DERIVATIVE_SQL,
@@ -68,6 +74,9 @@ export const RUN_QUALITY_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, 
        s.state AS stamp_state, k.word AS skip,
        cd.key, cd.state, cd.retention, cd.failure, cd.created_at, cd.stored_at, cd.expires_at,
        cd.superseded_at, cd.serving_index, cd.unread_stores,
+       cd.dataset_id AS cd_dataset_id, cd.version AS cd_version, cd.recipe AS cd_recipe,
+       cd.recipe_version AS cd_recipe_version, cd.input AS cd_input, cd.job_id AS cd_job_id,
+       cd.location AS cd_location,
        CASE WHEN cd.key IS NOT NULL AND ${CURRENT_PUBLIC_DERIVATIVE_SQL("cd")} THEN 1 ELSE 0 END AS current,
        CASE WHEN cd.key IS NOT NULL AND (cd.state = 'expired'
               OR (cd.expires_at IS NOT NULL AND cd.expires_at <= datetime('now'))) THEN 1 ELSE 0 END AS past,
@@ -97,6 +106,14 @@ interface RunQualityRow {
   superseded_at: string | null;
   serving_index: string | null;
   unread_stores: number | null;
+  /** The derivative's own columns that say where its files are (`compute-product-location.ts`). */
+  cd_dataset_id: string | null;
+  cd_version: string | null;
+  cd_recipe: string | null;
+  cd_recipe_version: string | null;
+  cd_input: string | null;
+  cd_job_id: string | null;
+  cd_location: string | null;
   current: number;
   past: number;
   dataset_public: number;
@@ -165,7 +182,7 @@ async function succeededList(
   env: Bindings,
   stampId: number,
   key: string,
-  recipe: string,
+  derivative: LocatedDerivative,
   origin: string,
   defer?: (work: Promise<unknown>) => void,
 ): Promise<ListRead> {
@@ -186,32 +203,27 @@ async function succeededList(
       console.warn(`[quality-admin] cache_entry_unreadable stamp=${stampId} key=${short}`);
     }
   }
-  const bucket = env.COMPUTE_DERIVATIVES;
-  if (!derivativesBound(env) || bucket === undefined) return { kind: "store_unavailable" };
+  if (!derivativesBound(env)) return { kind: "store_unavailable" };
 
   let bytes: Uint8Array;
   try {
-    const object = await bucket.get(`${DERIVATIVE_OBJECT_PREFIX}${key}/${storedTablePath(recipe)}`);
-    if (object === null) return { kind: "table_missing" };
-    // A larger object's body is never read: it is cancelled, so the stream is released at once.
-    if (object.size > TABLE_READ_MAX_BYTES) {
-      // Best effort: a stream that cannot be cancelled is released by the runtime, and the answer stands.
-      try {
-        await object.body.cancel();
-      } catch {
-        /* the runtime releases it */
-      }
-      return { kind: "table_too_large" };
-    }
-    bytes = new Uint8Array(await object.arrayBuffer());
+    // A larger object's body is never read: the location module cancels it, so the stream is released at once,
+    // and it checks the bytes read against the bound again (the object may change under the read).
+    const read = await readStoreObject(
+      env,
+      derivativeFileRef(derivative, storedTablePath(derivative.recipe), NO_PRIVATE_FULL),
+      TABLE_READ_MAX_BYTES,
+    );
+    if (read.kind === "later") return { kind: "store_unavailable" };
+    if (read.kind === "absent") return { kind: "table_missing" };
+    if (read.kind === "too_large") return { kind: "table_too_large" };
+    bytes = read.bytes;
   } catch (err) {
     console.error(
       `[quality-admin] store_unavailable stamp=${stampId} key=${short} error=${err instanceof Error ? err.name : typeof err}`,
     );
     return { kind: "store_unavailable" };
   }
-  // The size the store stated is the size read, or the object changed under the read.
-  if (bytes.byteLength > TABLE_READ_MAX_BYTES) return { kind: "table_too_large" };
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
@@ -296,7 +308,16 @@ export async function runQuality(
     next_after: null,
   };
   if (row.key !== null && STORED_WORDS.includes(quality)) {
-    const read = await succeededList(env, row.id, row.key, row.recipe, input.origin, input.defer);
+    const derivative: LocatedDerivative = {
+      dataset_id: row.cd_dataset_id as string,
+      version: row.cd_version as string,
+      recipe: row.cd_recipe as string,
+      recipe_version: row.cd_recipe_version as string,
+      input: row.cd_input as string,
+      job_id: row.cd_job_id as string,
+      location: row.cd_location,
+    };
+    const read = await succeededList(env, row.id, row.key, derivative, input.origin, input.defer);
     if (read.kind !== "ok") {
       recordings = { ...recordings, state: read.kind };
     } else {

@@ -167,9 +167,11 @@ async function seedStored(key = KEY, dataset = "nm000104"): Promise<void> {
     .DB.prepare(
       `INSERT INTO compute_derivatives
          (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest,
-          image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at)
+          image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at,
+          location)
        VALUES (?1, ?2, 'v1.0.0', 'nemar-floor', '1.0.0', 'eegprep@0.5.0', 'zarr', 'serving', ?3, ?4,
-               ?5, ?6, 'stored', 2, 2, 100, datetime('now'), datetime('now', '+30 days'))`,
+               ?5, ?6, 'stored', 2, 2, 100, datetime('now'), datetime('now', '+30 days'),
+               'd/' || ?1 || '/')`,
     )
     .bind(
       key,
@@ -271,9 +273,11 @@ describe("promote", () => {
       .prepare(
         `INSERT INTO compute_derivatives
            (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest,
-            image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at)
+            image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at,
+            location)
          SELECT ?1, dataset_id, version, recipe, recipe_version, engine, input, profile, ?2, image_digest,
-                ?3, stamp_id + 1, state, copied, object_count, bytes, stored_at, expires_at
+                ?3, stamp_id + 1, state, copied, object_count, bytes, stored_at, expires_at,
+                'd/' || ?1 || '/'
            FROM compute_derivatives WHERE key = ?4`,
       )
       .bind(WHOLE, `sha256:${"d5".repeat(32)}`, `job_${WHOLE.slice(0, 24)}`, KEY)

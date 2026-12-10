@@ -18,11 +18,16 @@
  */
 
 import { COMPUTE_REFUSAL_STATUS } from "../../../shared/compute-state.js";
-import { resultsOutputKey } from "../../../shared/contract/compute-launch.js";
 import { escapeHtml } from "../lib/escape.js";
 import type { Bindings } from "../types/bindings.js";
 import type { ComputeJobRow } from "./compute-jobs.js";
 import { getPolicy } from "./compute-policy.js";
+import {
+  NO_PRIVATE_FULL,
+  headStoreObject,
+  jobOutputRef,
+  resultsKeyOf,
+} from "./compute-product-location.js";
 import { COMPUTE_PRESIGN_MAX_SECONDS, computeS3, presignGet } from "./compute-s3.js";
 import { readDeclared } from "./compute-verify.js";
 import { buildContentDisposition } from "./data-router.js";
@@ -219,14 +224,18 @@ export async function mintResultLinks(
   );
   const remaining = after === null ? outputs : outputs.filter((o) => o.path > after);
   const first = remaining[0];
-  if (first !== undefined && (await bucket.head(resultsOutputKey(job.id, first.path))) === null) {
-    return linkRefusal("results_expired");
+  if (first !== undefined) {
+    const head = await headStoreObject(env, jobOutputRef(job, null, first.path, NO_PRIVATE_FULL));
+    if (head.kind === "later") return linkRefusal("compute_disabled");
+    if (head.kind === "absent") return linkRefusal("results_expired");
   }
   const chosen = remaining.slice(0, RESULT_LINKS_MAX);
   const links: ResultLink[] = [];
   let expires = "";
   for (const o of chosen) {
-    const signed = await presignGet(s3, "results", resultsOutputKey(job.id, o.path), {
+    // A link is signed into the results bucket only, where every output is today (no product location is passed).
+    const ref = jobOutputRef(job, null, o.path, NO_PRIVATE_FULL);
+    const signed = await presignGet(s3, "results", resultsKeyOf(ref), {
       expiresIn: RESULT_LINK_SECONDS,
       // A download, never a page: the output's own file name, made safe for the header.
       contentDisposition: buildContentDisposition(o.path.slice(o.path.lastIndexOf("/") + 1)),

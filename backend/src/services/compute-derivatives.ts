@@ -35,7 +35,7 @@
  *    a check writes no derivative, is counted under its word and is remembered in `compute_derivative_skips`
  *    so it is not read again; one whose records could not be read is left to the next call. A throw from the
  *    shared contract module ends that one stamp as unkeyable and never the sync.
- *  - IMMUTABLE, AND NEVER DELETED BY CODE WHEN PUBLISHED. Objects are copied once under `d/<key>/`, each
+ *  - IMMUTABLE, AND NEVER DELETED BY CODE WHEN PUBLISHED. Objects are copied once under d/<key>/, each
  *    checked against its source by size and etag. Only a `canary` or `catalog` row that is due, or whose
  *    dataset was deleted, is expired: its row is marked `expired` first (one guarded statement that never
  *    selects a `published` row), then its objects are deleted in bounded batches, and the row stays. No
@@ -79,7 +79,6 @@ import {
 import {
   SERVING_INDEX_CONTAINER_PATH,
   resultsLauncherKey,
-  resultsOutputKey,
 } from "../../../shared/contract/compute-launch.js";
 import { LAUNCHER_FILES, ResultManifestSchema } from "../../../shared/contract/compute.js";
 import {
@@ -114,6 +113,20 @@ import {
   pipelineEligibleSql,
 } from "./compute-pipeline-eligibility.js";
 import { resolveDecidedStored } from "./compute-pipeline-progress.js";
+import {
+  type LocatedDerivative,
+  NO_PRIVATE_FULL,
+  type StoreEnv,
+  type StoreRef,
+  computeBucketOf,
+  derivativeFileRef,
+  headStoreObject,
+  jobOutputRef,
+  legacyDerivativeLocation,
+  legacyDerivativeLocationSql,
+  readStoreObject,
+  storeBucket,
+} from "./compute-product-location.js";
 import { OUTPUTS_BODY_CEILING_BYTES } from "./compute-records.js";
 import {
   type ComputeS3,
@@ -363,11 +376,17 @@ export interface DerivativeRow {
    * for a partial derivative, keyed by a version 3 input digest with unread rows; null for every other row.
    */
   unread_stores: number | null;
+  /**
+   * Where the row's files are (migration 0196): d/<key>/ in the derivatives bucket for a row whose files were
+   * copied there, which every row is today; null for a row stored direct (`derivativeFileRef`).
+   */
+  location: string | null;
 }
 
 export const DERIVATIVE_COLUMNS = `key, dataset_id, version, recipe, recipe_version, engine, input, profile,
   input_digest, serving_index, quality_plugins, image_digest, job_id, stamp_id, state, retention, failure, copied, object_count, bytes,
-  attempts, last_attempt_at, ended_at, created_at, stored_at, superseded_at, expires_at, doi, parent_key, unread_stores`;
+  attempts, last_attempt_at, ended_at, created_at, stored_at, superseded_at, expires_at, doi, parent_key, unread_stores,
+  location`;
 
 // --- Availability -------------------------------------------------------------------------------------------
 
@@ -389,12 +408,16 @@ export function derivativesBound(env: Bindings): boolean {
   );
 }
 
-/** What a sync reaches: the three buckets by binding and the signer for the server-side copy. */
+/**
+ * What a sync reaches: the three buckets by binding, the signer for the server-side copy, and the bindings an
+ * output or a derivative file is read and written through (`compute-product-location.ts`).
+ */
 interface Stores {
   results: R2Bucket;
   records: R2Bucket;
   derivatives: R2Bucket;
   s3: ComputeS3;
+  env: StoreEnv;
 }
 
 /** The stores a sync needs, or null when any is missing (the store is then dark and writes nothing). */
@@ -415,6 +438,7 @@ function storesOf(env: Bindings): Stores | null {
     records: env.COMPUTE_RECORDS,
     derivatives: env.COMPUTE_DERIVATIVES,
     s3,
+    env,
   };
 }
 
@@ -424,7 +448,7 @@ function storesOf(env: Bindings): Stores | null {
 export interface ProductFile {
   /** The manifest's path, `product/<relative path>`. */
   source: string;
-  /** The path under `d/<key>/`. */
+  /** The path under the derivative's location (d/<key>/). */
   path: string;
   size: number;
   sha256: string;
@@ -463,10 +487,12 @@ export async function readProductFiles(results: R2Bucket, jobId: string): Promis
   return { kind: "ok", files };
 }
 
-const objectKeyOf = (key: string, path: string): string =>
-  `${DERIVATIVE_OBJECT_PREFIX}${key}/${path}`;
-
-const prefixOf = (key: string): string => `${DERIVATIVE_OBJECT_PREFIX}${key}/`;
+/** The R2 binding of a ref, which a write needs; a ref outside the three R2 stores throws. */
+function bucketOf(stores: Stores, ref: StoreRef): R2Bucket {
+  const bucket = storeBucket(stores.env, ref.store);
+  if (bucket === null) throw new Error(`no binding writes the ${ref.store} store`);
+  return bucket;
+}
 
 // --- Keying ----------------------------------------------------------------------------------------------------
 
@@ -509,24 +535,40 @@ function asObject(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** Accept any parsed JSON value: the checks below read only what they name. */
-const anyJson = {
-  safeParse: (value: unknown) => ({ success: true as const, data: value }),
-};
-
-/** The text of a bucket object, at most `maxBytes`: absent, too large, or the text. A bucket throw is the caller's. */
+/**
+ * The text of an object, at most `maxBytes`: absent, too large (`invalid`), or the text, decoded as an R2 object's
+ * `text()` decodes it. A store that cannot be reached, or that throws, throws: the caller's transient fault.
+ */
 async function readText(
-  bucket: R2Bucket,
-  key: string,
+  stores: Stores,
+  ref: StoreRef,
   maxBytes: number,
 ): Promise<{ kind: "ok"; text: string } | { kind: "absent" } | { kind: "invalid" }> {
-  const head = await bucket.head(key);
-  if (!head) return { kind: "absent" };
-  if (head.size > maxBytes) return { kind: "invalid" };
-  const object = await bucket.get(key);
-  if (!object) return { kind: "absent" };
-  return { kind: "ok", text: await object.text() };
+  const read = await readStoreObject(stores.env, ref, maxBytes);
+  if (read.kind === "later") throw new Error(`the ${ref.store} store is not bound`);
+  if (read.kind === "absent") return { kind: "absent" };
+  if (read.kind === "too_large") return { kind: "invalid" };
+  return { kind: "ok", text: new TextDecoder().decode(read.bytes) };
 }
+
+/** A JSON document of at most `maxBytes`, any value accepted (the checks read only what they name), as `readDoc` reads one. */
+async function readJson(
+  stores: Stores,
+  ref: StoreRef,
+  maxBytes: number,
+): Promise<{ kind: "ok"; value: unknown } | { kind: "absent" } | { kind: "invalid" }> {
+  const read = await readText(stores, ref, maxBytes);
+  if (read.kind !== "ok") return read;
+  try {
+    return { kind: "ok", value: JSON.parse(read.text) };
+  } catch {
+    return { kind: "invalid" };
+  }
+}
+
+/** Where a stamp's or a row's job left an output: the results bucket, as every job today. */
+const outputRef = (jobId: string, path: string): StoreRef =>
+  jobOutputRef({ id: jobId }, null, path, NO_PRIVATE_FULL);
 
 /** Whether the recordings table has a row with a code a rerun could differ on; null when it cannot be read. */
 function tableHasTransientCode(text: string): boolean | null {
@@ -653,8 +695,8 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     // 2. The recordings table, every row: a rerun under the same key could differ on a transient code.
     const wanted = recipeRequiredOutputs(recipe);
     const table = await readText(
-      stores.results,
-      resultsOutputKey(stamp.job_id, wanted.table),
+      stores,
+      outputRef(stamp.job_id, wanted.table),
       TABLE_READ_MAX_BYTES,
     );
     if (table.kind !== "ok") return unkeyable("table_unreadable");
@@ -663,10 +705,9 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     if (transient) return unkeyable("transient_failure");
 
     // 3. The recipe's own record.
-    const recordDoc = await readDoc(
-      stores.results,
-      resultsOutputKey(stamp.job_id, wanted.record),
-      anyJson,
+    const recordDoc = await readJson(
+      stores,
+      outputRef(stamp.job_id, wanted.record),
       RECORD_READ_MAX_BYTES,
     );
     if (recordDoc.kind !== "ok") return unkeyable("record_unreadable");
@@ -773,10 +814,20 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     // 6. The product: what the manifest lists under `product/`, every name one the bucket can hold.
     const product = await readProductFiles(stores.results, stamp.job_id);
     if (product.kind !== "ok") return unkeyable("manifest_unreadable");
+    // Where the row's files will be: the location its insert writes (d/<key>/).
+    const target = {
+      dataset_id: stamp.dataset_id,
+      version: stamp.version,
+      recipe: stamp.recipe,
+      recipe_version: stamp.recipe_version,
+      input: stamp.input,
+      job_id: stamp.job_id,
+      location: legacyDerivativeLocation(key),
+    };
     let bytes = 0;
     for (const f of product.files) {
       if (f.path === DERIVATIVE_DESCRIPTION_FILE) return unkeyable("derivative_name_taken");
-      if (objectKeyProblem(objectKeyOf(key, f.path)) !== null)
+      if (objectKeyProblem(derivativeFileRef(target, f.path, NO_PRIVATE_FULL).key) !== null)
         return unkeyable("manifest_unreadable");
       bytes += f.size;
     }
@@ -859,7 +910,8 @@ export const CANDIDATE_STAMPS_SQL = candidateStampsSql(PIPELINE_ELIGIBLE_SQL);
  * `?14` bytes, `?15` the serving index of a version 2 key (null for a version 1 key), `?16` the recipe version's
  * quality plugins as a JSON array, `?17` its checkpoint map (each null when the registry does not hold that
  * version), `?18` the parent's key the stamp records (null for none) and `?19` how many stores the run left
- * unread (null for none: only a partial version 3 run has any). A second job with the same key adds
+ * unread (null for none: only a partial version 3 run has any). The row's `location` is d/<key>/, where its
+ * files are copied (migration 0196). A second job with the same key adds
  * nothing: the first derivative stands (unless that row has failed or expired, `RESTORE_KEY_SQL`). And nothing is made
  * for a dataset that is gone or no longer eligible (a deletion or an unpublish between the scan and the insert): a derivative of a deleted dataset
  * must not outlive the deletion's dating of its rows.
@@ -867,8 +919,9 @@ export const CANDIDATE_STAMPS_SQL = candidateStampsSql(PIPELINE_ELIGIBLE_SQL);
 const insertDerivativeSql = (eligible: string): string => `INSERT INTO compute_derivatives
   (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest, image_digest,
    job_id, stamp_id, object_count, bytes, serving_index, quality_plugins, checkpoint_map, parent_key,
-   unread_stores)
-  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
+   unread_stores, location)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+         ${legacyDerivativeLocationSql("?1")}
    WHERE EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = ?2 AND ${eligible})
   ON CONFLICT(key) DO NOTHING`;
 
@@ -980,7 +1033,7 @@ export const EXPIRE_DUE_SQL = `UPDATE compute_derivatives
  * because a copy that was in flight when the row ended (a copy times out after 30 seconds) can land an object
  * after the first empty listing.
  */
-export const CLEAN_ROWS_SQL = `SELECT key, copied,
+export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, recipe_version, input, job_id, location,
        (ended_at IS NULL OR ended_at <= datetime('now', '-1 days')) AS settled
   FROM compute_derivatives
  WHERE state IN ('failed', 'expired') AND copied > 0 ORDER BY created_at ASC, key ASC LIMIT ?1`;
@@ -1207,7 +1260,7 @@ async function cleanRows(
     await db
       .prepare(CLEAN_ROWS_SQL)
       .bind(DERIVATIVE_ROWS_PER_CLEANUP)
-      .all<{ key: string; copied: number; settled: number }>()
+      .all<CleanRow & { copied: number }>()
   ).results;
   for (const row of rows) {
     if (budget.left < 1) return;
@@ -1215,19 +1268,24 @@ async function cleanRows(
   }
 }
 
+/** What the cleanup reads of a row: where its files are, and whether a day has passed since it ended. */
+type CleanRow = LocatedDerivative & { key: string; settled: number };
+
 /**
  * Delete one batch of a failed or expired row's objects and count the row down (at most three subrequests: the
- * listing, the delete and the count). `settled` as in {@link cleanRows}.
+ * listing, the delete and the count). `settled` as in {@link cleanRows}. The objects are those under the row's
+ * location in the derivatives bucket; a row stored direct has none there, and is refused here, loudly.
  */
 async function cleanRow(
   stores: Stores,
   db: D1Database,
-  row: { key: string; settled: number },
+  row: CleanRow,
   budget: Budget,
   counts: DerivativeSyncCounts,
 ): Promise<void> {
   try {
-    const { deleted, done } = await deleteSome(stores.derivatives, prefixOf(row.key), budget);
+    const prefix = derivativeFileRef(row, "", NO_PRIVATE_FULL);
+    const { deleted, done } = await deleteSome(bucketOf(stores, prefix), prefix.key, budget);
     counts.deleted += deleted;
     if (!done) {
       await db
@@ -1432,7 +1490,7 @@ async function failRow(
   // daily pass cleans whatever is left, this row included, on its own budget.
   if (budgets.cleanup === "own") {
     if (budgets.deletes.left > 0) {
-      await cleanRow(stores, db, { key: row.key, settled: 0 }, budgets.deletes, counts);
+      await cleanRow(stores, db, { ...row, settled: 0 }, budgets.deletes, counts);
     }
     return;
   }
@@ -1470,11 +1528,11 @@ async function dropLateObject(
   stores: Stores,
   db: D1Database,
   row: DerivativeRow,
-  objectKey: string,
+  object: StoreRef,
 ): Promise<void> {
   const now = await getDerivative(db, row.key);
   if (now !== null && (now.state === "failed" || now.state === "expired")) {
-    await stores.derivatives.delete(objectKey);
+    await bucketOf(stores, object).delete(object.key);
   }
 }
 
@@ -1488,10 +1546,9 @@ async function describe(
   const recipe = findRecipe(row.recipe);
   if (recipe === null) return null;
   const wanted = recipeRequiredOutputs(recipe);
-  const recordDoc = await readDoc(
-    stores.results,
-    resultsOutputKey(row.job_id, wanted.record),
-    anyJson,
+  const recordDoc = await readJson(
+    stores,
+    outputRef(row.job_id, wanted.record),
     RECORD_READ_MAX_BYTES,
   );
   if (recordDoc.kind !== "ok") return null;
@@ -1573,10 +1630,17 @@ async function copyRow(
   let attempts = row.attempts;
   while (copied < files.length && budgets.copies.left > 0) {
     const file = files[copied] as ProductFile;
-    const sourceKey = resultsOutputKey(row.job_id, file.source);
-    const targetKey = objectKeyOf(row.key, file.path);
-    const source = await stores.results.head(sourceKey);
-    if (!source) return failRow(stores, db, row, "source_missing", budgets, counts);
+    const sourceRef = outputRef(row.job_id, file.source);
+    const targetRef = derivativeFileRef(row, file.path, NO_PRIVATE_FULL);
+    const sourceBucket = computeBucketOf(sourceRef.store);
+    const targetBucket = computeBucketOf(targetRef.store);
+    if (sourceBucket === null || targetBucket === null) {
+      throw new Error("a copy reaches only the R2 stores");
+    }
+    const source = await headStoreObject(stores.env, sourceRef);
+    if (source.kind === "later") throw new Error(`the ${sourceRef.store} store is not bound`);
+    if (source.kind === "absent")
+      return failRow(stores, db, row, "source_missing", budgets, counts);
     // The platform verified the declared sizes when the job ended; a source that no longer says so is not copied.
     if (source.size !== file.size) {
       return failRow(stores, db, row, "copy_mismatch", budgets, counts);
@@ -1584,8 +1648,8 @@ async function copyRow(
     try {
       await copyObject(
         stores.s3,
-        { bucket: "results", key: sourceKey },
-        { bucket: "derivatives", key: targetKey },
+        { bucket: sourceBucket, key: sourceRef.key },
+        { bucket: targetBucket, key: targetRef.key },
       );
     } catch (err) {
       if (!(err instanceof ComputeS3Error)) throw err;
@@ -1598,8 +1662,9 @@ async function copyRow(
       return failedTurn(stores, db, row, attempts, budgets, counts);
     }
     budgets.copies.left--;
-    const target = await stores.derivatives.head(targetKey);
-    if (!target) {
+    const target = await headStoreObject(stores.env, targetRef);
+    if (target.kind === "later") throw new Error(`the ${targetRef.store} store is not bound`);
+    if (target.kind === "absent") {
       // A copy the interface accepted that the binding cannot see: the binding and the bucket name do not
       // name one bucket, or the store is slow to show it. That is not a bad copy, so the row is not failed
       // for it (a failed row is final for its key): it waits and is tried again.
@@ -1613,7 +1678,7 @@ async function copyRow(
     if ((advanced.meta?.changes ?? 0) === 0) {
       // Another call, or an expiry, or a dataset's deletion, took the row: this call stops on it, and an object
       // it just wrote under a row that has ended is not left behind.
-      await dropLateObject(stores, db, row, targetKey);
+      await dropLateObject(stores, db, row, targetRef);
       return;
     }
     copied++;
@@ -1623,13 +1688,13 @@ async function copyRow(
   if (copied < files.length) return;
   const text = await describe(stores, db, row, files);
   if (text === null) return failRow(stores, db, row, "source_missing", budgets, counts);
-  const descriptionKey = objectKeyOf(row.key, DERIVATIVE_DESCRIPTION_FILE);
-  await stores.derivatives.put(descriptionKey, text, {
+  const description = derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, NO_PRIVATE_FULL);
+  await bucketOf(stores, description).put(description.key, text, {
     httpMetadata: { contentType: "application/json" },
   });
   const stored = await db.prepare(STORE_ROW_SQL).bind(row.key).run();
   if ((stored.meta?.changes ?? 0) > 0) counts.stored++;
-  else await dropLateObject(stores, db, row, descriptionKey);
+  else await dropLateObject(stores, db, row, description);
 }
 
 export interface DerivativeSyncOptions {
@@ -1916,12 +1981,15 @@ export async function getDerivativeView(
   const row = await getDerivative(env.DB, key);
   if (row === null) return null;
   let description: unknown = null;
-  if (row.state === "stored" && env.COMPUTE_DERIVATIVES) {
+  if (row.state === "stored") {
     try {
-      const object = await env.COMPUTE_DERIVATIVES.get(
-        objectKeyOf(row.key, DERIVATIVE_DESCRIPTION_FILE),
+      // Read whole, as it always was: the description is the store's own file, written by `copyRow`.
+      const read = await readStoreObject(
+        env,
+        derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, NO_PRIVATE_FULL),
+        Number.MAX_SAFE_INTEGER,
       );
-      if (object) description = JSON.parse(await object.text());
+      if (read.kind === "ok") description = JSON.parse(new TextDecoder().decode(read.bytes));
     } catch (err) {
       // The row is still answered; the description is null, and why is logged (the error's name, never a key).
       console.error(
