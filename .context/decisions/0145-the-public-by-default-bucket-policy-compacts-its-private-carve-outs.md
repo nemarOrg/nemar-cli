@@ -61,8 +61,13 @@ A dataset whose license is NoDerivatives (`license_tier` `noderiv`) or unknown (
 2. **Rebuilt from D1 at every write.**
    Every policy write (create, publish, unpublish, visibility change, deletion) reads the ids of every dataset of those two tiers from D1 and rebuilds the entries with the rest.
    The candidates are not filtered by D1 visibility: the policy says what is public at the moment of the write, and a publication writes the policy before it flips the D1 row.
-   A license-tier change that moves a public dataset into or out of the two tiers rewrites the policy in the same request, after the D1 write; a failed rewrite is logged (`[bucket-policy:derivatives]`) and alerted, and the next write corrects it.
+   A license-tier change that moves a dataset into or out of the two tiers rewrites the policy in the same request, after the D1 write, whatever D1 says of its visibility: the rewrite rebuilds from D1 and writes nothing when the entries do not change, so a private dataset's change writes nothing.
+   A rewrite never refuses the tier change.
+   A failed rewrite is logged (`[bucket-policy:derivatives]`) and mailed: `derivatives_full` when even the closed entry below does not fit, `derivatives_rewrite_failed` (naming the dataset) for any other failure; the next write corrects it.
    An administrator rewrites the entries on demand with `POST /admin/storage/policy/rewrite` (`nemar admin storage policy rewrite [--dry-run]`), audited as counts only (`storage.policy.rewrite`).
+   A rewrite never creates a bucket policy: a bucket with none is refused (`no_bucket_policy`).
+   Every transition requires the Worker's environment, so no writer can skip the D1 rebuild.
+   Two policy writes that race can lose one derivative entry (each reads, rebuilds and writes the whole document; the read-after-write check covers the dataset each write is about, not the others) until the next write; the administrator's rewrite is the remedy.
 3. **Measured cost, and why they are not compacted.**
    Read-only on production D1 on 2026-12-10: 26 public `noderiv` and 18 public `unknown` datasets, 44 entries of about 50 bytes, about 2.2 KB (about 71 of the 31-byte explicit entries of the capacity above).
    On the measured carve-out list of 2026-11-27 (7,280 bytes compacted) 44 entries add 2,200 bytes.
@@ -72,12 +77,12 @@ A dataset whose license is NoDerivatives (`license_tier` `noderiv`) or unknown (
    When the exact entries do not fit beside the dataset carve-outs, the write replaces all of them with ONE closed entry, `arn:aws:s3:::<bucket>/*/nemar-derivatives/*`, which keeps every derivative folder private.
    It never widens public access, deletes nothing, and refuses no tier change or metadata write.
    The closed write logs `[bucket-policy:derivatives-closed]` every time and mails the admins under `storage_alerts` at most once a day (condition `derivatives_closed`); the administrator's dry run reports it (`closed`); the next write that fits restores the exact entries.
-   A write is refused (the full alert, nothing written) only when the dataset carve-outs and the closed entry together pass the cap.
+   A write is refused (nothing written) only when the dataset carve-outs and the closed entry together pass the cap, with the full alert for a dataset transition and `derivatives_full` for a rewrite of the derivative entries alone; each condition has its own daily stamp, so none silences another.
    A write without D1 (the migration script) keeps the policy's own derivative entries, and a closed entry stays closed.
 5. **The create route's headroom check** (decision 3) prices the dataset carve-outs, one more entry and at most the closed entry, so a create is refused only when the dataset carve-outs themselves are full, never because of derivative entries.
    The 80% and 95% alerts price the policy as written.
 
-This does not replace the lasting design owed above: card POL2 of the derivative-store plan replaces the deny-list design before the catalog's signals.
+This does not replace the lasting design owed above: a later lasting policy design replaces the deny-list before the catalog's signals.
 
 ## Alternatives considered
 
