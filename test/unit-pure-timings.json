@@ -378,6 +378,7 @@
     "backend/test/license-evidence-switch-flag.test.ts": 12,
     "backend/test/license-lineage-route.test.ts": 2744,
     "backend/test/license-permission.test.ts": 2257,
+    "backend/test/license-tier-partition.test.ts": 46,
     "backend/test/live-datasets.test.ts": 4,
     "backend/test/logout-cascade-accounts.test.ts": 469,
     "backend/test/mail-admin-routes.test.ts": 1289,
