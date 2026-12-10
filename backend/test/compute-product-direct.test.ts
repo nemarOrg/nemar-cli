@@ -1314,6 +1314,45 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect(r.deleted).toBeGreaterThan(0);
   });
 
+  test("(s') an owner's takedown of a stored direct row expires it, and the cleanup deletes every version and its records", async () => {
+    const env = envOf();
+    const { job } = await runJob(env);
+    await sync(env);
+    const row = (await rowOf(env, job.stampId)) as Row;
+    expect([row.state, row.location]).toEqual(["stored", null]);
+    // A retried upload's earlier body: a noncurrent version the cleanup must also delete.
+    const client = new AwsClient({
+      accessKeyId: standin.accessKeyId,
+      secretAccessKey: standin.secretAccessKey,
+      service: "s3",
+      region: "auto",
+    });
+    const res = await client.fetch(
+      `${standin.url}/${PUBLIC_BUCKET}/${publicPrefix(job)}sub-01_qc.json`,
+      { method: "PUT", body: "{}" },
+    );
+    expect(res.status).toBe(200);
+    const taken = await admin(
+      new Request(`http://api.test/admin/compute/derivatives/${row.key}/takedown`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${COMPUTE_KEYS.owner}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ category: "license" }),
+      }),
+      env,
+    );
+    expect(taken.status).toBe(200);
+    let errored = 0;
+    for (let pass = 0; pass < 5; pass++) errored += Number((await sync(env)).errored);
+    expect(errored).toBe(0);
+    expect((await rowOf(env, job.stampId))?.state).toBe("expired");
+    expect(standin.versionsOf(PUBLIC_BUCKET, publicPrefix(job))).toEqual([]);
+    expect(await keysOf(pub(), publicPrefix(job))).toEqual([]);
+    expect(await keysOf(fx.harness.records, recordsPrefix(job))).toEqual([]);
+  });
+
   test("(t) which versions go direct: ica b5 and floor b6 do not; floor b5 is stored as written; a checked version's runner file goes to records and a runner fact fails it; a vv version does not", async () => {
     const env = envOf();
     const into = (r: OutputsReply) =>
