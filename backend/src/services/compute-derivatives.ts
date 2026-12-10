@@ -1649,8 +1649,9 @@ export interface DerivativeSyncOptions {
   retention?: boolean;
   /**
    * False for the daily pass with `COMPUTE_DERIVATIVES_CRON` off: no stamp is keyed (or restored) and no row is
-   * copied; expiry, cleanup and the `stored` resolution of decided runs still run. A zero budget cannot say
-   * this, because every budget is clamped to at least 1. Default true.
+   * copied; expiry, cleanup, the `restore_waiting` warning, the checkpoint-map fill and the `stored` resolution of
+   * decided runs still run. A zero budget cannot say this, because every budget is clamped to at least 1.
+   * Default true.
    */
   keying?: boolean;
 }
