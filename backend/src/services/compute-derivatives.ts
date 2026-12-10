@@ -11,6 +11,7 @@
  *                            minutes, and only when `COMPUTE_DERIVATIVES_CRON` is exactly "1"
  *   `promoteDerivative`      `canary` to `catalog` (an administrator), `catalog` to `published` (the owner only),
  *                            and every ancestor its `parent_key` chain names to at least that class
+ *   `takedownDerivative`     the owner only: date one `canary` or `catalog` row now, so the next pass ends it
  *   `listDerivatives`, `getDerivativeView`   what an administrator reads
  *
  * THE RULES, each one deliberate:
@@ -276,6 +277,7 @@ export const DERIVATIVE_DESCRIPTION_READ_MAX_BYTES = TABLE_READ_MAX_BYTES;
 /** The audit actions of this store: shape and counts only, never a path. */
 export const DERIVATIVE_PROMOTE_AUDIT_ACTION = "compute.derivative.promoted";
 export const DERIVATIVE_SYNC_AUDIT_ACTION = "compute.derivatives.sync";
+export const DERIVATIVE_TAKEDOWN_AUDIT_ACTION = "compute.derivative.takedown";
 
 // Declared in the leaf module the progress and quality modules read them from (no import cycle), and
 // re-exported here for the callers that always took them from the store.
@@ -2239,6 +2241,12 @@ async function supersedesWhole(
   return found !== null;
 }
 
+/**
+ * THE OWNER RULE of the store: raising a row to `published` and taking a row down are the owner's alone. One
+ * function, read by both, before either reads a row.
+ */
+export const isStoreOwner = (role: string): boolean => role === "owner";
+
 export async function promoteDerivative(
   env: Bindings,
   input: {
@@ -2251,7 +2259,9 @@ export async function promoteDerivative(
   },
 ): Promise<PromoteResult> {
   if (!derivativesBound(env)) return { ok: false, code: "derivatives_unavailable" };
-  if (input.to === "published" && input.role !== "owner") return { ok: false, code: "owner_only" };
+  if (input.to === "published" && !isStoreOwner(input.role)) {
+    return { ok: false, code: "owner_only" };
+  }
   const db = env.DB;
   const eligible = pipelineEligibleSql(env);
   const row = await db.prepare(ancestorSql(eligible)).bind(input.key).first<Ancestor>();
@@ -2354,4 +2364,65 @@ export async function promoteDerivative(
     return { ok: false, code: "not_promotable" };
   }
   return { ok: true, row: now, parents: raised.map((a) => a.key) };
+}
+
+// --- Takedown ------------------------------------------------------------------------------------------------------
+
+export type TakedownResult =
+  | { ok: true; row: DerivativeRow }
+  | {
+      ok: false;
+      code: "derivatives_unavailable" | "owner_only" | "derivative_not_found" | "not_removable";
+    };
+
+/**
+ * The one statement of a takedown: date the row now, only while it is a `canary` or `catalog` row with no DOI that
+ * is `copying` or `stored`. `?1` the key. A `published` row is never matched: the database keeps its state for good
+ * (`compute_derivatives_keep_published_update`), so the daily pass could never end it, and only a `published` row
+ * may hold a DOI. A `copying` row that is dated is no longer copied (`COPYING_ROWS_SQL`).
+ */
+export const TAKEDOWN_SQL = `UPDATE compute_derivatives SET expires_at = datetime('now')
+ WHERE key = ?1 AND retention IN ('canary', 'catalog') AND doi IS NULL AND state IN ('copying', 'stored')`;
+
+/**
+ * End one stored derivative, the OWNER's alone (ADR 0174 decision 2): its row is dated now, in one guarded
+ * statement with its audit row in the same batch, and the next daily pass marks it `expired` and deletes its
+ * objects as it does a deleted dataset's (`EXPIRE_DUE_SQL`, `cleanRows`). The owner rule is checked before any row
+ * is read ({@link isStoreOwner}, the rule of `published`). Refused `not_removable` for a row with a DOI, a
+ * `published` row, or a row that is not `copying` or `stored`; a row that moves between the read and the write
+ * makes the statement match nothing, and is refused the same way. The audit row and the log line carry the key's
+ * first twelve digits and the reason's length, never the reason.
+ */
+export async function takedownDerivative(
+  env: Bindings,
+  input: { key: string; reason: string; userId: number; role: string },
+): Promise<TakedownResult> {
+  if (!derivativesBound(env)) return { ok: false, code: "derivatives_unavailable" };
+  if (!isStoreOwner(input.role)) return { ok: false, code: "owner_only" };
+  const db = env.DB;
+  const row = await getDerivative(db, input.key);
+  if (row === null) return { ok: false, code: "derivative_not_found" };
+  const removable =
+    row.doi === null &&
+    (row.retention === "canary" || row.retention === "catalog") &&
+    (row.state === "copying" || row.state === "stored");
+  if (!removable) return { ok: false, code: "not_removable" };
+  const short = input.key.slice(0, 12);
+  const [dated] = await db.batch([
+    db.prepare(TAKEDOWN_SQL).bind(input.key),
+    db.prepare(AUDIT_IF_PREVIOUS_CHANGED_SQL).bind(
+      ...auditLogParams({
+        userId: input.userId,
+        action: DERIVATIVE_TAKEDOWN_AUDIT_ACTION,
+        resourceType: "compute_derivative",
+        resourceId: short,
+        details: JSON.stringify({ reason_length: input.reason.length }),
+      }),
+    ),
+  ]);
+  if ((dated?.meta?.changes ?? 0) === 0) return { ok: false, code: "not_removable" };
+  console.log(`[compute-derivatives] takedown key=${short} reason_length=${input.reason.length}`);
+  const now = await getDerivative(db, input.key);
+  if (now === null) return { ok: false, code: "derivative_not_found" };
+  return { ok: true, row: now };
 }

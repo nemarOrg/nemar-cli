@@ -1508,3 +1508,33 @@ export const ComputeMoveChargeResponseSchema = z
   .passthrough();
 
 export type ComputeMoveChargeResponse = z.infer<typeof ComputeMoveChargeResponseSchema>;
+
+// `POST /admin/compute/derivatives/:key/takedown` (the owner; plan derivative-store-direct card K2, ADR 0174
+// decision 2): end one stored derivative. The body is `{ "reason": <text> }`; the answer is the row, dated now.
+
+/** The bounds of a takedown's reason, in characters; the Worker refuses any other length (`invalid_body`). */
+export const DERIVATIVE_TAKEDOWN_REASON_MIN = 1;
+export const DERIVATIVE_TAKEDOWN_REASON_MAX = 500;
+
+/**
+ * The answer to a takedown: the derivative's row, dated now (`expires_at`), still `copying` or `stored` until the
+ * next daily pass marks it `expired` and deletes its objects. Open, so a column the Worker adds is kept.
+ */
+export const DerivativeTakedownResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    derivative: z
+      .object({
+        key: z.string(),
+        dataset_id: z.string(),
+        state: z.string(),
+        retention: z.string(),
+        expires_at: z.string().nullable(),
+        doi: z.string().nullable(),
+        location: z.string().nullable().optional(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
+export type DerivativeTakedownResponse = z.infer<typeof DerivativeTakedownResponseSchema>;

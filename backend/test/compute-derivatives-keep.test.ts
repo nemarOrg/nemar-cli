@@ -11,8 +11,10 @@
  * What is pinned: in production (`ENVIRONMENT` exactly "production") storing and superseding date no row, so a
  * canary and a superseded `catalog` row are still `stored`, with their objects, after a daily pass 31 days on; a
  * deleted dataset's rows are still dated by the deletion, then expired and cleaned by the next pass; staging
- * (`development`) dates a canary 30 days and expires it as ADR 0123 decision 5 says; and migration 0195 clears a
- * live row's date and keeps a deleted dataset's.
+ * (`development`) dates a canary 30 days and expires it as ADR 0123 decision 5 says; migration 0195 clears a
+ * live row's date and keeps a deleted dataset's; and the owner's takedown (card K2, ADR 0174 decision 2) dates one
+ * row, which the next daily pass expires and cleans, while an administrator who is not the owner is refused before
+ * any row is read and a row with a DOI, a `published` row and an ended row are refused `not_removable`.
  *
  * Every case that names a MUTATION is held by that line: remove it and the case fails.
  */
@@ -338,6 +340,24 @@ async function promote(key: string, who: ComputeWho, klass: string, env: Binding
   return res.status;
 }
 
+/** The owner's takedown, through the real route: its status and its answer. */
+async function takedown(key: string, who: ComputeWho, env: Bindings, reason = "a b2 canary") {
+  const res = await handle(
+    new Request(`http://api.test/admin/compute/derivatives/${key}/takedown`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${COMPUTE_KEYS[who]}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    }),
+    env,
+  );
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+const takedownAudits = (env: Bindings) =>
+  env.DB.prepare(
+    "SELECT user_id, resource_type, resource_id, details FROM audit_log WHERE action = 'compute.derivative.takedown'",
+  ).all<{ user_id: number; resource_type: string; resource_id: string; details: string }>();
+
 /** The daily pass of production, a given number of days after the row's own times. */
 async function dailyPassDaysLater(env: Bindings, key: string, days: number) {
   await sql(
@@ -564,5 +584,101 @@ describe("migration 0195 clears the dates of live rows and keeps a deleted datas
       expect((await rowOf(env, key)).state).toBe("stored");
       expect(await keysUnder(key)).toHaveLength(OBJECTS);
     }
+  });
+});
+
+// --- The owner's takedown (card K2) -------------------------------------------------------------------------------
+
+describe("the owner takes one derivative down", () => {
+  test("an administrator who is not the owner is refused before any row is read, and nothing changes (MUTATION: drop the owner check)", async () => {
+    const env = productionEnv();
+    const row = await storeIn(env, await zarrJob(await dataset()));
+    const refused = await takedown(row.key, "admin", env);
+    expect(refused.status).toBe(403);
+    expect(refused.body.code).toBe("owner_only");
+    // Before any row is read: an unknown key is refused the same way, not derivative_not_found.
+    const unknown = await takedown("e5".repeat(32), "admin", env);
+    expect(unknown).toMatchObject({ status: 403, body: { code: "owner_only" } });
+    expect(await rowOf(env, row.key)).toMatchObject({ state: "stored", expires_at: null });
+    expect((await takedownAudits(env)).results).toEqual([]);
+  });
+
+  test("the owner's takedown dates the row and audits it without the reason, and the next daily pass expires and cleans it (MUTATION: drop the date; write the reason)", async () => {
+    const env = productionEnv();
+    const id = await dataset();
+    const row = await storeIn(env, await zarrJob(id));
+    // Another derivative of the same dataset is untouched.
+    await newerVersion(id, "1.1.0");
+    const other = await storeIn(env, await zarrJob(id));
+    const reason = "a b2 canary superseded by b4, taken down";
+
+    const done = await takedown(row.key, "owner", env, reason);
+    expect(done.status).toBe(200);
+    const answered = done.body.derivative as Der & { location: string };
+    expect(answered).toMatchObject({ key: row.key, state: "stored", retention: "canary" });
+    expect(answered.expires_at).not.toBeNull();
+    expect(answered.location).toBe(`d/${row.key}/`);
+    const audits = (await takedownAudits(env)).results;
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      resource_type: "compute_derivative",
+      resource_id: row.key.slice(0, 12),
+    });
+    expect(JSON.parse(audits[0]?.details ?? "{}")).toEqual({ reason_length: reason.length });
+    expect(JSON.stringify(audits)).not.toContain("superseded by b4");
+
+    const pass = await runComputeDerivativesCron(env);
+    expect(pass).toMatchObject({ expired: 1, deleted: OBJECTS });
+    expect((await rowOf(env, row.key)).state).toBe("expired");
+    expect(await keysUnder(row.key)).toEqual([]);
+    expect(await rowOf(env, other.key)).toMatchObject({ state: "stored", expires_at: null });
+    expect(await keysUnder(other.key)).toHaveLength(OBJECTS);
+
+    // An ended row is not taken down again.
+    expect(await takedown(row.key, "owner", env)).toMatchObject({
+      status: 409,
+      body: { code: "not_removable" },
+    });
+  });
+
+  test("a row with a DOI, and a published row without one, are refused not_removable and keep their state (MUTATION: drop the retention condition; a DOI needs a published row, by the CHECK)", async () => {
+    const env = productionEnv();
+    const withDoi = await storeIn(env, await zarrJob(await dataset()));
+    // Only a published row may hold a DOI (the table's CHECK); no code writes one yet.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET retention = 'published', doi = '10.82901/nemar.derivative.test' WHERE key = ?1",
+      withDoi.key,
+    );
+    const published = await storeIn(env, await zarrJob(await dataset()));
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET retention = 'published' WHERE key = ?1",
+      published.key,
+    );
+    for (const key of [withDoi.key, published.key]) {
+      const refused = await takedown(key, "owner", env);
+      expect(refused).toMatchObject({ status: 409, body: { code: "not_removable" } });
+      expect(await rowOf(env, key)).toMatchObject({
+        state: "stored",
+        retention: "published",
+        expires_at: null,
+      });
+    }
+    expect((await takedownAudits(env)).results).toEqual([]);
+  });
+
+  test("a reason that is empty or over 500 characters is refused, and an unknown key is derivative_not_found", async () => {
+    const env = productionEnv();
+    const row = await storeIn(env, await zarrJob(await dataset()));
+    for (const reason of ["", "x".repeat(501)]) {
+      const r = await takedown(row.key, "owner", env, reason);
+      expect(r).toMatchObject({ status: 400, body: { code: "invalid_body" } });
+    }
+    expect(await takedown("e5".repeat(32), "owner", env)).toMatchObject({
+      status: 404,
+      body: { code: "derivative_not_found" },
+    });
+    expect((await rowOf(env, row.key)).expires_at).toBeNull();
   });
 });
