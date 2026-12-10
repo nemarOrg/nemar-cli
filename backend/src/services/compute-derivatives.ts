@@ -57,6 +57,13 @@
  *    route, and ONE route returns an object's bytes: the public quality route (`routes/quality.ts`, ADR
  *    0137 decision 7), which serves only a file a validated view of a current public derivative declares,
  *    after the dataset's gate and a fresh digest check.
+ *  - A PRODUCT THAT WENT DIRECT IS NOT COPIED (plan derivative-store-direct, card D2; ADR 0175). A job whose
+ *    outputs route sent its product straight into the public S3 bucket (its `declared.json` names a
+ *    `product_location`) is keyed only `DIRECT_KEYING_MARGIN_MINUTES` after its stamp's `product_signed_until`
+ *    (`awaiting_addresses` until then), its row has a NULL `location`, and `storeDirectRow` verifies each file by
+ *    size and SHA-256 where it is, checks a `checked` version for runner facts, writes the full description to the
+ *    records prefix and the public one to the folder, and stores it. Its cleanup deletes every S3 version and delete
+ *    marker under the folder and the records prefix. A results job is copied as before (the rollback path).
  *  - NOTHING HERE TOUCHES A DOI, GITHUB OR MAIL. A log line carries ids and fixed words, never a path.
  */
 

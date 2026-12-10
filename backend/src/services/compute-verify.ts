@@ -22,6 +22,11 @@
  * number of subrequests, so the objects under a prefix are read with a paginated listing (1,000 to a
  * call) and compared by key and size. A listing carries what a head would, for this check.
  *
+ * A DIRECT JOB (plan derivative-store-direct, card D2): its `declared.json` also names where its product went
+ * (`product_location`, `product_records`, `product_rule`), and its `product/` outputs are listed there, in the
+ * public bucket and the records bucket, through the location module (`listOutputs`). An output a store holds
+ * that cannot be listed reads as missing: fail closed.
+ *
  * Every refusal is a fixed word (`VerifyReason`), stored as the job's `failure_detail` for a
  * verification failure so an administrator can see why; nothing a document or a path held is stored or
  * logged.

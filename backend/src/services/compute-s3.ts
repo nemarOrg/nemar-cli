@@ -18,6 +18,10 @@
  * server-side copy from the results bucket) and by the Worker's binding: `presignPut` and `presignGet`
  * refuse it, so no address into it can be made.
  *
+ * THE RECORDS BUCKET'S DERIVATIVE PREFIX (plan derivative-store-direct, card D2): `presignRecordsPut` signs a PUT
+ * of a direct job's runner file only under `derivative-records/{dataset}/{folder}/`, and nothing else of the
+ * records bucket.
+ *
  * THE ENDPOINT. It is `globalThis.NEMAR_COMPUTE_S3_URL` when set, else the Worker secret
  * `COMPUTE_R2_S3_ENDPOINT` (the account endpoint, which is never written in this public repository).
  * `testS3EndpointOverride` is not used, and `S3_ENDPOINT_URL` is never read here: that seam is dead in
