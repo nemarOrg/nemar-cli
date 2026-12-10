@@ -1,0 +1,72 @@
+# ADR 0173: The data plane's public gate answer is cached, and purged when a dataset stops being public
+
+**Status:** proposed
+**Date:** 2026-12-10
+**Owner:** Seyed Yahya Shirazi
+**Decided by:** the owner, 2026-12-10 (cache instead of throttling; a 7-day TTL)
+
+Issue #2975.
+Partially supersedes the ADR "The data plane streams a manifest, answers one question per read, and revalidates its edge copy" (0072) in one clause: "a dataset flipped private is refused on its very next request regardless of how fresh the window or the memo is".
+The same claim in the ADR "The data plane brokers git-tracked files, and the manifest is the capability list" (0066), "the next request 404s without the cache or GitHub being consulted at all", is superseded with it.
+The rest of both ADRs stands: the gate still runs first on every request, before any manifest, git-file or response cache is read.
+
+## Context
+
+Every data-plane request read the dataset's visibility from D1 before anything else, because ADR 0072 required a dataset made private to be refused on its very next request.
+Parallel downloaders turned that one statement per file into D1 overload: about 750,000 `d1-overloaded` 503s on nemar-api from 2026-12-03 to 2026-12-09 (Analytics Engine `nemar_api_errors`, estimated by `_sample_interval`), nearly all in two bursts on nm000362 and on006110, and every other reader, `GET /datasets` included, saw the same 503s.
+Release 0.10.74 (#3012) already removed the second statement, the version list the file path never used.
+A dataset going from public to private is rare (an unpublish, a withdrawal, a deletion), and clients already hold access for minutes after one: a 302 carries a presigned S3 URL valid for minutes, and a brokered git-tracked file is served `max-age=300`.
+
+## Decision
+
+**Only a public gate answer is cached.**
+`loadPublicGate` (`backend/src/services/public-gate.ts`) keeps a public answer in the Workers Cache API (`caches.default`, the seam the data plane's other edge caches use) under one synthetic key per dataset, `https://<DATA_HOSTNAME>/__nemar-internal/public-gate/v1/<dataset_id>`, for `PUBLIC_GATE_TTL_SECONDS` (7 days).
+The origin is the data host from `DATA_HOSTNAME`, never the request's, so a request to data.nemar.org and one to the api host's `/data` mount share one entry and one URL purges it; `__nemar-internal` fails the data routes' dataset-id check, so no request is ever answered with the entry's body.
+A private, missing or invalid answer is never cached and reads D1 on every request.
+The entry holds only the dataset id and the word `public`.
+The archive columns the dataset root shows can change without a visibility change, so they are not cached: the root keeps its own uncached read, and an archive write needs no purge.
+Every other data-plane route uses the cached gate.
+
+**Every transition away from public purges that dataset's key by URL**, through `purgeCacheUrls` (Cloudflare's purge by URL, global within seconds), after the D1 write.
+The writes are pinned by `backend/test/public-gate-write-paths.test.ts`, which scans `backend/src` and fails on a new one until it is classified:
+
+- `applyDatasetVisibility` (`services/visibility.ts`), which unpublish and withdraw run, purges for every private target, including a row already private, so re-running either retries a purge an earlier run lost;
+- `deleteDatasetCascade` (`services/deletion.ts`), used by the admin delete, bulk delete, draft delete, import rollback and the cleanup cron, purges after its D1 batch when the row was public;
+- the E2E fixture reset (`POST /admin/datasets/:id/reset`, `routes/admin/datasets-lifecycle.ts`) purges after it sets the row private;
+- the two deletes in `routes/datasets/upload.ts` are exempt: each rolls back a row the same request inserted as private;
+- the delete in `routes/admin/imports.ts` is exempt: it removes a folded OpenNeuro shadow row, whose `ds` id the gate refuses before it reads D1 or the cache.
+
+**A failed purge is never reported as success, and it never reverts the transition.**
+`purgePublicGate` tries `GATE_PURGE_ATTEMPTS` (3) times with a doubling backoff; a purge that still fails is logged (`[gate] purge_failed`), written to the unsampled error record (`nemar_api_errors`, reason `gate-purge-failed`, path `gate-purge:<cause>`, the dataset id), and returned as `failed` with the key to purge by hand.
+Unpublish and withdraw answer 207 with `gate_purge_error`, and the CLI prints it and exits 1; a deletion is not `deleted` (207, with a warning); a fixture reset is a partial reset.
+The transition stands because the existing revert semantics put surfaces back only to keep GitHub, S3 and D1 in agreement: undoing a private flip to fix one cache entry would make the dataset public on every surface.
+Where this Worker has a Cache API but `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ZONE_ID` is unset, the purge is a failure, not a skip.
+
+**`latest` on the file path is resolved through a 60-second alias** (`LATEST_ALIAS_TTL_SECONDS`, `.../latest-alias/v1/<dataset_id>`), so a new publication is visible there within a minute.
+It removes the file path's last D1 statement for a `latest` request; a pinned version reads no D1 at all, so it needs no entry, and the per-path answer cache (ADR 0150) is unchanged.
+A warm file request, pinned or `latest`, now reads no D1.
+
+## Consequences
+
+- The normal case after a flip is seconds: the purge takes the entry out of every data center.
+  The 7-day TTL bounds exposure only when a purge is lost; a lost purge leaves the dataset's files downloadable for up to 7 days, which is why a failed purge is surfaced as a failure and recorded, never logged and dropped.
+  The Cache API may evict a cold entry earlier, which only costs a D1 read.
+- A request that read `public` just before a flip could write its entry after the purge; its write is started within the same request, while the purge follows the D1 write by at least the purge API's round trip, so the window is the gap between one request's D1 read and its own cache write.
+  An entry written there lives until the TTL.
+- A write to `datasets.visibility` made outside the Worker (a hand-run `wrangler d1 execute`, a migration) purges nothing; whoever runs it purges the key by URL.
+- The purge needs `CLOUDFLARE_API_TOKEN` (Zone.Cache Purge) and `CLOUDFLARE_ZONE_ID` for the data host's zone in every environment with a cache; without them every transition away from public reports a failed purge.
+- A Cloudflare API that does not answer holds an unpublish or a withdrawal for up to about 16 seconds (three 5-second attempts and the backoff).
+- A test that flips a row private directly in D1 now sees the dataset served until the key is purged; the route suites purge the key the way Cloudflare does before asserting a refusal.
+
+## Alternatives considered
+
+- **Throttle instead** (a Rate Limiting binding keyed on client IP and dataset answering 429, or a WAF rule): rejected by the owner on 2026-12-10; it caps the readers it protects and leaves D1 on the hot path.
+- **Per-dataset visibility in a Durable Object:** keeps the next-request refusal, but adds a new binding and a cross-colo hop to every request to protect a guarantee no client could observe, given the presigned URLs and `max-age=300` it already hands out.
+- **A short TTL with no purge (60 s, as #2975 first proposed):** removes far less load from the long-tail datasets and still needs D1 every minute per data center.
+- **Cache private answers too:** a dataset made public would stay unreadable until the TTL, and a deleted id's absence would be cached; refusals stay on D1.
+
+## Receipts
+
+- `backend/src/services/public-gate.ts` (`loadPublicGate`, `resolveVersionCached`, `purgePublicGate`, `PUBLIC_GATE_TTL_SECONDS`, `LATEST_ALIAS_TTL_SECONDS`), `backend/src/routes/data.ts`, `backend/src/services/visibility.ts`, `backend/src/services/deletion.ts`, `backend/src/routes/admin/datasets-lifecycle.ts`, `backend/src/middleware/server-errors.ts` (`gate-purge-failed`, the amendment of 2026-12-10 to the ADR "Production logs are sampled at 0.2, and every server failure is recorded unsampled in Analytics Engine", 0151).
+- Tests: `backend/test/public-gate-write-paths.test.ts`, `backend/test/data-route-d1-counts.test.ts`, `backend/test/unpublish.test.ts` ("the data plane's cached public answer is purged by the unpublish"), `backend/test/review-auto-require-paths.test.ts`, and the gate tests in `data-route-manifest-stream.test.ts`, `data-route-path-answer-cache.test.ts` and `git-file-broker.test.ts`.
+- Issue #2975 (the production reading and the owner decisions of 2026-12-09 and 2026-12-10); PR #3012 (0.10.74, one statement per file request).

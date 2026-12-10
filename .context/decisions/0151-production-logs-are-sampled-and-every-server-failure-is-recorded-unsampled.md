@@ -116,3 +116,11 @@ Read-only IAM checks confirmed `s3:ListBucket` on the production and dev Worker 
 A signed 404 is absence.
 A 403 that survives the signed manifest retry or refuses the stored file list HEAD answers 503 and records `s3-manifest-unavailable` under the existing manifest cap.
 The summary, records, page bundle and archive read refusals answer 503 under the ordinary response cap.
+
+## Amendment 2026-12-10 (#2975, ADR 0173): a failed purge of the data plane's gate is recorded
+
+The ADR "The data plane's public gate answer is cached, and purged when a dataset stops being public" (0173) keeps a public gate answer for 7 days, so a purge that fails after a dataset went private has to be findable.
+
+- **Reason.** `gate-purge-failed` joins the vocabulary: every attempt of `purgePublicGate` (`backend/src/services/public-gate.ts`) failed, or the purge is not configured where a Cache API exists.
+- **Not from a response.** It is the first reason written by the operation itself rather than by `recordServerErrors`: one point with kind `api`, an empty method, ray and colo, blob3 `gate-purge:<cause>` (`private`, `delete` or `e2e-reset`), the dataset id in the index and blob6, and status 500, whatever status the operation's own response carries (207 for unpublish, withdraw and delete).
+- **Cap.** Counted under the 120-point response cap; the worst case is unchanged.
