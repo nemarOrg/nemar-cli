@@ -45,6 +45,8 @@ let fx: LifecycleFixture;
 let configDir: string;
 /** Requests the server saw (the `/notices` call of the CLI is not counted). */
 let seen: string[] = [];
+/** The body of the last sync the server saw. */
+let lastSyncBody: unknown = null;
 /** What the Worker's environment is for a request: the store bound, unless a test says. */
 let workerEnv: Partial<Bindings> = {};
 
@@ -54,6 +56,9 @@ const server = Bun.serve({
     const url = new URL(req.url);
     if (url.pathname === "/notices") return Response.json({ notices: [] });
     seen.push(`${req.method} ${url.pathname}${url.search}`);
+    if (url.pathname.endsWith("/derivatives/sync")) {
+      lastSyncBody = JSON.parse((await req.clone().text()) || "{}");
+    }
     return handle(
       req,
       fx.env({
@@ -424,6 +429,26 @@ describe("sync", () => {
     const json = await runCli("owner", ["sync", "--json"]);
     expect(json.exitCode).toBe(0);
     expect(JSON.parse(json.stdout)).toMatchObject({ ok: true, examined: 0, copied: 0 });
+    // The direct store's counts (card D2) are printed too.
+    expect(r.stdout).toContain("direct: verified 0, awaiting addresses 0");
+  });
+
+  test("--dataset is repeatable and is sent as the body's datasets, each once (card D2 decision 12)", async () => {
+    seen = [];
+    const r = await runCli("admin", [
+      "sync",
+      "--dataset",
+      "nm000104",
+      "--dataset",
+      "nm000105",
+      "--dataset",
+      "nm000104",
+    ]);
+    expect(r.exitCode).toBe(0);
+    expect(seen).toEqual(["POST /admin/compute/derivatives/sync"]);
+    expect(lastSyncBody).toEqual({ datasets: ["nm000104", "nm000105"] });
+    const help = await runCli("admin", ["sync", "--help"]);
+    expect(help.stdout).toContain("--dataset <id>");
   });
 });
 
@@ -440,6 +465,14 @@ describe("arguments and keys", () => {
       ["sync", "--max-objects", "0"],
       ["sync", "--max-objects", "151"],
       ["sync", "--max-objects", "201"],
+      ["sync", "--dataset", "nope"],
+      [
+        "sync",
+        ...Array.from({ length: 51 }, (_, i) => [
+          "--dataset",
+          `nm0${String(i).padStart(5, "0")}`,
+        ]).flat(),
+      ],
     ]) {
       const r = await runCli("admin", args);
       expect(r.exitCode, args.join(" ")).toBe(1);

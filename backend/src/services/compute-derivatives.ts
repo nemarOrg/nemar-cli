@@ -1732,7 +1732,7 @@ async function dropLateObject(
 
 /**
  * `derivative.json`: what the derivative is, so it never stands without saying what it was made from. It names
- * where its files are (`location`: the public prefix of a row stored direct, else its `d/<key>/`), the source
+ * where its files are (`location`: the public prefix of a row stored direct, else its row location), the source
  * dataset's license and tier, and an `Attribution` sentence (card D2 decision 11). `product` is the job's, for a
  * row stored direct (its record is read from the public bucket).
  */
