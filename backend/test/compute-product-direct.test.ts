@@ -688,6 +688,19 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect([past.created, past.awaiting_addresses]).toEqual([1, 0]);
   });
 
+  test("(b'') a stamp already skipped is not counted as awaiting its addresses, whatever its product_signed_until", async () => {
+    const env = envOf();
+    const { job } = await runJob(env, { wait: true });
+    expect((await sync(env)).awaiting_addresses).toBe(1);
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET derivative_skip = 'recording_subset', derivative_skip_at = datetime('now') WHERE id = ?1",
+      job.stampId,
+    );
+    const r = await sync(env);
+    expect([r.awaiting_addresses, r.created, r.examined]).toEqual([0, 0, 0]);
+  });
+
   test("(b') an object the manifest does not name, in the public folder or the records prefix, fails the first pass upload_mismatch", async () => {
     const env = envOf();
     for (const where of ["public", "records"] as const) {
