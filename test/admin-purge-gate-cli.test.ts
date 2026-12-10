@@ -24,6 +24,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
+import { __setGateRepurgeDelayForTests } from "../backend/src/services/public-gate";
 import { type CliResult, startPublishCli } from "./helpers/admin-publish-cli";
 import { type RecordedRequest, startIsolatedCli } from "./helpers/isolated-cli";
 
@@ -34,6 +35,13 @@ const ID = "nm000732";
 const KEY_URL = `https://data.nemar.org/__nemar-internal/public-gate/v1/${ID}`;
 
 const output = (r: CliResult) => `${r.stdout}\n${r.stderr}`;
+
+/** The JSON document a `--json` run printed, after any warning or confirmation text before it. */
+// biome-ignore lint/suspicious/noExplicitAny: a printed document is read field by field
+function jsonOf(stdout: string): any {
+  const start = stdout.search(/^[[{]$/m);
+  return JSON.parse(stdout.slice(start));
+}
 
 describe("nemar admin dataset purge-gate", () => {
   const h = startPublishCli();
@@ -56,6 +64,7 @@ describe("nemar admin dataset purge-gate", () => {
 
   afterAll(() => {
     (globalThis as { NEMAR_CLOUDFLARE_API_URL?: string }).NEMAR_CLOUDFLARE_API_URL = undefined;
+    __setGateRepurgeDelayForTests();
     cloudflare.stop(true);
     h.stop();
   });
@@ -66,13 +75,15 @@ describe("nemar admin dataset purge-gate", () => {
     h.setEnv({ CLOUDFLARE_CACHE_PURGE_TOKEN: "test-purge-token", CLOUDFLARE_ZONE_ID: "zone123" });
     purgeBodies.length = 0;
     purgeStatus = 200;
+    // The backend's delayed second purge (ADR 0173) runs at once here, inside the request's waitUntil.
+    __setGateRepurgeDelayForTests(0);
   });
 
-  test("purges the dataset's gate key and exits 0", async () => {
+  test("purges the dataset's gate key, then again as the delayed second purge, and exits 0", async () => {
     const r = await h.cli(["admin", "dataset", "purge-gate", ID]);
     expect(r.exitCode).toBe(0);
     expect(output(r)).toContain(`Purged ${KEY_URL}`);
-    expect(purgeBodies).toEqual([{ files: [KEY_URL] }]);
+    expect(purgeBodies).toEqual([{ files: [KEY_URL] }, { files: [KEY_URL] }]);
   });
 
   test("--json prints the Worker's answer", async () => {
@@ -151,6 +162,40 @@ describe("a lifecycle command whose gate purge failed exits 1", () => {
     expect(cli.requests.map((q) => q.path)).toEqual(["/admin/datasets/nm000999/unpublish"]);
     expect(r.exitCode).toBe(1);
     expect(r.stdout).toContain("nemar admin dataset purge-gate nm000999");
+  });
+
+  test("withdraw --json still exits 1 when the purge failed (review of #3035)", async () => {
+    const r = await cli.run([
+      "admin",
+      "dataset",
+      "withdraw",
+      "nm000999",
+      "--force",
+      "--reason",
+      "broken",
+      "--apply",
+      "--yes",
+      "--json",
+    ]);
+    expect(cli.requests.map((q) => q.path)).toEqual(["/admin/datasets/nm000999/withdraw"]);
+    expect(r.exitCode).toBe(1);
+    expect(jsonOf(r.stdout)[0].result.gate_purge_error).toContain("purge-gate nm000999");
+  });
+
+  test("unpublish --json still exits 1 when the purge failed", async () => {
+    const r = await cli.run([
+      "admin",
+      "dataset",
+      "unpublish",
+      "nm000999",
+      "--reason",
+      "authors request",
+      "--apply",
+      "--yes",
+      "--json",
+    ]);
+    expect(r.exitCode).toBe(1);
+    expect(jsonOf(r.stdout).gate_purge_error).toContain("purge-gate nm000999");
   });
 
   test("withdraw prints the purge failure and exits 1", async () => {

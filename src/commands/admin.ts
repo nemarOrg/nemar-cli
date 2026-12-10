@@ -4010,6 +4010,14 @@ addApplyOption(
         }
       }
 
+      // A withdrawal whose data-plane purge failed stands, but the dataset may still be served
+      // (ADR 0173): exit 1, with or without --json.
+      if (
+        results.some((r) => r.result && "gate_purge_error" in r.result && r.result.gate_purge_error)
+      ) {
+        process.exitCode = 1;
+      }
+
       if (options.json) {
         console.log(JSON.stringify(results, null, 2));
         return;
@@ -4018,12 +4026,6 @@ addApplyOption(
       console.log();
       for (const r of results) {
         printTransitionResult(tag, r.dataset_id, r.result, r.error);
-      }
-      // A withdrawal whose data-plane purge failed stands, but the dataset may still be served (ADR 0173).
-      if (
-        results.some((r) => r.result && "gate_purge_error" in r.result && r.result.gate_purge_error)
-      ) {
-        process.exitCode = 1;
       }
     },
   );
