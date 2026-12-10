@@ -15,6 +15,8 @@ Where this text, that module and a vector disagree, one of them is wrong and the
 
 Refined by [ADR 0148](0148-a-recipe-may-start-from-a-stored-derivative-of-the-same-dataset-version.md) (2026-12-01), a pointer only, with no text below changed: the dispatcher becomes a second reader of this store, through the Worker's binding, when it copies the one file a recipe declares from a `stored` parent derivative into the records bucket; still no address into the derivatives bucket is ever signed; the stamp and the derivative row gain a nullable `parent_key`, and `derivative.json` gains `DerivedFrom`; no key changes.
 
+Partially superseded by [ADR 0175](0175-a-pipeline-product-is-uploaded-once-into-a-public-store-beside-its-datasets-zarr-copy.md) (proposed, 2026-12-10), for a product uploaded directly: it lives in the public S3 bucket `nemar` under `{dataset}/nemar-derivatives/{folder}/`, so decision 1's location and the amendment of 2026-11-17's "no address into the derivatives bucket is ever signed" hold for this R2 bucket only; the key and every other decision stand.
+
 ## Context
 
 A finished pipeline job's outputs sit in the results bucket, which expires them after 30 days by default (ADR 0118 decision 7).
@@ -30,6 +32,7 @@ The owner decided on 2026-11-14 that derivatives live in a keyed store with thre
 1. **Derivatives live in a private Cloudflare object store (R2) bucket of their own.**
    Objects are `d/`, the key, and the product's relative paths, and are immutable once stored.
    They are never written into the serving copy, never committed into the dataset repository, and never kept in the results bucket, because each of those has a different purpose and, for the results bucket, a lifetime that would delete a kept derivative.
+   A product uploaded directly under [ADR 0175](0175-a-pipeline-product-is-uploaded-once-into-a-public-store-beside-its-datasets-zarr-copy.md) lives instead at `{dataset}/nemar-derivatives/{folder}/` in the public S3 bucket `nemar`, its private runner file (from the signals release) in the records bucket, and this bucket keeps only legacy `d/` rows and rows copied from the results bucket.
 2. **The derivative key is the Secure Hash Algorithm 256 (SHA-256) of `nemar.derivative-key.v1` and eight lines.**
    The lines are `dataset`, `version`, `recipe`, `recipe_version`, `engine`, `input`, `profile` and `input_digest`, in that order, each `name`, a space, the value and a line feed (LF).
    The values are full-string matches, so a Python consumer must use `re.fullmatch` (its `$` also matches before a trailing LF): dataset `^[a-z]{2}[0-9]{6}$`; version and recipe version `^[0-9A-Za-z._+-]{1,64}$`; recipe `^[a-z0-9-]{1,64}$`; engine `^[0-9A-Za-z._+@-]{1,64}$`.
@@ -163,6 +166,7 @@ The copy from the results bucket is signed with the environment's existing compu
 Reusing the pair has a cost: the token is Object Read & Write with no prefix scoping, so the pair that signs every records and results address can also overwrite or delete any derivative, a `published` one included; no lock or lifecycle rule protects a derivative, only the store's code and the pair staying in the Worker, Infisical and the owner's own commands, so a leak or a rotation of that pair is a derivatives event as well.
 Binding a bucket turns on no compute, though it starts the store's daily production pass, which reads no switch: that pass keys only a succeeded pipeline stamp, which only a job dispatched while `COMPUTE_ENABLED` is on can produce.
 The amendment of 2026-12-10 changes the last clause: that pass, and the storing tick, key and copy only when `COMPUTE_DERIVATIVES_CRON` is exactly "1".
+[ADR 0175](0175-a-pipeline-product-is-uploaded-once-into-a-public-store-beside-its-datasets-zarr-copy.md) decision 3 signs one-hour PUT addresses of a direct job's own product files into the store's two prefixes (`{dataset}/nemar-derivatives/` in S3 and `derivative-records/` in the records bucket), so "no address into the derivatives bucket is ever signed" now holds for this R2 bucket only, and no read address into either prefix is signed.
 
 ## Amendment 2026-12-04 (nemar-cli #2861): a Zarr run that left stores unread is keyed by `nemar.input-digest.v3` and marked partial
 
