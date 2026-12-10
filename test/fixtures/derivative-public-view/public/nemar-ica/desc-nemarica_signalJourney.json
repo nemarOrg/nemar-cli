@@ -69,7 +69,14 @@
       "ica_run": {
         "device_requested": "cpu",
         "engine": "pamica-torch",
-        "max_iter": 5
+        "max_iter": 5,
+        "parallel": {
+          "context_mib": 494,
+          "k": 5,
+          "r_bound": null,
+          "r_mib": null,
+          "requested": "auto"
+        }
       },
       "ignored_datatypes": {},
       "image": {
@@ -120,8 +127,7 @@
           7.48,
           55.0,
           0.023719,
-          null,
-          "e52d3f9d5b8abdaaf42ae08d15f89f93eaa4f13cbc949c4c9354b46e91f80af3"
+          null
         ]
       ],
       "recordings_table": {
@@ -154,14 +160,13 @@
           "line_db_before",
           "pct_brain_components",
           "mir_nats",
-          "skipped_steps",
-          "record_content_sha256"
+          "skipped_steps"
         ],
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "ae8bf90f0a149fe4f31f6a408e77cc6cad348830c86aa1cebdaab466075f5b6f",
-        "size": 719
+        "sha256": "868942ce2d2775e176dd19e0b06c4275afaba44090d4e8edfe2f09e8f28f5e4d",
+        "size": 632
       },
       "report": {
         "discovered_count": 1,

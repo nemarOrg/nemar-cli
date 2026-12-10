@@ -1172,8 +1172,8 @@
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_ica.json",
           "role": "ica.json",
-          "sha256": "1a9b57f01d6220cf70c53e10c4533d5bcf3effa86b9c350476fc625d4b0ec56a",
-          "size": 10227
+          "sha256": "9f8de57d91d5e1b78f2a087f28ca1ca3fe3b87167c19a086d478ff8dac2adedc",
+          "size": 10051
         },
         {
           "columnLabels": [
