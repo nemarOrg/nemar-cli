@@ -2850,9 +2850,10 @@ describe("what the world does while a copy is in flight", () => {
     ).toBe(0);
     // A stamp with no row of its own is remembered, once: its first word stands.
     const other = await zarrJob();
-    expect((await sql(env, SKIP_STAMP_SQL, other.stampId, "key_invalid", null)).meta.changes).toBe(
-      1,
-    );
+    // Any change: D1 counts the old skip row a mirror trigger writes too (ADR 0177 decision 4).
+    expect(
+      (await sql(env, SKIP_STAMP_SQL, other.stampId, "key_invalid", null)).meta.changes,
+    ).toBeGreaterThan(0);
     expect(
       (await sql(env, SKIP_STAMP_SQL, other.stampId, "duplicate_key", made.stampId)).meta.changes,
     ).toBe(0);

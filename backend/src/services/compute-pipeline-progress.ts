@@ -1077,5 +1077,6 @@ async function resolveStored(db: D1Database, p: StoredPending): Promise<boolean>
       .prepare(STORED_RESOLVE_SQL)
       .bind(p.stamp_id, stored.passed, stored.failed, stored.skipped, writeId),
   ]);
-  return (done[1]?.meta?.changes ?? 0) === 1;
+  // Any change, as `gateWon` reads one: right whether or not a count includes rows a trigger wrote.
+  return (done[1]?.meta?.changes ?? 0) > 0;
 }

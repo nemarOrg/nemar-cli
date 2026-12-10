@@ -258,6 +258,16 @@ function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
   });
 }
 
+/**
+ * A gate's count when the gate won and a mirror trigger wrote the other side: D1, which production runs, counts the
+ * trigger's row too, so it is 2 there; bun:sqlite counts it or not by Bun version (1.4.3 does, 1.4.5 does not), so
+ * there it is only above 0. Why the code reads a gate as won on any change (`gateWon`, ADR 0177 decision 4).
+ */
+function expectMirroredWin(e: Engine, changes: number): void {
+  if (e.name === "Miniflare D1") expect(changes).toBe(2);
+  else expect(changes).toBeGreaterThan(0);
+}
+
 /** An engine with 0197 applied, refusing loudly. */
 async function migrated(e: Engine): Promise<Engine> {
   expect(await e.migrate()).toBeNull();
@@ -625,9 +635,7 @@ describe("the deploy window: the old Worker and the new one side by side", () =>
       // A report: the run row is made and the stamp takes it in the same statement. D1 counts the stamp the
       // trigger writes, so the old Worker, which reads its gate as won only on exactly 1, reads this won report as
       // refused (`too_soon`); nothing it stored is lost (ADR 0177 decision 4).
-      expect(await e.changes(OLD_GATE_TAPIS, id, JOB(1), "import", WRITE("a"))).toBe(
-        e.name === "Miniflare D1" ? 2 : 1,
-      );
+      expectMirroredWin(e, await e.changes(OLD_GATE_TAPIS, id, JOB(1), "import", WRITE("a")));
       await expectRunEqual(e, id);
       expect(await merged(e, id)).toMatchObject({
         reports: 1,
@@ -652,7 +660,8 @@ describe("the deploy window: the old Worker and the new one side by side", () =>
       await e.run("UPDATE compute_pipeline_stamps SET state = 'succeeded' WHERE id = ?1", id);
       await e.run("UPDATE compute_pipeline_stamps SET updated_at = ?1 WHERE id = ?2", UPDATED, id);
       // The same count: the old Worker undercounts this reconciliation as lost (ADR 0177 decision 4).
-      expect(
+      expectMirroredWin(
+        e,
         await e.changes(
           OLD_RECONCILE_GATE,
           id,
@@ -664,7 +673,7 @@ describe("the deploy window: the old Worker and the new one side by side", () =>
           DECLARED,
           LINK,
         ),
-      ).toBe(e.name === "Miniflare D1" ? 2 : 1);
+      );
       expect(
         await e.changes(OLD_QUALITY, id, "nm000104", "nemar-floor", ENTRY, SHA("d"), WRITE("c")),
       ).toBeGreaterThan(0);
@@ -708,10 +717,11 @@ describe("the deploy window: the old Worker and the new one side by side", () =>
       const e = await migrated(pre);
       await job(e, JOB(1));
       const id = await stamp(e, { dataset_id: "nm000104", state: "dispatched", job_id: JOB(1) });
-      // D1 counts the run row the trigger writes as well as the stamp (bun:sqlite counts the statement's own row),
-      // which is why the code reads a gate as won on any change (`gateWon`), never on exactly 1.
-      expect(await e.changes(progressGateSql("tapis"), id, JOB(1), "import", WRITE("a"))).toBe(
-        e.name === "Miniflare D1" ? 2 : 1,
+      // D1 counts the run row the trigger writes as well as the stamp (bun:sqlite does by Bun version), which is
+      // why the code reads a gate as won on any change (`gateWon`), never on exactly 1.
+      expectMirroredWin(
+        e,
+        await e.changes(progressGateSql("tapis"), id, JOB(1), "import", WRITE("a")),
       );
       expect(await runRowOf(e, id)).toMatchObject({
         job_id: JOB(1),

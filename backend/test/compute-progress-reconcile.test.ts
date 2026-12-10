@@ -826,7 +826,8 @@ describe("the gates", () => {
       env.DB.prepare(RECONCILE_GATE_SQL)
         .bind(d.stampId, d.jobId, writeId, "table_missing", 0, null, null)
         .run();
-    expect((await gate("1".repeat(32))).meta.changes).toBe(1);
+    // Any change: D1 counts the old run row a mirror trigger writes too (ADR 0177 decision 4).
+    expect((await gate("1".repeat(32))).meta.changes).toBeGreaterThan(0);
     expect((await gate("2".repeat(32))).meta.changes).toBe(0);
     const stale = await env.DB.prepare(RECONCILE_ROW_SQL)
       .bind(d.stampId, "import", 1, 0, 0, 1, "[]", null, null, null, null, 1, 0, "2".repeat(32))
