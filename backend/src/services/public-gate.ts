@@ -235,6 +235,82 @@ export type GatePurgeOutcome =
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * How long after a successful purge the same key is purged once more. A request that read `public`
+ * from D1 just before the flip can still write its entry after the first purge landed; a second
+ * purge this much later removes that entry too (review of #3035, ADR 0173).
+ */
+export const GATE_REPURGE_DELAY_MS = 20_000;
+
+let repurgeDelayMs = GATE_REPURGE_DELAY_MS;
+
+/** Replaces the second purge's delay (a test's, so none waits 20 s), or restores it with no argument. */
+export function __setGateRepurgeDelayForTests(ms?: number): void {
+  repurgeDelayMs = ms ?? GATE_REPURGE_DELAY_MS;
+}
+
+/**
+ * The request's `waitUntil` from a Hono context, or undefined where there is no execution context
+ * (Hono throws on `c.executionCtx` then, which is what `app.request` without one gives a test).
+ */
+export function deferFromContext(c: { readonly executionCtx: ExecutionContext }):
+  | GateDefer
+  | undefined {
+  try {
+    const ctx = c.executionCtx;
+    return (work) => ctx.waitUntil(work);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Up to {@link GATE_PURGE_ATTEMPTS} purges of `key`, with the doubling backoff between them. */
+async function attemptPurge(
+  env: Bindings,
+  datasetId: string,
+  key: string,
+): Promise<GatePurgeOutcome> {
+  let error = "no attempt made";
+  let outcome: GatePurgeOutcome = { status: "failed", attempts: 0, error, key, datasetId };
+  for (let attempt = 1; attempt <= GATE_PURGE_ATTEMPTS; attempt++) {
+    try {
+      const result = await purgeCacheUrls(env, [key]);
+      if (result.ok && result.submitted === 1) return { status: "purged", attempts: attempt };
+      error = result.detail ?? `purge accepted ${result.submitted} of 1 URL`;
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    outcome = { status: "failed", attempts: attempt, error, key, datasetId };
+    if (attempt < GATE_PURGE_ATTEMPTS) await sleep(GATE_PURGE_BACKOFF_MS * 2 ** (attempt - 1));
+  }
+  return outcome;
+}
+
+/** The fixed log line and, unless the caller records it itself, the one error point of a failure. */
+function reportFailure(
+  env: Bindings,
+  outcome: Extract<GatePurgeOutcome, { status: "failed" }>,
+  cause: GatePurgeCause,
+  which: "first" | "second",
+  record: boolean,
+): void {
+  const word = which === "first" ? "purge_failed" : "second_purge_failed";
+  console.error(
+    `[gate] ${word} dataset=${outcome.datasetId} cause=${cause} attempts=${outcome.attempts}: ${outcome.error}`,
+  );
+  if (!record) return;
+  recordFailure(env, {
+    kind: "api",
+    method: "",
+    path: which === "first" ? `gate-purge:${cause}` : `gate-purge:${cause}:second`,
+    ray: "",
+    colo: "",
+    datasetId: outcome.datasetId,
+    reason: "gate-purge-failed",
+    status: 500,
+  });
+}
+
+/**
  * Purge the dataset's public gate key, after the D1 write that took it away from public. Never throws.
  *
  * Unconfigured (`CLOUDFLARE_CACHE_PURGE_TOKEN` or `CLOUDFLARE_ZONE_ID` unset) is a failure wherever
@@ -243,12 +319,17 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  *
  * A failure is written to the error record here, unless `opts.record` is false: the operator's
  * re-purge route answers a failure with a 502 that the entry point records itself, once.
+ *
+ * After a successful purge, the same key is purged again {@link GATE_REPURGE_DELAY_MS} later, handed
+ * to `opts.defer` (the request's `waitUntil`); a failure of that second purge is logged and always
+ * recorded. Without `opts.defer` there is no execution context to outlive the response, and the
+ * second purge is skipped with a log line rather than holding the caller for 20 seconds.
  */
 export async function purgePublicGate(
   env: Bindings,
   datasetId: string,
   cause: GatePurgeCause,
-  opts: { record?: boolean } = {},
+  opts: { record?: boolean; defer?: GateDefer } = {},
 ): Promise<GatePurgeOutcome> {
   const key = publicGateKey(env, datasetId);
   let outcome: GatePurgeOutcome;
@@ -264,40 +345,24 @@ export async function purgePublicGate(
         }
       : { status: "skipped", reason: "no-edge-cache" };
   } else {
-    let error = "no attempt made";
-    let attempts = 0;
-    outcome = { status: "failed", attempts, error, key, datasetId };
-    for (let attempt = 1; attempt <= GATE_PURGE_ATTEMPTS; attempt++) {
-      attempts = attempt;
-      try {
-        const result = await purgeCacheUrls(env, [key]);
-        if (result.ok && result.submitted === 1) {
-          outcome = { status: "purged", attempts };
-          break;
-        }
-        error = result.detail ?? `purge accepted ${result.submitted} of 1 URL`;
-      } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
-      }
-      outcome = { status: "failed", attempts, error, key, datasetId };
-      if (attempt < GATE_PURGE_ATTEMPTS) await sleep(GATE_PURGE_BACKOFF_MS * 2 ** (attempt - 1));
-    }
+    outcome = await attemptPurge(env, datasetId, key);
   }
-  if (outcome.status === "failed") {
-    console.error(
-      `[gate] purge_failed dataset=${datasetId} cause=${cause} attempts=${outcome.attempts}: ${outcome.error}`,
-    );
-    if (opts.record !== false)
-      recordFailure(env, {
-        kind: "api",
-        method: "",
-        path: `gate-purge:${cause}`,
-        ray: "",
-        colo: "",
-        datasetId,
-        reason: "gate-purge-failed",
-        status: 500,
-      });
+  if (outcome.status === "failed")
+    reportFailure(env, outcome, cause, "first", opts.record !== false);
+  if (outcome.status === "purged") {
+    if (opts.defer) {
+      opts.defer(
+        (async () => {
+          await sleep(repurgeDelayMs);
+          const second = await attemptPurge(env, datasetId, key);
+          if (second.status === "failed") reportFailure(env, second, cause, "second", true);
+        })(),
+      );
+    } else {
+      console.warn(
+        `[gate] second_purge_skipped dataset=${datasetId} cause=${cause}: no execution context`,
+      );
+    }
   }
   return outcome;
 }

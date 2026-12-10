@@ -54,7 +54,11 @@ import { verifyDatasetVersionS3 } from "../../services/import-integrity";
 import type { LlmUsageTotals } from "../../services/llm-enrich";
 import { generateManifest } from "../../services/manifest";
 import { buildCoverageReport } from "../../services/manifest-coverage";
-import { type GatePurgeOutcome, purgePublicGate } from "../../services/public-gate";
+import {
+  type GatePurgeOutcome,
+  deferFromContext,
+  purgePublicGate,
+} from "../../services/public-gate";
 import {
   RECORDING_STATS_SWEEP_RESET_SQL,
   runRecordingStatsSweep,
@@ -1587,7 +1591,11 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     }
     // The fixture may have been published by the run before this one: drop the data plane's cached
     // public answer now that the row is private (ADR 0173). A failure is retried and recorded inside.
-    if (steps.d1_cleaned) steps.gate_purge = await purgePublicGate(c.env, datasetId, "e2e-reset");
+    if (steps.d1_cleaned) {
+      steps.gate_purge = await purgePublicGate(c.env, datasetId, "e2e-reset", {
+        defer: deferFromContext(c),
+      });
+    }
 
     const githubRepo = `nemarDatasets/${datasetId}`;
     const allOk =
@@ -1712,6 +1720,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     let result: Awaited<ReturnType<typeof deleteDatasetCascade>>;
     try {
       result = await deleteDatasetCascade(db, c.env, datasetId, {
+        defer: deferFromContext(c),
         bypassGovernance: force,
       });
     } catch (err) {
@@ -1788,7 +1797,9 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
           continue;
         }
 
-        const result = await deleteDatasetCascade(db, c.env, datasetId);
+        const result = await deleteDatasetCascade(db, c.env, datasetId, {
+          defer: deferFromContext(c),
+        });
         results.push({
           dataset_id: datasetId,
           deleted: result.deleted,

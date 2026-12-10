@@ -51,7 +51,7 @@ import type { Bindings } from "../types/bindings.js";
 import { resolveEzidAuth } from "./doi.js";
 import { resolveDatasetLandingBase } from "./environment.js";
 import { conceptEzidIdentifier, ensureDoiScheme, makePublic, makeUnavailable } from "./ezid.js";
-import { gatePurgeError } from "./public-gate.js";
+import { type GateDefer, gatePurgeError } from "./public-gate.js";
 import { applyDatasetVisibility } from "./visibility.js";
 import type { VisibilityTransitionResult } from "./visibility.js";
 
@@ -116,6 +116,8 @@ export type DatasetTransitionResult =
 
 interface TransitionOptions {
   dryRun?: boolean;
+  /** The request's `waitUntil`, for the gate purge's delayed second attempt (ADR 0173). */
+  defer?: GateDefer;
   /** Acting admin user id for the audit-log row; null for system-initiated calls. */
   actorUserId?: number | null;
 }
@@ -409,7 +411,9 @@ export async function withdrawDataset(
     };
   }
 
-  const visibilityResult = await applyDatasetVisibility(env, datasetId, "private");
+  const visibilityResult = await applyDatasetVisibility(env, datasetId, "private", {
+    defer: opts.defer,
+  });
   if (!visibilityResult.ok) {
     return {
       dataset_id: datasetId,

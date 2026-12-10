@@ -35,6 +35,7 @@
 
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { deferFromContext } from "../../services/public-gate";
 import type { DatasetTransitionResult } from "../../services/withdraw";
 import { restoreDataset, withdrawDataset } from "../../services/withdraw";
 import type { AdminRouter } from "./shared";
@@ -96,6 +97,7 @@ export function registerWithdrawRoutes(admin: AdminRouter): void {
     }
 
     const result = await withdrawDataset(c.env, datasetId, body.reason ?? "", {
+      defer: deferFromContext(c),
       dryRun,
       actorUserId: adminUser.id,
     });

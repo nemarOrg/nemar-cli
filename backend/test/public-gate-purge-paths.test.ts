@@ -1,0 +1,248 @@
+/**
+ * The cascade delete and the E2E fixture reset purge the data plane's cached public gate answer
+ * (ADR 0173), and a failed purge is reported, never a clean success (review of #3035).
+ *
+ * Real throughout: `deleteDatasetCascade` and the admin router's `POST /admin/datasets/:id/reset`
+ * behind its real auth, over bun:sqlite with every migration applied. Three stand-ins reached over
+ * the wire: GitHub (`NEMAR_GITHUB_API_URL`: a repository delete, create and collaborator grant
+ * succeed), the Cloudflare API (`NEMAR_CLOUDFLARE_API_URL`: records each purge, removes the URL
+ * from the shared in-memory Cache API double when it answers 200), and nothing else: every request
+ * for a host that is not loopback is refused and named, so the reset's S3 cleanup fails here (it is
+ * best effort and does not decide the reset's status) and nothing can reach AWS.
+ *
+ * CI TIER: unit-pure. A D1 in memory and loopback stand-ins; no process is spawned.
+ */
+
+import type { Database } from "bun:sqlite";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { Hono } from "hono";
+import { adminRoutes } from "../src/routes/admin";
+import { deleteDatasetCascade } from "../src/services/deletion";
+import { GATE_PURGE_ATTEMPTS, publicGateKey } from "../src/services/public-gate";
+import type { Bindings, Variables } from "../src/types/bindings";
+import { DrainingCache } from "./helpers/cache";
+import { freshDb, realD1 } from "./helpers/d1";
+import { logged } from "./helpers/logs";
+import { seedUser } from "./helpers/publication-review";
+
+const ADMIN_KEY = "gate-paths-admin-key-0123456789abcdef0123456789abcdef";
+const PUBLIC_ID = "nm000741";
+const PRIVATE_ID = "nm000742";
+const FIXTURE = "nm099999";
+
+// biome-ignore lint/suspicious/noExplicitAny: a response body is read field by field
+type Json = Record<string, any>;
+
+let db: Database;
+let cache: DrainingCache;
+let originalCaches: unknown;
+let github: ReturnType<typeof Bun.serve>;
+let cloudflare: ReturnType<typeof Bun.serve>;
+const purgeBodies: Array<{ files?: string[] }> = [];
+let purgeStatus = 200;
+const realFetch = globalThis.fetch;
+const refused: string[] = [];
+
+beforeAll(() => {
+  github = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (req.method === "DELETE" && /^\/repos\/nemarDatasets\/[^/]+$/.test(path)) {
+        return new Response(null, { status: 204 });
+      }
+      if (req.method === "POST" && path === "/orgs/nemarDatasets/repos") {
+        return Response.json(
+          { name: FIXTURE, full_name: `nemarDatasets/${FIXTURE}`, private: true },
+          { status: 201 },
+        );
+      }
+      if (req.method === "PUT" && /\/collaborators\//.test(path)) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response("not stood in", { status: 404 });
+    },
+  });
+  cloudflare = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const body = (await req.json()) as { files?: string[] };
+      purgeBodies.push(body);
+      if (purgeStatus === 200) for (const url of body.files ?? []) cache.store.delete(url);
+      return Response.json({ success: purgeStatus === 200 }, { status: purgeStatus });
+    },
+  });
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
+    `http://127.0.0.1:${github.port}`;
+  (globalThis as { NEMAR_CLOUDFLARE_API_URL?: string }).NEMAR_CLOUDFLARE_API_URL =
+    `http://127.0.0.1:${cloudflare.port}`;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return realFetch(input, init);
+    refused.push(url.hostname);
+    return Promise.reject(new Error(`this test file does not reach ${url.hostname}`));
+  }) as typeof fetch;
+  originalCaches = (globalThis as { caches?: unknown }).caches;
+});
+
+afterAll(() => {
+  globalThis.fetch = realFetch;
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
+  (globalThis as { NEMAR_CLOUDFLARE_API_URL?: string }).NEMAR_CLOUDFLARE_API_URL = undefined;
+  github.stop(true);
+  cloudflare.stop(true);
+});
+
+beforeEach(async () => {
+  db = freshDb();
+  const adminId = await seedUser(db, "gatepathsadmin", "admin", ADMIN_KEY);
+  db.run("UPDATE users SET github_username = 'gatepathsadmin' WHERE id = ?", [adminId]);
+  for (const [id, visibility] of [
+    [PUBLIC_ID, "public"],
+    [PRIVATE_ID, "private"],
+  ]) {
+    db.run(
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, is_sandbox, github_repo)
+       VALUES (?, ?, ?, 'active', ?, 0, ?)`,
+      [id, id, adminId, visibility, `nemarDatasets/${id}`],
+    );
+  }
+  cache = new DrainingCache();
+  (globalThis as { caches?: unknown }).caches = { default: cache };
+  purgeBodies.length = 0;
+  purgeStatus = 200;
+  refused.length = 0;
+});
+
+afterEach(() => {
+  (globalThis as { caches?: unknown }).caches = originalCaches;
+});
+
+function env(): Bindings {
+  return {
+    DB: realD1(db),
+    ENVIRONMENT: "production",
+    GITHUB_ADMIN_PAT: "ghp_gate_paths_test",
+    S3_BUCKET: "nemar-gate-paths-test",
+    AWS_REGION: "us-east-2",
+    AWS_ACCESS_KEY_ID: "AKIATESTONLYNOTREAL",
+    AWS_SECRET_ACCESS_KEY: "test-only-secret-not-real",
+    CLOUDFLARE_CACHE_PURGE_TOKEN: "test-purge-token",
+    CLOUDFLARE_ZONE_ID: "zone123",
+  } as Bindings;
+}
+
+/** A warm entry, as a public dataset's first data-plane request leaves one. */
+async function warm(id: string): Promise<string> {
+  const key = publicGateKey(env(), id);
+  await cache.put(
+    new Request(key),
+    new Response(JSON.stringify({ dataset_id: id, visibility: "public" }), {
+      headers: { "Cache-Control": "public, max-age=604800" },
+    }),
+  );
+  return key;
+}
+
+const gatePurges = () => purgeBodies.filter((b) => b.files);
+
+describe("the cascade delete purges the gate", () => {
+  test("a public row: purged by URL after the delete, and deleted", async () => {
+    const key = await warm(PUBLIC_ID);
+    const result = await deleteDatasetCascade(realD1(db), env(), PUBLIC_ID, { skipS3: true });
+    expect(result.steps.d1.success).toBe(true);
+    expect(result.steps.gatePurge).toEqual({ status: "purged", attempts: 1 });
+    expect(result.deleted).toBe(true);
+    expect(gatePurges()).toEqual([{ files: [key] }]);
+    expect(cache.store.has(key)).toBe(false);
+  });
+
+  test("a failed purge reports deleted: false with the retry in a warning", async () => {
+    await warm(PUBLIC_ID);
+    purgeStatus = 500;
+    let result: Awaited<ReturnType<typeof deleteDatasetCascade>> | undefined;
+    await logged(async () => {
+      result = await deleteDatasetCascade(realD1(db), env(), PUBLIC_ID, { skipS3: true });
+    });
+    expect(result?.steps.d1.success).toBe(true);
+    expect(result?.steps.gatePurge).toMatchObject({
+      status: "failed",
+      attempts: GATE_PURGE_ATTEMPTS,
+    });
+    expect(result?.deleted).toBe(false);
+    expect(result?.warnings.some((w) => w.includes(`purge-gate ${PUBLIC_ID}`))).toBe(true);
+  });
+
+  test("a retried delete of a row already gone purges again, and only then reports deleted (MUTATION: skip the purge for an absent row)", async () => {
+    // The import rollback's retry (review of #3035): the first attempt deleted the row and lost
+    // the purge; the second finds no row. It must not record `not-public` and report done.
+    const key = await warm(PUBLIC_ID);
+    purgeStatus = 500;
+    await logged(async () => {
+      const first = await deleteDatasetCascade(realD1(db), env(), PUBLIC_ID, { skipS3: true });
+      expect(first.deleted).toBe(false);
+    });
+    expect(db.query("SELECT 1 FROM datasets WHERE dataset_id = ?").get(PUBLIC_ID)).toBeNull();
+    expect(cache.store.has(key)).toBe(true);
+
+    purgeStatus = 200;
+    purgeBodies.length = 0;
+    const retry = await deleteDatasetCascade(realD1(db), env(), PUBLIC_ID, { skipS3: true });
+    expect(retry.steps.gatePurge).toEqual({ status: "purged", attempts: 1 });
+    expect(retry.deleted).toBe(true);
+    expect(gatePurges()).toEqual([{ files: [key] }]);
+    expect(cache.store.has(key)).toBe(false);
+  });
+
+  test("a row read as private is not purged", async () => {
+    const result = await deleteDatasetCascade(realD1(db), env(), PRIVATE_ID, { skipS3: true });
+    expect(result.steps.gatePurge).toEqual({ status: "skipped", reason: "not-public" });
+    expect(result.deleted).toBe(true);
+    expect(gatePurges()).toEqual([]);
+  });
+});
+
+describe("the E2E fixture reset purges the gate", () => {
+  const reset = async (): Promise<{ status: number; body: Json }> => {
+    const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+    app.route("/admin", adminRoutes);
+    const res = await app.request(
+      `/admin/datasets/${FIXTURE}/reset`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ADMIN_KEY}`, "X-CLI-Version": "99.0.0" },
+      },
+      env(),
+    );
+    return { status: res.status, body: (await res.json()) as Json };
+  };
+
+  test("a published fixture is reset private and its gate key purged: 200", async () => {
+    const key = await warm(FIXTURE);
+    let r = { status: 0, body: {} as Json };
+    await logged(async () => {
+      r = await reset();
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.steps.gate_purge).toEqual({ status: "purged", attempts: 1 });
+    expect(gatePurges()).toEqual([{ files: [key] }]);
+    // The S3 cleanup was refused here, as it must be in a test, and decides nothing.
+    expect(refused.every((host) => host.endsWith(".amazonaws.com"))).toBe(true);
+  });
+
+  test("a failed purge makes it a 207 partial reset", async () => {
+    await warm(FIXTURE);
+    purgeStatus = 500;
+    let r = { status: 0, body: {} as Json };
+    await logged(async () => {
+      r = await reset();
+    });
+    expect(r.status).toBe(207);
+    expect(r.body.message).toBe(`Dataset ${FIXTURE} partially reset`);
+    expect(r.body.steps.github_recreated).toBe(true);
+    expect(r.body.steps.d1_cleaned).toBe(true);
+    expect(r.body.steps.gate_purge).toMatchObject({ status: "failed" });
+  });
+});

@@ -12,7 +12,12 @@ import { isDevOwnedDatasetId, isValidDatasetId } from "./datasetId.js";
 import { isNonProductionEnv } from "./environment.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { deleteRepository } from "./github.js";
-import { type GatePurgeOutcome, gatePurgeError, purgePublicGate } from "./public-gate.js";
+import {
+  type GateDefer,
+  type GatePurgeOutcome,
+  gatePurgeError,
+  purgePublicGate,
+} from "./public-gate.js";
 import { type DeleteResult, deleteDatasetObjects, markDatasetPublic } from "./s3.js";
 import { alertIfPolicyFull } from "./storage-policy-alert.js";
 
@@ -30,7 +35,8 @@ export interface DeletionSteps {
   vectorize: { success: boolean; skipped?: boolean; error?: string };
   /**
    * The purge of the data plane's cached public gate answer (ADR 0173), after the row is gone. Skipped
-   * (`not-public`) for a row that was not public; absent when the D1 delete did not run to success.
+   * (`not-public`) only for a row read as not public; a row already absent is purged (a retry).
+   * Absent when the D1 delete did not run to success.
    */
   gatePurge?: GatePurgeOutcome;
 }
@@ -73,7 +79,12 @@ export async function deleteDatasetCascade(
   db: D1Database,
   env: Bindings,
   datasetId: string,
-  options: { skipS3?: boolean; bypassGovernance?: boolean } = {},
+  options: {
+    skipS3?: boolean;
+    bypassGovernance?: boolean;
+    /** The request's `waitUntil`, for the gate purge's delayed second attempt (ADR 0173). */
+    defer?: GateDefer;
+  } = {},
 ): Promise<DeletionResult> {
   if (!isValidDatasetId(datasetId)) {
     throw new Error(`Invalid dataset ID: "${datasetId}"`);
@@ -277,11 +288,14 @@ export async function deleteDatasetCascade(
 
   // Step 3b: the row is gone, so drop the data plane's cached public answer for it (ADR 0173). A
   // failed purge is retried and recorded inside, and the deletion is not reported as complete.
+  // Skipped only for a row this call read and saw was not public: a row that was ALREADY absent
+  // may be a retry of a deletion whose purge failed (an import rollback, review of #3035), so it
+  // is purged again rather than reported clean.
   if (steps.d1.success) {
     steps.gatePurge =
-      ownerRow?.visibility === "public"
-        ? await purgePublicGate(env, datasetId, "delete")
-        : { status: "skipped", reason: "not-public" };
+      ownerRow && ownerRow.visibility !== "public"
+        ? { status: "skipped", reason: "not-public" }
+        : await purgePublicGate(env, datasetId, "delete", { defer: options.defer });
     const purgeError = gatePurgeError(steps.gatePurge);
     if (purgeError) warnings.push(purgeError);
   }

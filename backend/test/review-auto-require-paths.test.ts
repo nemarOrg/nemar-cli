@@ -469,9 +469,10 @@ describe("the visibility service (public and private)", () => {
       const r = await flip("private");
       expect(r.status).toBe(200);
       expect(purges).toEqual([
-        { body: { tags: [`nemar-dq-${ID}`] }, rowAtPurge: "private" },
-        // ADR 0173: the data plane's cached public answer, by URL, on the data host.
+        // ADR 0173: the data plane's cached public answer first, by URL, on the data host: it is what
+        // still serves files (review of #3035).
         { body: { files: [publicGateKey(env(), ID)] }, rowAtPurge: "private" },
+        { body: { tags: [`nemar-dq-${ID}`] }, rowAtPurge: "private" },
       ]);
     });
 
@@ -490,8 +491,8 @@ describe("the visibility service (public and private)", () => {
         }
       });
       expect(rowOf(ID)).toMatchObject({ visibility: "private" });
-      // One quality-tag purge, then every attempt of the gate purge.
-      expect(purges).toHaveLength(1 + GATE_PURGE_ATTEMPTS);
+      // Every attempt of the gate purge, then one quality-tag purge.
+      expect(purges).toHaveLength(GATE_PURGE_ATTEMPTS + 1);
       expect(
         lines.some((l) => l.startsWith(`[gate] purge_failed dataset=${ID} cause=private`)),
       ).toBe(true);

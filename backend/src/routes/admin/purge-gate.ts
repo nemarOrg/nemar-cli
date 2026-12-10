@@ -17,7 +17,12 @@
 import { auditLogStatement } from "../../db/audit-log";
 import { withErrorReason } from "../../middleware/server-errors";
 import { isValidDatasetId } from "../../services/datasetId";
-import { type GatePurgeOutcome, publicGateKey, purgePublicGate } from "../../services/public-gate";
+import {
+  type GatePurgeOutcome,
+  deferFromContext,
+  publicGateKey,
+  purgePublicGate,
+} from "../../services/public-gate";
 import type { AdminRouter } from "./shared";
 
 /** What the route answers: the key it purged and the helper's outcome, unchanged. */
@@ -33,7 +38,10 @@ export function registerPurgeGateRoutes(admin: AdminRouter): void {
     if (!isValidDatasetId(datasetId)) {
       return c.json({ error: `Invalid dataset id: ${datasetId}` }, 400);
     }
-    const gate_purge = await purgePublicGate(c.env, datasetId, "operator", { record: false });
+    const gate_purge = await purgePublicGate(c.env, datasetId, "operator", {
+      record: false,
+      defer: deferFromContext(c),
+    });
     const result: PurgeGateResult = {
       dataset_id: datasetId,
       key: publicGateKey(c.env, datasetId),

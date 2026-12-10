@@ -42,7 +42,7 @@ import { auditLogStatement } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
 import { OPEN_REQUEST_STATUSES_SQL } from "./approval-dispatch.js";
 import { isReservedFixtureId } from "./datasetId.js";
-import { gatePurgeError } from "./public-gate.js";
+import { type GateDefer, gatePurgeError } from "./public-gate.js";
 import { applyDatasetVisibility } from "./visibility.js";
 import { toFailedVisibilityStep } from "./withdraw.js";
 import type { VisibilityStepResult } from "./withdraw.js";
@@ -84,6 +84,8 @@ export type UnpublishResult =
 
 export interface UnpublishOptions {
   dryRun?: boolean;
+  /** The request's `waitUntil`, for the gate purge's delayed second attempt (ADR 0173). */
+  defer?: GateDefer;
   /** Acting admin user id for the audit-log row. */
   actorUserId?: number | null;
 }
@@ -204,7 +206,8 @@ export async function unpublishDataset(
 
   const versions = await db
     .prepare(
-      "SELECT COUNT(*) AS n FROM dataset_versions WHERE dataset_id = ? AND doi IS NOT NULL AND doi != ''",
+      // A template literal, so the anonymity scan (`anonymity-projection.test.ts`) sees where it ends.
+      `SELECT COUNT(*) AS n FROM dataset_versions WHERE dataset_id = ? AND doi IS NOT NULL AND doi != ''`,
     )
     .bind(datasetId)
     .first<{ n: number }>();
@@ -221,7 +224,7 @@ export async function unpublishDataset(
     };
   }
 
-  const flip = await applyDatasetVisibility(env, datasetId, "private");
+  const flip = await applyDatasetVisibility(env, datasetId, "private", { defer: opts.defer });
   if (!flip.ok) {
     // Nothing else was written: the publication record still describes the dataset as it is,
     // and a retry starts from the same state.

@@ -34,7 +34,7 @@ import { purgeQualityCache } from "./cloudflare.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { ensureRepoToSpec, getRepoPrivate, setRepoVisibility } from "./github.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
-import { type GatePurgeOutcome, purgePublicGate } from "./public-gate.js";
+import { type GateDefer, type GatePurgeOutcome, purgePublicGate } from "./public-gate.js";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "./repo-spec.js";
 import {
   type PresignedUrlOptions,
@@ -105,6 +105,8 @@ export async function applyDatasetVisibility(
   env: Bindings,
   datasetId: string,
   visibility: "public" | "private",
+  /** `defer`: the request's `waitUntil`, for the gate purge's delayed second attempt (ADR 0173). */
+  opts: { defer?: GateDefer } = {},
 ): Promise<VisibilityTransitionResult> {
   const db = env.DB;
 
@@ -233,6 +235,7 @@ export async function applyDatasetVisibility(
   }
 
   // D1 is the last write; a row already at the target is left alone.
+  let rowChanged = false;
   if (dataset.visibility !== visibility) {
     try {
       const dbUpdateResult = await db
@@ -264,19 +267,25 @@ export async function applyDatasetVisibility(
       console.error(`CRITICAL: Exception updating database visibility for ${datasetId}:`, msg);
       return await revertAfterDbFailure(msg);
     }
-    // The row is private now: drop its quality views from Cloudflare's cache. After the write, best
-    // effort, never throws (ADR 0137 decision 7). This is the purge of an unpublish and of a withdrawal,
-    // both of which flip the row here first; a resumed withdrawal finds the row private and was purged
-    // by the flip of its first attempt.
-    if (visibility === "private") await purgeQualityCache(env, datasetId, "private");
+    rowChanged = true;
   }
 
-  // Every surface is private now; drop the data plane's cached public answer (ADR 0173). Run for a row
-  // that was already private too, so re-running a transition retries a purge an earlier run lost. A
-  // failure is retried inside, recorded, and returned; it never reverts the flip, because a revert
-  // would make the dataset public on every surface to fix one cache entry.
+  // Every surface is private now; drop the data plane's cached public answer first (ADR 0173), because
+  // it is what still serves files. Run for a row that was already private too, which costs one purge.
+  // A failure is retried inside, recorded, and returned; it never reverts the flip, because a revert
+  // would make the dataset public on every surface to fix one cache entry. Unpublish and withdraw
+  // usually stop before reaching here on a re-run, so the retry of a lost purge is
+  // `nemar admin dataset purge-gate <id>`, which every `gate_purge_error` names.
   const gatePurge =
-    visibility === "private" ? await purgePublicGate(env, datasetId, "private") : undefined;
+    visibility === "private"
+      ? await purgePublicGate(env, datasetId, "private", { defer: opts.defer })
+      : undefined;
+
+  // The row is private now: drop its quality views from Cloudflare's cache. After the write, best
+  // effort, never throws (ADR 0137 decision 7). This is the purge of an unpublish and of a withdrawal,
+  // both of which flip the row here first; a resumed withdrawal finds the row private and was purged
+  // by the flip of its first attempt.
+  if (rowChanged && visibility === "private") await purgeQualityCache(env, datasetId, "private");
 
   // Enforce the target repo spec for the new visibility (epic #713): public ->
   // lock main (branch + tag ruleset, green-gated) + reconcile collaborators;

@@ -17,6 +17,7 @@
 
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { deferFromContext } from "../../services/public-gate";
 import { type UnpublishResult, unpublishDataset } from "../../services/unpublish";
 import type { AdminRouter } from "./shared";
 import { statusForVisibilityStage } from "./withdraw";
@@ -59,6 +60,7 @@ export function registerUnpublishRoutes(admin: AdminRouter): void {
       }
 
       const result = await unpublishDataset(c.env, datasetId, body.reason ?? "", {
+        defer: deferFromContext(c),
         dryRun,
         actorUserId: c.get("user").id,
       });
