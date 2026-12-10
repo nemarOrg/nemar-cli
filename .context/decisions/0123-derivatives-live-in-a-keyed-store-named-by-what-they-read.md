@@ -61,6 +61,7 @@ The owner decided on 2026-11-14 that derivatives live in a keyed store with thre
    `catalog` is kept until a later `catalog` derivative of the same dataset, recipe, input and profile is promoted, and then expires 30 days after that.
    `published` never expires and only the owner sets it.
    Every derivative starts as `canary`, and no code path mints a DOI: a future, separately reviewed, owner-only action does, for a `published` derivative only, because a DOI cannot be withdrawn.
+   In production the two expiry clauses above are superseded by [ADR 0174](0174-in-production-a-stored-derivative-is-kept.md): a stored derivative is kept, and only staging dates `canary` and superseded `catalog` rows.
 6. **Every derivative says what it is.**
    It carries `GeneratedBy` (recipe, version, image digest, job id and the nemar-process build) and `SourceDatasets` (dataset id, version, and the version DOI when there is one), and a citation string.
    For the `serving` profile it also carries one sentence, declared once in the module: "Computed on NEMAR's Zarr serving copy (EEG capped at 250 Hz, 16-bit), not on the archived recordings."
@@ -234,6 +235,7 @@ It is the owner's switch: it is set in no table of `backend/wrangler-sccn.toml`,
 While it is off, storing is manual: an administrator advances the store with `POST /admin/compute/derivatives/sync`, which runs one bounded pass and reads no switch, so a finished run's `stored` checkpoint resolves, and a child recipe of ADR 0148 can start, only after such a sync.
 The storing tick does nothing at all, since it never ran retention.
 Retention stays automatic: the daily pass still marks due `canary` and `catalog` rows `expired`, deletes the objects of failed and expired rows (a deleted dataset's rows included), and warns of stamps a cleanup holds back; it only skips the keying of stamps (a restore under ADR 0148 decision 10 included) and the copying of rows.
+In production a row is due only once its dataset's deletion dates it, since [ADR 0174](0174-in-production-a-stored-derivative-is-kept.md) dates no stored derivative there.
 Decisions 1 to 7 and every earlier amendment are unchanged: a key, a row and an object stored by hand are the same as one stored by a cron.
 
 **Why.**
