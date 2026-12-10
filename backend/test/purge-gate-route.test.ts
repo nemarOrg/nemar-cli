@@ -18,9 +18,14 @@ import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import backend from "../src/index";
-import { __resetServerErrorCapForTests } from "../src/middleware/server-errors";
+import {
+  ERROR_POINTS_PER_MINUTE,
+  __resetServerErrorCapForTests,
+  capKindOf,
+  recordFailure,
+} from "../src/middleware/server-errors";
 import { adminRoutes } from "../src/routes/admin";
-import { GATE_PURGE_ATTEMPTS, publicGateKey } from "../src/services/public-gate";
+import { GATE_PURGE_ATTEMPTS, publicGateKey, purgePublicGate } from "../src/services/public-gate";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { DrainingCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -223,5 +228,30 @@ describe("through the Worker entry point, a failed purge is recorded exactly onc
     expect(points.map((p) => [p.blobs?.[2], p.blobs?.[6], p.doubles?.[0]])).toEqual([
       [`/admin/datasets/${ID}/purge-gate`, "gate-purge-failed", 502],
     ]);
+  });
+});
+
+describe("gate-purge-failed has a cap of its own (review of #3035)", () => {
+  test("a flood of 5xx responses does not crowd out a lost purge's point", async () => {
+    expect(capKindOf({ kind: "api", reason: "gate-purge-failed" })).toBe("gate");
+    expect(ERROR_POINTS_PER_MINUTE.gate).toBe(5);
+    const e = env();
+    for (let i = 0; i <= ERROR_POINTS_PER_MINUTE.response; i++) {
+      recordFailure(e, {
+        kind: "api",
+        method: "GET",
+        path: "/datasets",
+        ray: "",
+        colo: "",
+        datasetId: "",
+        reason: "unclassified",
+        status: 500,
+      });
+    }
+    expect(points).toHaveLength(ERROR_POINTS_PER_MINUTE.response);
+    purgeStatus = 500;
+    await logged(() => purgePublicGate(e, ID, "delete"));
+    expect(points).toHaveLength(ERROR_POINTS_PER_MINUTE.response + 1);
+    expect(points.at(-1)?.blobs?.[6]).toBe("gate-purge-failed");
   });
 });
