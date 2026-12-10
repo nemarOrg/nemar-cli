@@ -40,7 +40,10 @@ import {
   withDerivativeCarveOuts,
   withExactDerivativeCarveOuts,
 } from "../src/services/bucket-policy";
-import { writeDatasetCatalogFields } from "../src/services/dataset-metadata-columns";
+import {
+  DERIVATIVE_REWRITE_FAILED_TAG,
+  writeDatasetCatalogFields,
+} from "../src/services/dataset-metadata-columns";
 import {
   BucketPolicyFullError,
   type PresignedUrlOptions,
@@ -49,8 +52,11 @@ import {
   markDatasetPublic,
   rewriteDerivativeCarveOuts,
 } from "../src/services/s3";
+import { alertIfPolicyFull, notifyStoragePolicyAlert } from "../src/services/storage-policy-alert";
+import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { makePrQueueApp } from "./helpers/pr-queue-app";
 import { sendsTo, withFakeResend } from "./helpers/resend";
 import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
@@ -58,6 +64,9 @@ const BUCKET = "nemar";
 const ADMIN = "storage-admin@example.org";
 const FULL_SUBJECT = "[NEMAR] ALERT: bucket policy full, dataset creation refused";
 const CLOSED_SUBJECT = "[NEMAR] ALERT: bucket policy full, every derivative folder closed";
+const DERIVATIVES_FULL_SUBJECT =
+  "[NEMAR] ALERT: bucket policy full, derivative carve-outs not rewritten";
+const REWRITE_FAILED_SUBJECT = "[NEMAR] ALERT: derivative carve-out rewrite failed";
 
 let s3: S3ManifestStandin;
 let db: Database;
@@ -404,6 +413,22 @@ describe("every policy write rebuilds the entries from D1", () => {
     const written = withDerivativeCarveOuts(live, BUCKET, derivatives);
     expect(areDerivativesClosed(written, BUCKET)).toBe(true);
     expect(hasHeadroomForNewDataset(written, BUCKET).ok).toBe(true);
+    // A live policy holding EXACT entries that fit, but would not with one more private id:
+    // still headroom, because the new id's write closes them.
+    const exactFits = paddedUntil([], (p) => {
+      const withOne = buildPublicAccessPolicy(BUCKET, [
+        ...listPrivateDatasets(p, BUCKET),
+        "on999991",
+      ]);
+      return (
+        policyByteSize(withExactDerivativeCarveOuts(withOne, BUCKET, derivatives)) >
+        MAX_BUCKET_POLICY_BYTES
+      );
+    });
+    const exactLive = withExactDerivativeCarveOuts(exactFits, BUCKET, derivatives);
+    expect(policyByteSize(exactLive)).toBeLessThanOrEqual(MAX_BUCKET_POLICY_BYTES);
+    expect(listDerivativeCarveOuts(exactLive, BUCKET)).toEqual(derivatives);
+    expect(hasHeadroomForNewDataset(exactLive, BUCKET).ok).toBe(true);
     // Full when the dataset carve-outs themselves leave no room for one more beside the closed entry.
     const full = closedOf(
       paddedUntil([], (p) => !hasHeadroomForNewDataset(closedOf(p), BUCKET).ok),
@@ -449,12 +474,42 @@ describe("a license-tier change rewrites the policy", () => {
     expect(s3.log).toHaveLength(0);
   });
 
-  test("a change for a private dataset does not read or write the policy", async () => {
+  test("a change for a private dataset reads the policy and writes nothing", async () => {
     seedDataset("nm000204", "attribution", "private");
     s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, ["nm000204"]));
     await writeDatasetCatalogFields(env().DB, "nm000204", { license: "CC-BY-ND-4.0" }, env());
-    expect(s3.log).toHaveLength(0);
+    expect(puts()).toBe(0);
     expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual([]);
+  });
+
+  test("a change rewrites whatever D1 says of visibility: a dataset the policy already shows gets its entry", async () => {
+    // Mid-publication: the policy was written public, the D1 row not yet flipped.
+    seedDataset("nm000206", "attribution", "private");
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
+    await writeDatasetCatalogFields(env().DB, "nm000206", { license: "CC-BY-ND-4.0" }, env());
+    expect(puts()).toBe(1);
+    expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000206"]);
+  });
+
+  test("a rewrite that fails for another reason keeps the D1 tier, logs, and mails derivatives_rewrite_failed", async () => {
+    seedAdmin();
+    seedDataset("nm000201", "attribution", "public");
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
+    s3.stop();
+    await withFakeResend(async (calls) => {
+      const errors = await errorsDuring(() =>
+        writeDatasetCatalogFields(env().DB, "nm000201", { license: "CC-BY-ND-4.0" }, env()),
+      );
+      expect(errors.some((e) => e.startsWith(DERIVATIVE_REWRITE_FAILED_TAG))).toBe(true);
+      const mails = sendsTo(calls, ADMIN);
+      expect(mails.map((m) => m.subject)).toEqual([REWRITE_FAILED_SUBJECT]);
+      expect(JSON.stringify(mails[0])).toContain("nm000201");
+    });
+    const row = db
+      .query("SELECT license_tier FROM datasets WHERE dataset_id = 'nm000201'")
+      .get() as { license_tier: string };
+    expect(row.license_tier).toBe("noderiv");
+    s3 = startS3ManifestStandin();
   });
 
   test("a tier change whose exact entry does not fit writes the closed entry, keeps the D1 tier, and alerts", async () => {
@@ -497,7 +552,7 @@ describe("a license-tier change rewrites the policy", () => {
         env(),
       );
       expect(changed.changes).toBe(1);
-      expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([FULL_SUBJECT]);
+      expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([DERIVATIVES_FULL_SUBJECT]);
     });
     expect(puts()).toBe(0);
     expect(JSON.stringify(stored())).toBe(before);
@@ -571,5 +626,171 @@ describe("the administrator's rewrite", () => {
       BucketPolicyFullError,
     );
     expect(puts()).toBe(0);
+  });
+});
+
+describe("the closed alert's daily stamp is its own", () => {
+  /** A policy whose exact entries for nm000202 and nm000203 do not fit, with nm000201 private. */
+  function closingPolicy(): BucketPolicy {
+    seedDataset("nm000201", "unknown", "private");
+    seedDataset("nm000202", "noderiv", "public");
+    seedDataset("nm000203", "unknown", "public");
+    return paddedUntil(
+      ["nm000201"],
+      (p) =>
+        policyByteSize(withExactDerivativeCarveOuts(p, BUCKET, ["nm000202", "nm000203"])) >
+        MAX_BUCKET_POLICY_BYTES,
+    );
+  }
+
+  test("a full alert sent today does not silence the closed alert", async () => {
+    seedAdmin();
+    s3.setBucketPolicy(closingPolicy());
+    await withFakeResend(async (calls) => {
+      await notifyStoragePolicyAlert(env(), {
+        condition: "full",
+        bytes: 20_500,
+        capBytes: MAX_BUCKET_POLICY_BYTES,
+      });
+      await rewriteDerivativeCarveOuts(opts(), env());
+      expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([FULL_SUBJECT, CLOSED_SUBJECT]);
+    });
+  });
+
+  test("a closed alert sent today does not silence the full alert", async () => {
+    seedAdmin();
+    s3.setBucketPolicy(closingPolicy());
+    await withFakeResend(async (calls) => {
+      await rewriteDerivativeCarveOuts(opts(), env());
+      await notifyStoragePolicyAlert(env(), {
+        condition: "full",
+        bytes: 20_500,
+        capBytes: MAX_BUCKET_POLICY_BYTES,
+      });
+      expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([CLOSED_SUBJECT, FULL_SUBJECT]);
+    });
+  });
+
+  test("a full alert sent today does not silence a refused derivative rewrite, nor the reverse", async () => {
+    seedAdmin();
+    const refused = new BucketPolicyFullError("refused", 20_600, "derivatives");
+    const dataset = new BucketPolicyFullError("refused", 20_600);
+    await withFakeResend(async (calls) => {
+      await alertIfPolicyFull(env(), dataset);
+      await alertIfPolicyFull(env(), refused);
+      await alertIfPolicyFull(env(), refused);
+      await alertIfPolicyFull(env(), dataset);
+      expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([
+        FULL_SUBJECT,
+        DERIVATIVES_FULL_SUBJECT,
+      ]);
+    });
+  });
+});
+
+describe("POST /admin/storage/policy/rewrite", () => {
+  const ADMIN_KEY = "route-storage-admin-key-0123456789abcdef0123456789abcdef";
+  const app = makePrQueueApp();
+
+  async function seedAdminKey(): Promise<void> {
+    seedAdmin();
+    const row = db.query("SELECT id FROM users WHERE username = 'storageadmin'").get() as {
+      id: number;
+    };
+    db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
+      row.id,
+      await hashApiKey(ADMIN_KEY),
+      ADMIN_KEY.slice(0, 8),
+    );
+  }
+
+  async function post(body: string): Promise<Response> {
+    return app(
+      new Request("http://local/admin/storage/policy/rewrite", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ADMIN_KEY}`, "Content-Type": "application/json" },
+        body,
+      }),
+      env(),
+    );
+  }
+
+  test("a body that is not JSON, and a body with an unknown key, are refused with invalid_body", async () => {
+    await seedAdminKey();
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
+    for (const body of ["{not json", JSON.stringify({ dry_run: true, apply: true })]) {
+      const res = await post(body);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { code: string }).code).toBe("invalid_body");
+    }
+    expect(s3.log).toHaveLength(0);
+  });
+
+  test("a bucket with no policy is refused with no_bucket_policy (409) and none is created", async () => {
+    await seedAdminKey();
+    seedDataset("nm000201", "unknown", "public");
+    for (const body of ["", JSON.stringify({ dry_run: true })]) {
+      const res = await post(body);
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { code: string }).code).toBe("no_bucket_policy");
+    }
+    expect(puts()).toBe(0);
+    expect(s3.getBucketPolicy()).toBeNull();
+  });
+
+  test("policy_full (503) mails the derivatives_full alert and writes nothing", async () => {
+    await seedAdminKey();
+    seedDataset("nm000201", "unknown", "public");
+    s3.setBucketPolicy(
+      paddedUntil([], (p) => policyByteSize(closedOf(p)) > MAX_BUCKET_POLICY_BYTES),
+    );
+    await withFakeResend(async (calls) => {
+      const res = await post("");
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as { code: string }).code).toBe("policy_full");
+      expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([DERIVATIVES_FULL_SUBJECT]);
+    });
+    expect(puts()).toBe(0);
+  });
+
+  test("a write left above 80% of the cap mails the near-cap alert", async () => {
+    await seedAdminKey();
+    seedDataset("nm000201", "unknown", "public");
+    s3.setBucketPolicy(
+      paddedUntil(
+        [],
+        (p) =>
+          policyByteSize(withExactDerivativeCarveOuts(p, BUCKET, ["nm000201"])) >
+          MAX_BUCKET_POLICY_BYTES * 0.85,
+      ),
+    );
+    await withFakeResend(async (calls) => {
+      const res = await post("");
+      expect(res.status).toBe(200);
+      const answer = (await res.json()) as { written: boolean; audit_written: boolean | null };
+      expect(answer).toMatchObject({ written: true, audit_written: true });
+      expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([
+        "[NEMAR] Bucket policy above 80% of its size cap",
+      ]);
+    });
+  });
+
+  test("an audit row that cannot be written is logged, and the answer still says the policy was written", async () => {
+    await seedAdminKey();
+    seedDataset("nm000201", "unknown", "public");
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
+    db.run(
+      "CREATE TRIGGER fail_rewrite_audit BEFORE INSERT ON audit_log WHEN NEW.action = 'storage.policy.rewrite' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    );
+    let res: Response | undefined;
+    const errors = await errorsDuring(async () => {
+      res = await post("");
+    });
+    expect(res?.status).toBe(200);
+    expect(await res?.json()).toMatchObject({ written: true, audit_written: false });
+    expect(
+      errors.some((e) => e.includes("[admin/storage] audit write failed after a policy write")),
+    ).toBe(true);
+    expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000201"]);
   });
 });
