@@ -6,7 +6,9 @@
  * two decide from the same bytes by the same rule.
  *
  * A bucket that throws, or is not bound, is the caller's (`later`); everything else is an answer. The file is found
- * and read through `compute-product-location.ts`, as every job output is.
+ * and read through `compute-product-location.ts`, as every job output is: for a direct job (card D2) the caller
+ * passes the job's product (`readJobProduct`) and the stores that reach it, and the file is read from the public
+ * bucket.
  */
 
 import {
@@ -15,7 +17,13 @@ import {
   type InputStoresRead,
   recipeInputStoresPath,
 } from "../../../shared/compute-recipes.js";
-import { NO_PRIVATE_FULL, jobOutputRef, readStoreObject } from "./compute-product-location.js";
+import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
+import {
+  type JobProduct,
+  type StoreEnv,
+  jobOutputRef,
+  readStoreObject,
+} from "./compute-product-location.js";
 import { sha256Hex } from "./compute-records.js";
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -45,13 +53,18 @@ export async function readInputStores(
   block: Record<string, unknown>,
   /** The cap; the constant in production, smaller only where a test needs a file above it. */
   maxBytes: number = INPUT_STORES_READ_MAX_BYTES,
+  /**
+   * Where the job's product is (`readJobProduct`: null for a results job) and the stores that reach a direct
+   * one's public and records prefixes.
+   */
+  where: { product: JobProduct | null; stores: StoreEnv } = { product: null, stores: {} },
 ): Promise<InputStoresRead> {
   const stated = statedStoresFile(block);
   if (stated === null) return { kind: "refused", word: "stores_file_mismatch" };
-  const ref = jobOutputRef({ id: jobId }, null, recipeInputStoresPath(recipe), NO_PRIVATE_FULL);
+  const ref = jobOutputRef({ id: jobId }, where.product, recipeInputStoresPath(recipe), isPrivate);
   // The object's size is checked against the cap before a byte of it is buffered, then against the stated size.
-  const read = await readStoreObject({ COMPUTE_RESULTS: results }, ref, maxBytes);
-  if (read.kind === "later") throw new Error("the results store is not bound");
+  const read = await readStoreObject({ ...where.stores, COMPUTE_RESULTS: results }, ref, maxBytes);
+  if (read.kind === "later") throw new Error(`the ${ref.store} store is not bound`);
   if (read.kind !== "ok") return { kind: "refused", word: "stores_file_unreadable" };
   if (read.size !== stated.bytes) return { kind: "refused", word: "stores_file_mismatch" };
   const bytes = read.bytes;

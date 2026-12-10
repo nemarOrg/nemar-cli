@@ -67,13 +67,14 @@ import {
   type ProgressCheckpointCounts,
 } from "../../../shared/contract/compute-progress.js";
 import { DATA_QUALITY_MAX_BYTES } from "../../../shared/contract/data-quality.js";
+import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
 import { sha256HexOfBytes } from "../../../shared/contract/view-digest.js";
 import type { Bindings } from "../types/bindings.js";
 import { RECORD_READ_MAX_BYTES, TABLE_READ_MAX_BYTES } from "./compute-derivative-constants.js";
 import {
-  NO_PRIVATE_FULL,
   type StoreEnv,
   jobOutputRef,
+  readJobProduct,
   readStoreObject,
 } from "./compute-product-location.js";
 import { type PipelineExtensions, pipelineExtensions } from "./data-router.js";
@@ -595,8 +596,9 @@ interface CountsRow {
 type BytesRead = { kind: "ok"; bytes: Uint8Array } | { kind: "absent" } | { kind: "too_large" };
 
 /**
- * One output of a run's job, at most `max` bytes, read where the location module says it is (the results bucket,
- * as every job today: no product location is passed). A store that is not bound throws, as a read that fails
+ * One output of a run's job, at most `max` bytes, read where the location module says it is: the results bucket,
+ * or for a direct job (card D2) the public or records prefix its declaration names (`readJobProduct`; the run's
+ * few reads each ask, since nothing is kept between them). A store that is not bound throws, as a read that fails
  * does: each caller answers `later` for both.
  */
 async function readOutput(
@@ -605,9 +607,10 @@ async function readOutput(
   path: string,
   max: number,
 ): Promise<BytesRead> {
+  const product = await readJobProduct(env, jobId);
   const read = await readStoreObject(
     env,
-    jobOutputRef({ id: jobId }, null, path, NO_PRIVATE_FULL),
+    jobOutputRef({ id: jobId }, product, path, isPrivate),
     max,
   );
   if (read.kind === "later") throw new Error("the store is not bound");

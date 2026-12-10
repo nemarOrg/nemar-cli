@@ -94,6 +94,7 @@ import {
   estimateSuMilli,
   runnersPolicyOf,
 } from "../../../shared/contract/compute.js";
+import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
 import type { Bindings } from "../types/bindings.js";
 import { type FloorStoreSize, recipeMemory } from "./compute-floor-memory.js";
 import { readInputStores } from "./compute-input-stores.js";
@@ -130,9 +131,9 @@ import {
 import { reconcilePipelineProgress } from "./compute-pipeline-progress.js";
 import { getPolicy } from "./compute-policy.js";
 import {
-  NO_PRIVATE_FULL,
   headStoreObject,
   jobOutputRef,
+  readJobProduct,
   readStoreObject,
 } from "./compute-product-location.js";
 import { sha256Hex } from "./compute-records.js";
@@ -1410,16 +1411,15 @@ async function readFinishedRecord(
   const bucket = env.COMPUTE_RESULTS;
   if (!bucket) return { kind: "later", reason: "results_unbound" };
   const wanted = recipeRequiredOutputs(recipe);
-  // Where the job left its outputs: the results bucket, as every job today (no product location is passed).
+  // Where the job left its outputs: the results bucket, or for a direct job (card D2) the public and records
+  // prefixes its declaration names, read once here.
   const job = { id: jobId };
   try {
-    const table = await headStoreObject(
-      env,
-      jobOutputRef(job, null, wanted.table, NO_PRIVATE_FULL),
-    );
+    const product = await readJobProduct(env, jobId);
+    const table = await headStoreObject(env, jobOutputRef(job, product, wanted.table, isPrivate));
     const read = await readStoreObject(
       env,
-      jobOutputRef(job, null, wanted.record, NO_PRIVATE_FULL),
+      jobOutputRef(job, product, wanted.record, isPrivate),
       RECORD_READ_MAX_BYTES,
     );
     if (table.kind === "later" || read.kind === "later") {
@@ -1446,7 +1446,10 @@ async function readFinishedRecord(
       input === "zarr" &&
       inputBlock !== null &&
       inputBlock.input_digest_scheme === INPUT_DIGEST_SCHEME_V3
-        ? await readInputStores(bucket, recipe, jobId, inputBlock)
+        ? await readInputStores(bucket, recipe, jobId, inputBlock, undefined, {
+            product,
+            stores: env,
+          })
         : undefined;
     return {
       kind: "ok",

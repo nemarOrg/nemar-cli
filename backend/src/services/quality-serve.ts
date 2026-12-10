@@ -25,6 +25,7 @@
 
 import { label, productPath } from "../../../shared/compute-naming.js";
 import { findRecipe } from "../../../shared/compute-recipes.js";
+import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
 import {
   QUALITY_FILE_MAX_BYTES,
   QUALITY_RECORD_FORMAT,
@@ -35,7 +36,6 @@ import {
 import { sha256HexOfBytes } from "../../../shared/contract/view-digest.js";
 import {
   type LocatedDerivative,
-  NO_PRIVATE_FULL,
   type StoreEnv,
   type StoreRef,
   derivativeFileRef,
@@ -128,7 +128,7 @@ export async function serveRecordingViews(
   const recordPath = productPath(asked.recording, label(recipe.name), "signalJourney", "json");
   const record = await readBounded(
     env,
-    derivativeFileRef(row, recordPath, NO_PRIVATE_FULL),
+    derivativeFileRef(row, recordPath, isPrivate),
     QUALITY_RECORD_MAX_BYTES,
   );
   if (record.kind === "missing") return refused("quality_not_found");
@@ -181,7 +181,7 @@ export async function serveRecordingViews(
   if (declared === undefined) return refused("view_not_declared");
   const file = await readBounded(
     env,
-    derivativeFileRef(row, declared.location, NO_PRIVATE_FULL),
+    derivativeFileRef(row, declared.location, isPrivate),
     QUALITY_FILE_MAX_BYTES,
   );
   if (file.kind === "missing") return refused("view_data_missing");

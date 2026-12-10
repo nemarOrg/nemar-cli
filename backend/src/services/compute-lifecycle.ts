@@ -1001,6 +1001,8 @@ async function planFromTapis(
     job,
     rec,
     await launcherDocumentLimit(env, job),
+    // A direct job's product is listed in the public bucket through these bindings (card D2 decision 5).
+    env,
   );
   if (verdict.ok) return { ...base, to: "finished", verified: true };
   // A Worker-recorded refusal is the reason a launcher that was refused did not complete.
