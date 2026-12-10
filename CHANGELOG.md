@@ -15,19 +15,20 @@ earlier releases are described only by their generated notes.
 
 ## 0.10.74 - Unreleased
 
-Everything below landed through the 0.10.74 close-out epic (#2998, merged into `dev` as #3025).
+The code changes below landed through the 0.10.74 close-out epic (#2998, merged into `dev` as #3025); three contributor-guidance commits went to `dev` directly (see Changed).
 
 **What a script can observe.**
 
-- `nemar admin dataset doi enrich <id>` with no terminal on standard input and neither `-y` nor `-n` now prints `DOI enrichment requires a terminal; pass -y/--yes or -n/--no to run non-interactively.` on standard error and exits 1 before it fetches the dataset or dispatches the workflow (#2999).
+- `nemar admin dataset doi enrich <id>` with no terminal on standard input and neither `-y` nor `-n` now prints `DOI enrichment requires a terminal; pass -y/--yes or -n/--no to run non-interactively.` on standard error and exits 1 before it fetches the dataset or dispatches the workflow (#2999, fixes #2997).
   With `-y` or `-n` it no longer asks whether to add or correct author ORCIDs: it keeps the authors it discovered.
   `-y` then accepts the final confirmation; `-n` runs the enrichment workflow and leaves its result uncommitted, declining the commit and the DOI refresh.
-- `nemar admin dataset publish start <id>` and `nemar admin dataset publish screen <id>` exit 0 when a run is already in flight, and now say which one: `Review #N (<state>, started <time>) is already in flight; not started again.` and `Identifier screen #N (<state>, started <time>) is already in flight; not started again.` (#3014).
-  A dropped connection or a 5xx no longer leaves a script guessing: each command reads the publication state before and after its one POST, and when the stored run changed it prints `The earlier request landed. Review #N is <state>.` (or `The earlier request landed. Identifier screen for <id> is <state>.`) and exits 0; under `--json`, `start` prints `{"code": "dispatch_recovered", "message": ..., "review_id": N}`.
+- `nemar admin dataset publish screen <id>` now exits 0 when a screen is already in flight, where it exited 1, but only against a Worker that names the run in its 409 (0.10.74 or later); its line reads `Identifier screen #N (<state>, started <time>) is already in flight; not started again.` (#3014).
+  `nemar admin dataset publish start <id>` already exited 0 when a review was in flight; its line now contains `Review #N (<state>, started <time>) is already in flight; not started again.`, printed as `<id>: <sentence> (running)`.
+  A dropped connection or a 5xx no longer leaves a script guessing: each command reads the publication state before and after its one POST, and when the stored run changed it exits 0 with a line that contains `The earlier request landed. Review #N is <state>.` (or `The earlier request landed. Identifier screen for <id> is <state>.`); under `--json`, `start` prints `{"code": "dispatch_recovered", "message": ..., "review_id": N}`.
   When nothing changed, the original error stands and the exit code is unchanged.
   The POST is never sent twice.
-- `nemar admin rework recover` with more than 40 datasets now refuses with `N datasets is more than 40 at once; recover them in groups of at most 40`, where it advised passing `--force`, which on `recover` admits ids outside the recover list and never lifted the limit; `nemar admin import openneuro` keeps its advice to send fewer or pass `--force` (#3009).
-- `nemar admin rework annex content-recovery` takes `--version vX.Y.Z` to measure a release tag instead of the default branch; any other value prints `Error: --version must be a canonical release tag such as v1.0.0.` and exits 1 (#3000).
+- `nemar admin rework recover` with more than 40 datasets now refuses with `N datasets is more than 40 at once; recover them in groups of at most 40`, where it advised passing `--force`, which on `recover` admits ids outside the recover list and never lifted the limit; `nemar admin import openneuro` keeps its advice to send fewer or pass `--force` (#3009, fixes #2991).
+- `nemar admin rework annex content-recovery` takes `--version vX.Y.Z` to measure a release tag instead of the default branch; any other value prints `Error: --version must be a canonical release tag such as v1.0.0.` on standard output and exits 1 (#3000, refs #2869).
 - The new `nemar admin heartbeats list` exits 0 when the ledger was read and 1 on any failure (a 401, a 503, no answer, no API key), with the message on standard error and nothing on standard output, under `--json` too (#3018).
 
 **Public contract.**
@@ -48,7 +49,7 @@ On the API host, `GET /datasets/<id>/manifest/<version>` answers the 503 where i
 A client may repeat the request after `Retry-After`; it should not report the version as missing.
 Readers to tell: the website, EEGDash, nemar-py and nemar-citations.
 
-`GET /datasets/<id>` and each entry of the `GET /datasets` list gain an optional `availability` object: `keys_present_share` (0 to 1, unrounded), `keys_missing`, `keys_total`, `measured_at` (ISO 8601, UTC) and `source` (`import_check` or `content_recovery`) (#3000).
+`GET /datasets/<id>` and each entry of the `GET /datasets` list gain an optional `availability` object: `keys_present_share` (0 to 1, unrounded), `keys_missing`, `keys_total`, `measured_at` (ISO 8601, UTC) and `source` (`import_check` or `content_recovery`) (#3000, refs #2869).
 It counts distinct annexed keys present in the bucket at their declared size, for the version made public, and is present whenever a published measurement exists, a complete dataset included (share 1, `keys_missing` 0); absent means not measured.
 The shared contract and the generated OpenAPI document say that a display must never round a share below 1 up to 100%.
 The figure is written when an approval tags a version whose import data check covers that tag, and replaced by an applied content recovery of the current public version when the recovery is newer; a new import attempt, a finalize, a failure or a quarantine leaves it alone.
@@ -56,55 +57,40 @@ A private or withdrawn dataset answers 404 and is left out of the list, as befor
 A failed read of the measurement fails the request with 500.
 Readers to tell: the website, which asked for the field (nemarOrg/website#646).
 
-**What the identifier screen reads and reports.**
-These change what `nemar dataset upload`'s preflight, `nemar dataset screen` and the publication screen find; the screen's verdict rules are unchanged except where stated.
-
-- EDF+ and BDF+ annotation lists are read and screened (#3006, #3027, fixes #2827).
-  A run of words that reads as a person's name is the new review-severity kind `edf-annotation-name`, located by the annotation's onset; "Button Press" and similar routine labels stay clean.
-  The reader fetches the fixed and signal headers and the annotation ranges only, at most 64 reads after the fixed header within an 8 MiB budget.
-  A recording whose annotations do not fit that budget now reads as partial with the new incomplete reason `annotations-budget` ("The screen reached its read or byte limit before reading the remaining EDF+/BDF+ annotations, so it could not clear the recording."), even when the part read has no findings, and an acknowledgment does not clear it (ADR 0157); a damaged annotation list or a short read is still `person-field-unread`.
-  The EDF reader reports version `4`.
-- FIF recordings are screened past the measurement info: the reader follows the tag directory, or walks the tag chain to the end of the file, and screens trailing subject blocks and MNE annotation descriptions (#3005, fixes #2829).
-  A description that reads as a person's name is the new review-severity kind `fif-annotation-name`; a path or contact details in an annotation is `fif-freetext`.
-  A tag list a read bound left partly unread makes the file partial with `person-field-unread`.
-  The FIF reader reports version `3` (2 from this change, 3 from #3017).
-- BrainVision `.vhdr` and `.vmrk` files and NIRx `.hdr` and `.inf` files have their fields outside the known section and key pairs screened too (#3002, fixes #2828).
-  Two consecutive name-like words, or one after a person key such as `Operator=` or `Recorded by`, is reported under the existing `brainvision-comment-name` and `nirx-freetext` kinds with the section and key; technical vocabulary (units, filters, anatomy, paradigms, hardware) is exempt, and a truncated unknown value makes the read partial with `person-field-unread`.
-  The two kinds' sentences now name every file they cover.
-- The same name in the same field for at least five BIDS subjects is folded into one review-severity `constant-name` finding, "The same name appears in the same field for at least five subjects." (#3016, fixes #2753).
-  It applies to complete name fields of FIF, EDF/BDF, SNIRF, NIRx, EEGLAB and MEF3 headers; a subject's repeat recordings count once, and a byte-limited recording or one with a missing companion does not count.
-  So five EDF files whose only finding is the same patient name no longer block: they count as `edf_bdf_files_flagged: 0` and one review finding.
-  Identifier fields stay blocking whatever their count: FIF `his_id`, MEF3 `subject_ID`, SNIRF `SubjectID` and EEGLAB `subject`.
-  `nemar dataset screen` prints the field, the subject count and up to three example paths; the stored report and `--json` carry the kind and its count only, and the remedy points to `nemar dataset screen`.
-
-**Operators and admins.**
-
-- `nemar admin heartbeats list [--late] [--json]` reads the scheduled-job ledger: each job's status, last success and last outcome, the recent ticks with their D1 call and statement counts, and the count of credentials in each state (#3018, fixes #2776).
-  `--late` shows only `late`, `failing` and `unreadable` jobs in the text output; `--json` prints the API body.
-  `GET /admin/heartbeats` gains `credential_counts` (`ok`, `expiring`, `expired`, `rejected`, `no_expiry`); the command also reads an older Worker that sends only the rows.
-  `heartbeats` is the sixteenth top-level `nemar admin` group (ADR 0135, amended).
-- The daily heartbeat check now reads the private `backup.yml` runs of `nemarOrg/nemar-db-backup` through the nemarOrg GitHub App installation, so `db-backup` is wired and reported late or failing like any other job (#3011, fixes #2804; #3027).
-  Its registry entry is marked private: the public tracking issue names the job and its state but no run link or workflow path, and an unregistered workflow in that repository raises one generic line without its path.
-  A refused or failed read is reported as unreadable and keeps the last recorded success.
-- A repeated publication dispatch is answered with the run it found (#3014, fixes #2792).
-  `POST /admin/publish/<id>/review/start` keeps 409 `code: "running"` for older CLIs and adds `run: {id, state, started_at}`; its sentence now reads "A review of this dataset is already in flight. Wait for its report, or for its deadline."
-  An admin start is also refused while any review of the dataset is in flight, not only one of the same commit.
-  The screen route keeps 409 `identifier_screen_pending`, adds the same `run`, and refuses while any screen of the dataset is in flight; a claim that lost to a screen that has since finished answers 409 `screen_state_changed` ("The screen changed while this request was starting. Read its status before trying again."), and a screen batch records it as `screen-state-changed`.
-  `GET /admin/publish/<id>/review` gains `identifier_screen_dispatched_at`.
-- A content recovery report may carry `version`, the release tag it measured; the server refuses any other value with "version must be a canonical dataset version tag" (#3000).
-- If the availability measurement cannot be written after the approval created the tag, the approval stops at `create_tag` with 500 and `Tag created; availability snapshot failed: ...`; approving again finds the tag and retries the measurement (#3000, #3027).
-- `POST /admin/imports/<id>/verify` and the availability report route answer 503 with `Retry-After: 30` and `Cache-Control: no-store` on a refused manifest read, keeping the import's status and verification stamp (#3003).
-  The doctor's missing-manifest scan answers the same 503 on a refusal; its fix records the refused finding as failed (`S3 refused the manifest read (HTTP 403)`) and goes on with the others.
-  A named compute run whose Zarr source check was refused answers 503 `zarr_source_unverifiable` with `Retry-After`; `serving_index_deferred` keeps its 503 with `Cache-Control: no-store` and no `Retry-After`.
-
 **Deploy note.**
 One migration, `0194_dataset_availability_published.sql`: a new table `dataset_availability_published`, one row per dataset, with CHECK constraints on its counts; it starts empty and nothing is backfilled.
 Every published dataset therefore shows no `availability` until it is measured again, which is an owner step; a mirror imported before migration 0181 has no figure to publish until then.
 No new or changed binding, secret, var or cron trigger.
 The heartbeat check's read of `nemarOrg/nemar-db-backup` uses the nemarOrg GitHub App installation's Actions read permission, which the owner confirmed on 2026-12-07 (ADR 0161, amended).
+Decisions: ADR 0091 is amended (FIF acquisition dates on upload, first import and re-pull deltas), which supersedes ADR 0159's exclusion of FIF measurement dates on first import and makes an exception to ADR 0159's same-key rule: a re-pull that redelivers a corrected FIF path gets a different annex key.
+ADR 0135 is amended (`heartbeats`); ADRs 0141, 0151 and 0153 are amended for the signed S3 403 (#3003), and ADR 0153 again for the data plane's CORS around the D1 guard (#3027); ADR 0161 is amended to settle how the private backup workflow is read (#3027).
 
-**Decisions.**
-ADR 0091 is amended (FIF acquisition dates on upload, first import and re-pull deltas); ADR 0135 is amended (`heartbeats`); ADRs 0141, 0151 and 0153 are amended for the signed S3 403 (#3003), and ADR 0153 again for the data plane's CORS around the D1 guard (#3027); ADR 0161 is amended to settle how the private backup workflow is read (#3027).
+### Added
+
+- **`nemar admin heartbeats list [--late] [--json]`** reads the scheduled-job ledger: each job's status, last success and last outcome, the recent ticks with their D1 call and statement counts, and the count of credentials in each state (#3018, refs #2776).
+  `--late` shows only `late`, `failing` and `unreadable` jobs in the text output; `--json` prints the API body.
+  `GET /admin/heartbeats` gains `credential_counts` (`ok`, `expiring`, `expired`, `rejected`, `no_expiry`); the command also reads an older Worker that sends only the rows.
+  `heartbeats` is the sixteenth top-level `nemar admin` group (ADR 0135, amended).
+- **The backup job reports to the heartbeat ledger.** The daily heartbeat check now reads the private `backup.yml` runs of `nemarOrg/nemar-db-backup` through the nemarOrg GitHub App installation, so `db-backup` is wired and reported late or failing like any other job (#3011, refs #2804; #3027).
+  Its registry entry is marked private: the public tracking issue names the job and its state but no run link or workflow path, and an unregistered workflow in that repository raises one generic line without its path.
+  A refused or failed read is reported as unreadable and keeps the last recorded success.
+- **Published availability.** The `availability` object above, and its table (migration 0194).
+  A content recovery report may carry `version`, the release tag it measured; the server refuses any other value with "version must be a canonical dataset version tag" (#3000).
+  If the availability measurement cannot be written after the approval created the tag, the approval stops at `create_tag` with 500 and `Tag created; availability snapshot failed: ...`; approving again finds the tag and retries the measurement (#3000, #3027).
+- **The identifier screen reads more of each recording.** These change what `nemar dataset upload`'s preflight, `nemar dataset screen` and the publication screen find; the verdict rules are unchanged except where stated.
+  - EDF+ and BDF+ annotation lists are read and screened (#3006, #3027, fixes #2827).
+    A run of words that reads as a person's name is the new review-severity kind `edf-annotation-name`, located by the annotation's onset; "Button Press" and similar routine labels stay clean.
+    The reader fetches the fixed and signal headers and the annotation ranges only, at most 64 reads after the fixed header within an 8 MiB budget.
+    A recording whose annotations do not fit that budget now reads as partial with the new incomplete reason `annotations-budget` ("The screen reached its read or byte limit before reading the remaining EDF+/BDF+ annotations, so it could not clear the recording."), even when the part read has no findings; a damaged annotation list or a short read is still `person-field-unread`.
+    The mirror's automatic acknowledgment and an administrator's batch acknowledgment do not credit `annotations-budget` (ADR 0157); an uploader's acknowledgment of an unchecked verdict still does.
+    The EDF reader reports version `4`.
+  - FIF recordings are screened past the measurement info: the reader follows the tag directory, or walks the tag chain to the end of the file, and screens trailing subject blocks and MNE annotation descriptions (#3005, fixes #2829).
+    A description that reads as a person's name is the new review-severity kind `fif-annotation-name`; a path or contact details in an annotation is `fif-freetext`.
+    A tag list a read bound left partly unread makes the file partial with `person-field-unread`.
+    The FIF reader reports version `3` (2 from this change, 3 from #3017).
+  - BrainVision `.vhdr` and `.vmrk` files and NIRx `.hdr` and `.inf` files have their fields outside the known section and key pairs screened too (#3002, fixes #2828).
+    Two consecutive name-like words, or one after a person key such as `Operator=` or `Recorded by`, is reported under the existing `brainvision-comment-name` and `nirx-freetext` kinds with the section and key; technical vocabulary (units, filters, anatomy, paradigms, hardware) is exempt, and a truncated unknown value makes the read partial with `person-field-unread`.
+    The two kinds' sentences now name every file they cover.
 
 ### Changed
 
@@ -113,13 +99,30 @@ ADR 0091 is amended (FIF acquisition dates on upload, first import and re-pull d
   The change is size for size, all or nothing per file, and proven with the FIF reader before it is applied; a file that cannot be changed safely keeps every date and is reported under the existing date policy, and a refused file counts as unverified only when it holds a day-level date.
   The upload preflight screens the proposed bytes, and birthdays are checked against the original measurement day.
   Re-imports and identifier corrections leave FIF dates as they are, and nothing published changes.
-
-### Inside the service
-
+- **A name repeated across subjects is one review finding.** The same name in the same field for at least five BIDS subjects is folded into one review-severity `constant-name` finding, "The same name appears in the same field for at least five subjects." (#3016, fixes #2753).
+  It applies to complete name fields of FIF, EDF/BDF, SNIRF, NIRx, EEGLAB and MEF3 headers; a subject's repeat recordings count once, and a byte-limited recording or one with a missing companion does not count.
+  So five EDF files whose only finding is the same patient name no longer block: they count as `edf_bdf_files_flagged: 0` and one review finding.
+  Identifier fields stay blocking whatever their count: FIF `his_id`, MEF3 `subject_ID`, SNIRF `SubjectID` and EEGLAB `subject`.
+  `nemar dataset screen` prints the field, the subject count and up to three example paths; the stored report and `--json` carry the kind and its count only, and the remedy points to `nemar dataset screen`.
+- **A repeated publication dispatch is answered with the run it found (#3014, fixes #2792).**
+  `POST /admin/publish/<id>/review/start` keeps 409 `code: "running"` for older CLIs and adds `run: {id, state, started_at}`; its sentence now reads "A review of this dataset is already in flight. Wait for its report, or for its deadline."
+  An admin start is also refused while any review of the dataset is in flight, not only one of the same commit.
+  The screen route keeps 409 `identifier_screen_pending`, adds the same `run`, and refuses while any screen of the dataset is in flight; its sentence now reads "A screen of this dataset is already in flight. The admins are mailed when it reports; a screen that has not reported after N minutes can be re-run."
+  A claim that lost to a screen that has since finished answers 409 `screen_state_changed` ("The screen changed while this request was starting. Read its status before trying again."), and a screen batch records it as `screen-state-changed`.
+  `GET /admin/publish/<id>/review` gains `identifier_screen_dispatched_at`.
 - A data-plane file `GET` no longer reads the published-version list: one D1 statement for a pinned version instead of two, and two for `latest` instead of three; visibility is still read on every request, so a dataset made private answers 404 at once (#3012, part of #2975).
-- Inside the Worker, every reader of the signed 403 changes with #3003: the dispatcher defers with `index_unreadable` instead of `no_index`; the manifest sweep and recovery leave a refused version alone; the Neurobagel writer retries on a later run instead of recording `manifest_absent`; the Zarr fidelity sweep and the recording-stats sweep record a refusal without a stamp, so the dataset stays a candidate; and the page bundle emits no backfill signal for a refused summary.
+- Internal: the remaining test suites start Miniflare through `startMiniflare` (#3008, fixes #2990); the integration shards are rebalanced from measured timings (#3010, refs #2996); and, committed to `dev` directly, contributor guidance in `AGENTS.md` and `.rules/` was updated and the unused Serena configuration removed (d6368065f, 3744e4d33, 66620af27), with no runtime change.
+
+### Fixed
+
+- **A refused S3 read is no longer read as absent on the admin routes (#3003, fixes #2993).**
+  `POST /admin/imports/<id>/verify`, the availability report route and manifest regeneration (`POST /admin/datasets/<id>/manifest/<version>`) answer 503 with `Retry-After: 30` and `Cache-Control: no-store` on a refused manifest read; verify keeps the import's status and verification stamp.
+  The doctor's missing-manifest scan and `POST /admin/doctor/fix` answer the same 503 when the scan itself is refused; a refused read while fixing one finding records that finding as failed (`S3 refused the manifest read (HTTP 403)`) and goes on with the others.
+  `POST /admin/datasets/zarr-sweep` records a refused `index.json` read as an `errors` entry and leaves the dataset a candidate, where it stamped it checked as absent.
+  A named compute run whose Zarr source check was refused answers 503 `zarr_source_unverifiable` with `Retry-After`; `serving_index_deferred` keeps its 503 with `Cache-Control: no-store` and no `Retry-After`.
+  Inside the Worker, every other reader of the signed 403 changes too: the dispatcher defers with `index_unreadable` instead of `no_index`; the manifest sweep and recovery leave a refused version alone; the Neurobagel writer retries on a later run instead of recording `manifest_absent`; the Zarr fidelity sweep and the recording-stats sweep record a refusal without a stamp, so the dataset stays a candidate; and the page bundle emits no backfill signal for a refused summary.
   A refused manifest or stored-list read is recorded as `s3-manifest-unavailable` under its own cap; the other refusals count under the ordinary response cap.
-- Internal: the remaining test suites start Miniflare through `startMiniflare` (#3008, fixes #2990); the integration shards are rebalanced from measured timings (#3010, fixes #2996); and contributor guidance in `AGENTS.md` and `.rules/` was updated and the unused Serena configuration removed (d6368065f, 3744e4d33, 66620af27), with no runtime change.
+- The data plane's range preflight and its 503 CORS headers (#3004, fixes #2987; #3027), described under Public contract.
 
 ## 0.10.73 - 2026-12-08
 
