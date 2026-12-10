@@ -16,6 +16,7 @@ import {
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { purgeCacheUrls, zarrPurgeTargets } from "../../services/cloudflare.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
+import { deferFromContext } from "../../services/public-gate.js";
 import type { WebhookRouter } from "../webhooks/shared.js";
 
 /**
@@ -542,30 +543,40 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
       return c.json({ error: "Dataset not found" }, 404);
     }
 
-    // Best-effort cache purge of the freshness-sensitive shared objects. Wrapped
-    // so a malformed `converted` entry (a non-string would make `.trim()` throw)
-    // can't break the always-200 contract; purgeCacheUrls itself never throws.
-    let purge: Awaited<ReturnType<typeof purgeCacheUrls>> | undefined;
+    // Best-effort cache purge of the freshness-sensitive shared objects, after the D1 update. Handed
+    // to `waitUntil` when there is an execution context, so the callback answers before the purge
+    // requests run: the driver posts with a 30 s limit, and a large rebuild's purge is many
+    // sequential requests now that purges are live (ADR 0173, review of #3035). Wrapped so a
+    // malformed `converted` entry (a non-string would make `.trim()` throw) can't break the
+    // always-200 contract; purgeCacheUrls itself never throws.
+    let purgeTargets = 0;
     if (status === "ready") {
+      const datasetId = body.dataset_id;
+      let targets: string[] = [];
       try {
-        const targets = zarrPurgeTargets(c.env, body.dataset_id, body.converted ?? []);
-        if (targets.length === 0 && !c.env.ZARR_CACHE_BASE_URL) {
-          console.warn(
-            `[zarr-ready] ZARR_CACHE_BASE_URL unset; cache purge skipped dataset=${body.dataset_id}`,
-          );
-        }
-        purge = await purgeCacheUrls(c.env, targets);
-        if (!purge.ok) {
-          console.warn(
-            `[zarr-ready] cache purge incomplete dataset=${body.dataset_id}: ${purge.detail ?? "unknown"}`,
-          );
-        }
+        targets = zarrPurgeTargets(c.env, datasetId, body.converted ?? []);
       } catch (err) {
         console.warn(
-          `[zarr-ready] cache purge threw dataset=${body.dataset_id}:`,
+          `[zarr-ready] cache purge targets threw dataset=${datasetId}:`,
           err instanceof Error ? err.message : String(err),
         );
       }
+      if (targets.length === 0 && !c.env.ZARR_CACHE_BASE_URL) {
+        console.warn(
+          `[zarr-ready] ZARR_CACHE_BASE_URL unset; cache purge skipped dataset=${datasetId}`,
+        );
+      }
+      purgeTargets = targets.length;
+      const purge = purgeCacheUrls(c.env, targets).then((result) => {
+        if (!result.ok) {
+          console.warn(
+            `[zarr-ready] cache purge incomplete dataset=${datasetId}: ${result.detail ?? "unknown"}`,
+          );
+        }
+      });
+      const defer = deferFromContext(c);
+      if (defer) defer(purge);
+      else await purge;
     }
 
     // `not_attempted`, `non_raw_dropped` and `provenance_fetch_failed` are
@@ -579,7 +590,7 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
     // conversion node's cron log -- the same reason `pending`/`discovered` are on
     // this line.
     console.log(
-      `[zarr-ready] dataset=${body.dataset_id} status=${status} stores=${body.store_count ?? "?"} converted=${body.converted?.length ?? 0} removed=${body.removed?.length ?? 0} purged=${purge?.submitted ?? 0} pool_breaks=${body.pool_breaks ?? "?"} pending=${body.pending_count ?? "?"} discovered=${body.discovered_count ?? "?"} not_attempted=${body.not_attempted_count ?? "?"} non_raw_dropped=${body.non_raw_dropped ?? "?"} provenance_fetch_failed=${body.provenance_fetch_failed ?? "?"} events_rows=${body.events_row_count ?? "none"} events_upload_failed=${body.events_upload_failed ?? false} manifest_upload_failed=${body.manifest_upload_failed ?? false} events_stores_without_rows=${body.events_stores_without_rows ?? "?"}`,
+      `[zarr-ready] dataset=${body.dataset_id} status=${status} stores=${body.store_count ?? "?"} converted=${body.converted?.length ?? 0} removed=${body.removed?.length ?? 0} purge_targets=${purgeTargets} pool_breaks=${body.pool_breaks ?? "?"} pending=${body.pending_count ?? "?"} discovered=${body.discovered_count ?? "?"} not_attempted=${body.not_attempted_count ?? "?"} non_raw_dropped=${body.non_raw_dropped ?? "?"} provenance_fetch_failed=${body.provenance_fetch_failed ?? "?"} events_rows=${body.events_row_count ?? "none"} events_upload_failed=${body.events_upload_failed ?? false} manifest_upload_failed=${body.manifest_upload_failed ?? false} events_stores_without_rows=${body.events_stores_without_rows ?? "?"}`,
     );
 
     // A store that has an events.tsv but contributed no rows is data the
@@ -622,7 +633,8 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
       ok: true,
       dataset_id: body.dataset_id,
       status,
-      ...(purge ? { cache_purge: { ok: purge.ok, submitted: purge.submitted } } : {}),
+      // The purge runs after this answer (`waitUntil`); its outcome is logged, not returned.
+      ...(status === "ready" ? { cache_purge: { targets: purgeTargets } } : {}),
     });
   });
 }
