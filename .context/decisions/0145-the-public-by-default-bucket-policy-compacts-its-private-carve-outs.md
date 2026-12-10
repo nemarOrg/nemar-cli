@@ -7,6 +7,7 @@
 
 Records the deny-list bucket policy, which had no ADR of its own (it was decided in #673 and lives in `backend/src/services/bucket-policy.ts`), and the compaction that keeps it under the cap.
 Production incident nemarOrg/nemar-cli#2497.
+Refined by [ADR 0175](0175-a-pipeline-product-is-uploaded-once-into-a-public-store-beside-its-datasets-zarr-copy.md), a pointer only, with nothing below changed: the derivative store's prefix `{id}/nemar-derivatives/` sits under each dataset's carve-out `{bucket}/{id}/*`, so it is public with its dataset and kept off while the dataset is private; ADR 0175 decision 8 also needs a second kind of entry, `{bucket}/{id}/nemar-derivatives/*` for each public dataset whose license tier is `noderiv` or `unknown`, closed to one `{bucket}/*/nemar-derivatives/*` entry when they do not fit, which an amendment of this ADR adds (plan card POL1).
 
 ## Context
 
