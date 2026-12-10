@@ -34,11 +34,26 @@
  * Addresses live one hour and are asked for again after expiry, never after `complete` (a holder of the
  * token could otherwise overwrite objects with same-size content before verification).
  *
+ * A PIPELINE JOB'S PRODUCT MAY GO DIRECT (plan derivative-store-direct, card D2; ADR 0175). At the first accepted
+ * request, with the owner's `COMPUTE_PRODUCT_DIRECT` exactly "1", `decideProduct` decides once whether the job's
+ * `product/` files go straight into the public S3 bucket at `{dataset}/nemar-derivatives/{folder}/` (the runner
+ * file, D6's `isPrivate`, into the records bucket at `derivative-records/{dataset}/{folder}/`): a stamp names the
+ * job, its dataset passes the eligibility predicate now, a `noderiv` or `unknown` dataset's derivative folder is
+ * carved out of the bucket policy (`isDerivativesPrivate`), D6's `directRule` lists the recipe version, the folder
+ * can be derived, and the size rules hold (a file over 1 GiB only with a signed checksum; a `checked` job's public
+ * `.json` and `.tsv` files at most 64 MiB together). Anything else goes to the results bucket as before. The
+ * decision is written into `declared.json` (`product_location`, `product_records`, `product_rule`), which a replay
+ * and every reader then follow, and the stamp's `product_signed_until` is raised to the addresses' expiry BEFORE
+ * any address is signed, so the store's keying waits out every address it handed (decision 3). Every key is
+ * checked before the claim (decision 2). Each upload carries `headers`, what its address signs: for a request
+ * that states a `launcher_version` at or above `CHECKSUM_RUNNER_VERSION`, `x-amz-checksum-sha256` (decision 15).
+ *
  * `complete` lists the declared objects (not one head each: a job may declare thousands, and a Worker
  * invocation makes a bounded number of subrequests) and answers 409 `results_incomplete`, retryable, for
  * a missing or short one; it sets `outputs_completed_at` once and is idempotent.
  */
 
+import { RECIPE_PRODUCT_OUTPUT_PREFIX } from "../../../shared/compute-recipes.js";
 import {
   COMPUTE_REFUSAL_STATUS,
   TERMINAL_COMPUTE_STATES,
@@ -54,13 +69,40 @@ import {
   RESULT_MAX_FILE_BYTES,
   computeIsWellFormed,
 } from "../../../shared/contract/compute.js";
+import {
+  type DirectRule,
+  directRule,
+  isPrivate,
+} from "../../../shared/contract/derivative-public-view.js";
+import {
+  derivativePublicPrefix,
+  derivativeRecordsPrefix,
+} from "../../../shared/contract/derivatives.js";
 import type { Bindings } from "../types/bindings.js";
+import { isDerivativeCarveOutTier, isDerivativesPrivate } from "./bucket-policy.js";
 import { type ComputeJobRow, TERMINAL_STATES_SQL, getJob } from "./compute-jobs.js";
+import { pipelineEligibleSql } from "./compute-pipeline-eligibility.js";
 import { getPolicy } from "./compute-policy.js";
-import { NO_PRIVATE_FULL, jobOutputRef, resultsKeyOf } from "./compute-product-location.js";
+import {
+  type JobProduct,
+  jobOutputRef,
+  jobProductOf,
+  productDirectEnabled,
+  publicStoreOptions,
+  resultsKeyOf,
+} from "./compute-product-location.js";
 import { outputsBodyLimitBytes, resultMaxFilesFor } from "./compute-records.js";
-import { COMPUTE_UPLOAD_SECONDS, computeS3, objectKeyProblem, presignPut } from "./compute-s3.js";
+import { runnerVersionAtLeast } from "./compute-runner-queue.js";
+import {
+  COMPUTE_UPLOAD_SECONDS,
+  type Presigned,
+  computeS3,
+  objectKeyProblem,
+  presignPut,
+  presignRecordsPut,
+} from "./compute-s3.js";
 import { declaredKey, declaredText, firstIncomplete, readDeclared } from "./compute-verify.js";
+import { derivativeKeyProblem, getBucketPolicy, presignDerivativePut } from "./s3.js";
 
 /**
  * Claim the declared bytes: `?1` the job, `?2` the bytes, `?3` 1 to skip the quotas (the launcher's own
@@ -140,7 +182,132 @@ export type OutputsRefusalCode =
 export interface Upload {
   path: string;
   url: string;
+  /** The headers the address signs, which the PUT must send exactly (card D2 decision 15); empty for none. */
+  headers: Record<string, string>;
 }
+
+// --- The direct product (card D2) ----------------------------------------------------------------
+
+/**
+ * The first runner release whose launcher sends `x-amz-checksum-sha256` (card NP3). NULL until that release:
+ * no request is offered a signed checksum before it (ADR 0175 decision 3).
+ */
+export const CHECKSUM_RUNNER_VERSION: string | null = null;
+
+/**
+ * The version that is offered a signed checksum: `CHECKSUM_RUNNER_VERSION`, or in a test the global
+ * `NEMAR_CHECKSUM_RUNNER_VERSION` (the `NEMAR_COMPUTE_S3_URL` pattern: a deployed Worker cannot set a global).
+ */
+export function checksumRunnerVersion(): string | null {
+  const override = (globalThis as { NEMAR_CHECKSUM_RUNNER_VERSION?: unknown })
+    .NEMAR_CHECKSUM_RUNNER_VERSION;
+  return typeof override === "string" && override !== "" ? override : CHECKSUM_RUNNER_VERSION;
+}
+
+/** Whether a request that states `launcherVersion` is offered signed checksums; an absent version is not. */
+export function checksumOffered(launcherVersion: string | undefined): boolean {
+  const min = checksumRunnerVersion();
+  return (
+    min !== null && launcherVersion !== undefined && runnerVersionAtLeast(launcherVersion, min)
+  );
+}
+
+/** A direct product file over this many bytes is accepted only with a signed checksum (decision 16). */
+export const DIRECT_UNCHECKED_FILE_MAX_BYTES = 1024 ** 3;
+
+/** The most a `checked` job's public `.json` and `.tsv` files may take together: the check reads them (decision 21). */
+export const CHECKED_TEXT_MAX_BYTES = 64 * 1024 * 1024;
+
+/** The stamp of a job, as the decision reads it. */
+interface ProductStamp {
+  dataset_id: string;
+  version: string;
+  recipe: string;
+  recipe_version: string;
+  input: string;
+  license_tier: string | null;
+  eligible: number;
+}
+
+const productStampSql = (eligible: string): string => `SELECT s.dataset_id, s.version, s.recipe,
+       s.recipe_version, s.input,
+       (SELECT d.license_tier FROM datasets d WHERE d.dataset_id = s.dataset_id) AS license_tier,
+       EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = s.dataset_id AND ${eligible}) AS eligible
+  FROM compute_pipeline_stamps s WHERE s.job_id = ?1 ORDER BY s.id ASC LIMIT 1`;
+
+/**
+ * Raise the stamp's `product_signed_until` to `?2` (SQLite's `YYYY-MM-DD HH:MM:SS`) when it is later than what
+ * the stamp holds (decision 3): it always covers the last address issued. `?1` the job.
+ */
+export const RAISE_PRODUCT_SIGNED_SQL = `UPDATE compute_pipeline_stamps
+   SET product_signed_until = MAX(COALESCE(product_signed_until, ''), ?2)
+ WHERE job_id = ?1`;
+
+const isText = (path: string): boolean => path.endsWith(".json") || path.endsWith(".tsv");
+
+/**
+ * Whether the job's product goes direct, and where (card D2 decision 1): null for the results bucket. Never
+ * refuses the request: anything that does not hold, or cannot be read, is the results bucket.
+ */
+async function decideProduct(
+  env: Bindings,
+  job: ComputeJobRow,
+  outputs: readonly { path: string; size: number }[],
+  checksums: boolean,
+): Promise<JobProduct | null> {
+  if (!productDirectEnabled(env)) return null;
+  const options = publicStoreOptions(env);
+  if (options === null || !env.COMPUTE_RECORDS) return null;
+  const product = outputs.filter((o) => o.path.startsWith(RECIPE_PRODUCT_OUTPUT_PREFIX));
+  if (product.length === 0) return null;
+  const stamp = await env.DB.prepare(productStampSql(pipelineEligibleSql(env)))
+    .bind(job.id)
+    .first<ProductStamp>();
+  if (stamp === null || stamp.eligible !== 1) return null;
+  const rule: DirectRule | null = directRule(stamp.recipe, stamp.recipe_version);
+  if (rule === null) return null;
+  let product_location: string;
+  let product_records: string;
+  try {
+    const fields = {
+      dataset: stamp.dataset_id,
+      recipe: stamp.recipe,
+      recipe_version: stamp.recipe_version,
+      version: stamp.version,
+      input: stamp.input,
+      job_id: job.id,
+    };
+    product_location = derivativePublicPrefix(fields);
+    product_records = derivativeRecordsPrefix(fields);
+  } catch {
+    // A version the folder grammar refuses (one still `v`-prefixed after the strip) is never refused here.
+    return null;
+  }
+  if (!checksums && product.some((o) => o.size > DIRECT_UNCHECKED_FILE_MAX_BYTES)) return null;
+  if (rule === "checked") {
+    const text = product
+      .filter((o) => {
+        const p = o.path.slice(RECIPE_PRODUCT_OUTPUT_PREFIX.length);
+        return isText(p) && !isPrivate(p);
+      })
+      .reduce((sum, o) => sum + o.size, 0);
+    if (text > CHECKED_TEXT_MAX_BYTES) return null;
+  }
+  // A dataset whose license forbids derivatives, or is unknown, goes direct only into a folder the bucket policy
+  // keeps private (ADR 0175 decision 8): read now, and a policy that cannot be read is the results bucket.
+  if (isDerivativeCarveOutTier(stamp.license_tier)) {
+    try {
+      const policy = await getBucketPolicy(options);
+      if (!isDerivativesPrivate(policy, options.bucket, stamp.dataset_id)) return null;
+    } catch {
+      return null;
+    }
+  }
+  return { product_location, product_records, product_rule: rule };
+}
+
+/** `YYYY-MM-DD HH:MM:SS`, the form SQLite's `datetime('now')` writes, of a time. */
+const sqliteTime = (when: Date): string => when.toISOString().slice(0, 19).replace("T", " ");
 
 export type OutputsResult =
   | { ok: true; status: 200; uploads: Upload[]; expires_at: string }
@@ -163,6 +330,7 @@ const refuse = (code: OutputsRefusalCode, field?: string): OutputsResult =>
 async function presignLauncher(
   env: Bindings,
   jobId: string,
+  now?: Date,
 ): Promise<{ uploads: Upload[]; expires_at: string } | null> {
   const s3 = computeS3(env);
   if (!s3) return null;
@@ -171,8 +339,9 @@ async function presignLauncher(
   for (const name of LAUNCHER_FILE_NAMES) {
     const signed = await presignPut(s3, "results", resultsLauncherKey(jobId, name), {
       expiresIn: COMPUTE_UPLOAD_SECONDS,
+      ...(now === undefined ? {} : { now }),
     });
-    uploads.push({ path: `launcher/${name}`, url: signed.url });
+    uploads.push({ path: `launcher/${name}`, url: signed.url, headers: signed.headers });
     expires = expires === "" || signed.expires_at < expires ? signed.expires_at : expires;
   }
   return { uploads, expires_at: expires };
@@ -235,7 +404,7 @@ export async function handleOutputs(
     // it, the route answered 500 and the replay 409 with the bytes claimed for nothing.
     if (
       !computeIsWellFormed(o.path) ||
-      objectKeyProblem(jobOutputRef(job, null, o.path, NO_PRIVATE_FULL).key) !== null
+      objectKeyProblem(jobOutputRef(job, null, o.path, isPrivate).key) !== null
     ) {
       return refuse("invalid_spec", `outputs.${i}.path`);
     }
@@ -259,6 +428,30 @@ export async function handleOutputs(
   }
   if (!Number.isSafeInteger(total)) return refuseAndRecord(env, job, "results_too_large");
 
+  // Where the product goes: what an earlier request declared (a replay follows it, whatever the switch says
+  // now), else decided once here (card D2 decision 1).
+  const checksums = checksumOffered(parsed.data.launcher_version);
+  const earlier = await readDeclaredText(bucket, job.id);
+  let product: JobProduct | null;
+  if (earlier !== null) {
+    try {
+      product = jobProductOf(JSON.parse(earlier));
+    } catch {
+      return refuse("bad_state");
+    }
+  } else {
+    product = await decideProduct(env, job, outputs, checksums);
+  }
+  // Every target key is checked BEFORE the claim (decision 2): one no address can be signed for is refused here.
+  if (product !== null) {
+    for (const [i, o] of outputs.entries()) {
+      const ref = jobOutputRef(job, product, o.path, isPrivate);
+      const problem =
+        ref.store === "public" ? derivativeKeyProblem(ref.key) : objectKeyProblem(ref.key);
+      if (problem !== null) return refuse("invalid_spec", `outputs.${i}.path`);
+    }
+  }
+
   // The claim: ONE conditional UPDATE, the sums read inside it.
   const claimed = await env.DB.prepare(CLAIM_RESULTS_BYTES_SQL)
     .bind(
@@ -271,7 +464,7 @@ export async function handleOutputs(
       ...leaseBinds(job),
     )
     .run();
-  const text = declaredText(job.id, outputs, launcher);
+  const text = declaredText(job.id, outputs, launcher, product);
   if ((claimed.meta?.changes ?? 0) !== 1) {
     const now = await getJob(env.DB, job.id);
     if (!now || TERMINAL_COMPUTE_STATES.includes(now.state as never)) return refuse("bad_state");
@@ -286,7 +479,7 @@ export async function handleOutputs(
   }
 
   // The declared file, written through the binding; an existing one must be this request's.
-  const there = await readDeclaredText(bucket, job.id);
+  const there = earlier ?? (await readDeclaredText(bucket, job.id));
   if (there === null) {
     await bucket.put(declaredKey(job.id), new TextEncoder().encode(text), {
       httpMetadata: { contentType: "application/json" },
@@ -297,18 +490,37 @@ export async function handleOutputs(
 
   const s3 = computeS3(env);
   if (!s3) return refuse("compute_disabled");
+  // Every address of this answer is signed as of one moment, whole seconds, so its expiry is known first.
+  const signedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
+  const publicOptions = product === null ? null : publicStoreOptions(env);
+  if (product !== null) {
+    // The stamp is raised to the addresses' expiry BEFORE any is signed (card D2 decision 3): the store keys a
+    // direct job only once no address it was handed can still write.
+    if (publicOptions === null || !env.COMPUTE_RECORDS) return refuse("compute_disabled");
+    const until = sqliteTime(new Date(signedAt.getTime() + COMPUTE_UPLOAD_SECONDS * 1000));
+    const raised = await env.DB.prepare(RAISE_PRODUCT_SIGNED_SQL).bind(job.id, until).run();
+    if ((raised.meta?.changes ?? 0) < 1) return refuse("bad_state");
+  }
   const uploads: Upload[] = [];
   let expires = "";
   for (const o of outputs) {
-    // Every output goes to the results bucket today (no product location is passed).
-    const ref = jobOutputRef(job, null, o.path, NO_PRIVATE_FULL);
-    const signed = await presignPut(s3, "results", resultsKeyOf(ref), {
-      expiresIn: COMPUTE_UPLOAD_SECONDS,
-    });
-    uploads.push({ path: `outputs/${o.path}`, url: signed.url });
+    const ref = jobOutputRef(job, product, o.path, isPrivate);
+    const sign = { expiresIn: COMPUTE_UPLOAD_SECONDS, now: signedAt };
+    const digest = checksums ? { sha256Hex: o.sha256 } : {};
+    let signed: Presigned;
+    if (ref.store === "results") {
+      signed = await presignPut(s3, "results", resultsKeyOf(ref), { ...sign, ...digest });
+    } else if (ref.store === "records") {
+      signed = await presignRecordsPut(s3, ref.key, { ...sign, ...digest });
+    } else if (ref.store === "public" && publicOptions !== null) {
+      signed = await presignDerivativePut(publicOptions, ref.key, { ...sign, ...digest });
+    } else {
+      return refuse("compute_disabled");
+    }
+    uploads.push({ path: `outputs/${o.path}`, url: signed.url, headers: signed.headers });
     expires = expires === "" || signed.expires_at < expires ? signed.expires_at : expires;
   }
-  const own = await presignLauncher(env, job.id);
+  const own = await presignLauncher(env, job.id, signedAt);
   if (own === null) return refuse("compute_disabled");
   uploads.push(...own.uploads);
   if (expires === "" || own.expires_at < expires) expires = own.expires_at;
@@ -344,7 +556,7 @@ export async function handleComplete(env: Bindings, job: ComputeJobRow): Promise
   if (declared.kind !== "ok") {
     return { ok: false, status: COMPUTE_REFUSAL_STATUS.bad_state, code: "bad_state" };
   }
-  if ((await firstIncomplete(bucket, declared.value)) !== null) {
+  if ((await firstIncomplete(bucket, declared.value, env)) !== null) {
     return {
       ok: false,
       status: COMPUTE_REFUSAL_STATUS.results_incomplete,
