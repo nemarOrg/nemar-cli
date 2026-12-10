@@ -9,8 +9,8 @@
  * `derivatives_unavailable` for every command; `list` prints, filters and prints pure JSON under `--json`;
  * `show` prints a row and says when it has no description yet; `promote` raises one step, an administrator is
  * refused `published` with `owner_only` and the owner is not, an unknown key and a class that is not one exit 1
- * with the word; `sync` prints its counts; `takedown` dates a row for the owner, refuses an administrator with
- * `owner_only` and a published row with `not_removable`, and asks first; wrong arguments are refused before anything is sent; a member's key
+ * with the word; `sync` prints its counts; `takedown` dates a row for the owner with a category and a reference,
+ * refuses an administrator with `owner_only` and a published row with `not_removable`, and asks first; wrong arguments are refused before anything is sent; a member's key
  * and no key exit 1.
  *
  * CI TIER: integration, like the other CLI suites that start the binary against a local server.
@@ -193,7 +193,7 @@ describe("a Worker whose store is not bound", () => {
       ["show", KEY],
       ["promote", KEY],
       ["sync"],
-      ["takedown", KEY, "--reason", "test", "--yes"],
+      ["takedown", KEY, "--category", "superseded", "--yes"],
     ]) {
       const r = await runCli("admin", args);
       expect(r.exitCode).toBe(1);
@@ -442,34 +442,65 @@ describe("takedown", () => {
       .bind(KEY)
       .first<{ state: string; retention: string; expires_at: string | null }>();
 
-  test("the owner dates the row, and an administrator is refused owner_only (MUTATION: send no reason)", async () => {
+  test("the owner dates the row with a category and a reference, and an administrator is refused owner_only (MUTATION: send no category)", async () => {
     await seedStored();
     await fx
       .env()
       .DB.prepare("UPDATE compute_derivatives SET expires_at = NULL WHERE key = ?1")
       .bind(KEY)
       .run();
-    const refused = await runCli("admin", ["takedown", KEY, "--reason", "b2 canary", "--yes"]);
+    const refused = await runCli("admin", ["takedown", KEY, "--category", "superseded", "--yes"]);
     expect(refused.exitCode).toBe(1);
     expect(refused.stdout + refused.stderr).toContain("owner_only");
     expect((await row())?.expires_at).toBeNull();
-    const done = await runCli("owner", ["takedown", KEY, "--reason", "b2 canary", "--yes"]);
+    const done = await runCli("owner", [
+      "takedown",
+      KEY,
+      "--category",
+      "license",
+      "--reference",
+      "nemar-cli#3046",
+      "--yes",
+      "--json",
+    ]);
     expect(done.exitCode).toBe(0);
-    expect(done.stdout).toContain(`taken down: ${KEY}`);
-    expect(done.stdout).toContain("the next daily pass ends it");
-    expect((await row())?.expires_at).not.toBeNull();
-    const json = await runCli("owner", ["takedown", KEY, "--reason", "again", "--yes", "--json"]);
-    expect(json.exitCode).toBe(0);
-    expect(JSON.parse(json.stdout)).toMatchObject({
+    const answered = JSON.parse(done.stdout) as {
+      derivative: { taken_down_at: string | null; expires_at: string | null };
+    };
+    expect(answered).toMatchObject({
       ok: true,
       derivative: { key: KEY, state: "stored", location: `d/${KEY}/` },
     });
+    expect(answered.derivative.taken_down_at).not.toBeNull();
+    expect((await row())?.expires_at).not.toBeNull();
+    const audit = await fx
+      .env()
+      .DB.prepare(
+        "SELECT resource_id, details FROM audit_log WHERE action = 'compute.derivative.takedown'",
+      )
+      .first<{ resource_id: string; details: string }>();
+    expect(audit?.resource_id).toBe(KEY);
+    expect(JSON.parse(audit?.details ?? "{}")).toEqual({
+      category: "license",
+      reference: "nemar-cli#3046",
+    });
+    // Without --json it says what it did.
+    const OTHER = "b7".repeat(32);
+    await seedStored(OTHER, "nm000105");
+    const said = await runCli("owner", ["takedown", OTHER, "--category", "superseded", "--yes"]);
+    expect(said.exitCode).toBe(0);
+    expect(said.stdout).toContain(`taken down: ${OTHER}`);
+    expect(said.stdout).toContain("the next daily pass ends it");
+    // Taken down already: a second takedown is refused.
+    const again = await runCli("owner", ["takedown", KEY, "--category", "other", "--yes"]);
+    expect(again.exitCode).toBe(1);
+    expect(again.stdout + again.stderr).toContain("not_removable");
   });
 
   test("a published row is refused not_removable, and without a yes nothing is sent (MUTATION: skip the question)", async () => {
     await seedStored();
     seen = [];
-    const asked = await runCli("owner", ["takedown", KEY, "--reason", "b2 canary"]);
+    const asked = await runCli("owner", ["takedown", KEY, "--category", "defect"]);
     expect(asked.exitCode).toBe(1);
     expect(asked.stdout + asked.stderr).toContain("not answered yes");
     expect(seen).toEqual([]);
@@ -480,7 +511,7 @@ describe("takedown", () => {
       )
       .bind(KEY)
       .run();
-    const refused = await runCli("owner", ["takedown", KEY, "--reason", "b2 canary", "--yes"]);
+    const refused = await runCli("owner", ["takedown", KEY, "--category", "defect", "--yes"]);
     expect(refused.exitCode).toBe(1);
     expect(refused.stdout + refused.stderr).toContain("not_removable");
     expect(await row()).toMatchObject({
@@ -506,10 +537,11 @@ describe("arguments and keys", () => {
       ["sync", "--max-objects", "0"],
       ["sync", "--max-objects", "151"],
       ["sync", "--max-objects", "201"],
-      ["takedown", "short", "--reason", "test", "--yes"],
+      ["takedown", "short", "--category", "superseded", "--yes"],
       ["takedown", KEY, "--yes"],
-      ["takedown", KEY, "--reason", "", "--yes"],
-      ["takedown", KEY, "--reason", "x".repeat(501), "--yes"],
+      ["takedown", KEY, "--category", "spam", "--yes"],
+      ["takedown", KEY, "--category", "gdpr", "--reference", "ticket 4711", "--yes"],
+      ["takedown", KEY, "--category", "gdpr", "--reason", "free text", "--yes"],
     ]) {
       const r = await runCli("admin", args);
       expect(r.exitCode, args.join(" ")).toBe(1);
