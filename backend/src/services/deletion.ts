@@ -168,7 +168,7 @@ export async function deleteDatasetCascade(
     // harmless (it keeps a now-empty prefix private), so a failure here must
     // not fail the deletion.
     try {
-      await markDatasetPublic(s3Options, datasetId);
+      await markDatasetPublic(s3Options, datasetId, env);
     } catch (err) {
       await alertIfPolicyFull(env, err);
       const msg = err instanceof Error ? err.message : String(err);

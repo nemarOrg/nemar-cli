@@ -672,7 +672,7 @@ async function stepS3PublicRead(c: ApproveStepContext): Promise<RespondOutcome |
       await startStep("s3_public_read");
 
       const { attempts: s3PublicAttempts } = await withRetry(
-        () => markDatasetPublic(getS3Config(c.env), datasetId),
+        () => markDatasetPublic(getS3Config(c.env), datasetId, c.env),
         "s3_public_read",
       );
 

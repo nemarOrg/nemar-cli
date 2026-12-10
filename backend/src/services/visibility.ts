@@ -76,9 +76,9 @@ async function setDatasetPublicity(
 ): Promise<void> {
   try {
     if (visibility === "public") {
-      await markDatasetPublic(s3Options(env), datasetId);
+      await markDatasetPublic(s3Options(env), datasetId, env);
     } else {
-      await notifyIfPolicyNearCap(env, await markDatasetPrivate(s3Options(env), datasetId));
+      await notifyIfPolicyNearCap(env, await markDatasetPrivate(s3Options(env), datasetId, env));
     }
   } catch (err) {
     await alertIfPolicyFull(env, err);

@@ -1581,6 +1581,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
           endpointUrl: testS3EndpointOverride(c.env),
         },
         datasetId,
+        c.env,
       );
     } catch (s3Error) {
       await alertIfPolicyFull(c.env, s3Error);
@@ -1644,6 +1645,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
             endpointUrl: testS3EndpointOverride(c.env),
           },
           datasetId,
+          c.env,
         );
         s3Reverted = true;
       } catch (s3RevertError) {

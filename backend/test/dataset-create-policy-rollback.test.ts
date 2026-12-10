@@ -447,9 +447,11 @@ function overCapWith(id: string): BucketPolicy {
 describe("a make-private refused at the cap fails closed and alerts (#2497)", () => {
   test("publish revert: the carve-out cannot be restored, s3_reverted is false, admins are mailed", async () => {
     const id = "nm000280";
+    // An attribution license, so publishing writes no derivative carve-out
+    // (ADR 0145, amendment of 2026-12-10) and fits with one entry fewer.
     db.query(
-      `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, visibility, status)
-       VALUES (?, 'Revert Fixture', ?, ?, 0, 'private', 'active')`,
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, visibility, status, license_tier)
+       VALUES (?, 'Revert Fixture', ?, ?, 0, 'private', 'active', 'attribution')`,
     ).run(id, userId, `nemarDatasets/${id}`);
     const policy = overCapWith(id);
     // Publishing fits (one entry fewer); the revert's re-add does not.

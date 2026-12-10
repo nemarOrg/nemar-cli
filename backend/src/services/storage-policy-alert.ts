@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Three conditions, each logged with a stable tag every time and mailed to
+ * Four conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -9,7 +9,10 @@
  *  - `full`: a dataset creation was refused because one more carve-out would
  *    not fit;
  *  - `rollback_incomplete`: a creation whose carve-out failed could not be
- *    rolled back completely (keyed per dataset, so each leftover is mailed).
+ *    rolled back completely (keyed per dataset, so each leftover is mailed);
+ *  - `derivatives_closed`: a write put the closed derivative entry in place
+ *    of the exact ones, because they did not fit beside the dataset
+ *    carve-outs (ADR 0145, amendment of 2026-12-10).
  *
  * The once-a-day stamp is an `audit_log` row (action `storage_policy_alert`,
  * `resource_id` the condition key), claimed by one conditional INSERT before
@@ -21,7 +24,12 @@
  */
 
 import type { Bindings } from "../types/bindings.js";
-import { MAX_BUCKET_POLICY_BYTES, POLICY_FULL_TAG, isPolicyNearCap } from "./bucket-policy.js";
+import {
+  BucketPolicyFullError,
+  MAX_BUCKET_POLICY_BYTES,
+  POLICY_FULL_TAG,
+  isPolicyNearCap,
+} from "./bucket-policy.js";
 import {
   type AdminAlertCategory,
   getAdminEmailsForCategory,
@@ -29,7 +37,6 @@ import {
   resolveEmailConfig,
   sendStoragePolicyAlertEmail,
 } from "./email.js";
-import { BucketPolicyFullError } from "./s3.js";
 
 export const STORAGE_POLICY_ALERT_ACTION = "storage_policy_alert";
 
@@ -46,7 +53,8 @@ function isEscalated(bytes: number, capBytes: number): boolean {
 export type StoragePolicyAlert =
   | { condition: "near_cap"; bytes: number; capBytes: number }
   | { condition: "full"; bytes: number; capBytes: number }
-  | { condition: "rollback_incomplete"; datasetId: string; leftovers: string[] };
+  | { condition: "rollback_incomplete"; datasetId: string; leftovers: string[] }
+  | { condition: "derivatives_closed"; bytes: number; exactBytes: number; capBytes: number };
 
 function alertKey(alert: StoragePolicyAlert): string {
   if (alert.condition === "rollback_incomplete") return `rollback_incomplete:${alert.datasetId}`;
@@ -80,6 +88,15 @@ function describe(alert: StoragePolicyAlert): {
         lines: [
           `One more private carve-out would make the policy ${alert.bytes} of ${alert.capBytes} bytes.`,
           "No dataset was created; creations keep being refused until space is freed.",
+        ],
+      };
+    case "derivatives_closed":
+      return {
+        subject: "[NEMAR] ALERT: bucket policy full, every derivative folder closed",
+        headline: "Every derivative folder is private: the exact derivative carve-outs do not fit",
+        lines: [
+          `With an entry per NoDerivatives or unknown-license dataset the policy would be ${alert.exactBytes} of ${alert.capBytes} bytes, so one closed entry keeps every nemar-derivatives folder private (${alert.bytes} bytes written).`,
+          "No derivative is public until a policy write fits the exact entries again; free space in the bucket policy.",
         ],
       };
     case "rollback_incomplete":
