@@ -1030,13 +1030,13 @@ const storeRowSql = (dated: boolean): string => `UPDATE compute_derivatives
  WHERE key = ?1 AND state = 'copying' AND copied = object_count AND expires_at IS NULL`;
 
 /** The dated store, every environment but production; production's comes from {@link derivativeSql}. */
-export const STORE_ROW_SQL = storeRowSql(true);
+export const STORE_ROW_DATED_SQL = storeRowSql(true);
 
 /**
- * A promotion needs a derivative that is still LIVE: a row whose date has passed (a canary past its 30 days
- * that the sync has not swept yet, or one a dataset's deletion dated to now) is already going and is never
- * kept by a promotion, and neither is a row whose dataset is gone or no longer passes the pipeline eligibility
- * predicate (unpublished, withdrawn, anonymous, tombstoned). A row with no date is not due (every production
+ * A promotion needs a derivative that is still LIVE: a row whose date has passed (outside production, a canary
+ * past its 30 days that the sync has not swept yet; or one a dataset's deletion dated to now) is already going
+ * and is never kept by a promotion, and neither is a row whose dataset is gone or no longer passes the pipeline
+ * eligibility predicate (unpublished, withdrawn, anonymous, tombstoned). A row with no date is not due (every production
  * row, ADR 0174; a row whose date migration 0195 cleared; a `catalog` row not superseded), and a dated row is
  * not due while its date is ahead.
  */
@@ -1085,7 +1085,7 @@ const supersedeCatalogSql = (dated: boolean): string => `UPDATE compute_derivati
    AND ${NOT_A_KEPT_PARENT_SQL} AND changes() > 0`;
 
 /** The dated supersede, every environment but production; production's comes from {@link derivativeSql}. */
-export const SUPERSEDE_CATALOG_SQL = supersedeCatalogSql(true);
+export const SUPERSEDE_CATALOG_DATED_SQL = supersedeCatalogSql(true);
 
 /**
  * The supersede of an ancestor a promotion raised to `catalog`: the same rule, run at the end of the batch (after
@@ -1101,7 +1101,7 @@ const supersedeAncestorSql = (dated: boolean): string => `UPDATE compute_derivat
    AND EXISTS (SELECT 1 FROM compute_derivatives c WHERE c.key = ?6 AND c.retention = 'catalog')`;
 
 /** The dated ancestor supersede, every environment but production; production's from {@link derivativeSql}. */
-export const SUPERSEDE_ANCESTOR_SQL = supersedeAncestorSql(true);
+export const SUPERSEDE_ANCESTOR_DATED_SQL = supersedeAncestorSql(true);
 
 /** `catalog` to `published`, only a stored catalog row that is not due; it never expires after this. `?1` key. */
 const promotePublishedSql = (
