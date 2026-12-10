@@ -13,6 +13,7 @@ It supersedes nothing.
 
 Question Q15 of the plan was answered on 2026-12-10 with option C: the derivative store moves into the public Amazon Simple Storage Service (S3) bucket `nemar`, under each dataset's prefix, public by the bucket policy with the private carve-outs of [ADR 0145](0145-the-public-by-default-bucket-policy-compacts-its-private-carve-outs.md), exactly as the Zarr serving copy under `{id}/zarr/`.
 Every serving and cost decision below is for that home, not for Cloudflare's object store (R2).
+The bucket `nemar` is in the Amazon Web Services (AWS) Open Data program, so its storage and egress are not charged to NEMAR: every dollar figure below is sizing at AWS's list prices, not a cost to NEMAR.
 Signals are designed now and ship after the first direct uploads (question Q8); no recipe writes one before this ADR is accepted.
 
 ## Context
@@ -102,6 +103,7 @@ The measurements behind the numbers below are in Receipts, each labeled measured
    - **No entry is encrypted**, and a NEMAR reader refuses an archive with one.
    - **A `.bzx` is served as `application/zip`**; a media type of its own is left to the RFC.
    - The same store always packs to the same bytes, packing changes no byte of the store, and the packer does not add itself to `generated_by`.
+   - **The RFC.** These answers to the specification's open questions 25 to 30 are folded into RFC 0001's draft before it opens; RFC 0002, for derived stores, opens after RFC 0001 closes, since only one RFC is open at a time.
 7. **The record names the file as it names every product file, and the quality documents can take it as an input.**
    A new last step of the floor's recording record, `signal`, takes the `bad_channels` step's working copy and writes the file as a `file` output target.
    Its `extensions.nemar.outputs` entry states `location`, `role` `signal`, `size` and `sha256`.
@@ -111,7 +113,7 @@ The measurements behind the numbers below are in Receipts, each labeled measured
 8. **A signal file is verified by S3's own SHA-256 checksum, never by reading it back.**
    Its presigned `PUT` signs `x-amz-checksum-sha256` with the manifest's digest, so S3 refuses any other bytes, and the store verifies the file with one `HEAD` in checksum mode, which must answer the manifest's size and digest.
    That is 0 bytes read for a signal file in any pass, and one request a file inside the store's object budget.
-   Read back instead, every byte would leave S3 for the Worker as internet egress at $0.09 a GB, about $463 for one generation over the catalog (computed), plus the Worker's hashing time.
+   Read back instead, every byte would leave S3 for the Worker: about 5.15 TB for one generation over the catalog (computed), $463 at the list price of internet egress (sizing; the Open Data program does not charge it to NEMAR), plus the Worker's hashing time.
    The launcher sends no checksum header today; sending the one its answer names is a precondition of the first signal.
 9. **Signals are served the way the Zarr serving copy is, and no whole signal passes through Cloudflare.**
    A `.bzx` is an object of the bucket `nemar` in its product's folder.
@@ -121,8 +123,9 @@ The measurements behind the numbers below are in Receipts, each labeled measured
    The website's reader asks for the archive's end records and central directory (one or two ranges), then a shard's index and the chunk runs a window needs, so every response it needs is under that bound.
    NEMAR's reading of Cloudflare's terms (quoted in Receipts) is that the content delivery network (CDN) clause restricts serving large files through the CDN on a plan below Enterprise;
    a whole signal never passes through it, and a ranged read is a response of the size the Zarr copy's proxied branch serves today, so the terms do not forbid this delivery.
-   A dataset whose license tier is `noderiv` or `unknown` (question Q13) has its derivative folder carved out of the bucket policy, as a private dataset's prefix is (ADR 0145), before any signal of it is stored; otherwise anyone with the address could read it.
-   Each such folder is an explicit entry, because a decade wildcard covers `<id>/*` and not a sub-prefix: 40 of the 706 EEG datasets are in those tiers (2026-12-10), against about 400 explicit entries left under the policy's 20,480-byte cap, so the lasting design that ADR 0145 says is still owed comes before the catalog's signals, not before the canary's.
+   The bucket policy carves out the derivative folder of every dataset whose license tier is `noderiv` or `unknown` (question Q13) now, as it carves out a private dataset's prefix (ADR 0145), so none of their signals is ever readable by its address.
+   Each such folder is an explicit entry, because a decade wildcard covers `<id>/*` and not a sub-prefix: 40 of the 706 EEG datasets are in those tiers (2026-12-10), against about 400 explicit entries left under the policy's 20,480-byte cap.
+   ADR 0145's lasting policy design, which that ADR says is still owed, comes before the full catalog's signals ship.
 10. **Adding the file moves the recipe versions.**
     The floor's product changes, so `nemar-floor`'s `recipe_version` moves (ADR 0123 decision 2): under the old version, a product with a signal would take the old key and be a duplicate that is never stored.
     `nemar-ica`'s version moves with it, because it pins its parent's version (ADR 0148 decision 1), and nothing else in its product changes.
@@ -133,21 +136,22 @@ The measurements behind the numbers below are in Receipts, each labeled measured
     - **Bytes a job.** A recipe that writes signals gets its own `maxJobBytes`, sized from the serving index as its memory is (ADR 0163): at the default policy's 20 GiB, 30 of the 706 EEG datasets, holding 63% of the catalog's EEG bytes, would be refused (computed).
     - **The results quota.** A direct product's bytes never enter the results bucket, so they leave the results quota claim, or the claim is bounded per pass: one generation of the floor's signals is about 5.15 TB, 4.7 times the default policy's platform total of 1,024 GiB.
     - **The runner's disk.** A job holds its whole product before uploading it: about 1.8 TB for the largest dataset (computed).
-12. **A signal is stored in S3 Intelligent-Tiering.**
-    Its presigned `PUT` signs `x-amz-storage-class: INTELLIGENT_TIERING`.
-    A signal that nobody reads for 30 days then costs $0.0125 a GB-month instead of $0.023, and $0.004 after 90 days; it is still read in milliseconds with no retrieval fee, and costs $0.0025 a month for each 1,000 objects monitored; every other product file stays in S3 Standard.
+12. **S3 Intelligent-Tiering is optional for a signal.**
+    A signal's presigned `PUT` may sign `x-amz-storage-class: INTELLIGENT_TIERING`; storage is not charged to NEMAR under the Open Data program, so the class is a choice, not a requirement.
+    At list prices, a signal that nobody reads for 30 days would then be $0.0125 a GB-month instead of $0.023, and $0.004 after 90 days, still read in milliseconds with no retrieval fee, with $0.0025 a month for each 1,000 objects monitored; every other product file stays in S3 Standard.
     Nothing is locked or expired by a bucket rule (the keep-everything ADR, question Q12).
 
 ## Consequences
 
-- One generation of the floor's signals over the catalog is about 5.15 TB (computed, Receipts): $118 a month in S3 Standard, about $21 a month once it is cold in Intelligent-Tiering, and $463 for each full download of it (egress in the first 10 TB tier).
-  Every generation produced in production is kept, so the monthly figure grows by that much with each generation.
-- The 19 canary datasets' signals are about 23 GB, $0.53 a month.
+- One generation of the floor's signals over the catalog is about 5.15 TB (computed, Receipts).
+  As sizing at list prices, not a cost to NEMAR (the Open Data program charges neither storage nor egress to it): $118 a month in S3 Standard, about $21 a month once cold in Intelligent-Tiering, and $463 of egress for each full download.
+  Every generation produced in production is kept, so the stored bytes grow by that much with each generation.
+- The 19 canary datasets' signals are about 23 GB ($0.53 a month at list price, as sizing).
 - A reader gets NEMAR's cleaned EEG as a file in the format it already reads, carrying its license and citation inside it and naming the record that says how it was made.
 - Activations drawn from the stored signal match the decomposition's to within the file's quantization outside the shaded bursts, where today's view from the serving copy is an approximation everywhere; ADR 0137 decision 9 stands, and the view's caption follows its input.
 - nemar-process's rule that "a recipe annotates: nothing that carries samples is ever written" gains one exception, this file; a quality view still carries no time axis (ADR 0137), and no plugin writes a signal.
 - A `.bzx` written before the RFC decides the packing rules follows NEMAR's rule; if the RFC decides otherwise, the next recipe version packs by the decided rule, and kept files stay as they were written.
-- Under Q15's answer C, a byte that a public reader downloads is S3 egress; the Workers Cache API helps only the proxied browser branch.
+- Under Q15's answer C, a byte that a public reader downloads is S3 egress, which the Open Data program does not charge to NEMAR; the Workers Cache API helps only the proxied browser branch.
 - Work this ADR creates: nemar-process's writer, packer and recipe version move (with the allowance for this file in `test_product_formats.py`), and the launcher's checksum header;
   nemar-cli's packing vectors, the signed checksum and storage class in the store's presigned `PUT`, the `HEAD` verification, a recipe's own `maxJobBytes`, the quota claim and the bucket policy carve-out for `noderiv` and `unknown` datasets;
   the public host's 8 MiB proxied-range bound;
@@ -160,11 +164,11 @@ The measurements behind the numbers below are in Receipts, each labeled measured
 - **Reuse the serving copy's scale and offset:** 53.6% of the samples clip (decision 3).
 - **`float32`:** 1.86 times the bytes, and unreadable by thin readers.
 - **Keep the view pyramid:** about 1.67 times the bytes of a file without it, for an overview the source store already draws.
-- **Verify by reading the bytes back:** $463 of egress a generation (decision 8).
+- **Verify by reading the bytes back:** 5.15 TB moved and hashed a generation (decision 8).
 - **Write a signal on the archive input too:** an unbounded rate on a grid no serving store shares (decision 1).
 - **Write `format_version` 3 now:** it is a draft that no NEMAR reader accepts.
-- **Keep signals in R2 and stream them through the Worker (Q15's option A):** not chosen by the owner; for comparison, one generation would cost $77 a month at R2's current Standard price and $95 at its price from 2027, with no egress fee.
-- **Open the specification's questions in a separate RFC before deciding NEMAR's rule:** NEMAR's profile and rollout decisions stay in this repository (ADR 0131 decision 4), and signals ship after the first direct uploads, not after the RFC.
+- **Keep signals in R2 and stream them through the Worker (Q15's option A):** not the answer Q15 took; for comparison, one generation would be $77 a month at R2's current Standard list price and $95 at its price from 2027, with no egress fee.
+- **Wait for an RFC before deciding NEMAR's rule:** NEMAR's profile and rollout decisions stay in this repository (ADR 0131 decision 4), and signals ship after the first direct uploads, not after RFC 0001 closes.
   The rule here is NEMAR's own until then; a change to the specification's packing rules still goes through biosig-zarr's process (ADR 0131 decision 2), which is why the vectors move there only if an RFC adopts the rule.
 
 ## Receipts
@@ -241,11 +245,12 @@ The sums over the 1,000 lines are taken with `jq -s`.
 One generation of the floor's signals is then 6,186,122,588,852 × 0.750 × 1.109 = 5.15 TB, 31.8 MB a recording on average (10.7 MB on the canary), assuming the catalog compresses as the canary does and every signal channel is kept.
 
 **Prices (read 2026-12-10).**
-S3 in US East (Ohio), from the Amazon Web Services price list (`https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/us-east-2/index.json`, published 2026-12-10T17:55:31Z, and `.../AWSDataTransfer/current/us-east-2/index.json`, published 2026-12-10T17:54:02Z):
+S3 in US East (Ohio), from the AWS price list (`https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/us-east-2/index.json`, published 2026-12-10T17:55:31Z, and `.../AWSDataTransfer/current/us-east-2/index.json`, published 2026-12-10T17:54:02Z):
 Standard storage $0.023 a GB-month for the first 50 TB; Intelligent-Tiering $0.023 frequent, $0.0125 infrequent and $0.004 archive instant access a GB-month, and $0.0025 a month for each 1,000 objects monitored;
 $0.005 for each 1,000 `PUT` requests and $0.0004 for each 1,000 `GET` and other requests; data transfer out to the internet $0.09 a GB for the first 10 TB a month.
 The storage figures assume the account's other storage keeps the marginal price at $0.023; above 50 TB it is $0.022.
 For comparison, R2 (`https://developers.cloudflare.com/r2/pricing/`): $0.015 a GB-month for Standard storage until 2027, then $0.0185, and no egress fee.
+These are list prices, used for sizing: the bucket `nemar` is in the AWS Open Data program, which charges neither its storage nor its egress to NEMAR.
 
 ```sh
 jq -r '.terms.OnDemand["YPGKVRB2EKTVDJDT"][].priceDimensions[] | [.description, .pricePerUnit.USD] | @tsv' AmazonS3-us-east-2.json
