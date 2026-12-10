@@ -15,7 +15,9 @@
  * route answers `derivatives_unavailable` (503) and writes nothing. Every refusal is
  * `{ error: <sentence>, code: <word> }`; an invalid body names its fields and never echoes a value. The sync
  * is audited as counts only (`compute.derivatives.sync`) and a promotion in the same batch as the change
- * (`compute.derivative.promoted`). Nothing here mails anyone or calls GitHub.
+ * (`compute.derivative.promoted`). Nothing here mails anyone or calls GitHub. A row in the list, in `show` and in
+ * a promotion's answer carries `location`, where its files are (`effectiveDerivativeLocation`): d/<key>/ for a row copied to the
+ * derivatives bucket, else its folder's public prefix.
  */
 
 import type { Context } from "hono";
@@ -34,6 +36,7 @@ import {
   syncDerivatives,
 } from "../../services/compute-derivatives.js";
 import { issuesOf } from "../../services/compute-policy.js";
+import { effectiveDerivativeLocation } from "../../services/compute-product-location.js";
 import type { Bindings, Variables } from "../../types/bindings.js";
 import { fail, invalidBody, readJson, refuse } from "./compute.js";
 import type { AdminRouter } from "./shared.js";
@@ -88,6 +91,12 @@ const syncBody = z
   .object({ max_objects: z.number().int().min(1).max(DERIVATIVE_MAX_OBJECTS).optional() })
   .strict();
 
+/** A row as an administrator reads it: its `location` is where its files are, whichever store holds them. */
+const withLocation = <R extends Parameters<typeof effectiveDerivativeLocation>[0]>(row: R): R => ({
+  ...row,
+  location: effectiveDerivativeLocation(row),
+});
+
 export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
   admin.get("/compute/derivatives", async (c) => {
     if (!derivativesBound(c.env)) return refuseDerivative(c, "derivatives_unavailable");
@@ -98,7 +107,7 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
     if (!query.success) return refuse(c, "invalid_query");
     try {
       const rows = await listDerivatives(c.env.DB, query.data);
-      return c.json({ derivatives: rows });
+      return c.json({ derivatives: rows.map(withLocation) });
     } catch (err) {
       return fail(c, err);
     }
@@ -111,7 +120,7 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
     try {
       const view = await getDerivativeView(c.env, key);
       if (view === null) return refuseDerivative(c, "derivative_not_found");
-      return c.json({ derivative: view.row, description: view.description });
+      return c.json({ derivative: withLocation(view.row), description: view.description });
     } catch (err) {
       return fail(c, err);
     }
@@ -175,7 +184,7 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
         }
         return refuseDerivative(c, result.code);
       }
-      return c.json({ ok: true, derivative: result.row, parents: result.parents });
+      return c.json({ ok: true, derivative: withLocation(result.row), parents: result.parents });
     } catch (err) {
       return fail(c, err);
     }

@@ -60,6 +60,8 @@ const RowSchema = z
     doi: z.string().nullable(),
     /** Absent from a Worker older than the field (ADR 0123, amendment 2026-12-04). */
     unread_stores: z.number().int().nullable().optional(),
+    /** Where the derivative's files are; absent from a Worker older than the field. */
+    location: z.string().nullable().optional(),
   })
   .passthrough();
 
@@ -264,6 +266,7 @@ derivativesCommand
         `  created ${word(r.created_at)}, stored ${word(r.stored_at)}, ${r.object_count} files, ${r.bytes} bytes`,
       );
       if (r.superseded_at !== null) say(`  superseded ${word(r.superseded_at)}`);
+      if (typeof r.location === "string") say(`  location ${plain(r.location)}`);
       const d = res.description as { Citation?: unknown; Description?: unknown } | null;
       if (d && typeof d.Citation === "string") say(`  ${plain(d.Citation)}`);
       if (d && typeof d.Description === "string") say(`  ${plain(d.Description)}`);
