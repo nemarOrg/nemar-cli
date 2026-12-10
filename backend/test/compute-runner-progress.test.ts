@@ -33,6 +33,7 @@ import {
   type GithubCompareStandin,
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
+import { HAS_RUN, RUN_COLUMNS } from "./helpers/stamp-run";
 
 let fx: LifecycleFixture;
 let ids: Record<keyof typeof COMPUTE_KEYS, number>;
@@ -198,7 +199,7 @@ const rows = (stampId: number) =>
     .all<Loose>()
     .then((r) => r.results);
 const run = (stampId: number) =>
-  env.DB.prepare("SELECT * FROM compute_pipeline_progress_runs WHERE stamp_id = ?1")
+  env.DB.prepare(`SELECT ${RUN_COLUMNS} FROM compute_pipeline_stamps WHERE id = ?1 AND ${HAS_RUN}`)
     .bind(stampId)
     .first<Loose>();
 const leaseOf = (jobId: string) =>
@@ -214,7 +215,7 @@ const ageLease = (jobId: string) =>
     .run();
 const ageReport = (stampId: number, seconds: number) =>
   env.DB.prepare(
-    `UPDATE compute_pipeline_progress_runs SET reported_at = datetime('now', '-${seconds} seconds') WHERE stamp_id = ?1`,
+    `UPDATE compute_pipeline_stamps SET reported_at = datetime('now', '-${seconds} seconds') WHERE id = ?1`,
   )
     .bind(stampId)
     .run();

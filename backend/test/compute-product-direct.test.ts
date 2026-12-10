@@ -1472,9 +1472,7 @@ describe("the three readers read a direct job where its product went (card D2 de
   test("readOutput: the run's reconciliation reads a direct job's table from the public bucket", async () => {
     const env = envOf();
     const { job } = await runJob(env);
-    const run = await env.DB.prepare(
-      "SELECT outcome FROM compute_pipeline_progress_runs WHERE stamp_id = ?1",
-    )
+    const run = await env.DB.prepare("SELECT outcome FROM compute_pipeline_stamps WHERE id = ?1")
       .bind(job.stampId)
       .first<{ outcome: string | null }>();
     expect(run?.outcome).not.toBe("table_missing");

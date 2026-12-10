@@ -133,12 +133,17 @@ async function finishedRun(
   return { datasetId, jobId, stampId, files };
 }
 
+/** The summary kept on a stamp (migration 0197), under the names the summary row had, or null when none. */
 const kept = (stampId: number) =>
-  env.DB.prepare("SELECT * FROM compute_quality_documents WHERE stamp_id = ?1")
+  env.DB.prepare(
+    "SELECT id AS stamp_id, dataset_id, recipe, quality_entry AS entry, quality_record_sha256 AS record_sha256 FROM compute_pipeline_stamps WHERE id = ?1 AND quality_entry IS NOT NULL",
+  )
     .bind(stampId)
     .first<Loose>();
 const runRow = (stampId: number) =>
-  env.DB.prepare("SELECT outcome FROM compute_pipeline_progress_runs WHERE stamp_id = ?1")
+  env.DB.prepare(
+    "SELECT outcome FROM compute_pipeline_stamps WHERE id = ?1 AND reports IS NOT NULL",
+  )
     .bind(stampId)
     .first<{ outcome: string }>();
 
@@ -159,9 +164,7 @@ describe("a succeeded run's dataset summary", () => {
     expect(JSON.parse(row?.entry)).toEqual(fixtureEntry());
     const recordSha = await sha256Hex(run.files.get(DATASET_RECORD) as Uint8Array);
     expect(row?.record_sha256).toBe(recordSha);
-    const link = await env.DB.prepare(
-      "SELECT link FROM compute_pipeline_progress_runs WHERE stamp_id = ?1",
-    )
+    const link = await env.DB.prepare("SELECT link FROM compute_pipeline_stamps WHERE id = ?1")
       .bind(run.stampId)
       .first<{ link: string }>();
     expect(JSON.parse(link?.link as string).sha256).toBe(recordSha);
