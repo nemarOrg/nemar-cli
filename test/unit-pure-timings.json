@@ -856,6 +856,7 @@
     "test/content-recovery-large-object.test.ts": 962000,
     "test/content-recovery-verdict.test.ts": 23329,
     "test/content-recovery.test.ts": 41,
+    "test/contract-derivative-public-view.unit.test.ts": 42,
     "test/contract-derivatives-python.unit.test.ts": 138,
     "test/contract-derivatives.unit.test.ts": 51,
     "test/contract-device-auth.unit.test.ts": 25,
