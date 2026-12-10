@@ -1269,7 +1269,13 @@ describe("dark until bound", () => {
       const made = await zarrJob();
       const env = envOf(over);
       expect(await syncDerivatives(env)).toEqual({ available: false });
-      expect(await runComputeDerivativesCron({ ...env, ENVIRONMENT: "production" })).toBeNull();
+      expect(
+        await runComputeDerivativesCron({
+          ...env,
+          ENVIRONMENT: "production",
+          COMPUTE_DERIVATIVES_CRON: "1",
+        }),
+      ).toBeNull();
       expect(await all(full)).toHaveLength(0);
       expect(
         (
@@ -1365,14 +1371,31 @@ describe("dark until bound", () => {
     expect(await runComputeDerivativesCron(envOf({ ENVIRONMENT: "development" }))).toBeNull();
     expect(await runComputeDerivativesCron(envOf({ ENVIRONMENT: "staging" }))).toBeNull();
     expect(await all(envOf())).toHaveLength(0);
-    const ran = await runComputeDerivativesCron(envOf({ ENVIRONMENT: "production" }));
+    const ran = await runComputeDerivativesCron(
+      envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: "1" }),
+    );
     expect(ran).toMatchObject({ available: true, created: 1, stored: 1 });
     const line = derivativesLogLine(ran as NonNullable<typeof ran>, "daily");
     expect(line?.line).toContain("pass=daily");
     expect(line?.line).toContain("created=1");
     expect(line?.line).not.toMatch(/[0-9a-f]{40}|nm[0-9]{6}|jobs\//);
-    const idle = await runComputeDerivativesCron(envOf({ ENVIRONMENT: "production" }));
+    const idle = await runComputeDerivativesCron(
+      envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: "1" }),
+    );
     expect(derivativesLogLine(idle as NonNullable<typeof idle>, "daily")).toBeNull();
+  });
+
+  test("in production both storing crons stay off unless COMPUTE_DERIVATIVES_CRON is exactly 1", async () => {
+    await zarrJob();
+    for (const value of [undefined, "", "0", "true", " 1"]) {
+      const env = envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: value });
+      expect(await runComputeDerivativesCron(env)).toBeNull();
+      expect(await runComputeDerivativesTickCron(env)).toBeNull();
+    }
+    // Nothing was keyed or copied, and storing by hand (the admin route's `syncDerivatives`) still works.
+    expect(await all(envOf())).toHaveLength(0);
+    const byHand = await syncDerivatives(envOf({ ENVIRONMENT: "production" }));
+    expect(byHand).toMatchObject({ available: true, created: 1, stored: 1 });
   });
 });
 
@@ -3615,7 +3638,7 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
  * subrequests the pass makes, measured on NEMAR's real code.
  */
 function countedEnv(): { env: Bindings; count(): number; d1(): number } {
-  const base = envOf({ ENVIRONMENT: "production" });
+  const base = envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: "1" });
   let n = 0;
   let queries = 0;
   const wrapped = wrapD1(base.DB, () => {
@@ -3656,7 +3679,7 @@ function countedEnv(): { env: Bindings; count(): number; d1(): number } {
 }
 
 describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
-  const prod = () => envOf({ ENVIRONMENT: "production" });
+  const prod = () => envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: "1" });
 
   test("the tick refuses anywhere but exact production and writes nothing there, runs there, and says which pass it was", async () => {
     await zarrJob();
@@ -3941,7 +3964,11 @@ describe("a key whose canary row failed or expired is stored again by a later ru
       } as unknown as R2Bucket,
     });
     const tick = await logged(async () => {
-      await runComputeDerivativesTickCron({ ...failing, ENVIRONMENT: "production" } as Bindings);
+      await runComputeDerivativesTickCron({
+        ...failing,
+        ENVIRONMENT: "production",
+        COMPUTE_DERIVATIVES_CRON: "1",
+      } as Bindings);
     });
     expect(tick.some((l) => l.includes("restore_waiting"))).toBe(false);
     const daily = await logged(async () => {
@@ -3965,7 +3992,9 @@ describe("a key whose canary row failed or expired is stored again by a later ru
     await sql(env, "UPDATE compute_derivatives SET copied = object_count WHERE key = ?1", row.key);
     await zarrJob({ id: first.id, rerun: true });
     const other = await zarrJob();
-    const r = await runComputeDerivativesTickCron(envOf({ ENVIRONMENT: "production" }));
+    const r = await runComputeDerivativesTickCron(
+      envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: "1" }),
+    );
     expect(r).toMatchObject({ examined: 1, created: 1, later: 0, restored: 0 });
     expect((await one(env, `stamp_id = ${other.stampId}`)).state).toBe("stored");
   });

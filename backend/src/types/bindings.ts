@@ -95,6 +95,12 @@ export interface Bindings {
    *  name absent every entry point of the store answers `derivatives_unavailable` and writes nothing. */
   COMPUTE_DERIVATIVES?: R2Bucket;
   COMPUTE_DERIVATIVES_BUCKET_NAME?: string;
+  /**
+   * The derivative store's two storing crons (the 30-minute tick and the daily pass) run only when this is
+   * exactly "1". Absent, they are off and storing is done by hand with `POST /admin/compute/derivatives/sync`
+   * (owner decision 2026-12-10: copies are managed by hand until the store is replaced). The owner's switch.
+   */
+  COMPUTE_DERIVATIVES_CRON?: string;
   /** Worker SECRETS, set by the owner: one R2 API token per environment (Object Read & Write on its
    *  buckets) and the account endpoint, which is never written in this repository. */
   COMPUTE_R2_ACCESS_KEY_ID?: string;

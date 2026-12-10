@@ -1785,6 +1785,7 @@ export async function runComputeDerivativesCron(
   env: Bindings,
 ): Promise<DerivativeSyncResult | null> {
   if (!isExactProduction(env)) return null;
+  if (env.COMPUTE_DERIVATIVES_CRON !== "1") return null;
   const result = await syncDerivatives(env, { maxObjects: DERIVATIVE_DEFAULT_MAX_OBJECTS });
   return result.available ? result : null;
 }
@@ -1802,6 +1803,7 @@ export async function runComputeDerivativesTickCron(
   env: Bindings,
 ): Promise<DerivativeSyncResult | null> {
   if (!isExactProduction(env)) return null;
+  if (env.COMPUTE_DERIVATIVES_CRON !== "1") return null;
   const result = await syncDerivatives(env, {
     maxObjects: DERIVATIVE_TICK_MAX_OBJECTS,
     maxStamps: DERIVATIVE_TICK_STAMPS,
