@@ -32,9 +32,10 @@
  *    decision 10): a later stamp of it starts the same row again (`RESTORE_KEY_SQL`) once every object of the
  *    old life is deleted, and the stamp that held it before is remembered as a duplicate held by the new one.
  *  - A STAMP IS KEYED ONLY WHEN EVERY CHECK OF THE ADR HOLDS (`keyStamp`, in the ADR's order). One that fails
- *    a check writes no derivative, is counted under its word and is remembered in `compute_derivative_skips`
- *    so it is not read again; one whose records could not be read is left to the next call. A throw from the
- *    shared contract module ends that one stamp as unkeyable and never the sync.
+ *    a check writes no derivative, is counted under its word and is remembered on its stamp
+ *    (`derivative_skip`, migration 0197) so it is not read again; one whose records could not be read is left
+ *    to the next call. A throw from the shared contract module ends that one stamp as unkeyable and never the
+ *    sync.
  *  - IMMUTABLE, AND NEVER DELETED BY CODE WHEN PUBLISHED. Objects are copied once under d/<key>/, each
  *    checked against its source by size and etag. Only a `canary` or `catalog` row that is due, or whose
  *    dataset was deleted, is expired: its row is marked `expired` first (one guarded statement that never
@@ -330,7 +331,7 @@ export const UNKEYABLE_WORDS = [
 
 export type UnkeyableWord = (typeof UNKEYABLE_WORDS)[number];
 
-/** What a stamp is remembered as in the skip log: an unkeyable word, or a second stamp of one key. */
+/** What a stamp's skip (`derivative_skip`) remembers: an unkeyable word, or a second stamp of one key. */
 export type SkipWord = UnkeyableWord | "duplicate_key";
 
 /** The words a derivative row says it failed with. */
@@ -886,8 +887,8 @@ export function checkpointMapOf(recipe: string, recipeVersion: string): string |
 // --- Statements ---------------------------------------------------------------------------------------------------
 
 /**
- * The stamps to decide: succeeded, with a finished job, no derivative of their own and no decision in the
- * skip log, not waiting on the cleanup of a failed or expired canary row of their tuple and input digest (whose
+ * The stamps to decide: succeeded, with a finished job, no derivative of their own and no skip decided on the
+ * stamp, not waiting on the cleanup of a failed or expired canary row of their tuple and input digest (whose
  * key a restore would take once its objects are gone, card C2b; such a stamp would only be read and left
  * `later`, and a few of them would fill the tick's window). The match is the key's fields the stamp carries:
  * the profile follows from the input, and the serving index of a recipe that keys it is in the specification,
@@ -903,7 +904,7 @@ const candidateStampsSql = (
   FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
  WHERE s.state = 'succeeded' AND j.state = 'finished'
    AND NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)
-   AND NOT EXISTS (SELECT 1 FROM compute_derivative_skips k WHERE k.stamp_id = s.id)
+   AND s.derivative_skip IS NULL
    AND NOT EXISTS (SELECT 1 FROM compute_derivatives w
      WHERE w.dataset_id = s.dataset_id AND w.version = s.version AND w.recipe = s.recipe
        AND w.input = s.input AND w.state IN ('failed', 'expired')
@@ -965,7 +966,7 @@ export const RESTORE_WAITING_SQL = `SELECT COUNT(*) AS stamps,
    AND w.recipe_version = s.recipe_version AND w.engine = s.engine AND w.input_digest = s.input_digest
  WHERE s.state = 'succeeded'
    AND NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)
-   AND NOT EXISTS (SELECT 1 FROM compute_derivative_skips k WHERE k.stamp_id = s.id)
+   AND s.derivative_skip IS NULL
    AND w.state IN ('failed', 'expired') AND w.retention = 'canary' AND w.copied > 0
    AND w.ended_at <= datetime('now', '-${RESTORE_WAIT_WARN_DAYS} days')`;
 
@@ -983,19 +984,21 @@ export const RESTORE_KEY_SQL = restoreKeySql(PIPELINE_ELIGIBLE_SQL);
 /**
  * After a restore, the stamp that held the row before is remembered as a second stamp of the key, held by the new
  * one, so its run's views read the derivative that now holds the key (`DERIVATIVE_STAMP_OF_SQL`) and the scan
- * never meets it again. Only when the row is now the new stamp's. `?1` key, `?2` new stamp, `?3` old stamp.
+ * never meets it again. Only when the row is now the new stamp's, and only a stamp with no decision yet (a skip is
+ * decided once). `updated_at` is not written. `?1` key, `?2` new stamp, `?3` old stamp.
  */
-export const RESTORE_SKIP_OLD_SQL = `INSERT OR IGNORE INTO compute_derivative_skips (stamp_id, word, held_by)
-  SELECT ?3, 'duplicate_key', ?2
-   WHERE EXISTS (SELECT 1 FROM compute_derivatives WHERE key = ?1 AND stamp_id = ?2)
-     AND NOT EXISTS (SELECT 1 FROM compute_derivatives WHERE stamp_id = ?3)`;
+export const RESTORE_SKIP_OLD_SQL = `UPDATE compute_pipeline_stamps
+   SET derivative_skip = 'duplicate_key', derivative_skip_at = datetime('now'), derivative_held_by = ?2
+ WHERE id = ?3 AND derivative_skip IS NULL
+   AND EXISTS (SELECT 1 FROM compute_derivatives WHERE key = ?1 AND stamp_id = ?2)
+   AND NOT EXISTS (SELECT 1 FROM compute_derivatives WHERE stamp_id = ?3)`;
 
 /**
- * After a restore, every earlier duplicate of the key that the old stamp held is held by the new one. `?1` key,
- * `?2` new stamp, `?3` old stamp.
+ * After a restore, every earlier duplicate of the key that the old stamp held is held by the new one. `updated_at`
+ * is not written. `?1` key, `?2` new stamp, `?3` old stamp.
  */
-export const RESTORE_REPOINT_SQL = `UPDATE compute_derivative_skips SET held_by = ?2
- WHERE word = 'duplicate_key' AND held_by = ?3
+export const RESTORE_REPOINT_SQL = `UPDATE compute_pipeline_stamps SET derivative_held_by = ?2
+ WHERE derivative_skip = 'duplicate_key' AND derivative_held_by = ?3
    AND EXISTS (SELECT 1 FROM compute_derivatives WHERE key = ?1 AND stamp_id = ?2)`;
 
 /**
@@ -1010,23 +1013,25 @@ export const FILL_CHECKPOINT_MAP_SQL = `UPDATE compute_derivatives SET checkpoin
  * The stamp whose derivative a run of stamp alias `s` reads (ADR 0118, amendment of 2026-11-30): the run's own, or,
  * for any stamp the store skipped as `duplicate_key` (an administrator's rerun that read what an earlier run read,
  * or any other second stamp of a key), the stamp of the derivative that held its key when the skip was written
- * (`compute_derivative_skips.held_by`, migration 0169). The holder is recorded, not matched: two derivatives of one
- * tuple and input digest can differ in a key field the stamp does not carry (the serving index a run of the archive
- * was handed), so matching the tuple could name either. NULL when there is neither, and for a skip written before
+ * (`derivative_held_by` on the stamp, migrations 0169 and 0197). The holder is recorded, not matched: two
+ * derivatives of one tuple and input digest can differ in a key field the stamp does not carry (the serving index a
+ * run of the archive was handed), so matching the tuple could name either. NULL when there is neither, and for a skip written before
  * 0169 (its holder was not recorded).
  */
 export const DERIVATIVE_STAMP_OF_SQL = (s: string): string => `COALESCE(
     (SELECT o.stamp_id FROM compute_derivatives o WHERE o.stamp_id = ${s}.id),
-    (SELECT k.held_by FROM compute_derivative_skips k
-      WHERE k.stamp_id = ${s}.id AND k.word = 'duplicate_key'))`;
+    CASE WHEN ${s}.derivative_skip = 'duplicate_key' THEN ${s}.derivative_held_by END)`;
 
 /**
- * Remember a stamp decided without a derivative. `?1` the stamp, `?2` the word, `?3` for `duplicate_key` the stamp
- * of the derivative that holds the key (NULL for every other word). Not for a stamp that has a derivative of its
- * own (a second call made it between the read and here): its row says what became of it.
+ * Remember a stamp decided without a derivative, on the stamp (migration 0197), once: a stamp already decided keeps
+ * its first word. `?1` the stamp, `?2` the word, `?3` for `duplicate_key` the stamp of the derivative that holds the
+ * key (NULL for every other word). Not for a stamp that has a derivative of its own (a second call made it between
+ * the read and here): its row says what became of it. `updated_at` is not written.
  */
-export const SKIP_STAMP_SQL = `INSERT OR IGNORE INTO compute_derivative_skips (stamp_id, word, held_by)
-  SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM compute_derivatives WHERE stamp_id = ?1)`;
+export const SKIP_STAMP_SQL = `UPDATE compute_pipeline_stamps
+   SET derivative_skip = ?2, derivative_skip_at = datetime('now'), derivative_held_by = ?3
+ WHERE id = ?1 AND derivative_skip IS NULL
+   AND NOT EXISTS (SELECT 1 FROM compute_derivatives WHERE stamp_id = ?1)`;
 
 /**
  * Mark every row that is due `expired`, in one statement: not a `published` row, ever, and only a row with a

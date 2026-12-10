@@ -210,6 +210,7 @@
     "backend/test/compute-runtime-image.test.ts": 9,
     "backend/test/compute-s3.test.ts": 1340,
     "backend/test/compute-source-scan.test.ts": 1705,
+    "backend/test/compute-stamp-merge-migration.test.ts": 5250,
     "backend/test/compute-status-route.test.ts": 1200,
     "backend/test/compute-sweep.test.ts": 4941,
     "backend/test/compute-switches-flag.test.ts": 7,

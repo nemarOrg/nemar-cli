@@ -851,7 +851,7 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     expect(copiesMade()).toBe(copies);
     // The decision is remembered, so the second stamp is not examined again.
     const skip = await env.DB.prepare(
-      "SELECT word FROM compute_derivative_skips WHERE stamp_id = ?1",
+      "SELECT derivative_skip AS word FROM compute_pipeline_stamps WHERE id = ?1 AND derivative_skip IS NOT NULL",
     )
       .bind(second.stampId)
       .first<{ word: string }>();
@@ -892,7 +892,7 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     expect(await keysUnder(row.key)).toEqual(stored);
     expect(copiesMade()).toBe(copies);
     const skip = await env.DB.prepare(
-      "SELECT word, held_by FROM compute_derivative_skips WHERE stamp_id = ?1",
+      "SELECT derivative_skip AS word, derivative_held_by AS held_by FROM compute_pipeline_stamps WHERE id = ?1 AND derivative_skip IS NOT NULL",
     )
       .bind(second.stampId)
       .first<{ word: string; held_by: number | null }>();
@@ -1279,7 +1279,9 @@ describe("dark until bound", () => {
       expect(await all(full)).toHaveLength(0);
       expect(
         (
-          await full.DB.prepare("SELECT COUNT(*) AS n FROM compute_derivative_skips").first<{
+          await full.DB.prepare(
+            "SELECT COUNT(*) AS n FROM compute_pipeline_stamps WHERE derivative_skip IS NOT NULL",
+          ).first<{
             n: number;
           }>()
         )?.n,
@@ -1499,7 +1501,9 @@ describe("every keying check of the ADR, each failed alone", () => {
     if (field !== undefined) expect(line).toContain(`word=${word} field=${field}`);
     else expect(line).not.toContain("field=");
     expect(copiesMade()).toBe(0);
-    const skip = await env.DB.prepare("SELECT word FROM compute_derivative_skips").first<{
+    const skip = await env.DB.prepare(
+      "SELECT derivative_skip AS word FROM compute_pipeline_stamps WHERE derivative_skip IS NOT NULL",
+    ).first<{
       word: string;
     }>();
     expect(skip?.word).toBe(word);
@@ -1779,7 +1783,9 @@ describe("every keying check of the ADR, each failed alone", () => {
     expect(await all(env)).toHaveLength(0);
     expect(
       (
-        await env.DB.prepare("SELECT COUNT(*) AS n FROM compute_derivative_skips").first<{
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM compute_pipeline_stamps WHERE derivative_skip IS NOT NULL",
+        ).first<{
           n: number;
         }>()
       )?.n,
@@ -1862,8 +1868,11 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
     const line = lines.find((l) => l.includes("derivative_unkeyable")) as string;
     expect(line).toContain(field === undefined ? `word=${word}` : `word=${word} field=${field}`);
     expect(
-      (await env.DB.prepare("SELECT word FROM compute_derivative_skips").first<{ word: string }>())
-        ?.word,
+      (
+        await env.DB.prepare(
+          "SELECT derivative_skip AS word FROM compute_pipeline_stamps WHERE derivative_skip IS NOT NULL",
+        ).first<{ word: string }>()
+      )?.word,
     ).toBe(word);
   }
 
@@ -2832,15 +2841,25 @@ describe("what the world does while a copy is in flight", () => {
     );
     expect(
       (
-        await env.DB.prepare("SELECT COUNT(*) AS n FROM compute_derivative_skips").first<{
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM compute_pipeline_stamps WHERE derivative_skip IS NOT NULL",
+        ).first<{
           n: number;
         }>()
       )?.n,
     ).toBe(0);
-    // A stamp with no row of its own is remembered.
+    // A stamp with no row of its own is remembered, once: its first word stands.
+    const other = await zarrJob();
+    expect((await sql(env, SKIP_STAMP_SQL, other.stampId, "key_invalid", null)).meta.changes).toBe(
+      1,
+    );
     expect(
-      (await sql(env, SKIP_STAMP_SQL, made.stampId + 1000, "key_invalid", null)).meta.changes,
-    ).toBe(1);
+      (await sql(env, SKIP_STAMP_SQL, other.stampId, "duplicate_key", made.stampId)).meta.changes,
+    ).toBe(0);
+    // A stamp that does not exist is not remembered: there is no row to hold the word.
+    expect(
+      (await sql(env, SKIP_STAMP_SQL, other.stampId + 1000, "key_invalid", null)).meta.changes,
+    ).toBe(0);
   });
 });
 
@@ -3122,7 +3141,7 @@ describe("a dataset that is no longer eligible after its job finished", () => {
     expect(fired).toBe(true);
     expect(await all(env)).toHaveLength(0);
     const skips = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM compute_derivative_skips WHERE stamp_id = ?1",
+      "SELECT COUNT(*) AS n FROM compute_pipeline_stamps WHERE id = ?1 AND derivative_skip IS NOT NULL",
     )
       .bind(made.stampId)
       .first<{ n: number }>();
@@ -3280,7 +3299,7 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
       expect(await syncAll(env)).toMatchObject({ created: 0, errored: 0 });
       expect(await all(env)).toHaveLength(0);
       const skip = await env.DB.prepare(
-        "SELECT word FROM compute_derivative_skips WHERE stamp_id = ?1",
+        "SELECT derivative_skip AS word FROM compute_pipeline_stamps WHERE id = ?1 AND derivative_skip IS NOT NULL",
       )
         .bind(made.stampId)
         .first<{ word: string }>();
@@ -3301,7 +3320,9 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
   ];
   const skipWord = async (env: Bindings, stampId: number) =>
     (
-      await env.DB.prepare("SELECT word FROM compute_derivative_skips WHERE stamp_id = ?1")
+      await env.DB.prepare(
+        "SELECT derivative_skip AS word FROM compute_pipeline_stamps WHERE id = ?1 AND derivative_skip IS NOT NULL",
+      )
         .bind(stampId)
         .first<{ word: string }>()
     )?.word;
@@ -3922,7 +3943,9 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
 
 describe("a key whose canary row failed or expired is stored again by a later run (card C2b, ADR 0148 decision 10)", () => {
   const skipOf = (env: Bindings, stampId: number) =>
-    env.DB.prepare("SELECT word, held_by FROM compute_derivative_skips WHERE stamp_id = ?1")
+    env.DB.prepare(
+      "SELECT derivative_skip AS word, derivative_held_by AS held_by FROM compute_pipeline_stamps WHERE id = ?1 AND derivative_skip IS NOT NULL",
+    )
       .bind(stampId)
       .first<{ word: string; held_by: number | null }>();
   const unpublish = (id: string) =>
