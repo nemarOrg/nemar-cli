@@ -129,8 +129,7 @@ The measurements behind the numbers below are in Receipts, each labeled measured
     Any later change to the writer or the packer (codec, chunking, quantization, attributes, packing rule) is a recipe version move.
 11. **Limits.**
     - **One file, one upload.** The largest EEG store in the catalog is 1.99 GB before compression (computed), under the 5,000,000,000-byte bound; a file over the bound is not written (decision 1).
-    - **Files a job.** The signal is one more file a recording, at most seven with it.
-      The launcher's own 1 MiB outputs request (about 8,000 entries) is the tighter bound today, so a job holds about 1,140 recordings with the signal where it held about 1,330 without; 31 catalog datasets have more EEG recordings than that, and the recipe's 25,000 outputs would bound a job at 3,570 once the launcher's cap is raised.
+    - **Files a job.** The signal is one more file a recording, at most seven with it, so the recipe's 25,000 outputs bound a job at 3,570 recordings (the Worker reads an outputs request of that many entries, and the launcher sends up to the Worker's 64 MiB ceiling); the three catalog datasets above that count (5,314 to 6,477 EEG recordings) need a higher bound or more than one job.
     - **Bytes a job.** A recipe that writes signals gets its own `maxJobBytes`, sized from the serving index as its memory is (ADR 0163): at the default policy's 20 GiB, 30 of the 706 EEG datasets, holding 63% of the catalog's EEG bytes, would be refused (computed).
     - **The results quota.** A direct product's bytes never enter the results bucket, so they leave the results quota claim, or the claim is bounded per pass: one generation of the floor's signals is about 5.15 TB, 4.7 times the default policy's platform total of 1,024 GiB.
     - **The runner's disk.** A job holds its whole product before uploading it: about 1.8 TB for the largest dataset (computed).
@@ -149,7 +148,7 @@ The measurements behind the numbers below are in Receipts, each labeled measured
 - nemar-process's rule that "a recipe annotates: nothing that carries samples is ever written" gains one exception, this file; a quality view still carries no time axis (ADR 0137), and no plugin writes a signal.
 - A `.bzx` written before the RFC decides the packing rules follows NEMAR's rule; if the RFC decides otherwise, the next recipe version packs by the decided rule, and kept files stay as they were written.
 - Under Q15's answer C, a byte that a public reader downloads is S3 egress; the Workers Cache API helps only the proxied browser branch.
-- Work this ADR creates: nemar-process's writer, packer and recipe version move (with the allowance for this file in `test_product_formats.py`), and the launcher's checksum header and outputs request cap;
+- Work this ADR creates: nemar-process's writer, packer and recipe version move (with the allowance for this file in `test_product_formats.py`), and the launcher's checksum header;
   nemar-cli's packing vectors, the signed checksum and storage class in the store's presigned `PUT`, the `HEAD` verification, a recipe's own `maxJobBytes`, the quota claim and the bucket policy carve-out for `noderiv` and `unknown` datasets;
   the public host's 8 MiB proxied-range bound;
   and the website's `.bzx` reader and the activation view's new input.
