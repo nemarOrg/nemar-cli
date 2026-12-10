@@ -31,7 +31,8 @@
  *    job with the same key adds nothing (`ON CONFLICT(key) DO NOTHING`), while that derivative is copying, stored,
  *    `catalog` or `published`. A key whose `canary` row FAILED or EXPIRED is not held for ever (card C2b, ADR 0148
  *    decision 10): a later stamp of it starts the same row again (`RESTORE_KEY_SQL`) once every object of the
- *    old life is deleted, and the stamp that held it before is remembered as a duplicate held by the new one.
+ *    old life is deleted, unless the owner took it down (`taken_down_at`: a takedown is final), and the stamp
+ *    that held it before is remembered as a duplicate held by the new one.
  *  - A STAMP IS KEYED ONLY WHEN EVERY CHECK OF THE ADR HOLDS (`keyStamp`, in the ADR's order). One that fails
  *    a check writes no derivative, is counted under its word and is remembered in `compute_derivative_skips`
  *    so it is not read again; one whose records could not be read is left to the next call. A throw from the
@@ -80,6 +81,7 @@ import {
   statesDigestScheme,
   zarrInputV3Refusal,
 } from "../../../shared/compute-recipes.js";
+import type { DerivativeTakedownCategory } from "../../../shared/contract/compute-admin.js";
 import {
   SERVING_INDEX_CONTAINER_PATH,
   resultsLauncherKey,
@@ -394,12 +396,17 @@ export interface DerivativeRow {
    * copied there, which every row is today; null for a row stored direct (`derivativeFileRef`).
    */
   location: string | null;
+  /**
+   * When the owner took the row down (plan derivative-store-direct card K2, migration 0199); null for every row
+   * not taken down. A taken-down row is never started again by a later stamp of its key: a takedown is final.
+   */
+  taken_down_at: string | null;
 }
 
 export const DERIVATIVE_COLUMNS = `key, dataset_id, version, recipe, recipe_version, engine, input, profile,
   input_digest, serving_index, quality_plugins, image_digest, job_id, stamp_id, state, retention, failure, copied, object_count, bytes,
   attempts, last_attempt_at, ended_at, created_at, stored_at, superseded_at, expires_at, doi, parent_key, unread_stores,
-  location`;
+  location, taken_down_at`;
 
 // --- Availability -------------------------------------------------------------------------------------------
 
@@ -968,7 +975,7 @@ export const RESTORE_WAITING_SQL = `SELECT COUNT(*) AS stamps,
  WHERE s.state = 'succeeded'
    AND NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)
    AND NOT EXISTS (SELECT 1 FROM compute_derivative_skips k WHERE k.stamp_id = s.id)
-   AND w.state IN ('failed', 'expired') AND w.retention = 'canary' AND w.copied > 0
+   AND w.state IN ('failed', 'expired') AND w.retention = 'canary' AND w.copied > 0 AND w.taken_down_at IS NULL
    AND w.ended_at <= datetime('now', '-${RESTORE_WAIT_WARN_DAYS} days')`;
 
 const restoreKeySql = (eligible: string): string => `UPDATE compute_derivatives
@@ -977,7 +984,7 @@ const restoreKeySql = (eligible: string): string => `UPDATE compute_derivatives
        last_attempt_at = NULL, ended_at = NULL, created_at = datetime('now'), stored_at = NULL,
        superseded_at = NULL, expires_at = NULL
  WHERE key = ?1 AND stamp_id = ?10 AND state IN ('failed', 'expired') AND retention = 'canary'
-   AND copied = 0 AND doi IS NULL
+   AND copied = 0 AND doi IS NULL AND taken_down_at IS NULL
    AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = compute_derivatives.dataset_id AND ${eligible})`;
 
 export const RESTORE_KEY_SQL = restoreKeySql(PIPELINE_ELIGIBLE_SQL);
@@ -1126,12 +1133,15 @@ const NOT_A_KEPT_PARENT_SQL = `NOT EXISTS (SELECT 1 FROM compute_derivatives k
 
 /**
  * What a supersede writes: `superseded_at`, and, where rows are dated (every environment but production), a date
- * `SUPERSEDED_GRACE_DAYS` ahead (ADR 0123 decision 5). In production (ADR 0174) a superseded row keeps
- * `expires_at` NULL: it is marked and kept.
+ * `SUPERSEDED_GRACE_DAYS` ahead (ADR 0123 decision 5), unless the row already has one: a row a takedown or a
+ * dataset's deletion dated keeps that date, so a supersede never puts off its end. In production (ADR 0174) a
+ * superseded row keeps `expires_at` as it is: it is marked and kept.
  */
 const supersedeSetSql = (dated: boolean): string =>
   `SET superseded_at = datetime('now')${
-    dated ? `, expires_at = datetime('now', '+${SUPERSEDED_GRACE_DAYS} days')` : ""
+    dated
+      ? `, expires_at = COALESCE(expires_at, datetime('now', '+${SUPERSEDED_GRACE_DAYS} days'))`
+      : ""
   }`;
 
 /**
@@ -1381,11 +1391,14 @@ interface HeldRow {
   state: DerivativeState;
   retention: RetentionClass;
   copied: number;
+  taken_down_at: string | null;
 }
 
 /** Whether a row that holds a key may be started again by a later stamp of it (`RESTORE_KEY_SQL`). */
 const restorable = (row: HeldRow): boolean =>
-  (row.state === "failed" || row.state === "expired") && row.retention === "canary";
+  (row.state === "failed" || row.state === "expired") &&
+  row.retention === "canary" &&
+  row.taken_down_at === null;
 
 /**
  * Decide up to `limit` stamps (at most `DERIVATIVE_STAMPS_PER_CALL`), each in its own try so one bad one cannot
@@ -1456,7 +1469,7 @@ async function keyNewStamps(
       // The holder's stamp is recorded with the skip, so a run's views read the derivative that holds its key.
       const held = await db
         .prepare(
-          "SELECT stamp_id, state, retention, copied FROM compute_derivatives WHERE key = ?1",
+          "SELECT stamp_id, state, retention, copied, taken_down_at FROM compute_derivatives WHERE key = ?1",
         )
         .bind(decision.key)
         .first<HeldRow>();
@@ -2376,26 +2389,66 @@ export type TakedownResult =
     };
 
 /**
- * The one statement of a takedown: date the row now, only while it is a `canary` or `catalog` row with no DOI that
- * is `copying` or `stored`. `?1` the key. A `published` row is never matched: the database keeps its state for good
- * (`compute_derivatives_keep_published_update`), so the daily pass could never end it, and only a `published` row
- * may hold a DOI. A `copying` row that is dated is no longer copied (`COPYING_ROWS_SQL`).
+ * The one statement of a takedown: date the row now and mark it taken down, only while it is a `canary` or
+ * `catalog` row with no DOI that is `copying` or `stored` and not already taken down. `?1` the key. A `published`
+ * row is never matched: the database keeps its state for good (`compute_derivatives_keep_published_update`), so the
+ * daily pass could never end it, and only a `published` row may hold a DOI. A `copying` row that is dated is no
+ * longer copied (`COPYING_ROWS_SQL`). `taken_down_at` makes the end final: a later stamp of the same key never
+ * starts the row again (`RESTORE_KEY_SQL`, `restorable`).
  */
-export const TAKEDOWN_SQL = `UPDATE compute_derivatives SET expires_at = datetime('now')
- WHERE key = ?1 AND retention IN ('canary', 'catalog') AND doi IS NULL AND state IN ('copying', 'stored')`;
+export const TAKEDOWN_SQL = `UPDATE compute_derivatives
+   SET expires_at = datetime('now'), taken_down_at = datetime('now')
+ WHERE key = ?1 AND retention IN ('canary', 'catalog') AND doi IS NULL AND state IN ('copying', 'stored')
+   AND taken_down_at IS NULL`;
 
 /**
- * End one stored derivative, the OWNER's alone (ADR 0174 decision 2): its row is dated now, in one guarded
- * statement with its audit row in the same batch, and the next daily pass marks it `expired` and deletes its
- * objects as it does a deleted dataset's (`EXPIRE_DUE_SQL`, `cleanRows`). The owner rule is checked before any row
- * is read ({@link isStoreOwner}, the rule of `published`). Refused `not_removable` for a row with a DOI, a
- * `published` row, or a row that is not `copying` or `stored`; a row that moves between the read and the write
- * makes the statement match nothing, and is refused the same way. The audit row and the log line carry the key's
- * first twelve digits and the reason's length, never the reason.
+ * The takedown's statements, one batch: the guarded date and the audit row, which is written only if the date
+ * changed the row (`AUDIT_IF_PREVIOUS_CHANGED_SQL`). The audit row's resource id is the full key, as a promotion's
+ * is, and its details are exactly `{category, reference}`: no free text, since a takedown may answer a request
+ * under the General Data Protection Regulation (GDPR) and an audit row is long-lived. Exported so a row that moved
+ * between the read and the write is tested on the exact statements the route runs.
+ */
+export function takedownStatements(
+  db: D1Database,
+  input: {
+    key: string;
+    userId: number;
+    category: DerivativeTakedownCategory;
+    reference: string | null;
+  },
+): D1PreparedStatement[] {
+  return [
+    db.prepare(TAKEDOWN_SQL).bind(input.key),
+    db.prepare(AUDIT_IF_PREVIOUS_CHANGED_SQL).bind(
+      ...auditLogParams({
+        userId: input.userId,
+        action: DERIVATIVE_TAKEDOWN_AUDIT_ACTION,
+        resourceType: "compute_derivative",
+        resourceId: input.key,
+        details: JSON.stringify({ category: input.category, reference: input.reference }),
+      }),
+    ),
+  ];
+}
+
+/**
+ * End one stored derivative, the OWNER's alone (ADR 0174, amendment of 2026-12-10): its row is dated now and marked
+ * taken down, in one guarded statement with its audit row in the same batch, and the next daily pass marks it
+ * `expired` and deletes its objects as it does a deleted dataset's (`EXPIRE_DUE_SQL`, `cleanRows`). The owner rule
+ * is checked before any row is read ({@link isStoreOwner}, the rule of `published`). Refused `not_removable` for a
+ * row with a DOI, a `published` row, a row already taken down, or a row that is not `copying` or `stored`; a row
+ * that moves between the read and the write makes the statement match nothing, and is refused the same way. The
+ * log line carries the key's first twelve digits and the category only.
  */
 export async function takedownDerivative(
   env: Bindings,
-  input: { key: string; reason: string; userId: number; role: string },
+  input: {
+    key: string;
+    category: DerivativeTakedownCategory;
+    reference: string | null;
+    userId: number;
+    role: string;
+  },
 ): Promise<TakedownResult> {
   if (!derivativesBound(env)) return { ok: false, code: "derivatives_unavailable" };
   if (!isStoreOwner(input.role)) return { ok: false, code: "owner_only" };
@@ -2404,25 +2457,17 @@ export async function takedownDerivative(
   if (row === null) return { ok: false, code: "derivative_not_found" };
   const removable =
     row.doi === null &&
+    row.taken_down_at === null &&
     (row.retention === "canary" || row.retention === "catalog") &&
     (row.state === "copying" || row.state === "stored");
   if (!removable) return { ok: false, code: "not_removable" };
-  const short = input.key.slice(0, 12);
-  const [dated] = await db.batch([
-    db.prepare(TAKEDOWN_SQL).bind(input.key),
-    db.prepare(AUDIT_IF_PREVIOUS_CHANGED_SQL).bind(
-      ...auditLogParams({
-        userId: input.userId,
-        action: DERIVATIVE_TAKEDOWN_AUDIT_ACTION,
-        resourceType: "compute_derivative",
-        resourceId: short,
-        details: JSON.stringify({ reason_length: input.reason.length }),
-      }),
-    ),
-  ]);
+  const [dated] = await db.batch(takedownStatements(db, input));
   if ((dated?.meta?.changes ?? 0) === 0) return { ok: false, code: "not_removable" };
-  console.log(`[compute-derivatives] takedown key=${short} reason_length=${input.reason.length}`);
+  console.log(
+    `[compute-derivatives] takedown key=${input.key.slice(0, 12)} category=${input.category}`,
+  );
   const now = await getDerivative(db, input.key);
-  if (now === null) return { ok: false, code: "derivative_not_found" };
+  // The row was just dated in this request and no code deletes a row: its absence is a fault, not an answer.
+  if (now === null) throw new Error("derivative_vanished_after_takedown");
   return { ok: true, row: now };
 }

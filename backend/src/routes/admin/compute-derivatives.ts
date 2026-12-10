@@ -6,20 +6,21 @@
  *   GET  /admin/compute/derivatives/:key                admin   one derivative: its row and its description
  *   POST /admin/compute/derivatives/sync                admin   run one bounded pass of the store, answer its counts
  *   POST /admin/compute/derivatives/:key/retention      admin   `{"class": "catalog"}`; the OWNER for `{"class": "published"}`
- *   POST /admin/compute/derivatives/:key/takedown       OWNER   `{"reason": <1 to 500 characters>}`: date one row now
+ *   POST /admin/compute/derivatives/:key/takedown       OWNER   `{"category", "reference"?}`: date one row now, for good
  *
  * They are mounted on the admin router, so they sit behind its authentication, its admin check and its
  * cookie-origin guard. THE OWNER RULE for `published` and for a takedown is the service's (`isStoreOwner`, read by
  * `promoteDerivative` and `takedownDerivative`), checked before any row is read and in no second place: a route
  * cannot forget it. No route lowers a class, writes a DOI or returns an object's bytes, and only the owner's
- * takedown ends a derivative (ADR 0174 decision 2): it dates one `canary` or `catalog` row with no DOI, and the
- * next daily pass expires it and deletes its objects; the only thing read back from the bucket is a
+ * takedown ends a derivative (ADR 0174, amendment of 2026-12-10): it dates one `canary` or `catalog` row with no
+ * DOI and marks it taken down, the next daily pass expires it and deletes its objects, and no later stamp of its
+ * key starts it again; the only thing read back from the bucket is a
  * stored derivative's own description. With the store dark (the binding or its bucket name absent) every
  * route answers `derivatives_unavailable` (503) and writes nothing. Every refusal is
  * `{ error: <sentence>, code: <word> }`; an invalid body names its fields and never echoes a value. The sync
  * is audited as counts only (`compute.derivatives.sync`) and a promotion in the same batch as the change
- * (`compute.derivative.promoted`), and a takedown likewise (`compute.derivative.takedown`: the key's first twelve
- * digits and the reason's length, never the reason). Nothing here mails anyone or calls GitHub.
+ * (`compute.derivative.promoted`), and a takedown likewise (`compute.derivative.takedown`: the full key, and
+ * `{category, reference}` with no free text). Nothing here mails anyone or calls GitHub.
  *
  * A row in the list, in `show` and in a promotion's answer carries `location`, where its files are
  * (`effectiveDerivativeLocation`): d/<key>/ for a row copied to the derivatives bucket, else its folder's public
@@ -30,8 +31,8 @@ import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import {
-  DERIVATIVE_TAKEDOWN_REASON_MAX,
-  DERIVATIVE_TAKEDOWN_REASON_MIN,
+  DERIVATIVE_TAKEDOWN_CATEGORIES,
+  DERIVATIVE_TAKEDOWN_REFERENCE_RE,
 } from "../../../../shared/contract/compute-admin.js";
 import { COMPUTE_DATASET_ID_RE } from "../../../../shared/contract/compute.js";
 import { auditLogStatement } from "../../db/audit-log.js";
@@ -79,7 +80,7 @@ const REFUSALS = {
   not_removable: {
     status: 409,
     error:
-      "That derivative cannot be taken down: only a canary or catalog derivative with no DOI that is copying or stored is, so nothing was changed.",
+      "That derivative cannot be taken down: only a canary or catalog derivative with no DOI that is copying or stored, and not already taken down, is; nothing was changed.",
   },
 } as const;
 
@@ -102,10 +103,11 @@ const retentionBody = z
   .object({ class: z.enum(["catalog", "published"]), allow_partial: z.boolean().optional() })
   .strict();
 
-/** The body of a takedown: why, 1 to 500 characters, nothing else. */
+/** The body of a takedown: a category word and, optionally, a reference; no free text, and nothing else. */
 const takedownBody = z
   .object({
-    reason: z.string().min(DERIVATIVE_TAKEDOWN_REASON_MIN).max(DERIVATIVE_TAKEDOWN_REASON_MAX),
+    category: z.enum(DERIVATIVE_TAKEDOWN_CATEGORIES),
+    reference: z.string().regex(DERIVATIVE_TAKEDOWN_REFERENCE_RE).optional(),
   })
   .strict();
 
@@ -223,7 +225,8 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
       const user = c.get("user");
       const result = await takedownDerivative(c.env, {
         key,
-        reason: body.data.reason,
+        category: body.data.category,
+        reference: body.data.reference ?? null,
         userId: user.id,
         role: user.role,
       });

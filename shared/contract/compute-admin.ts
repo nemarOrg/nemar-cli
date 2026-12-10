@@ -1510,15 +1510,28 @@ export const ComputeMoveChargeResponseSchema = z
 export type ComputeMoveChargeResponse = z.infer<typeof ComputeMoveChargeResponseSchema>;
 
 // `POST /admin/compute/derivatives/:key/takedown` (the owner; plan derivative-store-direct card K2, ADR 0174
-// decision 2): end one stored derivative. The body is `{ "reason": <text> }`; the answer is the row, dated now.
+// amendment of 2026-12-10): end one stored derivative. The body is `{ "category": <word>, "reference"?: <id> }`
+// and holds no free text: a takedown may answer a request under the General Data Protection Regulation (GDPR),
+// and its audit row is long-lived. The answer is the row, dated now.
 
-/** The bounds of a takedown's reason, in characters; the Worker refuses any other length (`invalid_body`). */
-export const DERIVATIVE_TAKEDOWN_REASON_MIN = 1;
-export const DERIVATIVE_TAKEDOWN_REASON_MAX = 500;
+/** Why a derivative is taken down, one word; the full reason lives where `reference` points. */
+export const DERIVATIVE_TAKEDOWN_CATEGORIES = [
+  "gdpr",
+  "license",
+  "defect",
+  "superseded",
+  "other",
+] as const;
+
+export type DerivativeTakedownCategory = (typeof DERIVATIVE_TAKEDOWN_CATEGORIES)[number];
+
+/** A pointer to where the full reason lives (an issue or a ticket id), never prose: no space, 1 to 100 characters. */
+export const DERIVATIVE_TAKEDOWN_REFERENCE_RE = /^[A-Za-z0-9#:/._-]{1,100}$/;
 
 /**
- * The answer to a takedown: the derivative's row, dated now (`expires_at`), still `copying` or `stored` until the
- * next daily pass marks it `expired` and deletes its objects. Open, so a column the Worker adds is kept.
+ * The answer to a takedown: the derivative's row, dated now (`expires_at`) and marked (`taken_down_at`), still
+ * `copying` or `stored` until the next daily pass marks it `expired` and deletes its objects. Open, so a column
+ * the Worker adds is kept.
  */
 export const DerivativeTakedownResponseSchema = z
   .object({
@@ -1532,6 +1545,7 @@ export const DerivativeTakedownResponseSchema = z
         expires_at: z.string().nullable(),
         doi: z.string().nullable(),
         location: z.string().nullable().optional(),
+        taken_down_at: z.string().nullable().optional(),
       })
       .passthrough(),
   })

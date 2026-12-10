@@ -12,9 +12,11 @@
  * canary and a superseded `catalog` row are still `stored`, with their objects, after a daily pass 31 days on; a
  * deleted dataset's rows are still dated by the deletion, then expired and cleaned by the next pass; staging
  * (`development`) dates a canary 30 days and expires it as ADR 0123 decision 5 says; migration 0195 clears a
- * live row's date and keeps a deleted dataset's; and the owner's takedown (card K2, ADR 0174 decision 2) dates one
- * row, which the next daily pass expires and cleans, while an administrator who is not the owner is refused before
- * any row is read and a row with a DOI, a `published` row and an ended row are refused `not_removable`.
+ * live row's date and keeps a deleted dataset's; and the owner's takedown (card K2, ADR 0174 amendment of
+ * 2026-12-10) dates one row, which the next daily pass expires and cleans and no later stamp of its key restores,
+ * audited as the full key and `{category, reference}`, while an administrator who is not the owner is refused
+ * before any row is read, a row with a DOI, a `published`, a `failed` and an ended row are refused `not_removable`,
+ * a body with free text is refused, and a staging supersede does not put off a takedown's date.
  *
  * Every case that names a MUTATION is held by that line: remove it and the case fails.
  */
@@ -31,9 +33,11 @@ import {
   inputDigestV2,
 } from "../../shared/contract/derivatives";
 import {
+  COPYING_ROWS_SQL,
   derivativeSql,
   runComputeDerivativesCron,
   syncDerivatives,
+  takedownStatements,
 } from "../src/services/compute-derivatives";
 import { dispatchPipelineJob, syncPipelineStamps } from "../src/services/compute-pipeline";
 import { sha256Hex } from "../src/services/compute-records";
@@ -213,9 +217,9 @@ const enc = (text: string) => new TextEncoder().encode(text);
 
 /**
  * A Zarr run of `nemar-floor` on the dataset's newest version, dispatched for real, finished, and its stamp synced
- * by the real sync. Returns its stamp.
+ * by the real sync. Returns its stamp. `rerun`: an administrator's rerun of a tuple whose stamp already succeeded.
  */
-async function zarrJob(id: string): Promise<number> {
+async function zarrJob(id: string, rerun = false): Promise<number> {
   const env = stagingEnv();
   await seedPipelinesAccount(env, { reuse: true });
   await fundPipelines(env);
@@ -224,6 +228,7 @@ async function zarrJob(id: string): Promise<number> {
     datasetId: id,
     actor: ADMIN,
     executor: "runner",
+    ...(rerun ? { rerun: true } : {}),
   });
   if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
   const record = recipeRecord({
@@ -341,12 +346,17 @@ async function promote(key: string, who: ComputeWho, klass: string, env: Binding
 }
 
 /** The owner's takedown, through the real route: its status and its answer. */
-async function takedown(key: string, who: ComputeWho, env: Bindings, reason = "a b2 canary") {
+async function takedown(
+  key: string,
+  who: ComputeWho,
+  env: Bindings,
+  body: Record<string, unknown> = { category: "superseded", reference: "nemar-cli#3046" },
+) {
   const res = await handle(
     new Request(`http://api.test/admin/compute/derivatives/${key}/takedown`, {
       method: "POST",
       headers: { Authorization: `Bearer ${COMPUTE_KEYS[who]}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify(body),
     }),
     env,
   );
@@ -502,7 +512,8 @@ describe("staging keeps ADR 0123's dates", () => {
   });
 
   test("each environment's three dating statements: production's set no date, every other one's do", () => {
-    const setsDate = /expires_at = datetime\('now', '\+\d+ days'\)/;
+    // A store dates its row; a supersede dates a row that has no date yet (a takedown's or a deletion's is kept).
+    const setsDate = /expires_at = (?:COALESCE\(expires_at, )?datetime\('now', '\+\d+ days'\)\)?/;
     const production = derivativeSql({ ENVIRONMENT: "production" });
     for (const other of ["development", "staging", "", "Production"]) {
       const dated = derivativeSql({ ENVIRONMENT: other });
@@ -510,9 +521,12 @@ describe("staging keeps ADR 0123's dates", () => {
         expect(production[name]).not.toMatch(setsDate);
         expect(dated[name]).toMatch(setsDate);
         // The statements differ only in the date.
-        expect(dated[name].replace(/,\s*expires_at = datetime\('now', '\+\d+ days'\)/, "")).toBe(
-          production[name],
-        );
+        expect(
+          dated[name].replace(
+            /,\s*expires_at = (?:COALESCE\(expires_at, )?datetime\('now', '\+\d+ days'\)\)?/,
+            "",
+          ),
+        ).toBe(production[name]);
       }
     }
   });
@@ -589,6 +603,9 @@ describe("migration 0195 clears the dates of live rows and keeps a deleted datas
 
 // --- The owner's takedown (card K2) -------------------------------------------------------------------------------
 
+const OK = { status: 200 };
+const NOT_REMOVABLE = { status: 409, body: { code: "not_removable" } };
+
 describe("the owner takes one derivative down", () => {
   test("an administrator who is not the owner is refused before any row is read, and nothing changes (MUTATION: drop the owner check)", async () => {
     const env = productionEnv();
@@ -603,45 +620,112 @@ describe("the owner takes one derivative down", () => {
     expect((await takedownAudits(env)).results).toEqual([]);
   });
 
-  test("the owner's takedown dates the row and audits it without the reason, and the next daily pass expires and cleans it (MUTATION: drop the date; write the reason)", async () => {
+  test("the owner's takedown dates and marks the row, audits the full key and exactly {category, reference}, and the next daily pass expires and cleans it (MUTATION: drop the date; audit the short key; add a field)", async () => {
     const env = productionEnv();
     const id = await dataset();
     const row = await storeIn(env, await zarrJob(id));
     // Another derivative of the same dataset is untouched.
     await newerVersion(id, "1.1.0");
     const other = await storeIn(env, await zarrJob(id));
-    const reason = "a b2 canary superseded by b4, taken down";
+    const third = await storeIn(env, await zarrJob(await dataset()));
 
-    const done = await takedown(row.key, "owner", env, reason);
-    expect(done.status).toBe(200);
-    const answered = done.body.derivative as Der & { location: string };
+    const done = await takedown(row.key, "owner", env, {
+      category: "gdpr",
+      reference: "ticket:4711",
+    });
+    expect(done).toMatchObject(OK);
+    const answered = done.body.derivative as Der & { location: string; taken_down_at: string };
     expect(answered).toMatchObject({ key: row.key, state: "stored", retention: "canary" });
     expect(answered.expires_at).not.toBeNull();
+    expect(answered.taken_down_at).not.toBeNull();
     expect(answered.location).toBe(`d/${row.key}/`);
     const audits = (await takedownAudits(env)).results;
     expect(audits).toHaveLength(1);
-    expect(audits[0]).toMatchObject({
-      resource_type: "compute_derivative",
-      resource_id: row.key.slice(0, 12),
+    expect(audits[0]).toMatchObject({ resource_type: "compute_derivative", resource_id: row.key });
+    expect(JSON.parse(audits[0]?.details ?? "{}")).toEqual({
+      category: "gdpr",
+      reference: "ticket:4711",
     });
-    expect(JSON.parse(audits[0]?.details ?? "{}")).toEqual({ reason_length: reason.length });
-    expect(JSON.stringify(audits)).not.toContain("superseded by b4");
+    // With no reference, the details still have exactly the two members.
+    expect(await takedown(third.key, "owner", env, { category: "defect" })).toMatchObject(OK);
+    const second = (await takedownAudits(env)).results.find((a) => a.resource_id === third.key);
+    expect(JSON.parse(second?.details ?? "{}")).toEqual({ category: "defect", reference: null });
 
     const pass = await runComputeDerivativesCron(env);
-    expect(pass).toMatchObject({ expired: 1, deleted: OBJECTS });
+    expect(pass).toMatchObject({ expired: 2, deleted: 2 * OBJECTS });
     expect((await rowOf(env, row.key)).state).toBe("expired");
     expect(await keysUnder(row.key)).toEqual([]);
     expect(await rowOf(env, other.key)).toMatchObject({ state: "stored", expires_at: null });
     expect(await keysUnder(other.key)).toHaveLength(OBJECTS);
 
     // An ended row is not taken down again.
-    expect(await takedown(row.key, "owner", env)).toMatchObject({
-      status: 409,
-      body: { code: "not_removable" },
-    });
+    expect(await takedown(row.key, "owner", env)).toMatchObject(NOT_REMOVABLE);
   });
 
-  test("a row with a DOI, and a published row without one, are refused not_removable and keep their state (MUTATION: drop the retention condition; a DOI needs a published row, by the CHECK)", async () => {
+  test("a takedown is final: after the pass and the settled cleanup, a new stamp of the same key is a duplicate and the row stays expired (MUTATION: drop taken_down_at from restorable or from RESTORE_KEY_SQL)", async () => {
+    const env = productionEnv();
+    const id = await dataset();
+    const row = await storeIn(env, await zarrJob(id));
+    expect(await takedown(row.key, "owner", env)).toMatchObject(OK);
+    expect(await runComputeDerivativesCron(env)).toMatchObject({ expired: 1, deleted: OBJECTS });
+    // Settled: a day after it ended, an empty listing sets copied to 0, which is what a restore waits for.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET ended_at = datetime('now', '-2 days') WHERE key = ?1",
+      row.key,
+    );
+    await runComputeDerivativesCron(env);
+    const ended = await env.DB.prepare(
+      "SELECT state, copied, stamp_id FROM compute_derivatives WHERE key = ?1",
+    )
+      .bind(row.key)
+      .first<{ state: string; copied: number; stamp_id: number }>();
+    expect(ended).toMatchObject({ state: "expired", copied: 0 });
+
+    // A later run that reads exactly what the first one did: the same key.
+    const again = await zarrJob(id, true);
+    const sync = await syncDerivatives(env);
+    expect(sync).toMatchObject({ available: true, restored: 0, duplicate: 1 });
+    expect(await rowOf(env, row.key)).toMatchObject({ state: "expired" });
+    expect(
+      (
+        await env.DB.prepare("SELECT stamp_id FROM compute_derivatives WHERE key = ?1")
+          .bind(row.key)
+          .first<{ stamp_id: number }>()
+      )?.stamp_id,
+    ).toBe(ended?.stamp_id as number);
+    const skip = await env.DB.prepare(
+      "SELECT word, held_by FROM compute_derivative_skips WHERE stamp_id = ?1",
+    )
+      .bind(again)
+      .first<{ word: string; held_by: number }>();
+    expect(skip).toEqual({ word: "duplicate_key", held_by: ended?.stamp_id as number });
+    expect(await keysUnder(row.key)).toEqual([]);
+    // The restore statement itself refuses a taken-down row, even where the scan's check would let it through.
+    const held = await env.DB.prepare(
+      "SELECT job_id, image_digest, object_count, bytes FROM compute_derivatives WHERE key = ?1",
+    )
+      .bind(row.key)
+      .first<{ job_id: string; image_digest: string; object_count: number; bytes: number }>();
+    const restore = await env.DB.prepare(derivativeSql(env).restore)
+      .bind(
+        row.key,
+        held?.job_id,
+        again,
+        held?.image_digest,
+        held?.object_count,
+        held?.bytes,
+        null,
+        null,
+        null,
+        ended?.stamp_id,
+      )
+      .run();
+    expect(restore.meta?.changes ?? 0).toBe(0);
+    expect(await rowOf(env, row.key)).toMatchObject({ state: "expired" });
+  });
+
+  test("a row with a DOI, a published row without one, and a failed row are refused not_removable and keep their state (MUTATION: drop the retention condition; a DOI needs a published row, by the CHECK)", async () => {
     const env = productionEnv();
     const withDoi = await storeIn(env, await zarrJob(await dataset()));
     // Only a published row may hold a DOI (the table's CHECK); no code writes one yet.
@@ -657,28 +741,117 @@ describe("the owner takes one derivative down", () => {
       published.key,
     );
     for (const key of [withDoi.key, published.key]) {
-      const refused = await takedown(key, "owner", env);
-      expect(refused).toMatchObject({ status: 409, body: { code: "not_removable" } });
+      expect(await takedown(key, "owner", env)).toMatchObject(NOT_REMOVABLE);
       expect(await rowOf(env, key)).toMatchObject({
         state: "stored",
         retention: "published",
         expires_at: null,
       });
     }
+    const failed = await storeIn(env, await zarrJob(await dataset()));
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET state = 'failed', failure = 'copy_failed', ended_at = datetime('now') WHERE key = ?1",
+      failed.key,
+    );
+    expect(await takedown(failed.key, "owner", env)).toMatchObject(NOT_REMOVABLE);
+    expect(await rowOf(env, failed.key)).toMatchObject({ state: "failed", expires_at: null });
     expect((await takedownAudits(env)).results).toEqual([]);
   });
 
-  test("a reason that is empty or over 500 characters is refused, and an unknown key is derivative_not_found", async () => {
+  test("the statements alone change nothing and audit nothing on a published, a failed or an expired row (MUTATION: drop a guard of TAKEDOWN_SQL; audit with a plain insert)", async () => {
+    const env = productionEnv();
+    const rows: Array<{ key: string; set: string }> = [
+      { key: "", set: "retention = 'published'" },
+      { key: "", set: "state = 'failed', failure = 'copy_failed', ended_at = datetime('now')" },
+      {
+        key: "",
+        set: "state = 'expired', ended_at = datetime('now'), expires_at = datetime('now', '-1 days')",
+      },
+    ];
+    for (const r of rows) {
+      r.key = (await storeIn(env, await zarrJob(await dataset()))).key;
+      await sql(env, `UPDATE compute_derivatives SET ${r.set} WHERE key = ?1`, r.key);
+    }
+    for (const r of rows) {
+      const before = await rowOf(env, r.key);
+      // The route's exact batch, as a row that moved after the route read it meets it.
+      const [dated] = await env.DB.batch(
+        takedownStatements(env.DB, {
+          key: r.key,
+          userId: 1,
+          category: "other",
+          reference: null,
+        }),
+      );
+      expect(dated?.meta?.changes ?? 0).toBe(0);
+      expect(await rowOf(env, r.key)).toEqual(before);
+    }
+    expect((await takedownAudits(env)).results).toEqual([]);
+  });
+
+  test("a copying row is taken down: the copy stops, and the pass expires it and cleans what was copied", async () => {
+    const env = productionEnv();
+    const stamp = await zarrJob(await dataset());
+    expect(await syncDerivatives(env, { maxObjects: 2 })).toMatchObject({ copied: 2 });
+    const row = await rowOfStamp(env, stamp);
+    expect(row.state).toBe("copying");
+    expect(await keysUnder(row.key)).toHaveLength(2);
+
+    expect(await takedown(row.key, "owner", env)).toMatchObject(OK);
+    const copying = (
+      await env.DB.prepare(COPYING_ROWS_SQL).bind(10).all<{ key: string }>()
+    ).results.map((r) => r.key);
+    expect(copying).not.toContain(row.key);
+    expect(await runComputeDerivativesCron(env)).toMatchObject({ expired: 1 });
+    expect((await rowOf(env, row.key)).state).toBe("expired");
+    expect(await keysUnder(row.key)).toEqual([]);
+  });
+
+  test("on staging a supersede keeps a takedown's date, and the pass ends the row (MUTATION: date every superseded row afresh)", async () => {
+    const env = stagingEnv();
+    const id = await dataset();
+    const a = await storeIn(env, await zarrJob(id));
+    expect(await promote(a.key, "admin", "catalog", env)).toBe(200);
+    await newerVersion(id, "1.1.0");
+    const b = await storeIn(env, await zarrJob(id));
+    // Taken down, then superseded before any pass has run.
+    expect(await takedown(a.key, "owner", env)).toMatchObject(OK);
+    const dated = (await rowOf(env, a.key)).expires_at;
+    expect(dated).not.toBeNull();
+    expect(await promote(b.key, "admin2", "catalog", env)).toBe(200);
+    const superseded = await rowOf(env, a.key);
+    expect(superseded).toMatchObject({ state: "stored", expires_at: dated });
+    expect(superseded.superseded_at).not.toBeNull();
+    expect(await syncDerivatives(env)).toMatchObject({ expired: 1, deleted: OBJECTS });
+    expect((await rowOf(env, a.key)).state).toBe("expired");
+    expect(await rowOf(env, b.key)).toMatchObject({ state: "stored", retention: "catalog" });
+  });
+
+  test("a body with free text, a missing or unknown category, or a reference with a space is refused 400, and an unknown key is derivative_not_found", async () => {
     const env = productionEnv();
     const row = await storeIn(env, await zarrJob(await dataset()));
-    for (const reason of ["", "x".repeat(501)]) {
-      const r = await takedown(row.key, "owner", env, reason);
-      expect(r).toMatchObject({ status: 400, body: { code: "invalid_body" } });
+    for (const body of [
+      { reason: "a b2 canary" },
+      { category: "superseded", reason: "a b2 canary" },
+      {},
+      { reference: "nemar-cli#3046" },
+      { category: "spam" },
+      { category: "gdpr", reference: "ticket 4711" },
+      { category: "gdpr", reference: "x".repeat(101) },
+      { category: "gdpr", reference: "" },
+    ]) {
+      const r = await takedown(row.key, "owner", env, body);
+      expect(r, JSON.stringify(body)).toMatchObject({
+        status: 400,
+        body: { code: "invalid_body" },
+      });
     }
     expect(await takedown("e5".repeat(32), "owner", env)).toMatchObject({
       status: 404,
       body: { code: "derivative_not_found" },
     });
     expect((await rowOf(env, row.key)).expires_at).toBeNull();
+    expect((await takedownAudits(env)).results).toEqual([]);
   });
 });
