@@ -122,19 +122,28 @@ describe("runnerFactProblems over the ICA fixture", () => {
     );
   };
 
-  test("the per-recording record names the GPU, the threads and the parallel width", () => {
-    const found = pointersOf(ICA_RECORD);
-    for (const pointer of [
-      "/extensions/nemar/ica/gpu_name",
-      "/extensions/nemar/ica/gpu_memory_cap_mb",
+  const STAMP = [
+    `${ENGINE}/environment/MKL_NUM_THREADS`,
+    `${ENGINE}/environment/NUMEXPR_NUM_THREADS`,
+    `${ENGINE}/environment/OMP_NUM_THREADS`,
+    `${ENGINE}/environment/OPENBLAS_NUM_THREADS`,
+    `${ENGINE}/threadpools`,
+    `${ENGINE}/threadpools/0/num_threads`,
+    `${ENGINE}/threads`,
+  ];
+
+  test("the per-recording record names the GPU, the threads and the parallel width, exactly", () => {
+    expect(pointersOf(ICA_RECORD).sort()).toEqual([
+      ...STAMP,
       "/extensions/nemar/ica/gpu_allocator_limit_mb",
-      "/extensions/nemar/ica/threads",
-      "/extensions/nemar/ica/parallel_width",
+      "/extensions/nemar/ica/gpu_memory_cap_mb",
+      "/extensions/nemar/ica/gpu_name",
       "/extensions/nemar/ica/iclabel/onnxruntime_threads",
-      ...ENGINE_FACTS,
-    ]) {
-      expect(found).toContain(pointer);
-    }
+      "/extensions/nemar/ica/pamica/threads",
+      "/extensions/nemar/ica/parallel_width",
+      "/extensions/nemar/ica/threads",
+      "/processingSteps/11/parameters/threads",
+    ]);
   });
 
   test("_ica.json names the GPU and the threads", () => {
@@ -148,13 +157,55 @@ describe("runnerFactProblems over the ICA fixture", () => {
   });
 
   test("the dataset record names the width plan's width and limit, not its other members", () => {
-    const found = pointersOf("desc-nemarica_signalJourney.json");
-    expect(found).toContain("/extensions/nemar/ica_run/parallel/width");
-    expect(found).toContain("/extensions/nemar/ica_run/parallel/allocator_limit_mb");
-    expect(found).toContain("/extensions/nemar/ica_run/threads");
-    for (const member of ["requested", "k", "context_mib", "r_bound", "r_mib"]) {
-      expect(found).not.toContain(`/extensions/nemar/ica_run/parallel/${member}`);
+    expect(pointersOf("desc-nemarica_signalJourney.json").sort()).toEqual([
+      ...STAMP,
+      "/extensions/nemar/ica_run/parallel/allocator_limit_mb",
+      "/extensions/nemar/ica_run/parallel/width",
+      "/extensions/nemar/ica_run/threads",
+    ]);
+  });
+
+  test("the device facts are public: never reported, though the fixture holds them", () => {
+    const record = JSON.parse(
+      new TextDecoder().decode(ICA.find((f) => f.path === ICA_RECORD)?.bytes),
+    ).extensions.nemar.ica;
+    expect(record).toMatchObject({ device: "cpu", device_reason: "requested", fallback: false });
+    const dataset = JSON.parse(
+      new TextDecoder().decode(
+        ICA.find((f) => f.path === "desc-nemarica_signalJourney.json")?.bytes,
+      ),
+    ).extensions.nemar;
+    expect(dataset.devices).toEqual({ cpu: 1 });
+    const table = ICA.find((f) => f.path === "desc-nemarica_recordings.tsv");
+    const header = new TextDecoder().decode(table?.bytes).split("\n")[0].split("\t");
+    for (const column of ["device", "device_reason", "fallback"]) expect(header).toContain(column);
+    expect(
+      runnerFactProblems("desc-nemarica_recordings.tsv", table?.bytes ?? new Uint8Array()),
+    ).toEqual([]);
+    const all = ICA.flatMap((f) => runnerFactProblems(f.path, f.bytes)).map((p) =>
+      p.kind === "member" ? p.member : p.kind,
+    );
+    for (const name of [
+      "device",
+      "device_requested",
+      "device_reason",
+      "fallback",
+      "devices",
+      "fallbacks",
+      "event",
+      "use_gpu",
+    ]) {
+      expect(all).not.toContain(name);
     }
+    const events = JSON.stringify({
+      device: "cuda",
+      device_reason: "gpu_idle",
+      fallback: true,
+      devices: { cuda: 1, cpu: 2 },
+      fallbacks: [{ event: "cuda_oom", path: "sub-01/eeg/x.edf" }],
+      parameters: { use_gpu: true },
+    });
+    expect(runnerFactProblems("x.json", encode(events))).toEqual([]);
   });
 
   test("only the two records and _ica.json hold a runner fact", () => {
@@ -187,6 +238,38 @@ describe("runnerFactProblems on its own", () => {
     const found = runnerFactProblems("x.json", encode(deep));
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ kind: "member", member: "gpu_name" });
+  });
+
+  test("a million array items do not overflow the stack", () => {
+    const text = `[${"0,".repeat(1_000_000)}{"threads":1}]`;
+    expect(runnerFactProblems("x.json", encode(text))).toEqual([
+      { kind: "member", member: "threads", pointer: "/1000000/threads" },
+    ]);
+  });
+
+  test("an object that repeats a member name is unreadable, wherever it is", () => {
+    const hidden: RunnerFactProblem = { kind: "unreadable", reason: "duplicate key" };
+    expect(runnerFactProblems("x.json", encode('{"a":{"threads":1},"a":1}'))).toEqual([hidden]);
+    expect(runnerFactProblems("x.json", encode('[{"b":[{"x":1,"x":2}]}]'))).toEqual([hidden]);
+    expect(runnerFactProblems("x.json", encode('{"a":1,"\\u0061":2}'))).toEqual([hidden]);
+    // the same name in two objects, as a value, or with escaped quotes is not a repeat
+    expect(
+      runnerFactProblems(
+        "x.json",
+        encode('{"a":{"a":"a"},"b":["a","a"],"c\\"":{"a":1},"d":"x\\""}'),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a TSV header loses one byte order mark, and a quoted header field is unreadable", () => {
+    const bom = String.fromCodePoint(0xfeff);
+    expect(runnerFactProblems("x.tsv", encode(`${bom}path\tdevice\na\tcpu\n`))).toEqual([]);
+    expect(runnerFactProblems("x.tsv", encode('path\t"device"\na\tcpu\n'))).toEqual([
+      { kind: "unreadable", reason: "quoted header" },
+    ]);
+    expect(runnerFactProblems("x.tsv", encode(`${bom}"path"\n`))).toEqual([
+      { kind: "unreadable", reason: "quoted header" },
+    ]);
   });
 
   test("a file it cannot parse answers unreadable; any other file answers none", () => {
