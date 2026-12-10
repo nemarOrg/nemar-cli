@@ -27,7 +27,7 @@ Its packaged form, `.bzx`, is Proposed: nothing writes it, and its comment encod
 The community is asked about them in Request for Comments (RFC) 0001 of `nemarOrg/rfcs` (its questions 8 to 15), which has not opened.
 
 An upload is one presigned `PUT` per file, at most 5,000,000,000 bytes, with no multipart.
-The store hashes every product file before it stores it.
+The store being designed for the direct upload (card D2) reads every product file back and hashes it before storing it, within a byte budget a pass; today's copy path checks sizes and entity tags only, and decision 8 makes a signal file the exception.
 A pipeline job lists at most 25,000 outputs and is held to the default policy's 20 GiB a job, and the results quota claim counts every product byte against the default policy's platform total of 1,024 GiB for 30 days.
 The measurements behind the numbers below are in Receipts, each labeled measured or computed.
 
@@ -48,9 +48,9 @@ The measurements behind the numbers below are in Receipts, each labeled measured
      Stored, a window is a few `Range` reads, and the file is about 1.11 times the serving copy's level-0 bytes (decision 3).
    - **Component activations.**
      They are the matrix behind `_servingunmixing.tsv` (the unmixing matrix with the average reference folded in, taking microvolts) times the stored signal, the one multiplication the browser already applies to the serving copy.
-     They equal the decomposition's own activations outside the spans that artifact subspace reconstruction (ASR) repaired, which `nemar-ica`'s `_badsegments.tsv` labels `burst` and the activation view already shades:
+     They equal the decomposition's own activations, to within the file's `int16` quantization (at most half of each channel's `scale`, decision 3), outside the spans that artifact subspace reconstruction (ASR) repaired, which `nemar-ica`'s `_badsegments.tsv` labels `burst` and the activation view already shades:
      `nemar-ica` replays the floor's decisions bit for bit ([ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-on-the-floors-data-only-when-there-is-enough.md)), and outside those spans ASR changed no sample by as much as 10⁻⁸ µV summed over the channels.
-     Stored, they would add `min(N - 1, 64)` rows a recording: 4.03 TB before compression over the catalog, two thirds of the floor's 6.19 TB (computed).
+     Stored, they would add `min(N - 1, 64)` rows a recording: 4.03 TB before compression over the catalog, 65% of the 6.19 TB before compression that the floor's signal would hold (computed).
    - **EEG cleaned by independent component analysis (ICA).**
      It needs a choice of components to remove that no NEMAR recipe makes (`nemar-ica` writes ICLabel's probabilities, not a rejection).
      Given that choice, it is the stored signal minus the back-projection of those components, so it stays a reader's computation.
@@ -80,7 +80,7 @@ The measurements behind the numbers below are in Receipts, each labeled measured
      `engine` (the value of the key's `engine` line),
      `steps` (the record's step identifiers whose functions changed the samples, in order),
      `record` (the recording's signalJourney record, relative to this file),
-     and `source`, the source store's `path`, `group` and `content_sha256`: the triple that the input digest already states for that store (ADR 0123 decision 3).
+     and `source`, the source store's `path`, `group`, `content_sha256` and `locations` (its `nemar.store-locations.v1` digest, or `none`): the row that the job's input digest states for that store (`nemar.input-digest.v2`, ADR 0123's amendment of 2026-11-16), so the positions the floor was handed are named too.
      It is an extension attribute, so a reader that ignores it still reads the signal correctly.
    - No runner hardware fact is written anywhere in the file (question Q14): its attributes name software and versions only.
      The bytes the public receives are therefore the bytes stored, and no redaction touches a `.bzx`.
@@ -96,7 +96,8 @@ The measurements behind the numbers below are in Receipts, each labeled measured
      Every entry is stored (method 0) with its cyclic redundancy check (CRC-32), with no data descriptor, with `0x002D` (version 4.5, host system 0) as the version needed and the version made by, with internal and external attributes 0, and with the date and time fields set to 1980-01-01 00:00:00 (date `0x0021`, time `0x0000`) and no extended timestamp field.
    - **ZIP64 everywhere.**
      Every local header's 32-bit size fields hold `0xFFFFFFFF` and its extra field is exactly the 20-byte ZIP64 extended information field (both sizes), so an entry's data begins at its local header's offset plus 50 plus the length of its name, and a reader never reads a local header.
-     Every central directory record carries the ZIP64 field with both sizes and the local header's offset; the ZIP64 end of central directory record and its locator are always written; there is one disk and no split.
+     Every central directory record's 32-bit sizes and local header offset hold `0xFFFFFFFF`, its disk number is 0, and its extra field is exactly the 28-byte ZIP64 field with both sizes and the offset.
+     The ZIP64 end of central directory record (44 bytes after its size field, no extensible data, versions `0x002D`) and its locator (one disk) are always written with the real counts, size and offset, and the end of central directory record holds disk numbers 0, the markers `0xFFFF` for both counts and `0xFFFFFFFF` for the directory's size and offset, whatever they are; there is one disk and no split.
    - **The comment** is the UTF-8 bytes of `{"biosig-zarr":{"format":F,"format_version":V}}` in the canonical form of RFC 8785 (the JavaScript Object Notation (JSON) Canonicalization Scheme), with `F` and `V` as the store's root states them.
    - **No entry is encrypted**, and a NEMAR reader refuses an archive with one.
    - **A `.bzx` is served as `application/zip`**; a media type of its own is left to the RFC.
@@ -115,18 +116,21 @@ The measurements behind the numbers below are in Receipts, each labeled measured
 9. **Signals are served the way the Zarr serving copy is, and no whole signal passes through Cloudflare.**
    A `.bzx` is an object of the bucket `nemar` in its product's folder.
    A plain `GET` is redirected to the S3 object, and S3 answers `Range` itself.
-   A request from an allowlisted browser origin is gated and proxied only when it asks for one byte range of at most 8 MiB; any other request is redirected.
+   A `HEAD` is answered on the proxied path, as the Zarr copy answers one, because some HTTP clients do not follow a redirect on `HEAD`.
+   A `GET` from an allowlisted browser origin is gated and proxied only when it asks for one byte range of at most 8 MiB; any other `GET` is redirected.
    The website's reader asks for the archive's end records and central directory (one or two ranges), then a shard's index and the chunk runs a window needs, so every response it needs is under that bound.
    NEMAR's reading of Cloudflare's terms (quoted in Receipts) is that the content delivery network (CDN) clause restricts serving large files through the CDN on a plan below Enterprise;
    a whole signal never passes through it, and a ranged read is a response of the size the Zarr copy's proxied branch serves today, so the terms do not forbid this delivery.
    A dataset whose license tier is `noderiv` or `unknown` (question Q13) has its derivative folder carved out of the bucket policy, as a private dataset's prefix is (ADR 0145), before any signal of it is stored; otherwise anyone with the address could read it.
+   Each such folder is an explicit entry, because a decade wildcard covers `<id>/*` and not a sub-prefix: 40 of the 706 EEG datasets are in those tiers (2026-12-10), against about 400 explicit entries left under the policy's 20,480-byte cap, so the lasting design that ADR 0145 says is still owed comes before the catalog's signals, not before the canary's.
 10. **Adding the file moves the recipe versions.**
     The floor's product changes, so `nemar-floor`'s `recipe_version` moves (ADR 0123 decision 2): under the old version, a product with a signal would take the old key and be a duplicate that is never stored.
     `nemar-ica`'s version moves with it, because it pins its parent's version (ADR 0148 decision 1), and nothing else in its product changes.
     Any later change to the writer or the packer (codec, chunking, quantization, attributes, packing rule) is a recipe version move.
 11. **Limits.**
     - **One file, one upload.** The largest EEG store in the catalog is 1.99 GB before compression (computed), under the 5,000,000,000-byte bound; a file over the bound is not written (decision 1).
-    - **Files a job.** The signal is one more file a recording, at most seven with it, so the recipe's 25,000 outputs bound a job at 3,570 recordings; the three catalog datasets above that count (5,314 to 6,477 EEG recordings) need a higher bound or more than one job.
+    - **Files a job.** The signal is one more file a recording, at most seven with it.
+      The launcher's own 1 MiB outputs request (about 8,000 entries) is the tighter bound today, so a job holds about 1,140 recordings with the signal where it held about 1,330 without; 31 catalog datasets have more EEG recordings than that, and the recipe's 25,000 outputs would bound a job at 3,570 once the launcher's cap is raised.
     - **Bytes a job.** A recipe that writes signals gets its own `maxJobBytes`, sized from the serving index as its memory is (ADR 0163): at the default policy's 20 GiB, 30 of the 706 EEG datasets, holding 63% of the catalog's EEG bytes, would be refused (computed).
     - **The results quota.** A direct product's bytes never enter the results bucket, so they leave the results quota claim, or the claim is bounded per pass: one generation of the floor's signals is about 5.15 TB, 4.7 times the default policy's platform total of 1,024 GiB.
     - **The runner's disk.** A job holds its whole product before uploading it: about 1.8 TB for the largest dataset (computed).
@@ -141,11 +145,11 @@ The measurements behind the numbers below are in Receipts, each labeled measured
   Every generation produced in production is kept, so the monthly figure grows by that much with each generation.
 - The 19 canary datasets' signals are about 23 GB, $0.53 a month.
 - A reader gets NEMAR's cleaned EEG as a file in the format it already reads, carrying its license and citation inside it and naming the record that says how it was made.
-- Activations drawn from the stored signal are exact outside the shaded bursts, where today's view from the serving copy is an approximation everywhere; ADR 0137 decision 9 stands, and the view's caption follows its input.
+- Activations drawn from the stored signal match the decomposition's to within the file's quantization outside the shaded bursts, where today's view from the serving copy is an approximation everywhere; ADR 0137 decision 9 stands, and the view's caption follows its input.
 - nemar-process's rule that "a recipe annotates: nothing that carries samples is ever written" gains one exception, this file; a quality view still carries no time axis (ADR 0137), and no plugin writes a signal.
 - A `.bzx` written before the RFC decides the packing rules follows NEMAR's rule; if the RFC decides otherwise, the next recipe version packs by the decided rule, and kept files stay as they were written.
 - Under Q15's answer C, a byte that a public reader downloads is S3 egress; the Workers Cache API helps only the proxied browser branch.
-- Work this ADR creates: nemar-process's writer, packer and recipe version move (with the allowance for this file in `test_product_formats.py`), and the launcher's checksum header;
+- Work this ADR creates: nemar-process's writer, packer and recipe version move (with the allowance for this file in `test_product_formats.py`), and the launcher's checksum header and outputs request cap;
   nemar-cli's packing vectors, the signed checksum and storage class in the store's presigned `PUT`, the `HEAD` verification, a recipe's own `maxJobBytes`, the quota claim and the bucket policy carve-out for `noderiv` and `unknown` datasets;
   the public host's 8 MiB proxied-range bound;
   and the website's `.bzx` reader and the activation view's new input.
@@ -162,6 +166,7 @@ The measurements behind the numbers below are in Receipts, each labeled measured
 - **Write `format_version` 3 now:** it is a draft that no NEMAR reader accepts.
 - **Keep signals in R2 and stream them through the Worker (Q15's option A):** not chosen by the owner; for comparison, one generation would cost $77 a month at R2's current Standard price and $95 at its price from 2027, with no egress fee.
 - **Open the specification's questions in a separate RFC before deciding NEMAR's rule:** NEMAR's profile and rollout decisions stay in this repository (ADR 0131 decision 4), and signals ship after the first direct uploads, not after the RFC.
+  The rule here is NEMAR's own until then; a change to the specification's packing rules still goes through biosig-zarr's process (ADR 0131 decision 2), which is why the vectors move there only if an RFC adopts the rule.
 
 ## Receipts
 
