@@ -30,10 +30,11 @@ import {
   buildPublicAccessPolicy,
   withExactDerivativeCarveOuts,
 } from "../src/services/bucket-policy";
-import { DIRECT_KEYING_MARGIN_MINUTES } from "../src/services/compute-derivatives";
+import { DIRECT_KEYING_MARGIN_MINUTES, syncDerivatives } from "../src/services/compute-derivatives";
 import { readInputStores } from "../src/services/compute-input-stores";
+import { CHECKSUM_RUNNER_VERSION } from "../src/services/compute-outputs";
 import { dispatchPipelineJob, syncPipelineStamps } from "../src/services/compute-pipeline";
-import { readJobProduct } from "../src/services/compute-product-location";
+import { declaredKey, readJobProduct } from "../src/services/compute-product-location";
 import { sha256Hex } from "../src/services/compute-records";
 import { signComputeToken } from "../src/services/compute-tokens";
 import { deleteDatasetCascade } from "../src/services/deletion";
@@ -467,19 +468,9 @@ async function finish(job: Job): Promise<void> {
   )
     .bind(job.stampId)
     .first<{ input_digest: string | null }>();
-  if (held?.input_digest === null) {
-    // The stamp's coverage check stores a Zarr digest only for a record it shows whole; the store repeats every
-    // check itself, so the stamp is given the record's digest in the shape of its column.
-    const record = JSON.parse(
-      new TextDecoder().decode((await productOfStamp(job)).get(WANTED.record) as Uint8Array),
-    );
-    await sql(
-      job.env,
-      "UPDATE compute_pipeline_stamps SET input_digest = ?1 WHERE id = ?2",
-      record.extensions.nemar.input.input_digest,
-      job.stampId,
-    );
-  }
+  // The record states its stores whole, so the stamp's coverage check stores its digest; a stamp without one
+  // would be keyed by nothing here, so say so rather than patch it.
+  if (held?.input_digest === null) throw new Error("the stamp stored no input digest");
 }
 
 /** The product a job uploaded, kept per job so `finish` can read the record back. */
@@ -590,21 +581,28 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     const reply = await outputs(job, files);
     expect(reply.status).toBe(200);
     const uploads = reply.body.uploads as Upload[];
-    // Every product file into the public bucket at its folder; the folder names `v1.0.0` with one `v`.
-    expect(folderOf(job)).toContain("_v1.0.0_");
-    expect(folderOf(job)).not.toContain("_vv");
+    // Every product file into the public bucket at its folder; the folder names the stamp's `v1.0.0` with one `v`.
     for (const [path] of files) {
       const u = uploads.find((x) => x.path === `outputs/${path}`) as Upload;
+      const signedPath = decodeURIComponent(new URL(u.url).pathname);
       expect(bucketOfUrl(u.url)).toBe(PUBLIC_BUCKET);
-      expect(decodeURIComponent(new URL(u.url).pathname)).toBe(
-        `/${PUBLIC_BUCKET}/${publicPrefix(job)}${path.slice("product/".length)}`,
+      expect(signedPath).toContain(`_v1.0.0_zarr_${job.jobId}/`);
+      expect(signedPath).not.toContain("_vv");
+      expect(signedPath).toBe(
+        `/${PUBLIC_BUCKET}/${job.id}/nemar-derivatives/nemar-floor_${FLOOR_TUPLE.version}_v1.0.0_zarr_${job.jobId}/${path.slice("product/".length)}`,
       );
       expect(u.headers).toEqual({});
     }
+    // The address signs the declared length: a longer body is refused by the store.
+    const bin = uploads.find((x) => x.path === "outputs/product/sub-01_signal.bin") as Upload;
+    const longer = await fetch(bin.url, { method: "PUT", body: new Uint8Array(9) });
+    await longer.text();
+    expect(longer.status).toBe(403);
     for (const u of uploads.filter((x) => x.path.startsWith("launcher/"))) {
       expect(bucketOfUrl(u.url)).toBe(HARNESS_BUCKETS.results);
     }
-    // The stamp covers the last address issued, and was written before any (the addresses expire at it).
+    // The stamp covers the last address issued: it holds exactly the addresses' expiry. That it is raised BEFORE any
+    // address is signed is (a'')'s.
     const stamp = await env.DB.prepare(
       "SELECT product_signed_until FROM compute_pipeline_stamps WHERE id = ?1",
     )
@@ -626,6 +624,36 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect(await complete(job)).toBe(200);
   });
 
+  test("(a'') a stamp that cannot be raised refuses the outputs request bad_state, and no address is signed", async () => {
+    const env = envOf();
+    const job = await dispatchJob(env);
+    // The raise becomes a no-op: the outputs route must not sign an address the store's keying would not wait for.
+    fx.harness.db.run(
+      "CREATE TRIGGER test_no_raise BEFORE UPDATE OF product_signed_until ON compute_pipeline_stamps BEGIN SELECT RAISE(IGNORE); END",
+    );
+    try {
+      const reply = await outputs(job, await productOf(job));
+      expect([reply.status, reply.body.code, reply.body.uploads]).toEqual([
+        409,
+        "bad_state",
+        undefined,
+      ]);
+      expect(standin.log.filter((e) => e.presigned)).toEqual([]);
+      expect(await keysOf(pub(), `${job.id}/`)).toEqual([]);
+      const stamp = await env.DB.prepare(
+        "SELECT product_signed_until FROM compute_pipeline_stamps WHERE id = ?1",
+      )
+        .bind(job.stampId)
+        .first<{ product_signed_until: string | null }>();
+      expect(stamp?.product_signed_until).toBeNull();
+      // The declaration was written first, as decision 3 orders, so a replay follows it and is refused the same.
+      expect((await fx.harness.results.head(declaredKey(job.jobId))) !== null).toBe(true);
+      expect((await outputs(job, await productOf(job))).body.code).toBe("bad_state");
+    } finally {
+      fx.harness.db.run("DROP TRIGGER test_no_raise");
+    }
+  });
+
   test("(a') complete lists the public prefix: a file not uploaded there is results_incomplete", async () => {
     const env = envOf();
     const job = await dispatchJob(env);
@@ -645,6 +673,32 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect(r.status).toBe(200);
     expect([r.created, r.awaiting_addresses, r.examined]).toEqual([0, 1, 0]);
     expect(await rowOf(env, job.stampId)).toBeNull();
+    // Inside the 15-minute margin after the last address expired: still waiting.
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET product_signed_until = datetime('now', '-5 minutes') WHERE id = ?1",
+      job.stampId,
+    );
+    const inside = await sync(env);
+    expect([inside.created, inside.awaiting_addresses]).toEqual([0, 1]);
+    expect(await rowOf(env, job.stampId)).toBeNull();
+    // Past the margin: keyed.
+    await addressesExpired(job);
+    const past = await sync(env);
+    expect([past.created, past.awaiting_addresses]).toEqual([1, 0]);
+  });
+
+  test("(b') an object the manifest does not name, in the public folder or the records prefix, fails the first pass upload_mismatch", async () => {
+    const env = envOf();
+    for (const where of ["public", "records"] as const) {
+      const { job } = await runJob(env);
+      if (where === "public") await pub().put(`${publicPrefix(job)}stray.json`, "{}");
+      else await fx.harness.records.put(`${recordsPrefix(job)}stray.json`, "{}");
+      const r = await sync(env);
+      expect([where, r.created, r.failed, r.verified]).toEqual([where, 1, 1, 0]);
+      const row = (await rowOf(env, job.stampId)) as Row;
+      expect([row.failure, row.copied]).toEqual(["upload_mismatch", 0]);
+    }
   });
 
   test("(c) a sync after it keys the stamp, hashes every file, writes both descriptions and stores the row with no copy", async () => {
@@ -705,6 +759,25 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect(publicDoc.GeneratedBy.process).toBeUndefined();
     // No byte was copied.
     expect(standin.log.filter((e) => e.op === "CopyObject")).toEqual([]);
+  });
+
+  test("(d') the pass's byte budget: a file that would pass it waits for the next pass, never stored early", async () => {
+    const env = envOf();
+    const { job, files } = await runJob(env);
+    // Each file is a few dozen bytes; a byte budget of 1 lets one file through a pass (a file over the budget is
+    // hashed alone, in a pass of its own).
+    const states: string[] = [];
+    for (let pass = 0; pass < files.size; pass++) {
+      const r = await syncDerivatives(env, { maxHashBytes: 1 });
+      if (!r.available) throw new Error("the store is dark");
+      expect(r.errored).toBe(0);
+      const row = (await rowOf(env, job.stampId)) as Row;
+      states.push(`${row.state}:${row.copied}`);
+    }
+    expect(states).toEqual([
+      ...Array.from({ length: files.size - 1 }, (_, i) => `copying:${i + 1}`),
+      `stored:${files.size}`,
+    ]);
   });
 
   test("(d) a product larger than one pass's budget is stored over several passes, never early", async () => {
@@ -785,6 +858,14 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     const { job } = await runJob(env, { body: flip });
     await sync(env);
     expect((await rowOf(env, job.stampId))?.failure).toBe("upload_mismatch");
+    // The direct failed row is the OLDEST, so a cleanup that selected it would take its turn first.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET created_at = datetime('now', '-10 days') WHERE stamp_id = ?1",
+      job.stampId,
+    );
+    const kept = await keysOf(pub(), publicPrefix(job));
+    expect(kept.length).toBeGreaterThan(0);
     const stamp = job.stampId;
     for (let i = 0; i < 10; i++) {
       const key = `${String(i).padStart(2, "0")}${"e".repeat(62)}`;
@@ -807,6 +888,7 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect(r.errored).toBe(0);
     expect(r.deleted).toBe(10);
     expect(await keysOf(derivatives(), "d/")).toEqual([]);
+    expect(await keysOf(pub(), publicPrefix(job))).toEqual(kept);
   });
 
   test("(i) after (g), a later run of the same key restores the row with the new job's refs", async () => {
@@ -904,6 +986,18 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect(r.stored).toBe(1);
     expect((await rowOf(env, a.job.stampId))?.state).toBe("stored");
     expect(await rowOf(env, b.job.stampId)).toBeNull();
+    // The filter holds for copying rows too: key both (one object unit: the first row takes it), then a filtered
+    // sync works only on the named one.
+    const c = await runJob(env);
+    const d = await runJob(env);
+    await sync(env, { max_objects: 1, datasets: [b.job.id, c.job.id, d.job.id] });
+    const before = (await rowOf(env, d.job.stampId)) as Row;
+    expect(before.state).toBe("copying");
+    const filtered = await sync(env, { datasets: [c.job.id] });
+    expect(filtered.errored).toBe(0);
+    const after = (await rowOf(env, d.job.stampId)) as Row;
+    expect([after.state, after.copied]).toEqual([before.state, before.copied]);
+    expect((await rowOf(env, c.job.stampId))?.state).toBe("stored");
     // A bad filter is refused by the route.
     expect((await sync(env, { datasets: [] })).status).toBe(400);
     expect((await sync(env, { datasets: ["NM1"] })).status).toBe(400);
@@ -989,6 +1083,17 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     ).rejects.toThrow();
   });
 
+  test("(n') CHECKSUM_RUNNER_VERSION is null until NP3's release: a launcher of any version is offered no checksum", async () => {
+    expect(CHECKSUM_RUNNER_VERSION).toBeNull();
+    const env = envOf();
+    const job = await dispatchJob(env);
+    const reply = await outputs(job, await productOf(job), { launcherVersion: "99.0.0" });
+    expect(reply.status).toBe(200);
+    expect(
+      (reply.body.uploads as Upload[]).every((u) => Object.keys(u.headers ?? {}).length === 0),
+    ).toBe(true);
+  });
+
   test("(n) signed checksums: none below CHECKSUM_RUNNER_VERSION (hashed); with a new launcher every address names one, a wrong body is refused, the store verifies by HEAD", async () => {
     seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
     const env = envOf();
@@ -1046,6 +1151,27 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     ).toBe(true);
   });
 
+  test("(o') a replay of a direct job declaring a file over 1 GiB without signed checksums is refused bad_state", async () => {
+    seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
+    const env = envOf();
+    const job = await dispatchJob(env);
+    const files = await productOf(job);
+    const sizes = new Map([["product/sub-01_signal.bin", 2 * 1024 ** 3]]);
+    const first = await outputs(job, files, { sizes, launcherVersion: "2.0.0" });
+    expect(first.status).toBe(200);
+    const bin = (first.body.uploads as Upload[]).find((u) => u.path.endsWith(".bin")) as Upload;
+    expect(bucketOfUrl(bin.url)).toBe(PUBLIC_BUCKET);
+    expect(Object.keys(bin.headers ?? {})).toEqual(["x-amz-checksum-sha256"]);
+    // The same declaration, from a launcher that is not offered checksums: never signed without them.
+    const replay = await outputs(job, files, { sizes, launcherVersion: "1.0.0" });
+    expect([replay.status, replay.body.code, replay.body.uploads]).toEqual([
+      409,
+      "bad_state",
+      undefined,
+    ]);
+    expect((await outputs(job, files, { sizes, launcherVersion: "2.0.0" })).status).toBe(200);
+  });
+
   test("(p) a cleanup deletes every version and delete marker under the prefix", async () => {
     const env = envOf();
     const { job } = await runJob(env);
@@ -1098,6 +1224,36 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect([...into(b)]).toEqual([HARNESS_BUCKETS.results]);
   });
 
+  test("(q') a license tier this code does not know needs the carve-out, as noderiv and unknown do (fails closed)", async () => {
+    const env = envOf();
+    const into = (r: OutputsReply) =>
+      new Set(
+        (r.body.uploads as Upload[])
+          .filter((u) => u.path.startsWith("outputs/"))
+          .map((u) => bucketOfUrl(u.url)),
+      );
+    const odd = await dispatchJob(env, { tier: "attributon" });
+    expect([...into(await outputs(odd, await productOf(odd)))]).toEqual([HARNESS_BUCKETS.results]);
+    const carved = await dispatchJob(env, { tier: "attributon" });
+    standin.setBucketPolicy(
+      PUBLIC_BUCKET,
+      withExactDerivativeCarveOuts(buildPublicAccessPolicy(PUBLIC_BUCKET, []), PUBLIC_BUCKET, [
+        carved.id,
+      ]),
+    );
+    expect([...into(await outputs(carved, await productOf(carved)))]).toEqual([PUBLIC_BUCKET]);
+    // Each of the four open tiers goes direct with no policy read at all.
+    for (const tier of ["public", "attribution", "sharealike", "noncommercial"]) {
+      const open = await dispatchJob(env, { tier });
+      standin.log.length = 0;
+      expect([tier, ...into(await outputs(open, await productOf(open)))]).toEqual([
+        tier,
+        PUBLIC_BUCKET,
+      ]);
+      expect(standin.log.some((e) => e.op === "GetBucketPolicy")).toBe(false);
+    }
+  });
+
   test("(r) a checked job whose public .json and .tsv files pass 64 MiB goes to the results bucket; the check reads no other kind", async () => {
     checkedLists();
     const env = envOf();
@@ -1121,9 +1277,14 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
       standin.log.filter(
         (e) => e.op === "GetObject" && e.bucket === PUBLIC_BUCKET && e.key?.endsWith(suffix),
       ).length;
-    // The binary file is read once, to hash it; a JSON file twice, to hash it and to check it.
-    expect(gets(".bin")).toBe(1);
-    expect(gets("sub-02_qc.json")).toBe(2);
+    // The binary file is headed and read once, to hash it, and never checked; a JSON file is read once, and those
+    // bytes are both hashed and checked (no HEAD).
+    const heads = (suffix: string) =>
+      standin.log.filter(
+        (e) => e.op === "HeadObject" && e.bucket === PUBLIC_BUCKET && e.key?.endsWith(suffix),
+      ).length;
+    expect([gets(".bin"), heads(".bin")]).toEqual([1, 1]);
+    expect([gets("sub-02_qc.json"), heads("sub-02_qc.json")]).toEqual([1, 0]);
   });
 
   test("(s) an expired direct row is cleaned by cleanRow, not errored", async () => {
@@ -1193,12 +1354,88 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     );
     const r = await sync(env);
     expect(r.failed).toBe(1);
-    expect((await rowOf(env, checked.job.stampId))?.failure).toBe("runner_facts_public");
+    // Failed with objects left, so the cleanup keeps selecting it (`CLEAN_ROWS_SQL` needs copied > 0).
+    const failed = (await rowOf(env, checked.job.stampId)) as Row;
+    expect([failed.failure, failed.copied > 0]).toEqual(["runner_facts_public", true]);
     expect(standin.versionsOf(PUBLIC_BUCKET, publicPrefix(checked.job))).toEqual([]);
     expect(await keysOf(pub(), publicPrefix(checked.job))).toEqual([]);
     expect(await keysOf(fx.harness.records, recordsPrefix(checked.job))).toEqual([
       `${recordsPrefix(checked.job)}desc-nemarfloor_runner.json`,
     ]);
+  });
+
+  test("(t') a runner fact found with the pass's delete budget used up is still cleaned: by the next passes, records kept", async () => {
+    checkedLists();
+    const env = envOf();
+    const checked = await runJob(env, {
+      recipeVersion: CHECKED_VERSION,
+      runnerFile: JSON.stringify({ threads: 8 }),
+      nemar: { threads: 4 },
+    });
+    // An ended copy row older than everything takes the pass's one delete before the runner fact is found.
+    await sql(
+      env,
+      `INSERT INTO compute_derivatives
+         (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest, image_digest,
+          job_id, stamp_id, object_count, bytes, state, failure, copied, ended_at, created_at, location)
+       VALUES (?1, ?2, 'v1.0.0', 'nemar-floor', ?3, ?4, 'zarr', 'serving', ?5, ?6, ?7, 3000, 1, 1,
+               'failed', 'copy_failed', 1, datetime('now', '-3 days'), datetime('now', '-5 days'),
+               'd/' || ?1 || '/')`,
+      "9".repeat(64),
+      checked.job.id,
+      FLOOR_TUPLE.version,
+      FLOOR_TUPLE.engine,
+      `sha256:${"1".repeat(64)}`,
+      `sha256:${"2".repeat(64)}`,
+      `job_${"b".repeat(24)}`,
+    );
+    await derivatives().put(`d/${"9".repeat(64)}/a.json`, "{}");
+    const r = await syncDerivatives(env, { maxDeletes: 1 });
+    if (!r.available) throw new Error("the store is dark");
+    expect([r.failed, r.deleted]).toEqual([1, 1]);
+    const failed = (await rowOf(env, checked.job.stampId)) as Row;
+    expect([failed.failure, failed.copied > 0]).toEqual(["runner_facts_public", true]);
+    // Nothing of its folder was deleted in that pass: it is still public, and the cleanup selects it.
+    expect((await keysOf(pub(), publicPrefix(checked.job))).length).toBeGreaterThan(0);
+    for (let pass = 0; pass < 4; pass++) expect((await sync(env)).errored).toBe(0);
+    expect(standin.versionsOf(PUBLIC_BUCKET, publicPrefix(checked.job))).toEqual([]);
+    expect(await keysOf(pub(), publicPrefix(checked.job))).toEqual([]);
+    expect(await keysOf(fx.harness.records, recordsPrefix(checked.job))).toEqual([
+      `${recordsPrefix(checked.job)}desc-nemarfloor_runner.json`,
+    ]);
+  });
+
+  test("(t'') a checked job with more text files than one pass's budget is checked file by file, a pass's reads bounded", async () => {
+    checkedLists();
+    const env = envOf();
+    const extra: Array<[string, Uint8Array]> = Array.from({ length: 6 }, (_, i) => [
+      `sub-0${i + 3}_qc.json`,
+      enc(JSON.stringify({ n: i + 3 })),
+    ]);
+    // The last text file in manifest order holds the runner fact.
+    extra.push(["sub-99_qc.json", enc(JSON.stringify({ num_threads: 2 }))]);
+    const { job, files } = await runJob(env, {
+      recipeVersion: CHECKED_VERSION,
+      runnerFile: JSON.stringify({ threads: 8 }),
+      extra,
+    });
+    const reads: number[] = [];
+    let failure: string | null = null;
+    for (let pass = 0; pass < files.size + 1 && failure === null; pass++) {
+      standin.log.length = 0;
+      const r = await sync(env, { max_objects: 2 });
+      expect(r.errored).toBe(0);
+      reads.push(
+        standin.log.filter(
+          (e) => (e.op === "GetObject" || e.op === "HeadObject") && e.bucket === PUBLIC_BUCKET,
+        ).length,
+      );
+      failure = ((await rowOf(env, job.stampId)) as Row).failure;
+    }
+    expect(failure).toBe("runner_facts_public");
+    // At most two files a pass, each read once (a text file) or headed and read (another public file).
+    expect(reads.length).toBeGreaterThan(3);
+    expect(Math.max(...reads)).toBeLessThanOrEqual(4);
   });
 });
 
