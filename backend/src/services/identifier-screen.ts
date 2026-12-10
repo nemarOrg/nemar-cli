@@ -35,6 +35,7 @@
  * block on direct identifiers, and the approval gate ({@link checkApprovalScreenGate}).
  */
 
+import type { PublicationDispatchRun } from "../../../shared/contract/publication-review-admin.js";
 import {
   type ScreenGate,
   type ScreenReport,
@@ -147,10 +148,31 @@ export const RESET_SCREEN_COLUMNS_SQL = `identifier_screen_status = NULL,
  * orphan a run that may still answer. NULL-safe: a pending screen with no
  * dispatch time is overdue. A module constant, never input.
  */
-export const RERUN_GUARD_SQL = `AND status IN ('requested', 'blocked', 'approving')
-         AND NOT (COALESCE(identifier_screen_status, '') = 'pending'
-                  AND COALESCE(identifier_screen_dispatched_at, '')
-                      >= datetime('now', '-${SCREEN_REPORT_DEADLINE_MINUTES} minutes'))`;
+const IN_FLIGHT_SCREEN_SQL = `COALESCE(identifier_screen_status, '') = 'pending'
+    AND COALESCE(identifier_screen_dispatched_at, '')
+        >= datetime('now', '-${SCREEN_REPORT_DEADLINE_MINUTES} minutes')`;
+
+const CAN_RERUN_SQL = "AND status IN ('requested', 'blocked', 'approving')";
+
+export const RERUN_GUARD_SQL = `${CAN_RERUN_SQL} AND NOT (${IN_FLIGHT_SCREEN_SQL})`;
+
+export const ADMIN_RERUN_GUARD_SQL = `${CAN_RERUN_SQL}
+    AND NOT EXISTS (SELECT 1 FROM publication_requests AS pr
+                     WHERE pr.dataset_id = publication_requests.dataset_id AND ${IN_FLIGHT_SCREEN_SQL})`;
+
+export function readRunningScreen(
+  db: D1Database,
+  datasetId: string,
+): Promise<PublicationDispatchRun | null> {
+  return db
+    .prepare(
+      `SELECT id, identifier_screen_status AS state, identifier_screen_dispatched_at AS started_at
+       FROM publication_requests WHERE dataset_id = ? AND ${IN_FLIGHT_SCREEN_SQL}
+      ORDER BY identifier_screen_dispatched_at DESC, id DESC LIMIT 1`,
+    )
+    .bind(datasetId)
+    .first<PublicationDispatchRun>();
+}
 
 /** The sentence that tells an admin what approval may do next, by gate. Worker-fixed words. */
 function nextStep(gate: ScreenGate, datasetId: string): string | undefined {

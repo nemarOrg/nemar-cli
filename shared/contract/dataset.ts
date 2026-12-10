@@ -34,6 +34,25 @@ export type DatasetSource = z.infer<typeof datasetSourceSchema>;
 /** 0/1 tri-state used across the catalog columns (1/0, or null = not classified). */
 const zeroOneNullable = z.union([z.literal(0), z.literal(1)]).nullable();
 
+const datasetAvailabilitySchema = z
+  .object({
+    keys_present_share: z
+      .number()
+      .min(0)
+      .max(1)
+      .describe(
+        "Share of distinct annexed keys present at their declared size. A display must never round a share below 1 up to 100%.",
+      ),
+    keys_missing: z.number().int().nonnegative(),
+    keys_total: z.number().int().nonnegative(),
+    measured_at: z.string().datetime(),
+    source: z.enum(["import_check", "content_recovery"]),
+  })
+  .describe(
+    "Present whenever a published measurement exists for any dataset, including complete datasets (share 1, keys_missing 0). Absent means not measured.",
+  );
+export type DatasetAvailability = z.infer<typeof datasetAvailabilitySchema>;
+
 /**
  * api.nemar.org catalog row (GET /datasets, public + "mine" branches).
  * Mirrors backend/src/routes/datasets/catalog.ts. Comma-joined string fields
@@ -101,6 +120,9 @@ const catalogItemObjectSchema = z
     // manifest entry verified present at its declared size, whole or as a complete
     // chunk set (#1565), 0 = incomplete (the #967 signature), null = not audited yet.
     data_complete: zeroOneNullable.optional(),
+    // Present whenever a published measurement exists for any dataset,
+    // including complete datasets (share 1, keys_missing 0). Absent means not measured.
+    availability: datasetAvailabilitySchema.optional(),
     // Actual bytes present in S3 (#970) -- distinct from file_size when
     // data_complete=0.
     bytes_present: z.number().nonnegative().nullable().optional(),

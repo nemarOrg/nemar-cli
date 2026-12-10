@@ -7,17 +7,15 @@
  * and `Cache-Control: no-store` ("A transient backend condition answers 503 with Retry-After"),
  * recorded as `s3-manifest-unavailable` under a cap of its own.
  *
- * A 403 that survives the signed retry still answers 404 "Version not published" in this release.
- * The Worker's IAM user holds `s3:ListBucket` (read-only check, 2026-12-07), so production answers a
- * missing key with 404 and a surviving 403 is a refusal; changing how it reads is #2993. The stand-in's
- * `setMissingKeyStatus(403)` models a bucket without the grant, which pins the current behavior.
+ * The Worker's IAM user holds `s3:ListBucket`. The stand-in answers 404 for a missing
+ * key and can refuse both the unsigned and signed requests with 403.
  *
  * `metadata.json` keeps serving without its digest (ADR 0005, availability is reported, never a
  * precondition for serving) but is not cacheable while the digest is missing because S3 could not
  * say. A whole answer takes the page bundle's edge policy; a degraded one (the digest unavailable, or
  * the pipeline namespaces left out) is `no-store`. The tombstone hint and the "removed since" footer
  * keep degrading silently. The API host's `GET /datasets/<id>/manifest/<version>` answers the same 503
- * on a 5xx and keeps its 404 on a 403.
+ * on a 5xx or a surviving 403.
  *
  * Driven through the real worker entry (`worker.fetch`), so the host fork, the no-store middleware
  * and the error recorder are all on the path. Real SQLite with every migration, a loopback HTTP
@@ -39,7 +37,12 @@ import {
 } from "../src/middleware/server-errors";
 import { MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS } from "../src/routes/data";
 import { resetManifestAnswerMemo } from "../src/services/manifest-source";
-import { getManifest, headManifestObject, s3OptionsFromEnv } from "../src/services/s3";
+import {
+  fetchManifestObject,
+  getManifest,
+  headManifestObject,
+  s3OptionsFromEnv,
+} from "../src/services/s3";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-manifest-standin";
@@ -205,14 +208,11 @@ describe("S3 could not say: the primary answers are 503 with Retry-After and no-
     expect(tried.map((l) => l.status)).toEqual([200, 500]);
     expectUnavailable(r, false);
   });
-});
-
-describe("absence still answers 404 Version not published", () => {
   for (const p of PRIMARY) {
-    test(`a 403 that survives the signed retry: ${p.name} answers 404`, async () => {
+    test(`a 403 that survives the signed retry: ${p.name} answers 503`, async () => {
       s3.setFixedStatus(V1, 403);
       const before = s3.log.length;
-      expectNotPublished(await call(p.url, p.init), p.init?.method === "HEAD");
+      expectUnavailable(await call(p.url, p.init), p.init?.method === "HEAD");
       const tried = s3.log.slice(before).filter((l) => l.path === V1);
       expect(tried.map((l) => [l.signed, l.status])).toEqual([
         [false, 403],
@@ -220,16 +220,9 @@ describe("absence still answers 404 Version not published", () => {
       ]);
     });
   }
+});
 
-  for (const p of PRIMARY) {
-    // The stand-in models a bucket without the grant, not production, where the Worker holds it (#2993).
-    test(`a missing key on a bucket without ListBucket (403): ${p.name} answers 404`, async () => {
-      s3.setMissingKeyStatus(403);
-      s3.remove(V1);
-      expectNotPublished(await call(p.url, p.init), p.init?.method === "HEAD");
-    });
-  }
-
+describe("absence still answers 404 Version not published", () => {
   for (const p of PRIMARY) {
     test(`a missing key answered 404: ${p.name} answers 404`, async () => {
       s3.remove(V1);
@@ -241,6 +234,32 @@ describe("absence still answers 404 Version not published", () => {
     const r = await call(`${BASE}/v1.0.0/${FILE}`, { redirect: "manual" });
     expect(r.status).toBe(302);
   });
+});
+
+describe("standalone sibling artifacts", () => {
+  for (const artifact of ["summary", "records"]) {
+    test(`${artifact}.json answers retryable 503 on signed refusal and 404 on absence`, async () => {
+      const path = V1.replace(".json", `-${artifact}.json`);
+      const url = `${BASE}/v1.0.0/${artifact}.json`;
+      const before = s3.log.length;
+      s3.setFixedStatus(path, 403);
+      try {
+        const refused = await call(url);
+        expect(refused.status).toBe(503);
+        expect(refused.headers.get("Retry-After")).toBe(RETRY);
+        expect(refused.headers.get("Cache-Control")).toBe("no-store");
+        expect(s3.log.slice(before).map((r) => [r.path, r.signed, r.status])).toEqual([
+          [path, false, 403],
+          [path, true, 403],
+        ]);
+      } finally {
+        s3.setFixedStatus(path, null);
+      }
+      const missing = await call(url);
+      expect(missing.status).toBe(404);
+      expect(missing.headers.get("Retry-After")).toBeNull();
+    });
+  }
 });
 
 /**
@@ -263,11 +282,11 @@ describe("metadata.json: edge policy when whole, no-store when degraded", () => 
     });
   }
 
-  test("a 403 that survives the signed retry reads as absent: the edge policy applies", async () => {
+  test("a 403 that survives the signed retry degrades metadata without caching it", async () => {
     s3.setFixedStatus(V2, 403);
     const r = await call(`${BASE}/metadata.json`);
     expect(r.status).toBe(200);
-    expect(r.headers.get("Cache-Control")).toBe(WHOLE_EDGE_POLICY);
+    expect(r.headers.get("Cache-Control")).toBe("no-store");
   });
 
   test("control: a readable manifest has the edge policy", async () => {
@@ -353,8 +372,13 @@ describe("the API host's version-manifest route", () => {
     expectUnavailable(r, false);
   });
 
-  test("a 403 that survives the signed retry: still 404", async () => {
+  test("a 403 that survives the signed retry: 503 with Retry-After", async () => {
     s3.setFixedStatus(V1, 403);
+    expectUnavailable(await call(API_MANIFEST), false);
+  });
+
+  test("control: a missing manifest answers 404", async () => {
+    s3.remove(V1);
     const r = await call(API_MANIFEST);
     expect(r.status).toBe(404);
     expect(JSON.parse(r.body)).toEqual({ error: "Manifest not found for this version" });
@@ -397,13 +421,27 @@ describe("s3-manifest-unavailable has a cap of its own", () => {
 });
 
 describe("getManifest and headManifestObject", () => {
-  test("getManifest: 404 and a surviving 403 are null; an unbuildable signed retry throws", async () => {
+  test("fetchManifestObject and getManifest distinguish 404 from a surviving 403", async () => {
     const opts = s3OptionsFromEnv(env());
-    s3.remove(V1);
-    expect(await getManifest(opts, ID, "v1.0.0")).toBeNull();
-    s3.put(V1, manifest("1.0.0", [FILE]));
     s3.setFixedStatus(V1, 403);
+    expect(await fetchManifestObject(opts, ID, "v1.0.0")).toEqual({
+      kind: "unavailable",
+      reason: "signed-fallback-refused",
+      cause: "HTTP 403",
+    });
+    await expect(getManifest(opts, ID, "v1.0.0")).rejects.toThrow("HTTP 403");
+    // Clear the refusal and exercise the stand-in's normal NoSuchKey path.
+    s3.setFixedStatus(V1, null);
+    s3.remove(V1);
+    expect(await fetchManifestObject(opts, ID, "v1.0.0")).toEqual({ kind: "absent" });
+    expect(s3.log.at(-1)).toMatchObject({ path: V1, signed: false, status: 404 });
+    expect(s3.objects.has(V1)).toBe(false);
     expect(await getManifest(opts, ID, "v1.0.0")).toBeNull();
+  });
+
+  test("getManifest throws for an unbuildable signed retry and a 500", async () => {
+    const opts = s3OptionsFromEnv(env());
+    s3.setFixedStatus(V1, 403);
     const noCreds = s3OptionsFromEnv(
       env({ AWS_ACCESS_KEY_ID: undefined, AWS_SECRET_ACCESS_KEY: undefined }),
     );
@@ -412,13 +450,26 @@ describe("getManifest and headManifestObject", () => {
     await expect(getManifest(opts, ID, "v1.0.0")).rejects.toThrow("HTTP 500");
   });
 
-  test("headManifestObject: 404 and a surviving 403 are absent; an unbuildable signed retry is unavailable", async () => {
+  test("headManifestObject: 404 is absent, a surviving 403 is unavailable", async () => {
     const opts = s3OptionsFromEnv(env());
     s3.remove(V1);
     expect(await headManifestObject(opts, ID, "v1.0.0")).toEqual({ kind: "absent" });
     s3.put(V1, manifest("1.0.0", [FILE]));
     s3.setFixedStatus(V1, 403);
-    expect(await headManifestObject(opts, ID, "v1.0.0")).toEqual({ kind: "absent" });
+    const before = s3.log.length;
+    expect(await headManifestObject(opts, ID, "v1.0.0")).toEqual({
+      kind: "unavailable",
+      reason: "signed-fallback-refused",
+      cause: "HTTP 403",
+    });
+    expect(s3.log.slice(before).map((r) => [r.method, r.signed, r.status])).toEqual([
+      ["HEAD", false, 403],
+      ["HEAD", true, 403],
+    ]);
+  });
+
+  test("headManifestObject: an unbuildable signed retry is unavailable", async () => {
+    s3.setFixedStatus(V1, 403);
     const noCreds = s3OptionsFromEnv(
       env({ AWS_ACCESS_KEY_ID: undefined, AWS_SECRET_ACCESS_KEY: undefined }),
     );

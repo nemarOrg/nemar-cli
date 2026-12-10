@@ -34,10 +34,14 @@ import { RESUBMISSION_NOTE_LABEL } from "../../shared/resubmission-note.js";
 import { UPSTREAM_ACK_COPY } from "../../shared/upstream-ack.js";
 import { checkedDatasetId, failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
 import { getLicenseLineage } from "../lib/api/admin.js";
+import { ApiError } from "../lib/api/errors.js";
 import {
   acknowledgeBatch,
   denyPublication,
+  dispatchRunOf,
   listPublishRequests,
+  readDispatchAfterFailure,
+  readDispatchSnapshot,
   recordLicensePermission,
   rerunIdentifierScreen,
   restorePublication,
@@ -534,8 +538,9 @@ Description:
   report, or read a commit that is no longer the repository's main. The admins
   are mailed when it reports, as for a new request.
 
-  Refused while a screen is already running and recent, and for sandbox (xx)
-  datasets, which are not screened.
+  A recent screen already in flight is left running. If a response is lost,
+  the CLI checks the recorded state before advising you to try again.
+  Sandbox (xx) datasets are never screened.
 
 Examples:
   $ nemar admin dataset publish screen nm099999`,
@@ -545,6 +550,7 @@ Examples:
     const datasetId = checkedDatasetId(datasetArg);
     if (datasetId === null) return;
     const spinner = ora(`Re-running the identifier screen for ${datasetId}...`).start();
+    const before = await readDispatchSnapshot(datasetId);
     try {
       const result = await rerunIdentifierScreen(datasetId);
       if (result.status === "pending") {
@@ -564,6 +570,36 @@ Examples:
         markReportedExit();
       }
     } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.statusCode === 409 &&
+        error.code === "identifier_screen_pending"
+      ) {
+        const run = dispatchRunOf(error);
+        if (run) {
+          spinner.succeed(
+            `Identifier screen #${run.id} (${run.state}, started ${plain(run.started_at)}) is already in flight; not started again.`,
+          );
+          return;
+        }
+      }
+      const detail = await readDispatchAfterFailure(datasetId, error);
+      const state = detail?.identifier_screen?.state;
+      const dispatchedAt = detail?.identifier_screen_dispatched_at;
+      if (
+        before?.identifier_screen_dispatched_at !== undefined &&
+        dispatchedAt &&
+        dispatchedAt !== before.identifier_screen_dispatched_at &&
+        state &&
+        state !== "error" &&
+        state !== "unreported" &&
+        state !== "exempt"
+      ) {
+        spinner.succeed(
+          `The earlier request landed. Identifier screen for ${datasetId} is ${state}.`,
+        );
+        return;
+      }
       failWith(error, spinner, "Failed to re-run the identifier screen");
     }
   });

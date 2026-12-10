@@ -60,6 +60,7 @@ import {
   type ScreenGate,
   type ScreenReport,
   describeScreen,
+  parsePreflightScan,
   parseScreenReport,
   screenGate,
 } from "../shared/identifier-screen-report";
@@ -171,7 +172,7 @@ describe("recordings are read through the registry", () => {
       "homer-nirs": "1",
       mat: "1",
       zip: "1",
-      fif: "1",
+      fif: "3",
       nifti: "1",
       mef3: "1",
     });
@@ -342,6 +343,24 @@ describe("recordings are read through the registry", () => {
 // ---------------------------------------------------------------------------------------
 
 describe("the registry and the page cache", () => {
+  test("a plain EDF costs one 256-byte read through the scan", async () => {
+    const data = bytes(4096);
+    data.set(edfHeader());
+    const requests: [number, number][] = [];
+    const { report } = await scan({ "sub-01/eeg/a.edf": data }, READERS, {
+      readEntryHead: async (
+        _entry: ManifestEntry,
+        length: number,
+        { offset = 0 }: { offset?: number },
+      ) => {
+        requests.push([offset, length]);
+        return data.slice(offset, offset + length);
+      },
+    });
+    expect(requests).toEqual([[0, 256]]);
+    expect(report.scan?.status).toBe("clean");
+  });
+
   test("the longest extension wins, and only registered readers count", () => {
     const fif = stubReader({ id: "hdf5", extensions: [".gz"] });
     const fifGz = stubReader({ id: "zip", extensions: [".fif.gz"] });
@@ -387,8 +406,7 @@ describe("the registry and the page cache", () => {
     expect(src.tally).toEqual({ reads: 1, bytes: 256 });
   });
 
-  test("the EDF/BDF reader keeps its 256 bytes", () => {
-    expect(EDF_READER.limits.maxBytes).toBe(256);
+  test("the reader registry keeps its declared order", () => {
     expect(READERS.map((r) => r.id)).toEqual([
       "edf",
       "brainvision",
@@ -628,6 +646,9 @@ describe("every kind, state and reason has its words", () => {
     expect(docsLink(KIND_COPY["edf-patient-name"])).toBe(
       `${SCREEN_DOCS_URL}#kind-edf-patient-name`,
     );
+    const edfAnnotation = KIND_COPY["edf-annotation-name"];
+    expect(edfAnnotation.statement).toContain("a person's name");
+    expect(edfAnnotation.remedy).toContain("a person's name");
     const anchors = [
       ...Object.values(KIND_COPY),
       ...Object.values(STATUS_COPY),
@@ -660,6 +681,32 @@ describe("every kind, state and reason has its words", () => {
     }
     // Counts and fixed words: no value, and the kind's count is the report's.
     expect(lines.join("\n")).not.toMatch(/John|Smith/);
+  });
+
+  test("the EDF+ annotation budget is an incomplete reason in reports and preflights", () => {
+    const input = v2({
+      status: "unchecked",
+      incomplete: true,
+      incomplete_reasons: ["annotations-budget"],
+      files: { total: 10, edf_bdf: 2, header_read: 0, header_read_failed: 0 },
+      read_by_format: { edf: { files: 2, read: 0, partial: 2, failed: 0 } },
+    });
+    const report = parseScreenReport(input);
+    expect(report.scan?.incomplete_reasons).toEqual(["annotations-budget"]);
+    expect(screenGate("unchecked")).toBe("acknowledge");
+    const copy = INCOMPLETE_COPY["annotations-budget"];
+    expect(copy.anchor).toBe("incomplete-annotations-budget");
+    expect(describeScreen("unchecked", report).lines).toContain(`More: ${docsLink(copy)}`);
+    const { id: _id, version: _version, ...preflight } = input.scan;
+    expect(
+      parsePreflightScan({
+        ...preflight,
+        findings_by_kind: {},
+        edf_bdf_files_flagged: 0,
+        unscreened_formats: {},
+        read_failures: {},
+      }).incomplete_reasons,
+    ).toEqual(["annotations-budget"]);
   });
 });
 

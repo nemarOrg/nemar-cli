@@ -686,8 +686,6 @@ export type ResolvedRun =
       extra: { version?: string; blockedBy?: PipelineTermId[]; reason?: string };
     };
 
-// `ZARR_COPY_SQL` is declared beside the serving index's 403 rule, which reads the same row.
-
 /**
  * The part of a run that is decided from the dataset's own rows, in one place so the dry run and the
  * run cannot disagree: the eligibility predicate over the row (ADR 0065), the version row (the newest,

@@ -1,18 +1,9 @@
 /**
  * Real POST /admin/imports/:id/verify route tests (issue #969, stamping #980).
  *
- * Scoped to the branches that never reach verifyDatasetVersionS3 -- same
- * constraint as data-integrity-sweep-route.test.ts: this file's env sets no
- * S3_ENDPOINT_URL, so the S3 listing it does (listObjectPages) would go to a
- * live `*.s3.*.amazonaws.com` host (the override is honored outside
- * production, by listObjectPages since #1514 and by verifyDatasetVersionS3
- * since #1643; this file does not use it), and this repo's no-mocks policy
- * rules out faking the network call. The route's post-verify stamping call --
- * `stampDatasetIntegrity(c.env.DB, datasetId, verified)` -- is the SAME
- * helper exercised end-to-end (both the complete, incomplete, and
- * unverifiable outcomes) against a real D1 in
- * stamp-dataset-integrity.test.ts; this file only covers what's left: the
- * route's own dispatch (404 when there's no import job for the dataset).
+ * Covers admin gating, missing import jobs, and an S3 refusal that leaves an
+ * existing job unchanged. The shared post-verify stamp is covered in
+ * stamp-dataset-integrity.test.ts.
  */
 
 import type { Database } from "bun:sqlite";
@@ -22,6 +13,7 @@ import { adminRoutes } from "../src/routes/admin";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 const ADMIN_KEY = "verify-admin-key-0123456789abcdef0123456789abcdef";
 
@@ -46,11 +38,11 @@ function env(): Bindings {
   return { DB: realD1(db), ENVIRONMENT: "development" } as Bindings;
 }
 
-function post(path: string): Promise<Response> {
+function post(path: string, bindings: Partial<Bindings> = {}): Promise<Response> {
   return app.request(
     path,
     { method: "POST", headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
-    env(),
+    { ...env(), ...bindings },
   );
 }
 
@@ -59,6 +51,48 @@ beforeEach(async () => {
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/admin", adminRoutes);
   await seedAdmin();
+});
+
+test("a signed manifest refusal answers 503 without stamping the import", async () => {
+  const id = "on000778";
+  const path = `/${id}/version/v1.0.0.json`;
+  db.run(
+    "INSERT INTO datasets (dataset_id, name, owner_user_id, status) VALUES (?, ?, 1, 'active')",
+    [id, id],
+  );
+  db.run(
+    "INSERT INTO dataset_versions (dataset_id, version, doi) VALUES (?, '1.0.0', '10.82901/import-refusal')",
+    [id],
+  );
+  db.run(
+    "INSERT INTO import_jobs (dataset_id, source, source_id, status) VALUES (?, 'openneuro', 'ds000778', 'complete')",
+    [id],
+  );
+
+  const s3 = startS3ManifestStandin();
+  try {
+    s3.setFixedStatus(path, 403, "GET");
+    const res = await post(`/admin/imports/${id}/verify`, {
+      S3_ENDPOINT_URL: s3.url,
+      S3_BUCKET: "imports-verify-fixture",
+      AWS_REGION: "us-east-1",
+      AWS_ACCESS_KEY_ID: "test-access-key",
+      AWS_SECRET_ACCESS_KEY: "test-secret-key",
+    });
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json()).toMatchObject({ error: "Service Unavailable" });
+    expect(s3.log.map((r) => [r.method, r.path, r.signed, r.status])).toEqual([
+      ["GET", path, false, 403],
+      ["GET", path, true, 403],
+    ]);
+    expect(
+      db.query("SELECT status, integrity_checked_at FROM import_jobs WHERE dataset_id = ?").get(id),
+    ).toEqual({ status: "complete", integrity_checked_at: null });
+  } finally {
+    s3.stop();
+  }
 });
 
 describe("POST /admin/imports/:id/verify (real route, no import job -> zero S3 calls)", () => {

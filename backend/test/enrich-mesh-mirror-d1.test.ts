@@ -22,7 +22,7 @@ import { enrichDataset } from "../src/services/enrich-dataset";
 import type { Bindings } from "../src/types/bindings";
 import { loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const REPO = "nm099991";
 const COMMIT_SHA = "c0".repeat(20);
@@ -86,36 +86,35 @@ beforeAll(() => {
  * `beforeEach`.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok'); } }",
-      d1Databases: { DB: "enrich-mesh-mirror" },
-    });
-    try {
-      const mirrorDb = (await mf.getD1Database("DB")) as unknown as D1Database;
-      await applyMigrations(mirrorDb, migrationFiles());
-      await loadMeshFixture(mirrorDb, new Date());
-      await mirrorDb
-        .prepare(
-          `INSERT INTO users (id, username, email, github_username, status, role)
-           VALUES (7, 'owner', 'owner@example.org', 'owner-gh', 'approved', 'user')`,
-        )
-        .run();
-      await mirrorDb
-        .prepare(
-          `INSERT INTO datasets (dataset_id, name, description, owner_user_id, status, visibility,
-                                 is_sandbox, github_repo)
-           VALUES (?, 'A study', 'description', 7, 'active', 'public', 0, ?)`,
-        )
-        .bind(REPO, `nemarDatasets/${REPO}`)
-        .run();
-      return { mf, db: mirrorDb };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response('ok'); } }",
+          d1Databases: { DB: "enrich-mesh-mirror" },
+        }),
+      async (mf) => {
+        const mirrorDb = (await mf.getD1Database("DB")) as unknown as D1Database;
+        await applyMigrations(mirrorDb, migrationFiles());
+        await loadMeshFixture(mirrorDb, new Date());
+        await mirrorDb
+          .prepare(
+            `INSERT INTO users (id, username, email, github_username, status, role)
+             VALUES (7, 'owner', 'owner@example.org', 'owner-gh', 'approved', 'user')`,
+          )
+          .run();
+        await mirrorDb
+          .prepare(
+            `INSERT INTO datasets (dataset_id, name, description, owner_user_id, status, visibility,
+                                   is_sandbox, github_repo)
+             VALUES (?, 'A study', 'description', 7, 'active', 'public', 0, ?)`,
+          )
+          .bind(REPO, `nemarDatasets/${REPO}`)
+          .run();
+        return { db: mirrorDb };
+      },
+    ),
   probe: ({ db }) => selectOne(db),
 });
 

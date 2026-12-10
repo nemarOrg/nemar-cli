@@ -7,10 +7,11 @@
  * I/O, no dependencies, so the CLI preflight, the publication gate and a fleet sweep all ask
  * the same question.
  *
- * **A finding never carries a value.** It names the kind, a field name from a CLOSED set (a
- * header field, or the canonical spelling of a matched column or key; never an ancestor key,
- * a path or the text itself), and the SHAPE of what was there. `shapeOf` is the only way to
- * build a {@link Shape}: uppercase letters of any script become `A`, other letters `a`,
+ * **A finding never carries the text read from a field.** It names the kind, a field name from a
+ * CLOSED set (a header field, or the canonical spelling of a matched column or key), and the SHAPE
+ * of what was there. `constantName.examplePaths` carries paths in memory for the local screen only.
+ * `shapeOf` is the only way to build a {@link Shape}: uppercase letters of any script become
+ * `A`, other letters `a`,
  * digits `9`, printable ASCII punctuation stays, and every other character (symbols, marks,
  * control characters) becomes `?`, so a report cannot repeat a participant's name.
  *
@@ -20,8 +21,7 @@
  * "nothing found" from "nothing looked at"; a caller must not call a dataset clean while that
  * count is non-zero. Only the EDF/BDF identification fields are parsed here: the patient
  * identification, the recording identification and the start date and time of the 256-byte
- * header. Signal-header fields (transducer, prefilter), reserved bytes and EDF+ annotation
- * channels are not read.
+ * header. The EDF+/BDF+ reader separately screens the annotation channels.
  *
  * Policy owned here, not by a library (make-versus-take). A birth date is an identifier
  * unless it is year-only (1 January in any common layout; a token that can be read two ways is
@@ -36,6 +36,7 @@ import { REDACTION_MARKERS } from "./readers/person-fields";
 export type Severity = "identifier" | "review";
 
 export type FindingKind =
+  | "constant-name"
   | "edf-unreadable"
   | "edf-patient-nonascii"
   | "edf-recording-nonascii"
@@ -48,6 +49,7 @@ export type FindingKind =
   | "edf-patient-birthdate"
   | "edf-recording-startdate"
   | "edf-recording-freetext"
+  | "edf-annotation-name"
   | "edf-recording-technician"
   | "edf-startdate"
   | "edf-startdate-unparsed"
@@ -83,6 +85,7 @@ export type FindingKind =
   | "fif-subject-id"
   | "fif-birthday"
   | "fif-meas-date"
+  | "fif-annotation-name"
   | "fif-freetext"
   | "nifti-freetext"
   | "nifti-dicom-patient-name"
@@ -147,6 +150,11 @@ export const DATE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
 /** The shape of some text: produced only by {@link shapeOf}, so a raw value cannot be assigned to it. */
 export type Shape = string & { readonly __brand: "Shape" };
 
+export interface ConstantNameDetails {
+  subjectCount: number;
+  examplePaths: string[];
+}
+
 export interface Finding {
   kind: FindingKind;
   severity: Severity;
@@ -161,6 +169,46 @@ export interface Finding {
    * counts this finding once.
    */
   count?: number;
+  /** Dataset-local details for a constant-name. The publication report carries only kind counts. */
+  constantName?: ConstantNameDetails;
+}
+
+/** In-memory comparison keys, kept outside the finding so they cannot be serialized. */
+export const nameDigests = new WeakMap<Finding, Promise<string | undefined>>();
+
+/** A deduplicated finding can contribute only when every hit describes the same value and field. */
+export function mergeNameDigests(kept: Finding, duplicate: Finding): void {
+  const first = nameDigests.get(kept);
+  if (first === undefined) return;
+  const next = nameDigests.get(duplicate);
+  if (next === undefined || kept.field !== duplicate.field) {
+    nameDigests.delete(kept);
+  } else {
+    nameDigests.set(
+      kept,
+      Promise.all([first, next]).then(([a, b]) => (a === b ? a : undefined)),
+    );
+  }
+}
+
+/** Build a name finding with a fingerprint of the whole field for dataset-level comparison. */
+export function nameFinding(
+  kind: FindingKind,
+  severity: Severity,
+  field: string,
+  text: string,
+): Finding {
+  const normalized = text.trim().normalize("NFC").toLowerCase();
+  const finding = { kind, severity, field, shape: shapeOf(text) };
+  nameDigests.set(
+    finding,
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized)).then(
+      (buffer) =>
+        Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+      () => undefined,
+    ),
+  );
+  return finding;
 }
 
 /** Size of the fixed EDF/BDF header, which holds the identification fields this module reads. */
@@ -421,9 +469,11 @@ function isCodeLike(token: string): boolean {
   return isPlaceholder(token) || SUBJECT_LABEL.test(token) || /^\d+$/.test(token);
 }
 
-function isNeutral(word: string): boolean {
+function isNeutral(word: string, extraNeutral?: ReadonlySet<string>): boolean {
   const lower = word.toLowerCase();
-  return NEUTRAL_WORDS.has(lower) || PLACEHOLDER_WORDS.has(lower);
+  return (
+    NEUTRAL_WORDS.has(lower) || PLACEHOLDER_WORDS.has(lower) || extraNeutral?.has(lower) === true
+  );
 }
 
 /** Anything that is not a letter, a digit, or a character a name may contain splits a token. */
@@ -436,11 +486,15 @@ const PART_SPLIT = /[^\p{L}\p{N}'._-]+/u;
  * name-like only when it holds an alphabetic run of four or more letters that is not a neutral
  * word, so a study code like `S_01` is not, and a short name fused to digits is a known miss.
  */
-function isNameLikePart(part: string, strict: boolean): boolean {
+function isNameLikePart(
+  part: string,
+  strict: boolean,
+  extraNeutral?: ReadonlySet<string>,
+): boolean {
   if (part === "" || isCodeLike(part)) return false;
   const exempt = strict
     ? (w: string) => SLOT_PLACEHOLDERS.has(w.toLowerCase()) || GROUP_WORDS.has(w.toLowerCase())
-    : isNeutral;
+    : (w: string) => isNeutral(w, extraNeutral);
   if (/^[\p{L}'._-]+$/u.test(part)) {
     const pieces = part.split(/['._-]+/).filter((p) => p !== "");
     return pieces.length > 0 && !pieces.every(exempt);
@@ -455,9 +509,13 @@ function isNameLikePart(part: string, strict: boolean): boolean {
  * are exempt, not the neutral vocabulary.
  * Exported for the text-header readers (`shared/readers/`), so every format asks the same question.
  */
-export function isNameLike(token: string, strict = false): boolean {
+export function isNameLike(
+  token: string,
+  strict = false,
+  extraNeutral?: ReadonlySet<string>,
+): boolean {
   if (token === "" || isCodeLike(token)) return false;
-  return token.split(PART_SPLIT).some((part) => isNameLikePart(part, strict));
+  return token.split(PART_SPLIT).some((part) => isNameLikePart(part, strict, extraNeutral));
 }
 
 function hasNonAscii(bytes: Uint8Array, start: number, end: number): boolean {
@@ -801,7 +859,8 @@ export function scanEdfHeader(bytes: Uint8Array): Finding[] {
   if (structuredSlots) {
     const [code, , birth, name] = tokens as [string, string, string, string];
     if (isNameLike(clean(code), true)) add("edf-patient-code", "identifier", "patient.code", code);
-    if (isNameLike(clean(name), true)) add("edf-patient-name", "identifier", "patient.name", name);
+    if (isNameLike(clean(name), true))
+      findings.push(nameFinding("edf-patient-name", "identifier", "patient.name", name));
     // The birth slot holds X or a placeholder, a bare birth year, an age, or a date. Any other
     // content cannot be shown to be clean, so it is reported as a birth date.
     const birthOk =

@@ -46,14 +46,18 @@ describe("common-command tiering", () => {
     });
   }
 
-  // Fourteen groups of ADR 0135 decision 1, and `mesh` from its 2026-12-03 amendment.
-  test("nemar admin --help lists all fifteen groups and folds nothing (ADR 0135)", async () => {
+  // ADR 0135, “The admin command tree is grouped by object, three levels deep at most,
+  // and a moved command fails at once”, adds `mesh` in its 2026-12-03 amendment and
+  // `heartbeats` in its 2026-12-08 amendment.
+  test("nemar admin --help lists all sixteen groups and folds nothing (ADR 0135)", async () => {
     const out = await help(["admin", "--help"]);
+    const commands = describedCommands(out);
     expect(out).not.toContain("More commands");
-    expect(describedCommands(out).filter((name) => name !== "help")).toHaveLength(15);
-    expect(describedCommands(out)).toContain("rework");
-    expect(describedCommands(out)).toContain("fleet");
-    expect(describedCommands(out)).toContain("mesh");
+    expect(commands).toContain("heartbeats");
+    expect(commands.filter((name) => name !== "help")).toHaveLength(16);
+    expect(commands).toContain("rework");
+    expect(commands).toContain("fleet");
+    expect(commands).toContain("mesh");
   });
 
   test("a group with no declared table is untouched", async () => {

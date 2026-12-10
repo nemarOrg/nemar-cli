@@ -331,13 +331,17 @@ describe("classifyD1Error and isReadOnlySql", () => {
 });
 
 describe("index.ts installs the guard at the entry", () => {
-  test("`guardD1Requests` is the second middleware on `app`, before the host fork", () => {
+  test("`guardD1Requests` is inside error reporting and data CORS, before the host fork", () => {
     const source = readFileSync(join(import.meta.dir, "../src/index.ts"), "utf8");
     const appStart = source.indexOf("const app = new Hono");
     const uses = [...source.slice(appStart).matchAll(/^app\.use\("\*", ([A-Za-z0-9]+)\);$/gm)].map(
       (m) => m[1],
     );
-    expect(uses.slice(0, 2)).toEqual(["recordServerErrors", "guardD1Requests"]);
+    expect(uses.slice(0, 3)).toEqual([
+      "recordServerErrors",
+      "dataUnavailableCors",
+      "guardD1Requests",
+    ]);
     expect(source.indexOf("resolveHostRoute(", appStart)).toBeGreaterThan(
       source.indexOf('app.use("*", guardD1Requests);'),
     );

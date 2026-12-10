@@ -383,16 +383,24 @@ export function canonicalValue(value: unknown): string {
 }
 
 /**
- * A git-held FIF file as the import scrub leaves it (ADR 0159), or nothing: a file the scrub would
- * leave alone or refuse, and a file whose read throws, which is then unexplained, never a failed
- * re-pull plan.
+ * Recognize both the first-import and identifier-only forms of a git-held FIF file.
+ * This only compares bytes for lineage. The re-pull's patching path is separate.
  */
 async function fifPatched(path: string, bytes: Buffer): Promise<Buffer[]> {
   // Untested defense: no input is known to make the in-memory reader throw.
   try {
-    const p = await planFifPatch(bufferSource(bytes), path);
-    if (p.incomplete || p.refused || p.ranges.length === 0) return [];
-    return [Buffer.from(applyPatchRanges(bytes, p.ranges))];
+    const original = bufferSource(bytes);
+    const scrub = await planFifPatch(original, path);
+    if (scrub.incomplete || scrub.refused) return [];
+    const out: Buffer[] = [];
+    if (scrub.ranges.length > 0) out.push(Buffer.from(applyPatchRanges(bytes, scrub.ranges)));
+    const firstImport = await planFifPatch(original, path, undefined, "scrub-and-dates");
+    if (!firstImport.incomplete && !firstImport.refused && firstImport.dates?.ranges.length) {
+      out.push(
+        Buffer.from(applyPatchRanges(bytes, [...firstImport.ranges, ...firstImport.dates.ranges])),
+      );
+    }
+    return out;
   } catch {
     return [];
   }
@@ -401,7 +409,7 @@ async function fifPatched(path: string, bytes: Buffer): Promise<Buffer[]> {
 /**
  * The patched content of a git-held recording, as the import scrub leaves it: for an EDF or BDF
  * file, for each date setting the scrub may have run with (a first import sets dates; a re-import
- * does not); for a FIF file, ADR 0159's patch at its path, which sets no date. Empty when the scrub
+ * does not), including FIF's identifier and date patches. Empty when the scrub
  * would leave the recording alone or would refuse it.
  */
 async function patchedRecordings(path: string, bytes: Buffer): Promise<Buffer[]> {

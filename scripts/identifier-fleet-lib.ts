@@ -41,6 +41,7 @@ import {
   subjectOf,
 } from "../shared/identifier-report-builder";
 import {
+  type ConstantNameDetails,
   type Finding,
   countByKind,
   scanJsonKeys,
@@ -1144,6 +1145,8 @@ export interface ScanExtras {
   supersededRecordings?: readonly ManifestEntry[];
   /** The reader registry to read with; the default is `READERS`. A test registers a stub here. */
   readers?: readonly FormatReader[];
+  /** Local display only. The returned record carries finding counts. */
+  onConstantName?: (field: string, details: ConstantNameDetails) => void;
 }
 
 /**
@@ -1209,7 +1212,10 @@ export async function scanDatasetFromManifest(
         ? sampleEvenly(entries, ctx.limits.treeHeaderSample, subjectKey)
         : [...entries],
   });
-  for (const f of recordings.findings) findings.push(f);
+  for (const f of recordings.findings) {
+    findings.push(f);
+    if (f.constantName) extras.onConstantName?.(f.field, f.constantName);
+  }
   for (const [key, n] of Object.entries(recordings.failures)) failures[key] = n;
   // A file a reader found not to be its format (an Analyze `.hdr`) is unscreened, by extension.
   for (const [extension, n] of Object.entries(recordings.notApplicable)) {

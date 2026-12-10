@@ -114,7 +114,7 @@ import {
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
 import { logged } from "./helpers/logs";
-import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
 
 // --- The world -------------------------------------------------------------------------------------------------
@@ -201,24 +201,24 @@ const emptyDerivatives = async (): Promise<void> => {
 // The derivatives buckets' own instance, replaced before a test when an abandoned one took workerd down.
 const derivativesHost = keepMiniflareForFile({
   start: () =>
-    retryInfrastructure("miniflare", async () => {
-      const mf = new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response('ok') } }",
-        compatibilityDate: "2024-12-01",
-        r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_ELSEWHERE"],
-      });
-      try {
-        const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-        const other = (await mf.getR2Bucket("COMPUTE_ELSEWHERE")) as unknown as R2Bucket;
-        await bucket.list({ limit: 1 });
-        await other.list({ limit: 1 });
-        return { mf, bucket, other };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
-    }),
+    retryInfrastructure("miniflare", () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response('ok') } }",
+            compatibilityDate: "2024-12-01",
+            r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_ELSEWHERE"],
+          }),
+        async (mf) => {
+          const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+          const other = (await mf.getR2Bucket("COMPUTE_ELSEWHERE")) as unknown as R2Bucket;
+          await bucket.list({ limit: 1 });
+          await other.list({ limit: 1 });
+          return { bucket, other };
+        },
+      ),
+    ),
   probe: ({ bucket }) => bucket.list({ limit: 1 }),
 });
 /** What the S3 interface serves, read on every request: refreshed before each test (`useLiveBuckets`). */

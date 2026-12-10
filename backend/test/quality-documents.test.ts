@@ -43,7 +43,7 @@ import {
 } from "./helpers/compute-harness";
 import { seedEegDataset } from "./helpers/compute-pipeline-fixture";
 import { logged } from "./helpers/logs";
-import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import {
   ICA,
   fixtureEntry,
@@ -58,22 +58,21 @@ let harness: ComputeHarness;
 let env: Bindings;
 
 const derivativesHost = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_DERIVATIVES"],
-    });
-    try {
-      const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-      await bucket.list({ limit: 1 });
-      return { mf, bucket };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response('ok') } }",
+          compatibilityDate: "2024-12-01",
+          r2Buckets: ["COMPUTE_DERIVATIVES"],
+        }),
+      async (mf) => {
+        const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+        await bucket.list({ limit: 1 });
+        return { bucket };
+      },
+    ),
   probe: ({ bucket }) => bucket.list({ limit: 1 }),
 });
 

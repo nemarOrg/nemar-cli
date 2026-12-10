@@ -29,7 +29,11 @@ import type { Bindings } from "../../src/types/bindings";
 import { DrainingCache, keyFor } from "./cache";
 import { freshDb, realD1 } from "./d1";
 import { applyMigrations, migrationFiles } from "./miniflare-d1";
-import { MINIFLARE_RECOVERY_BUDGET_MS, MiniflareKeeper } from "./miniflare-lifecycle";
+import {
+  MINIFLARE_RECOVERY_BUDGET_MS,
+  MiniflareKeeper,
+  startMiniflare,
+} from "./miniflare-lifecycle";
 import { type S3ManifestStandin, startS3ManifestStandin } from "./s3-manifest-standin";
 
 const REPO_ROOT = join(import.meta.dir, "../../..");
@@ -246,31 +250,35 @@ export async function startHarness(
   // by `retryInfrastructure` at start and by the keeper's probe in `reset`.
   const start = () =>
     retryInfrastructure("miniflare", async (): Promise<NeurobagelInfra> => {
-      const mf = new Miniflare({
-        modules: true,
-        script: rw?.script ?? "export default { fetch() { return new Response('ok') } }",
-        compatibilityDate: "2024-12-01",
-        r2Buckets: ["NEUROBAGEL"],
-        ...(rw
-          ? {
-              d1Databases: ["DB"],
-              bindings: { NEUROBAGEL_READ_TOKEN: rw.token, ENVIRONMENT: "test", ...rw.bindings },
-            }
-          : {}),
-      });
-      try {
-        const bucket = (await mf.getR2Bucket("NEUROBAGEL")) as unknown as R2Bucket;
-        await bucket.list({ limit: 1 });
-        let workerD1: D1Database | undefined;
-        if (rw) {
-          workerD1 = (await mf.getD1Database("DB")) as unknown as D1Database;
-          await applyMigrations(workerD1, migrationFiles());
-        }
-        return { mf, bucket, workerD1 };
-      } catch (err) {
-        await mf.dispose().catch(() => {});
-        throw err;
-      }
+      return startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: rw?.script ?? "export default { fetch() { return new Response('ok') } }",
+            compatibilityDate: "2024-12-01",
+            r2Buckets: ["NEUROBAGEL"],
+            ...(rw
+              ? {
+                  d1Databases: ["DB"],
+                  bindings: {
+                    NEUROBAGEL_READ_TOKEN: rw.token,
+                    ENVIRONMENT: "test",
+                    ...rw.bindings,
+                  },
+                }
+              : {}),
+          }),
+        async (mf) => {
+          const bucket = (await mf.getR2Bucket("NEUROBAGEL")) as unknown as R2Bucket;
+          await bucket.list({ limit: 1 });
+          let workerD1: D1Database | undefined;
+          if (rw) {
+            workerD1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+            await applyMigrations(workerD1, migrationFiles());
+          }
+          return { bucket, workerD1 };
+        },
+      );
     });
   const keeper = await MiniflareKeeper.start({
     start,

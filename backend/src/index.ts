@@ -8,7 +8,7 @@
  * Legacy route: api.osc.earth/nemar (personal account, read-only buffer)
  */
 
-import { Hono } from "hono";
+import { type Context, Hono, type Next } from "hono";
 import { cors } from "hono/cors";
 import { secureHeaders } from "hono/secure-headers";
 
@@ -41,7 +41,13 @@ import { authPrivateRoutes } from "./routes/auth-private";
 import { authWebRoutes } from "./routes/auth-web";
 import { computeRoutes } from "./routes/compute";
 import { computeRunnerRoutes } from "./routes/compute-runners";
-import { catalogIndexResponse, dataRoutes } from "./routes/data";
+import {
+  S3_UNAVAILABLE_HEADERS,
+  catalogIndexResponse,
+  dataPreflightCors,
+  dataRoutes,
+  exposeHeaders,
+} from "./routes/data";
 import { datasetRoutes } from "./routes/datasets";
 import { mailRoutes } from "./routes/mail";
 import { mcpRoutes } from "./routes/mcp";
@@ -170,6 +176,8 @@ const api = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 // Global middleware
 api.use("*", secureHeaders());
+// Both API mounts and the data host rewrite reach this route before global CORS.
+api.options("/data/*", dataPreflightCors);
 api.use(
   "*",
   cors({
@@ -400,6 +408,26 @@ api.onError((err, c) => {
   return withErrorReason(response, exceptionReason(err));
 });
 
+async function dataUnavailableCors(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  next: Next,
+): Promise<void> {
+  await next();
+  if (c.res.status !== 503) return;
+  const route = resolveHostRoute(new URL(c.req.url).hostname, c.env);
+  if (route !== "data" && (route !== "api" || !/^\/(?:nemar\/)?data(?:\/|$)/.test(c.req.path))) {
+    return;
+  }
+
+  const headers = c.res.headers;
+  headers.set("Access-Control-Allow-Origin", "*");
+  headers.delete("Access-Control-Allow-Credentials");
+  if (!headers.has("Retry-After")) {
+    headers.set("Retry-After", S3_UNAVAILABLE_HEADERS["Retry-After"]);
+  }
+  exposeHeaders(headers, ["Retry-After"]);
+}
+
 // Mount the API at both / and /nemar so the same worker answers
 // api.nemar.org/* (and *.workers.dev/*) at root and the legacy
 // api.osc.earth/nemar/* prefix.
@@ -409,7 +437,9 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 // mcp): one unsampled Analytics Engine point per response at or above 500 and per escaping throw
 // (#2634). See middleware/server-errors.ts for the layout and the per-kind caps.
 app.use("*", recordServerErrors);
-// Second, before the host fork, so every host's handlers get the guarded D1: reads refused by a transient
+// Wrap the guard so the data plane's anonymous CORS also applies to its replacement 503s.
+app.use("*", dataUnavailableCors);
+// Before the host fork, so every host's handlers get the guarded D1: reads refused by a transient
 // D1 condition are retried within a bound, and a request that still fails answers 503 with Retry-After
 // ("A transient backend condition answers 503 with Retry-After"; lib/d1-guard.ts).
 app.use("*", guardD1Requests);
