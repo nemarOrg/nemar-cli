@@ -13,9 +13,9 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
-## 0.10.74 - Unreleased
+## 0.10.74 - 2026-12-10
 
-The code changes below landed through the 0.10.74 close-out epic (#2998, merged into `dev` as #3025); three contributor-guidance and configuration commits went to `dev` directly (see Changed).
+The code changes below landed through the 0.10.74 close-out epic (#2998, merged into `dev` as #3025); contributor guidance and configuration came through #3026 (see Changed).
 
 **What a script can observe.**
 
@@ -111,7 +111,7 @@ ADR 0135 is amended (`heartbeats`); ADRs 0141, 0151 and 0153 are amended for the
   A claim that lost to a screen that has since finished answers 409 `screen_state_changed` ("The screen changed while this request was starting. Read its status before trying again."), and a screen batch records it as `screen-state-changed`.
   `GET /admin/publish/<id>/review` gains `identifier_screen_dispatched_at`.
 - A data-plane file `GET` no longer reads the published-version list: one D1 statement for a pinned version instead of two, and two for `latest` instead of three; visibility is still read on every request, so a dataset made private answers 404 at once (#3012, part of #2975).
-- Internal: the remaining test suites start Miniflare through `startMiniflare` (#3008, fixes #2990); the integration shards are rebalanced from measured timings (#3010, refs #2996); and, committed to `dev` directly, contributor guidance in `AGENTS.md` and `.rules/` was updated and the unused Serena configuration removed (d6368065f, 3744e4d33, 66620af27), with no runtime change.
+- Internal: the remaining test suites start Miniflare through `startMiniflare` (#3008, fixes #2990); the integration shards are rebalanced from measured timings (#3010, refs #2996); and contributor guidance in `AGENTS.md` and `.rules/` was updated and the unused Serena configuration removed (#3026), with no runtime change.
 
 ### Fixed
 
