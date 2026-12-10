@@ -47,8 +47,8 @@ The derivative store keeps everything produced in production: nothing is locked,
 - The `canary` rows of every production run stay, failed experiments included, until the owner takes them down; that is the owner's cleanup to plan.
 - Staging and production now differ in retention, so a test of expiry must run with a non-production environment, and a test of keeping with `ENVIRONMENT` exactly `production`.
 - An environment that is not exactly `production` dates its rows; a misnamed production would expire, so the environment name stays the switch it already is for the store's crons.
-- Migration 0195 runs with or after the deploy that carries `derivativeSql(env).store`, and no manual sync (`POST /admin/compute/derivatives/sync`) runs between the migration and that deploy, since an older build would date the rows it stores.
-  After the deploy this check must return 0: `SELECT COUNT(*) FROM compute_derivatives WHERE state IN ('copying','stored') AND retention <> 'published' AND expires_at IS NOT NULL AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = compute_derivatives.dataset_id)`.
+- Migration 0195 runs with or after the deploy that carries `derivativeSql(env).store` and before that build's first daily pass, and no manual sync (`POST /admin/compute/derivatives/sync`) runs between the migration and that deploy, since an older build would date the rows it stores.
+  After the production deploy this check must return 0 in production (staging dates its new rows again, decision 4): `SELECT COUNT(*) FROM compute_derivatives WHERE state IN ('copying','stored') AND retention <> 'published' AND expires_at IS NOT NULL AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = compute_derivatives.dataset_id)`.
 
 ## Alternatives considered
 
