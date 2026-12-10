@@ -47,7 +47,6 @@ import {
 import {
   OutputsRequestSchema,
   resultsLauncherKey,
-  resultsOutputKey,
 } from "../../../shared/contract/compute-launch.js";
 import {
   LAUNCHER_FILES,
@@ -58,6 +57,7 @@ import {
 import type { Bindings } from "../types/bindings.js";
 import { type ComputeJobRow, TERMINAL_STATES_SQL, getJob } from "./compute-jobs.js";
 import { getPolicy } from "./compute-policy.js";
+import { NO_PRIVATE_FULL, jobOutputRef, resultsKeyOf } from "./compute-product-location.js";
 import { outputsBodyLimitBytes, resultMaxFilesFor } from "./compute-records.js";
 import { COMPUTE_UPLOAD_SECONDS, computeS3, objectKeyProblem, presignPut } from "./compute-s3.js";
 import { declaredKey, declaredText, firstIncomplete, readDeclared } from "./compute-verify.js";
@@ -235,7 +235,7 @@ export async function handleOutputs(
     // it, the route answered 500 and the replay 409 with the bytes claimed for nothing.
     if (
       !computeIsWellFormed(o.path) ||
-      objectKeyProblem(resultsOutputKey(job.id, o.path)) !== null
+      objectKeyProblem(jobOutputRef(job, null, o.path, NO_PRIVATE_FULL).key) !== null
     ) {
       return refuse("invalid_spec", `outputs.${i}.path`);
     }
@@ -300,7 +300,9 @@ export async function handleOutputs(
   const uploads: Upload[] = [];
   let expires = "";
   for (const o of outputs) {
-    const signed = await presignPut(s3, "results", resultsOutputKey(job.id, o.path), {
+    // Every output goes to the results bucket today (no product location is passed).
+    const ref = jobOutputRef(job, null, o.path, NO_PRIVATE_FULL);
+    const signed = await presignPut(s3, "results", resultsKeyOf(ref), {
       expiresIn: COMPUTE_UPLOAD_SECONDS,
     });
     uploads.push({ path: `outputs/${o.path}`, url: signed.url });

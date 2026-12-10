@@ -167,9 +167,11 @@ async function seedStored(key = KEY, dataset = "nm000104"): Promise<void> {
     .DB.prepare(
       `INSERT INTO compute_derivatives
          (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest,
-          image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at)
+          image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at,
+          location)
        VALUES (?1, ?2, 'v1.0.0', 'nemar-floor', '1.0.0', 'eegprep@0.5.0', 'zarr', 'serving', ?3, ?4,
-               ?5, ?6, 'stored', 2, 2, 100, datetime('now'), datetime('now', '+30 days'))`,
+               ?5, ?6, 'stored', 2, 2, 100, datetime('now'), datetime('now', '+30 days'),
+               'd/' || ?1 || '/')`,
     )
     .bind(
       key,
@@ -235,6 +237,36 @@ describe("list and show", () => {
     expect(missing.exitCode).toBe(1);
     expect(missing.stdout + missing.stderr).toContain("derivative_not_found");
   });
+
+  test("show and list carry where a derivative's files are: d/<key>/ for a copied row (MUTATION: drop the location line or field)", async () => {
+    await seedStored();
+    const shown = await runCli("admin", ["show", KEY]);
+    expect(shown.exitCode).toBe(0);
+    expect(shown.stdout).toContain(`  location d/${KEY}/\n`);
+    const list = await runCli("admin", ["list", "--json"]);
+    expect(list.exitCode).toBe(0);
+    const rows = (JSON.parse(list.stdout) as { derivatives: { key: string; location: string }[] })
+      .derivatives;
+    expect(rows.find((r) => r.key === KEY)?.location).toBe(`d/${KEY}/`);
+  });
+
+  test("a row stored direct (location NULL) answers its folder's public prefix (MUTATION: answer the raw column)", async () => {
+    await seedStored();
+    await fx
+      .env()
+      .DB.prepare("UPDATE compute_derivatives SET location = NULL WHERE key = ?1")
+      .bind(KEY)
+      .run();
+    const prefix = `nm000104/nemar-derivatives/nemar-floor_1.0.0_v1.0.0_zarr_job_${KEY.slice(0, 24)}/`;
+    const list = await runCli("admin", ["list", "--json"]);
+    const rows = (JSON.parse(list.stdout) as { derivatives: { key: string; location: string }[] })
+      .derivatives;
+    expect(rows.find((r) => r.key === KEY)?.location).toBe(prefix);
+    const shown = await runCli("admin", ["show", KEY, "--json"]);
+    expect(
+      (JSON.parse(shown.stdout) as { derivative: { location: string } }).derivative.location,
+    ).toBe(prefix);
+  });
 });
 
 describe("a partial derivative (ADR 0123, amendment 2026-12-04)", () => {
@@ -271,9 +303,11 @@ describe("promote", () => {
       .prepare(
         `INSERT INTO compute_derivatives
            (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest,
-            image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at)
+            image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at,
+            location)
          SELECT ?1, dataset_id, version, recipe, recipe_version, engine, input, profile, ?2, image_digest,
-                ?3, stamp_id + 1, state, copied, object_count, bytes, stored_at, expires_at
+                ?3, stamp_id + 1, state, copied, object_count, bytes, stored_at, expires_at,
+                'd/' || ?1 || '/'
            FROM compute_derivatives WHERE key = ?4`,
       )
       .bind(WHOLE, `sha256:${"d5".repeat(32)}`, `job_${WHOLE.slice(0, 24)}`, KEY)

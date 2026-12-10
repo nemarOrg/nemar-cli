@@ -34,7 +34,7 @@ import {
   RECORDS_UNREADABLE,
   type VerifyReason,
 } from "../../../shared/compute-state.js";
-import { resultsLauncherKey, resultsOutputKey } from "../../../shared/contract/compute-launch.js";
+import { resultsLauncherKey } from "../../../shared/contract/compute-launch.js";
 import {
   COMPUTE_JOB_ID_RE,
   COMPUTE_SHA256_RE,
@@ -49,6 +49,12 @@ import {
   isSafeComputePath,
 } from "../../../shared/contract/compute.js";
 import type { ComputeJobRow } from "./compute-jobs.js";
+import {
+  NO_PRIVATE_FULL,
+  jobOutputRef,
+  resultsLauncherPrefix,
+  resultsOutputsPrefix,
+} from "./compute-product-location.js";
 import { OUTPUTS_BODY_CEILING_BYTES, recordKey, sha256Hex } from "./compute-records.js";
 import type { TapisJob } from "./tapis/client.js";
 
@@ -216,6 +222,20 @@ function hexOf(bytes: Uint8Array): string {
 // --- What is missing -----------------------------------------------------------------------------
 
 /**
+ * What a listing of the job's results outputs says of a declared output: where the location module puts it, and
+ * only when that is the results bucket (every output today, since no product location is passed). An output any
+ * other store holds is not in this listing, so it reads as missing: fail closed.
+ */
+function listedOutput(
+  outputs: Map<string, ListedObject>,
+  jobId: string,
+  path: string,
+): ListedObject | undefined {
+  const ref = jobOutputRef({ id: jobId }, null, path, NO_PRIVATE_FULL);
+  return ref.store === "results" ? outputs.get(ref.key) : undefined;
+}
+
+/**
  * The first declared object that is not in the bucket with its exact size, or null when every one is:
  * the outputs and the four launcher files. `missing` is for an object that is not there at all, and
  * `short` for one whose size is not the declared one. Listings only (see the header).
@@ -224,13 +244,13 @@ export async function firstIncomplete(
   results: R2Bucket,
   declared: Declared,
 ): Promise<{ kind: "missing" | "short" } | null> {
-  const outputs = await listObjects(results, `jobs/${declared.job_id}/outputs/`);
+  const outputs = await listObjects(results, resultsOutputsPrefix(declared.job_id));
   for (const o of declared.outputs) {
-    const there = outputs.get(resultsOutputKey(declared.job_id, o.path));
+    const there = listedOutput(outputs, declared.job_id, o.path);
     if (!there) return { kind: "missing" };
     if (there.size !== o.size) return { kind: "short" };
   }
-  const launcher = await listObjects(results, `jobs/${declared.job_id}/launcher/`);
+  const launcher = await listObjects(results, resultsLauncherPrefix(declared.job_id));
   for (const f of declared.launcher) {
     const there = launcher.get(resultsLauncherKey(declared.job_id, f.name));
     if (!there) return { kind: "missing" };
@@ -411,9 +431,9 @@ export async function verifyResults(
   // carries no checksum unless the launcher sends one, so an output without one is verified by size
   // alone (UNVERIFIED in the ADR: whether R2 returns a SHA-256 on a listing for the launcher's uploads).
   // Nothing counts how many were size-only: a count nobody reads is not a record.
-  const outputs = await listObjects(results, `jobs/${job.id}/outputs/`);
+  const outputs = await listObjects(results, resultsOutputsPrefix(job.id));
   for (const o of declared.value.outputs) {
-    const there = outputs.get(resultsOutputKey(job.id, o.path));
+    const there = listedOutput(outputs, job.id, o.path);
     if (!there) return fail("result_verification_failed", "output_missing");
     if (there.size !== o.size) return fail("result_verification_failed", "output_size_mismatch");
     if (there.sha256 !== null && there.sha256 !== o.sha256) {
@@ -421,7 +441,7 @@ export async function verifyResults(
     }
   }
 
-  const launcher = await listObjects(results, `jobs/${job.id}/launcher/`);
+  const launcher = await listObjects(results, resultsLauncherPrefix(job.id));
   for (const f of declared.value.launcher) {
     const there = launcher.get(resultsLauncherKey(job.id, f.name));
     if (!there || there.size !== f.size) {

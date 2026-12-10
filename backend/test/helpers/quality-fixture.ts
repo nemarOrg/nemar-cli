@@ -114,9 +114,9 @@ export async function seedDerivative(
       `INSERT INTO compute_derivatives
          (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest,
           image_digest, job_id, stamp_id, state, retention, failure, copied, object_count, bytes,
-          stored_at, expires_at, superseded_at, quality_plugins)
+          stored_at, expires_at, superseded_at, quality_plugins, location)
        VALUES (?1, ?2, 'v1.0.0', ?3, ?4, ?5, 'bids', 'archive', ?6, ?7, ?8, ?9, ?10, ?11, ?12, 20, 20,
-               1000, ?13, ?14, ?15, ?16)`,
+               1000, ?13, ?14, ?15, ?16, 'd/' || ?1 || '/')`,
     )
     .bind(
       key,
