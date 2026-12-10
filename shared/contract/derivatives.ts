@@ -5,6 +5,11 @@
  * the readers' conformance suite all hold one definition. SHA-256 comes from `crypto.subtle`, which
  * the Worker and Bun both provide; nothing else is imported.
  *
+ * WHERE A DIRECT DERIVATIVE LIVES. The last section holds the folder grammar of a derivative stored straight
+ * from its job (`derivativeFolder`, `DERIVATIVE_FOLDER_RE`) and its two prefixes, public and private, held to
+ * `./derivative-location-vectors.json`. Where a reader finds any job output or derivative file is
+ * `backend/src/services/compute-product-location.ts`, which builds on these.
+ *
  * ONE DEFINITION, TWO LANGUAGES. Everything below is byte-exact and language-neutral: text is
  * hashed as its UTF-8 bytes, numbers as IEEE-754 binary64, lines end in a line feed (LF, U+000A). The
  * test vectors in `./derivatives-vectors.json` are reproduced by this module and by the recipes in
@@ -926,4 +931,111 @@ export function derivativeKeyText(fields: DerivativeKeyFields): string {
 /** The derivative key: SHA-256 of `derivativeKeyText`, 64 lowercase hexadecimal digits. */
 export async function derivativeKey(fields: DerivativeKeyFields): Promise<string> {
   return sha256Hex(encodeText(derivativeKeyText(fields)));
+}
+
+// --- Location (derivative-store-direct, card D1) ------------------------------------------------
+
+/**
+ * The folder of the public bucket a direct derivative is stored under, beside the Zarr serving copy's
+ * `{dataset}/zarr/`: a direct derivative's public files are at `{dataset}/nemar-derivatives/{folder}/`.
+ */
+export const DERIVATIVE_PUBLIC_PREFIX = "nemar-derivatives";
+
+/**
+ * The prefix of the private records bucket that keeps, in full, the files of a direct derivative that carry
+ * the runner's hardware facts: `derivative-records/{dataset}/{folder}/`.
+ */
+export const DERIVATIVE_RECORDS_PREFIX = "derivative-records";
+
+/**
+ * The longest folder `derivativeFolder` builds, in bytes: the recipe, the recipe version and the version at 64
+ * characters each, the input at four, the job id at 28 and the five separators (`_`, `_v`, `_`, `_`).
+ */
+export const DERIVATIVE_FOLDER_MAX_BYTES = 229;
+
+/** What names a direct derivative's folder: four of its key's fields and the job that made it. */
+export interface DerivativeFolderFields {
+  recipe: string;
+  recipe_version: string;
+  version: string;
+  /** `zarr` or `bids`. */
+  input: string;
+  /** `job_` and 24 lowercase hexadecimal digits. */
+  job_id: string;
+}
+
+/** A folder's fields and the dataset it belongs to: what names a direct derivative's two prefixes. */
+export interface DerivativeLocationFields extends DerivativeFolderFields {
+  dataset: string;
+}
+
+const FOLDER_JOB_ID_RE = /^job_[0-9a-f]{24}$/;
+
+/** A key field's rule without its anchors, so the folder's rule is built from the key's own. */
+const unanchored = (rule: RegExp): string => rule.source.slice(1, -1);
+
+/**
+ * Exactly the folders `derivativeFolder` builds: each field under the rule of `validateDerivativeKeyFields`
+ * (and the job id's), joined by the grammar's separators. A folder is matched whole; it is never split back
+ * into fields, because a recipe version or a version may itself hold `_v`.
+ */
+export const DERIVATIVE_FOLDER_RE = new RegExp(
+  `^${unanchored(KEY_FIELD_RULES.recipe as RegExp)}_${unanchored(
+    KEY_FIELD_RULES.recipe_version as RegExp,
+  )}_v${unanchored(KEY_FIELD_RULES.version as RegExp)}_(?:zarr|bids)_${unanchored(FOLDER_JOB_ID_RE)}$`,
+);
+
+/** One field of a folder or a prefix, checked; a refusal names the field. */
+function locationField(given: Record<string, unknown>, name: string, rule: RegExp): string {
+  const value = given[name];
+  if (typeof value !== "string" || !rule.test(value)) {
+    throw new DerivativeContractError(`${name} is outside its rule`, name);
+  }
+  return value;
+}
+
+/**
+ * A direct derivative's folder: `{recipe}_{recipe_version}_v{version}_{input}_{job_id}`, for example
+ * `nemar-floor_1.0.0-b5_v1.0.3_zarr_job_543ac4c8887db96b46e0f5e2`. The recipe, the recipe version and the
+ * version are checked with the key validator's own rules, the input is `zarr` or `bids`, and the job id is
+ * `job_` and 24 lowercase hexadecimal digits; anything else throws `DerivativeContractError` naming the first
+ * field that fails, in that order. The folder is at most `DERIVATIVE_FOLDER_MAX_BYTES` bytes.
+ */
+export function derivativeFolder(fields: DerivativeFolderFields): string {
+  if (typeof fields !== "object" || fields === null) {
+    throw new DerivativeContractError("the folder fields must be an object", "fields");
+  }
+  const given = fields as unknown as Record<string, unknown>;
+  const recipe = locationField(given, "recipe", KEY_FIELD_RULES.recipe as RegExp);
+  const recipeVersion = locationField(
+    given,
+    "recipe_version",
+    KEY_FIELD_RULES.recipe_version as RegExp,
+  );
+  const version = locationField(given, "version", KEY_FIELD_RULES.version as RegExp);
+  const input = locationField(given, "input", /^(zarr|bids)$/);
+  const jobId = locationField(given, "job_id", FOLDER_JOB_ID_RE);
+  return `${recipe}_${recipeVersion}_v${version}_${input}_${jobId}`;
+}
+
+/** The dataset of a prefix, checked as the key's, then the folder. */
+function datasetAndFolder(fields: DerivativeLocationFields): [string, string] {
+  if (typeof fields !== "object" || fields === null) {
+    throw new DerivativeContractError("the location fields must be an object", "fields");
+  }
+  const given = fields as unknown as Record<string, unknown>;
+  const dataset = locationField(given, "dataset", KEY_FIELD_RULES.dataset as RegExp);
+  return [dataset, derivativeFolder(fields)];
+}
+
+/** Where a direct derivative's public files are in the public bucket: `{dataset}/nemar-derivatives/{folder}/`. */
+export function derivativePublicPrefix(fields: DerivativeLocationFields): string {
+  const [dataset, folder] = datasetAndFolder(fields);
+  return `${dataset}/${DERIVATIVE_PUBLIC_PREFIX}/${folder}/`;
+}
+
+/** Where a direct derivative's full private files are in the records bucket: `derivative-records/{dataset}/{folder}/`. */
+export function derivativeRecordsPrefix(fields: DerivativeLocationFields): string {
+  const [dataset, folder] = datasetAndFolder(fields);
+  return `${DERIVATIVE_RECORDS_PREFIX}/${dataset}/${folder}/`;
 }
