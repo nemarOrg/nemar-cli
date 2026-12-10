@@ -28,9 +28,16 @@
 -- the two. Every trigger writes only where a value differs, so a write the other side made already is not
 -- made again and no trigger feeds another forever. No trigger writes `updated_at` (the open-stamp and
 -- reconcile queues are ordered by it). A stamp's deletion deletes its rows of the three tables, which also
--- ends the leak of skip rows a dataset's deletion left behind. SCHEMA2 drops the triggers on
--- `compute_pipeline_stamps` (`compute_stamp_merge_*`) before it drops the tables; a table's own triggers go
--- with it.
+-- ends the leak of skip rows a dataset's deletion left behind.
+--
+-- D1 counts the rows a trigger writes in a statement's changes, and the old Worker reads a gate as won only on
+-- exactly one change: the old Worker reads its won gate as refused (`too_soon`) while these triggers run; nothing
+-- it stores is lost. The new Worker reads a gate as won on any change.
+--
+-- SCHEMA2 drops the triggers on `compute_pipeline_stamps` (`compute_stamp_merge_*`) before or with the tables; a
+-- table's own triggers go with it. Dropping the tables first would make every later write of the merged columns
+-- fail, and every stamp deletion too (so every dataset deletion), because `compute_stamp_merge_stamp_ad` fires on
+-- each stamp deletion and names the dropped tables.
 --
 -- Every CHECK is named, a numeric column is checked with `typeof(...) = 'integer'`, every term is TRUE or
 -- FALSE and never NULL, and every GLOB is at most 50 characters (D1 refuses longer), as 0117 requires. No

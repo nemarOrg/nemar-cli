@@ -9,7 +9,7 @@ Refines, by pointer, migrations 0143, 0156, 0157, 0160 and 0169 (where a run's r
 
 ## Context
 
-The schema review of 2026-12-10 found 21 compute tables in production against a deliberately lean dataset, user and sign-in schema.
+The schema review of 2026-12-10 found the compute schema heavy against a deliberately lean dataset, user and sign-in schema: the migrations define 19 tables named `compute_*`.
 Three of them hold at most one row per pipeline stamp, keyed by its id, and copy the stamp's `job_id`, `dataset_id` or `recipe`, with no disagreement on any copied column in production: `compute_pipeline_progress_runs` (a run's live state, reconciliation, declared order and link), `compute_quality_documents` (a run's dataset quality summary) and `compute_derivative_skips` (a stamp the derivative store decided without a derivative).
 The skips also leaked: a dataset's deletion deleted its stamps but never their skip rows.
 `compute_jobs` holds 83 of the 100 columns Cloudflare D1 allows a table, and no test guarded it.
@@ -40,9 +40,10 @@ The skips also leaked: a dataset's deletion deleted its stamps but never their s
 
 ## Consequences
 
-The pipeline run is one row of about 34 columns, and the compute tables go from 20 to 17 once SCHEMA2 drops the three.
+The pipeline run is one row of about 34 columns, and the 19 `compute_*` tables become 16 once SCHEMA2 drops the three.
 Readers join one table fewer, and no skip outlives its dataset.
-Until SCHEMA2, a write to a run, a summary or a skip writes two rows, and SCHEMA2 must drop the stamp's `compute_stamp_merge_*` triggers before or with the tables, or every later write of those columns fails.
+Until SCHEMA2, a write to a run, a summary or a skip writes two rows.
+SCHEMA2 must drop the stamp's `compute_stamp_merge_*` triggers before or with the tables: a trigger that names a dropped table fails its statement, so every later write of those columns would fail, and so would every stamp deletion, and with it every dataset deletion, because `compute_stamp_merge_stamp_ad` fires on each stamp deletion.
 Raising the `compute_jobs` pin is a reviewed act: the change edits the budget test and says why in an ADR.
 
 ## Alternatives considered

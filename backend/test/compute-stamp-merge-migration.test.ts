@@ -622,8 +622,12 @@ describe("the deploy window: the old Worker and the new one side by side", () =>
       const e = await migrated(pre);
       await job(e, JOB(1));
       const id = await stamp(e, { dataset_id: "nm000104", state: "dispatched", job_id: JOB(1) });
-      // A report: the run row is made and the stamp takes it in the same statement.
-      expect(await e.changes(OLD_GATE_TAPIS, id, JOB(1), "import", WRITE("a"))).toBeGreaterThan(0);
+      // A report: the run row is made and the stamp takes it in the same statement. D1 counts the stamp the
+      // trigger writes, so the old Worker, which reads its gate as won only on exactly 1, reads this won report as
+      // refused (`too_soon`); nothing it stored is lost (ADR 0177 decision 4).
+      expect(await e.changes(OLD_GATE_TAPIS, id, JOB(1), "import", WRITE("a"))).toBe(
+        e.name === "Miniflare D1" ? 2 : 1,
+      );
       await expectRunEqual(e, id);
       expect(await merged(e, id)).toMatchObject({
         reports: 1,
@@ -647,6 +651,7 @@ describe("the deploy window: the old Worker and the new one side by side", () =>
       await e.run("UPDATE compute_jobs SET state = 'finished' WHERE id = ?1", JOB(1));
       await e.run("UPDATE compute_pipeline_stamps SET state = 'succeeded' WHERE id = ?1", id);
       await e.run("UPDATE compute_pipeline_stamps SET updated_at = ?1 WHERE id = ?2", UPDATED, id);
+      // The same count: the old Worker undercounts this reconciliation as lost (ADR 0177 decision 4).
       expect(
         await e.changes(
           OLD_RECONCILE_GATE,
@@ -659,7 +664,7 @@ describe("the deploy window: the old Worker and the new one side by side", () =>
           DECLARED,
           LINK,
         ),
-      ).toBeGreaterThan(0);
+      ).toBe(e.name === "Miniflare D1" ? 2 : 1);
       expect(
         await e.changes(OLD_QUALITY, id, "nm000104", "nemar-floor", ENTRY, SHA("d"), WRITE("c")),
       ).toBeGreaterThan(0);
