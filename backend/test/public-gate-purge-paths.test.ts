@@ -17,8 +17,15 @@ import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin";
+import { PURGE_TIMEOUT_MS } from "../src/services/cloudflare";
 import { deleteDatasetCascade } from "../src/services/deletion";
-import { GATE_PURGE_ATTEMPTS, publicGateKey } from "../src/services/public-gate";
+import {
+  GATE_PURGE_ATTEMPTS,
+  GATE_PURGE_BACKOFF_MS,
+  GATE_REPURGE_DELAY_MS,
+  WAIT_UNTIL_CEILING_MS,
+  publicGateKey,
+} from "../src/services/public-gate";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { DrainingCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -244,5 +251,19 @@ describe("the E2E fixture reset purges the gate", () => {
     expect(r.body.steps.github_recreated).toBe(true);
     expect(r.body.steps.d1_cleaned).toBe(true);
     expect(r.body.steps.gate_purge).toMatchObject({ status: "failed" });
+  });
+});
+
+describe("the delayed second purge fits inside waitUntil (review of #3035)", () => {
+  test("delay + every attempt's timeout + the backoff ends before the ~30 s ceiling", () => {
+    // The backoff doubles between attempts: 250 ms, 500 ms, ... (attempts - 1 waits).
+    let backoff = 0;
+    for (let attempt = 1; attempt < GATE_PURGE_ATTEMPTS; attempt++) {
+      backoff += GATE_PURGE_BACKOFF_MS * 2 ** (attempt - 1);
+    }
+    const worst = GATE_REPURGE_DELAY_MS + GATE_PURGE_ATTEMPTS * PURGE_TIMEOUT_MS + backoff;
+    expect(worst).toBe(25_750);
+    expect(worst).toBeLessThan(WAIT_UNTIL_CEILING_MS);
+    expect(WAIT_UNTIL_CEILING_MS).toBe(30_000);
   });
 });

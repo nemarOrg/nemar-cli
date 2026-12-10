@@ -238,12 +238,22 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * How long after a successful purge the same key is purged once more. A request that read `public`
  * from D1 just before the flip can still write its entry after the first purge landed; a second
  * purge this much later removes that entry too (review of #3035, ADR 0173).
+ *
+ * Bounded by {@link WAIT_UNTIL_CEILING_MS}: the delay plus every attempt's timeout and the backoff
+ * (10 s + 3 x 5 s + 0.75 s = 25.75 s) must finish inside it, or a hung purge API would have the
+ * deferred work cancelled before its failure is logged or recorded.
  */
-export const GATE_REPURGE_DELAY_MS = 20_000;
+export const GATE_REPURGE_DELAY_MS = 10_000;
+
+/**
+ * How long Cloudflare keeps a request's `waitUntil` work alive after the response, about 30 s. The
+ * second purge, all its attempts included, must end inside it (`public-gate-purge-paths.test.ts`).
+ */
+export const WAIT_UNTIL_CEILING_MS = 30_000;
 
 let repurgeDelayMs = GATE_REPURGE_DELAY_MS;
 
-/** Replaces the second purge's delay (a test's, so none waits 20 s), or restores it with no argument. */
+/** Replaces the second purge's delay (a test's, so none waits 10 s), or restores it with no argument. */
 export function __setGateRepurgeDelayForTests(ms?: number): void {
   repurgeDelayMs = ms ?? GATE_REPURGE_DELAY_MS;
 }
@@ -323,7 +333,7 @@ function reportFailure(
  * After a successful purge, the same key is purged again {@link GATE_REPURGE_DELAY_MS} later, handed
  * to `opts.defer` (the request's `waitUntil`); a failure of that second purge is logged and always
  * recorded. Without `opts.defer` there is no execution context to outlive the response, and the
- * second purge is skipped with a log line rather than holding the caller for 20 seconds.
+ * second purge is skipped with a log line rather than holding the caller for 10 seconds.
  */
 export async function purgePublicGate(
   env: Bindings,
