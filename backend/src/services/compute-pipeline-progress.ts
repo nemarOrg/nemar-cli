@@ -885,7 +885,9 @@ async function reconcileRun(
   const failures = failuresByCheckpoint(rows, checkpoints);
   const declared = declaredCheckpoints({ checkpoints });
 
-  // `stored`: a failed run stored nothing; a succeeded run waits for the derivative store.
+  // `stored`: a failed run stored nothing; a succeeded run waits for the derivative store. While automatic
+  // copying is off (`COMPUTE_DERIVATIVES_CRON` not "1", ADR 0123 amendment 2026-12-10), a run's `stored`
+  // resolves only when an administrator runs a manual sync (`POST /admin/compute/derivatives/sync`).
   const last = counts[checkpoints[checkpoints.length - 1].checkpoint];
   const storedFinal = stamp.state === "failed";
   const stored: ProgressCheckpointCounts = storedFinal
