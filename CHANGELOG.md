@@ -15,7 +15,7 @@ earlier releases are described only by their generated notes.
 
 ## 0.10.74 - Unreleased
 
-The code changes below landed through the 0.10.74 close-out epic (#2998, merged into `dev` as #3025); three contributor-guidance commits went to `dev` directly (see Changed).
+The code changes below landed through the 0.10.74 close-out epic (#2998, merged into `dev` as #3025); three contributor-guidance and configuration commits went to `dev` directly (see Changed).
 
 **What a script can observe.**
 
@@ -115,7 +115,7 @@ ADR 0135 is amended (`heartbeats`); ADRs 0141, 0151 and 0153 are amended for the
 
 ### Fixed
 
-- **A refused S3 read is no longer read as absent on the admin routes (#3003, fixes #2993).**
+- **A refused S3 read is no longer read as absent (#3003, fixes #2993).**
   `POST /admin/imports/<id>/verify`, the availability report route and manifest regeneration (`POST /admin/datasets/<id>/manifest/<version>`) answer 503 with `Retry-After: 30` and `Cache-Control: no-store` on a refused manifest read; verify keeps the import's status and verification stamp.
   The doctor's missing-manifest scan and `POST /admin/doctor/fix` answer the same 503 when the scan itself is refused; a refused read while fixing one finding records that finding as failed (`S3 refused the manifest read (HTTP 403)`) and goes on with the others.
   `POST /admin/datasets/zarr-sweep` records a refused `index.json` read as an `errors` entry and leaves the dataset a candidate, where it stamped it checked as absent.
