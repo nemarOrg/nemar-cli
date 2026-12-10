@@ -24,7 +24,7 @@ The derivative store keeps everything produced in production: nothing is locked,
 2. **A derivative ends only by its dataset's deletion, or by a later owner-only takedown.**
    A dataset's deletion still dates its `canary` and `catalog` rows to the time of the deletion (`services/deletion.ts`), and the daily pass still marks them `expired` and deletes their objects; a `published` row is kept and the deletion reports it, as before.
    The daily pass's expiry (`EXPIRE_DUE_SQL`), its cleanup of ended rows (`cleanRows`) and the cleanup of `failed` rows are unchanged, so they end what a deletion dated.
-   An owner-only takedown of a single derivative is a later decision with its own review; no other path removes a stored derivative.
+   An owner-only takedown of a single derivative ends one (amendment of 2026-12-10 below); no other path removes a stored derivative.
 3. **The classes stay, as labels with consequences.**
    `canary` is unreviewed.
    `catalog` is reviewed, and the public quality views read the newest one; a superseded `catalog` row is marked `superseded_at`, is no longer what the public views read, and is kept.
@@ -49,6 +49,19 @@ The derivative store keeps everything produced in production: nothing is locked,
 - An environment that is not exactly `production` dates its rows; a misnamed production would expire, so the environment name stays the switch it already is for the store's crons.
 - Migration 0195 runs with or after the deploy that carries `derivativeSql(env).store` and before that build's first daily pass, and no manual sync (`POST /admin/compute/derivatives/sync`) runs between the migration and that deploy, since an older build would date the rows it stores.
   After the production deploy this check must return 0 in production (staging dates its new rows again, decision 4): `SELECT COUNT(*) FROM compute_derivatives WHERE state IN ('copying','stored') AND retention <> 'published' AND expires_at IS NOT NULL AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = compute_derivatives.dataset_id)`.
+
+## Amendment 2026-12-10 (plan derivative-store-direct, card K2): the owner's takedown of one derivative
+
+Decision 2's takedown is `POST /admin/compute/derivatives/:key/takedown` (`nemar admin compute derivatives takedown`).
+
+- **Owner only.** The check is the one that guards `published` (`isStoreOwner`), made before any row is read.
+- **Only a live, unpublished row.** A `canary` or `catalog` row with no Digital Object Identifier (DOI) that is `copying` or `stored` is taken down; any other row is refused `not_removable`.
+  A `published` row is refused because the database never lets one change its state, so the daily pass could never end it.
+- **It only dates the row.** One guarded statement sets `expires_at` to now and `taken_down_at` (migration 0199), and the daily pass ends the row as it ends a deleted dataset's: it marks it `expired` and deletes its objects.
+  On staging a later supersede keeps a date a row already has, so it never puts off the end.
+- **It is final.** A `failed` or `expired` canary is otherwise started again by a later stamp of its key (ADR 0148 decision 10); a row with `taken_down_at` set is never started again, and that stamp is recorded as a duplicate.
+- **No free text.** The body is a `category` (`gdpr`, `license`, `defect`, `superseded` or `other`) and an optional `reference` (an issue or ticket id, `^[A-Za-z0-9#:/._-]{1,100}$`).
+  A takedown may answer a request under the General Data Protection Regulation (GDPR) and an audit row is long-lived, so the audit row `compute.derivative.takedown` holds the full key and exactly `{category, reference}`, and a log line the key's first twelve digits and the category.
 
 ## Alternatives considered
 

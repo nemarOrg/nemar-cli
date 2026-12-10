@@ -6,23 +6,30 @@
  *   nemar admin compute derivatives show <key> [--json]
  *   nemar admin compute derivatives promote <key> [--to catalog|published] [--json]
  *   nemar admin compute derivatives sync [--max-objects <n>] [--json]
+ *   nemar admin compute derivatives takedown <key> --category <c> [--reference <ref>] [--yes] [--json]
  *
  * A finished pipeline job's product is copied, server side, into a private bucket under a key that names what
  * the job read; this command lists those derivatives, shows one with its description, raises its retention
  * class one step, and runs one bounded pass of the store (which is what the production cron does daily, and
- * the only way a staging or local Worker advances it). Raising to `published` is the OWNER's alone; the Worker
- * decides that from the key's role, never this command. Nothing here lowers a class, deletes a derivative,
- * mints a DOI or reads an object's bytes. Every command takes `--json` (standard output stays pure JSON) and
+ * the only way a staging or local Worker advances it). Raising to `published` is the OWNER's alone, and so is
+ * `takedown`, which dates one derivative now so the next daily pass ends it (ADR 0174 decision 2); the Worker
+ * decides both from the key's role, never this command. Nothing here lowers a class, mints a DOI or reads an
+ * object's bytes. Every command takes `--json` (standard output stays pure JSON) and
  * exits 1 on any failure, and a Worker whose store is not bound answers `derivatives_unavailable`.
  */
 
 import { Command } from "commander";
 import { z } from "zod";
+import {
+  DERIVATIVE_TAKEDOWN_CATEGORIES,
+  DERIVATIVE_TAKEDOWN_REFERENCE_RE,
+  type DerivativeTakedownCategory,
+} from "../../shared/contract/compute-admin.js";
 import { COMPUTE_DATASET_ID_RE } from "../../shared/contract/compute.js";
 import { partialDerivativeText } from "../../shared/contract/derivatives.js";
 import { failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
 import { request } from "../lib/api/client.js";
-import { computeRefusalCode } from "../lib/api/compute.js";
+import { computeRefusalCode, takedownComputeDerivative } from "../lib/api/compute.js";
 import { ApiError } from "../lib/api/errors.js";
 import { YES_DESCRIPTION, YES_OPTION, confirm } from "../lib/confirm.js";
 import { plain } from "../lib/terminal-text.js";
@@ -204,8 +211,28 @@ Exit codes:
   0  the pass ran (its counts were printed, even when nothing was left to do).
   1  an option is wrong, or the Worker refused (derivatives_unavailable while the store is not bound) or could not be reached.`;
 
+const TAKEDOWN_HELP = `
+Takes one derivative down, for good: the OWNER's alone (owner_only otherwise). Its row is dated now and marked
+taken down, and the next daily pass of the store marks it expired and deletes its files, as it does a deleted
+dataset's derivatives; no later run with the same key brings it back. In production nothing else ends a stored
+derivative. It cannot be undone, so the command asks first (-y, --yes skips the question).
+
+  --category <c>     why, one word (required): ${DERIVATIVE_TAKEDOWN_CATEGORIES.join(", ")}
+  --reference <ref>  where the full reason lives, such as an issue or ticket id (optional): letters, digits
+                     and # : / . _ -, at most 100 characters, no spaces. No free text is sent or kept.
+
+Only a canary or catalog derivative with no DOI that is copying or stored, and not already taken down, is
+taken down (not_removable otherwise): a published derivative is never ended by code. --json prints the
+Worker's answer as it is.
+
+Exit codes:
+  0  the derivative was dated; the next daily pass ends it.
+  1  the key, the category or the reference is wrong, the key is unknown, the Worker refused (owner_only,
+     not_removable, derivatives_unavailable), the question was not answered yes, or the Worker could not be
+     reached.`;
+
 export const derivativesCommand = new Command("derivatives").description(
-  "Read and raise the derivative store of pipeline products (admin)",
+  "Read, raise and take down the derivative store of pipeline products (admin)",
 );
 
 derivativesCommand
@@ -383,3 +410,71 @@ derivativesCommand
       failRequest(err, json, "Could not run the derivative store.");
     }
   });
+
+derivativesCommand
+  .command("takedown <key>")
+  .description("Take one derivative down for good: the next daily pass ends it (owner)")
+  .requiredOption("--category <c>", `Why, one word: ${DERIVATIVE_TAKEDOWN_CATEGORIES.join(", ")}`)
+  .option("--reference <ref>", "Where the full reason lives (an issue or ticket id), no spaces")
+  .option(YES_OPTION, YES_DESCRIPTION)
+  .option("--json", "Print the Worker's answer as JSON")
+  .addHelpText("after", TAKEDOWN_HELP)
+  .action(
+    async (
+      key: string,
+      o: { category: string; reference?: string; yes?: boolean; json?: boolean },
+    ) => {
+      const json = o.json === true;
+      if (!requireSignedIn()) return;
+      if (!KEY_RE.test(key)) {
+        failMessage("A derivative key is 64 lowercase hexadecimal digits.", {
+          json,
+          answered: true,
+        });
+        return;
+      }
+      const category = DERIVATIVE_TAKEDOWN_CATEGORIES.find((c) => c === o.category);
+      if (category === undefined) {
+        failMessage(`--category is one of ${DERIVATIVE_TAKEDOWN_CATEGORIES.join(", ")}.`, {
+          json,
+          answered: true,
+        });
+        return;
+      }
+      if (o.reference !== undefined && !DERIVATIVE_TAKEDOWN_REFERENCE_RE.test(o.reference)) {
+        failMessage(
+          "--reference is an issue or ticket id: letters, digits and # : / . _ -, at most 100 characters, no spaces.",
+          { json, answered: true },
+        );
+        return;
+      }
+      const answer = await confirm(
+        `Take ${key} down for good? The next daily pass deletes its files, and that cannot be undone.`,
+        { yes: o.yes },
+      );
+      if (answer !== "confirmed") {
+        failMessage("Nothing was changed: the question was not answered yes (use --yes).", {
+          json,
+          answered: true,
+        });
+        return;
+      }
+      try {
+        const res = await takedownComputeDerivative(
+          key,
+          category satisfies DerivativeTakedownCategory,
+          o.reference,
+        );
+        if (json) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        const r = res.derivative;
+        say(
+          `taken down: ${word(r.key)} ${word(r.dataset_id)} ${word(r.retention)} ${word(r.state)}, dated ${word(r.expires_at)}; the next daily pass ends it`,
+        );
+      } catch (err) {
+        failRequest(err, json, "Could not take the derivative down.");
+      }
+    },
+  );

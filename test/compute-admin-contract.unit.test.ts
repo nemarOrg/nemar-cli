@@ -433,6 +433,19 @@ const VALID: Record<string, unknown> = {
   ComputePoolWriteResponseSchema: { pool, entry, replayed: false },
   ComputeJobViewSchema: job,
   ComputeJobAdminResponseSchema: { ok: true, outcome: "advanced", submit: "submitted", job },
+  DerivativeTakedownResponseSchema: {
+    ok: true,
+    derivative: {
+      key: "a".repeat(64),
+      dataset_id: "nm000118",
+      state: "stored",
+      retention: "canary",
+      expires_at: "2026-12-10 23:00:00",
+      doi: null,
+      location: "d/aaaa/",
+      taken_down_at: "2026-12-10 23:00:00",
+    },
+  },
   ComputePolicyResponseSchema: {
     version: 2,
     is_default: false,
