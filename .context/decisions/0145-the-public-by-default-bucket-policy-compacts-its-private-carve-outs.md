@@ -63,7 +63,7 @@ A dataset whose license is NoDerivatives (`license_tier` `noderiv`) or unknown (
    The candidates are not filtered by D1 visibility: the policy says what is public at the moment of the write, and a publication writes the policy before it flips the D1 row.
    A license-tier change that moves a dataset into or out of the two tiers rewrites the policy in the same request, after the D1 write, whatever D1 says of its visibility: the rewrite rebuilds from D1 and writes nothing when the entries do not change, so a private dataset's change writes nothing.
    A rewrite never refuses the tier change.
-   A failed rewrite is logged (`[bucket-policy:derivatives]`) and mailed: `derivatives_full` when even the closed entry below does not fit, `derivatives_rewrite_failed` (naming the dataset) for any other failure; the next write corrects it.
+   A failed rewrite is logged (`[bucket-policy:derivatives]`) and mailed: `derivatives_full` when even the closed entry below does not fit, `derivatives_rewrite_failed` (naming the first dataset of the day, one daily stamp) for any other failure; the next write corrects it.
    An administrator rewrites the entries on demand with `POST /admin/storage/policy/rewrite` (`nemar admin storage policy rewrite [--dry-run]`), audited as counts only (`storage.policy.rewrite`).
    A rewrite never creates a bucket policy: a bucket with none is refused (`no_bucket_policy`).
    Every transition requires the Worker's environment, so no writer can skip the D1 rebuild.

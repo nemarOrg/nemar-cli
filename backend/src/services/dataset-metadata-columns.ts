@@ -562,7 +562,8 @@ export const DERIVATIVE_REWRITE_FAILED_TAG = "[bucket-policy:derivatives]";
  * 0145, amendment of 2026-12-10). Never throws: a failure is logged with
  * {@link DERIVATIVE_REWRITE_FAILED_TAG}, a refusal at the cap sends the
  * `derivatives_full` alert, any other failure (S3, D1, a lost update, no
- * policy) the `derivatives_rewrite_failed` alert naming the dataset, and the
+ * policy) the `derivatives_rewrite_failed` alert (naming the first dataset of
+ * the day, one daily stamp), and the
  * next policy write (any visibility transition, or the administrator's
  * rewrite) corrects the entries, since every write rebuilds them from D1.
  */

@@ -496,20 +496,30 @@ describe("a license-tier change rewrites the policy", () => {
     seedDataset("nm000201", "attribution", "public");
     s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
     s3.stop();
-    await withFakeResend(async (calls) => {
-      const errors = await errorsDuring(() =>
-        writeDatasetCatalogFields(env().DB, "nm000201", { license: "CC-BY-ND-4.0" }, env()),
-      );
-      expect(errors.some((e) => e.startsWith(DERIVATIVE_REWRITE_FAILED_TAG))).toBe(true);
-      const mails = sendsTo(calls, ADMIN);
-      expect(mails.map((m) => m.subject)).toEqual([REWRITE_FAILED_SUBJECT]);
-      expect(JSON.stringify(mails[0])).toContain("nm000201");
-    });
-    const row = db
-      .query("SELECT license_tier FROM datasets WHERE dataset_id = 'nm000201'")
-      .get() as { license_tier: string };
-    expect(row.license_tier).toBe("noderiv");
-    s3 = startS3ManifestStandin();
+    try {
+      await withFakeResend(async (calls) => {
+        const errors = await errorsDuring(() =>
+          writeDatasetCatalogFields(env().DB, "nm000201", { license: "CC-BY-ND-4.0" }, env()),
+        );
+        expect(errors.some((e) => e.startsWith(DERIVATIVE_REWRITE_FAILED_TAG))).toBe(true);
+        const mails = sendsTo(calls, ADMIN);
+        expect(mails.map((m) => m.subject)).toEqual([REWRITE_FAILED_SUBJECT]);
+        const body = JSON.stringify(mails[0]);
+        expect(body).toContain("nm000201");
+        // One daily stamp: the mail says other datasets may have failed unmailed, and how to fix all.
+        expect(body).toContain(
+          "This alert is sent at most once a day: license-tier changes of other datasets may also have failed since then without a mail",
+        );
+        expect(body).toContain("so one run corrects them all.");
+      });
+      const row = db
+        .query("SELECT license_tier FROM datasets WHERE dataset_id = 'nm000201'")
+        .get() as { license_tier: string };
+      expect(row.license_tier).toBe("noderiv");
+    } finally {
+      // A new stand-in, so a failed assertion above never leaves later tests on a stopped S3.
+      s3 = startS3ManifestStandin();
+    }
   });
 
   test("a tier change whose exact entry does not fit writes the closed entry, keeps the D1 tier, and alerts", async () => {

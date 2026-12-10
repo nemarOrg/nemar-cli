@@ -17,7 +17,8 @@
  *    license-tier change, or the administrator's) was refused because even
  *    the closed entry does not fit beside the dataset carve-outs;
  *  - `derivatives_rewrite_failed`: the rewrite after a license-tier change
- *    failed for another reason (S3, D1, a lost update), naming the dataset.
+ *    failed for another reason (S3, D1, a lost update), naming the first
+ *    dataset of the day, one daily stamp.
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -124,6 +125,7 @@ function describe(alert: StoragePolicyAlert): {
         lines: [
           `The rewrite failed: ${alert.reason}.`,
           "The tier is stored; the policy keeps its previous derivative entries until the next policy write. Run nemar admin storage policy rewrite once the cause is fixed.",
+          "This alert is sent at most once a day: license-tier changes of other datasets may also have failed since then without a mail (search the logs for `[bucket-policy:derivatives]`). `nemar admin storage policy rewrite` rebuilds every dataset's entries from D1, so one run corrects them all.",
         ],
       };
     case "rollback_incomplete":
