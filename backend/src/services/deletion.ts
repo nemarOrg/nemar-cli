@@ -8,11 +8,17 @@
 
 import { SYSTEM_USER_ID } from "../lib/constants.js";
 import type { Bindings } from "../types/bindings.js";
+import { type LocatedDerivative, derivativePublicPrefixOf } from "./compute-product-location.js";
 import { isDevOwnedDatasetId, isValidDatasetId } from "./datasetId.js";
 import { isNonProductionEnv } from "./environment.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { deleteRepository } from "./github.js";
-import { type DeleteResult, deleteDatasetObjects, markDatasetPublic } from "./s3.js";
+import {
+  type DeleteResult,
+  deleteDatasetObjects,
+  markDatasetPublic,
+  s3OptionsFromEnv,
+} from "./s3.js";
 import { alertIfPolicyFull, policyWriteContext } from "./storage-policy-alert.js";
 
 export interface DeletionSteps {
@@ -140,17 +146,35 @@ export async function deleteDatasetCascade(
   if (options.skipS3) {
     steps.s3.skipped = true;
   } else {
-    const s3Options = {
-      bucket: env.S3_BUCKET,
-      region: env.AWS_REGION,
-      accessKeyId: env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-    };
+    // `s3OptionsFromEnv`: the bucket's own settings, and outside production only the test-only endpoint.
+    const s3Options = s3OptionsFromEnv(env);
+    // A `published` derivative is never deleted by code (ADR 0123 decision 5; ADR 0175 decision 8): the folders
+    // of the dataset's published rows stored direct are spared, and while any published row remains the
+    // dataset's carve-out is kept (card D2 decision 10). A read that fails spares everything under the prefix.
+    let published: Array<LocatedDerivative> | null = null;
     try {
+      published = (
+        await db
+          .prepare(
+            `SELECT dataset_id, version, recipe, recipe_version, input, job_id, location
+               FROM compute_derivatives WHERE dataset_id = ?1 AND retention = 'published'`,
+          )
+          .bind(datasetId)
+          .all<LocatedDerivative>()
+      ).results;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      warnings.push(`S3 deletion skipped: the published derivatives could not be read: ${msg}`);
+      steps.s3.failed.push({ key: `${datasetId}/*`, error: msg });
+    }
+    try {
+      if (published === null) throw new Error("not attempted");
+      const keep = published.filter((r) => r.location === null).map(derivativePublicPrefixOf);
       const s3Result = await deleteDatasetObjects(
         s3Options,
         datasetId,
         options.bypassGovernance ?? false,
+        keep,
       );
       steps.s3.deleted = s3Result.deleted;
       steps.s3.failed = s3Result.failed;
@@ -158,17 +182,26 @@ export async function deleteDatasetCascade(
         warnings.push(`${s3Result.failed.length} S3 objects failed to delete`);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      warnings.push(`S3 deletion failed: ${msg}`);
-      steps.s3.failed.push({ key: `${datasetId}/*`, error: msg });
+      if (published !== null) {
+        const msg = err instanceof Error ? err.message : String(err);
+        warnings.push(`S3 deletion failed: ${msg}`);
+        steps.s3.failed.push({ key: `${datasetId}/*`, error: msg });
+      }
     }
 
     // Drop the dataset's private carve-out from the bucket policy so it does
     // not linger after the prefix is gone. Best-effort: a stale carve-out is
     // harmless (it keeps a now-empty prefix private), so a failure here must
-    // not fail the deletion.
+    // not fail the deletion. KEPT while a published derivative remains (or
+    // the published rows could not be read): its folder must not turn public.
     try {
-      await markDatasetPublic(s3Options, datasetId, policyWriteContext(env));
+      if (published === null || published.length > 0) {
+        warnings.push(
+          "Bucket-policy carve-out kept: a published derivative of the dataset remains",
+        );
+      } else {
+        await markDatasetPublic(s3Options, datasetId, policyWriteContext(env));
+      }
     } catch (err) {
       await alertIfPolicyFull(env, err);
       const msg = err instanceof Error ? err.message : String(err);
