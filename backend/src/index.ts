@@ -141,6 +141,7 @@ import {
 import { getActiveNotices } from "./services/notices";
 import { logoutTickLogLine, runOidcLogoutRetryTick } from "./services/oidc-logout";
 import { sweepStalePrReviews } from "./services/pr-review";
+import type { GateDefer } from "./services/public-gate";
 import { resumeCappedDenials, sendAutoDenyDigest } from "./services/publication-auto-deny";
 import { sweepPublicationReviews } from "./services/publication-review";
 import { sweepBlockedBidsValidationRequests } from "./services/publication-sweep";
@@ -524,8 +525,11 @@ setWorkerRouteSource(() => app.routes);
  *   warning runway (30/14/7/2/1 days) and, at the deadline, asks admins to
  *   delete manually via `nemar admin dataset delete`. Real archive data is only
  *   ever removed by a deliberate human action.
+ *
+ * `defer` is the scheduled event's `waitUntil`, handed to every cascade delete and import rollback
+ * here so the gate purge's delayed second attempt (ADR 0173) runs instead of being skipped.
  */
-async function scheduledCleanup(env: Bindings): Promise<void> {
+async function scheduledCleanup(env: Bindings, defer?: GateDefer): Promise<void> {
   const db = env.DB;
   const now = new Date();
   const results: Array<{
@@ -589,7 +593,7 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
   async function deleteRows(rows: Array<{ dataset_id: string }>): Promise<void> {
     for (const row of rows) {
       try {
-        const result = await deleteDatasetCascade(db, env, row.dataset_id, {});
+        const result = await deleteDatasetCascade(db, env, row.dataset_id, { defer });
         results.push({
           dataset_id: row.dataset_id,
           success: result.deleted,
@@ -909,7 +913,7 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
             .bind(row.dataset_id)
             .run();
           if (upd.meta.changes > 0) {
-            await runImportRecovery(db, env, row.dataset_id);
+            await runImportRecovery(db, env, row.dataset_id, { defer });
             importsSwept++;
           }
         } catch (err) {
@@ -1547,7 +1551,9 @@ const workerHandlers = recordHandlerFailures({
     // nothing reaches the shared nemarDatasets org, a DOI or the prod bucket) and refuses an
     // account with a dataset, a collaboration, a request or upload access. Bounded to one
     // batch per run.
-    ctx.waitUntil(beat("scheduled-cleanup", () => scheduledCleanup(env)));
+    ctx.waitUntil(
+      beat("scheduled-cleanup", () => scheduledCleanup(env, (work) => ctx.waitUntil(work))),
+    );
     // #646 Phase 4: drain stale vectors (embedding_dirty=1) — the backstop for
     // changes that don't go through the inline enrich/reindex re-embed.
     // Safe outside prod: writes only to the env-bound (dev) Vectorize index.
