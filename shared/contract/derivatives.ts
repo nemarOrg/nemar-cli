@@ -978,13 +978,13 @@ const unanchored = (rule: RegExp): string => rule.source.slice(1, -1);
 
 /**
  * Exactly the folders `derivativeFolder` builds: each field under the rule of `validateDerivativeKeyFields`
- * (and the job id's), joined by the grammar's separators. A folder is matched whole; it is never split back
+ * (and the job id's), joined by the grammar's separators, the version's never starting with a second `v`. A folder is matched whole; it is never split back
  * into fields, because a recipe version or a version may itself hold `_v`.
  */
 export const DERIVATIVE_FOLDER_RE = new RegExp(
   `^${unanchored(KEY_FIELD_RULES.recipe as RegExp)}_${unanchored(
     KEY_FIELD_RULES.recipe_version as RegExp,
-  )}_v${unanchored(KEY_FIELD_RULES.version as RegExp)}_(?:zarr|bids)_${unanchored(FOLDER_JOB_ID_RE)}$`,
+  )}_v(?!v)${unanchored(KEY_FIELD_RULES.version as RegExp)}_(?:zarr|bids)_${unanchored(FOLDER_JOB_ID_RE)}$`,
 );
 
 /** One field of a folder or a prefix, checked; a refusal names the field. */
@@ -1005,7 +1005,8 @@ function locationField(given: Record<string, unknown>, name: string, rule: RegEx
  *
  * ONE `v`. A version is a tag (`v1.0.3`, as a stamp holds it) or bare (`1.0.3`); the grammar writes its own
  * `_v`, so ONE leading `v` of the version is dropped first and both give `_v1.0.3_`. A version that is `v`
- * alone has nothing left and is refused with the field `version`.
+ * alone has nothing left, and one that still starts with `v` (`vv1`) would write `_vv`: both are refused with the
+ * field `version`.
  */
 export function derivativeFolder(fields: DerivativeFolderFields): string {
   if (typeof fields !== "object" || fields === null) {
@@ -1020,8 +1021,8 @@ export function derivativeFolder(fields: DerivativeFolderFields): string {
   );
   const tagged = locationField(given, "version", KEY_FIELD_RULES.version as RegExp);
   const version = tagged.startsWith("v") ? tagged.slice(1) : tagged;
-  if (version === "") {
-    throw new DerivativeContractError("version is a v and nothing else", "version");
+  if (version === "" || version.startsWith("v")) {
+    throw new DerivativeContractError("version is v alone or starts with vv", "version");
   }
   const input = locationField(given, "input", /^(zarr|bids)$/);
   const jobId = locationField(given, "job_id", FOLDER_JOB_ID_RE);

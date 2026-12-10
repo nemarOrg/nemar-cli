@@ -130,6 +130,24 @@ describe("one leading v of the version", () => {
       field: "version",
     });
   });
+
+  test("a version that still starts with v after the one is dropped is refused (MUTATION: drop the vv check)", () => {
+    for (const version of ["vv1", "vv", "vvv1.0"]) {
+      expect([version, refusalOf(() => derivativeFolder({ ...base, version }))]).toEqual([
+        version,
+        { error: "DerivativeContractError", field: "version" },
+      ]);
+    }
+  });
+
+  test("the folder rule never matches a version part that starts with vv (MUTATION: drop the (?!v))", () => {
+    const folder = vectors.folders[0]?.folder as string;
+    const doubled = folder.replace("_v1.0.3_", "_vv1.0.3_");
+    expect(doubled).toContain("_vv1.0.3_");
+    expect(DERIVATIVE_FOLDER_RE.test(doubled)).toBe(false);
+    expect(DERIVATIVE_FOLDER_RE.test(folder.replace("_v1.0.3_", "_vv1_"))).toBe(false);
+    expect(DERIVATIVE_FOLDER_RE.test(folder)).toBe(true);
+  });
 });
 
 describe("DERIVATIVE_FOLDER_RE", () => {

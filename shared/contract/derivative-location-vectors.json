@@ -1,6 +1,6 @@
 {
   "format": "nemar.derivative-location-vectors.v1",
-  "note": "Test vectors for a direct derivative's folder and its two prefixes (derivative-store-direct, card D1): the folder is {recipe}_{recipe_version}_v{version}_{input}_{job_id}, the public prefix {dataset}/nemar-derivatives/{folder}/ in the public bucket, the records prefix derivative-records/{dataset}/{folder}/ in the private records bucket. Each field is held to the derivative key validator's own rule (input zarr or bids, job_id job_ and 24 lowercase hexadecimal digits), and a folder is at most 229 bytes. The grammar writes its own _v, so one leading v of the version is dropped first: the tag v1.0.3 and the bare 1.0.3 give the same folder, and a version that is v alone is refused. Computed from the definition, not measured on any NEMAR data. Never change a vector to make code pass: the maintainer decides whether the vector or the code is wrong. In refused, field is the DerivativeContractError field, the first field to fail in the order dataset, recipe, recipe_version, version, input, job_id.",
+  "note": "Test vectors for a direct derivative's folder and its two prefixes (derivative-store-direct, card D1): the folder is {recipe}_{recipe_version}_v{version}_{input}_{job_id}, the public prefix {dataset}/nemar-derivatives/{folder}/ in the public bucket, the records prefix derivative-records/{dataset}/{folder}/ in the private records bucket. Each field is held to the derivative key validator's own rule (input zarr or bids, job_id job_ and 24 lowercase hexadecimal digits), and a folder is at most 229 bytes. The grammar writes its own _v, so one leading v of the version is dropped first: the tag v1.0.3 and the bare 1.0.3 give the same folder, and a version that is v alone, or still starts with v after that (vv1), is refused, so the version part of a folder never starts with vv. In refused, derivativeFolder alone skips dataset (it names no dataset), so a dataset refusal is the two prefixes' only. Computed from the definition, not measured on any NEMAR data. Never change a vector to make code pass: the maintainer decides whether the vector or the code is wrong. In refused, field is the DerivativeContractError field, the first field to fail in the order dataset, recipe, recipe_version, version, input, job_id.",
   "folders": [
     {
       "name": "the example of the grammar",
@@ -187,6 +187,18 @@
         "recipe": "nemar-floor",
         "recipe_version": "1.0.0-b5",
         "version": "v",
+        "input": "zarr",
+        "job_id": "job_543ac4c8887db96b46e0f5e2"
+      },
+      "field": "version"
+    },
+    {
+      "name": "a version that starts with vv",
+      "fields": {
+        "dataset": "nm000999",
+        "recipe": "nemar-floor",
+        "recipe_version": "1.0.0-b5",
+        "version": "vv1",
         "input": "zarr",
         "job_id": "job_543ac4c8887db96b46e0f5e2"
       },
