@@ -978,8 +978,8 @@ const unanchored = (rule: RegExp): string => rule.source.slice(1, -1);
 
 /**
  * Exactly the folders `derivativeFolder` builds: each field under the rule of `validateDerivativeKeyFields`
- * (and the job id's), joined by the grammar's separators, the version's never starting with a second `v`. A folder is matched whole; it is never split back
- * into fields, because a recipe version or a version may itself hold `_v`.
+ * (and the job id's), joined by the grammar's separators, the version never starting with a second `v`.
+ * A folder is only matched, never parsed back into fields: the fields come from the row, not the name.
  */
 export const DERIVATIVE_FOLDER_RE = new RegExp(
   `^${unanchored(KEY_FIELD_RULES.recipe as RegExp)}_${unanchored(
