@@ -1,4 +1,4 @@
-# ADR 0173: A derivative signal is one packed biosig-zarr file per recording, and the floor's cleaned EEG is the only one for now
+# ADR 0176: A derivative signal is one packed biosig-zarr file per recording, and the floor's cleaned EEG is the only one for now
 
 **Status:** proposed
 **Date:** 2026-12-10
