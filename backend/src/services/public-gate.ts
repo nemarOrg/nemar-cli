@@ -219,7 +219,7 @@ export async function resolveVersionCached(
 }
 
 /** Which write asked for the purge; a fixed word, written to the log line and the error record. */
-export type GatePurgeCause = "private" | "delete" | "e2e-reset";
+export type GatePurgeCause = "private" | "delete" | "e2e-reset" | "operator";
 
 export type GatePurgeOutcome =
   /** Cloudflare accepted the purge of the dataset's gate key. */
@@ -230,37 +230,43 @@ export type GatePurgeOutcome =
    */
   | { status: "skipped"; reason: "no-edge-cache" | "not-public" }
   /** Every attempt failed, or the purge is not configured where a cache exists. Recorded and logged. */
-  | { status: "failed"; attempts: number; error: string; key: string };
+  | { status: "failed"; attempts: number; error: string; key: string; datasetId: string };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Purge the dataset's public gate key, after the D1 write that took it away from public. Never throws.
  *
- * Unconfigured (`CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ZONE_ID` unset) is a failure wherever this Worker
- * has a Cache API, because the gate may then be cached with nothing to remove it but the TTL; it is a
- * skip only where there is no cache at all.
+ * Unconfigured (`CLOUDFLARE_CACHE_PURGE_TOKEN` or `CLOUDFLARE_ZONE_ID` unset) is a failure wherever
+ * this Worker has a Cache API, because the gate may then be cached with nothing to remove it but the
+ * TTL; it is a skip only where there is no cache at all.
+ *
+ * A failure is written to the error record here, unless `opts.record` is false: the operator's
+ * re-purge route answers a failure with a 502 that the entry point records itself, once.
  */
 export async function purgePublicGate(
   env: Bindings,
   datasetId: string,
   cause: GatePurgeCause,
+  opts: { record?: boolean } = {},
 ): Promise<GatePurgeOutcome> {
   const key = publicGateKey(env, datasetId);
   let outcome: GatePurgeOutcome;
-  if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ZONE_ID) {
+  if (!env.CLOUDFLARE_CACHE_PURGE_TOKEN || !env.CLOUDFLARE_ZONE_ID) {
     outcome = gateCache()
       ? {
           status: "failed",
           attempts: 0,
-          error: "cloudflare purge not configured: CLOUDFLARE_API_TOKEN/CLOUDFLARE_ZONE_ID unset",
+          error:
+            "cloudflare purge not configured: CLOUDFLARE_CACHE_PURGE_TOKEN/CLOUDFLARE_ZONE_ID unset",
           key,
+          datasetId,
         }
       : { status: "skipped", reason: "no-edge-cache" };
   } else {
     let error = "no attempt made";
     let attempts = 0;
-    outcome = { status: "failed", attempts, error, key };
+    outcome = { status: "failed", attempts, error, key, datasetId };
     for (let attempt = 1; attempt <= GATE_PURGE_ATTEMPTS; attempt++) {
       attempts = attempt;
       try {
@@ -273,7 +279,7 @@ export async function purgePublicGate(
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
       }
-      outcome = { status: "failed", attempts, error, key };
+      outcome = { status: "failed", attempts, error, key, datasetId };
       if (attempt < GATE_PURGE_ATTEMPTS) await sleep(GATE_PURGE_BACKOFF_MS * 2 ** (attempt - 1));
     }
   }
@@ -281,18 +287,24 @@ export async function purgePublicGate(
     console.error(
       `[gate] purge_failed dataset=${datasetId} cause=${cause} attempts=${outcome.attempts}: ${outcome.error}`,
     );
-    recordFailure(env, {
-      kind: "api",
-      method: "",
-      path: `gate-purge:${cause}`,
-      ray: "",
-      colo: "",
-      datasetId,
-      reason: "gate-purge-failed",
-      status: 500,
-    });
+    if (opts.record !== false)
+      recordFailure(env, {
+        kind: "api",
+        method: "",
+        path: `gate-purge:${cause}`,
+        ray: "",
+        colo: "",
+        datasetId,
+        reason: "gate-purge-failed",
+        status: 500,
+      });
   }
   return outcome;
+}
+
+/** The operator's command that retries one dataset's gate purge (`POST /admin/datasets/:id/purge-gate`). */
+export function purgeGateCommand(datasetId: string): string {
+  return `nemar admin dataset purge-gate ${datasetId}`;
 }
 
 /**
@@ -302,5 +314,5 @@ export async function purgePublicGate(
 export function gatePurgeError(outcome: GatePurgeOutcome | undefined): string | undefined {
   if (outcome?.status !== "failed") return undefined;
   const days = PUBLIC_GATE_TTL_SECONDS / 86_400;
-  return `The data plane's cached public answer was not purged (${outcome.error}); data.nemar.org can keep serving this dataset's files for up to ${days} days. The change itself stands. Purge ${outcome.key} by URL in Cloudflare to end that now.`;
+  return `The data plane's cached public answer was not purged (${outcome.error}); data.nemar.org can keep serving this dataset's files for up to ${days} days. The change itself stands. Retry the purge with \`${purgeGateCommand(outcome.datasetId)}\` (it purges ${outcome.key}).`;
 }

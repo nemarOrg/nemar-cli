@@ -461,7 +461,7 @@ describe("the visibility service (public and private)", () => {
     beforeEach(() => {
       purges.length = 0;
       purgeStatus = 200;
-      envOverrides = { CLOUDFLARE_API_TOKEN: "test-token", CLOUDFLARE_ZONE_ID: "zone123" };
+      envOverrides = { CLOUDFLARE_CACHE_PURGE_TOKEN: "test-token", CLOUDFLARE_ZONE_ID: "zone123" };
     });
 
     test("making a dataset private (an unpublish, a withdrawal) purges nemar-dq-<id> and the public gate key after the row is private (MUTATION: drop either purge)", async () => {

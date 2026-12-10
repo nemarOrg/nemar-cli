@@ -825,7 +825,7 @@ describe("the data plane's cached public answer is purged by the unpublish (ADR 
     __resetServerErrorCapForTests();
     extraEnv = {
       S3_ENDPOINT_URL: manifests.url,
-      CLOUDFLARE_API_TOKEN: "test-token",
+      CLOUDFLARE_CACHE_PURGE_TOKEN: "test-token",
       CLOUDFLARE_ZONE_ID: "zone123",
       ANALYTICS_ERRORS: {
         writeDataPoint: (point?: AnalyticsEngineDataPoint) => {
@@ -915,7 +915,7 @@ describe("the data plane's cached public answer is purged by the unpublish (ADR 
   test("an unconfigured purge where a Cache API exists is a failure, not a skip", async () => {
     seedPublished();
     expect(await headFile()).toBe(200);
-    extraEnv = { ...extraEnv, CLOUDFLARE_API_TOKEN: undefined };
+    extraEnv = { ...extraEnv, CLOUDFLARE_CACHE_PURGE_TOKEN: undefined };
     let r: { status: number; body: Json } = { status: 0, body: {} };
     await logged(async () => {
       r = await unpublish(ID, { reason: "authors asked", dry_run: false });

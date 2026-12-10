@@ -233,15 +233,15 @@ export function s3PublicUrl(env: Bindings, key: string, base?: string): string {
  *  index.json is 95% of Worker egress (#1035), and it shares its TTL with the
  *  other dataset-level documents (manifest.json, events.parquet), which are
  *  rewritten by the same conversion. The zarr-ready callback
- *  purges all of them on rebuild via zarrPurgeTargets() (services/cloudflare.ts) --
- *  but CLOUDFLARE_API_TOKEN/CLOUDFLARE_ZONE_ID are unset in production today
- *  (wrangler-sccn.toml), so that purge is currently a documented no-op and
- *  the TTL below is the ONLY bound on staleness right now, not a backstop
- *  under an active purge. (Separately: Cloudflare's purge-by-URL cannot
- *  reach a Cache API entry stored under a custom cache key -- that applies
- *  to the `__cr` range entries above, NOT to index.json, whose cache key
- *  equals its own URL.) Raising this TTL further should wait until the
- *  purge is verified working in staging once the zone id is provisioned.
+ *  purges all of them on rebuild via zarrPurgeTargets() (services/cloudflare.ts).
+ *  That purge was a documented no-op until CLOUDFLARE_ZONE_ID and
+ *  CLOUDFLARE_CACHE_PURGE_TOKEN were provisioned (2026-12-10, ADR 0173), so
+ *  until it is seen working on staging the TTL below is still treated as the
+ *  bound on staleness, not only a backstop. (Separately: Cloudflare's
+ *  purge-by-URL cannot reach a Cache API entry stored under a custom cache
+ *  key -- that applies to the `__cr` range entries above, NOT to index.json,
+ *  whose cache key equals its own URL.) Raising this TTL further should wait
+ *  until the purge is verified working in staging.
  *
  *  Chunk objects get a long TTL regardless of tokening and are never a
  *  purge target -- zarrPurgeTargets() only ever lists the dataset documents
