@@ -221,8 +221,9 @@ derivative. It cannot be undone, so the command asks first (-y, --yes skips the 
   --reference <ref>  where the full reason lives, such as an issue or ticket id (optional): letters, digits
                      and # : / . _ -, at most 100 characters, no spaces. No free text is sent or kept.
 
-Only a canary or catalog derivative with no DOI that is copying or stored is taken down (not_removable
-otherwise): a published derivative is never ended by code. --json prints the Worker's answer as it is.
+Only a canary or catalog derivative with no DOI that is copying or stored, and not already taken down, is
+taken down (not_removable otherwise): a published derivative is never ended by code. --json prints the
+Worker's answer as it is.
 
 Exit codes:
   0  the derivative was dated; the next daily pass ends it.

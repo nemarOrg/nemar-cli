@@ -662,12 +662,32 @@ describe("the owner takes one derivative down", () => {
     expect(await takedown(row.key, "owner", env)).toMatchObject(NOT_REMOVABLE);
   });
 
-  test("a takedown is final: after the pass and the settled cleanup, a new stamp of the same key is a duplicate and the row stays expired (MUTATION: drop taken_down_at from restorable or from RESTORE_KEY_SQL)", async () => {
+  test("a takedown is final: a new stamp of the same key is decided a duplicate at once, before the cleanup settles, and the row stays expired after it settles (MUTATION: drop taken_down_at from the candidate scan, from restorable or from RESTORE_KEY_SQL)", async () => {
     const env = productionEnv();
     const id = await dataset();
     const row = await storeIn(env, await zarrJob(id));
     expect(await takedown(row.key, "owner", env)).toMatchObject(OK);
     expect(await runComputeDerivativesCron(env)).toMatchObject({ expired: 1, deleted: OBJECTS });
+    const first = await env.DB.prepare(
+      "SELECT state, copied, stamp_id FROM compute_derivatives WHERE key = ?1",
+    )
+      .bind(row.key)
+      .first<{ state: string; copied: number; stamp_id: number }>();
+    // Not settled yet: the objects are deleted, but `copied` stays until a day has passed.
+    expect(first).toMatchObject({ state: "expired" });
+    expect(first?.copied).toBeGreaterThan(0);
+
+    // A later run that reads exactly what the first one did: the same key, decided at once.
+    const again = await zarrJob(id, true);
+    const sync = await syncDerivatives(env);
+    expect(sync).toMatchObject({ available: true, restored: 0, duplicate: 1, later: 0 });
+    const skip = await env.DB.prepare(
+      "SELECT word, held_by FROM compute_derivative_skips WHERE stamp_id = ?1",
+    )
+      .bind(again)
+      .first<{ word: string; held_by: number }>();
+    expect(skip).toEqual({ word: "duplicate_key", held_by: first?.stamp_id as number });
+
     // Settled: a day after it ended, an empty listing sets copied to 0, which is what a restore waits for.
     await sql(
       env,
@@ -680,26 +700,9 @@ describe("the owner takes one derivative down", () => {
     )
       .bind(row.key)
       .first<{ state: string; copied: number; stamp_id: number }>();
-    expect(ended).toMatchObject({ state: "expired", copied: 0 });
-
-    // A later run that reads exactly what the first one did: the same key.
-    const again = await zarrJob(id, true);
-    const sync = await syncDerivatives(env);
-    expect(sync).toMatchObject({ available: true, restored: 0, duplicate: 1 });
+    expect(ended).toMatchObject({ state: "expired", copied: 0, stamp_id: first?.stamp_id });
+    expect(await syncDerivatives(env)).toMatchObject({ restored: 0 });
     expect(await rowOf(env, row.key)).toMatchObject({ state: "expired" });
-    expect(
-      (
-        await env.DB.prepare("SELECT stamp_id FROM compute_derivatives WHERE key = ?1")
-          .bind(row.key)
-          .first<{ stamp_id: number }>()
-      )?.stamp_id,
-    ).toBe(ended?.stamp_id as number);
-    const skip = await env.DB.prepare(
-      "SELECT word, held_by FROM compute_derivative_skips WHERE stamp_id = ?1",
-    )
-      .bind(again)
-      .first<{ word: string; held_by: number }>();
-    expect(skip).toEqual({ word: "duplicate_key", held_by: ended?.stamp_id as number });
     expect(await keysUnder(row.key)).toEqual([]);
     // The restore statement itself refuses a taken-down row, even where the scan's check would let it through.
     const held = await env.DB.prepare(
@@ -788,6 +791,26 @@ describe("the owner takes one derivative down", () => {
       expect(await rowOf(env, r.key)).toEqual(before);
     }
     expect((await takedownAudits(env)).results).toEqual([]);
+  });
+
+  test("the database refuses to raise a taken-down row to published, or to give it a DOI (MUTATION: drop the migration's CHECK)", async () => {
+    const env = productionEnv();
+    const row = await storeIn(env, await zarrJob(await dataset()));
+    expect(await promote(row.key, "admin", "catalog", env)).toBe(200);
+    expect(await takedown(row.key, "owner", env)).toMatchObject(OK);
+    for (const set of [
+      "retention = 'published'",
+      "retention = 'published', doi = '10.82901/nemar.derivative.test'",
+      "taken_down_at = 'yesterday'",
+    ]) {
+      // The statement may throw before it returns a promise: an async wrapper makes both a rejection.
+      await expect(
+        (async () => sql(env, `UPDATE compute_derivatives SET ${set} WHERE key = ?1`, row.key))(),
+      ).rejects.toThrow(/compute_derivatives_taken_down_at|CHECK/);
+    }
+    // And the route refuses the promotion first: the row is due.
+    expect(await promote(row.key, "owner", "published", env)).toBe(409);
+    expect(await rowOf(env, row.key)).toMatchObject({ retention: "catalog", state: "stored" });
   });
 
   test("a copying row is taken down: the copy stops, and the pass expires it and cleans what was copied", async () => {

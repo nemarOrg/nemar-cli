@@ -917,7 +917,7 @@ const candidateStampsSql = (
      WHERE w.dataset_id = s.dataset_id AND w.version = s.version AND w.recipe = s.recipe
        AND w.input = s.input AND w.state IN ('failed', 'expired')
        AND w.recipe_version = s.recipe_version AND w.engine = s.engine AND w.input_digest = s.input_digest
-       AND w.retention = 'canary' AND w.copied > 0)
+       AND w.retention = 'canary' AND w.copied > 0 AND w.taken_down_at IS NULL)
    AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = s.dataset_id AND ${eligible})
  ORDER BY s.id ASC LIMIT ?1`;
 
