@@ -22,6 +22,7 @@
 
 import {
   STORAGE_POLICY_REWRITE_AUDIT_ACTION,
+  STORAGE_POLICY_REWRITE_KEYS,
   type StoragePolicyRewriteResponse,
   storagePolicyRewriteRequestSchema,
 } from "../../../../shared/contract/storage-policy.js";
@@ -32,7 +33,11 @@ import {
   NoBucketPolicyError,
   rewriteDerivativeCarveOuts,
 } from "../../services/s3.js";
-import { alertIfPolicyFull, notifyIfPolicyNearCap } from "../../services/storage-policy-alert.js";
+import {
+  alertIfPolicyFull,
+  notifyIfPolicyNearCap,
+  policyWriteContext,
+} from "../../services/storage-policy-alert.js";
 import { type AdminRouter, getS3Config } from "./shared.js";
 
 export function registerStoragePolicyRoutes(admin: AdminRouter): void {
@@ -47,8 +52,15 @@ export function registerStoragePolicyRoutes(admin: AdminRouter): void {
         return c.json({ error: "The request body is not JSON.", code: "invalid_body" }, 400);
       }
     }
+    // The contract's schema is not strict (old-CLI compatibility), so an unknown
+    // key is refused here: a misspelled `dry_run` must never run a real write.
+    const unknownKey =
+      typeof raw === "object" &&
+      raw !== null &&
+      !Array.isArray(raw) &&
+      Object.keys(raw).some((k) => !STORAGE_POLICY_REWRITE_KEYS.includes(k));
     const body = storagePolicyRewriteRequestSchema.safeParse(raw);
-    if (!body.success) {
+    if (unknownKey || !body.success) {
       return c.json(
         { error: 'The request body may hold only "dry_run", a boolean.', code: "invalid_body" },
         400,
@@ -57,7 +69,7 @@ export function registerStoragePolicyRoutes(admin: AdminRouter): void {
     const dryRun = body.data.dry_run === true;
     const s3 = getS3Config(c.env);
     try {
-      const result = await rewriteDerivativeCarveOuts(s3, c.env, { dryRun });
+      const result = await rewriteDerivativeCarveOuts(s3, policyWriteContext(c.env), { dryRun });
       const answer: StoragePolicyRewriteResponse = {
         dry_run: dryRun,
         bucket: s3.bucket,

@@ -19,10 +19,15 @@ import { z } from "zod";
 /** The audit action of a rewrite that wrote the policy (counts only). */
 export const STORAGE_POLICY_REWRITE_AUDIT_ACTION = "storage.policy.rewrite";
 
-/** The body of `POST /admin/storage/policy/rewrite`: nothing, or `dry_run`. */
-export const storagePolicyRewriteRequestSchema = z
-  .object({ dry_run: z.boolean().optional() })
-  .strict();
+/**
+ * The body of `POST /admin/storage/policy/rewrite`: nothing, or `dry_run`. Not strict, like every
+ * schema here (an old CLI must not break when the API adds a field); the route itself refuses a key
+ * it does not know (`STORAGE_POLICY_REWRITE_KEYS`), so a misspelled `dry_run` never runs a write.
+ */
+export const storagePolicyRewriteRequestSchema = z.object({ dry_run: z.boolean().optional() });
+
+/** The only keys the route accepts in a rewrite's body. */
+export const STORAGE_POLICY_REWRITE_KEYS: readonly string[] = ["dry_run"];
 export type StoragePolicyRewriteRequest = z.infer<typeof storagePolicyRewriteRequestSchema>;
 
 /** The answer of `POST /admin/storage/policy/rewrite`. */
