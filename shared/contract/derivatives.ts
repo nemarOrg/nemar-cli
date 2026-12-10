@@ -1002,6 +1002,10 @@ function locationField(given: Record<string, unknown>, name: string, rule: RegEx
  * version are checked with the key validator's own rules, the input is `zarr` or `bids`, and the job id is
  * `job_` and 24 lowercase hexadecimal digits; anything else throws `DerivativeContractError` naming the first
  * field that fails, in that order. The folder is at most `DERIVATIVE_FOLDER_MAX_BYTES` bytes.
+ *
+ * ONE `v`. A version is a tag (`v1.0.3`, as a stamp holds it) or bare (`1.0.3`); the grammar writes its own
+ * `_v`, so ONE leading `v` of the version is dropped first and both give `_v1.0.3_`. A version that is `v`
+ * alone has nothing left and is refused with the field `version`.
  */
 export function derivativeFolder(fields: DerivativeFolderFields): string {
   if (typeof fields !== "object" || fields === null) {
@@ -1014,7 +1018,11 @@ export function derivativeFolder(fields: DerivativeFolderFields): string {
     "recipe_version",
     KEY_FIELD_RULES.recipe_version as RegExp,
   );
-  const version = locationField(given, "version", KEY_FIELD_RULES.version as RegExp);
+  const tagged = locationField(given, "version", KEY_FIELD_RULES.version as RegExp);
+  const version = tagged.startsWith("v") ? tagged.slice(1) : tagged;
+  if (version === "") {
+    throw new DerivativeContractError("version is a v and nothing else", "version");
+  }
   const input = locationField(given, "input", /^(zarr|bids)$/);
   const jobId = locationField(given, "job_id", FOLDER_JOB_ID_RE);
   return `${recipe}_${recipeVersion}_v${version}_${input}_${jobId}`;

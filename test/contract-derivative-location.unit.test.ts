@@ -41,6 +41,7 @@ describe("the vectors file", () => {
     expect(vectors.format).toBe("nemar.derivative-location-vectors.v1");
     expect(vectors.folders.map((v) => v.name)).toEqual([
       "the example of the grammar",
+      "a bare version, the same folder as its tag",
       "a version and a recipe version with +",
       "the longest legal fields, 229 bytes",
     ]);
@@ -71,7 +72,7 @@ describe("derivativeFolder, derivativePublicPrefix and derivativeRecordsPrefix",
   }
 
   test("the longest legal fields make a folder of exactly the most bytes (MUTATION: a separator more or less)", () => {
-    const longest = vectors.folders[2]?.folder as string;
+    const longest = vectors.folders[3]?.folder as string;
     expect(bytesOf(longest)).toBe(DERIVATIVE_FOLDER_MAX_BYTES);
     expect(DERIVATIVE_FOLDER_MAX_BYTES).toBe(229);
   });
@@ -106,6 +107,31 @@ describe("derivativeFolder, derivativePublicPrefix and derivativeRecordsPrefix",
   });
 });
 
+describe("one leading v of the version", () => {
+  const base = vectors.folders[0]?.fields as DerivativeLocationFields;
+
+  test("the tag and the bare version give one folder with a single _v (MUTATION: keep the tag's v)", () => {
+    expect(base.version).toBe("v1.0.3");
+    expect(derivativeFolder(base)).toBe(derivativeFolder({ ...base, version: "1.0.3" }));
+    expect(derivativeFolder(base)).toContain("_v1.0.3_");
+    for (const v of vectors.folders)
+      expect([v.name, v.folder.includes("_vv")]).toEqual([v.name, false]);
+  });
+
+  test("a bare version is kept whole (MUTATION: drop the first character of every version)", () => {
+    expect(derivativeFolder({ ...base, version: "1.0.3" })).toContain("_v1.0.3_");
+    expect(derivativeFolder({ ...base, version: "10.0" })).toContain("_v10.0_");
+  });
+
+  test("only one v is dropped, and a version that is v alone is refused (MUTATION: drop the empty check)", () => {
+    expect(derivativeFolder({ ...base, version: "V1" })).toContain("_vV1_");
+    expect(refusalOf(() => derivativeFolder({ ...base, version: "v" }))).toEqual({
+      error: "DerivativeContractError",
+      field: "version",
+    });
+  });
+});
+
 describe("DERIVATIVE_FOLDER_RE", () => {
   test("matches only what derivativeFolder builds (MUTATION: unanchor it, or loosen a field)", () => {
     const folder = vectors.folders[0]?.folder as string;
@@ -127,7 +153,7 @@ describe("DERIVATIVE_FOLDER_RE", () => {
       expect([text, DERIVATIVE_FOLDER_RE.test(text)]).toEqual([text, false]);
     for (const v of vectors.refused) {
       const fields = v.fields as DerivativeLocationFields;
-      const joined = `${fields.recipe}_${fields.recipe_version}_v${fields.version}_${fields.input}_${fields.job_id}`;
+      const joined = `${fields.recipe}_${fields.recipe_version}_v${fields.version.replace(/^v/, "")}_${fields.input}_${fields.job_id}`;
       if (v.field !== "dataset")
         expect([v.name, DERIVATIVE_FOLDER_RE.test(joined)]).toEqual([v.name, false]);
     }
