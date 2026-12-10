@@ -57,8 +57,36 @@ const STATEMENT_END = /\.(?:bind|run|first|all|raw)\(/;
 const VISIBILITY_VALUE = /\bvisibility\s*=\s*('public'|'private'|\?|[^\s,)]+)/i;
 /** An interpolation that is not inside a quoted SQL string: a column list built elsewhere. */
 const BARE_INTERPOLATION = /(?<!['"])\$\{/;
-/** A string literal that is only a `visibility = ...` fragment, to be joined into a statement. */
-const VISIBILITY_FRAGMENT = /(["'`])\s*,?\s*visibility\s*=\s*(\?|'[a-z]+')\s*\1/gi;
+/** A string or template literal in code (a template's nested backticks are not followed). */
+const LITERAL = /`(?:[^`\\]|\\.)*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g;
+/** `visibility =` as an assignment or comparison, never `===`. */
+const VISIBILITY_EQUALS = /\bvisibility\s*=(?!=)/gi;
+/** The SQL words that put what follows them in a condition rather than a SET list. */
+const SQL_CONTEXT = /\b(SET|WHERE|AND|OR|WHEN|ON|HAVING|SELECT|CASE)\b/gi;
+
+/**
+ * How many literals in `code` hold a `visibility =` that could be an assignment: one not inside a
+ * statement the write scan already classified, and not after a condition word (WHERE, AND, OR, WHEN,
+ * ON, HAVING, SELECT, CASE), and not `= 'public'`, which can only raise it. A fragment like `"anonymous = 1, visibility = 'private'"` or
+ * `` `visibility = ${v}` `` counts; `"... WHERE visibility = 'public'"` does not.
+ */
+function fragmentCount(code: string): number {
+  let count = 0;
+  for (const literal of code.matchAll(LITERAL)) {
+    const body = literal[0];
+    if (new RegExp(WRITE_HEAD.source, "i").test(body)) continue;
+    for (const hit of body.matchAll(VISIBILITY_EQUALS)) {
+      const before = body.slice(0, hit.index);
+      const word = [...before.matchAll(SQL_CONTEXT)].at(-1)?.[1]?.toUpperCase();
+      if (word !== undefined && word !== "SET") continue;
+      // `visibility = 'public'` can only raise it (or test for it): never a path away from public.
+      if (/^\s*'public'/.test(body.slice((hit.index ?? 0) + hit[0].length))) continue;
+      count++;
+      break;
+    }
+  }
+  return count;
+}
 
 type Kind = "lowering" | "raising" | "dynamic";
 
@@ -104,7 +132,7 @@ function scanText(text: string): Found {
     .split("\n")
     .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
     .join("\n");
-  found.fragments = [...code.matchAll(VISIBILITY_FRAGMENT)].length;
+  found.fragments = fragmentCount(code);
   return found;
 }
 
@@ -174,7 +202,7 @@ const DYNAMIC: Readonly<Record<string, { count: number; reason: string }>> = {
   },
 };
 
-/** Bare `visibility = ...` literals, each read and judged by hand. */
+/** Literals holding a `visibility =` outside a condition or a classified statement, each judged by hand. */
 const FRAGMENTS: Readonly<Record<string, { count: number; reason: string }>> = {
   "routes/admin/fleet.ts": {
     count: 2,
@@ -298,5 +326,16 @@ describe("the scanner catches every shape it claims to (review of #3035)", () =>
     expect(scanText("// the row is `visibility = 'private'` here").fragments).toBe(0);
     expect(scanText(`sets.push("visibility = ?");`).fragments).toBe(1);
     expect(scanText("const f = `visibility = 'private'`;").fragments).toBe(1);
+    // Review of #3035, round 2: an interpolated value and a multi-column fragment.
+    expect(scanText("sets.push(`visibility = ${v}`);").fragments).toBe(1);
+    expect(scanText(`sets.push("anonymous = 1, visibility = 'private'");`).fragments).toBe(1);
+    // A condition, a comparison in code and a statement the write scan owns are not fragments.
+    expect(scanText(`where.push("d.status = 'active' AND visibility = ?");`).fragments).toBe(0);
+    expect(scanText("const ok = `${row.visibility === 'public'}`;").fragments).toBe(0);
+    expect(scanText(`if (!viewer) return "d.visibility = 'public'";`).fragments).toBe(0);
+    expect(
+      scanText("db.prepare(\"UPDATE datasets SET visibility = 'private' WHERE id = ?\").run();")
+        .fragments,
+    ).toBe(0);
   });
 });
