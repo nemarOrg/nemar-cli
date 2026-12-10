@@ -876,8 +876,9 @@ export const ComputePipelineCountsSchema = z
   .passthrough();
 
 /**
- * The run a row shows: its stamp (the newest of the recipe for the dataset), its job and its run row. Times
- * are D1's own (`YYYY-MM-DD HH:MM:SS`, UTC). No identity: a runner is named by its id and its fixed name.
+ * The run a row shows: its stamp (the newest of the recipe for the dataset), its job and the run its stamp
+ * carries. Times are D1's own (`YYYY-MM-DD HH:MM:SS`, UTC). No identity: a runner is named by its id and its fixed
+ * name.
  */
 export const ComputePipelineRunViewSchema = z
   .object({
@@ -1137,7 +1138,7 @@ export const ComputeRunQualityResponseSchema = z
     dataset_public: z.boolean(),
     /** One of {@link COMPUTE_RUN_QUALITY_STATES}; a string so a word the Worker grows never breaks a CLI. */
     quality: z.string(),
-    /** The skip log's word when the store decided to make no derivative, or null. */
+    /** The stamp's skip word (`derivative_skip`) when the store decided to make no derivative, or null. */
     skip: nullableString,
     derivative: z
       .object({

@@ -4,7 +4,7 @@
  *
  * Two answers in one:
  *  - WHERE THE RUN'S DERIVATIVE STANDS, one word of `COMPUTE_RUN_QUALITY_STATES`, from ONE D1 statement
- *    (`RUN_QUALITY_SQL`): the stamp, its derivative row (one stamp makes at most one), the skip log's word
+ *    (`RUN_QUALITY_SQL`): the stamp, its derivative row (one stamp makes at most one), the stamp's skip word
  *    when the store decided to make none, whether the dataset passes the quality route's gate now
  *    (`dataset_public`, `QUALITY_DATASET_GATE_SQL`), and whether the row is its dataset and recipe's current
  *    public derivative (B1's `CURRENT_PUBLIC_DERIVATIVE_SQL`, the rule the public route serves by). Every state a
@@ -71,7 +71,7 @@ import {
  * run's quality views read it; the skip word is still the stamp's own.
  */
 export const RUN_QUALITY_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.input,
-       s.state AS stamp_state, k.word AS skip,
+       s.state AS stamp_state, s.derivative_skip AS skip,
        cd.key, cd.state, cd.retention, cd.failure, cd.created_at, cd.stored_at, cd.expires_at,
        cd.superseded_at, cd.serving_index, cd.unread_stores,
        cd.dataset_id AS cd_dataset_id, cd.version AS cd_version, cd.recipe AS cd_recipe,
@@ -84,7 +84,6 @@ export const RUN_QUALITY_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, 
   FROM compute_pipeline_stamps s
   LEFT JOIN datasets d ON d.dataset_id = s.dataset_id
   LEFT JOIN compute_derivatives cd ON cd.stamp_id = ${DERIVATIVE_STAMP_OF_SQL("s")}
-  LEFT JOIN compute_derivative_skips k ON k.stamp_id = s.id
  WHERE s.id = ?1`;
 
 interface RunQualityRow {
