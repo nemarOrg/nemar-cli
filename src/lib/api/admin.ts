@@ -733,6 +733,8 @@ export type DatasetTransitionResponse =
       visibility: VisibilityStepResult;
       dois: DoiStepResult[];
       warning?: string;
+      /** Private everywhere, but the data plane's cached public answer was not purged (ADR 0173). */
+      gate_purge_error?: string;
     };
 
 /**
@@ -786,6 +788,8 @@ export type UnpublishResponse =
       warning?: string;
       /** The visibility change was applied but the publication record was not reset; re-run. */
       record_error?: string;
+      /** Private everywhere, but the data plane's cached public answer was not purged (ADR 0173). */
+      gate_purge_error?: string;
     };
 
 /**

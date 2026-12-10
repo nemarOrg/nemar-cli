@@ -3740,6 +3740,9 @@ function printTransitionResult(
   if (result.warning) {
     console.log(chalk.yellow(`    warning: ${result.warning}`));
   }
+  if (result.gate_purge_error) {
+    console.log(chalk.red(`    ${result.gate_purge_error}`));
+  }
 }
 
 /** Print one unpublish result (the plan on a dry run, the outcome on an --apply run). */
@@ -3772,6 +3775,7 @@ function printUnpublishResult(tag: string, result: UnpublishResponse): void {
   );
   if (result.warning) console.log(chalk.yellow(`    warning: ${result.warning}`));
   if (result.record_error) console.log(chalk.red(`    ${result.record_error}`));
+  if (result.gate_purge_error) console.log(chalk.red(`    ${result.gate_purge_error}`));
   // Only an execute changed anything: a dry run has nothing to wait for.
   if (!tag && result.visibility.status !== "failed")
     console.log(chalk.dim(`    ${UNPUBLISH_CACHE_NOTE}`));
@@ -3854,6 +3858,8 @@ Examples:
         }
       }
       if (!("skipped" in result) && result.visibility.status === "failed") process.exit(1);
+      // The unpublish stands, but the data plane may keep serving the dataset (ADR 0173).
+      if (!("skipped" in result) && result.gate_purge_error) process.exit(1);
     },
   );
 
@@ -3969,6 +3975,12 @@ addApplyOption(
       console.log();
       for (const r of results) {
         printTransitionResult(tag, r.dataset_id, r.result, r.error);
+      }
+      // A withdrawal whose data-plane purge failed stands, but the dataset may still be served (ADR 0173).
+      if (
+        results.some((r) => r.result && "gate_purge_error" in r.result && r.result.gate_purge_error)
+      ) {
+        process.exitCode = 1;
       }
     },
   );

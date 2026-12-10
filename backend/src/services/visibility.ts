@@ -8,7 +8,9 @@
  * repo-spec enforcement (public locks main, private opens it) -> collaborator
  * reconcile mirror. GitHub and S3 are reverted on a later-stage failure so the
  * three surfaces never end up disagreeing; D1 is the last write, so a D1
- * failure triggers reverting GitHub and S3. Each surface's prior state is read
+ * failure triggers reverting GitHub and S3. A private target then purges the
+ * data plane's cached public gate answer (ADR 0173); a failed purge is
+ * returned in `gatePurge` and never reverts anything. Each surface's prior state is read
  * first: a surface already at the target is not written, and a revert restores
  * only what this call changed, to its recorded prior value (ADR 0125: a dataset
  * can be private on every surface already and still be run through here).
@@ -32,6 +34,7 @@ import { purgeQualityCache } from "./cloudflare.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { ensureRepoToSpec, getRepoPrivate, setRepoVisibility } from "./github.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
+import { type GatePurgeOutcome, purgePublicGate } from "./public-gate.js";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "./repo-spec.js";
 import {
   type PresignedUrlOptions,
@@ -48,6 +51,12 @@ export type VisibilityTransitionResult =
       specEnforcement?: Awaited<ReturnType<typeof ensureRepoToSpec>>;
       /** Set when repo-spec enforcement failed or did not run; the flip itself succeeded. */
       specWarning?: string;
+      /**
+       * The purge of the data plane's cached public gate answer (ADR 0173), for a private target;
+       * absent for a public one. A `failed` purge does not undo the flip: every surface stays private,
+       * and the caller reports the failure (`gatePurgeError`), never a clean success.
+       */
+      gatePurge?: GatePurgeOutcome;
     }
   | { ok: false; stage: "not_found" | "no_repo" | "invalid_repo" | "github"; error: string }
   | { ok: false; stage: "s3"; error: string; githubReverted: boolean; revertError?: string }
@@ -262,6 +271,13 @@ export async function applyDatasetVisibility(
     if (visibility === "private") await purgeQualityCache(env, datasetId, "private");
   }
 
+  // Every surface is private now; drop the data plane's cached public answer (ADR 0173). Run for a row
+  // that was already private too, so re-running a transition retries a purge an earlier run lost. A
+  // failure is retried inside, recorded, and returned; it never reverts the flip, because a revert
+  // would make the dataset public on every surface to fix one cache entry.
+  const gatePurge =
+    visibility === "private" ? await purgePublicGate(env, datasetId, "private") : undefined;
+
   // Enforce the target repo spec for the new visibility (epic #713): public ->
   // lock main (branch + tag ruleset, green-gated) + reconcile collaborators;
   // private -> remove the branch ruleset + reconcile. The required pull-request
@@ -302,5 +318,5 @@ export async function applyDatasetVisibility(
   // Mirror reconcile removals into D1 (own try/catch; flags a divergence).
   await mirrorReconcileRemovals(db, datasetId, specEnforcement?.reconcile);
 
-  return { ok: true, repoName, specEnforcement, specWarning };
+  return { ok: true, repoName, specEnforcement, specWarning, gatePurge };
 }
