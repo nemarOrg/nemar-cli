@@ -1,0 +1,518 @@
+/**
+ * In production a stored derivative is kept (ADR 0174, plan derivative-store-direct card K1), against NEMAR's REAL
+ * store: the real dispatch, stamp sync, derivative sync, promotion route, daily pass and dataset deletion, over a
+ * real migrated database (bun:sqlite behind `realD1`), Miniflare's R2 for the derivatives bucket and the one real
+ * S3-interface stand-in for the server-side copy, as `compute-derivatives.test.ts` builds them. What is played is
+ * a container's end: a job's product and the launcher's manifest are written to the results bucket and its state
+ * is set with SQL the table accepts. Time is played the way that suite plays it: a row's own timestamps are moved
+ * back with SQL, since the database's clock cannot be moved.
+ *
+ * What is pinned: in production (`ENVIRONMENT` exactly "production") storing and superseding date no row, so a
+ * canary and a superseded `catalog` row are still `stored`, with their objects, after a daily pass 31 days on; a
+ * deleted dataset's rows are still dated by the deletion, then expired and cleaned by the next pass; staging
+ * (`development`) dates a canary 30 days and expires it as ADR 0123 decision 5 says; and migration 0195 clears a
+ * live row's date and keeps a deleted dataset's.
+ *
+ * Every case that names a MUTATION is held by that line: remove it and the case fails.
+ */
+
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Miniflare } from "miniflare";
+import { findRecipe, recipeRequiredOutputs } from "../../shared/compute-recipes";
+import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/compute-launch";
+import {
+  CANARY_DAYS,
+  SUPERSEDED_GRACE_DAYS,
+  inputDigestV2,
+} from "../../shared/contract/derivatives";
+import {
+  derivativeSql,
+  runComputeDerivativesCron,
+  syncDerivatives,
+} from "../src/services/compute-derivatives";
+import { dispatchPipelineJob, syncPipelineStamps } from "../src/services/compute-pipeline";
+import { sha256Hex } from "../src/services/compute-records";
+import { deleteDatasetCascade } from "../src/services/deletion";
+import type { Bindings } from "../src/types/bindings";
+import {
+  COMPUTE_KEYS,
+  type ComputeWho,
+  makeComputeApp,
+  seedComputeUsers,
+} from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
+import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
+import {
+  fundPipelines,
+  recipeRecord,
+  seedEegDataset,
+  seedPipelinesAccount,
+} from "./helpers/compute-pipeline-fixture";
+import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
+import { seedUser } from "./helpers/compute-seed";
+import { nextTestDatasetId } from "./helpers/fixture-ids";
+import {
+  type GithubCompareStandin,
+  startGithubCompareStandin,
+} from "./helpers/github-compare-standin";
+import { MIGRATIONS_DIR } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
+import { retryInfrastructure } from "./helpers/neurobagel-harness";
+
+// --- The world -------------------------------------------------------------------------------------------------
+
+const DERIVATIVES_BUCKET = "nemar-compute-derivatives";
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const READER = "eegprep-lean@0.3.1+89abcdef0123456789abcdef0123456789abcdef";
+const STORES = ["sub-01/eeg/sub-01_task-rest_eeg.edf", "sub-02/eeg/sub-02_task-rest_eeg.edf"];
+const ROWS = STORES.map((path) => ({
+  path,
+  group: "eeg",
+  content_sha256: "ab".repeat(32),
+  locations: "cd".repeat(32),
+}));
+const ADMIN = { kind: "admin", userId: 1 } as const;
+/** Each product is the record, the table and three files; the store adds `derivative.json`. */
+const OBJECTS = 6;
+
+let fx: LifecycleFixture;
+let derivatives: R2Bucket;
+let standin: ComputeS3Standin;
+let github: GithubCompareStandin;
+const handle = makeComputeApp();
+const seams = globalThis as {
+  NEMAR_GITHUB_API_URL?: string;
+  NEMAR_ZARR_INDEX_BASE?: string;
+  NEMAR_COMPUTE_S3_URL?: string;
+};
+const previous = {
+  github: seams.NEMAR_GITHUB_API_URL,
+  index: seams.NEMAR_ZARR_INDEX_BASE,
+  s3: seams.NEMAR_COMPUTE_S3_URL,
+};
+
+const derivativesHost = keepMiniflareForFile({
+  start: () =>
+    retryInfrastructure("miniflare", () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response('ok') } }",
+            compatibilityDate: "2024-12-01",
+            r2Buckets: ["COMPUTE_DERIVATIVES"],
+          }),
+        async (mf) => {
+          const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+          await bucket.list({ limit: 1 });
+          return { bucket };
+        },
+      ),
+    ),
+  probe: ({ bucket }) => bucket.list({ limit: 1 }),
+});
+/** What the S3 interface serves, read on every request: refreshed before each test. */
+const standinBuckets: Record<string, R2Bucket> = {};
+
+function useLiveBuckets(): void {
+  derivatives = derivativesHost.current.bucket;
+  standinBuckets[HARNESS_BUCKETS.records] = fx.harness.records;
+  standinBuckets[HARNESS_BUCKETS.results] = fx.harness.results;
+  standinBuckets[DERIVATIVES_BUCKET] = derivatives;
+}
+
+async function emptyDerivatives(): Promise<void> {
+  let cursor: string | undefined;
+  do {
+    const listed = await derivatives.list({ cursor });
+    const keys = listed.objects.map((o) => o.key);
+    if (keys.length > 0) await derivatives.delete(keys);
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+}
+
+beforeAll(async () => {
+  fx = await startLifecycleFixture();
+  github = startGithubCompareStandin();
+  seams.NEMAR_GITHUB_API_URL = github.url;
+  seams.NEMAR_ZARR_INDEX_BASE = github.indexBase;
+  useLiveBuckets();
+  standin = startComputeS3Standin({
+    accessKeyId: fx.harness.standin.accessKeyId,
+    secretAccessKey: fx.harness.standin.secretAccessKey,
+    buckets: standinBuckets,
+  });
+  seams.NEMAR_COMPUTE_S3_URL = standin.url;
+}, 120_000);
+
+beforeEach(async () => {
+  github.reset();
+  await fx.reset();
+  useLiveBuckets();
+  await emptyDerivatives();
+  standin.log.length = 0;
+  standin.clearFailures();
+  await seedComputeUsers(fx.harness.db);
+}, COMPUTE_RESET_BUDGET_MS);
+
+afterAll(async () => {
+  github?.stop();
+  seams.NEMAR_GITHUB_API_URL = previous.github;
+  seams.NEMAR_ZARR_INDEX_BASE = previous.index;
+  seams.NEMAR_COMPUTE_S3_URL = previous.s3;
+  standin?.stop();
+  await fx?.dispose();
+}, 30_000);
+
+/** Staging's Worker runs as `development`; the store is bound. */
+const stagingEnv = (over: Partial<Bindings> = {}): Bindings =>
+  fx.env({
+    ENVIRONMENT: "development",
+    COMPUTE_RUNNERS_ENABLED: "1",
+    COMPUTE_DERIVATIVES: derivatives,
+    COMPUTE_DERIVATIVES_BUCKET_NAME: DERIVATIVES_BUCKET,
+    ...over,
+  });
+
+/** Production, with `COMPUTE_DERIVATIVES_CRON` off: the daily pass is retention only, storing is by hand. */
+const productionEnv = (): Bindings => stagingEnv({ ENVIRONMENT: "production" });
+
+/** A public EEG dataset whose Zarr copy is ready and whose tag and index name `COMMIT`. */
+async function dataset(): Promise<string> {
+  const id = nextTestDatasetId("nm");
+  const env = stagingEnv();
+  await seedEegDataset(env, id, { owner: await seedUser(env.DB, {}) });
+  github.tag(id, "v1.0.0", COMMIT);
+  github.index(id, { source_commit: COMMIT, store_count: 3 });
+  await env.DB.prepare(
+    "UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3 WHERE dataset_id = ?2",
+  )
+    .bind(COMMIT, id)
+    .run();
+  return id;
+}
+
+/** A newer version of a dataset, taggable and readable by the same Zarr copy. */
+async function newerVersion(id: string, version: string): Promise<void> {
+  await stagingEnv()
+    .DB.prepare(
+      `INSERT INTO dataset_versions (dataset_id, version, doi, provider, created_at)
+       VALUES (?1, ?2, ?3, 'ezid', '2026-06-01 00:00:00')`,
+    )
+    .bind(id, version, `10.82901/nemar.${id}.v${version}`)
+    .run();
+  github.tag(id, `v${version}`, COMMIT);
+}
+
+const enc = (text: string) => new TextEncoder().encode(text);
+
+/**
+ * A Zarr run of `nemar-floor` on the dataset's newest version, dispatched for real, finished, and its stamp synced
+ * by the real sync. Returns its stamp.
+ */
+async function zarrJob(id: string): Promise<number> {
+  const env = stagingEnv();
+  await seedPipelinesAccount(env, { reuse: true });
+  await fundPipelines(env);
+  const r = await dispatchPipelineJob(env, {
+    recipe: "nemar-floor",
+    datasetId: id,
+    actor: ADMIN,
+    executor: "runner",
+  });
+  if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
+  const record = recipeRecord({
+    dataset: { id, version: r.version, source_commit: COMMIT },
+    reader: READER,
+    process: { build: "nemar-process-test", image_tag: "test" },
+    input: {
+      kind: "zarr",
+      zarr_engine_version: "0.4.2",
+      input_digest: await inputDigestV2(ROWS as never),
+      stores: STORES,
+      stores_content: ROWS,
+      stores_unread: [],
+    },
+  });
+  const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+  const wanted = recipeRequiredOutputs(floor);
+  const table = `${[
+    "path\tdatatype\tstatus\tcode\tstep\tdetail",
+    ...STORES.map((p) => `${p}\teeg\tsucceeded\tn/a\tn/a\tn/a`),
+  ].join("\n")}\n`;
+  const files = new Map<string, string>([
+    [wanted.record, record],
+    [wanted.table, table],
+  ]);
+  for (let n = 1; n <= OBJECTS - 3; n++) {
+    files.set(`product/sub-0${n}_qc.json`, JSON.stringify({ n, id }));
+  }
+  const manifest: Array<{ path: string; size: number; sha256: string }> = [];
+  for (const [path, text] of files) {
+    const bytes = enc(text);
+    await fx.harness.results.put(resultsOutputKey(r.jobId, path), bytes);
+    manifest.push({ path, size: bytes.length, sha256: await sha256Hex(bytes) });
+  }
+  await fx.harness.results.put(
+    resultsLauncherKey(r.jobId, "manifest.json"),
+    enc(JSON.stringify({ job_id: r.jobId, files: manifest })),
+  );
+  await env.DB.prepare(
+    "UPDATE compute_jobs SET state = 'finished', ended_at = datetime('now') WHERE id = ?1",
+  )
+    .bind(r.jobId)
+    .run();
+  const sync = await syncPipelineStamps(env);
+  if (sync.succeeded !== 1) throw new Error(`the stamp did not succeed: ${JSON.stringify(sync)}`);
+  // The stamp keeps the record's digest only when its own coverage check shows the record whole; the store
+  // repeats every check itself, so the digest is set here as the column holds it.
+  await env.DB.prepare(
+    "UPDATE compute_pipeline_stamps SET input_digest = ?1 WHERE id = ?2 AND input_digest IS NULL",
+  )
+    .bind(await inputDigestV2(ROWS as never), r.stampId)
+    .run();
+  return r.stampId;
+}
+
+interface Der {
+  key: string;
+  dataset_id: string;
+  state: string;
+  retention: string;
+  stored_at: string | null;
+  superseded_at: string | null;
+  expires_at: string | null;
+}
+
+const rowOfStamp = async (env: Bindings, stampId: number): Promise<Der> =>
+  (await env.DB.prepare("SELECT * FROM compute_derivatives WHERE stamp_id = ?1")
+    .bind(stampId)
+    .first<Der>()) as Der;
+
+const rowOf = async (env: Bindings, key: string): Promise<Der> =>
+  (await env.DB.prepare("SELECT * FROM compute_derivatives WHERE key = ?1")
+    .bind(key)
+    .first<Der>()) as Der;
+
+const keysUnder = async (key: string): Promise<string[]> =>
+  (await derivatives.list({ prefix: `d/${key}/` })).objects.map((o) => o.key);
+
+const sql = (env: Bindings, text: string, ...binds: unknown[]) =>
+  env.DB.prepare(text)
+    .bind(...binds)
+    .run();
+
+/** Days between two columns of a row, on SQLite's one clock. */
+const daysBetween = async (env: Bindings, key: string, later: string, earlier: string) =>
+  Math.round(
+    (
+      (await env.DB.prepare(
+        `SELECT julianday(${later}) - julianday(${earlier}) AS days FROM compute_derivatives WHERE key = ?1`,
+      )
+        .bind(key)
+        .first<{ days: number }>()) as { days: number }
+    ).days,
+  );
+
+/** One stored derivative of the stamp, stored by a by-hand sync (the admin route's) in `env`. */
+async function storeIn(env: Bindings, stampId: number): Promise<Der> {
+  const r = await syncDerivatives(env);
+  if (!r.available) throw new Error("the store is dark");
+  const row = await rowOfStamp(env, stampId);
+  expect(row).toMatchObject({ state: "stored", retention: "canary" });
+  return row;
+}
+
+async function promote(key: string, who: ComputeWho, klass: string, env: Bindings) {
+  const res = await handle(
+    new Request(`http://api.test/admin/compute/derivatives/${key}/retention`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${COMPUTE_KEYS[who]}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ class: klass }),
+    }),
+    env,
+  );
+  return res.status;
+}
+
+/** The daily pass of production, a given number of days after the row's own times. */
+async function dailyPassDaysLater(env: Bindings, key: string, days: number) {
+  await sql(
+    env,
+    `UPDATE compute_derivatives
+        SET created_at = datetime(created_at, ?2), stored_at = datetime(stored_at, ?2),
+            superseded_at = CASE WHEN superseded_at IS NULL THEN NULL ELSE datetime(superseded_at, ?2) END
+      WHERE key = ?1`,
+    key,
+    `-${days} days`,
+  );
+  const pass = await runComputeDerivativesCron(env);
+  if (pass === null) throw new Error("the daily pass did not run");
+  return pass;
+}
+
+// --- Production keeps ---------------------------------------------------------------------------------------------
+
+describe("in production a stored derivative is kept", () => {
+  test("a stored canary has no date and is still stored, with its objects, after a daily pass 31 days on (MUTATION: date the production store)", async () => {
+    const env = productionEnv();
+    const stamp = await zarrJob(await dataset());
+    const row = await storeIn(env, stamp);
+    expect(row.expires_at).toBeNull();
+    expect(row.stored_at).not.toBeNull();
+
+    const pass = await dailyPassDaysLater(env, row.key, CANARY_DAYS + 1);
+    expect(pass).toMatchObject({ available: true, expired: 0, deleted: 0 });
+    expect(await rowOf(env, row.key)).toMatchObject({ state: "stored", expires_at: null });
+    expect(await keysUnder(row.key)).toHaveLength(OBJECTS);
+  });
+
+  test("a promotion that supersedes a catalog row marks it and leaves it undated, and it outlives a daily pass 31 days on (MUTATION: date the production supersede)", async () => {
+    const env = productionEnv();
+    const id = await dataset();
+    const a = await storeIn(env, await zarrJob(id));
+    await newerVersion(id, "1.1.0");
+    const b = await storeIn(env, await zarrJob(id));
+
+    // An undated production canary is promotable (MUTATION: require a future date to promote).
+    expect(await promote(a.key, "admin", "catalog", env)).toBe(200);
+    expect(await promote(b.key, "admin2", "catalog", env)).toBe(200);
+    const superseded = await rowOf(env, a.key);
+    expect(superseded).toMatchObject({ state: "stored", retention: "catalog", expires_at: null });
+    expect(superseded.superseded_at).not.toBeNull();
+    expect(await rowOf(env, b.key)).toMatchObject({ superseded_at: null, expires_at: null });
+
+    const pass = await dailyPassDaysLater(env, a.key, SUPERSEDED_GRACE_DAYS + 1);
+    expect(pass).toMatchObject({ expired: 0, deleted: 0 });
+    expect(await rowOf(env, a.key)).toMatchObject({
+      state: "stored",
+      retention: "catalog",
+      expires_at: null,
+    });
+    expect((await rowOf(env, a.key)).superseded_at).not.toBeNull();
+    expect(await keysUnder(a.key)).toHaveLength(OBJECTS);
+  });
+
+  test("a deleted dataset's canary and catalog rows are dated by the deletion, then expired and cleaned by the next daily pass", async () => {
+    const env = productionEnv();
+    const id = await dataset();
+    const canary = await storeIn(env, await zarrJob(id));
+    await newerVersion(id, "1.1.0");
+    const catalog = await storeIn(env, await zarrJob(id));
+    expect(await promote(catalog.key, "admin", "catalog", env)).toBe(200);
+    // A pass before the deletion ends nothing.
+    expect(await runComputeDerivativesCron(env)).toMatchObject({ expired: 0 });
+
+    const deleted = await deleteDatasetCascade(env.DB, env, id, { skipS3: true });
+    expect(deleted.steps.d1.success).toBe(true);
+    for (const key of [canary.key, catalog.key]) {
+      const due = await env.DB.prepare(
+        "SELECT expires_at IS NOT NULL AND expires_at <= datetime('now') AS due FROM compute_derivatives WHERE key = ?1",
+      )
+        .bind(key)
+        .first<{ due: number }>();
+      expect(due?.due).toBe(1);
+    }
+
+    const pass = await runComputeDerivativesCron(env);
+    expect(pass).toMatchObject({ expired: 2, deleted: 2 * OBJECTS });
+    for (const key of [canary.key, catalog.key]) {
+      expect((await rowOf(env, key)).state).toBe("expired");
+      expect(await keysUnder(key)).toEqual([]);
+    }
+  });
+});
+
+// --- Staging dates ------------------------------------------------------------------------------------------------
+
+describe("staging keeps ADR 0123's dates", () => {
+  test("a stored canary is dated 30 days and expires as before (MUTATION: store undated everywhere)", async () => {
+    const env = stagingEnv();
+    const row = await storeIn(env, await zarrJob(await dataset()));
+    expect(row.expires_at).not.toBeNull();
+    expect(await daysBetween(env, row.key, "expires_at", "stored_at")).toBe(CANARY_DAYS);
+
+    // The date passes.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
+      row.key,
+    );
+    const pass = await syncDerivatives(env);
+    expect(pass).toMatchObject({ available: true, expired: 1, deleted: OBJECTS });
+    expect((await rowOf(env, row.key)).state).toBe("expired");
+    expect(await keysUnder(row.key)).toEqual([]);
+  });
+
+  test("each environment's three dating statements: production's set no date, every other one's do", () => {
+    const setsDate = /expires_at = datetime\('now', '\+\d+ days'\)/;
+    const production = derivativeSql({ ENVIRONMENT: "production" });
+    for (const other of ["development", "staging", "", "Production"]) {
+      const dated = derivativeSql({ ENVIRONMENT: other });
+      for (const name of ["store", "supersedeCatalog", "supersedeAncestor"] as const) {
+        expect(production[name]).not.toMatch(setsDate);
+        expect(dated[name]).toMatch(setsDate);
+        // The statements differ only in the date.
+        expect(dated[name].replace(/,\s*expires_at = datetime\('now', '\+\d+ days'\)/, "")).toBe(
+          production[name],
+        );
+      }
+    }
+  });
+});
+
+// --- Migration 0195 -----------------------------------------------------------------------------------------------
+
+describe("migration 0195 clears the dates of live rows and keeps a deleted dataset's", () => {
+  const MIGRATION = readFileSync(
+    join(MIGRATIONS_DIR, "0195_compute_derivatives_keep.sql"),
+    "utf-8",
+  );
+  /** The file's one statement, its comment lines left out. */
+  const statement = MIGRATION.split("\n")
+    .filter((line) => !line.startsWith("--"))
+    .join("\n")
+    .trim();
+
+  test("a live canary and a superseded catalog row lose their date; a deleted dataset's row keeps it and still ends (MUTATION: drop the dataset condition)", async () => {
+    // Rows dated as ADR 0123 decision 5 dated them, which is what production's rows carry before this lands.
+    const env = stagingEnv();
+    const liveId = await dataset();
+    const live = await storeIn(env, await zarrJob(liveId));
+    await newerVersion(liveId, "1.1.0");
+    const newer = await storeIn(env, await zarrJob(liveId));
+    expect(await promote(live.key, "admin", "catalog", env)).toBe(200);
+    expect(await promote(newer.key, "admin", "catalog", env)).toBe(200);
+    const superseded = await rowOf(env, live.key);
+    expect(superseded.expires_at).not.toBeNull();
+    const canaryId = await dataset();
+    const canary = await storeIn(env, await zarrJob(canaryId));
+    const goneId = await dataset();
+    const gone = await storeIn(env, await zarrJob(goneId));
+    await deleteDatasetCascade(env.DB, productionEnv(), goneId, { skipS3: true });
+    const goneDate = (await rowOf(env, gone.key)).expires_at;
+    expect(goneDate).not.toBeNull();
+
+    const applied = await env.DB.prepare(statement).run();
+    expect(applied.meta?.changes).toBe(2);
+
+    expect((await rowOf(env, canary.key)).expires_at).toBeNull();
+    expect(await rowOf(env, live.key)).toMatchObject({
+      expires_at: null,
+      superseded_at: superseded.superseded_at,
+      retention: "catalog",
+    });
+    expect((await rowOf(env, gone.key)).expires_at).toBe(goneDate);
+
+    // The next pass ends only the deleted dataset's row.
+    const pass = await syncDerivatives(env);
+    expect(pass).toMatchObject({ expired: 1, deleted: OBJECTS });
+    expect((await rowOf(env, gone.key)).state).toBe("expired");
+    for (const key of [canary.key, live.key, newer.key]) {
+      expect((await rowOf(env, key)).state).toBe("stored");
+      expect(await keysUnder(key)).toHaveLength(OBJECTS);
+    }
+  });
+});
