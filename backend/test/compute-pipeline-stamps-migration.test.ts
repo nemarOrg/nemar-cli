@@ -549,6 +549,21 @@ describe("the rule: one live or succeeded stamp per tuple", () => {
         "state",
         "updated_at",
         "version",
+        // Migration 0197 (ADR 0177): the run, the derivative skip and the quality summary of the stamp.
+        "checkpoint",
+        "write_id",
+        "reported_at",
+        "reports",
+        "reconciled_at",
+        "outcome",
+        "disagreement",
+        "declared",
+        "link",
+        "quality_record_sha256",
+        "derivative_skip",
+        "derivative_skip_at",
+        "derivative_held_by",
+        "quality_entry",
       ].sort(),
     );
     for (const c of cols) expect(c).not.toMatch(/name|email|orcid|country|affiliation|user/i);
