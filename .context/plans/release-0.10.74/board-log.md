@@ -143,3 +143,9 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-09T22:06-08:00 | Release review done; #3034 (date + #3026 credit) merged 52b4cabc; body updated; dev Tests a5212b43 green after rerun (#2996 run 1) |
 | 2026-12-09T22:19-08:00 | #3033 full CI green on 4e4c8157c (e2e-upload apt rerun); #2637 docs-only noted in body; asked owner to merge |
 | 2026-12-09T22:20-08:00 | Owner approved; #3033 merged into main 8b503f3f |
+| 2026-12-09T22:27-08:00 | 0.10.74 live on production; release notes replaced with changelog; worktrees and branches cleaned |
+| 2026-12-09T22:30-08:00 | #2996 closed; CLI 0.10.74 installed; ledger read; website#655 opened; remote branches pruned to 13 |
+| 2026-12-09T22:40-08:00 | website#655 merged; prepare-release 48489105109 ok; website#656 opened; flaky perf gate noted on website#614 |
+| 2026-12-09T22:51-08:00 | Owner approved; website#656 merged and live as 0.2.51; docs#174 privacy policy merged; review records posted on #635, #654 |
+| 2026-12-09T23:06-08:00 | Owner approved umami#9 and observability#130 with a 6,400 limit; #131 reviewed (ready-with-fixes) |
+| 2026-12-09T23:20-08:00 | nemar-umami#10 merged b2ced268; #9 closed; owner pull on nemarring requested |
