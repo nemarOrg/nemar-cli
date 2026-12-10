@@ -206,8 +206,7 @@ export async function unpublishDataset(
 
   const versions = await db
     .prepare(
-      // A template literal, so the anonymity scan (`anonymity-projection.test.ts`) sees where it ends.
-      `SELECT COUNT(*) AS n FROM dataset_versions WHERE dataset_id = ? AND doi IS NOT NULL AND doi != ''`,
+      "SELECT COUNT(*) AS n FROM dataset_versions WHERE dataset_id = ? AND doi IS NOT NULL AND doi != ''",
     )
     .bind(datasetId)
     .first<{ n: number }>();
