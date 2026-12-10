@@ -4,8 +4,11 @@
  *
  *   `syncDerivatives`        one bounded pass: free what is due, key the stamps that have no derivative, copy,
  *                            and resolve the decided runs' `stored` checkpoint (`resolveDecidedStored`)
- *   `runComputeDerivativesCron`  the daily call: production only, one `syncDerivatives`
- *   `runComputeDerivativesTickCron`  the storing tick: production only, a smaller keying-and-copy pass every 30 minutes
+ *   `runComputeDerivativesCron`  the daily call: production only, one `syncDerivatives`; with
+ *                            `COMPUTE_DERIVATIVES_CRON` anything but "1" a retention-only pass (expiry and the
+ *                            cleanup of ended rows, no keying and no copying)
+ *   `runComputeDerivativesTickCron`  the storing tick: production only, a smaller keying-and-copy pass every 30
+ *                            minutes, and only when `COMPUTE_DERIVATIVES_CRON` is exactly "1"
  *   `promoteDerivative`      `canary` to `catalog` (an administrator), `catalog` to `published` (the owner only),
  *                            and every ancestor its `parent_key` chain names to at least that class
  *   `listDerivatives`, `getDerivativeView`   what an administrator reads
@@ -13,8 +16,12 @@
  * THE RULES, each one deliberate:
  *  - DARK UNTIL BOUND. With the derivatives binding or its bucket name absent (or the results or records
  *    binding, or the S3 signer, which a copy needs) every entry point answers `derivatives_unavailable` and
- *    writes nothing. No compute switch is read and none is added: the binding is the switch, and the owner
- *    adds it in a reviewed change.
+ *    writes nothing. No compute switch is read: the binding is the store's switch, and the owner adds it in a
+ *    reviewed change.
+ *  - NO AUTOMATIC COPYING UNLESS THE OWNER SAYS SO. `COMPUTE_DERIVATIVES_CRON` (the owner's switch, ADR 0123
+ *    amendment 2026-12-10) gates the crons' keying and copying: absent or anything but the exact string "1",
+ *    the tick does nothing and the daily pass only expires what is due and cleans ended rows; storing is done
+ *    with `POST /admin/compute/derivatives/sync` (a plain `syncDerivatives`, which reads no switch).
  *  - THE KEY IS THE CONTRACT'S. `derivativeKey` of `shared/contract/derivatives.ts`, from the stamp's own
  *    columns; the input digest of a Zarr input is RECOMPUTED here with `inputDigestV2`, or `inputDigestV3` for
  *    a record that states that scheme (ADR 0123, amendment 2026-12-04), and never the version 1 `inputDigest`,
@@ -1640,6 +1647,12 @@ export interface DerivativeSyncOptions {
    * own objects deleted and nothing else. Default true.
    */
   retention?: boolean;
+  /**
+   * False for the daily pass with `COMPUTE_DERIVATIVES_CRON` off: no stamp is keyed (or restored) and no row is
+   * copied; expiry, cleanup and the `stored` resolution of decided runs still run. A zero budget cannot say
+   * this, because every budget is clamped to at least 1. Default true.
+   */
+  keying?: boolean;
 }
 
 /** A requested bound as a whole number from 1 to `most`, the default when none was asked for. */
@@ -1651,7 +1664,8 @@ const bounded = (requested: number | undefined, fallback: number, most: number):
 /**
  * One bounded pass over the store: mark what is due `expired` and delete the objects of failed and expired rows,
  * decide the stamps that have no derivative (a row for each keyable one), copy, and resolve the `stored`
- * checkpoint of the runs whose derivative is decided. Nothing here throws for a stamp or a row: each is handled
+ * checkpoint of the runs whose derivative is decided. `retention: false` skips the first step, `keying: false`
+ * the deciding and the copying. Nothing here throws for a stamp or a row: each is handled
  * in its own try and counted. With the store dark it answers
  * `{ available: false }` and writes nothing.
  */
@@ -1735,37 +1749,43 @@ export async function syncDerivatives(
     }
   }
 
+  const keying = options.keying !== false;
+
   // 2. The stamps that have no derivative are decided, and a keyable one gets its row.
-  try {
-    await keyNewStamps(env, stores, db, counts, maxStamps);
-  } catch (err) {
-    console.error(`[compute-derivatives] scan_failed error=${errorName(err)}`);
-    counts.errored++;
+  if (keying) {
+    try {
+      await keyNewStamps(env, stores, db, counts, maxStamps);
+    } catch (err) {
+      console.error(`[compute-derivatives] scan_failed error=${errorName(err)}`);
+      counts.errored++;
+    }
   }
 
   // 3. Rows copy, the row that waited longest first, with what is left of the copy budget.
-  try {
-    const rows = (await db.prepare(COPYING_ROWS_SQL).bind(maxRows).all<DerivativeRow>()).results;
-    for (const row of rows) {
-      if (budgets.copies.left < 1) break;
-      try {
-        await copyRow(stores, db, row, budgets, counts);
-      } catch (err) {
-        console.error(
-          `[compute-derivatives] row_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
-        );
-        counts.errored++;
-        // A turn that threw is a turn without progress: it counts toward the row's tries.
-        await db
-          .prepare(NOTE_FAILED_TURN_SQL)
-          .bind(row.key)
-          .run()
-          .catch(() => undefined);
+  if (keying) {
+    try {
+      const rows = (await db.prepare(COPYING_ROWS_SQL).bind(maxRows).all<DerivativeRow>()).results;
+      for (const row of rows) {
+        if (budgets.copies.left < 1) break;
+        try {
+          await copyRow(stores, db, row, budgets, counts);
+        } catch (err) {
+          console.error(
+            `[compute-derivatives] row_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
+          );
+          counts.errored++;
+          // A turn that threw is a turn without progress: it counts toward the row's tries.
+          await db
+            .prepare(NOTE_FAILED_TURN_SQL)
+            .bind(row.key)
+            .run()
+            .catch(() => undefined);
+        }
       }
+    } catch (err) {
+      console.error(`[compute-derivatives] copy_scan_failed error=${errorName(err)}`);
+      counts.errored++;
     }
-  } catch (err) {
-    console.error(`[compute-derivatives] copy_scan_failed error=${errorName(err)}`);
-    counts.errored++;
   }
 
   // 4. Each run whose derivative is now decided (a skip logged, a row stored, failed or expired) has its `stored`
@@ -1779,14 +1799,20 @@ export async function syncDerivatives(
 
 /**
  * The daily call: production only (it refuses anywhere else by itself, and the cron places it in the
- * production block too), one `syncDerivatives` with the default budget. Null when it did not run.
+ * production block too), one `syncDerivatives` with the default budget. Retention is always automatic: with
+ * `COMPUTE_DERIVATIVES_CRON` anything but exactly "1" (the owner's switch, ADR 0123 amendment 2026-12-10) the
+ * pass still expires what is due, cleans the objects of ended rows (a deleted dataset's included) and says the
+ * stamps a cleanup holds back (`restore_waiting`), but keys no stamp and copies nothing; storing is then done
+ * with `POST /admin/compute/derivatives/sync`. Null when it did not run.
  */
 export async function runComputeDerivativesCron(
   env: Bindings,
 ): Promise<DerivativeSyncResult | null> {
   if (!isExactProduction(env)) return null;
-  if (env.COMPUTE_DERIVATIVES_CRON !== "1") return null;
-  const result = await syncDerivatives(env, { maxObjects: DERIVATIVE_DEFAULT_MAX_OBJECTS });
+  const result = await syncDerivatives(env, {
+    maxObjects: DERIVATIVE_DEFAULT_MAX_OBJECTS,
+    keying: env.COMPUTE_DERIVATIVES_CRON === "1",
+  });
   return result.available ? result : null;
 }
 
@@ -1797,7 +1823,9 @@ export async function runComputeDerivativesCron(
  * objects (at most `DERIVATIVE_TICK_SUBREQUEST_CEILING` subrequests, see the bounds). It runs no expiry, no
  * cleanup of ended rows and no checkpoint-map fill, which stay the daily pass's; a row it ends `failed` has one
  * batch of its own objects deleted and nothing else. Production only, like the daily pass: it refuses anywhere
- * else by itself, and the tick places it in the production block. Null when it did not run.
+ * else by itself, and the tick places it in the production block. It runs only when `COMPUTE_DERIVATIVES_CRON`
+ * is exactly "1" (the owner's switch, ADR 0123 amendment 2026-12-10); off, it does nothing at all, since it
+ * never did retention, and storing is done with `POST /admin/compute/derivatives/sync`. Null when it did not run.
  */
 export async function runComputeDerivativesTickCron(
   env: Bindings,

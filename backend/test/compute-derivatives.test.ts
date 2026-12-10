@@ -1385,17 +1385,93 @@ describe("dark until bound", () => {
     expect(derivativesLogLine(idle as NonNullable<typeof idle>, "daily")).toBeNull();
   });
 
-  test("in production both storing crons stay off unless COMPUTE_DERIVATIVES_CRON is exactly 1", async () => {
+  test("in production the tick stays off and the daily pass keys and copies nothing unless COMPUTE_DERIVATIVES_CRON is exactly 1 (MUTATION: drop the switch from either cron)", async () => {
     await zarrJob();
-    for (const value of [undefined, "", "0", "true", " 1"]) {
+    for (const value of [undefined, "", "0", "true", " 1", "1 "]) {
       const env = envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: value });
-      expect(await runComputeDerivativesCron(env)).toBeNull();
       expect(await runComputeDerivativesTickCron(env)).toBeNull();
+      expect(await runComputeDerivativesCron(env)).toMatchObject({
+        available: true,
+        examined: 0,
+        created: 0,
+        copied: 0,
+        stored: 0,
+      });
     }
     // Nothing was keyed or copied, and storing by hand (the admin route's `syncDerivatives`) still works.
     expect(await all(envOf())).toHaveLength(0);
+    expect(copiesMade()).toBe(0);
     const byHand = await syncDerivatives(envOf({ ENVIRONMENT: "production" }));
     expect(byHand).toMatchObject({ available: true, created: 1, stored: 1 });
+  });
+
+  test("with the switch off the daily pass still expires a deleted dataset's canary row and deletes its objects, and keys no pending stamp; with it on it stores as before (MUTATION: return null from the daily pass when off)", async () => {
+    const env = envOf();
+    const gone = await zarrJob();
+    await syncAll(env);
+    const row = await one(env, `stamp_id = ${gone.stampId}`);
+    expect(row).toMatchObject({ state: "stored", retention: "canary" });
+    expect(await keysUnder(row.key)).toHaveLength(6);
+    await deleteDatasetCascade(env.DB, { ...env, ENVIRONMENT: "production" }, gone.id, {
+      skipS3: true,
+    });
+    // A finished stamp of another dataset waits to be keyed.
+    const pending = await zarrJob();
+    const copiesBefore = copiesMade();
+
+    const off = await runComputeDerivativesCron(envOf({ ENVIRONMENT: "production" }));
+    expect(off).toMatchObject({
+      available: true,
+      expired: 1,
+      deleted: 6,
+      examined: 0,
+      created: 0,
+      restored: 0,
+      copied: 0,
+      stored: 0,
+    });
+    expect(derivativesLogLine(off as NonNullable<typeof off>, "daily")?.line).toContain(
+      "expired=1",
+    );
+    expect(await one(env, `key = '${row.key}'`)).toMatchObject({ state: "expired" });
+    expect(await keysUnder(row.key)).toEqual([]);
+    expect(await all(env, `stamp_id = ${pending.stampId}`)).toHaveLength(0);
+    expect(copiesMade()).toBe(copiesBefore);
+
+    const on = await runComputeDerivativesCron(
+      envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: "1" }),
+    );
+    expect(on).toMatchObject({ available: true, expired: 0, created: 1, stored: 1 });
+    expect((await one(env, `stamp_id = ${pending.stampId}`)).state).toBe("stored");
+  });
+
+  test("with the switch off the daily pass restores no expired key, and with it on the same pass restores it (MUTATION: key stamps in the retention-only pass)", async () => {
+    const env = envOf();
+    const first = await zarrJob();
+    await syncAll(env);
+    const row = await one(env);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
+      row.key,
+    );
+    const off = envOf({ ENVIRONMENT: "production" });
+    expect(await runComputeDerivativesCron(off)).toMatchObject({ expired: 1, deleted: 6 });
+    // A later run of the same key, and a day passes over the ended row.
+    const later = await zarrJob({ id: first.id, rerun: true });
+    await settle(env, row.key);
+    expect(await runComputeDerivativesCron(off)).toMatchObject({
+      examined: 0,
+      restored: 0,
+      copied: 0,
+    });
+    expect(await one(env)).toMatchObject({ state: "expired", stamp_id: first.stampId });
+    expect(
+      await runComputeDerivativesCron(
+        envOf({ ENVIRONMENT: "production", COMPUTE_DERIVATIVES_CRON: "1" }),
+      ),
+    ).toMatchObject({ restored: 1, copied: 5, stored: 1 });
+    expect(await one(env)).toMatchObject({ state: "stored", stamp_id: later.stampId });
   });
 });
 
@@ -3975,6 +4051,11 @@ describe("a key whose canary row failed or expired is stored again by a later ru
       await syncDerivatives(failing);
     });
     expect(daily).toContain("[compute-derivatives] restore_waiting stamps=1 oldest_days=4");
+    // The daily cron says it with its keying switch off too: retention, and its warning, stay automatic.
+    const dailyOff = await logged(async () => {
+      await runComputeDerivativesCron({ ...failing, ENVIRONMENT: "production" } as Bindings);
+    });
+    expect(dailyOff).toContain("[compute-derivatives] restore_waiting stamps=1 oldest_days=4");
   });
 
   test("stamps waiting on a cleanup do not fill the tick's window: a stamp behind them is keyed (MUTATION: drop the waiting term of the scan)", async () => {
