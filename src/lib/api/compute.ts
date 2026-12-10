@@ -66,6 +66,8 @@ import {
   ComputeStatusResponseSchema,
   type ComputeUnmatchedResponse,
   ComputeUnmatchedResponseSchema,
+  type DerivativeTakedownResponse,
+  DerivativeTakedownResponseSchema,
 } from "../../../shared/contract/compute-admin.js";
 import {
   type ComputeCancelResponse,
@@ -579,6 +581,22 @@ export async function mintComputeObserverRun(): Promise<ComputeObserverRunRespon
     { method: "POST" },
     true,
     ComputeObserverRunResponseSchema,
+  );
+}
+
+/**
+ * `POST /admin/compute/derivatives/:key/takedown` (the owner; plan derivative-store-direct card K2): date one
+ * `canary` or `catalog` derivative now, so the next daily pass ends it. The reason is sent, never logged.
+ */
+export async function takedownComputeDerivative(
+  key: string,
+  reason: string,
+): Promise<DerivativeTakedownResponse> {
+  return request(
+    `/admin/compute/derivatives/${encodeURIComponent(key)}/takedown`,
+    { method: "POST", body: JSON.stringify({ reason }) },
+    true,
+    DerivativeTakedownResponseSchema,
   );
 }
 
