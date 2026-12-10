@@ -6,7 +6,7 @@
 
 Plan derivative-store-direct, card D0.
 This Architecture Decision Record (ADR) partially supersedes [ADR 0123](0123-derivatives-live-in-a-keyed-store-named-by-what-they-read.md), for a product uploaded under decision 1 below: decision 1's location (a private Cloudflare R2 bucket, objects under `d/` and the key) and the amendment of 2026-11-17's "no address into the derivatives bucket is ever signed".
-The rest of ADR 0123 stands, its key above all (decisions 2 to 4 and 7, with their amendments), and so does the ADR "In production a stored derivative is kept" (nemar-cli #3037), which keeps every stored derivative in production.
+The rest of ADR 0123 stands, its key above all (decisions 2 to 4 and 7, with their amendments), and so does [ADR 0174](0174-in-production-a-stored-derivative-is-kept.md), which keeps every stored derivative in production.
 It refines, by a pointer in each, [ADR 0118](0118-the-compute-gateway-records-every-tenant-job-and-keeps-the-ledger-in-expanse-service-units.md) decision 7 and its pipeline stamp text, [ADR 0137](0137-quality-views-are-declared-data-drawn-in-the-browser-and-no-figure-image-is-stored.md) decision 7, [ADR 0145](0145-the-public-by-default-bucket-policy-compacts-its-private-carve-outs.md), and [ADR 0148](0148-a-recipe-may-start-from-a-stored-derivative-of-the-same-dataset-version.md) decisions 3 and 9.
 
 ## Context
@@ -62,7 +62,7 @@ A public bucket brings two constraints: some product files carry facts about the
    A direct job's files that are not yet stored, half verified or orphaned, are publicly readable by anyone who has their address, unless a carve-out covers them, until they are stored or swept 7 days after the job ended; nothing lists or advertises them.
    The public host, decided in its own ADR (plan card D5), redirects plain reads to S3 as the Zarr host does and lists stored rows only, never a row of a `noderiv` or `unknown` dataset.
    A `canary` derivative is public, labeled unreviewed.
-   In production nothing expires a stored derivative (the ADR "In production a stored derivative is kept").
+   In production nothing expires a stored derivative (ADR 0174).
 8. **A derivative of a dataset that is not public is never public.**
    Nor is a derivative of a dataset whose license tier is `noderiv` or `unknown`: for each such public dataset the bucket policy carves out `{id}/nemar-derivatives/*`, an entry kept current at every policy write and every change of the tier (an amendment of ADR 0145, plan card POL1), so its derivatives are stored in S3 like any other and are not publicly readable.
    Five checks hold this: the eligibility predicate at dispatch; the predicate and, for those two tiers, the license carve-out again at the outputs request; the predicate again at the row's insert; the predicate and the license carve-out at every call of a relocation (decision 5); and the bucket policy's carve-outs, the dataset's added on every transition away from public.
@@ -103,7 +103,7 @@ A public bucket brings two constraints: some product files carry facts about the
 ## Receipts
 
 - Read on nemar-cli `dev` at `c5d314af`: `backend/src/services/s3.ts` (`s3OptionsFromEnv`, `generatePresignedPutUrls` and its one-hour default, `deleteDatasetObjects`, which deletes the whole `{id}/` prefix); `services/bucket-policy.ts` (the `NotResource` carve-out of `staging/*` and `nemar/{id}/*`); `routes/zarr-data.ts` (its header: the 302 to S3 before any database read, and why the bucket policy is the enforcement); `services/compute-outputs.ts` (its header: the quota claim, one-hour addresses, none after `complete`); `services/compute-s3.ts` (`COMPUTE_UPLOAD_SECONDS`, 3600); `services/compute-derivatives.ts` (its header, `derivativeSql`, the eligibility predicate in the row's insert); `services/compute-pipeline-eligibility.ts`; `shared/compute-recipes.ts` (`RECIPE_PRODUCT_OUTPUT_PREFIX`, `product/`); `shared/license-tiers.ts`; `backend/wrangler-sccn.toml` (the compute buckets and `S3_BUCKET`).
-- ADR 0118 decision 7, ADR 0121 (a workstation holds no storage credential, so an upload address stays one file of one job), ADR 0123 with its amendments, ADR 0137 decision 7, ADR 0145, ADR 0148 decisions 3 and 9, and the ADR "In production a stored derivative is kept" (nemar-cli #3037).
+- ADR 0118 decision 7, ADR 0121 (a workstation holds no storage credential, so an upload address stays one file of one job), ADR 0123 with its amendments, ADR 0137 decision 7, ADR 0145, ADR 0148 decisions 3 and 9, and ADR 0174 (a stored derivative is kept in production).
 - Plan derivative-store-direct, cards D1, D2, D5, D6, NP3 and POL1, for what is built; the launcher's indifference to an address's host is the plan design note's reading of nemar-process.
 - Measured: staging's `nm099996` floor `1.0.0-b5` product, 41 objects and 572,600 bytes.
   Nothing else here was measured: the prices are list prices as the plan states them, and the 75 minutes is computed from the one-hour addresses and the 15-minute margin.
