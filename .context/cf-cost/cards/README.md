@@ -1,0 +1,18 @@
+# Worker preamble (sent before every card)
+
+- One card, one branch, one pull request into the base the card names (`dev`, or the epic branch `feature/issue-2635-epic-path-index`), in the worktree named on the card; use absolute paths. The worktree already exists; run `bun install` at its root and in `backend/` before any gate. Read-only cards (S4, S7) open no pull request.
+- Read `AGENTS.md` first; it overrides this card where they disagree.
+- Only the manager merges, and only after the PR's own review; push once per review round; never force-push, never rebase a pushed branch; to take in the base, merge it (`git merge origin/dev`, or the epic branch).
+- Stay inside Scope; anything else goes in the report as a patch note for its owner.
+- Run every gate yourself and quote its output; a computed value is never reported as measured, and every number in a report or evidence file is labeled measured or computed.
+- Targeted tests only. Do not run the full `bun test` (about 80 minutes); report it as "not run, would check: full suite because it is the integration gate". Do not wait on CI.
+- **Production and staging are read-only for you, and only where your card allows.** Never: `wrangler deploy`, `wrangler secret`, remote D1, any Cloudflare dashboard, zone, WAF, rate-limit or spend-limit change, any write to S3, any `nemar` command against the real API, mail, or a dataset repository write. Every `nemar` or `bun run src/index.ts` invocation in a test or by hand sets the API URL override (`TEST_API_URL`) to a local `Bun.serve` stand-in. Tests never reach a real outside service. A read-only GET or HEAD of a public page is allowed only where the card says so, with the card's User-Agent and inside the card's request budget.
+- Never commit, paste into a pull request, or post: raw logs, IP addresses, credentials, or a request header that carries one.
+- A new test file that lands in the unit-pure tier needs an entry in `test/unit-pure-timings.json` (its measured duration in ms, in sorted order), or `test/ci-tier-routing.unit.test.ts` fails CI; run `bun test test/ci-tier-routing.unit.test.ts` before pushing. On a merge conflict in that file, keep both entries in sorted order.
+- Commit before any revert check, and after it confirm `git status --porcelain` is clean. If `git add` or `git checkout` fails with a git-annex "Permission denied", rerun that one git command with `-c filter.annex.process= -c filter.annex.smudge=cat -c filter.annex.clean=cat` and say so in the report; nothing in this repository is annexed.
+- Never `git stash` (the stash is shared across worktrees); never write outside your worktree except the evidence path your card names; temporary files go under your worktree's `.tmp-cfcost/` and are deleted before you report.
+- Commits: atomic, under 50 characters, `type: description`, no emojis, no co-author or AI attribution lines, American English. Pull request body: what changed, `Refs #N` (never `Fixes #N`: issues close only after the production gate), the gates with quoted results, the revert checks, and what was not run with why. Plain GitHub text: one line per paragraph.
+- Do not edit `package.json`'s version, the owner's switches (`AUTO_REPULL_*`, `REPULL_DAILY_*`, `COMPUTE_*`, `VECTORIZE_VISIBILITY_FILTER`), anything about `nm000103` to `nm000107` or `nm099998`, `backend/src/middleware/rateLimit.ts`, or `backend/src/services/manifest.ts` (another loop owns those two files now).
+- Stop and report on any stop condition, or when the card seems wrong.
+- No computer use, no visible GUI runs, no secrets read or printed.
+- The final message is the report, in the card's schema (at most 25 lines).
