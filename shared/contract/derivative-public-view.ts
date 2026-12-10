@@ -11,7 +11,13 @@
  * thread count or pin the run used.
  * A value computed only from the data and the recipe's constants is not one, even when it is in
  * mebibytes.
- * The public face never carries a runner fact; administrators read the full records.
+ * The device facts are not runner facts either, and stay public (the owner keeps the device kind):
+ * they say which kind of device ran a step and why, not the runner's identity or capacity.
+ * They are `device`, `device_requested`, `device_reason`, `fallback`, `devices` (the products per
+ * device kind), the `event` of each `fallbacks` entry, the `use_gpu` step parameter, and the
+ * recordings table's `device`, `device_reason` and `fallback` columns.
+ * From the signals release on, the public face never carries a runner fact (`GRANDFATHERED_RECIPES`
+ * excepted); administrators read the full records.
  *
  * NOTHING IS REDACTED. A plan hash and the records' content digests cover the record, so a public
  * copy with a fact removed either keeps a digest that a dictionary search over the few possible
@@ -77,7 +83,10 @@ export const RUNNER_FACT_KEYS = Object.freeze([
  * is the object that holds them): `parallel.width`, the width plan's width, chosen from the runner's
  * memory.
  * The plan's other members are not runner facts (`requested`, a dispatch setting; `k` and
- * `context_mib`, recipe constants; `r_bound` and `r_mib`, computed from the data and the constants).
+ * `context_mib`, recipe constants; `r_bound` and `r_mib`, computed from the data and the constants),
+ * and neither are the device facts (`device`, `device_requested`, `device_reason`, `fallback`,
+ * `devices`, `fallbacks[].event`, `use_gpu`, and the table columns `device`, `device_reason` and
+ * `fallback`): the kind of device and why, which the module's docblock keeps public.
  */
 export const RUNNER_FACT_PARENTED: readonly {
   readonly parent: string;
@@ -108,10 +117,44 @@ function decodeUtf8(bytes: Uint8Array): string | null {
 }
 
 /**
+ * Whether any object of a JSON text that `JSON.parse` accepted repeats a member name: a tokenizer
+ * that tracks the member names of each open object (strings that stand where a key does).
+ */
+function repeatsMemberName(text: string): boolean {
+  const frames: { names: Set<string> | null; key: boolean }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let end = i + 1;
+      while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      const top = frames[frames.length - 1];
+      if (top?.names && top.key) {
+        const name = JSON.parse(text.slice(i, end + 1)) as string;
+        if (top.names.has(name)) return true;
+        top.names.add(name);
+        top.key = false;
+      }
+      i = end;
+    } else if (c === "{") frames.push({ names: new Set(), key: true });
+    else if (c === "[") frames.push({ names: null, key: false });
+    else if (c === "}" || c === "]") frames.pop();
+    else if (c === ",") {
+      const top = frames[frames.length - 1];
+      if (top?.names) top.key = true;
+    }
+  }
+  return false;
+}
+
+/**
  * The runner facts a product file holds: for a `.json` file every listed member at any depth (and a
  * parented one under its parent), with its JSON Pointer, in document order; for a `.tsv` file every
  * listed column of its header; for a file it cannot decode or parse, one `unreadable` problem; for any
  * other file, none.
+ * A JSON object that repeats a member name is `unreadable` (`JSON.parse` keeps the last copy, so an
+ * earlier one could hide a fact); a TSV header loses one leading byte order mark, and a quoted header
+ * field is `unreadable` (a product's tables are never quoted, so the name read would not be the
+ * column's).
  * It parses; it never scans text with a pattern.
  */
 export function runnerFactProblems(path: string, bytes: Uint8Array): RunnerFactProblem[] {
@@ -120,9 +163,14 @@ export function runnerFactProblems(path: string, bytes: Uint8Array): RunnerFactP
   const text = decodeUtf8(bytes);
   if (text === null) return [{ kind: "unreadable", reason: "not UTF-8" }];
   if (!json) {
-    const header = text.split("\n", 1)[0].replace(/\r$/, "");
+    const header = (text.startsWith("\uFEFF") ? text.slice(1) : text)
+      .split("\n", 1)[0]
+      .replace(/\r$/, "")
+      .split("\t");
+    if (header.some((column) => column.startsWith('"'))) {
+      return [{ kind: "unreadable", reason: "quoted header" }];
+    }
     return header
-      .split("\t")
       .filter((column) => RUNNER_FACT_COLUMNS.includes(column))
       .map((column) => ({ kind: "column", column }));
   }
@@ -132,6 +180,7 @@ export function runnerFactProblems(path: string, bytes: Uint8Array): RunnerFactP
   } catch {
     return [{ kind: "unreadable", reason: "not JSON" }];
   }
+  if (repeatsMemberName(text)) return [{ kind: "unreadable", reason: "duplicate key" }];
   const problems: RunnerFactProblem[] = [];
   // an explicit stack, so a deeply nested file cannot exhaust the call stack; a member is reported
   // when it is visited, so the problems come in document order
@@ -156,7 +205,8 @@ export function runnerFactProblems(path: string, bytes: Uint8Array): RunnerFactP
         });
       }
     }
-    stack.push(...next.reverse());
+    // one push per visit: a spread of a million arguments would overflow the call stack
+    for (let i = next.length - 1; i >= 0; i--) stack.push(next[i]);
   }
   return problems;
 }
