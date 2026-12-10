@@ -265,6 +265,14 @@ export const DERIVATIVE_DESCRIPTION_FILE = "derivative.json";
 /** The first field of the description, so a reader knows which definition it is. */
 export const DERIVATIVE_DESCRIPTION_FORMAT = "nemar.derivative.v1";
 
+/**
+ * The most of `derivative.json` an administrator's read takes. The description is the store's own file and lists
+ * every file of the derivative (about 200 bytes each), so this is the table read's own bound
+ * (`TABLE_READ_MAX_BYTES`, 32 MiB, well over 100,000 files): a bound against a runaway file, not a size. A larger
+ * one answers the row with no description, logged.
+ */
+export const DERIVATIVE_DESCRIPTION_READ_MAX_BYTES = TABLE_READ_MAX_BYTES;
+
 /** The audit actions of this store: shape and counts only, never a path. */
 export const DERIVATIVE_PROMOTE_AUDIT_ACTION = "compute.derivative.promoted";
 export const DERIVATIVE_SYNC_AUDIT_ACTION = "compute.derivatives.sync";
@@ -2017,13 +2025,15 @@ export async function getDerivativeView(
   let description: unknown = null;
   if (row.state === "stored") {
     try {
-      // Read whole, as it always was: the description is the store's own file, written by `copyRow`.
       const read = await readStoreObject(
         env,
         derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, NO_PRIVATE_FULL),
-        Number.MAX_SAFE_INTEGER,
+        DERIVATIVE_DESCRIPTION_READ_MAX_BYTES,
       );
       if (read.kind === "ok") description = JSON.parse(new TextDecoder().decode(read.bytes));
+      if (read.kind === "too_large") {
+        console.error(`[compute-derivatives] description_too_large key=${row.key.slice(0, 12)}`);
+      }
     } catch (err) {
       // The row is still answered; the description is null, and why is logged (the error's name, never a key).
       console.error(
