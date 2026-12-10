@@ -98,7 +98,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q1 | A1 | #1734 in the ADR 0004 amendment: how long are D1 backup snapshots kept, and are the retired password hashes scrubbed from history? | Scrub hashes once, keep every snapshot indefinitely (Recommended) / Scrub once, thin to daily for 1 year then monthly / No scrub, wording only | none | 2026-12-07T17:00 | open |  |
 | Q2 | A1 | One daily export makes a side-by-side restore copy up to 24 h old (was 6 h); Time Travel only restores in place. Accept? | Accept, with a documented restore-export-undo emergency procedure (Recommended) / Export twice a day / Keep 6-hourly exports | none | 2026-12-07T17:00 | open |  |
 | QB1 | B4 | See #2804 (QB1) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
-| QB2 | B4 | See #2804 (QB2) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
+| QB2 | B4 | See #2804 (QB2) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) nemarOrg App (Recommended) (owner, 2026-12-07T23:15-08:00) |
 | QB3 | B4 | See #2804 (QB3) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
 | QB5 | B4 | See #2804 (QB5) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
 | QB6 | B4 | See #2804 (QB6) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
