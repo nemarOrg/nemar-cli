@@ -1903,12 +1903,12 @@ export async function listDerivativeCarveOutCandidates(db: D1Database): Promise<
 
 /**
  * After a write of `written` bytes whose policy carries the closed derivative
- * entry: log it with {@link POLICY_DERIVATIVES_CLOSED_TAG} every time, and,
- * with an env, mail the admins at most once a day (`derivatives_closed`, under
+ * entry: log it with {@link POLICY_DERIVATIVES_CLOSED_TAG} every time, and
+ * mail the admins at most once a day (`derivatives_closed`, under
  * `storage_alerts`). Never throws.
  */
 async function reportDerivativesClosed(
-  env: Bindings | undefined,
+  env: Bindings,
   bucket: string,
   written: number,
   exactBytes: number,
@@ -1918,23 +1918,20 @@ async function reportDerivativesClosed(
       `${exactBytes} of ${MAX_BUCKET_POLICY_BYTES} bytes, so every derivative folder is kept private by one ` +
       `closed entry (${written} bytes written) until a write fits (ADR 0145)`,
   );
-  if (env) {
-    await notifyStoragePolicyAlert(env, {
-      condition: "derivatives_closed",
-      bytes: written,
-      exactBytes,
-      capBytes: MAX_BUCKET_POLICY_BYTES,
-    });
-  }
+  await notifyStoragePolicyAlert(env, {
+    condition: "derivatives_closed",
+    bytes: written,
+    exactBytes,
+    capBytes: MAX_BUCKET_POLICY_BYTES,
+  });
 }
 
 /** The size `policy` would have with every exact derivative entry in place of the closed one. */
 function exactBytesOf(
   policy: BucketPolicy,
   bucket: string,
-  derivativeIds: readonly string[] | undefined,
+  derivativeIds: readonly string[],
 ): number {
-  if (derivativeIds === undefined) return policyByteSize(policy);
   return policyByteSize(withExactDerivativeCarveOuts(policy, bucket, derivativeIds));
 }
 
@@ -1947,26 +1944,26 @@ function exactBytesOf(
  * leak-sensitive (a dropped carve-out makes objects publicly readable), so we
  * re-read and retry until the policy reflects the intended state.
  *
- * With `env`, the derivative entries are rebuilt from D1 in the same write
+ * The derivative entries are rebuilt from D1 in the same write
  * (`listDerivativeCarveOutCandidates`), so a dataset made public whose tier
  * is `noderiv` or `unknown` keeps its derivative folder private from the first
  * moment it is public, and the write is checked for that too. When the exact
  * entries do not fit, the closed entry is written in their place and the
- * admins are told (ADR 0145, amendment of 2026-12-10). Without `env` the
- * policy's own derivative entries are kept as they are.
+ * admins are told (ADR 0145, amendment of 2026-12-10). `env` is required, so
+ * no caller can skip the D1 rebuild.
  */
 async function transitionDatasetVisibility(
   options: PresignedUrlOptions,
   datasetId: string,
   makePrivate: boolean,
-  env?: Bindings,
+  env: Bindings,
 ): Promise<number | null> {
   if (!isValidDatasetId(datasetId)) {
     throw new Error(`Invalid dataset ID for bucket policy: "${datasetId}"`);
   }
   const { bucket } = options;
-  const derivativeIds = env ? await listDerivativeCarveOutCandidates(env.DB) : undefined;
-  const keepsDerivativesPrivate = derivativeIds?.includes(datasetId) ?? false;
+  const derivativeIds = await listDerivativeCarveOutCandidates(env.DB);
+  const keepsDerivativesPrivate = derivativeIds.includes(datasetId);
 
   const MAX_ATTEMPTS = 3;
   let lastSeen: boolean | null = null;
@@ -2022,7 +2019,11 @@ async function transitionDatasetVisibility(
 
     // Read-after-write: confirm the carve-out reflects the intended state, and
     // that a dataset made public keeps its derivative folder private when its
-    // tier says so.
+    // tier says so. No test drives the `derivativesHeld` arm: it needs a
+    // second writer to drop this dataset's derivative entry between our PUT
+    // and this GET, and the S3 stand-in serializes requests, so the race
+    // cannot be staged without replacing the policy store with a test double.
+    // The arm only adds a retry, the same one a lost visibility change gets.
     const verifyPolicy = await getBucketPolicy(options);
     lastSeen = isDatasetPrivate(verifyPolicy, bucket, datasetId);
     const derivativesHeld =
@@ -2048,13 +2049,13 @@ async function transitionDatasetVisibility(
  * Used at dataset creation and when reverting a dataset to private. Adds the
  * dataset's prefix to the public-read statement's NotResource list; private
  * objects then remain readable only via the existing IAM identity policies.
- * Every caller in the Worker passes `env`, so the derivative entries are
- * rebuilt from D1 in the same write (ADR 0145, amendment of 2026-12-10).
+ * `env` is required, so the derivative entries are always rebuilt from D1 in
+ * the same write (ADR 0145, amendment of 2026-12-10).
  */
 export async function markDatasetPrivate(
   options: PresignedUrlOptions,
   datasetId: string,
-  env?: Bindings,
+  env: Bindings,
 ): Promise<number | null> {
   // The written policy's size, or null when no write was needed; callers pass
   // it to `notifyIfPolicyNearCap` (storage-policy-alert.ts, #2497).
@@ -2067,15 +2068,29 @@ export async function markDatasetPrivate(
  * Used when publishing / making a repo public. Removes the dataset's prefix
  * from the public-read statement's NotResource list so anonymous GetObject is
  * allowed. Idempotent. Also used by deletion cleanup to drop a stale carve-out.
- * Every caller in the Worker passes `env`: a dataset made public whose tier is
- * `noderiv` or `unknown` gets its derivative entry in the same write.
+ * `env` is required: a dataset made public whose tier is `noderiv` or
+ * `unknown` gets its derivative entry in the same write.
  */
 export async function markDatasetPublic(
   options: PresignedUrlOptions,
   datasetId: string,
-  env?: Bindings,
+  env: Bindings,
 ): Promise<void> {
   await transitionDatasetVisibility(options, datasetId, false, env);
+}
+
+/**
+ * A rewrite of the derivative carve-outs found no bucket policy. It writes
+ * nothing: creating the public-read statement would make a bucket public that
+ * was not, which is never a derivative rewrite's call.
+ */
+export class NoBucketPolicyError extends Error {
+  constructor(readonly bucket: string) {
+    super(
+      `Bucket ${bucket} has no bucket policy, so its derivative carve-outs were not rewritten (a rewrite never creates a policy)`,
+    );
+    this.name = "NoBucketPolicyError";
+  }
 }
 
 /** What a rewrite of the derivative entries would change, or changed. */
@@ -2088,8 +2103,8 @@ export interface DerivativeCarveOutRewrite {
   entries: number;
   /** Whether the policy after the rewrite carries the closed entry instead of exact ones. */
   closed: boolean;
-  /** The live policy's size, or null when the bucket has no policy. */
-  bytesBefore: number | null;
+  /** The live policy's size. */
+  bytesBefore: number;
   /** The size of the policy the rewrite writes (or would write). */
   bytesAfter: number;
   /** Whether the rewritten policy is within `MAX_BUCKET_POLICY_BYTES`. */
@@ -2106,7 +2121,9 @@ export interface DerivativeCarveOutRewrite {
  *
  * When the exact entries do not fit beside the dataset carve-outs, the closed
  * entry is written in their place (logged, and the admins told). Throws
- * `BucketPolicyFullError` (nothing written) only when even that does not fit.
+ * `BucketPolicyFullError` (nothing written) only when even that does not fit,
+ * and `NoBucketPolicyError` (nothing written, dry run or not) when the bucket
+ * has no policy.
  * Writes nothing when the entries are already current, or on a dry run. A
  * write is read back and retried on a lost update, like the transitions.
  */
@@ -2120,6 +2137,9 @@ export async function rewriteDerivativeCarveOuts(
   const MAX_ATTEMPTS = 3;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const current = await getBucketPolicy(options);
+    // Never create a bucket policy from nothing: with no policy the bucket is
+    // not public at all, and a written statement would make it public.
+    if (current === null) throw new NoBucketPolicyError(bucket);
     const next = withDerivativeCarveOuts(current, bucket, derivativeIds);
     const before = listDerivativeCarveOuts(current, bucket);
     const after = listDerivativeCarveOuts(next, bucket);
@@ -2131,7 +2151,7 @@ export async function rewriteDerivativeCarveOuts(
       removed: before.filter((id) => !afterSet.has(id)),
       entries: after.length,
       closed: areDerivativesClosed(next, bucket),
-      bytesBefore: current ? policyByteSize(current) : null,
+      bytesBefore: policyByteSize(current),
       bytesAfter,
       fits: bytesAfter <= MAX_BUCKET_POLICY_BYTES,
       written: false,
@@ -2143,6 +2163,7 @@ export async function rewriteDerivativeCarveOuts(
       throw new BucketPolicyFullError(
         `Bucket policy full: the dataset carve-outs with the closed derivative entry would write ${bytesAfter} of ${MAX_BUCKET_POLICY_BYTES} bytes; free space in the bucket policy first (ADR 0145)`,
         bytesAfter,
+        "derivatives",
       );
     }
     const written = await putBucketPolicy(options, next);

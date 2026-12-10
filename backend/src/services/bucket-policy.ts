@@ -457,9 +457,9 @@ export function derivativeStateKey(policy: BucketPolicy | null, bucket: string):
  * PUBLIC_ACCESS_SID), the statement's opaque entries, and always keeps
  * `staging/` excluded. The derivative entries are rebuilt from
  * `derivativeIds` (the ids of every dataset whose tier keeps its derivatives
- * private, read from D1 by the caller); when it is omitted the policy's own
- * derivative entries are kept, less those of ids now private, and a closed
- * entry stays closed, so a caller without D1 never widens public access.
+ * private, read from D1 by the caller). When it is omitted, the policy keeps
+ * its existing derivative entries (less those of ids now private) and a closed
+ * entry stays closed; a dataset made public without the set gets no entry.
  *
  * The dataset carve-outs come first: when the exact derivative entries would
  * take the policy past the cap, the closed entry replaces them (the caller
@@ -643,16 +643,24 @@ export function hasHeadroomForNewDataset(
 }
 
 /**
+ * What a refused write was doing: a dataset visibility transition (a create,
+ * a publication, a revert), or a rewrite of the derivative carve-outs alone (a
+ * license-tier change, the administrator's rewrite). The alert says which.
+ */
+export type PolicyWriteSource = "dataset" | "derivatives";
+
+/**
  * A policy write refused because the policy it would write is over AWS's cap
  * (#2497, ADR 0145): the dataset carve-outs (with the closed derivative entry,
  * when there are derivative entries) do not fit. Callers with an env pass it
- * to `alertIfPolicyFull` (storage-policy-alert.ts). Re-exported by s3.ts,
- * where the writers throw it.
+ * to `alertIfPolicyFull` (storage-policy-alert.ts), which mails the condition
+ * of its `source`. Re-exported by s3.ts, where the writers throw it.
  */
 export class BucketPolicyFullError extends Error {
   constructor(
     message: string,
     readonly bytes: number,
+    readonly source: PolicyWriteSource = "dataset",
   ) {
     super(message);
     this.name = "BucketPolicyFullError";
