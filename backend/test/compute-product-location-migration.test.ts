@@ -5,8 +5,12 @@
  * What is pinned: every derivative row that exists when the migration lands gets `location = 'd/' || key || '/'`,
  * whatever its state and class (a published row included: the column is not one its trigger guards), and keeps
  * every other column; every stamp gets `product_signed_until` and `product_swept_at` NULL and keeps the rest;
- * `compute_jobs` has exactly the columns it had; and the file adds three columns and one UPDATE, with no CHECK, no
- * index, no table and no trigger.
+ * `compute_jobs` has exactly the columns it had; and the file adds three columns, one UPDATE and one trigger, with no
+ * CHECK, no index and no table.
+ *
+ * THE DEPLOY WINDOW. The file lands before the new Worker, and an older Worker's insert names no `location`. The
+ * trigger `compute_derivatives_legacy_location` gives such a row `d/<key>/` unless its stamp's product went direct
+ * (`product_signed_until` set), where it stays NULL, and never touches an explicit location.
  */
 
 import { Database } from "bun:sqlite";
@@ -159,7 +163,7 @@ const code = SQL.split("\n")
   .join("\n");
 
 describe("the file", () => {
-  test("three columns, nullable, and one UPDATE of the new column: no CHECK, index, table, trigger or compute_jobs", () => {
+  test("three columns, nullable, one UPDATE of the new column and one trigger: no CHECK, index, table or compute_jobs", () => {
     expect(
       [...code.matchAll(/ALTER TABLE (\w+) ADD COLUMN (\w+) TEXT;/g)].map((m) => [m[1], m[2]]),
     ).toEqual([
@@ -167,10 +171,23 @@ describe("the file", () => {
       ["compute_pipeline_stamps", "product_swept_at"],
       ["compute_derivatives", "location"],
     ]);
-    expect([...code.matchAll(/\bUPDATE\b[^;]*;/gi)].map((m) => m[0])).toEqual([
+    const trigger = code.slice(code.indexOf("CREATE TRIGGER"));
+    const before = code.slice(0, code.indexOf("CREATE TRIGGER"));
+    expect([...before.matchAll(/\bUPDATE\b[^;]*;/gi)].map((m) => m[0])).toEqual([
       "UPDATE compute_derivatives SET location = 'd/' || key || '/';",
     ]);
-    expect(code).not.toMatch(/\b(CHECK|CREATE|DROP|DELETE|INSERT|RENAME|DEFAULT|NOT NULL)\b/i);
+    expect([...code.matchAll(/CREATE TRIGGER (\w+)/g)].map((m) => m[1])).toEqual([
+      "compute_derivatives_legacy_location",
+    ]);
+    // The trigger writes the new column only, and only for the row just inserted.
+    expect(trigger).toContain("AFTER INSERT ON compute_derivatives");
+    expect(
+      [...trigger.matchAll(/\bSET\b([^;]*?)\bWHERE\b/g)].map((m) => (m[1] as string).trim()),
+    ).toEqual(["location = 'd/' || NEW.key || '/'"]);
+    expect(code).not.toMatch(
+      /\b(CHECK|CREATE (TABLE|INDEX)|DROP|DELETE|INSERT INTO|RENAME|DEFAULT)\b/i,
+    );
+    expect(before).not.toMatch(/\bNOT NULL\b/i);
     expect(code).not.toMatch(/compute_jobs/);
   });
 });
@@ -246,11 +263,49 @@ describe("migration 0196 over rows that exist", () => {
         await e.all<Row>("SELECT * FROM pragma_table_info('compute_jobs') ORDER BY cid"),
       ).toEqual(jobsWere);
 
-      // A row made after it has no location until a statement writes one: null is the direct layout.
+      // The deploy window. An older Worker's insert names no location; its stamp's product did not go direct (a
+      // stamp with no product_signed_until, and a stamp id with no row): the trigger gives it d/<key>/.
+      const locationOf = async (stampId: number) =>
+        (
+          await e.all<{ location: string | null }>(
+            "SELECT location FROM compute_derivatives WHERE stamp_id = ?1",
+            stampId,
+          )
+        ).map((r) => r.location);
+      expect(await insert(e, "compute_pipeline_stamps", stamp(5, { id: 5 }))).toBeNull();
       expect(await insert(e, "compute_derivatives", derivative(5))).toBeNull();
+      expect([e.name, await locationOf(5)]).toEqual([e.name, [`d/${derivative(5).key}/`]]);
+      expect(await insert(e, "compute_derivatives", derivative(6))).toBeNull();
+      expect([e.name, await locationOf(6)]).toEqual([e.name, [`d/${derivative(6).key}/`]]);
+      // A row stored direct: NULL, and its stamp's product was signed direct. It keeps NULL.
       expect(
-        await e.all<Row>("SELECT location FROM compute_derivatives WHERE stamp_id = 5"),
-      ).toEqual([{ location: null }]);
+        await insert(
+          e,
+          "compute_pipeline_stamps",
+          stamp(7, { id: 7, product_signed_until: "2026-12-11 00:00:00" }),
+        ),
+      ).toBeNull();
+      expect(await insert(e, "compute_derivatives", derivative(7, { location: null }))).toBeNull();
+      expect([e.name, await locationOf(7)]).toEqual([e.name, [null]]);
+      // An explicit location is untouched, whatever the stamp.
+      expect(
+        await insert(e, "compute_derivatives", derivative(8, { location: "d/elsewhere/" })),
+      ).toBeNull();
+      expect([e.name, await locationOf(8)]).toEqual([e.name, ["d/elsewhere/"]]);
+      expect(await insert(e, "compute_pipeline_stamps", stamp(9, { id: 9 }))).toBeNull();
+      expect(
+        await e.run(
+          "UPDATE compute_pipeline_stamps SET product_signed_until = '2026-12-11 00:00:00' WHERE id = 9",
+        ),
+      ).toBeNull();
+      expect(
+        await insert(
+          e,
+          "compute_derivatives",
+          derivative(9, { location: `d/${derivative(9).key}/` }),
+        ),
+      ).toBeNull();
+      expect([e.name, await locationOf(9)]).toEqual([e.name, [`d/${derivative(9).key}/`]]);
       // A published row takes a location change: no trigger guards the column.
       expect(
         await e.run("UPDATE compute_derivatives SET location = NULL WHERE stamp_id = 4"),
