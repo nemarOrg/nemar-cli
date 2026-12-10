@@ -43,6 +43,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:15-08:00 | A loading release counts as in progress for the empty alert only while lastError is null, updatedAt within 48 h and startedAt within 72 h | mesh-mirror-manager | round 2 showed each failed step refreshes updated_at, so a stuck load hid the empty alert for 35 days |
 | 2026-12-03T20:33-08:00 | Wrangler comment block granted for the seam fix; #2807 waits for the owner's trigram probe or acceptance; re-enrichment out of scope (#2812) | owner | program lead via coordinator |
 | 2026-12-03T20:42-08:00 | Remote D1 supports the trigram tokenizer (probe 2026-12-04); 0180 stands; #2812 approved by the owner for a later milestone | owner | program lead relay |
+| 2026-12-03T20:46-08:00 | Safety hold lifted: abd552d is this manager's own id; resume F2, merge on a completed successful Tests run, report #2807 reviewed and green; after the lead merges, close #2730 and #2732-#2736 and remove worktrees | owner | program lead, 2026-12-04 |
 
 ## Log
 

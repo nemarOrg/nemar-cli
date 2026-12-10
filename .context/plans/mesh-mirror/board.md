@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mesh-mirror-manager |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T20:24-08:00 |
-| Next tick | 2026-12-03T20:54-08:00 |
+| Last tick | 2026-12-03T20:46-08:00 |
+| Next tick | 2026-12-03T21:16-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:07-08:00 |
 
