@@ -17,7 +17,9 @@
  *    delivery-event consumer (`email-events.ts`, `handleEmailEventBatch`) retries, gives up on, or
  *    acknowledges after an error, written by `recordQueueMessageFailure`: one point per message, status
  *    500, kind `queue`, blob3 the batch's queue name, a `queue-*` reason. It is written after the
- *    message's ack or retry is decided and never changes it.
+ *    message's ack or retry is decided and never changes it;
+ *  - a purge of a dataset's cached public gate answer that failed (ADR 0173), written by
+ *    `purgePublicGate` (`services/public-gate.ts`): one point, status 500, reason `gate-purge-failed`.
  *
  * POINT LAYOUT. A contract with whoever reads the dataset; change it only together with them.
  *
@@ -80,6 +82,11 @@
  *   full-list-refused  that list cannot be built from the version's manifest: its keys do not strictly
  *                      ascend, an entry is unusable, the document is not valid JSON, or it has no usable
  *                      file list; answered 500; counted under the response cap
+ *   gate-purge-failed  a write took a dataset away from public and the purge of its cached public gate
+ *                      answer (ADR 0173, `services/public-gate.ts`) failed every attempt, or is not
+ *                      configured where a Cache API exists; written by `purgePublicGate` itself, not from
+ *                      a response: kind `api`, method empty, blob3 `gate-purge:<cause>` (`private`,
+ *                      `delete` or `e2e-reset`), status 500; counted under the response cap
  *   maintenance        the maintenance mode refused the request (`respond503`)
  *   d1-export          D1 refused a statement while a long-running export held it, and the request's
  *                      failure became a 503 (`lib/d1-guard.ts`, "A transient backend condition answers
@@ -176,6 +183,7 @@ export type ErrorReason =
   | "full-list-store-failed"
   | "full-list-store-refused"
   | "full-list-refused"
+  | "gate-purge-failed"
   | "maintenance"
   | D1UnavailableReason
   | QueueMessageFailureReason
@@ -225,6 +233,7 @@ const FIXED_REASONS: ReadonlySet<string> = new Set<ErrorReason>([
   "full-list-store-failed",
   "full-list-store-refused",
   "full-list-refused",
+  "gate-purge-failed",
   "maintenance",
   "d1-export",
   "d1-reset",

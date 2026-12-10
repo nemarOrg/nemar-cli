@@ -1,0 +1,306 @@
+/**
+ * The data plane's visibility gate, cached for a public answer only, and purged when a dataset
+ * stops being public (ADR 0173, #2975).
+ *
+ * Every data-plane request asks D1 whether its dataset is public. Parallel downloaders turned that one
+ * statement per file into D1 overload (#2975), so a PUBLIC answer is kept in the Workers Cache API of
+ * each data center, under one synthetic key per dataset on the data host, for
+ * {@link PUBLIC_GATE_TTL_SECONDS}. Nothing else is cached: a private, missing or invalid answer reads
+ * D1 on every request, exactly as before.
+ *
+ * The cached entry holds only what the gate answers (the dataset id and the word `public`). The
+ * archive columns the dataset root shows are not in it: that route keeps its own uncached read, so an
+ * archive write never needs a purge.
+ *
+ * Every write that takes a dataset away from public calls {@link purgePublicGate} after its D1 write.
+ * The purge goes through Cloudflare's purge-by-URL API (global within seconds), is retried
+ * {@link GATE_PURGE_ATTEMPTS} times, and a purge that still fails is returned as `failed`, logged with a
+ * fixed word and written to the unsampled error record (`nemar_api_errors`, reason
+ * `gate-purge-failed`), so it is never reported as success. The TTL is only the backstop for a purge
+ * that was lost. `backend/test/public-gate-write-paths.test.ts` pins the list of those writes.
+ *
+ * `latest` is resolved through a second, short-lived entry ({@link LATEST_ALIAS_TTL_SECONDS}) on the
+ * file path only, so a new publication is visible there within a minute; a pinned version reads no D1
+ * at all and needs no entry.
+ */
+
+import { recordFailure } from "../middleware/server-errors.js";
+import type { Bindings } from "../types/bindings.js";
+import { purgeCacheUrls } from "./cloudflare.js";
+import { type ResolvedVersion, VERSION_TAG_RE, resolveVersion } from "./data-router.js";
+import { isValidDatasetId } from "./datasetId.js";
+
+/** How long a public gate answer is kept: 7 days (owner, 2026-12-10). Only the backstop for a lost purge. */
+export const PUBLIC_GATE_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** How long a dataset's `latest` alias is kept on the file path: a new publication shows within a minute. */
+export const LATEST_ALIAS_TTL_SECONDS = 60;
+
+/** How many times one gate purge is tried before it is reported as failed. */
+export const GATE_PURGE_ATTEMPTS = 3;
+
+/** The wait before the second attempt; it doubles before each later one. */
+export const GATE_PURGE_BACKOFF_MS = 250;
+
+/** The one statement the gate runs on a miss. */
+export const PUBLIC_GATE_SQL = "SELECT visibility FROM datasets WHERE dataset_id = ?";
+
+type GateCache = Pick<Cache, "match" | "put">;
+
+/**
+ * The Workers Cache API where there is one. `bun test` has none unless a test installs one on
+ * `globalThis.caches`, the seam the data-route and rate-limiter suites use.
+ */
+function gateCache(): GateCache | null {
+  const storage = (globalThis as { caches?: { default?: GateCache } }).caches;
+  return storage?.default ?? null;
+}
+
+/**
+ * The data host's origin. Fixed from `DATA_HOSTNAME`, never from the request, so a request to
+ * data.nemar.org and one to the api host's `/data` mount share one entry, and one URL purges it.
+ */
+function gateOrigin(env: Pick<Bindings, "DATA_HOSTNAME">): string {
+  return `https://${(env.DATA_HOSTNAME || "data.nemar.org").toLowerCase()}`;
+}
+
+/**
+ * The dataset's gate key. `__nemar-internal` fails the data routes' dataset-id check with a 404, so no
+ * request can be answered with the cached body; it is read only through `cache.match`.
+ */
+export function publicGateKey(env: Pick<Bindings, "DATA_HOSTNAME">, datasetId: string): string {
+  return `${gateOrigin(env)}/__nemar-internal/public-gate/v1/${encodeURIComponent(datasetId)}`;
+}
+
+/** The dataset's `latest` alias key, on the same unserved path. */
+export function latestAliasKey(env: Pick<Bindings, "DATA_HOSTNAME">, datasetId: string): string {
+  return `${gateOrigin(env)}/__nemar-internal/latest-alias/v1/${encodeURIComponent(datasetId)}`;
+}
+
+/** What the gate answers for a public dataset: its id, and nothing the gate did not decide. */
+export interface PublicGate {
+  dataset_id: string;
+}
+
+/** Hands work to `executionCtx.waitUntil`, so it can outlive the response. */
+export type GateDefer = (work: Promise<unknown>) => void;
+
+/**
+ * How long the gate waits on the cache before it reads D1 instead (a `match`), or answers without
+ * waiting for the write to finish (a `put` with no execution context to hand it to).
+ */
+export const GATE_CACHE_STALL_MS = 1000;
+
+/** `work`, or `fallback` once {@link GATE_CACHE_STALL_MS} has passed; never rejects. */
+function bounded<T>(work: Promise<T>, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), GATE_CACHE_STALL_MS);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+async function matchJson(cache: GateCache, key: string): Promise<Record<string, unknown> | null> {
+  // An unreadable, failing or stalled entry is a miss: the gate falls through to D1, never toward
+  // serving.
+  return bounded(
+    (async () => {
+      const hit = await cache.match(new Request(key, { method: "GET" }));
+      if (!hit) return null;
+      const body: unknown = await hit.json();
+      return body !== null && typeof body === "object" ? (body as Record<string, unknown>) : null;
+    })(),
+    null,
+  );
+}
+
+/**
+ * Started before the response is sent: a request that read `public` just before a flip issues its
+ * write at once, well before the flip's purge, which follows the D1 write by at least the purge API's
+ * round trip. The write is handed to `defer` when there is one, as the data plane's other cache writes
+ * are, and otherwise waited for, within {@link GATE_CACHE_STALL_MS}. A failed write only costs the next
+ * request a D1 read.
+ */
+async function putJson(
+  cache: GateCache,
+  key: string,
+  body: unknown,
+  ttlSeconds: number,
+  defer: GateDefer | undefined,
+): Promise<void> {
+  let put: Promise<void>;
+  try {
+    put = cache
+      .put(
+        new Request(key, { method: "GET" }),
+        new Response(JSON.stringify(body), {
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": `public, max-age=${ttlSeconds}`,
+          },
+        }),
+      )
+      .catch(() => {});
+  } catch {
+    return;
+  }
+  if (defer) {
+    defer(put);
+    return;
+  }
+  await bounded(put, undefined);
+}
+
+/**
+ * The data plane's visibility gate: the dataset when it is public, else null. Every reject reason
+ * collapses to the same null, so the route cannot leak whether a private dataset exists.
+ */
+export async function loadPublicGate(
+  env: Pick<Bindings, "DB" | "DATA_HOSTNAME">,
+  datasetId: string,
+  defer?: GateDefer,
+): Promise<PublicGate | null> {
+  if (!isValidDatasetId(datasetId)) return null;
+  const cache = gateCache();
+  const key = publicGateKey(env, datasetId);
+  if (cache) {
+    const hit = await matchJson(cache, key);
+    if (hit && hit.dataset_id === datasetId && hit.visibility === "public") {
+      return { dataset_id: datasetId };
+    }
+  }
+  const row = await env.DB.prepare(PUBLIC_GATE_SQL).bind(datasetId).first<{ visibility: string }>();
+  if (!row || row.visibility !== "public") return null;
+  if (cache) {
+    await putJson(
+      cache,
+      key,
+      { dataset_id: datasetId, visibility: "public" },
+      PUBLIC_GATE_TTL_SECONDS,
+      defer,
+    );
+  }
+  return { dataset_id: datasetId };
+}
+
+/**
+ * `resolveVersion` for the file path, with `latest` kept for {@link LATEST_ALIAS_TTL_SECONDS}. A pinned
+ * version is a shape check that reads no D1, so it goes straight through. Only a resolved alias is
+ * kept: a dataset with no published version asks D1 again on its next request.
+ */
+export async function resolveVersionCached(
+  env: Pick<Bindings, "DB" | "DATA_HOSTNAME">,
+  datasetId: string,
+  versionParam: string,
+  defer?: GateDefer,
+): Promise<ResolvedVersion> {
+  if (versionParam !== "latest") return resolveVersion(env.DB, datasetId, versionParam);
+  const cache = gateCache();
+  const key = latestAliasKey(env, datasetId);
+  if (cache) {
+    const hit = await matchJson(cache, key);
+    if (hit && typeof hit.version === "string" && VERSION_TAG_RE.test(hit.version)) {
+      return { ok: true, version: hit.version };
+    }
+  }
+  const resolved = await resolveVersion(env.DB, datasetId, "latest");
+  if (resolved.ok && cache) {
+    await putJson(cache, key, { version: resolved.version }, LATEST_ALIAS_TTL_SECONDS, defer);
+  }
+  return resolved;
+}
+
+/** Which write asked for the purge; a fixed word, written to the log line and the error record. */
+export type GatePurgeCause = "private" | "delete" | "e2e-reset";
+
+export type GatePurgeOutcome =
+  /** Cloudflare accepted the purge of the dataset's gate key. */
+  | { status: "purged"; attempts: number }
+  /**
+   * Nothing could hold the key: this Worker has no Cache API (`bun test`, a workers.dev preview), or the
+   * dataset was not public before the write, so no public answer was ever stored for it.
+   */
+  | { status: "skipped"; reason: "no-edge-cache" | "not-public" }
+  /** Every attempt failed, or the purge is not configured where a cache exists. Recorded and logged. */
+  | { status: "failed"; attempts: number; error: string; key: string };
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Purge the dataset's public gate key, after the D1 write that took it away from public. Never throws.
+ *
+ * Unconfigured (`CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ZONE_ID` unset) is a failure wherever this Worker
+ * has a Cache API, because the gate may then be cached with nothing to remove it but the TTL; it is a
+ * skip only where there is no cache at all.
+ */
+export async function purgePublicGate(
+  env: Bindings,
+  datasetId: string,
+  cause: GatePurgeCause,
+): Promise<GatePurgeOutcome> {
+  const key = publicGateKey(env, datasetId);
+  let outcome: GatePurgeOutcome;
+  if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ZONE_ID) {
+    outcome = gateCache()
+      ? {
+          status: "failed",
+          attempts: 0,
+          error: "cloudflare purge not configured: CLOUDFLARE_API_TOKEN/CLOUDFLARE_ZONE_ID unset",
+          key,
+        }
+      : { status: "skipped", reason: "no-edge-cache" };
+  } else {
+    let error = "no attempt made";
+    let attempts = 0;
+    outcome = { status: "failed", attempts, error, key };
+    for (let attempt = 1; attempt <= GATE_PURGE_ATTEMPTS; attempt++) {
+      attempts = attempt;
+      try {
+        const result = await purgeCacheUrls(env, [key]);
+        if (result.ok && result.submitted === 1) {
+          outcome = { status: "purged", attempts };
+          break;
+        }
+        error = result.detail ?? `purge accepted ${result.submitted} of 1 URL`;
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+      }
+      outcome = { status: "failed", attempts, error, key };
+      if (attempt < GATE_PURGE_ATTEMPTS) await sleep(GATE_PURGE_BACKOFF_MS * 2 ** (attempt - 1));
+    }
+  }
+  if (outcome.status === "failed") {
+    console.error(
+      `[gate] purge_failed dataset=${datasetId} cause=${cause} attempts=${outcome.attempts}: ${outcome.error}`,
+    );
+    recordFailure(env, {
+      kind: "api",
+      method: "",
+      path: `gate-purge:${cause}`,
+      ray: "",
+      colo: "",
+      datasetId,
+      reason: "gate-purge-failed",
+      status: 500,
+    });
+  }
+  return outcome;
+}
+
+/**
+ * The sentence an operation reports when its purge failed, or undefined when it did not. Says what is
+ * at stake and the way out, so the caller never presents the operation as a clean success.
+ */
+export function gatePurgeError(outcome: GatePurgeOutcome | undefined): string | undefined {
+  if (outcome?.status !== "failed") return undefined;
+  const days = PUBLIC_GATE_TTL_SECONDS / 86_400;
+  return `The data plane's cached public answer was not purged (${outcome.error}); data.nemar.org can keep serving this dataset's files for up to ${days} days. The change itself stands. Purge ${outcome.key} by URL in Cloudflare to end that now.`;
+}
