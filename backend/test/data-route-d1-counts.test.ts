@@ -16,6 +16,7 @@ import { miniflareD1ForFile } from "./helpers/miniflare-d1";
 import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 const DATASET = "nm000132";
+const DATASET_NAME = "A face-perception study named only here";
 const VERSION = "v1.1.1";
 const HOST = "data.localhost";
 const FIRST_FILE = "stimuli/task-N170/cars scrambled/S_back_V1.bmp";
@@ -29,7 +30,7 @@ const db = miniflareD1ForFile({
           `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, is_sandbox)
            VALUES (?, ?, -1, 'active', 'public', 0)`,
         )
-        .bind(DATASET, DATASET),
+        .bind(DATASET, DATASET_NAME),
       d1
         .prepare(
           `INSERT INTO dataset_versions (dataset_id, version, doi, provider, created_at)
@@ -167,6 +168,45 @@ test("a private answer is never cached: every request reads D1 again", async () 
     await setVisibility("public");
   }
 });
+
+test("a warm gate never serves a private row's own text: metadata.json and the page bundle answer 404", async () => {
+  // Warm the gate with a file GET while the dataset is public.
+  expect((await getData()).value.status).toBe(302);
+  expect(cache.store.has(publicGateKey(dataEnv(), DATASET))).toBe(true);
+  // Before the flip both answer: the differential that makes the refusal below mean something.
+  expect((await getPath("metadata.json")).status).toBe(200);
+  expect((await getPath("page-bundle.json")).status).toBe(200);
+  await setVisibility("private");
+  try {
+    // The gate still answers public from its cached entry (the purge has not landed), but the row's
+    // reads ask for a public row (review of #3035), so its name and description are never served.
+    // MUTATION: drop `AND visibility = 'public'` from either read; its request answers 200.
+    const metadata = await getPath("metadata.json");
+    expect(metadata.status).toBe(404);
+    expect(await metadata.text()).not.toContain(DATASET_NAME);
+    const bundle = await getPath("page-bundle.json");
+    expect(bundle.status).toBe(404);
+    expect(await bundle.text()).not.toContain(DATASET_NAME);
+  } finally {
+    await setVisibility("public");
+  }
+});
+
+async function getPath(path: string): Promise<Response> {
+  const request = new Request(`http://${HOST}/${DATASET}/${path}`, {
+    headers: { Accept: "application/json", "CF-Connecting-IP": "192.0.2.1" },
+  });
+  const deferred: Promise<unknown>[] = [];
+  const ctx = {
+    waitUntil(work: Promise<unknown>) {
+      deferred.push(work);
+    },
+    passThroughOnException() {},
+  } as ExecutionContext;
+  const res = await backend.fetch(request, dataEnv(), ctx);
+  await Promise.all(deferred);
+  return res;
+}
 
 test("the next file GET after the gate key is purged refuses a dataset flipped private", async () => {
   expect((await getData()).value.status).toBe(302);

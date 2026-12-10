@@ -105,7 +105,7 @@ import {
   rememberPathAnswer,
   resolvePathRead,
 } from "../services/manifest-source";
-import { buildPageBundle } from "../services/page-bundle";
+import { DatasetNotPublicError, buildPageBundle } from "../services/page-bundle";
 import { loadPublicGate, resolveVersionCached } from "../services/public-gate";
 import {
   type ManifestUnavailable,
@@ -2082,17 +2082,16 @@ async function metadataJsonHandler(
             sampling_frequency, power_line_frequency, eeg_reference,
             placement_scheme, electrode_system, data_papers
      FROM datasets
-     WHERE dataset_id = ?`,
+     WHERE dataset_id = ? AND visibility = 'public'`,
   )
     .bind(datasetId)
     .first<DatasetRowForMetadata & { enrichment_json: string | null }>();
   if (!row) {
-    // The visibility gate just succeeded, so a null here means the row was
-    // deleted (or replaced) between the two reads -- an infra anomaly worth
-    // surfacing so it can be correlated with deletion events / D1 replica
-    // lag, not a normal traffic pattern.
+    // The gate answered public, possibly from its cached answer (ADR 0173), and
+    // the row is now private or gone: a flip or a deletion whose purge has not
+    // landed yet (or was lost). The row's own text is never served for it.
     console.warn(
-      `[data] metadata.json: row disappeared after visibility gate dataset=${datasetId}`,
+      `[data] metadata.json: row not public after a public gate answer dataset=${datasetId}`,
     );
     return notFound("Dataset not found");
   }
@@ -2242,6 +2241,9 @@ async function pageBundleHandler(
   try {
     bundle = await buildPageBundle(env, datasetId, versionParam);
   } catch (err) {
+    // The gate answered public, possibly from its cached answer (ADR 0173), and the row is now
+    // private or gone: refused like any dataset that is not public.
+    if (err instanceof DatasetNotPublicError) return notFound("Dataset not found");
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[data] page-bundle assembly crashed dataset=${datasetId}:`, msg);
     if (isS3ReadRefusal(err))
