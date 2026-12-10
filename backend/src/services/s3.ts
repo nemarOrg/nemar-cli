@@ -2965,3 +2965,23 @@ export async function deleteDerivativeVersions(
     0,
   );
 }
+
+/**
+ * Write one object of a derivative folder with the Worker's own signed request (not an address): the store's
+ * public `derivative.json` (card D2 decision 7). Only a key `derivativeKeyProblem` accepts; a refusal throws.
+ */
+export async function putDerivativeObject(
+  options: PresignedUrlOptions,
+  key: string,
+  body: Uint8Array,
+  contentType: string,
+): Promise<void> {
+  if (derivativeKeyProblem(key) !== null) throw new Error("the key is not a derivative file's key");
+  const signed = await createS3Client(options).sign(
+    `${derivativeOrigin(options)}/${encodeDerivativeKey(key)}`,
+    { method: "PUT", headers: { "Content-Type": contentType }, body },
+  );
+  const res = await fetch(signed);
+  await res.body?.cancel().catch(() => undefined);
+  if (!res.ok) throw new Error(`a derivative PUT answered HTTP ${res.status}`);
+}

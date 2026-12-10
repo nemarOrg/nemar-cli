@@ -3772,7 +3772,7 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
 
   test(`the tick's bounds cost at most ${DERIVATIVE_TICK_SUBREQUEST_CEILING} subrequests and 100 D1 queries by its own count (MUTATION: raise a bound)`, () => {
     expect(derivativeTickWorstCase()).toBeLessThanOrEqual(DERIVATIVE_TICK_SUBREQUEST_CEILING);
-    expect(derivativeTickWorstCase()).toBe(280);
+    expect(derivativeTickWorstCase()).toBe(283);
     expect(derivativeTickWorstCaseD1()).toBeLessThanOrEqual(100);
     expect({
       stamps: DERIVATIVE_TICK_STAMPS,

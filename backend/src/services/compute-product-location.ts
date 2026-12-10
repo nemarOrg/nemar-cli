@@ -34,6 +34,7 @@
  * throws, as an R2 binding throws: each caller already treats a throw as a transient fault.
  */
 
+import { createHash } from "node:crypto";
 import { RECIPE_PRODUCT_OUTPUT_PREFIX } from "../../../shared/compute-recipes.js";
 import { resultsLauncherKey, resultsOutputKey } from "../../../shared/contract/compute-launch.js";
 import { LAUNCHER_FILES } from "../../../shared/contract/compute.js";
@@ -50,7 +51,12 @@ import {
 import type { Bindings } from "../types/bindings.js";
 import { DERIVATIVE_OBJECT_PREFIX } from "./compute-derivative-constants.js";
 import type { ComputeBucket } from "./compute-s3.js";
-import { fetchS3Object, listDerivativeObjects, s3OptionsFromEnv } from "./s3.js";
+import {
+  fetchS3Object,
+  headDerivativeChecksum,
+  listDerivativeObjects,
+  s3OptionsFromEnv,
+} from "./s3.js";
 
 /** The four stores an output or a derivative file can be in (see the header). */
 export type StoreName = "results" | "records" | "legacy" | "public";
@@ -566,4 +572,87 @@ export async function listStoreObjects(
 /** The public bucket's options, or null when its configuration is incomplete (the direct store is then dark). */
 export function publicStoreOptions(env: StoreEnv) {
   return publicOptions(env);
+}
+
+/**
+ * Where a row stored direct keeps a file of its folder in the records bucket, whatever `isPrivate` says of it: the
+ * full `derivative.json` (card D2 decision 7) is there, beside the runner file. A copied row throws.
+ */
+export function derivativeRecordsRef(row: LocatedDerivative, path: string): StoreRef {
+  if (row.location !== null) throw new RangeError("a copied row has no records prefix");
+  return { store: "records", key: `${derivativeRecordsPrefix(locationFieldsOf(row))}${path}` };
+}
+
+/** The public prefix of a row stored direct (`{dataset}/nemar-derivatives/{folder}/`). A copied row throws. */
+export function derivativePublicPrefixOf(row: LocatedDerivative): string {
+  if (row.location !== null) throw new RangeError("a copied row has no public prefix");
+  return derivativePublicPrefix(locationFieldsOf(row));
+}
+
+/** The records prefix of a row stored direct. A copied row throws. */
+export function derivativeRecordsPrefixOf(row: LocatedDerivative): string {
+  if (row.location !== null) throw new RangeError("a copied row has no records prefix");
+  return derivativeRecordsPrefix(locationFieldsOf(row));
+}
+
+/** One object's size and SHA-256 (lowercase hex), `absent`, or `later` when the store cannot be reached. */
+export type StoreHash =
+  | { kind: "ok"; size: number; sha256: string }
+  | { kind: "absent" }
+  | { kind: "later" };
+
+/**
+ * Read one object and hash it as it streams (`node:crypto`'s `createHash`, updated chunk by chunk, card D2
+ * decision 22): never more than a chunk in memory, whatever its size. Through the store's binding, or, for
+ * `public`, a signed GET. A refusal other than an absence throws.
+ */
+export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<StoreHash> {
+  let body: ReadableStream<Uint8Array> | null;
+  if (ref.store === "public") {
+    const options = publicOptions(env);
+    if (options === null) return { kind: "later" };
+    const response = await fetchS3Object(options, ref.key, { method: "GET" });
+    if (response.status === 404) {
+      await release(() => response.body);
+      return { kind: "absent" };
+    }
+    if (!response.ok) {
+      await release(() => response.body);
+      throw new StoreReadError(response.status);
+    }
+    body = response.body;
+  } else {
+    const bucket = storeBucket(env, ref.store);
+    if (bucket === null) return { kind: "later" };
+    const object = await bucket.get(ref.key);
+    if (object === null) return { kind: "absent" };
+    body = object.body;
+  }
+  const hash = createHash("sha256");
+  let size = 0;
+  if (body !== null) {
+    const reader = body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      hash.update(value);
+    }
+  }
+  return { kind: "ok", size, sha256: hash.digest("hex") };
+}
+
+/**
+ * A public object's size and the SHA-256 S3 verified at its upload (a HEAD in checksum mode, card D2 decision
+ * 15), null when it was uploaded without a checksum; `absent`; or `later`. Only a derivative file's key.
+ */
+export async function headPublicChecksum(
+  env: StoreEnv,
+  key: string,
+): Promise<
+  { kind: "ok"; size: number; sha256: string | null } | { kind: "absent" } | { kind: "later" }
+> {
+  const options = publicOptions(env);
+  if (options === null) return { kind: "later" };
+  return headDerivativeChecksum(options, key);
 }

@@ -85,6 +85,12 @@ import {
 } from "../../../shared/contract/compute-launch.js";
 import { LAUNCHER_FILES, ResultManifestSchema } from "../../../shared/contract/compute.js";
 import {
+  isPrivate,
+  publicDescription,
+  publicDescriptionText,
+  runnerFactProblems,
+} from "../../../shared/contract/derivative-public-view.js";
+import {
   CANARY_DAYS,
   DerivativeContractError,
   type DerivativeKeyFields,
@@ -117,16 +123,24 @@ import {
 } from "./compute-pipeline-eligibility.js";
 import { resolveDecidedStored } from "./compute-pipeline-progress.js";
 import {
+  type JobProduct,
   type LocatedDerivative,
-  NO_PRIVATE_FULL,
   type StoreEnv,
   type StoreRef,
   computeBucketOf,
   derivativeFileRef,
+  derivativePublicPrefixOf,
+  derivativeRecordsPrefixOf,
+  derivativeRecordsRef,
+  hashStoreObject,
+  headPublicChecksum,
   headStoreObject,
   jobOutputRef,
   legacyDerivativeLocation,
   legacyDerivativeLocationSql,
+  listStoreObjects,
+  publicStoreOptions,
+  readJobProduct,
   readStoreObject,
   storeBucket,
 } from "./compute-product-location.js";
@@ -140,6 +154,12 @@ import {
 } from "./compute-s3.js";
 import { readDoc, readRecordedSpec } from "./compute-verify.js";
 import { isExactProduction } from "./repull-switches.js";
+import {
+  deleteDerivativeVersions,
+  derivativeKeyProblem,
+  listDerivativeVersions,
+  putDerivativeObject,
+} from "./s3.js";
 
 // --- Words and bounds ---------------------------------------------------------------------------------------
 
@@ -212,15 +232,22 @@ export const DERIVATIVE_TICK_ROWS = 3;
 export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
 
 /**
- * The subrequests of one storing pass at its worst, from its bounds. Each D1 statement or batch, R2 call and
- * server-side copy is one:
- *   the candidate scan, the copying-row scan and the stored-checkpoint scan, 1 each;
- *   a stamp: its specification (1), recordings table (2), record (2) and manifest (2) read, then the insert and
- *     the read of the row that holds its key, and at the dearest (no holder) the dataset read and the skip: 11;
+ * The subrequests of one storing pass at its worst, from its bounds. Each D1 statement or batch, R2 call, S3
+ * request and server-side copy is one:
+ *   the candidate scan, the count of stamps awaiting their addresses (card D2), the copying-row scan and the
+ *     stored-checkpoint scan, 1 each;
+ *   a stamp: its declaration when its product went direct (1, card D2), its specification (1), recordings table
+ *     (2), record (2) and manifest (2) read, then the insert and the read of the row that holds its key, and at
+ *     the dearest (no holder) the dataset read and the skip: 12;
  *   a copying row: its turn and its manifest (3), and its end at the dearest, the description (the record 2, the
  *     version 1, the put 1), the store 1 and a late object dropped (2): 10 (a failure is 4: the statement, and a
- *     listing, a delete and a count of its own key);
- *   an object: the source's head, the copy, the target's head and the count, 4;
+ *     listing, a delete and a count of its own key). A row stored direct (card D2 decision 19) costs no more: its
+ *     turn, its declaration and its manifest (4), and at its end the description (the record 1, the version 1,
+ *     the two puts 2) and the store 1: 9; a runner-fact failure instead deletes its versions in the pass (the
+ *     statement, a version listing, a delete and the listing that finds the folder empty: 4); its two listings
+ *     (two calls per 1,000 objects) are charged to the object budget (`directListingUnits`);
+ *   an object: the source's head, the copy, the target's head and the count, 4 (a direct row's file: its
+ *     checksum HEAD, its read, the count and, for a checked rule, the runner-fact read, at most 4);
  *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 5 each.
  */
 export function derivativeTickWorstCase(
@@ -231,8 +258,8 @@ export function derivativeTickWorstCase(
   },
 ): number {
   return (
-    3 +
-    11 * bounds.stamps +
+    4 +
+    12 * bounds.stamps +
     10 * bounds.rows +
     4 * bounds.objects +
     5 * (bounds.stamps + bounds.rows)
@@ -240,9 +267,10 @@ export function derivativeTickWorstCase(
 }
 
 /**
- * The D1 queries of one storing pass at its worst (a batch is one): the three scans; a stamp's insert, holder
- * read and dataset read and skip (4); a copying row's turn, version read, store and late-object read (4); an
- * object's count (1); a stored checkpoint resolved (5).
+ * The D1 queries of one storing pass at its worst (a batch is one): the four scans (the awaiting count is card
+ * D2's); a stamp's insert, holder read and dataset read and skip (4); a copying row's turn, version read, store
+ * and late-object read (4; a row stored direct, its turn, version read and store or its failure: 3); an object's
+ * count (1); a stored checkpoint resolved (5).
  */
 export function derivativeTickWorstCaseD1(
   bounds: { stamps: number; rows: number; objects: number } = {
@@ -252,7 +280,7 @@ export function derivativeTickWorstCaseD1(
   },
 ): number {
   return (
-    3 + 4 * bounds.stamps + 4 * bounds.rows + bounds.objects + 5 * (bounds.stamps + bounds.rows)
+    4 + 4 * bounds.stamps + 4 * bounds.rows + bounds.objects + 5 * (bounds.stamps + bounds.rows)
   );
 }
 
@@ -334,7 +362,15 @@ export type UnkeyableWord = (typeof UNKEYABLE_WORDS)[number];
 export type SkipWord = UnkeyableWord | "duplicate_key";
 
 /** The words a derivative row says it failed with. */
-export const DERIVATIVE_FAILURE_WORDS = ["copy_mismatch", "source_missing", "copy_failed"] as const;
+export const DERIVATIVE_FAILURE_WORDS = [
+  "copy_mismatch",
+  "source_missing",
+  "copy_failed",
+  // A row stored direct (card D2 decision 7): a file whose listing, size or SHA-256 is not the manifest's, and a
+  // checked version's public file that holds a runner fact.
+  "upload_mismatch",
+  "runner_facts_public",
+] as const;
 
 export type DerivativeFailure = (typeof DERIVATIVE_FAILURE_WORDS)[number];
 
@@ -521,6 +557,8 @@ interface CandidateStamp {
   spec_digest: string;
   /** The parent's key the stamp records (migration 0171), null for a run with no parent. */
   parent_key: string | null;
+  /** Set when the stamp's job had its product signed direct (migration 0196, card D2); null otherwise. */
+  product_signed_until: string | null;
 }
 
 type Keying =
@@ -533,6 +571,8 @@ type Keying =
       bytes: number;
       /** The stores a version 3 run left unread, when there are any: a partial derivative. Null otherwise. */
       unreadStores: number | null;
+      /** Whether the job's product went direct (card D2): its row is inserted with a NULL location. */
+      direct: boolean;
     }
   | { kind: "unkeyable"; word: UnkeyableWord; field?: string }
   | { kind: "later" };
@@ -577,9 +617,12 @@ async function readJson(
   }
 }
 
-/** Where a stamp's or a row's job left an output: the results bucket, as every job today. */
-const outputRef = (jobId: string, path: string): StoreRef =>
-  jobOutputRef({ id: jobId }, null, path, NO_PRIVATE_FULL);
+/**
+ * Where a stamp's or a row's job left an output: the results bucket, or for a direct job (card D2) the public or
+ * records prefix its declaration names (`product`, read once per job with `readJobProduct`).
+ */
+const outputRef = (jobId: string, product: JobProduct | null, path: string): StoreRef =>
+  jobOutputRef({ id: jobId }, product, path, isPrivate);
 
 /** Whether the recordings table has a row with a code a rerun could differ on; null when it cannot be read. */
 function tableHasTransientCode(text: string): boolean | null {
@@ -629,6 +672,9 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
   const recipe = findRecipe(stamp.recipe);
   if (recipe === null) return unkeyable("recipe_unknown");
   try {
+    // 0. Where the job's product is: a stamp signed direct reads its declaration once (card D2 decision 22).
+    const product =
+      stamp.product_signed_until === null ? null : await readJobProduct(stores.env, stamp.job_id);
     // 1. The spec: a subset run would take its full run's key, and the record cannot say it was one.
     const spec = await readRecordedSpec(stores.records, {
       id: stamp.job_id,
@@ -707,7 +753,7 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     const wanted = recipeRequiredOutputs(recipe);
     const table = await readText(
       stores,
-      outputRef(stamp.job_id, wanted.table),
+      outputRef(stamp.job_id, product, wanted.table),
       TABLE_READ_MAX_BYTES,
     );
     if (table.kind !== "ok") return unkeyable("table_unreadable");
@@ -718,7 +764,7 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     // 3. The recipe's own record.
     const recordDoc = await readJson(
       stores,
-      outputRef(stamp.job_id, wanted.record),
+      outputRef(stamp.job_id, product, wanted.record),
       RECORD_READ_MAX_BYTES,
     );
     if (recordDoc.kind !== "ok") return unkeyable("record_unreadable");
@@ -735,7 +781,14 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
         return unkeyable("digest_scheme_unknown");
       }
       // The per-store lists live in their own file, checked against the record before use.
-      const storesFile = await readInputStores(stores.results, recipe, stamp.job_id, zarrBlock);
+      const storesFile = await readInputStores(
+        stores.results,
+        recipe,
+        stamp.job_id,
+        zarrBlock,
+        undefined,
+        { product, stores: stores.env },
+      );
       if (storesFile.kind === "refused") return unkeyable(storesFile.word);
       const v3Block = inputBlockWithStores(zarrBlock, storesFile.lists);
       const refusal = zarrInputV3Refusal(v3Block);
@@ -823,9 +876,9 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     }
 
     // 6. The product: what the manifest lists under `product/`, every name one the bucket can hold.
-    const product = await readProductFiles(stores.results, stamp.job_id);
-    if (product.kind !== "ok") return unkeyable("manifest_unreadable");
-    // Where the row's files will be: the location its insert writes (d/<key>/).
+    const files = await readProductFiles(stores.results, stamp.job_id);
+    if (files.kind !== "ok") return unkeyable("manifest_unreadable");
+    // Where the row's files will be: the location its insert writes (d/<key>/), or a direct job's folder.
     const target = {
       dataset_id: stamp.dataset_id,
       version: stamp.version,
@@ -833,13 +886,15 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
       recipe_version: stamp.recipe_version,
       input: stamp.input,
       job_id: stamp.job_id,
-      location: legacyDerivativeLocation(key),
+      location: product === null ? legacyDerivativeLocation(key) : null,
     };
     let bytes = 0;
-    for (const f of product.files) {
+    for (const f of files.files) {
       if (f.path === DERIVATIVE_DESCRIPTION_FILE) return unkeyable("derivative_name_taken");
-      if (objectKeyProblem(derivativeFileRef(target, f.path, NO_PRIVATE_FULL).key) !== null)
-        return unkeyable("manifest_unreadable");
+      const ref = derivativeFileRef(target, f.path, isPrivate);
+      const problem =
+        ref.store === "public" ? derivativeKeyProblem(ref.key) : objectKeyProblem(ref.key);
+      if (problem !== null) return unkeyable("manifest_unreadable");
       bytes += f.size;
     }
     if (!Number.isSafeInteger(bytes)) return unkeyable("manifest_unreadable");
@@ -848,9 +903,10 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
       fields: checked.fields,
       key,
       imageDigest,
-      objectCount: product.files.length,
+      objectCount: files.files.length,
       bytes,
       unreadStores,
+      direct: product !== null,
     };
   } catch (err) {
     if (err instanceof DerivativeContractError) return unkeyable("key_invalid", err.field);
@@ -886,6 +942,26 @@ export function checkpointMapOf(recipe: string, recipeVersion: string): string |
 // --- Statements ---------------------------------------------------------------------------------------------------
 
 /**
+ * How long after its last address expires a direct job is keyed (card D2 decision 6): an upload that started
+ * under the address may still land in that margin.
+ */
+export const DIRECT_KEYING_MARGIN_MINUTES = 15;
+
+/**
+ * Stamp `alias` has no address that can still write: its product was not signed direct, or the last address it
+ * was handed expired more than {@link DIRECT_KEYING_MARGIN_MINUTES} minutes ago.
+ */
+const ADDRESSES_EXPIRED_SQL = (alias: string): string =>
+  `(${alias}.product_signed_until IS NULL OR ${alias}.product_signed_until <= datetime('now', '-${DIRECT_KEYING_MARGIN_MINUTES} minutes'))`;
+
+/**
+ * The sync's dataset filter (card D2 decision 12): `param` is NULL (every dataset) or a JSON array of ids, and
+ * `alias.dataset_id` must be one of them.
+ */
+const DATASET_FILTER_SQL = (alias: string, param: string): string =>
+  `(${param} IS NULL OR ${alias}.dataset_id IN (SELECT value FROM json_each(${param})))`;
+
+/**
  * The stamps to decide: succeeded, with a finished job, no derivative of their own and no decision in the
  * skip log, not waiting on the cleanup of a failed or expired canary row of their tuple and input digest (whose
  * key a restore would take once its objects are gone, card C2b; such a stamp would only be read and left
@@ -899,9 +975,10 @@ export function checkpointMapOf(recipe: string, recipeVersion: string): string |
 const candidateStampsSql = (
   eligible: string,
 ): string => `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.engine,
-       s.input, s.job_id, s.input_digest, j.spec_digest, s.parent_key
+       s.input, s.job_id, s.input_digest, j.spec_digest, s.parent_key, s.product_signed_until
   FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
  WHERE s.state = 'succeeded' AND j.state = 'finished'
+   AND ${ADDRESSES_EXPIRED_SQL("s")} AND ${DATASET_FILTER_SQL("s", "?2")}
    AND NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)
    AND NOT EXISTS (SELECT 1 FROM compute_derivative_skips k WHERE k.stamp_id = s.id)
    AND NOT EXISTS (SELECT 1 FROM compute_derivatives w
@@ -916,13 +993,25 @@ const candidateStampsSql = (
 export const CANDIDATE_STAMPS_SQL = candidateStampsSql(PIPELINE_ELIGIBLE_SQL);
 
 /**
+ * The finished stamps a scan passes over because their direct addresses have not yet expired with the margin
+ * (`awaiting_addresses`): the candidates' own rule, with that one term turned. `?1` the dataset filter.
+ */
+export const AWAITING_ADDRESSES_SQL = `SELECT COUNT(*) AS n
+  FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
+ WHERE s.state = 'succeeded' AND j.state = 'finished' AND NOT ${ADDRESSES_EXPIRED_SQL("s")}
+   AND ${DATASET_FILTER_SQL("s", "?1")}
+   AND NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)`;
+
+/**
  * Make a derivative's row: `?1` key, `?2` dataset, `?3` version, `?4` recipe, `?5` recipe version, `?6` engine,
  * `?7` input, `?8` profile, `?9` input digest, `?10` image digest, `?11` job, `?12` stamp, `?13` file count,
  * `?14` bytes, `?15` the serving index of a version 2 key (null for a version 1 key), `?16` the recipe version's
  * quality plugins as a JSON array, `?17` its checkpoint map (each null when the registry does not hold that
  * version), `?18` the parent's key the stamp records (null for none) and `?19` how many stores the run left
- * unread (null for none: only a partial version 3 run has any). The row's `location` is d/<key>/, where its
- * files are copied (migration 0196). A second job with the same key adds
+ * unread (null for none: only a partial version 3 run has any) and `?20` 1 for a job whose product went direct
+ * (card D2). The row's `location` is d/<key>/, where its files are copied (migration 0196), or NULL for a direct
+ * job, whose refs are derived from its columns (migration 0196's trigger leaves NULL only for a stamp whose
+ * `product_signed_until` is set, which the outputs route wrote before any address). A second job with the same key adds
  * nothing: the first derivative stands (unless that row has failed or expired, `RESTORE_KEY_SQL`). And nothing is made
  * for a dataset that is gone or no longer eligible (a deletion or an unpublish between the scan and the insert): a derivative of a deleted dataset
  * must not outlive the deletion's dating of its rows.
@@ -932,7 +1021,7 @@ const insertDerivativeSql = (eligible: string): string => `INSERT INTO compute_d
    job_id, stamp_id, object_count, bytes, serving_index, quality_plugins, checkpoint_map, parent_key,
    unread_stores, location)
   SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-         ${legacyDerivativeLocationSql("?1")}
+         CASE WHEN ?20 = 1 THEN NULL ELSE ${legacyDerivativeLocationSql("?1")} END
    WHERE EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = ?2 AND ${eligible})
   ON CONFLICT(key) DO NOTHING`;
 
@@ -948,7 +1037,8 @@ export const INSERT_DERIVATIVE_SQL = insertDerivativeSql(PIPELINE_ELIGIBLE_SQL);
  * 10 rows a pass, oldest row first) lists the prefix empty at a pass a day or more after the row ended: a day at
  * the least, and longer while the cleanup has a backlog or its deletes fail (`RESTORE_WAITING_SQL` says so). `?10` is the stamp the row held when it was read, so two calls cannot both take it. The
  * key, its eight or nine fields and the retention class are unchanged. `?1` key, `?2` job, `?3` stamp, `?4`
- * image digest, `?5` file count, `?6` bytes, `?7` quality plugins, `?8` checkpoint map, `?9` parent key.
+ * image digest, `?5` file count, `?6` bytes, `?7` quality plugins, `?8` checkpoint map, `?9` parent key,
+ * `?11` 1 when the restoring job's product went direct (its `location` NULL, card D2), else d/<key>/.
  */
 /** How long a stamp may wait on a cleanup before the daily pass says so at warning level. */
 export const RESTORE_WAIT_WARN_DAYS = 3;
@@ -972,6 +1062,7 @@ export const RESTORE_WAITING_SQL = `SELECT COUNT(*) AS stamps,
 const restoreKeySql = (eligible: string): string => `UPDATE compute_derivatives
    SET job_id = ?2, stamp_id = ?3, image_digest = ?4, object_count = ?5, bytes = ?6, quality_plugins = ?7,
        checkpoint_map = ?8, parent_key = ?9, state = 'copying', failure = NULL, copied = 0, attempts = 0,
+       location = CASE WHEN ?11 = 1 THEN NULL ELSE ${legacyDerivativeLocationSql("key")} END,
        last_attempt_at = NULL, ended_at = NULL, created_at = datetime('now'), stored_at = NULL,
        superseded_at = NULL, expires_at = NULL
  WHERE key = ?1 AND stamp_id = ?10 AND state IN ('failed', 'expired') AND retention = 'canary'
@@ -1051,10 +1142,11 @@ export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, 
 
 /**
  * Rows still copying that nothing has dated (a dated row is expiring, not copying), the row that was worked
- * on longest ago first (a row never worked on first), so rows take turns. `?1` the most.
+ * on longest ago first (a row never worked on first), so rows take turns. `?1` the most, `?2` the sync's dataset
+ * filter (NULL for every dataset, else a JSON array of ids).
  */
 export const COPYING_ROWS_SQL = `SELECT ${DERIVATIVE_COLUMNS} FROM compute_derivatives
- WHERE state = 'copying' AND expires_at IS NULL
+ WHERE state = 'copying' AND expires_at IS NULL AND ${DATASET_FILTER_SQL("compute_derivatives", "?2")}
  ORDER BY last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1`;
 
 /** A row's turn: when the sync last worked on it. `?1` key. */
@@ -1072,6 +1164,15 @@ export const NOTE_FAILED_TURN_SQL = `UPDATE compute_derivatives SET attempts = a
  */
 export const ADVANCE_COPIED_SQL = `UPDATE compute_derivatives SET copied = copied + 1, attempts = 0
  WHERE key = ?1 AND state = 'copying' AND copied = ?2 AND expires_at IS NULL`;
+
+/**
+ * End a row stored direct `failed` with a word (card D2 decision 7), its count set to 0: `CLEAN_ROWS_SQL` never
+ * selects it (its objects are left to the orphan sweep, card D4) and its key may be stored again by a later run.
+ * `?1` key, `?2` word.
+ */
+export const FAIL_DIRECT_ROW_SQL = `UPDATE compute_derivatives
+   SET state = 'failed', failure = ?2, copied = 0, ended_at = datetime('now')
+ WHERE key = ?1 AND state = 'copying' AND location IS NULL`;
 
 /** End a copying row `failed` with a word; its objects are cleaned afterwards. `?1` key, `?2` word. */
 export const FAIL_ROW_SQL = `UPDATE compute_derivatives
@@ -1228,6 +1329,13 @@ export interface DerivativeSyncCounts {
   later: number;
   /** Stamps or rows whose handling threw (a database fault, say): left as they were. */
   errored: number;
+  /**
+   * Finished stamps of direct jobs not read yet, because an address they were handed may still write (card D2
+   * decision 6: keyed `DIRECT_KEYING_MARGIN_MINUTES` after the last one expires).
+   */
+  awaiting_addresses: number;
+  /** Files of rows stored direct whose size and SHA-256 were verified this call (card D2 decision 7). */
+  verified: number;
 }
 
 export type DerivativeSyncResult =
@@ -1247,6 +1355,8 @@ const emptyCounts = (): DerivativeSyncCounts => ({
   deleted: 0,
   later: 0,
   errored: 0,
+  awaiting_addresses: 0,
+  verified: 0,
 });
 
 interface Budget {
@@ -1286,6 +1396,33 @@ async function deleteSome(
 }
 
 /**
+ * Delete up to the budget's worth of a row stored direct's objects (card D2 decisions 9 and 17): first every
+ * version and delete marker under its public folder (`ListObjectVersions`, then `DeleteObjects` by version id, so
+ * no noncurrent copy is left in the versioned bucket), then, with `records`, the objects under its records
+ * prefix. Says whether none can be left. A store that cannot be reached, or a delete S3 refused, throws.
+ */
+async function deleteDirectSome(
+  stores: Stores,
+  row: LocatedDerivative,
+  budget: Budget,
+  records: boolean,
+): Promise<{ deleted: number; done: boolean }> {
+  const options = publicStoreOptions(stores.env);
+  if (options === null) throw new Error("the public store is not configured");
+  const limit = Math.min(1000, budget.left);
+  if (limit < 1) return { deleted: 0, done: false };
+  const listed = await listDerivativeVersions(options, derivativePublicPrefixOf(row), limit);
+  if (listed.versions.length > 0) {
+    const result = await deleteDerivativeVersions(options, listed.versions);
+    if (result.failed.length > 0) throw new Error("a derivative version delete was refused");
+    budget.left -= listed.versions.length;
+    return { deleted: listed.versions.length, done: false };
+  }
+  if (!records) return { deleted: 0, done: true };
+  return deleteSome(stores.records, derivativeRecordsPrefixOf(row), budget);
+}
+
+/**
  * Delete the objects of failed and expired rows, a bounded number a call, and count each row down. An empty
  * listing sets `copied` to 0 only once a day has passed since the row ended (`settled`): before that the row
  * is listed again by a later sync, because a copy that was in flight when it ended can land after this one.
@@ -1314,7 +1451,8 @@ type CleanRow = LocatedDerivative & { key: string; settled: number };
 /**
  * Delete one batch of a failed or expired row's objects and count the row down (at most three subrequests: the
  * listing, the delete and the count). `settled` as in {@link cleanRows}. The objects are those under the row's
- * location in the derivatives bucket; a row stored direct has none there, and is refused here, loudly.
+ * location in the derivatives bucket; for a row stored direct (card D2 decision 9) they are every version and
+ * delete marker under its public folder (`deleteDirectSome`) and every object under its records prefix.
  */
 async function cleanRow(
   stores: Stores,
@@ -1324,8 +1462,14 @@ async function cleanRow(
   counts: DerivativeSyncCounts,
 ): Promise<void> {
   try {
-    const prefix = derivativeFileRef(row, "", NO_PRIVATE_FULL);
-    const { deleted, done } = await deleteSome(bucketOf(stores, prefix), prefix.key, budget);
+    const { deleted, done } =
+      row.location === null
+        ? await deleteDirectSome(stores, row, budget, true)
+        : await deleteSome(
+            bucketOf(stores, derivativeFileRef(row, "", isPrivate)),
+            row.location,
+            budget,
+          );
     counts.deleted += deleted;
     if (!done) {
       await db
@@ -1395,9 +1539,15 @@ async function keyNewStamps(
   db: D1Database,
   counts: DerivativeSyncCounts,
   limit: number,
+  /** The sync's dataset filter as the statements bind it: NULL, or a JSON array of ids. */
+  datasets: string | null,
 ): Promise<void> {
   const sql = derivativeSql(env);
-  const candidates = (await db.prepare(sql.candidates).bind(limit).all<CandidateStamp>()).results;
+  // A direct job whose addresses may still write is not read at all; it is counted (card D2 decision 6).
+  const waiting = await db.prepare(AWAITING_ADDRESSES_SQL).bind(datasets).first<{ n: number }>();
+  counts.awaiting_addresses = waiting?.n ?? 0;
+  const candidates = (await db.prepare(sql.candidates).bind(limit, datasets).all<CandidateStamp>())
+    .results;
   for (const stamp of candidates) {
     counts.examined++;
     try {
@@ -1435,6 +1585,7 @@ async function keyNewStamps(
             checkpointMapOf(f.recipe, f.recipe_version),
             stamp.parent_key,
             decision.unreadStores,
+            decision.direct ? 1 : 0,
           )
           .run();
       } catch (err) {
@@ -1479,6 +1630,7 @@ async function keyNewStamps(
               checkpointMapOf(f.recipe, f.recipe_version),
               stamp.parent_key,
               held.stamp_id,
+              decision.direct ? 1 : 0,
             ),
           db.prepare(RESTORE_SKIP_OLD_SQL).bind(decision.key, stamp.id, held.stamp_id),
           db.prepare(RESTORE_REPOINT_SQL).bind(decision.key, stamp.id, held.stamp_id),
@@ -1576,19 +1728,25 @@ async function dropLateObject(
   }
 }
 
-/** `derivative.json`: what the derivative is, so it never stands without saying what it was made from. */
+/**
+ * `derivative.json`: what the derivative is, so it never stands without saying what it was made from. It names
+ * where its files are (`location`: the public prefix of a row stored direct, else its `d/<key>/`), the source
+ * dataset's license and tier, and an `Attribution` sentence (card D2 decision 11). `product` is the job's, for a
+ * row stored direct (its record is read from the public bucket).
+ */
 async function describe(
   stores: Stores,
   db: D1Database,
   row: DerivativeRow,
   files: ProductFile[],
+  product: JobProduct | null = null,
 ): Promise<string | null> {
   const recipe = findRecipe(row.recipe);
   if (recipe === null) return null;
   const wanted = recipeRequiredOutputs(recipe);
   const recordDoc = await readJson(
     stores,
-    outputRef(row.job_id, wanted.record),
+    outputRef(row.job_id, product, wanted.record),
     RECORD_READ_MAX_BYTES,
   );
   if (recordDoc.kind !== "ok") return null;
@@ -1600,14 +1758,25 @@ async function describe(
   // The version DOI is read through the repository's one rule (`VERSION_DOI_SQL`, which withholds it from an
   // anonymous dataset: its identifier is reserved and does not resolve), never by hand. The description is
   // an administrator's, but a citation that names an unresolvable identifier would be wrong all the same.
+  // The dataset's name, authors, license and tier come with the version's DOI, in the same read.
   const versionRow = await db
     .prepare(
-      `SELECT ${VERSION_DOI_SQL} FROM dataset_versions dv JOIN datasets d ON d.dataset_id = dv.dataset_id
+      `SELECT ${VERSION_DOI_SQL}, d.name AS dataset_name, d.authors AS authors, d.license AS license,
+              d.license_tier AS license_tier
+         FROM dataset_versions dv JOIN datasets d ON d.dataset_id = dv.dataset_id
         WHERE dv.dataset_id = ?1 AND ${VERSION_TAG_SQL("dv.version")} = ?2
         ORDER BY dv.id ASC LIMIT 1`,
     )
     .bind(row.dataset_id, row.version)
-    .first<{ doi: string | null }>();
+    .first<{
+      doi: string | null;
+      dataset_name: string | null;
+      authors: string | null;
+      license: string | null;
+      license_tier: string | null;
+    }>();
+  const license = typeof versionRow?.license === "string" ? versionRow.license : null;
+  const licenseTier = typeof versionRow?.license_tier === "string" ? versionRow.license_tier : null;
   const doi =
     typeof versionRow?.doi === "string" && /^10\.[0-9]{4,9}\/[!-~]{1,200}$/.test(versionRow.doi)
       ? versionRow.doi
@@ -1626,6 +1795,14 @@ async function describe(
   const citation = `Derived from ${row.dataset_id} version ${row.version}${
     doi === null ? "" : ` (DOI ${doi})`
   } by NEMAR's ${row.recipe} ${row.recipe_version}.`;
+  // Who made the source and under which license, as the catalog stores them (card D2 decision 11).
+  const name =
+    typeof versionRow?.dataset_name === "string" ? versionRow.dataset_name : row.dataset_id;
+  const authors = typeof versionRow?.authors === "string" ? versionRow.authors.trim() : "";
+  const attribution = `${name}${authors === "" ? "" : `, by ${authors}`}, ${row.dataset_id} version ${
+    row.version
+  }${doi === null ? "" : `, DOI ${doi}`}, licensed ${license ?? "under an unknown license"}.`;
+  const location = row.location === null ? derivativePublicPrefixOf(row) : (row.location as string);
   const description: Record<string, unknown> = {
     format: DERIVATIVE_DESCRIPTION_FORMAT,
     key_text: derivativeKeyText(fields),
@@ -1638,10 +1815,14 @@ async function describe(
       job_id: row.job_id,
       process: processBlock,
     },
-    SourceDatasets: [{ id: row.dataset_id, version: row.version, doi }],
+    location,
+    SourceDatasets: [
+      { id: row.dataset_id, version: row.version, doi, license, license_tier: licenseTier },
+    ],
     Profile: row.profile,
     ...(row.profile === "serving" ? { Description: SERVING_PROFILE_SENTENCE } : {}),
     Citation: citation,
+    Attribution: attribution,
     // A partial derivative (ADR 0123, amendment 2026-12-04) says so, and how many stores it lacks; which ones
     // and why are in the recipe's record, `stores_unread_rows`.
     ...(row.unread_stores === null ? {} : { Partial: { unread_stores: row.unread_stores } }),
@@ -1671,8 +1852,8 @@ async function copyRow(
   let attempts = row.attempts;
   while (copied < files.length && budgets.copies.left > 0) {
     const file = files[copied] as ProductFile;
-    const sourceRef = outputRef(row.job_id, file.source);
-    const targetRef = derivativeFileRef(row, file.path, NO_PRIVATE_FULL);
+    const sourceRef = outputRef(row.job_id, null, file.source);
+    const targetRef = derivativeFileRef(row, file.path, isPrivate);
     const sourceBucket = computeBucketOf(sourceRef.store);
     const targetBucket = computeBucketOf(targetRef.store);
     if (sourceBucket === null || targetBucket === null) {
@@ -1729,13 +1910,200 @@ async function copyRow(
   if (copied < files.length) return;
   const text = await describe(stores, db, row, files);
   if (text === null) return failRow(stores, db, row, "source_missing", budgets, counts);
-  const description = derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, NO_PRIVATE_FULL);
+  const description = derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, isPrivate);
   await bucketOf(stores, description).put(description.key, text, {
     httpMetadata: { contentType: "application/json" },
   });
   const stored = await db.prepare(storeSql).bind(row.key).run();
   if ((stored.meta?.changes ?? 0) > 0) counts.stored++;
   else await dropLateObject(stores, db, row, description);
+}
+
+// --- Storing a row whose product went direct (card D2) ---------------------------------------------------------
+
+/** The bytes one pass hashes at most (card D2 decision 7); a larger file is hashed alone, in a pass of its own. */
+export const DIRECT_HASH_BYTES_PER_PASS = 256 * 1024 * 1024;
+
+/** The most a checked row's public `.json` and `.tsv` files are read for the runner-fact check, each and all. */
+export const DIRECT_CHECK_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The copy budget's units a direct row's first turn takes for its two listings: two list calls per 1,000
+ * objects (card D2 decision 19), counted as object units of four subrequests each, so the listing of even the
+ * largest product (100,000 files, 200 calls) stays inside one pass's object budget.
+ */
+export function directListingUnits(objects: number): number {
+  return Math.ceil((2 * Math.max(1, Math.ceil(objects / 1000))) / 4);
+}
+
+const isCheckedText = (path: string): boolean => path.endsWith(".json") || path.endsWith(".tsv");
+
+/** End a row stored direct `failed` (its objects left to the orphan sweep), and say so. */
+async function failDirectRow(
+  db: D1Database,
+  row: DerivativeRow,
+  word: DerivativeFailure,
+  counts: DerivativeSyncCounts,
+): Promise<void> {
+  const ended = await db.prepare(FAIL_DIRECT_ROW_SQL).bind(row.key, word).run();
+  if ((ended.meta?.changes ?? 0) > 0) {
+    counts.failed++;
+    console.warn(
+      `[compute-derivatives] derivative_failed key=${row.key.slice(0, 12)} dataset=${row.dataset_id} word=${word}`,
+    );
+  }
+}
+
+/**
+ * Verify and publish a row whose product went direct (card D2 decision 7), within the budget: no byte is copied.
+ * At its first turn (`copied = 0`) its public folder and records prefix together must list exactly the manifest's
+ * product files at their sizes; then each file, in manifest order from `copied`, has its size and SHA-256 checked
+ * (a public file uploaded with a signed checksum by a HEAD in checksum mode, any other file read and hashed as it
+ * streams), at most `DIRECT_HASH_BYTES_PER_PASS` a pass; then, for a `checked` rule only, no public `.json` or
+ * `.tsv` file may hold a runner fact; then the full `derivative.json` goes to the records prefix and the public one
+ * to the folder, and the row is stored. A difference fails the row `upload_mismatch`, a runner fact
+ * `runner_facts_public` (its public objects deleted, every version, in the same pass), both with `copied = 0` so
+ * the cleanup never selects the row. A store that cannot be reached is `later`.
+ */
+async function storeDirectRow(
+  stores: Stores,
+  db: D1Database,
+  row: DerivativeRow,
+  budgets: Budgets,
+  counts: DerivativeSyncCounts,
+  storeSql: string,
+): Promise<void> {
+  await db.prepare(TOUCH_ROW_SQL).bind(row.key).run();
+  const options = publicStoreOptions(stores.env);
+  if (options === null) {
+    counts.later++;
+    return;
+  }
+  // The job's declaration says where its product went and by which rule; it must be this row's folder.
+  const product = await readJobProduct(stores.env, row.job_id);
+  if (
+    product === null ||
+    product.product_location !== derivativePublicPrefixOf(row) ||
+    product.product_records !== derivativeRecordsPrefixOf(row)
+  ) {
+    return failDirectRow(db, row, "upload_mismatch", counts);
+  }
+  const manifest = await readProductFiles(stores.results, row.job_id);
+  if (manifest.kind !== "ok") return failDirectRow(db, row, "source_missing", counts);
+  const files = manifest.files;
+  if (files.length !== row.object_count) return failDirectRow(db, row, "upload_mismatch", counts);
+
+  let copied = row.copied;
+  if (copied === 0) {
+    const units = directListingUnits(files.length);
+    if (budgets.copies.left < units) return;
+    budgets.copies.left -= units;
+    const listedPublic = await listStoreObjects(stores.env, "public", product.product_location);
+    const listedRecords = await listStoreObjects(stores.env, "records", product.product_records);
+    if (listedPublic === null || listedRecords === null) {
+      counts.later++;
+      return;
+    }
+    const wanted = new Map<string, number>();
+    for (const f of files) {
+      const ref = derivativeFileRef(row, f.path, isPrivate);
+      wanted.set(`${ref.store}\u0000${ref.key}`, f.size);
+    }
+    const listed = [
+      ...[...listedPublic].map(([key, o]) => [`public\u0000${key}`, o.size] as const),
+      ...[...listedRecords].map(([key, o]) => [`records\u0000${key}`, o.size] as const),
+    ];
+    if (listed.length !== wanted.size || listed.some(([k, size]) => wanted.get(k) !== size)) {
+      return failDirectRow(db, row, "upload_mismatch", counts);
+    }
+  }
+
+  let hashed = 0;
+  while (copied < files.length && budgets.copies.left > 0) {
+    const file = files[copied] as ProductFile;
+    // A file over the pass's read budget is hashed alone, in a pass of its own.
+    if (hashed > 0 && hashed + file.size > DIRECT_HASH_BYTES_PER_PASS) break;
+    const ref = derivativeFileRef(row, file.path, isPrivate);
+    let found: { size: number; sha256: string } | null = null;
+    if (ref.store === "public") {
+      const head = await headPublicChecksum(stores.env, ref.key);
+      if (head.kind === "later") {
+        counts.later++;
+        return;
+      }
+      if (head.kind === "absent") return failDirectRow(db, row, "upload_mismatch", counts);
+      // S3 verified this digest when the object was uploaded with a signed checksum: it is not read back.
+      if (head.sha256 !== null) found = { size: head.size, sha256: head.sha256 };
+    }
+    if (found === null) {
+      const read = await hashStoreObject(stores.env, ref);
+      if (read.kind === "later") {
+        counts.later++;
+        return;
+      }
+      if (read.kind === "absent") return failDirectRow(db, row, "upload_mismatch", counts);
+      found = read;
+    }
+    if (found.size !== file.size || found.sha256 !== file.sha256) {
+      return failDirectRow(db, row, "upload_mismatch", counts);
+    }
+    budgets.copies.left--;
+    hashed += file.size;
+    const advanced = await db.prepare(ADVANCE_COPIED_SQL).bind(row.key, copied).run();
+    // Another call, an expiry or a dataset's deletion took the row: this call stops on it.
+    if ((advanced.meta?.changes ?? 0) === 0) return;
+    copied++;
+    counts.verified++;
+  }
+  if (copied < files.length) return;
+
+  // A checked version's public files may hold no runner fact (ADR 0175 decision 4); an `as_written` one (the
+  // grandfathered nemar-floor 1.0.0-b5) is published as the runner wrote it, by the owner's decision.
+  if (product.product_rule === "checked") {
+    let problems = 0;
+    for (const f of files) {
+      const ref = derivativeFileRef(row, f.path, isPrivate);
+      if (ref.store !== "public" || !isCheckedText(f.path)) continue;
+      const read = await readStoreObject(stores.env, ref, DIRECT_CHECK_MAX_BYTES);
+      if (read.kind === "later") {
+        counts.later++;
+        return;
+      }
+      if (read.kind !== "ok") return failDirectRow(db, row, "upload_mismatch", counts);
+      problems += runnerFactProblems(f.path, read.bytes).length;
+    }
+    if (problems > 0) {
+      await failDirectRow(db, row, "runner_facts_public", counts);
+      // Its public objects go in this pass, every version; its records prefix is kept for an administrator.
+      let removed = 0;
+      for (;;) {
+        const step = await deleteDirectSome(stores, row, budgets.deletes, false);
+        removed += step.deleted;
+        if (step.done || budgets.deletes.left < 1) break;
+      }
+      counts.deleted += removed;
+      console.warn(
+        `[compute-derivatives] runner_facts_public key=${row.key.slice(0, 12)} dataset=${row.dataset_id} problems=${problems} deleted=${removed}`,
+      );
+      return;
+    }
+  }
+
+  // Publish: the full description beside the runner file, the public one in the folder, then the row.
+  const text = await describe(stores, db, row, files, product);
+  if (text === null) return failDirectRow(db, row, "source_missing", counts);
+  await stores.records.put(derivativeRecordsRef(row, DERIVATIVE_DESCRIPTION_FILE).key, text, {
+    httpMetadata: { contentType: "application/json" },
+  });
+  const publicText = publicDescriptionText(publicDescription(JSON.parse(text)));
+  await putDerivativeObject(
+    options,
+    `${product.product_location}${DERIVATIVE_DESCRIPTION_FILE}`,
+    new TextEncoder().encode(publicText),
+    "application/json",
+  );
+  const stored = await db.prepare(storeSql).bind(row.key).run();
+  if ((stored.meta?.changes ?? 0) > 0) counts.stored++;
 }
 
 export interface DerivativeSyncOptions {
@@ -1754,6 +2122,11 @@ export interface DerivativeSyncOptions {
    */
   retention?: boolean;
   /**
+   * Key and store only these datasets (card D2 decision 12), at most `DERIVATIVE_SYNC_DATASETS_MAX` ids; expiry
+   * and cleanup stay global. Absent: every dataset.
+   */
+  datasets?: readonly string[];
+  /**
    * False for the daily pass with `COMPUTE_DERIVATIVES_CRON` off: no stamp is keyed (or restored) and no row is
    * copied; expiry, cleanup, the `restore_waiting` warning, the checkpoint-map fill and the `stored` resolution of
    * decided runs still run. A zero budget cannot say this, because every budget is clamped to at least 1.
@@ -1761,6 +2134,9 @@ export interface DerivativeSyncOptions {
    */
   keying?: boolean;
 }
+
+/** The most datasets one filtered sync names. */
+export const DERIVATIVE_SYNC_DATASETS_MAX = 50;
 
 /** A requested bound as a whole number from 1 to `most`, the default when none was asked for. */
 const bounded = (requested: number | undefined, fallback: number, most: number): number => {
@@ -1782,6 +2158,13 @@ export async function syncDerivatives(
 ): Promise<DerivativeSyncResult> {
   const stores = storesOf(env);
   if (stores === null) return { available: false };
+  if (
+    options.datasets !== undefined &&
+    (options.datasets.length < 1 || options.datasets.length > DERIVATIVE_SYNC_DATASETS_MAX)
+  ) {
+    throw new RangeError(`a filtered sync names 1 to ${DERIVATIVE_SYNC_DATASETS_MAX} datasets`);
+  }
+  const datasets = options.datasets === undefined ? null : JSON.stringify([...options.datasets]);
   const budgets: Budgets = {
     copies: {
       left: bounded(options.maxObjects, DERIVATIVE_DEFAULT_MAX_OBJECTS, DERIVATIVE_MAX_OBJECTS),
@@ -1861,7 +2244,7 @@ export async function syncDerivatives(
   // 2. The stamps that have no derivative are decided, and a keyable one gets its row.
   if (keying) {
     try {
-      await keyNewStamps(env, stores, db, counts, maxStamps);
+      await keyNewStamps(env, stores, db, counts, maxStamps, datasets);
     } catch (err) {
       console.error(`[compute-derivatives] scan_failed error=${errorName(err)}`);
       counts.errored++;
@@ -1871,12 +2254,18 @@ export async function syncDerivatives(
   // 3. Rows copy, the row that waited longest first, with what is left of the copy budget.
   if (keying) {
     try {
-      const rows = (await db.prepare(COPYING_ROWS_SQL).bind(maxRows).all<DerivativeRow>()).results;
+      const rows = (await db.prepare(COPYING_ROWS_SQL).bind(maxRows, datasets).all<DerivativeRow>())
+        .results;
       const storeSql = derivativeSql(env).store;
       for (const row of rows) {
         if (budgets.copies.left < 1) break;
         try {
-          await copyRow(stores, db, row, budgets, counts, storeSql);
+          // A row whose product went direct is verified where it is; any other is copied (card D2).
+          if (row.location === null) {
+            await storeDirectRow(stores, db, row, budgets, counts, storeSql);
+          } else {
+            await copyRow(stores, db, row, budgets, counts, storeSql);
+          }
         } catch (err) {
           console.error(
             `[compute-derivatives] row_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
@@ -1970,14 +2359,17 @@ export function derivativesLogLine(
     result.expired +
     result.deleted +
     result.later +
-    result.errored;
+    result.errored +
+    result.awaiting_addresses +
+    result.verified;
   if (active === 0) return null;
   return {
     level: result.errored > 0 ? "error" : "log",
     line:
       `[compute-derivatives] pass=${pass} examined=${result.examined} created=${result.created} restored=${result.restored} duplicate=${result.duplicate} ` +
       `unkeyable=${unkeyable} copied=${result.copied} stored=${result.stored} failed=${result.failed} ` +
-      `expired=${result.expired} deleted=${result.deleted} later=${result.later} errored=${result.errored}`,
+      `expired=${result.expired} deleted=${result.deleted} later=${result.later} errored=${result.errored} ` +
+      `awaiting_addresses=${result.awaiting_addresses} verified=${result.verified}`,
   };
 }
 
@@ -2025,9 +2417,13 @@ export async function getDerivativeView(
   let description: unknown = null;
   if (row.state === "stored") {
     try {
+      // A row stored direct: the full description, beside its runner file in the records bucket (the public
+      // folder holds the public one).
       const read = await readStoreObject(
         env,
-        derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, NO_PRIVATE_FULL),
+        row.location === null
+          ? derivativeRecordsRef(row, DERIVATIVE_DESCRIPTION_FILE)
+          : derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, isPrivate),
         DERIVATIVE_DESCRIPTION_READ_MAX_BYTES,
       );
       if (read.kind === "ok") description = JSON.parse(new TextDecoder().decode(read.bytes));
