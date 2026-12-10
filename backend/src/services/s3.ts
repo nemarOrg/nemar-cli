@@ -6,6 +6,7 @@
  * download URLs. Uses aws4fetch for Cloudflare Workers compatibility.
  */
 
+import { createHash } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { DERIVATIVE_FOLDER_RE } from "../../../shared/contract/derivatives.js";
 import { escapeXml, unescapeXml } from "../lib/escape.js";
@@ -2428,12 +2429,11 @@ export interface DeleteResult {
 
 /**
  * Compute base64-encoded MD5 digest (required by S3 Multi-Object Delete).
- * Uses Web Crypto API available in Cloudflare Workers.
+ * Uses `node:crypto` (the Worker runs with `nodejs_compat`), which Bun provides too, so a delete can be
+ * driven against a stand-in in a test (the Web Crypto `MD5` is workerd's alone).
  */
 async function computeMd5Base64(data: Uint8Array): Promise<string> {
-  // The combined Bun and Workers declarations narrow the digest input's backing buffer.
-  const digest = await crypto.subtle.digest("MD5", data as Uint8Array<ArrayBuffer>);
-  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+  return createHash("md5").update(data).digest("base64");
 }
 
 /**

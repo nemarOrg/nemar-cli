@@ -71,6 +71,9 @@ import {
 } from "../../../shared/contract/compute.js";
 import {
   type DirectRule,
+  GRANDFATHERED_RECIPES,
+  type RecipeVersion,
+  SEPARATED_RECIPES,
   directRule,
   isPrivate,
 } from "../../../shared/contract/derivative-public-view.js";
@@ -212,6 +215,19 @@ export function checksumOffered(launcherVersion: string | undefined): boolean {
   );
 }
 
+/**
+ * D6's `directRule` over its own lists, and in a test also the checked versions of the global
+ * `NEMAR_SEPARATED_RECIPES` (a deployed Worker cannot set a global): no version is `checked` in the contract
+ * until the signals release lists one, and a test must still drive that path.
+ */
+export function directRuleOf(recipe: string, recipeVersion: string): DirectRule | null {
+  const extra = (globalThis as { NEMAR_SEPARATED_RECIPES?: unknown }).NEMAR_SEPARATED_RECIPES;
+  const separated = Array.isArray(extra)
+    ? [...SEPARATED_RECIPES, ...(extra as RecipeVersion[])]
+    : SEPARATED_RECIPES;
+  return directRule(recipe, recipeVersion, { grandfathered: GRANDFATHERED_RECIPES, separated });
+}
+
 /** A direct product file over this many bytes is accepted only with a signed checksum (decision 16). */
 export const DIRECT_UNCHECKED_FILE_MAX_BYTES = 1024 ** 3;
 
@@ -264,7 +280,7 @@ async function decideProduct(
     .bind(job.id)
     .first<ProductStamp>();
   if (stamp === null || stamp.eligible !== 1) return null;
-  const rule: DirectRule | null = directRule(stamp.recipe, stamp.recipe_version);
+  const rule: DirectRule | null = directRuleOf(stamp.recipe, stamp.recipe_version);
   if (rule === null) return null;
   let product_location: string;
   let product_records: string;

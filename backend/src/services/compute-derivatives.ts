@@ -1366,6 +1366,8 @@ interface Budget {
 /** The two budgets of a call: objects copied, and keys deleted (a budget of its own, see the header). */
 interface Budgets {
   copies: Budget;
+  /** What the copy budget was at the start of the pass. */
+  copiesFull: number;
   deletes: Budget;
   /**
    * What a row that fails during the pass cleans: every failed or expired row with objects left (`all`, the
@@ -1995,9 +1997,12 @@ async function storeDirectRow(
 
   let copied = row.copied;
   if (copied === 0) {
+    // The listings are charged to the object budget, and always leave room for one file: a row whose listings
+    // need more than what is left waits for a pass where it comes first; one that needs more than a whole pass
+    // takes the pass (at most one object unit over, since the largest product needs 50, the tick's budget).
     const units = directListingUnits(files.length);
-    if (budgets.copies.left < units) return;
-    budgets.copies.left -= units;
+    if (budgets.copies.left <= units && budgets.copies.left < budgets.copiesFull) return;
+    budgets.copies.left -= Math.min(units, budgets.copies.left - 1);
     const listedPublic = await listStoreObjects(stores.env, "public", product.product_location);
     const listedRecords = await listStoreObjects(stores.env, "records", product.product_records);
     if (listedPublic === null || listedRecords === null) {
@@ -2165,10 +2170,14 @@ export async function syncDerivatives(
     throw new RangeError(`a filtered sync names 1 to ${DERIVATIVE_SYNC_DATASETS_MAX} datasets`);
   }
   const datasets = options.datasets === undefined ? null : JSON.stringify([...options.datasets]);
+  const copies = bounded(
+    options.maxObjects,
+    DERIVATIVE_DEFAULT_MAX_OBJECTS,
+    DERIVATIVE_MAX_OBJECTS,
+  );
   const budgets: Budgets = {
-    copies: {
-      left: bounded(options.maxObjects, DERIVATIVE_DEFAULT_MAX_OBJECTS, DERIVATIVE_MAX_OBJECTS),
-    },
+    copies: { left: copies },
+    copiesFull: copies,
     deletes: {
       left: bounded(
         options.maxDeletes,

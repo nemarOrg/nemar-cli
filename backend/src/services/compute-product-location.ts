@@ -601,14 +601,36 @@ export type StoreHash =
   | { kind: "absent" }
   | { kind: "later" };
 
+/** The bytes one ranged read of an R2 object takes when it is hashed. */
+export const HASH_CHUNK_BYTES = 16 * 1024 * 1024;
+
 /**
- * Read one object and hash it as it streams (`node:crypto`'s `createHash`, updated chunk by chunk, card D2
- * decision 22): never more than a chunk in memory, whatever its size. Through the store's binding, or, for
- * `public`, a signed GET. A refusal other than an absence throws.
+ * Read one object and hash it chunk by chunk (`node:crypto`'s `createHash`, card D2 decision 22): never more than a
+ * chunk in memory, whatever its size. For `public`, the body of a signed GET as it streams; for an R2 store, ranged
+ * reads of `HASH_CHUNK_BYTES` through its binding (a binding's body stream cannot be read under the local R2 the
+ * tests use, and a ranged read is the same bytes; the records bucket holds only a job's small runner file). A
+ * refusal other than an absence throws.
  */
 export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<StoreHash> {
+  if (ref.store !== "public") {
+    const bucket = storeBucket(env, ref.store);
+    if (bucket === null) return { kind: "later" };
+    const head = await bucket.head(ref.key);
+    if (head === null) return { kind: "absent" };
+    const hash = createHash("sha256");
+    let size = 0;
+    for (let offset = 0; offset < head.size; offset += HASH_CHUNK_BYTES) {
+      const length = Math.min(HASH_CHUNK_BYTES, head.size - offset);
+      const part = await bucket.get(ref.key, { range: { offset, length } });
+      if (part === null) return { kind: "absent" };
+      const bytes = new Uint8Array(await part.arrayBuffer());
+      size += bytes.byteLength;
+      hash.update(bytes);
+    }
+    return { kind: "ok", size, sha256: hash.digest("hex") };
+  }
   let body: ReadableStream<Uint8Array> | null;
-  if (ref.store === "public") {
+  {
     const options = publicOptions(env);
     if (options === null) return { kind: "later" };
     const response = await fetchS3Object(options, ref.key, { method: "GET" });
@@ -621,12 +643,6 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
       throw new StoreReadError(response.status);
     }
     body = response.body;
-  } else {
-    const bucket = storeBucket(env, ref.store);
-    if (bucket === null) return { kind: "later" };
-    const object = await bucket.get(ref.key);
-    if (object === null) return { kind: "absent" };
-    body = object.body;
   }
   const hash = createHash("sha256");
   let size = 0;
