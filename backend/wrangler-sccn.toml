@@ -873,7 +873,9 @@ REPLY_TO = "support@test.nemar.org"
 # touch prod cache entries; dev holds its own CLOUDFLARE_CACHE_PURGE_TOKEN.
 ZARR_CACHE_BASE_URL = "https://zarr-test.nemar.org"
 # The same nemar.org zone as production (see [vars]): staging's hosts are in it,
-# and a purge by URL names only staging's own URLs.
+# and a purge by URL names only staging's own URLs. A purge by TAG is zone-wide:
+# a dev unpublish, withdrawal or concealment also purges production's
+# `nemar-dq-<id>` quality views for that id (a harmless cache miss there).
 CLOUDFLARE_ZONE_ID = "e684135de46029c91fd6c93715ace4ce"
 # Web-dashboard session cookie Domain (#569). Kept EMPTY (host-only) on staging:
 # the test.nemar.org website serves in single-host mode and mirrors Set-Cookie
