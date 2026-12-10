@@ -163,7 +163,8 @@ Raises a derivative's retention class one step, and never lowers one:
 
   --to catalog    (the default) a stored canary becomes catalog: it is kept until a later catalog derivative
                   of the same dataset, recipe, input and profile is promoted, and the earlier ones are then
-                  superseded and expire 30 days after
+                  marked superseded: in production they are kept, and in every other environment they
+                  expire 30 days after
   --to published  a stored catalog derivative becomes published, which never expires and is never deleted by
                   code, and which NOTHING can lower (the database refuses it too). ONLY AN OWNER may do
                   this (owner_only otherwise), and the command asks first (-y, --yes skips the question).

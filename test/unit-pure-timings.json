@@ -117,6 +117,7 @@
     "backend/test/compute-advance-log-lines.test.ts": 38,
     "backend/test/compute-buckets-config.test.ts": 62,
     "backend/test/compute-derivatives-cron-switch-flag.test.ts": 7,
+    "backend/test/compute-derivatives-keep.test.ts": 1482,
     "backend/test/compute-derivatives.test.ts": 61978,
     "backend/test/compute-end-callers.test.ts": 28183,
     "backend/test/compute-fixture-eligibility.test.ts": 1142,
