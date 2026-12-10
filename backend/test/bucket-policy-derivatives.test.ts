@@ -569,7 +569,9 @@ describe("a license-tier change rewrites the policy", () => {
         { license: "CC-BY-ND-4.0" },
         env(),
       );
-      expect(changed.changes).toBe(1);
+      // Written, not refused: the row's tier is checked below. Not `toBe(1)`: bun 1.4.3's
+      // `changes` also counts the rows the datasets triggers write (10 here), bun 1.4.5's does not.
+      expect(changed.changes).toBeGreaterThan(0);
       expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([DERIVATIVES_FULL_SUBJECT]);
     });
     expect(puts()).toBe(0);
