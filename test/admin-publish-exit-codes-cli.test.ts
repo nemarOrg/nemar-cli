@@ -444,7 +444,9 @@ describe("whether a 5xx may be a bug: the Worker's closed word makes it an answe
     seedScreenedRequest(h.db, { datasetId: DATASET });
     const r = await h.cli(["admin", "dataset", "publish", "start", DATASET]);
     expect(r.exitCode).toBe(1);
-    expect(h.requests.at(-1)?.status).toBe(502);
+    expect(posts()).toEqual([
+      { method: "POST", path: `/admin/publish/${DATASET}/review/start`, status: 502 },
+    ]);
     expect(output(r)).toContain("(dispatch_unconfigured)");
     expect(output(r)).not.toContain(BUG_HINT);
   });

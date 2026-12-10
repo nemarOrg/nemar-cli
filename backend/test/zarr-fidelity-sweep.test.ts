@@ -785,14 +785,27 @@ describe("runZarrFidelitySweep: per-dataset verdicts", () => {
 
     const result = await runZarrFidelitySweep(env(), runOpts());
     expect(result.errors.map((e) => e.dataset_id)).toEqual([id]);
-    expect(result.errors[0].error).toContain("index.json is absent or unreadable");
-    // The message names the other reading of the same response: S3 answers a
-    // GET for a missing key with 403 when the caller cannot list the bucket, so
-    // an access regression 403s every candidate at once and would otherwise read
-    // as "every dataset lost its index".
-    expect(result.errors[0].error).toContain("403");
+    expect(result.errors[0].error).toContain("index.json is absent (404)");
     const r = row(id);
     expect(r.zarr_verify_status).toBeNull();
+  });
+
+  test("a signed index 403 records a refusal without stamping a verdict", async () => {
+    const id = "on800009";
+    seedDataset(id, id);
+    indexStatusOverrides.set(id, 403);
+
+    const result = await runZarrFidelitySweep(env(), runOpts());
+    expect(result.errors).toEqual([
+      {
+        dataset_id: id,
+        error: `s3: zarr-fidelity-sweep: index.json read for ${id} refused: HTTP 403`,
+      },
+    ]);
+    expect(result.remaining).toBe(1);
+    expect(row(id).zarr_verify_status).toBeNull();
+    expect(row(id).zarr_verified_at).toBeNull();
+    expect(row(id).zarr_verified_commit).toBeNull();
   });
 
   test("an index with no fetchable source_commit is unverifiable, not a crash", async () => {

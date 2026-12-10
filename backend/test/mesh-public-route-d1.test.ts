@@ -42,7 +42,7 @@ import type { Bindings } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
 import { MESH_TEST_FLOORS, meshFixtureRecords } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const CURRENT_YEAR = new Date().getUTCFullYear();
 const STALE_YEAR = CURRENT_YEAR - 1;
@@ -108,46 +108,44 @@ beforeAll(() => {
  * handles in its `beforeEach`.
  */
 const kept = keepMiniflareForFile({
-  start: async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok'); } }",
-      d1Databases: {
-        CURRENT: "mesh-public-current",
-        STALE: "mesh-public-stale",
-        EMPTY: "mesh-public-empty",
-        STATE_BROKEN: "mesh-public-state-broken",
-        SEARCH_BROKEN: "mesh-public-search-broken",
+  start: () =>
+    startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response('ok'); } }",
+          d1Databases: {
+            CURRENT: "mesh-public-current",
+            STALE: "mesh-public-stale",
+            EMPTY: "mesh-public-empty",
+            STATE_BROKEN: "mesh-public-state-broken",
+            SEARCH_BROKEN: "mesh-public-search-broken",
+          },
+        }),
+      async (mf) => {
+        const current = (await mf.getD1Database("CURRENT")) as unknown as D1Database;
+        const stale = (await mf.getD1Database("STALE")) as unknown as D1Database;
+        const empty = (await mf.getD1Database("EMPTY")) as unknown as D1Database;
+        const stateBroken = (await mf.getD1Database("STATE_BROKEN")) as unknown as D1Database;
+        const searchBroken = (await mf.getD1Database("SEARCH_BROKEN")) as unknown as D1Database;
+        for (const db of [current, stale, empty, stateBroken, searchBroken]) {
+          await applyMigrations(db, migrationFiles());
+        }
+        await loadAs(current, CURRENT_YEAR);
+        await loadAs(stale, STALE_YEAR);
+        await loadAs(stateBroken, CURRENT_YEAR);
+        await stateBroken.prepare("DROP TABLE mesh_releases").run();
+        await loadAs(searchBroken, CURRENT_YEAR);
+        await searchBroken.prepare("DROP TABLE mesh_label_fts").run();
+        return {
+          currentDb: current,
+          staleDb: stale,
+          emptyDb: empty,
+          stateBrokenDb: stateBroken,
+          searchBrokenDb: searchBroken,
+        };
       },
-    });
-    try {
-      const current = (await mf.getD1Database("CURRENT")) as unknown as D1Database;
-      const stale = (await mf.getD1Database("STALE")) as unknown as D1Database;
-      const empty = (await mf.getD1Database("EMPTY")) as unknown as D1Database;
-      const stateBroken = (await mf.getD1Database("STATE_BROKEN")) as unknown as D1Database;
-      const searchBroken = (await mf.getD1Database("SEARCH_BROKEN")) as unknown as D1Database;
-      for (const db of [current, stale, empty, stateBroken, searchBroken]) {
-        await applyMigrations(db, migrationFiles());
-      }
-      await loadAs(current, CURRENT_YEAR);
-      await loadAs(stale, STALE_YEAR);
-      await loadAs(stateBroken, CURRENT_YEAR);
-      await stateBroken.prepare("DROP TABLE mesh_releases").run();
-      await loadAs(searchBroken, CURRENT_YEAR);
-      await searchBroken.prepare("DROP TABLE mesh_label_fts").run();
-      return {
-        mf,
-        currentDb: current,
-        staleDb: stale,
-        emptyDb: empty,
-        stateBrokenDb: stateBroken,
-        searchBrokenDb: searchBroken,
-      };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  },
+    ),
   probe: ({ currentDb }) => selectOne(currentDb),
 });
 

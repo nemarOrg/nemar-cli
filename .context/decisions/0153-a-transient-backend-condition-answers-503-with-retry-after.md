@@ -87,12 +87,24 @@ The decision above was written for D1. The data plane had the same fault with S3
   The API host's `GET /datasets/<id>/manifest/<version>` answers the same.
   Thirty seconds, not ten: an S3 or credentials fault does not pass in the time a D1 reset does, and every retry re-reads the manifest.
   Nothing here is retried inside the Worker, and no 503 is written to the Cache API.
-- **What stays 404.** A manifest S3 reports missing (404); a 403 that survives the signed retry; and a manifest that is malformed or has no `files`.
+- **What stays 404.** A manifest S3 reports missing (404); a 403 that survives the signed retry; and a manifest that is malformed or has no `files`. **The 403 case is superseded by the amendment of 2026-12-07 below: a surviving 403 now answers 503.**
   The one exception is the full file list route, `files.json.gz` (ADR 0172, "A version's full file list is built on first request and stored beside its manifest"): there the same malformed or file-less manifest answers 500 `full-list-refused`, because the list is refused rather than reported as a version that is not published.
-  The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBucket`, so S3 answers a missing key with 403 (ADR 0141, item 3); reading it as transient would make every missing manifest a permanent 503 that clients retry forever, and would stop the manifest sweep, the doctor and the Neurobagel writer from ever finding a missing manifest.
+  The surviving 403 stays a 404 because the Worker's credentials lack `s3:ListBucket`, so S3 answers a missing key with 403 (ADR 0141, item 3); reading it as transient would make every missing manifest a permanent 503 that clients retry forever, and would stop the manifest sweep, the doctor and the Neurobagel writer from ever finding a missing manifest. **Superseded by the amendment of 2026-12-07 below: a surviving 403 now answers 503.**
   It can be read as transient only once the owner grants a prefix-limited `s3:ListBucket`, which makes a missing key answer 404; that grant is an open owner question.
-  Amended 2026-12-07 (#2993): that premise is wrong, and the grant is already in place. The Worker's IAM user holds `s3:ListBucket` on the bucket (read-only check, 2026-12-07), so a signed request for a missing key answers 404; a 403 that survives the signed retry is a refusal, which this release still reads as absent (#2993).
 - **What degrades instead.** `metadata.json` still answers 200 without its BIDS index (ADR 0005), with `Cache-Control: no-store` while the digest is unavailable.
   The tombstone hint on a file 404 and the "removed since" footer of a directory page leave themselves out, as before.
 - **Inside the service.** `getManifest` throws and `headManifestObject` answers `unavailable` for the unbuildable signed retry, as they already threw on a 5xx, so no caller reads that case as a missing manifest.
 
+## Amendment 2026-12-07 (#2993): a signed S3 refusal is unavailable
+
+Read-only IAM checks confirmed `s3:ListBucket` on the production and dev Worker buckets, so a signed 404 means the key is absent.
+A 403 that survives a signed retry leaves the object unavailable.
+The primary manifest, full file list, summary, records, page bundle and archive routes answer the refusal with 503, `Retry-After: 30` and `Cache-Control: no-store`.
+Metadata, tombstone hints and removed-file footers use their existing degradation behavior.
+The missing-manifest recovery checks leave a refused version alone, the page bundle emits no backfill signal for a refused summary, and the Neurobagel writer retries on a later run without a `manifest_absent` record.
+
+
+## Amendment 2026-12-09: the data plane's CORS wraps the guard
+
+`guardD1Requests` is now third on the entry point's `app`, after `recordServerErrors` and `dataUnavailableCors`, and still before the host fork.
+`dataUnavailableCors` wraps the guard so a data-plane 503, including one the guard converts from a transient D1 failure and one from maintenance mode, carries `Access-Control-Allow-Origin: *`, exposes `Retry-After`, and drops `Access-Control-Allow-Credentials`, so a browser on any origin can read the status and retry.

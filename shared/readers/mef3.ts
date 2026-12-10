@@ -64,7 +64,13 @@
 
 // Types only: the registry imports the readers, so a runtime import back would be a cycle.
 import type { FormatReader, RangeSource, ReaderLimits, ReaderResult } from "../identifier-readers";
-import { type Finding, isNameLike, shapeOf } from "../identifier-scan";
+import {
+  type Finding,
+  isNameLike,
+  mergeNameDigests,
+  nameFinding,
+  shapeOf,
+} from "../identifier-scan";
 import { EMPTY_VALUES } from "./hdf5-generic";
 import { bidsSubjectLabel, readSubjectId } from "./snirf";
 import { freeTextFindings, pairByName, stem } from "./text-header";
@@ -415,13 +421,16 @@ function subjectIdFindings(value: string, field: string, path: string): Finding[
   if (isMef3Placeholder(value, path)) return [];
   const reading = readSubjectId(value, path);
   if (reading === "none") return [];
-  const name = reading === "name";
+  const text = value.trim();
+  if (reading === "name") {
+    return [{ kind: "mef3-subject-name", severity: "identifier", field, shape: shapeOf(text) }];
+  }
   return [
     {
-      kind: name ? "mef3-subject-name" : "mef3-subject-id",
-      severity: name ? "identifier" : "review",
+      kind: "mef3-subject-id",
+      severity: "review",
       field,
-      shape: shapeOf(value.trim()),
+      shape: shapeOf(text),
     },
   ];
 }
@@ -429,6 +438,15 @@ function subjectIdFindings(value: string, field: string, path: string): Finding[
 /** The MEF3 rules over one `.tmet` file's fields, for the file at `path`. */
 export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[] {
   const out: Finding[] = [];
+  const addHiddenName = (field: string, hidden: string) => {
+    const finding: Finding =
+      field === "mef3.subject_ID"
+        ? { kind: "mef3-subject-name", severity: "identifier", field, shape: shapeOf(hidden) }
+        : nameFinding("mef3-subject-name", "identifier", field, hidden);
+    const visible = out.find((f) => f.kind === finding.kind && f.field === field);
+    if (visible) mergeNameDigests(visible, finding);
+    else out.push(finding);
+  };
   const s3 = metadata.section3;
   if (s3) {
     for (const [field, value] of [
@@ -436,38 +454,30 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
       ["mef3.subject_name_2", s3.subjectName2],
     ] as const) {
       if (isMef3Placeholder(value, path)) continue;
-      out.push({
-        kind: "mef3-subject-name",
-        severity: "identifier",
-        field,
-        shape: shapeOf(value.trim()),
-      });
+      out.push(nameFinding("mef3-subject-name", "identifier", field, value.trim()));
     }
     out.push(...subjectIdFindings(s3.subjectId, "mef3.subject_ID", path));
     // A field blanked at its first byte still holds what came after: never read as empty.
     for (const [word, hidden] of s3.hiddenAfterNul) {
-      const field = `mef3.${word}`;
-      if (out.some((f) => f.kind === "mef3-subject-name" && f.field === field)) continue;
-      out.push({
-        kind: "mef3-subject-name",
-        severity: "identifier",
-        field,
-        shape: shapeOf(hidden),
-      });
+      addHiddenName(`mef3.${word}`, hidden);
     }
   }
   // The anonymized label is a code by design (`MAYO_017`): only the rule's name reading fires.
-  out.push(
-    ...subjectIdFindings(metadata.anonymizedName, "mef3.anonymized_name", path).filter(
-      (f) => f.kind === "mef3-subject-name",
-    ),
-  );
+  if (
+    !isMef3Placeholder(metadata.anonymizedName, path) &&
+    readSubjectId(metadata.anonymizedName, path) === "name"
+  ) {
+    out.push(
+      nameFinding(
+        "mef3-subject-name",
+        "identifier",
+        "mef3.anonymized_name",
+        metadata.anonymizedName.trim(),
+      ),
+    );
+  }
   if (metadata.anonymizedNameAfterNul !== null) {
-    const field = "mef3.anonymized_name";
-    if (!out.some((f) => f.kind === "mef3-subject-name" && f.field === field)) {
-      const shape = shapeOf(metadata.anonymizedNameAfterNul);
-      out.push({ kind: "mef3-subject-name", severity: "identifier", field, shape });
-    }
+    addHiddenName("mef3.anonymized_name", metadata.anonymizedNameAfterNul);
   }
   const sessionHit = sessionNameHit(metadata.sessionName, path);
   if (sessionHit !== null) {

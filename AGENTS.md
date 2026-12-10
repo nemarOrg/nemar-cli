@@ -45,8 +45,9 @@ several oddities here are deliberate, and the ADR says which.
 
 ### Live datasets
 
-**`nm000103`-`nm000107` are LIVE** (public, DOIs minted).
-Do NOT modify their visibility, S3 data, DOIs or repo settings during development or testing.
+**Every published dataset is LIVE**: more than 1,000 `nm` and `on` datasets are public with minted DOIs, not only the first five (`nm000103`-`nm000107` have no special status).
+Development and testing never modify a published dataset's visibility, S3 data, DOIs or repo settings;
+a change to one goes through the product path that owns it (publication, re-pull, rework), run by an admin.
 For end-to-end testing use `nm099999` (`nemar admin fleet e2e-test`; reset with `POST /admin/datasets/nm099999/reset`).
 `xx`-prefix datasets are blocked from publishing.
 Detail: [`.rules/datasets-and-fixtures.md`](.rules/datasets-and-fixtures.md).
@@ -120,6 +121,16 @@ Every sentence about tiers, upload access or a missing field comes from [`shared
 and the ONE gap rule is `computeProfileGaps` in [`shared/contract/profile-gaps.ts`](shared/contract/profile-gaps.ts) (ADR 0045).
 Change a sentence or a rule there, never at a call site.
 Detail: [`.rules/documentation.md`](.rules/documentation.md).
+
+### An approved epic is the manager's to finish
+
+When a milestone or an epic is approved (check the milestone when planning its epic), the manager owns it end to end:
+every phase PR passes `/project:pr-review-toolkit` with its findings fixed before the manager squash-merges it into the epic branch,
+each issue is closed when its fixing PR lands on the epic branch, the epic PR into `dev` passes a seam review with its findings fixed,
+and the milestone's leftover issues stay the manager's until the release is live on `main`.
+**Merging the epic PR into `dev` is the one step that waits for the owner**;
+production writes, releases to `main`, owner switches and owner questions with no default still go to the owner.
+Detail: [`.rules/git.md`](.rules/git.md).
 
 ### Work in a worktree
 

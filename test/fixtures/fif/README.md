@@ -72,6 +72,12 @@ uv run --no-project --with 'biosigio==1.2.14' --with 'mne==1.13.2' \
   python scripts/dev/fif-oracle.py --data-checksum <dir>/<file> > test/fixtures/fif/scrub/<file>.patched.json
 ```
 
+## What MNE-Python reads after the January date patch
+
+`dates/sub-01_task-audiovisual_run-01_meg.fif.original.json` and its `.january.json` companion are the oracle's `--data-checksum` output for the original raw fixture and the bytes from `planFifPatch` in `"dates"` mode.
+To reproduce, apply the plan's date ranges with `applyPatchRanges`, write the result under the same filename in a scratch directory and run the oracle command above with `--data-checksum` on both files.
+`test/fif-patch.test.ts` checks both file hashes, the patched measurement timestamp, and matching data tag and decoded sample hashes.
+
 ## SHA-256
 
 Regenerating the edited copies is not byte-stable across library versions; update these with the files.

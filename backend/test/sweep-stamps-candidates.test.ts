@@ -62,6 +62,7 @@ import { registerRecordsReadyRoutes } from "../src/routes/callbacks/records-read
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 import { installWorkersTimingSafeEqual } from "./helpers/workers-crypto";
 
 // bun's runtime lacks `crypto.subtle.timingSafeEqual` (a Workers
@@ -134,11 +135,11 @@ async function seedAdmin(): Promise<void> {
   );
 }
 
-function post(path: string): Promise<Response> {
+function post(path: string, bindings: Partial<Bindings> = {}): Promise<Response> {
   return app.request(
     path,
     { method: "POST", headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
-    env(),
+    { ...env(), ...bindings },
   );
 }
 
@@ -257,6 +258,44 @@ describe("POST /admin/datasets/archive-sweep candidate selection", () => {
 // ---------------------------------------------------------------------------
 
 describe("POST /admin/datasets/zarr-sweep candidate selection", () => {
+  test("signed index 403 stays eligible for retry and signed 404 is stamped absent", async () => {
+    const refused = "nm000016";
+    const missing = "nm000017";
+    seedDataset(refused);
+    seedDataset(missing);
+    const s3 = startS3ManifestStandin();
+    s3.setFixedStatus(`/${refused}/zarr/index.json`, 403);
+    try {
+      const response = await post("/admin/datasets/zarr-sweep", {
+        S3_ENDPOINT_URL: s3.url,
+        S3_BUCKET: "zarr-sweep-test",
+        AWS_REGION: "us-east-2",
+        AWS_ACCESS_KEY_ID: "test-key",
+        AWS_SECRET_ACCESS_KEY: "test-secret",
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        absent: 1,
+        remaining: 1,
+        errors: [{ dataset_id: refused, error: expect.stringContaining("HTTP 403") }],
+      });
+      const stamp = (id: string) =>
+        db
+          .query<{ checked: string | null }, [string]>(
+            "SELECT json_extract(sweep_stamps, '$.zarr_checked_at') AS checked FROM datasets WHERE dataset_id = ?",
+          )
+          .get(id)?.checked;
+      expect(stamp(refused)).toBeNull();
+      expect(stamp(missing)).toEqual(expect.any(String));
+      expect(s3.log.map((r) => [r.signed, r.status])).toEqual([
+        [true, 403],
+        [true, 404],
+      ]);
+    } finally {
+      s3.stop();
+    }
+  });
+
   test("selects unswept public rows with unknown zarr state, across all three shapes", async () => {
     seedDataset("nm000010"); // candidate: NULL
     seedDataset("nm000011", { stamps: "{}" }); // candidate

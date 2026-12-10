@@ -24,12 +24,14 @@ const SUMMARY_ANSWERS: Record<string, { status: number; body?: string }> = {
   "1.0.2": { status: 200, body: "<html>half-written" }, // unparseable
   "1.0.4": { status: 200, body: "null" }, // valid JSON, not an object
   "1.0.5": { status: 200, body: "\u001b[31mred" }, // control byte in the bytes V8 quotes
+  "1.0.6": { status: 403 }, // S3 refuses both the unsigned and signed read
   "1.0.3": { status: 200, body: JSON.stringify({ schema_version: "1.1", paths: [] }) }, // fine
 };
 
 let s3: ReturnType<typeof Bun.serve>;
 let db: Database;
 let logged: string[];
+let refusedSummaryRequests: boolean[];
 let originalError: typeof console.error;
 
 beforeAll(() => {
@@ -40,6 +42,7 @@ beforeAll(() => {
       const match = /^nm000133\/version\/v([^/]+)-summary\.json$/.exec(key);
       const answer = match ? SUMMARY_ANSWERS[match[1]] : undefined;
       if (!answer) return new Response(null, { status: 404 });
+      if (answer.status === 403) refusedSummaryRequests.push(req.headers.has("Authorization"));
       return new Response(answer.body ?? null, { status: answer.status });
     },
   });
@@ -59,6 +62,7 @@ beforeEach(() => {
     ).run(DATASET, version, `10.5072/FK2${DATASET}${version}`, `2026-03-0${i + 1} 12:00:00`);
   }
   logged = [];
+  refusedSummaryRequests = [];
   originalError = console.error;
   console.error = (...args: unknown[]) => {
     logged.push(args.map(String).join(" "));
@@ -82,17 +86,17 @@ function env(): Bindings {
   } as Bindings;
 }
 
+async function requestBundle(version: string): Promise<Response> {
+  const hono = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+  hono.route("/", dataRoutes);
+  return hono.request(`https://data.nemar.org/${DATASET}/page-bundle.json?v=${version}`, {}, env());
+}
+
 async function getBundle(version: string): Promise<{
   res: Response;
   body: { complete: boolean; summary: { ok: boolean; data?: unknown; error?: string } };
 }> {
-  const hono = new Hono<{ Bindings: Bindings; Variables: Variables }>();
-  hono.route("/", dataRoutes);
-  const res = await hono.request(
-    `https://data.nemar.org/${DATASET}/page-bundle.json?v=${version}`,
-    {},
-    env(),
-  );
+  const res = await requestBundle(version);
   expect(res.status).toBe(200);
   return { res, body: await res.json() };
 }
@@ -116,6 +120,18 @@ describe("#627: page-bundle.json backfill-needed signal", () => {
     expect(backfillLines()).toEqual([
       `[page-bundle] backfill-needed dataset=${DATASET} version=1.0.1 reason=summary_unreadable`,
     ]);
+  });
+
+  test("a signed summary refusal answers 503 without a backfill dispatch signal", async () => {
+    const res = await requestBundle("1.0.6");
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      error: "The page bundle could not be built because S3 refused a read.",
+    });
+    expect(refusedSummaryRequests).toEqual([false, true]);
+    expect(backfillLines()).toEqual([]);
   });
 
   test("an unparseable summary keeps only its own log line, no backfill signal", async () => {

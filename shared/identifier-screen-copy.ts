@@ -57,7 +57,7 @@ const EEGLAB =
 const MATLAB_TEXT =
   "every character array of a MATLAB file (EEGLAB .set, Homer .nirs or .mat), walking its structs and cells; numeric arrays only under an identifier-key name, and signal data never";
 const FIF =
-  "the subject and measurement info blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data";
+  "the subject, measurement info and annotation blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data";
 const FIF_REMEDY =
   "Blank the field or replace it with a code (MNE-Python's raw.anonymize() does it for every field this names), save the file and upload again.";
 const MATLAB_REMEDY =
@@ -70,6 +70,9 @@ const NIFTI_REMEDY =
 const MEF3 =
   "the universal header and the time-series metadata (sections 1 to 3) of every MEF3 .tmet file, never the signal (.tdat), the records (.rdat) or video metadata (.vmet), and never an encrypted section";
 
+const CONSTANT_NAME_REMEDY =
+  "Check whether the name belongs to the lab or investigator, and record a reason for acknowledging it or scrub the field.";
+
 const kind = (statement: string, read: string, remedy: string, name: FindingKind): Copy => ({
   statement,
   read,
@@ -78,6 +81,12 @@ const kind = (statement: string, read: string, remedy: string, name: FindingKind
 });
 
 export const KIND_COPY: Record<FindingKind, Copy> = {
+  "constant-name": kind(
+    "The same name appears in the same field for at least five subjects.",
+    "the name fields in recording metadata across subjects",
+    `Run 'nemar dataset screen' locally to see the field and example files. ${CONSTANT_NAME_REMEDY}`,
+    "constant-name",
+  ),
   "edf-unreadable": kind(
     "An EDF/BDF header did not parse, so its identification fields were not checked.",
     HEADER,
@@ -149,6 +158,12 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     HEADER,
     EDF_REMEDY,
     "edf-recording-freetext",
+  ),
+  "edf-annotation-name": kind(
+    "An EDF+/BDF+ annotation contains words that look like a person's name.",
+    "text in the recording's annotation signals, with the annotation onset as its location",
+    "Review the annotation at the reported onset. If you find a person's name, remove it or replace it with a code before uploading again.",
+    "edf-annotation-name",
   ),
   "edf-recording-technician": kind(
     "The recording field of an EDF/BDF header names a technician.",
@@ -241,9 +256,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "hdf5-identifier-field",
   ),
   "brainvision-comment-name": kind(
-    "The [Comment] section of a BrainVision header holds a word that may be a name.",
+    "A section or field of a BrainVision .vhdr header or .vmrk marker file holds text that may be a person's name.",
     BRAINVISION,
-    "Check the [Comment] section of the .vhdr file; remove any name and upload again.",
+    "Check the reported location in the .vhdr or .vmrk file. If you find a person's name, remove it and upload again.",
     "brainvision-comment-name",
   ),
   "brainvision-segment-date": kind(
@@ -271,9 +286,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "nirx-demographics",
   ),
   "nirx-freetext": kind(
-    "A contact or notes field of a NIRx file, or text in a NIRx file the reader could not place, holds an email address or a phone number.",
+    "Text in a NIRx .hdr header or .inf subject file may contain a person's name, an email address or a phone number.",
     NIRX,
-    "Remove the contact details from the .inf file (or the header's notes) and upload again.",
+    "Check the reported section or field in the NIRx .hdr or .inf file. If you find a person's name or contact details, remove them and upload again.",
     "nirx-freetext",
   ),
   "eeglab-subject-name": kind(
@@ -348,10 +363,16 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "Remove or coarsen the date if it could identify someone.",
     "fif-meas-date",
   ),
-  "fif-freetext": kind(
-    "A subject comment or measurement description of a FIF file, or the file name or comment of its gzip header, holds a path into someone's home directory or contact details.",
+  "fif-annotation-name": kind(
+    "An annotation description of a FIF file looks like a person's name.",
     FIF,
-    "Remove the path or the contact details from the field, save the file and upload again.",
+    "Check the annotation descriptions. If a description contains a person's name, remove it, save the file and upload again.",
+    "fif-annotation-name",
+  ),
+  "fif-freetext": kind(
+    "A subject comment, measurement description or annotation field of a FIF file, or the file name or comment in its gzip header, holds a path into someone's home directory or contact details.",
+    FIF,
+    "Remove the path or contact details from the field. If the field also contains a person's name, remove it too. Save the file and upload again.",
     "fif-freetext",
   ),
   "brainvision-marker-text": kind(
@@ -430,7 +451,7 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
 
 /**
  * Notes a reader makes that are neither findings nor gaps: counted and printed with a remedy, and
- * never gating. A `Record` over {@link ReaderNote}, so a note without words fails the typecheck.
+ * never gating.
  */
 export const NOTE_COPY: Record<ReaderNote, Copy> = {
   "companion-name-mismatch": {
@@ -697,6 +718,12 @@ export const INCOMPLETE_COPY: Record<IncompleteReason, Copy> = {
     "a recording, up to its reader's byte and read limits",
     "Check that recording by hand, or report it so the limit can be reviewed.",
     "limit",
+  ),
+  "annotations-budget": reason(
+    "The screen reached its read or byte limit before reading the remaining EDF+/BDF+ annotations, so it could not clear the recording.",
+    "annotation text from the start of the recording, within the read and byte limits",
+    "Check the remaining annotations for a person's name, and upload again if you change any.",
+    "annotations-budget",
   ),
   time: reason(
     "A recording, or the rest of the dataset, ran out of reading time, so it was read only in part.",
@@ -1000,10 +1027,14 @@ const local = (statement: string, read: string, remedy: string): Copy => ({
 export type LocalScannerKind = "checkout" | "release";
 
 /**
- * Every sentence only the local run says, declared once (ADR 0045). The statements name counts and
- * fixed words, never a path or a value.
+ * Every sentence only the local run says, declared once (ADR 0045). Example paths are printed only
+ * here; the other statements name counts and fixed words.
  */
 export const LOCAL_COPY = {
+  constantNameRemedy: CONSTANT_NAME_REMEDY,
+  constantName: (field: string, subjectCount: number) =>
+    `The field ${field} carries this name for ${subjectCount} subjects.`,
+  constantNameExample: (path: string) => `Example file ${JSON.stringify(path)}`,
   /** The first line: which tree was read, the commit it names, and who read it. */
   banner: (source: "working-tree" | "committed", commit: string | null, cliVersion: string) =>
     `Local identifier screen of ${source === "committed" ? "the committed tree (HEAD)" : "the working tree, as the files are now"}; commit ${commit ? commit.slice(0, 12) : "none (no git history here)"}. Nothing was sent and nothing was changed (nemar-cli ${cliVersion}).`,

@@ -24,6 +24,7 @@ import {
   scanEdfHeader,
 } from "./identifier-scan";
 import { BRAINVISION_READER } from "./readers/brainvision";
+import { scanEdfAnnotations } from "./readers/edf";
 import { EEGLAB_READER } from "./readers/eeglab";
 import { FIF_READER } from "./readers/fif";
 import { HDF5_GENERIC_READER } from "./readers/hdf5-generic";
@@ -74,6 +75,7 @@ export const READER_INCOMPLETE_REASONS = [
   // A field that can hold a person (a name, an id, a comment, a free-text description) that the
   // reader could not read or read only in part: never credited by an acknowledgment (ADR 0157).
   "person-field-unread",
+  "annotations-budget",
 ] as const;
 export type ReaderIncompleteReason = (typeof READER_INCOMPLETE_REASONS)[number];
 
@@ -152,6 +154,8 @@ export interface ReadTally {
 }
 
 export interface CachedSource extends RangeSource {
+  /** Fetch an unrounded range under the same byte and read limits as `read`. */
+  readExact(offset: number, length: number): Promise<Uint8Array>;
   readonly tally: Readonly<ReadTally>;
   /** True once a read was refused past the limits, whatever the reader did about it. */
   readonly limited: boolean;
@@ -247,11 +251,46 @@ export function cachedSource(src: RangeSource, limits: ReaderLimits): CachedSour
     return out.subarray(0, at - offset);
   }
 
+  async function readExact(offset: number, length: number): Promise<Uint8Array> {
+    if (
+      !Number.isSafeInteger(offset) ||
+      !Number.isSafeInteger(length) ||
+      !Number.isSafeInteger(offset + length) ||
+      offset < 0 ||
+      length < 0
+    ) {
+      throw new RangeError("range");
+    }
+    if (length === 0) return new Uint8Array(0);
+    if (length > limits.maxBytes - tally.bytes || tally.reads >= limits.maxReads) {
+      limited = true;
+      throw new LimitExceeded();
+    }
+    tally.reads++;
+    tally.bytes += length;
+    let got: Uint8Array;
+    try {
+      got = await src.read(offset, length);
+    } catch (error) {
+      tally.bytes -= length;
+      throw error;
+    }
+    tally.bytes += got.length - length;
+    if (got.length < length) end = Math.min(end, offset + got.length);
+    // Keep an aligned prefix available to ordinary reads, including the report's header lookup.
+    const index = offset / PAGE_BYTES;
+    if (Number.isInteger(index) && got.length > (pages.get(index)?.length ?? 0)) {
+      pages.set(index, got.subarray(0, PAGE_BYTES));
+    }
+    return got;
+  }
+
   return {
     get size() {
       return Math.min(src.size, end);
     },
     read,
+    readExact,
     tally,
     get limited() {
       return limited;
@@ -342,19 +381,32 @@ export interface FormatReader {
 }
 
 /**
- * EDF, EDF+ and BDF: the 256-byte fixed header, as `scanEdfHeader` reads it. A file shorter than
- * the header is a failed read (`short-body`), as it always was; a header that does not parse is
- * the finding `edf-unreadable`.
+ * EDF and BDF use the 256-byte fixed header. The plus variants also carry annotation text in
+ * their data records. A short fixed header is a failed read (`short-body`).
  */
 export const EDF_READER: FormatReader = {
   id: "edf",
   extensions: [".edf", ".bdf"],
-  limits: { maxBytes: 256, maxReads: 1, maxInflatedBytes: 0, timeMs: 5 * 60_000 },
-  version: "1",
-  async scan(src) {
-    const head = await src.read(0, EDF_HEADER_BYTES);
+  limits: { ...DEFAULT_READER_LIMITS, maxInflatedBytes: 0, timeMs: 5 * 60_000 },
+  version: "4",
+  async scan(src, _path, limits) {
+    const source = "readExact" in src ? (src as CachedSource) : cachedSource(src, limits);
+    const head = await source.readExact(0, EDF_HEADER_BYTES);
     if (head.length < EDF_HEADER_BYTES) throw new ReadFailure("short-body");
-    return { findings: scanEdfHeader(head), coverage: "complete" };
+    const findings = scanEdfHeader(head);
+    try {
+      return await scanEdfAnnotations(source, head, findings, limits);
+    } catch (error) {
+      if (
+        !(error instanceof LimitExceeded) &&
+        !(error instanceof ReadFailure && (error.cls === "short-body" || error.status === 416))
+      ) {
+        throw error;
+      }
+    }
+    // The signal table or a planned range could not be read. The annotation budget is accounted
+    // for by the plan before any record reads and does not take this path.
+    return { findings, coverage: "partial", incomplete: "person-field-unread" };
   },
 };
 

@@ -19,6 +19,7 @@
  * - `nirx-freetext` (review) and `local-user-path`: an email address, a phone number or a
  *   home-directory path in a contact or notes field (`Contact Information`, `Notes`, and
  *   NIRSport2's `experiment_subject_contact_info` and `experiment_remarks`).
+ *   Unknown header keys, values and free-text lines can also report a name as `nirx-freetext`.
  * - `nirx-header-date` (a date kind, ADR 0090): the header's acquisition `Date=`, unless it is
  *   empty or a year-only date. A date in a layout the scanner cannot parse is reported too: the
  *   field holds nothing but the acquisition date.
@@ -31,7 +32,7 @@
  * A file with the extension that does not start like a NIRx text header (an Analyze `.hdr` of an
  * MRI, a Windows driver `.inf`) is `not-applicable`: counted as unscreened, never `unchecked`.
  *
- * Coverage: a file past 1 MiB, whose rest can hold a subject block, or a subject block's value (a
+ * Coverage: a file past 1 MiB, or unknown header metadata or a subject-block value (a
  * name, a birth date, contact or notes text) past the free-text rules' 4,096 characters is
  * `partial` (`person-field-unread`), which no acknowledgment credits (ADR 0157); a date or file
  * name past that bound is `partial` (`limit`). A file without its own section is `partial`
@@ -46,6 +47,8 @@ import {
   datePrecision,
   hasDateFinerThanYear,
   isNameLike,
+  mergeNameDigests,
+  nameFinding,
   shapeOf,
 } from "../identifier-scan";
 import { isPersonField } from "./person-fields";
@@ -65,6 +68,7 @@ import {
   splitPath,
   startsBinary,
   stem,
+  unknownIniNames,
   unplacedTextFindings,
 } from "./text-header";
 
@@ -81,6 +85,7 @@ export const NIRX_SECTIONS = [
   "DarkNoise",
   "ChannelsDistance",
 ] as const;
+const KNOWN_SECTIONS = new Set(NIRX_SECTIONS.map((name) => name.toLowerCase()));
 
 const HDR = ".hdr";
 const INF = ".inf";
@@ -102,6 +107,64 @@ const PLACEHOLDER = /^(|0+(\.0+)?|-+|n\/?a|none|unknown|x+|\?+|00[./-]00[./-]0{2
 const BIRTH_FIELD = /birth|\bdob\b/i;
 /** A free-text field that may hold contact details. */
 const FREE_TEXT_FIELD = /contact|notes|remarks/i;
+
+// Technical section/key pairs documented by NIRStar or written by Aurora.
+const HEADER_KEYS = new Map<string, ReadonlySet<string>>([
+  [
+    "generalinfo",
+    new Set([
+      "filename",
+      "date",
+      "time",
+      "device",
+      "source",
+      "mod",
+      "apd",
+      "nirstar",
+      "subject",
+      "version",
+      "device id",
+      "sources",
+      "detectors",
+      "sampling rate",
+      "amplitude details",
+      "triggers",
+    ]),
+  ],
+  [
+    "imagingparameters",
+    new Set([
+      "sources",
+      "detectors",
+      "shortbundles",
+      "shortdetindex",
+      "steps",
+      "wavelengths",
+      "trigins",
+      "trigouts",
+      "anins",
+      "samplingrate",
+      "mod amp",
+      "threshold",
+    ]),
+  ],
+  ["paradigm", new Set(["stimulustype"])],
+  [
+    "experimentnotes",
+    new Set(["experiment_name", "experiment_subject_age", "experiment_subject_gender"]),
+  ],
+  ["gainsettings", new Set(["gains"])],
+  ["markers", new Set(["events"])],
+  ["datastructure", new Set(["s-d-key", "s-d-mask", "channel mask", "channel indices"])],
+  ["darknoise", new Set(["wavelength1", "wavelength2"])],
+  ["channelsdistance", new Set(["chandis"])],
+]);
+
+function isSubjectBlockKey(key: string): boolean {
+  return (
+    BIRTH_FIELD.test(key) || FREE_TEXT_FIELD.test(key) || isPersonField(key, { bareName: "person" })
+  );
+}
 
 /** The BIDS subject label of a path (`sub-<label>`), lowercased, or null. */
 function subjectLabel(path: string): string | null {
@@ -139,6 +202,9 @@ const NIRX_WORDS = new Set([
   "sample",
   "example",
 ]);
+
+// Unknown fields also hold metadata about companion BrainVision equipment and software.
+const NIRX_HEADER_WORDS = new Set([...NIRX_WORDS, "brain", "brainvision", "recorder"]);
 
 /**
  * A subject name that reads as a person's name. camelCase seams and `_`/`-` split it into words
@@ -201,10 +267,14 @@ function screenSubjectBlock(
 ): { cut: boolean } {
   // Every rule below reads one entry's value, on its own line: a line that is no entry is unread.
   let cut = hasUnreadLine(section);
-  const seen = new Set<string>();
+  const seen = new Map<string, Finding>();
   const once = (finding: Finding) => {
-    if (seen.has(finding.kind)) return;
-    seen.add(finding.kind);
+    const held = seen.get(finding.kind);
+    if (held) {
+      mergeNameDigests(held, finding);
+      return;
+    }
+    seen.set(finding.kind, finding);
     findings.push(finding);
   };
   for (const { key, value } of section?.entries ?? []) {
@@ -229,13 +299,16 @@ function screenSubjectBlock(
       if (PLACEHOLDER.test(v) || !nameIsNameLike(v)) continue;
       const reading = readSubjectId(v, path);
       if (reading === "none") continue;
-      const name = reading === "name";
-      once({
-        kind: name ? "nirx-subject-name" : "nirx-subject-freetext",
-        severity: name ? "identifier" : "review",
-        field: key,
-        shape: shapeOf(v),
-      });
+      once(
+        reading === "name"
+          ? nameFinding("nirx-subject-name", "identifier", key, v)
+          : {
+              kind: "nirx-subject-freetext",
+              severity: "review",
+              field: key,
+              shape: shapeOf(v),
+            },
+      );
     } else if (isPersonField(key, { bareName: "person" })) {
       if (PLACEHOLDER.test(v) || !nameIsNameLike(v) || isSubjectLabel(v, path)) continue;
       once({ kind: "nirx-subject-name", severity: "identifier", field: key, shape: shapeOf(v) });
@@ -308,6 +381,18 @@ export function scanNirxText(
     }
     // NIRSport2 keeps the subject in the header's experiment notes; NIRStar keeps notes there.
     personCut ||= screenSubjectBlock(sections.get("experimentnotes"), path, findings).cut;
+    const { finding, cut: unknownCut } = unknownIniNames(
+      sections,
+      (section, key) =>
+        key === undefined
+          ? KNOWN_SECTIONS.has(section)
+          : (HEADER_KEYS.get(section)?.has(key.toLowerCase()) ?? false) ||
+            (section === "experimentnotes" && isSubjectBlockKey(key)),
+      NIRX_HEADER_WORDS,
+      "nirx-freetext",
+    );
+    personCut ||= unknownCut;
+    if (finding && !findings.some(({ kind }) => kind === finding.kind)) findings.push(finding);
   } else {
     personCut ||= screenSubjectBlock(section, path, findings, true).cut;
   }

@@ -28,6 +28,7 @@ import {
   validateRecoveryReportBody,
 } from "../../../../shared/content-recovery-report.js";
 import { auditLogStatement } from "../../db/audit-log";
+import { publishRecoveryAvailability } from "../../services/dataset-availability";
 import { isValidDatasetId } from "../../services/datasetId";
 import { isMirrorDataset, readRecoveryReport } from "../../services/import-release";
 import type { AdminRouter } from "./shared";
@@ -97,6 +98,7 @@ export function registerImportRecoveryReportRoutes(admin: AdminRouter): void {
         body.tree_keys,
         body.tree_digest,
       ),
+      ...(body.version ? [publishRecoveryAvailability(c.env.DB, datasetId, body.version)] : []),
       auditLogStatement(c.env.DB, {
         userId: admin.id,
         action: RECOVERY_REPORT_AUDIT_ACTION,
@@ -114,6 +116,7 @@ export function registerImportRecoveryReportRoutes(admin: AdminRouter): void {
           unrecoverable_digest: body.unrecoverable_digest,
           tree_keys: body.tree_keys,
           tree_digest: body.tree_digest,
+          ...(body.version ? { version: body.version } : {}),
         }),
       }),
     ]);

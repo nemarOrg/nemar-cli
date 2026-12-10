@@ -1,4 +1,5 @@
 import type {
+  CredentialState,
   CredentialStateRow,
   JobHeartbeatRow,
   ScheduledTickRunRow,
@@ -29,6 +30,14 @@ export function registerHeartbeatAdminRoutes(router: AdminRouter): void {
       const row = byId.get(entry.id) ?? null;
       return { ...entry, row, status: evaluateJob(entry, row, now) };
     });
-    return c.json({ generated_at: now.toISOString(), jobs, ticks, credentials });
+    const credential_counts: Record<CredentialState, number> = {
+      ok: 0,
+      expiring: 0,
+      expired: 0,
+      rejected: 0,
+      no_expiry: 0,
+    };
+    for (const { state } of credentials) credential_counts[state]++;
+    return c.json({ generated_at: now.toISOString(), jobs, ticks, credentials, credential_counts });
   });
 }

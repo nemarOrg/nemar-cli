@@ -211,16 +211,19 @@ const ANNEX_KEY_IN_PATCH = /\.git\/annex\/objects\/|\/annex\/objects\/|\b[A-Z0-9
  * object or key: an annexed symlink or pointer file, or a key change, is refused wherever it is,
  * and a change GitHub gives no diff for (binary, too large, a pure rename) cannot be read and is
  * refused too. Anything else, or a comparison GitHub could not give in full, is "no": the release
- * waits for an administrator.
+ * waits for an administrator. The publisher can also account for the text files it edits before
+ * tagging, and retry the tag step if the comparison itself could not be read.
  */
 export async function dataCoversHead(
   env: Bindings,
   datasetId: string,
   verified: string,
   head: string,
+  options: { additionalPath?: (path: string) => boolean; failOnReadError?: boolean } = {},
 ): Promise<boolean> {
   if (verified === head) return true;
   const read = await githubRead(env, datasetId, `/compare/${verified}...${head}`);
+  if (!read.ok && options.failOnReadError) throw new Error(read.refusal.message);
   if (!read.ok || read.status !== 200 || !isObject(read.body)) return false;
   const b = read.body;
   if (b.status !== "ahead") return false;
@@ -228,7 +231,8 @@ export async function dataCoversHead(
   if (!Array.isArray(b.files) || b.files.length >= COMPARE_FILES_MAX) return false;
   return b.files.every((f) => {
     if (!isObject(f)) return false;
-    const ok = (p: unknown) => typeof p === "string" && isNemarWrittenPath(p);
+    const ok = (p: unknown) =>
+      typeof p === "string" && (isNemarWrittenPath(p) || options.additionalPath?.(p) === true);
     if (!ok(f.filename)) return false;
     if (f.previous_filename !== undefined && !ok(f.previous_filename)) return false;
     // The diff is what says the change is text that names no annex object.

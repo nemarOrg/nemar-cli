@@ -91,16 +91,16 @@ const startsWith = (fields: readonly string[], prefix: readonly string[]) =>
 
 /** A capitalized word of letters (and `' -`) that the scanner's word test calls name-like. */
 const NAME_WORD = /^\p{Lu}[\p{Ll}'-]*\p{Ll}$/u;
-const nameWord = (w: string) => NAME_WORD.test(w) && isNameLike(w);
 
 /**
  * The person-name rule for free text that is not a person's field (event types, `history`):
  * two capitalized words in a row that the word test calls name-like, as a given name and a
  * family name are written, outside file paths ({@link withoutPaths}). A single word never fires: event types and commands are words
  * (`square`, `Target`, `pop_epoch`), and the word test calls almost all of them name-like.
- * Returns the matched words, or null.
+ * Returns the matched words, or null. A caller can supply lowercase neutral words for its format.
  */
-export function personNameIn(text: string): string | null {
+export function personNameIn(text: string, extraNeutral?: ReadonlySet<string>): string | null {
+  const nameWord = (word: string) => NAME_WORD.test(word) && isNameLike(word, false, extraNeutral);
   const words = withoutPaths(text)
     .split(/[^\p{L}'-]+/u)
     .filter((w) => w !== "");
@@ -152,13 +152,21 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
       const value = textOf(entry);
       const reading = readSubjectId(value, path);
       if (reading === "none") continue;
-      const name = reading === "name";
-      out.push({
-        kind: name ? "eeglab-subject-name" : "eeglab-subject-freetext",
-        severity: name ? "identifier" : "review",
-        field: "eeglab.subject",
-        shape: shapeOf(value),
-      });
+      out.push(
+        reading === "name"
+          ? {
+              kind: "eeglab-subject-name",
+              severity: "identifier",
+              field: "eeglab.subject",
+              shape: shapeOf(value),
+            }
+          : {
+              kind: "eeglab-subject-freetext",
+              severity: "review",
+              field: "eeglab.subject",
+              shape: shapeOf(value),
+            },
+      );
       continue;
     }
     // `history` and `setname`: the person-name rule only, never the path rule (lead rulings:
@@ -166,7 +174,7 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
     if ((top === "history" || top === "setname") && f.length === 1) {
       if (entry.class !== "char") continue;
       const hit = linesOf(entry)
-        .map(personNameIn)
+        .map((line) => personNameIn(line))
         .find((h) => h !== null);
       if (hit) {
         out.push({
@@ -193,11 +201,16 @@ export function scanEeglabEntries(entries: readonly MatEntry[], path: string): F
       }
       continue;
     }
+    const operator = top === "operator" && f.length === 1;
     const word =
-      top === "#refs#" ? "eeglab.cell" : NAMED_FIELDS.has(top) ? `eeglab.${top}` : "eeglab.field";
+      top === "#refs#"
+        ? "eeglab.cell"
+        : operator || NAMED_FIELDS.has(top)
+          ? `eeglab.${top}`
+          : "eeglab.field";
     // EEG.BIDS mirrors the dataset's BIDS sidecars and tables, whose keys are BIDS's own words:
     // the identifier-key, path and contact rules, not the person-field rule (lead ruling 5).
-    out.push(...scanMatText(entry, word, { personFields: top !== "BIDS" }));
+    out.push(...scanMatText(entry, word, { personFields: top !== "BIDS", nameField: operator }));
   }
   return out;
 }

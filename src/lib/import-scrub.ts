@@ -29,9 +29,8 @@
  *   `fif-tag-overlap`, `fif-range-covers-tag-header`), a reader fault (`fif-read-failed`), and one
  *   key whose paths give different patches (`fif-labels-disagree`) are `scrub-unverified`, which a
  *   retry cannot clear; the reader's time bound (`fif-time`) is `header-unreadable`, which it can.
- *   FIF measurement dates are not changed (ADR 0091 covers EDF and BDF);
- * - on a first import, the acquisition dates of an EDF or BDF header, set to 1 January of their
- *   year by `normalizeEdfDates` (ADR 0091) and proven by `verifyDateNormalization`, in the same patch
+ * - on a first import, the acquisition dates of an EDF, BDF or FIF header, set to 1 January of their
+ *   year and proven by the format's reader, in the same patch
  *   as the scrub and through the same key replacement; a recording whose only change is its date is
  *   downloaded only when every such recording fits in the bound, and is otherwise left as it is,
  *   because a date never refuses an import;
@@ -64,7 +63,9 @@
 
 import { createHash } from "node:crypto";
 import {
+  constants,
   closeSync,
+  copyFileSync,
   createReadStream,
   createWriteStream,
   existsSync,
@@ -79,7 +80,7 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { ANNEX_KEY, recordingFormat } from "../../scripts/scrub/contract.js";
@@ -105,9 +106,11 @@ import {
 import {
   type FifPatchPlan,
   type PatchRange,
+  overlayPatchRanges,
   planFifPatch,
   proveFifPatch,
 } from "../../shared/scrub/fif-patch.js";
+import { fileRangeSource, writePatchRanges } from "./file-ranges.js";
 import { chunkAddTargets } from "./git-annex/init.js";
 import { runCommand } from "./git-annex/run-command.js";
 import { listAnnexedKeys } from "./git-annex/transfer.js";
@@ -796,53 +799,6 @@ function patchInPlace(path: string, dates: boolean): void {
 // FIF (ADR 0159)
 // ---------------------------------------------------------------------------------------
 
-/** What every FIF file the scrub patches changes: identification only, never a date. */
-const FIF_CHANGE: HeaderChange = {
-  scrub: true,
-  dates: false,
-  datesLeft: false,
-  datesUnproven: false,
-};
-
-/** A file on disk as a range source, read through `fd`. */
-function fdSource(fd: number, size: number): RangeSource {
-  return {
-    size,
-    read: async (offset, length) => {
-      const want = Math.max(0, Math.min(length, size - offset));
-      const buf = new Uint8Array(want);
-      let got = 0;
-      while (got < want) {
-        const n = readSync(fd, buf, got, want - got, offset + got);
-        if (n === 0) break;
-        got += n;
-      }
-      return buf.subarray(0, got);
-    },
-  };
-}
-
-/** `src` as it was before `ranges` were written over it: each range's original bytes put back. */
-function originalSource(
-  src: RangeSource,
-  ranges: readonly PatchRange[],
-  originals: readonly Uint8Array[],
-): RangeSource {
-  return {
-    size: src.size,
-    read: async (offset, length) => {
-      const out = (await src.read(offset, length)).slice();
-      ranges.forEach((r, i) => {
-        const from = Math.max(r.offset, offset);
-        const to = Math.min(r.offset + r.bytes.length, offset + out.length);
-        const was = originals[i] as Uint8Array;
-        if (from < to) out.set(was.subarray(from - r.offset, to - r.offset), from - offset);
-      });
-      return out;
-    },
-  };
-}
-
 /** Whether two patches write the same bytes at the same places. */
 function sameRanges(a: readonly PatchRange[], b: readonly PatchRange[]): boolean {
   return (
@@ -894,9 +850,8 @@ function upstreamFifSource(
  * `retryable` only for the reader's time bound; every other word repeats on a retry.
  */
 type FifJudgment =
-  | { kind: "clean" }
   | { kind: "refused"; word: string; retryable: boolean }
-  | { kind: "patch"; ranges: PatchRange[] };
+  | { kind: "read"; ranges: PatchRange[]; change: HeaderChange };
 
 /**
  * A read that stopped short refuses whatever it found (ADR 0089: nothing unscrubbed is copied, and
@@ -911,9 +866,18 @@ function judgeFif(plan: FifPatchPlan): FifJudgment {
       retryable: plan.incomplete === "time",
     };
   }
-  if (plan.tags.length === 0) return { kind: "clean" };
   if (plan.refused) return { kind: "refused", word: plan.refused, retryable: false };
-  return { kind: "patch", ranges: plan.ranges };
+  const dates = plan.dates?.ranges ?? [];
+  return {
+    kind: "read",
+    ranges: [...plan.ranges, ...dates],
+    change: {
+      scrub: plan.ranges.length > 0,
+      dates: dates.length > 0,
+      datesLeft: plan.dates?.refused === true,
+      datesUnproven: plan.dates?.refused === true,
+    },
+  };
 }
 
 /** A reader fault that is not a failed read of upstream: a defect, which a retry repeats. */
@@ -921,22 +885,20 @@ const FIF_READ_FAILED: FifJudgment = { kind: "refused", word: "fif-read-failed",
 
 /** The same judgment: two paths of one key must give one patch, or one key would get two new keys. */
 function sameJudgment(a: FifJudgment, b: FifJudgment): boolean {
-  if (a.kind === "patch" && b.kind === "patch") return sameRanges(a.ranges, b.ranges);
+  if (a.kind === "read" && b.kind === "read") return sameRanges(a.ranges, b.ranges);
   if (a.kind === "refused" && b.kind === "refused") return a.word === b.word;
   return a.kind === b.kind;
 }
 
 /**
- * Patch a FIF recording on disk in place (ADR 0159): read it again and require the same patch as
- * was planned from upstream's bytes, keep each range's original bytes in memory, write the ranges
- * and nothing else, read them back, and prove the result with `proveFifPatch` against the file with
- * the originals put back. Refuses with `scrub-unverified` otherwise. `path` is the dataset path,
- * whose subject label the rules read and the names become.
+ * Patch the import's private copy. Require the same plan on disk as on the upstream bytes and
+ * read back every replacement. The date proof runs during planning, before any write.
  */
 async function patchFifInPlace(
   abs: string,
   path: string,
   planned: readonly PatchRange[],
+  normalizeDates: boolean,
   timeMs?: number,
 ) {
   if (!isRegularFile(abs)) {
@@ -948,30 +910,38 @@ async function patchFifInPlace(
   const fd = openSync(abs, "r+");
   try {
     const size = lstatSync(abs).size;
-    const src = fdSource(fd, size);
-    const plan = await planFifPatch(src, path, timeMs);
-    if (plan.incomplete || plan.refused || !sameRanges(plan.ranges, planned)) {
+    const src = fileRangeSource(fd, size);
+    const plan = await planFifPatch(
+      src,
+      path,
+      timeMs,
+      normalizeDates ? "scrub-and-dates" : "scrub",
+    );
+    const judged = judgeFif(plan);
+    if (judged.kind !== "read" || !sameRanges(judged.ranges, planned)) {
       throw new ImportScrubRefused(
         "scrub-unverified",
         "a downloaded FIF recording did not read as its upstream object did",
       );
     }
-    const originals = await Promise.all(plan.ranges.map((r) => src.read(r.offset, r.bytes.length)));
-    for (const r of plan.ranges) writeSync(fd, r.bytes, 0, r.bytes.length, r.offset);
-    for (const r of plan.ranges) {
-      const back = await src.read(r.offset, r.bytes.length);
-      if (Buffer.compare(Buffer.from(back), Buffer.from(r.bytes)) !== 0) {
-        throw new ImportScrubRefused(
-          "scrub-unverified",
-          "a patched FIF recording failed its read-back",
-        );
-      }
-    }
+    const originals = await Promise.all(
+      judged.ranges.map(async ({ offset, bytes }) => ({
+        offset,
+        bytes: await src.read(offset, bytes.length),
+      })),
+    );
+    writePatchRanges(fd, judged.ranges, size);
+    if (plan.ranges.length === 0) return;
     const proof = await proveFifPatch(
-      originalSource(src, plan.ranges, originals),
+      {
+        size,
+        read: async (offset, length) =>
+          overlayPatchRanges(await src.read(offset, length), offset, originals),
+      },
       src,
       path,
       plan.ranges,
+      normalizeDates,
     );
     if (!proof.ok) {
       throw new ImportScrubRefused("scrub-unverified", "a patched FIF recording failed its proof");
@@ -985,6 +955,7 @@ async function patchFifInPlace(
 async function judgeLocalFif(
   abs: string,
   path: string,
+  normalizeDates: boolean,
   timeMs?: number,
 ): Promise<FifJudgment | null> {
   let fd: number;
@@ -996,11 +967,50 @@ async function judgeLocalFif(
     return null;
   }
   try {
-    return judgeFif(await planFifPatch(fdSource(fd, size), path, timeMs));
+    return judgeFif(
+      await planFifPatch(
+        fileRangeSource(fd, size),
+        path,
+        timeMs,
+        normalizeDates ? "scrub-and-dates" : "scrub",
+      ),
+    );
   } catch {
     return FIF_READ_FAILED;
   } finally {
     closeSync(fd);
+  }
+}
+
+/** A git-held file has no download copy. Install its patch only when the whole copy verifies. */
+async function patchGitHeldFif(
+  abs: string,
+  path: string,
+  ranges: readonly PatchRange[],
+  normalizeDates: boolean,
+  timeMs?: number,
+): Promise<void> {
+  const original = lstatSync(abs);
+  if (!original.isFile()) {
+    throw new ImportScrubRefused("scrub-unverified", "a git-held FIF is not a regular file");
+  }
+  const scratch = mkdtempSync(join(dirname(abs), ".nemar-fif-"));
+  const copy = join(scratch, "recording");
+  try {
+    copyFileSync(abs, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    await patchFifInPlace(copy, path, ranges, normalizeDates, timeMs);
+    const current = lstatSync(abs);
+    if (
+      current.dev !== original.dev ||
+      current.ino !== original.ino ||
+      current.size !== original.size ||
+      current.ctimeMs !== original.ctimeMs
+    ) {
+      throw new ImportScrubRefused("scrub-unverified", "a git-held FIF changed during its patch");
+    }
+    renameSync(copy, abs);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -1266,17 +1276,29 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   const fifRetryable: string[] = [];
   const fifRefusal = (j: Extract<FifJudgment, { kind: "refused" }>) =>
     (j.retryable ? fifRetryable : fifRefused).push(j.word);
+  const countDatesLeft = (change: HeaderChange) => {
+    if (change.datesLeft) counts.headers_dates_left++;
+    if (change.datesUnproven) counts.headers_dates_unproven++;
+  };
   for (const path of gitHeld) {
     if (isFifPath(path)) {
-      const judged = await judgeLocalFif(join(datasetPath, path), path, input.fifReadTimeMs);
+      const judged = await judgeLocalFif(
+        join(datasetPath, path),
+        path,
+        normalizeDates,
+        input.fifReadTimeMs,
+      );
       if (judged === null) {
         localFailures.push("local-unreadable");
         continue;
       }
       counts.headers_read++;
       if (judged.kind === "refused") fifRefusal(judged);
-      else if (judged.kind === "patch") {
-        flaggedGitHeld.push({ path, change: FIF_CHANGE, fif: judged.ranges });
+      else {
+        countDatesLeft(judged.change);
+        if (judged.ranges.length > 0) {
+          flaggedGitHeld.push({ path, change: judged.change, fif: judged.ranges });
+        }
       }
       continue;
     }
@@ -1291,8 +1313,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
       counts.headers_not_edf++;
       continue;
     }
-    if (patched.change.datesLeft) counts.headers_dates_left++;
-    if (patched.change.datesUnproven) counts.headers_dates_unproven++;
+    countDatesLeft(patched.change);
     if (patched.change.scrub || patched.change.dates) {
       flaggedGitHeld.push({ path, change: patched.change });
     }
@@ -1337,8 +1358,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
       counts.headers_not_edf++;
       return;
     }
-    if (patched.change.datesLeft) counts.headers_dates_left++;
-    if (patched.change.datesUnproven) counts.headers_dates_unproven++;
+    countDatesLeft(patched.change);
     if (patched.change.scrub || patched.change.dates) {
       flaggedUpstream.push({ ...u, size: size ?? 0, change: patched.change });
     }
@@ -1348,7 +1368,12 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   const fifReads = await mapPool(fifUpstream, input.concurrency ?? 16, async (u) => {
     const src = upstreamFifSource(input.reader, u.source, annexKeyDeclaredSize(u.key));
     try {
-      const plan = await planFifPatch(src, u.path, input.fifReadTimeMs);
+      const plan = await planFifPatch(
+        src,
+        u.path,
+        input.fifReadTimeMs,
+        normalizeDates ? "scrub-and-dates" : "scrub",
+      );
       return { ok: true as const, judged: judgeFif(plan) };
     } catch (err) {
       if (err instanceof FifUpstreamFailure) return { ok: false as const, failure: err.failure };
@@ -1369,9 +1394,11 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     headerReadKeys.add(u.key);
     const { judged } = read;
     judgedByKey.set(u.key, [...(judgedByKey.get(u.key) ?? []), judged]);
-    if (judged.kind === "patch") {
+    if (judged.kind === "refused") return;
+    countDatesLeft(judged.change);
+    if (judged.ranges.length > 0) {
       const size = annexKeyDeclaredSize(u.key) ?? 0;
-      flaggedUpstream.push({ ...u, size, change: FIF_CHANGE, fif: judged.ranges });
+      flaggedUpstream.push({ ...u, size, change: judged.change, fif: judged.ranges });
     }
   });
   // One word per key, not per path. A key one of whose reads ran out of time is judged again on
@@ -1479,12 +1506,16 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     const abs = join(datasetPath, f.path);
     const tmp = `${abs}.nemar-scrub-download`;
     const got = await input.reader.download(f.source, tmp);
+    const patch = async () => {
+      if (f.fif) await patchFifInPlace(tmp, f.path, f.fif, normalizeDates, input.fifReadTimeMs);
+      else patchInPlace(tmp, normalizeDates);
+    };
     if (!f.change.scrub) {
       const digest = ANNEX_KEY.exec(f.key)?.[2];
       let ok = got.ok && got.bytes === f.size && (await sha256OfFile(tmp)) === digest;
       if (ok) {
         try {
-          patchInPlace(tmp, normalizeDates);
+          await patch();
         } catch {
           ok = false;
         }
@@ -1517,19 +1548,29 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
       );
     }
     counts.bytes_downloaded += got.bytes;
-    if (f.fif) await patchFifInPlace(tmp, f.path, f.fif, input.fifReadTimeMs);
-    else patchInPlace(tmp, normalizeDates);
+    await patch();
     rmSync(abs, { force: true });
     renameSync(tmp, abs);
     toPatch.push(f);
   }
+  const patchedGitHeld: typeof flaggedGitHeld = [];
   for (const f of flaggedGitHeld) {
-    if (f.fif) await patchFifInPlace(join(datasetPath, f.path), f.path, f.fif, input.fifReadTimeMs);
-    else patchInPlace(join(datasetPath, f.path), normalizeDates);
+    const abs = join(datasetPath, f.path);
+    if (f.fif) {
+      try {
+        await patchGitHeldFif(abs, f.path, f.fif, normalizeDates, input.fifReadTimeMs);
+      } catch (error) {
+        if (f.change.scrub) throw error;
+        counts.headers_dates_failed++;
+        counts.headers_dates_left++;
+        continue;
+      }
+    } else patchInPlace(abs, normalizeDates);
+    patchedGitHeld.push(f);
   }
   counts.headers_scrubbed = flagged;
   counts.git_held_recordings_scrubbed = scrubGitHeld.length;
-  const gitHeldDates = flaggedGitHeld.filter((f) => f.change.dates).length;
+  const gitHeldDates = patchedGitHeld.filter((f) => f.change.dates).length;
   counts.headers_dates_normalized = toPatch.filter((f) => f.change.dates).length + gitHeldDates;
   counts.git_held_recordings_dates_normalized = gitHeldDates;
 
@@ -1538,7 +1579,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   const replacedKeys = new Set<string>();
   const handledPaths = new Set<string>();
   const toStage: string[] = [];
-  const gitHeldPaths = flaggedGitHeld.map((f) => f.path);
+  const gitHeldPaths = patchedGitHeld.map((f) => f.path);
   const annexTargets: Array<{ path: string; size: number }> = [
     ...toPatch.map((f) => ({ path: f.path, size: f.size })),
     ...(input.skipData

@@ -11,9 +11,9 @@
  *
  * TWO STEPS, AND NOTHING CHANGES UNTIL THE UPLOADER CONFIRMS.
  *
- * 1. {@link planUploadDates} runs before the identifier preflight and only reads. For every EDF and
- *    BDF file the preflight would read, it asks the shared rule (`normalizeEdfDates`, the same one
- *    the importer runs) what the header would become, and keeps the file in the plan only when
+ * 1. {@link planUploadDates} runs before the identifier preflight and only reads. For each EDF,
+ *    BDF or FIF file the preflight would read, it asks the shared rule what the header would
+ *    become, and keeps the file in the plan only when
  *    changing it is safe. The preflight then screens the tree as it will be sent: the planned
  *    headers are read as the plan will write them, so a date the upload will set is not warned
  *    about, and one it leaves is (ADR 0090's warning). A dry run plans, screens and stops.
@@ -64,18 +64,17 @@ import {
   closeSync,
   copyFileSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
-  readSync,
   readdirSync,
   renameSync,
   rmSync,
   rmdirSync,
   statSync,
-  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -83,12 +82,14 @@ import chalk from "chalk";
 import { EDF_HEADER_BYTES } from "../../../shared/identifier-scan.js";
 import { dateNormalizationLine } from "../../../shared/identifier-screen-report.js";
 import { ScrubRefused, normalizeEdfDates } from "../../../shared/identifier-scrub.js";
+import { type CheckedPatchRange, planFifPatch } from "../../../shared/scrub/fif-patch.js";
 import { dlog } from "../debug-log.js";
+import { fileRangeSource, readFileRange, writePatchRanges } from "../file-ranges.js";
 import { runCommand } from "../git-annex/run-command.js";
 import { walkDatasetTree } from "./identifier-preflight.js";
 
-/** The files the preflight reads as recordings (`EDF_FILE` in the fleet scan). */
-const RECORDING = /\.(edf|bdf)$/i;
+const EDF_RECORDING = /\.(edf|bdf)$/i;
+const FIF_RECORDING = /\.fif(?:\.gz)?$/i;
 
 /** Where the copies are made: the CLI's own directory, which the upload never sends. */
 const WORK_DIR = join(".nemar", "date-normalization");
@@ -115,10 +116,10 @@ export interface DatePlanItem {
   mtimeMs: number;
   mode: number;
   gid: number;
-  /** The first {@link EDF_HEADER_BYTES} bytes as they are. */
-  before: Uint8Array;
-  /** The same bytes with the dates set, as `normalizeEdfDates` proved them. */
-  after: Uint8Array;
+  /** Proven date changes and their original bytes. */
+  ranges: CheckedPatchRange[];
+  /** Original FIF measurement day, used only in memory for birthday screening. */
+  originalMeasurementDay?: string;
 }
 
 export interface DatePlan {
@@ -222,33 +223,41 @@ export async function gitView(root: string, candidates: string[]): Promise<GitVi
   }
 }
 
-function readHead(path: string): Uint8Array | null {
+async function planRecording(
+  path: string,
+  rel: string,
+): Promise<Pick<DatePlanItem, "ranges" | "originalMeasurementDay"> | "unverified"> {
   let fd: number;
   try {
     fd = openSync(path, "r");
   } catch {
-    return null;
+    return { ranges: [] };
   }
   try {
-    const out = new Uint8Array(EDF_HEADER_BYTES);
-    let got = 0;
-    while (got < EDF_HEADER_BYTES) {
-      const n = readSync(fd, out, got, EDF_HEADER_BYTES - got, got);
-      if (n === 0) break;
-      got += n;
+    if (FIF_RECORDING.test(rel)) {
+      const plan = await planFifPatch(
+        fileRangeSource(fd, fstatSync(fd).size),
+        rel,
+        undefined,
+        "dates",
+      );
+      if (plan.dates?.refused && plan.hasDayPreciseDate) return "unverified";
+      return {
+        ranges: plan.dates?.ranges ?? [],
+        ...(plan.originalMeasurementDay
+          ? { originalMeasurementDay: plan.originalMeasurementDay }
+          : {}),
+      };
     }
-    return got === EDF_HEADER_BYTES ? out : null;
-  } catch {
-    return null;
+    const original = readFileRange(fd, 0, EDF_HEADER_BYTES);
+    const result = normalizeEdfDates(original);
+    return { ranges: result.changed ? [{ offset: 0, original, bytes: result.header }] : [] };
   } finally {
     try {
       closeSync(fd);
     } catch {}
   }
 }
-
-const sameBytes = (a: Uint8Array | null, b: Uint8Array) =>
-  a !== null && a.length === b.length && a.every((x, i) => x === b[i]);
 
 function writable(path: string): boolean {
   try {
@@ -280,13 +289,6 @@ function inNestedRepository(root: string, rel: string, cache: Map<string, boolea
   return false;
 }
 
-interface Candidate {
-  path: string;
-  rel: string;
-  before: Uint8Array;
-  after: Uint8Array;
-}
-
 /**
  * What the upload would change, and nothing changed. Read-only: it lists the tree the way the
  * preflight does, reads each recording's header, and asks the shared rule. A file whose dates the
@@ -309,21 +311,24 @@ export async function planUploadDates(root: string): Promise<DatePlan> {
 async function fillPlan(root: string, plan: DatePlan): Promise<void> {
   const rootDev = statSync(root).dev;
   const tree = walkDatasetTree(root);
-  const candidates: Candidate[] = [];
+  const candidates: Pick<DatePlanItem, "path" | "rel" | "ranges" | "originalMeasurementDay">[] = [];
   for (const entry of tree.entries) {
-    if (!RECORDING.test(entry.path)) continue;
+    const fif = FIF_RECORDING.test(entry.path);
+    if (!fif && !EDF_RECORDING.test(entry.path)) continue;
     const path = tree.readable.get(entry.url);
     if (path === undefined) continue;
-    const before = readHead(path);
-    if (before === null) continue;
     try {
-      const result = normalizeEdfDates(before);
-      if (result.changed) candidates.push({ path, rel: entry.path, before, after: result.header });
+      const planned = await planRecording(path, entry.path);
+      if (planned === "unverified") {
+        plan.left.unverified++;
+        dlog("date normalization: FIF dates could not be verified");
+      } else if (planned.ranges.length > 0) {
+        candidates.push({ path, rel: entry.path, ...planned });
+      }
     } catch (error) {
       if (error instanceof ScrubRefused) continue;
-      // An unproven result, or any fault in the rule: this file keeps its dates and is warned
-      // about, and the upload is not stopped over a change it was never asked to make.
-      plan.left.unverified++;
+      // The screen reports an unreadable FIF. Only a date the planner actually found is counted.
+      if (!fif) plan.left.unverified++;
       dlog(
         `date normalization: a header was not planned (${error instanceof Error ? error.name : "unknown"})`,
       );
@@ -379,16 +384,13 @@ async function fillPlan(root: string, plan: DatePlan): Promise<void> {
       continue;
     }
     plan.items.push({
-      path: c.path,
-      rel: c.rel,
+      ...c,
       dev: st.dev,
       ino: st.ino,
       size: st.size,
       mtimeMs: st.mtimeMs,
       mode: st.mode,
       gid: st.gid,
-      before: c.before,
-      after: c.after,
     });
   }
 }
@@ -485,9 +487,7 @@ function applyOne(item: DatePlanItem, dir: string): number | null {
       st.ino === item.ino &&
       st.size === item.size &&
       st.mtimeMs === item.mtimeMs;
-    if (!unchanged(lstatSync(item.path)) || !sameBytes(readHead(item.path), item.before)) {
-      return null;
-    }
+    if (!unchanged(lstatSync(item.path))) return null;
     copy = join(dir, `${process.pid}-${randomBytes(8).toString("hex")}`);
     // A clone where the filesystem has one (APFS, Btrfs, XFS), else a full copy.
     copyFileSync(item.path, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
@@ -496,12 +496,21 @@ function applyOne(item: DatePlanItem, dir: string): number | null {
     chmodSync(copy, item.mode & 0o7777);
     const fd = openSync(copy, "r+");
     try {
-      if (writeSync(fd, item.after, 0, EDF_HEADER_BYTES, 0) !== EDF_HEADER_BYTES) return null;
+      if (
+        fstatSync(fd).size !== item.size ||
+        item.ranges.some(
+          ({ offset, original, bytes }) =>
+            original.length !== bytes.length ||
+            Buffer.compare(readFileRange(fd, offset, original.length), original) !== 0,
+        )
+      )
+        return null;
+      writePatchRanges(fd, item.ranges, item.size);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    if (lstatSync(copy).size !== item.size || !sameBytes(readHead(copy), item.after)) return null;
+    if (lstatSync(copy).size !== item.size) return null;
     // The original did not change while it was copied.
     if (!unchanged(lstatSync(item.path))) return null;
     renameSync(copy, item.path);

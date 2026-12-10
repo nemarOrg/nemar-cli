@@ -12,6 +12,7 @@
  */
 
 import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { cors } from "hono/cors";
 import {
   FULL_MANIFEST_FILE,
   PUBLISHED_FILE_MISSING_ERROR,
@@ -106,8 +107,9 @@ import {
 } from "../services/manifest-source";
 import { buildPageBundle } from "../services/page-bundle";
 import {
-  type ManifestUnavailableReason,
+  type ManifestUnavailable,
   generatePresignedGetUrl,
+  isS3ReadRefusal,
   loadRecords,
   loadSummary,
   resolveArchiveKey,
@@ -241,11 +243,9 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
  * answer memo hit, the read never asks S3 at all.
  *
  * The answer is three-way ({@link ManifestQueryResult}, #1507): `ok`,
- * `absent` when the manifest reads as absent (a 404, or a 403 that survives
- * the signed retry, a refusal this release still reads as absent, #2993;
- * or a document with no usable `files`, logged the way it
- * always was), and `unavailable` when S3 could not say: a 5xx, a network
- * error, or a signed retry that could not be made. The primary answers (manifest.json,
+ * `absent` on 404 or for a document with no usable `files`, and
+ * `unavailable` on a 5xx, a network error, or a signed retry that fails or is
+ * refused. The primary answers (manifest.json,
  * a file, a directory, HEAD) turn `unavailable` into {@link manifestUnavailable}'s
  * 503; the hot secondary call sites (the tombstone walk fans out up to 10
  * reads per 404, the "removed since" footer reads the prior version on every
@@ -296,7 +296,7 @@ async function queryManifest<T>(
     console.error(
       `[data] manifest unavailable dataset=${datasetId} version=${version} reason=${read.reason}`,
     );
-    return { kind: "unavailable", reason: read.reason };
+    return read;
   }
   if (read.kind === "absent") return MANIFEST_ABSENT;
   if (read.kind === "malformed") {
@@ -339,14 +339,12 @@ async function queryManifest<T>(
  * happened:
  *
  * - `ok`: the manifest was read and `answer` is the query's answer.
- * - `absent`: S3 said 404, or a 403 survived the signed retry (a refusal,
- *   since the Worker holds s3:ListBucket, still read as absent, #2993; see
- *   `ManifestUnavailableReason` in s3.ts), or the document had no usable
+ * - `absent`: S3 said 404, or the document had no usable
  *   `files` (logged). The route's answer is a 404 ("Version not published"
  *   for the primary answers).
  * - `unavailable`: S3 could not say. `reason` is `read-failed` for a 5xx or
- *   a network error (a throw), or the s3.ts reason (`signed-fallback-failed`:
- *   the signed retry could not be made). The manifest may well exist, so a
+ *   a network error (a throw), or names the signed retry's failure or refusal.
+ *   The manifest may well exist, so a
  *   primary answer is {@link manifestUnavailable}'s 503, never a 404 a client
  *   would treat as final; a secondary read (a hint, a footer) may treat it
  *   as "no hint" instead.
@@ -360,12 +358,18 @@ export type ManifestQueryResult<T> =
       source: ManifestReadSource;
     }
   | { kind: "absent" }
-  | { kind: "unavailable"; reason: ManifestUnavailableReason | "read-failed" };
+  | ManifestUnavailable
+  | { kind: "unavailable"; reason: "read-failed" };
 
 const MANIFEST_ABSENT = { kind: "absent" } as const;
 
 /** Seconds a client waits before asking again after {@link manifestUnavailable}. */
 export const MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
+
+export const S3_UNAVAILABLE_HEADERS = {
+  "Cache-Control": "no-store",
+  "Retry-After": String(MANIFEST_UNAVAILABLE_RETRY_AFTER_SECONDS),
+};
 
 /**
  * The answer for a manifest S3 could not read ({@link ManifestQueryResult}'s
@@ -388,8 +392,7 @@ export function manifestUnavailable(): Response {
         status: 503,
         headers: {
           "Content-Type": "application/json",
-          "Cache-Control": "no-store",
-          "Retry-After": String(retryAfter),
+          ...S3_UNAVAILABLE_HEADERS,
         },
       },
     ),
@@ -799,12 +802,9 @@ async function manifestJsonHandler(
  * query threw -- callers cannot distinguish, by design.
  *
  * D1 errors are absorbed and returned as an empty array so that
- * presentational features in `fileOrIndexHandler` (version picker,
- * "removed since" footer, tombstone walk) cannot 500 a file redirect
- * that would otherwise succeed. The landing page does need this data
- * to do its job, but degrading to "empty version list" there is still
- * better than a 500 -- the page can render a "no published versions"
- * notice instead.
+ * directory listings and missing-path answers can still render when
+ * their version picker, "removed since" footer, or tombstone hint is
+ * unavailable. The landing page renders a "no published versions" notice.
  */
 async function loadVersionRows(env: Bindings, datasetId: string): Promise<DatasetVersionRow[]> {
   try {
@@ -1521,22 +1521,12 @@ async function fileOrIndexHandler(
     });
   }
 
-  // One D1 round-trip for the picker, the "removed since" diff, and the
-  // tombstone walk. The query is cheap and used by every render path
-  // below; fetching once keeps the handler at a single dataset_versions
-  // read per request regardless of how many of those features fire.
-  const versionRows = await loadVersionRows(env, datasetId);
-  const versionTags = versionRows.map((r) => toVersionTag(r.version));
-  const availableVersions: VersionPickerEntry[] = versionTags.map((tag) => ({
-    version: tag,
-    isCurrent: tag === resolved.version,
-  }));
-
   if (result.kind === "not_found") {
     // Tombstone lookup: walk older versions newest-first looking for the
     // first one that contained this exact path. Cheap when the path
     // never existed (caps out at TOMBSTONE_LOOKBACK fetches) and useful
     // when the path was removed in a recent version.
+    const versionTags = (await loadVersionRows(env, datasetId)).map((r) => toVersionTag(r.version));
     const currentIdx = versionTags.indexOf(resolved.version);
     const olderVersions =
       currentIdx === -1 ? versionTags.slice(1) : versionTags.slice(currentIdx + 1);
@@ -1670,13 +1660,8 @@ async function fileOrIndexHandler(
   }
 
   if (result.kind === "directory") {
-    // JSON content negotiation runs BEFORE the removed-since diff so the
-    // JSON path doesn't pay an extra D1 round-trip + manifest fetch it
-    // doesn't need. Follows the same `pickResponseFormat` + early-return
-    // approach as `qaHandler` and `datasetRootResponse` further down,
-    // though `qaHandler` additionally folds HEAD into its JSON branch
-    // (HEAD on this directory route stays text/html — see line ~371 —
-    // for rclone-style consumers that ignore Accept).
+    // JSON returns before loading the version list or doing the removed-since
+    // diff. HEAD on this route stays text/html for rclone-style consumers.
     //
     // Shape note: the QA equivalent carries `truncated` because its
     // resolver is backed by a paged S3 ListObjectsV2. The manifest-
@@ -1714,6 +1699,12 @@ async function fileOrIndexHandler(
         },
       });
     }
+
+    const versionTags = (await loadVersionRows(env, datasetId)).map((r) => toVersionTag(r.version));
+    const availableVersions: VersionPickerEntry[] = versionTags.map((tag) => ({
+      version: tag,
+      isCurrent: tag === resolved.version,
+    }));
 
     // Compare this directory's listing against the immediately-prior
     // version. The prior version is the next row in versionTags after
@@ -1935,9 +1926,11 @@ async function summaryJsonHandler(
       `[data] summary fetch failed dataset=${datasetId} version=${resolved.version}:`,
       err instanceof Error ? err.message : String(err),
     );
-    // 5xx S3 outages, SigV4 failures, IAM drift (403 from loadSummary)
-    // must NOT collapse into a cacheable 404. Return an uncached 500 so
-    // an operator-side alert fires and the CDN doesn't pin the failure.
+    if (isS3ReadRefusal(err))
+      return Response.json(
+        { error: "Failed to retrieve summary" },
+        { status: 503, headers: S3_UNAVAILABLE_HEADERS },
+      );
     return new Response(JSON.stringify({ error: "Failed to retrieve summary" }), {
       status: 500,
       // Uncached: a transient S3/SigV4/IAM failure must not be CDN-pinned.
@@ -2002,9 +1995,11 @@ async function recordsJsonHandler(
       `[data] records fetch failed dataset=${datasetId} version=${resolved.version}:`,
       err instanceof Error ? err.message : String(err),
     );
-    // 5xx S3 outages, SigV4 failures, IAM drift (403 from loadRecords) must
-    // NOT collapse into a cacheable 404. Return an uncached 500 so an
-    // operator-side alert fires and the CDN doesn't pin the failure.
+    if (isS3ReadRefusal(err))
+      return Response.json(
+        { error: "Failed to retrieve records" },
+        { status: 503, headers: S3_UNAVAILABLE_HEADERS },
+      );
     return new Response(JSON.stringify({ error: "Failed to retrieve records" }), {
       status: 500,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
@@ -2221,6 +2216,7 @@ dataRoutes.get("/:datasetId/metadata.json", (c) => {
  *   same payload until a new publish updates either metadata or summary).
  * - `complete=false` (any upstream failed) -> `no-store` so a transient
  *   blip isn't pinned at the edge with stale-while-revalidate.
+ * - A signed S3 refusal for the summary answers 503 with Retry-After.
  *
  * MUST be registered before any `/:datasetId/:version/*` route (and before
  * the bare `/:datasetId/:version/*` catch-all near the bottom of this file)
@@ -2243,6 +2239,11 @@ async function pageBundleHandler(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[data] page-bundle assembly crashed dataset=${datasetId}:`, msg);
+    if (isS3ReadRefusal(err))
+      return Response.json(
+        { error: "The page bundle could not be built because S3 refused a read." },
+        { status: 503, headers: S3_UNAVAILABLE_HEADERS },
+      );
     return new Response(JSON.stringify({ error: "Failed to build page bundle" }), {
       status: 500,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
@@ -2601,7 +2602,7 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
       archiveKeyResolved = await resolveArchiveKey(s3, datasetId, resolved.version);
     } catch (err) {
       console.error(`[data] archive HEAD failed for ${datasetId} ${resolved.version}:`, err);
-      return c.json({ error: ARCHIVE_CHECK_FAILED_MESSAGE }, 503);
+      return c.json({ error: ARCHIVE_CHECK_FAILED_MESSAGE }, 503, S3_UNAVAILABLE_HEADERS);
     }
     if (!archiveKeyResolved) {
       // Reached only for a WITHIN-policy dataset (the over-policy case
@@ -2656,26 +2657,38 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
 // that returned a stored Response object directly would break it.
 const FILE_EXPOSED = ["Accept-Ranges", "Content-Range", "ETag"] as const;
 const FILE_ANSWER_STATUSES: ReadonlySet<number> = new Set([200, 206, 416]);
+export function exposeHeaders(headers: Headers, namesToExpose: readonly string[]): void {
+  const listed = headers.get("Access-Control-Expose-Headers");
+  const names = new Set((listed ?? "").split(",").map((n) => n.trim().toLowerCase()));
+  const missing = namesToExpose.filter((name) => !names.has(name.toLowerCase()));
+  if (missing.length > 0) {
+    headers.set(
+      "Access-Control-Expose-Headers",
+      [...(listed ? [listed] : []), ...missing].join(","),
+    );
+  }
+}
+
 export const exposeFileHeaders: MiddlewareHandler<{
   Bindings: Bindings;
   Variables: Variables;
 }> = async (c, next) => {
   await next();
   if (!FILE_ANSWER_STATUSES.has(c.res.status) || !c.res.headers.has("ETag")) return;
-  const listed = c.res.headers.get("Access-Control-Expose-Headers");
-  const names = new Set((listed ?? "").split(",").map((n) => n.trim().toLowerCase()));
-  const missing = FILE_EXPOSED.filter((name) => !names.has(name.toLowerCase()));
-  if (missing.length > 0) {
-    c.res.headers.set(
-      "Access-Control-Expose-Headers",
-      [...(listed ? [listed] : []), ...missing].join(","),
-    );
-  }
+  exposeHeaders(c.res.headers, FILE_EXPOSED);
   if (c.req.method === "HEAD" && !c.res.headers.has("Access-Control-Allow-Origin")) {
     c.res.headers.set("Access-Control-Allow-Origin", "*");
   }
 };
 dataRoutes.use("/:datasetId/:version/*", exposeFileHeaders);
+
+// Anonymous browser reads can preflight range and cache validators.
+export const dataPreflightCors = cors({
+  origin: "*",
+  allowMethods: ["GET", "HEAD"],
+  allowHeaders: ["Range", "If-Range", "If-None-Match", "If-Modified-Since"],
+  maxAge: 86400,
+});
 
 // Hono v4 auto-derives HEAD from the registered GET handler -- it
 // re-dispatches the original Request (method still "HEAD") through

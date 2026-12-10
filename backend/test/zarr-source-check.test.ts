@@ -65,6 +65,7 @@ import {
   type GithubCompareStandin,
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 // --- The fixture -------------------------------------------------------------------------------------
 
@@ -154,6 +155,7 @@ type Loose = Record<string, any>;
 
 interface Reply {
   status: number;
+  headers: Headers;
   body: Loose;
 }
 
@@ -181,7 +183,7 @@ async function call(
   } catch {
     /* not JSON */
   }
-  return { status: res.status, body: parsed };
+  return { status: res.status, headers: res.headers, body: parsed };
 }
 
 const run = (env: Bindings, extra: Record<string, unknown> = {}, id = ID) =>
@@ -503,6 +505,46 @@ describe("a definite mismatch is zarr_source_mismatch and writes nothing", () =>
 });
 
 describe("what cannot be read is zarr_source_unverifiable and writes nothing", () => {
+  test.each([
+    [403, "index_unreadable"],
+    [404, "no_index"],
+  ])("a signed S3 index GET returning %i reports %s", async (status, reason) => {
+    const s3 = startS3ManifestStandin();
+    const unsignedBase = seams.NEMAR_ZARR_INDEX_BASE;
+    seams.NEMAR_ZARR_INDEX_BASE = undefined;
+    try {
+      const env = devEnv({
+        S3_ENDPOINT_URL: s3.url,
+        S3_BUCKET: "signed-index-fixture",
+        AWS_REGION: "us-east-1",
+        AWS_ACCESS_KEY_ID: "test-access-key",
+        AWS_SECRET_ACCESS_KEY: "test-secret-key",
+      });
+      await seedPipelinesAccount(env);
+      await fundPipelines(env);
+      await dataset(env);
+      const path = `/${ID}/zarr/index.json`;
+      if (status === 403) s3.setFixedStatus(path, 403);
+      const before = await writes(env);
+
+      const result = await run(env);
+      expect([result.status, result.body.code, result.body.reason]).toEqual([
+        503,
+        "zarr_source_unverifiable",
+        reason,
+      ]);
+      expect(result.headers.get("Retry-After")).toBe("30");
+      expect(result.headers.get("Cache-Control")).toBe("no-store");
+      expect(s3.log.map((r) => [r.method, r.path, r.signed, r.status])).toEqual([
+        ["GET", path, true, status],
+      ]);
+      expect(await writes(env)).toEqual(before);
+    } finally {
+      seams.NEMAR_ZARR_INDEX_BASE = unsignedBase;
+      s3.stop();
+    }
+  });
+
   const cases: Array<[string, (env: Bindings) => Promise<void> | void]> = [
     [
       "the tag lookup answers 502",

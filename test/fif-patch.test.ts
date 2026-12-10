@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { bufferSource } from "../shared/identifier-readers";
-import { FIF_READER, julianToIso } from "../shared/readers/fif";
+import { FIF_BOUNDS, FIF_READER, julianToIso, readFif } from "../shared/readers/fif";
 import {
   type PatchRange,
   applyPatchRanges,
@@ -60,6 +60,8 @@ interface OracleReading {
 }
 const reading = (name: string, which: "original" | "patched"): OracleReading =>
   JSON.parse(readFileSync(join(DIR, "scrub", `${name}.${which}.json`), "utf8")) as OracleReading;
+const dateReading = (which: "original" | "january"): OracleReading =>
+  JSON.parse(readFileSync(join(DIR, "dates", `${RAW}.${which}.json`), "utf8")) as OracleReading;
 
 /** Every tag header of a plain FIF file, by position, following `next` as the reader does. */
 function tagHeaders(bytes: Uint8Array): Map<number, string> {
@@ -246,6 +248,203 @@ const fifFile = (...subject: Uint8Array[]) =>
     ]),
   );
 
+const asSeconds = (iso: string) => Date.parse(iso) / 1000;
+const firstStamp = asSeconds("2023-06-07T12:34:56Z");
+const firstJanuary = asSeconds("2023-01-01T12:34:56Z");
+const secondStamp = asSeconds("1968-02-29T23:59:59Z");
+const secondJanuary = asSeconds("1968-01-01T23:59:59Z");
+const datePath = "sub-07/meg/sub-07_task-rest_meg.fif";
+
+/** Recording stamps in both integer layouts, plus IDs spread across the tag list. */
+function datedFif(
+  first: number,
+  second: number,
+  buffers: readonly Uint8Array[] = [],
+  tail: readonly Uint8Array[] = [],
+  annotationOrigin = first,
+) {
+  const id = (kind: number, secs: number, usecs: number) =>
+    tag(kind, 31, int32(1, 11, 22, secs, usecs));
+  const annotationStamp = Buffer.alloc(16);
+  annotationStamp.writeDoubleBE(annotationOrigin, 0);
+  annotationStamp.writeDoubleBE(123456, 8);
+  return Buffer.concat([
+    id(100, first, 123456),
+    tag(104, 3, int32(100)),
+    id(103, second, 9),
+    tag(104, 3, int32(101)),
+    id(110, first, 123456),
+    tag(204, 3, int32(second)),
+    tag(204, 3, int32(first, 123456)),
+    tag(105, 3, int32(101)),
+    tag(104, 3, int32(3810)),
+    tag(204, 5, annotationStamp),
+    tag(105, 3, int32(3810)),
+    tag(104, 3, int32(102)),
+    ...buffers,
+    tag(105, 3, int32(102)),
+    id(103, first, 987654),
+    id(109, second, 444),
+    id(116, second, 444),
+    id(110, 0, 2 ** 31 - 1),
+    ...tail,
+    tag(105, 3, int32(100)),
+  ]);
+}
+
+describe("FIF acquisition dates on new recordings", () => {
+  test("MNE reads the January measurement and the original samples", async () => {
+    const original = load(RAW);
+    const plan = await planFifPatch(bufferSource(original), at(RAW), undefined, "dates");
+    expect(plan.incomplete).toBeUndefined();
+    expect(plan.dates?.refused).toBeUndefined();
+    const patched = applyPatchRanges(original, plan.dates?.ranges ?? []);
+    const was = dateReading("original");
+    const now = dateReading("january");
+    expect(sha256(original)).toBe(was.file_sha256);
+    expect(sha256(patched)).toBe(now.file_sha256);
+    expect(now.meas_date).toEqual([asSeconds("1921-01-01T19:01:10Z"), 720100]);
+    expect(now.data_tags_sha256).toBe(was.data_tags_sha256 as string);
+    expect(now.data_sha256).toBe(was.data_sha256 as string);
+  });
+
+  test("every timestamp keeps its year and clock, and every other byte stays identical", async () => {
+    const original = datedFif(firstStamp, secondStamp);
+    const plan = await planFifPatch(bufferSource(original), datePath, undefined, "dates");
+    expect(plan.dates?.refused).toBeUndefined();
+    const ranges = plan.dates?.ranges ?? [];
+    expect(ranges).toHaveLength(9);
+    const patched = applyPatchRanges(original, ranges);
+    expect(Buffer.from(patched)).toEqual(datedFif(firstJanuary, secondJanuary));
+    expect(complementEqual(original, patched, spans(ranges))).toBe(true);
+    const result = await readFif(bufferSource(patched), FIF_READER.limits, FIF_BOUNDS, true);
+    expect(result.incomplete).toBeUndefined();
+    expect(result.header.measDate).toEqual([firstJanuary, 123456]);
+    expect(result.header.fileId).toMatchObject({ secs: firstJanuary, usecs: 123456 });
+    expect(result.header.measId).toMatchObject({ secs: firstJanuary, usecs: 123456 });
+    expect(result.dates.map(({ seconds, microseconds }) => [seconds, microseconds])).toEqual([
+      [firstJanuary, 123456],
+      [secondJanuary, 9],
+      [firstJanuary, 123456],
+      [secondJanuary, 0],
+      [firstJanuary, 123456],
+      [firstJanuary, 123456],
+      [firstJanuary, 987654],
+      [secondJanuary, 444],
+      [secondJanuary, 444],
+      [0, 2 ** 31 - 1],
+    ]);
+    expect(
+      (await planFifPatch(bufferSource(patched), datePath, undefined, "dates")).dates?.ranges,
+    ).toEqual([]);
+    expect((await planFifPatch(bufferSource(original), datePath)).ranges).toEqual([]);
+  });
+
+  test("a December UTC stamp keeps its year and clock even when Tokyo is already in January", async () => {
+    const previous = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    try {
+      const december = asSeconds("2023-12-31T23:59:59Z");
+      const january = asSeconds("2024-01-01T00:00:00Z");
+      const original = datedFif(december, january, [], [tag(204, 3, int32(0, 0))]);
+      const plan = await planFifPatch(bufferSource(original), datePath, undefined, "dates");
+      expect(plan.dates?.refused).toBeUndefined();
+      expect(plan.dates?.ranges).toHaveLength(5);
+      const patched = applyPatchRanges(original, plan.dates?.ranges ?? []);
+      expect(Buffer.from(patched)).toEqual(
+        datedFif(asSeconds("2023-01-01T23:59:59Z"), january, [], [tag(204, 3, int32(0, 0))]),
+      );
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(process.env, "TZ");
+      else process.env.TZ = previous;
+    }
+  });
+
+  test("annotation and measurement origins that would shift by different amounts refuse the file", async () => {
+    const differentMonth = asSeconds("2023-07-07T12:34:56Z");
+    const original = datedFif(firstStamp, secondStamp, [], [], differentMonth);
+    const plan = await planFifPatch(bufferSource(original), datePath, undefined, "dates");
+    expect(plan.incomplete).toBeUndefined();
+    expect(plan.dates).toEqual({ refused: true, ranges: [] });
+  });
+
+  test("unsupported stamps and compressed FIFs refuse every acquisition date", async () => {
+    const unsupported = datedFif(firstStamp, secondStamp, [], [tag(204, 3, int32(1, 2, 3))]);
+    // INT32_MAX is the MNE no-date sentinel only when the seconds are zero.
+    const badId = tag(103, 31, int32(1, 11, 22, firstStamp, 2 ** 31 - 1));
+    const invalidMicros = datedFif(firstStamp, secondStamp, [], [badId]);
+    const gzip = gzipSync(datedFif(firstStamp, secondStamp));
+    for (const bytes of [unsupported, invalidMicros, gzip]) {
+      const plan = await planFifPatch(bufferSource(bytes), datePath, undefined, "dates");
+      expect(plan.dates).toEqual({ refused: true, ranges: [] });
+    }
+  });
+
+  test("acquisition dates in a plain FIF named .fif.gz are refused", async () => {
+    const original = datedFif(firstStamp, secondStamp);
+    const plan = await planFifPatch(bufferSource(original), `${datePath}.gz`, undefined, "dates");
+    expect(plan.incomplete).toBeUndefined();
+    expect(plan.dates).toEqual({ refused: true, ranges: [] });
+  });
+
+  test("a date patch that breaks the proposed FIF read is refused", async () => {
+    const withBlockStart = (seconds: number) =>
+      new Uint8Array(
+        Buffer.concat([
+          tag(100, 31, int32(1, 0, 0, 0, 0)),
+          tag(999, 0, new Uint8Array(40)),
+          // At byte 92 an ID tag's next pointer doubles as the block-start kind at byte 104.
+          // The ID's seconds at byte 120 are also the block kind, past all walked tag headers.
+          int32(103, 31, 20),
+          tag(104, 3, int32(seconds)),
+          tag(105, 3, int32(firstStamp)),
+        ]),
+      );
+    const original = withBlockStart(firstStamp);
+    const before = await readFif(bufferSource(original), FIF_READER.limits, FIF_BOUNDS, true);
+    expect(before.incomplete).toBeUndefined();
+    expect(before.dates[1]).toMatchObject({ offset: 120, seconds: firstStamp });
+    const proposed = await readFif(
+      bufferSource(withBlockStart(firstJanuary)),
+      FIF_READER.limits,
+      FIF_BOUNDS,
+      true,
+    );
+    expect(proposed.incomplete).toBe("corrupt");
+    expect(proposed.dates).toHaveLength(before.dates.length);
+    const plan = await planFifPatch(bufferSource(original), datePath, undefined, "dates");
+    expect(plan.incomplete).toBeUndefined();
+    expect(plan.dates).toEqual({ refused: true, ranges: [] });
+  });
+
+  test("240 raw buffers: planning and reader proof need at most four reads, under 300 KiB", async () => {
+    const buffer = tag(300, 4, new Uint8Array(32 * 1000 * 4));
+    const buffers = Array.from({ length: 240 }, () => buffer);
+    const original = datedFif(firstStamp, secondStamp, buffers);
+    const file = bufferSource(original);
+    let reads = 0;
+    let fetched = 0;
+    const source = {
+      size: file.size,
+      read: async (offset: number, length: number) => {
+        const bytes = await file.read(offset, length);
+        reads++;
+        fetched += bytes.length;
+        return bytes;
+      },
+    };
+    const plan = await planFifPatch(source, datePath, undefined, "dates");
+    expect(plan.dates?.ranges).toHaveLength(9);
+    const patched = applyPatchRanges(original, plan.dates?.ranges ?? []);
+    expect(Buffer.from(patched).equals(datedFif(firstJanuary, secondJanuary, buffers))).toBe(true);
+    expect(reads).toBeLessThanOrEqual(4);
+    expect(fetched).toBeLessThan(300 * 1024);
+    if (process.env.NEMAR_TEST_PRINT_FIF_TALLY === "1") {
+      console.log(`FIF date plan and proof: ${reads} reads, ${fetched} bytes`);
+    }
+  });
+});
+
 /** A tag header at an absolute position, with its own `next`. */
 const header = (kind: number, type: number, size: number, next: number) => {
   const out = new Uint8Array(16);
@@ -354,6 +553,18 @@ describe("the proofs catch a patch that is wrong", () => {
 });
 
 describe("the read's time bound", () => {
+  test("an expired date proof leaves dates while retaining a verified identifier plan", async () => {
+    const bytes = load(EDITED);
+    const path = at(EDITED);
+    const baseline = await planFifPatch(bufferSource(bytes), path, undefined, "scrub-and-dates");
+    expect(baseline.dates?.ranges.length).toBeGreaterThan(0);
+    expect(baseline.ranges.length).toBeGreaterThan(0);
+    const plan = await planFifPatch(bufferSource(bytes), path, undefined, "scrub-and-dates", 0);
+    expect(plan.incomplete).toBeUndefined();
+    expect(plan.ranges).toEqual(baseline.ranges);
+    expect(plan.dates).toEqual({ refused: true, ranges: [] });
+  });
+
   test("a read that does not finish in time is incomplete (time), with nothing found", async () => {
     const bytes = load(EDITED);
     // The first page comes back; every later read hangs, as a stalled host does.

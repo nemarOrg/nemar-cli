@@ -225,6 +225,12 @@ describe("the generated reference", () => {
   const generated = renderScreenCopyDocs();
   const walk = walkCopy();
 
+  test("the FIF copy includes annotation blocks and excludes signal data", () => {
+    expect(generated).toContain(
+      "the subject, measurement info and annotation blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data",
+    );
+  });
+
   test("every walked entry is rendered: its anchor is a heading id, once, with its words", () => {
     const ids = headingIds(generated);
     const missing: string[] = [];
@@ -408,6 +414,7 @@ describe("the command", () => {
     expect(first.status).toBe(0);
     const written = readFileSync(file, "utf8");
     expect(written).toContain('<h3 id="kind-edf-patient-name">');
+    expect(written).toContain('<h3 id="kind-constant-name">');
     expect(written.startsWith("intro\n")).toBe(true);
     expect(written.endsWith(`${END_MARKER}\n\nrest\n`)).toBe(true);
     const second = run(["--out", file]);

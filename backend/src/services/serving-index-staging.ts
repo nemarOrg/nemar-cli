@@ -46,7 +46,7 @@ import { readIJson } from "../../../shared/contract/view-digest.js";
 import type { Bindings } from "../types/bindings.js";
 import { putServingIndexCopy, sha256Hex } from "./compute-records.js";
 import { isNonProductionEnv } from "./environment.js";
-import { getZarrIndexResponse } from "./s3.js";
+import { getZarrIndexResponse, isS3ReadRefusal, s3OptionsFromEnv } from "./s3.js";
 import {
   ZARR_SOURCE_INDEX_TIMEOUT_MS,
   ZARR_SOURCE_LOCAL_USER_AGENT,
@@ -112,40 +112,15 @@ async function readBytesBounded(res: Response, max: number): Promise<Uint8Array 
  * store count. Every consumer of the copy reads it only while `zarr_status = 'ready'` and there is a store (as
  * `zarr-catalog.ts` does). The commit the copy was built from is NOT read from the row (it can be left over
  * from a conversion that has since failed): it is the serving index's own. `resolveRun` reads it for a run of
- * the Zarr input, and the serving index's 403 rule for a run of the archive.
+ * the Zarr input.
  */
 export const ZARR_COPY_SQL =
   "SELECT zarr_status, zarr_store_count FROM datasets WHERE dataset_id = ?1";
 
-/**
- * What a 403 on the index means. This code assumed the Worker's S3 credentials lack `s3:ListBucket`, so
- * that a 403 could not tell an absent index from a refused read; they hold it (read-only check, 2026-12-07),
- * so a missing object answers 404 and a 403 is a refusal (#2993). The dataset row still decides:
- * a copy that is not `ready`, or has no store, has no index to stage (`no_index`, the run goes ahead at once);
- * a `ready` copy with stores should have one, so the 403 is a fault (`index_unreadable`, the run is deferred).
- * A row that cannot be read is a fault too.
- */
-async function forbiddenReason(
-  env: Bindings,
-  datasetId: string,
-): Promise<"no_index" | "index_unreadable"> {
-  try {
-    const copy = await env.DB.prepare(ZARR_COPY_SQL).bind(datasetId).first<{
-      zarr_status: string | null;
-      zarr_store_count: number | null;
-    }>();
-    return copy?.zarr_status === "ready" && (copy.zarr_store_count ?? 0) > 0
-      ? "index_unreadable"
-      : "no_index";
-  } catch {
-    return "index_unreadable";
-  }
-}
-
 /** The exact bytes of `<id>/zarr/index.json`: over HTTP through the test seam, otherwise from the bucket. */
 async function readIndexBytes(env: Bindings, datasetId: string): Promise<IndexRead> {
   const signal = AbortSignal.timeout(ZARR_SOURCE_INDEX_TIMEOUT_MS);
-  let res: Response | null | "forbidden";
+  let res: Response | null;
   try {
     const seam = (globalThis as { NEMAR_ZARR_INDEX_BASE?: string }).NEMAR_ZARR_INDEX_BASE;
     if (seam && isNonProductionEnv(env)) {
@@ -162,10 +137,6 @@ async function readIndexBytes(env: Bindings, datasetId: string): Promise<IndexRe
         await res.body?.cancel().catch(() => {});
         return { ok: false, reason: "no_index" };
       }
-      if (res.status === 403) {
-        await res.body?.cancel().catch(() => {});
-        return { ok: false, reason: await forbiddenReason(env, datasetId) };
-      }
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
         return { ok: false, reason: "index_unreadable" };
@@ -179,23 +150,16 @@ async function readIndexBytes(env: Bindings, datasetId: string): Promise<IndexRe
       ) {
         return { ok: false, reason: "index_unreadable" };
       }
-      res = await getZarrIndexResponse(
-        {
-          bucket: env.S3_BUCKET,
-          region: env.AWS_REGION,
-          accessKeyId: env.AWS_ACCESS_KEY_ID,
-          secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-        },
-        datasetId,
-        signal,
-      );
+      res = await getZarrIndexResponse(s3OptionsFromEnv(env), datasetId, signal);
       if (res === null) return { ok: false, reason: "no_index" };
-      if (res === "forbidden") return { ok: false, reason: await forbiddenReason(env, datasetId) };
     }
     const bytes = await readBytesBounded(res, COMPUTE_SERVING_INDEX_MAX_BYTES);
     if (bytes === null) return { ok: false, reason: "index_too_large" };
     return { ok: true, bytes };
-  } catch {
+  } catch (err) {
+    if (isS3ReadRefusal(err)) {
+      console.error(`[serving-index] dataset=${datasetId} ${err.message}`);
+    }
     return { ok: false, reason: "index_unreadable" };
   }
 }

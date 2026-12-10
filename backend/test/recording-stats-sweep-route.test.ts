@@ -35,6 +35,7 @@ import { RECORDING_STATS_SWEEP_MAX } from "../src/services/recording-stats-sweep
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 const ADMIN_KEY = "rssweep-admin-key-0123456789abcdef0123456789abcdef";
 
@@ -92,11 +93,11 @@ function env(): Bindings {
   } as Bindings;
 }
 
-function post(path: string): Promise<Response> {
+function post(path: string, bindings: Partial<Bindings> = {}): Promise<Response> {
   return app.request(
     path,
     { method: "POST", headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
-    env(),
+    { ...env(), ...bindings },
   );
 }
 
@@ -274,6 +275,48 @@ describe("POST /admin/datasets/recording-stats-sweep (real route, zero real cand
       env(),
     );
     expect(res.status).toBe(403);
+  });
+});
+
+describe("POST /admin/datasets/recording-stats-sweep: signed Zarr index reads", () => {
+  test.each([403, 404])("HTTP %i on the signed index GET", async (status) => {
+    const id = "nm000505";
+    const path = `/${id}/zarr/index.json`;
+    seedDataset(id);
+    const s3 = startS3ManifestStandin();
+    if (status === 403) s3.setFixedStatus(path, 403);
+    try {
+      const res = await post("/admin/datasets/recording-stats-sweep", {
+        S3_ENDPOINT_URL: s3.url,
+        S3_BUCKET: "recording-stats-fixture",
+        AWS_REGION: "us-east-1",
+        AWS_ACCESS_KEY_ID: "test-access-key",
+        AWS_SECRET_ACCESS_KEY: "test-secret-key",
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body).toMatchObject({
+        processed: 1,
+        remaining: status === 403 ? 1 : 0,
+        errors: [
+          {
+            dataset_id: id,
+            error: expect.stringContaining(status === 403 ? "HTTP 403" : "absent"),
+          },
+        ],
+      });
+      expect(s3.log.map((r) => [r.method, r.path, r.signed, r.status])).toEqual([
+        ["GET", path, true, status],
+      ]);
+      const row = db
+        .query<{ stamp: string | null }, [string]>(
+          "SELECT json_extract(sweep_stamps, '$.recording_stats_at') AS stamp FROM datasets WHERE dataset_id = ?",
+        )
+        .get(id);
+      expect(row).toEqual({ stamp: status === 403 ? null : expect.any(String) });
+    } finally {
+      s3.stop();
+    }
   });
 });
 

@@ -106,10 +106,13 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "commentOnPublication",
     "createScreenBatch",
     "denyPublication",
+    "dispatchRunOf",
     "getPublicationReview",
     "getPublishStatus",
     "isRetryablePublishError",
     "listPublishRequests",
+    "readDispatchAfterFailure",
+    "readDispatchSnapshot",
     "recordLicensePermission",
     "requestPublication",
     "rerunIdentifierScreen",
@@ -435,6 +438,9 @@ const POST_SPLIT_ADDITIONS = [
   "createScreenBatch", // ADR 0086 amendment of 2026-11-25: POST /admin/publish/screen-batches (a paced re-screen)
   "closeScreenBatch", // ADR 0086 amendment of 2026-11-25: POST /admin/publish/screen-batches/:id/close (stop dispatching)
   "reviewErrorCode", // ADR 0102: the closed word of a review route's refusal (rawBody.code, not ApiError.code)
+  "dispatchRunOf", // The saved run returned with a repeat dispatch refusal.
+  "readDispatchSnapshot", // The CLI reads this before attempting a dispatch.
+  "readDispatchAfterFailure", // The CLI reads again after a network error or 5xx.
   "isRouteNotFound", // a backend that predates a route answers its not-found body: say so, do not call it a bug
   "hasReleasedVersion", // ADR 0111 decision 10: the import's upstream-moved guard asks GET /datasets/:id/versions
   "addMailNote", // epic #1893 phase 4: `nemar admin mail`, routes in shared/contract/mail-admin.ts

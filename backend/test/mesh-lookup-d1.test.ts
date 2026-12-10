@@ -12,7 +12,7 @@ import { lookupMeshInMirror, searchMeshDescriptors } from "../src/services/mesh/
 import { type MeshMirrorState, readMeshMirrorState } from "../src/services/mesh/store";
 import { loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
 
 const NOW = new Date("2026-12-03T12:00:00Z");
 const DB_COUNT = 4;
@@ -57,33 +57,32 @@ async function freshD1(mf: Miniflare): Promise<D1Database> {
 const kept = keepMiniflareForFile({
   start: async () => {
     counter = 0;
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok'); } }",
-      d1Databases: Object.fromEntries(
-        Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-lookup-${i + 1}`]),
-      ),
-    });
-    try {
-      const served = await freshD1(mf);
-      const servedGeneration = await loadMeshFixture(served, NOW);
-      const servedState = await readMeshMirrorState(served);
-      const synth = await freshD1(mf);
-      const synthGeneration = await loadMeshFixture(synth, NOW, SYNTHETIC);
-      const synthState = await readMeshMirrorState(synth);
-      return {
-        mf,
-        db: served,
-        generation: servedGeneration,
-        state: servedState,
-        synthetic: synth,
-        syntheticGeneration: synthGeneration,
-        syntheticState: synthState,
-      };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
+    return startMiniflare(
+      () =>
+        new Miniflare({
+          modules: true,
+          script: "export default { fetch() { return new Response('ok'); } }",
+          d1Databases: Object.fromEntries(
+            Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-lookup-${i + 1}`]),
+          ),
+        }),
+      async (mf) => {
+        const served = await freshD1(mf);
+        const servedGeneration = await loadMeshFixture(served, NOW);
+        const servedState = await readMeshMirrorState(served);
+        const synth = await freshD1(mf);
+        const synthGeneration = await loadMeshFixture(synth, NOW, SYNTHETIC);
+        const synthState = await readMeshMirrorState(synth);
+        return {
+          db: served,
+          generation: servedGeneration,
+          state: servedState,
+          synthetic: synth,
+          syntheticGeneration: synthGeneration,
+          syntheticState: synthState,
+        };
+      },
+    );
   },
   probe: ({ db }) => selectOne(db),
 });
