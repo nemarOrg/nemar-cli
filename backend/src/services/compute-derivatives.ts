@@ -67,6 +67,7 @@
  *  - NOTHING HERE TOUCHES A DOI, GITHUB OR MAIL. A log line carries ids and fixed words, never a path.
  */
 
+import { createHash } from "node:crypto";
 import {
   COMPUTE_RECIPES,
   INPUT_DIGEST_SCHEME_V3,
@@ -250,11 +251,14 @@ export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
  *     version 1, the put 1), the store 1 and a late object dropped (2): 10 (a failure is 4: the statement, and a
  *     listing, a delete and a count of its own key). A row stored direct (card D2 decision 19) costs no more: its
  *     turn, its declaration and its manifest (4), and at its end the description (the record 1, the version 1,
- *     the two puts 2) and the store 1: 9; a runner-fact failure instead deletes its versions in the pass (the
- *     statement, a version listing, a delete and the listing that finds the folder empty: 4); its two listings
- *     (two calls per 1,000 objects) are charged to the object budget (`directListingUnits`);
- *   an object: the source's head, the copy, the target's head and the count, 4 (a direct row's file: its
- *     checksum HEAD, its read, the count and, for a checked rule, the runner-fact read, at most 4);
+ *     the two puts 2) and the store 1: 9; a runner-fact failure instead ends the row and deletes one batch
+ *     of its public versions (the statement, a version listing, a delete and the count: 4), the rest left to the
+ *     daily cleanup; its two listings (two calls per 1,000 objects) are charged to the object budget
+ *     (`directListingUnits`), and so is each file it verifies;
+ *   an object: the source's head, the copy, the target's head and the count, 4 (a direct row's file: a checked
+ *     rule's public `.json` or `.tsv` file is one read, hashed and checked from the same bytes, and the count, 2;
+ *     another public file its checksum HEAD, its read and the count, 3; a records file, the runner file, its
+ *     head, one ranged read and the count, 3);
  *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 5 each.
  */
 export function derivativeTickWorstCase(
@@ -1142,7 +1146,7 @@ export const EXPIRE_DUE_SQL = `UPDATE compute_derivatives
  * because a copy that was in flight when the row ended (a copy times out after 30 seconds) can land an object
  * after the first empty listing.
  */
-export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, recipe_version, input, job_id, location,
+export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, recipe_version, input, job_id, location, failure,
        (ended_at IS NULL OR ended_at <= datetime('now', '-1 days')) AS settled
   FROM compute_derivatives
  WHERE state IN ('failed', 'expired') AND copied > 0 ORDER BY created_at ASC, key ASC LIMIT ?1`;
@@ -1375,6 +1379,8 @@ interface Budgets {
   copies: Budget;
   /** What the copy budget was at the start of the pass. */
   copiesFull: number;
+  /** The bytes a pass reads to hash a direct row's files (`DIRECT_HASH_BYTES_PER_PASS` unless a caller says). */
+  hashBytes: number;
   deletes: Budget;
   /**
    * What a row that fails during the pass cleans: every failed or expired row with objects left (`all`, the
@@ -1455,7 +1461,7 @@ async function cleanRows(
 }
 
 /** What the cleanup reads of a row: where its files are, and whether a day has passed since it ended. */
-type CleanRow = LocatedDerivative & { key: string; settled: number };
+type CleanRow = LocatedDerivative & { key: string; settled: number; failure: string | null };
 
 /**
  * Delete one batch of a failed or expired row's objects and count the row down (at most three subrequests: the
@@ -1473,7 +1479,8 @@ async function cleanRow(
   try {
     const { deleted, done } =
       row.location === null
-        ? await deleteDirectSome(stores, row, budget, true)
+        ? // A runner-fact failure keeps its records prefix (the runner file) for an administrator.
+          await deleteDirectSome(stores, row, budget, row.failure !== "runner_facts_public")
         : await deleteSome(
             bucketOf(stores, derivativeFileRef(row, "", isPrivate)),
             row.location,
@@ -1966,13 +1973,17 @@ async function failDirectRow(
 /**
  * Verify and publish a row whose product went direct (card D2 decision 7), within the budget: no byte is copied.
  * At its first turn (`copied = 0`) its public folder and records prefix together must list exactly the manifest's
- * product files at their sizes; then each file, in manifest order from `copied`, has its size and SHA-256 checked
- * (a public file uploaded with a signed checksum by a HEAD in checksum mode, any other file read and hashed as it
- * streams), at most `DIRECT_HASH_BYTES_PER_PASS` a pass; then, for a `checked` rule only, no public `.json` or
- * `.tsv` file may hold a runner fact; then the full `derivative.json` goes to the records prefix and the public one
- * to the folder, and the row is stored. A difference fails the row `upload_mismatch`, a runner fact
- * `runner_facts_public` (its public objects deleted, every version, in the same pass), both with `copied = 0` so
- * the cleanup never selects the row. A store that cannot be reached is `later`.
+ * product files at their sizes; then each file, in manifest order from `copied`, has its size and SHA-256 checked,
+ * one object unit of the budget each and at most `Budgets.hashBytes` a pass: a public file uploaded with a signed
+ * checksum by a HEAD in checksum mode, any other file read and hashed (streamed from S3, read in ranges from R2).
+ * For a `checked` rule each public `.json` and `.tsv` file is read once, in that same step: its bytes are hashed
+ * and checked for a runner fact (`runnerFactProblems`), so the check is bounded by the same budget. When every file
+ * holds, the full `derivative.json` goes to the records prefix and the public one to the folder, and the row is
+ * stored. A difference fails the row `upload_mismatch` with `copied = 0` (the cleanup never selects it; its objects
+ * are the orphan sweep's, card D4). A runner fact fails it `runner_facts_public` with its count of objects left
+ * (`FAIL_ROW_SQL`), so the cleanup selects it until its public folder holds no version and its public objects go
+ * in this pass as far as the delete budget reaches, durably after it (`cleanRow` keeps its records prefix). A store
+ * that cannot be reached is `later`.
  */
 async function storeDirectRow(
   stores: Stores,
@@ -2001,6 +2012,7 @@ async function storeDirectRow(
   if (manifest.kind !== "ok") return failDirectRow(db, row, "source_missing", counts);
   const files = manifest.files;
   if (files.length !== row.object_count) return failDirectRow(db, row, "upload_mismatch", counts);
+  const checked = product.product_rule === "checked";
 
   let copied = row.copied;
   if (copied === 0) {
@@ -2034,10 +2046,24 @@ async function storeDirectRow(
   while (copied < files.length && budgets.copies.left > 0) {
     const file = files[copied] as ProductFile;
     // A file over the pass's read budget is hashed alone, in a pass of its own.
-    if (hashed > 0 && hashed + file.size > DIRECT_HASH_BYTES_PER_PASS) break;
+    if (hashed > 0 && hashed + file.size > budgets.hashBytes) break;
     const ref = derivativeFileRef(row, file.path, isPrivate);
     let found: { size: number; sha256: string } | null = null;
-    if (ref.store === "public") {
+    let problems = 0;
+    if (ref.store === "public" && checked && isCheckedText(file.path)) {
+      // Read once: these bytes are hashed and checked for a runner fact (decision 21 bounds them at 64 MiB).
+      const read = await readStoreObject(stores.env, ref, DIRECT_CHECK_MAX_BYTES);
+      if (read.kind === "later") {
+        counts.later++;
+        return;
+      }
+      if (read.kind !== "ok") return failDirectRow(db, row, "upload_mismatch", counts);
+      found = {
+        size: read.bytes.byteLength,
+        sha256: createHash("sha256").update(read.bytes).digest("hex"),
+      };
+      problems = runnerFactProblems(file.path, read.bytes).length;
+    } else if (ref.store === "public") {
       const head = await headPublicChecksum(stores.env, ref.key);
       if (head.kind === "later") {
         counts.later++;
@@ -2056,11 +2082,12 @@ async function storeDirectRow(
       if (read.kind === "absent") return failDirectRow(db, row, "upload_mismatch", counts);
       found = read;
     }
+    budgets.copies.left--;
+    hashed += file.size;
     if (found.size !== file.size || found.sha256 !== file.sha256) {
       return failDirectRow(db, row, "upload_mismatch", counts);
     }
-    budgets.copies.left--;
-    hashed += file.size;
+    if (problems > 0) return failRunnerFacts(stores, db, row, problems, budgets, counts);
     const advanced = await db.prepare(ADVANCE_COPIED_SQL).bind(row.key, copied).run();
     // Another call, an expiry or a dataset's deletion took the row: this call stops on it.
     if ((advanced.meta?.changes ?? 0) === 0) return;
@@ -2068,38 +2095,6 @@ async function storeDirectRow(
     counts.verified++;
   }
   if (copied < files.length) return;
-
-  // A checked version's public files may hold no runner fact (ADR 0175 decision 4); an `as_written` one (the
-  // grandfathered nemar-floor 1.0.0-b5) is published as the runner wrote it, by the owner's decision.
-  if (product.product_rule === "checked") {
-    let problems = 0;
-    for (const f of files) {
-      const ref = derivativeFileRef(row, f.path, isPrivate);
-      if (ref.store !== "public" || !isCheckedText(f.path)) continue;
-      const read = await readStoreObject(stores.env, ref, DIRECT_CHECK_MAX_BYTES);
-      if (read.kind === "later") {
-        counts.later++;
-        return;
-      }
-      if (read.kind !== "ok") return failDirectRow(db, row, "upload_mismatch", counts);
-      problems += runnerFactProblems(f.path, read.bytes).length;
-    }
-    if (problems > 0) {
-      await failDirectRow(db, row, "runner_facts_public", counts);
-      // Its public objects go in this pass, every version; its records prefix is kept for an administrator.
-      let removed = 0;
-      for (;;) {
-        const step = await deleteDirectSome(stores, row, budgets.deletes, false);
-        removed += step.deleted;
-        if (step.done || budgets.deletes.left < 1) break;
-      }
-      counts.deleted += removed;
-      console.warn(
-        `[compute-derivatives] runner_facts_public key=${row.key.slice(0, 12)} dataset=${row.dataset_id} problems=${problems} deleted=${removed}`,
-      );
-      return;
-    }
-  }
 
   // Publish: the full description beside the runner file, the public one in the folder, then the row.
   const text = await describe(stores, db, row, files, product);
@@ -2118,11 +2113,46 @@ async function storeDirectRow(
   if ((stored.meta?.changes ?? 0) > 0) counts.stored++;
 }
 
+/**
+ * A checked row whose public file holds a runner fact (ADR 0175 decision 4): failed `runner_facts_public` with its
+ * count of objects left (`FAIL_ROW_SQL`), so `CLEAN_ROWS_SQL` keeps selecting it until no version of its public
+ * folder is left; then as much of that folder as the pass's delete budget reaches is deleted now, every version,
+ * and the daily cleanup finishes the rest (`cleanRow` keeps its records prefix for an administrator). One log line
+ * with the count.
+ */
+async function failRunnerFacts(
+  stores: Stores,
+  db: D1Database,
+  row: DerivativeRow,
+  problems: number,
+  budgets: Budgets,
+  counts: DerivativeSyncCounts,
+): Promise<void> {
+  const ended = await db.prepare(FAIL_ROW_SQL).bind(row.key, "runner_facts_public").run();
+  if ((ended.meta?.changes ?? 0) === 0) return;
+  counts.failed++;
+  const before = counts.deleted;
+  if (budgets.deletes.left > 0) {
+    await cleanRow(
+      stores,
+      db,
+      { ...row, failure: "runner_facts_public", settled: 0 },
+      budgets.deletes,
+      counts,
+    );
+  }
+  console.warn(
+    `[compute-derivatives] runner_facts_public key=${row.key.slice(0, 12)} dataset=${row.dataset_id} problems=${problems} deleted=${counts.deleted - before}`,
+  );
+}
+
 export interface DerivativeSyncOptions {
   /** Objects copied at most this call. Default 100, at most `DERIVATIVE_MAX_OBJECTS`. */
   maxObjects?: number;
   /** Keys deleted at most this call, a budget of its own. Default and most `DERIVATIVE_DELETE_KEYS_PER_CALL`. */
   maxDeletes?: number;
+  /** Bytes read at most this call to hash direct rows' files. Default and most `DIRECT_HASH_BYTES_PER_PASS`. */
+  maxHashBytes?: number;
   /** Stamps examined at most this call. Default and most `DERIVATIVE_STAMPS_PER_CALL`. */
   maxStamps?: number;
   /** Copying rows worked on at most this call. Default and most `DERIVATIVE_ROWS_PER_CLEANUP`. */
@@ -2185,6 +2215,11 @@ export async function syncDerivatives(
   const budgets: Budgets = {
     copies: { left: copies },
     copiesFull: copies,
+    hashBytes: bounded(
+      options.maxHashBytes,
+      DIRECT_HASH_BYTES_PER_PASS,
+      DIRECT_HASH_BYTES_PER_PASS,
+    ),
     deletes: {
       left: bounded(
         options.maxDeletes,
