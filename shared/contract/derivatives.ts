@@ -91,10 +91,12 @@ export const DERIVATIVE_KEY_FORMAT = "nemar.derivative-key.v1";
 export const DERIVATIVE_KEY_FORMAT_V2 = "nemar.derivative-key.v2";
 
 /**
- * The retention classes. `canary` expires `CANARY_DAYS` after it is stored; `catalog` is kept until a
- * later `catalog` derivative of the same dataset, recipe, input and profile is promoted, then expires
- * `SUPERSEDED_GRACE_DAYS` after that; `published` never expires and only the owner sets it. Every
- * derivative starts as `canary`. No code path mints a Digital Object Identifier (DOI).
+ * The retention classes. Outside production (ADR 0123 decision 5) `canary` expires `CANARY_DAYS` after it is
+ * stored, and `catalog` is kept until a later `catalog` derivative of the same dataset, recipe, input and
+ * profile is promoted, then expires `SUPERSEDED_GRACE_DAYS` after that. In production (ADR 0174) neither is
+ * dated: a stored derivative is kept until its dataset is deleted, and a superseded `catalog` one is only
+ * marked. `published` never expires and only the owner sets it. Every derivative starts as `canary`. No code
+ * path mints a Digital Object Identifier (DOI).
  */
 export const RETENTION_CLASSES = Object.freeze(["canary", "catalog", "published"] as const);
 

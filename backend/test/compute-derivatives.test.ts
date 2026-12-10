@@ -51,8 +51,8 @@ import {
   PROMOTE_CATALOG_SQL,
   RESTORE_KEY_SQL,
   SKIP_STAMP_SQL,
-  STORE_ROW_SQL,
-  SUPERSEDE_CATALOG_SQL,
+  STORE_ROW_DATED_SQL,
+  SUPERSEDE_CATALOG_DATED_SQL,
   UNKEYABLE_WORDS,
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
@@ -1109,7 +1109,7 @@ describe("retention", () => {
     await env.DB.batch([
       env.DB.prepare(PROMOTE_CATALOG_SQL).bind(a.row.key),
       audit,
-      env.DB.prepare(SUPERSEDE_CATALOG_SQL).bind(
+      env.DB.prepare(SUPERSEDE_CATALOG_DATED_SQL).bind(
         a.made.id,
         "nemar-floor",
         "zarr",
@@ -2061,7 +2061,7 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
       env.DB.prepare(
         `${PROMOTE_CATALOG_SQL} ${guard ? `AND ${partialGuardSql("compute_derivatives")}` : ""}`,
       ).bind(partialRow.key),
-      env.DB.prepare(SUPERSEDE_CATALOG_SQL).bind(
+      env.DB.prepare(SUPERSEDE_CATALOG_DATED_SQL).bind(
         partialRow.dataset_id,
         partialRow.recipe,
         partialRow.input,
@@ -2768,11 +2768,11 @@ describe("what the world does while a copy is in flight", () => {
     );
     expect((await sql(env, ADVANCE_COPIED_SQL, row.key, 1)).meta.changes).toBe(0);
     await sql(env, "UPDATE compute_derivatives SET copied = object_count WHERE key = ?1", row.key);
-    expect((await sql(env, STORE_ROW_SQL, row.key)).meta.changes).toBe(0);
+    expect((await sql(env, STORE_ROW_DATED_SQL, row.key)).meta.changes).toBe(0);
     expect(await one(env)).toMatchObject({ state: "copying", stored_at: null });
     // Undated, the same statements work: the guards are what they are for.
     await sql(env, "UPDATE compute_derivatives SET expires_at = NULL WHERE key = ?1", row.key);
-    expect((await sql(env, STORE_ROW_SQL, row.key)).meta.changes).toBe(1);
+    expect((await sql(env, STORE_ROW_DATED_SQL, row.key)).meta.changes).toBe(1);
     expect(await one(env)).toMatchObject({ state: "stored" });
   });
 

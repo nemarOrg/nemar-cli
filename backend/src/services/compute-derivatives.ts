@@ -40,6 +40,9 @@
  *    dataset was deleted, is expired: its row is marked `expired` first (one guarded statement that never
  *    selects a `published` row), then its objects are deleted in bounded batches, and the row stays. No
  *    code lowers a class, deletes a row or writes a DOI.
+ *  - IN PRODUCTION NOTHING DATES A STORED DERIVATIVE (ADR 0174). Storing and superseding date a row only
+ *    outside production (`derivativeSql`, by `isExactProduction`); in production a row is due only once its
+ *    dataset's deletion dates it.
  *  - BOUNDED. A call copies at most `maxObjects` objects (each copy is four subrequests: the source's head,
  *    the copy, the target's head and the count in D1), deletes at most `maxDeletes` keys (a budget of its own,
  *    so a large expiry cannot starve copying, and one R2 delete call takes up to 1,000 keys), and examines at
@@ -1068,21 +1071,27 @@ export const FAIL_ROW_SQL = `UPDATE compute_derivatives
  WHERE key = ?1 AND state = 'copying'`;
 
 /**
- * Store a row whose files are all copied and whose description is written, and date its life: `canary`
- * expires `CANARY_DAYS` after it is stored. Both times are one `datetime('now')`.
+ * Store a row whose files are all copied and whose description is written. `dated` (every environment but
+ * production) dates its life as ADR 0123 decision 5 says: `canary` expires `CANARY_DAYS` after it is stored,
+ * both times one `datetime('now')`. Undated (production, ADR 0174) the row keeps `expires_at` NULL and is
+ * kept until its dataset's deletion dates it.
  */
-export const STORE_ROW_SQL = `UPDATE compute_derivatives
-   SET state = 'stored', stored_at = datetime('now'),
-       expires_at = datetime('now', '+${CANARY_DAYS} days')
+const storeRowSql = (dated: boolean): string => `UPDATE compute_derivatives
+   SET state = 'stored', stored_at = datetime('now')${
+     dated ? `,\n       expires_at = datetime('now', '+${CANARY_DAYS} days')` : ""
+   }
  WHERE key = ?1 AND state = 'copying' AND copied = object_count AND expires_at IS NULL`;
 
+/** The dated store, every environment but production; production's comes from {@link derivativeSql}. */
+export const STORE_ROW_DATED_SQL = storeRowSql(true);
+
 /**
- * A promotion needs a derivative that is still LIVE: a row whose date has passed (a canary past its 30 days
- * that the sync has not swept yet, or one a dataset's deletion dated to now) is already going and is never
- * kept by a promotion, and neither is a row whose dataset is gone or no longer passes the pipeline eligibility
- * predicate (unpublished, withdrawn, anonymous, tombstoned). A canary always has a date, so for
- * `catalog` the date must be in the future; `published` is raised from a catalog row, which has none or a
- * future one (a superseded row).
+ * A promotion needs a derivative that is still LIVE: a row whose date has passed (outside production, a canary
+ * past its 30 days that the sync has not swept yet; or one a dataset's deletion dated to now) is already going
+ * and is never kept by a promotion, and neither is a row whose dataset is gone or no longer passes the pipeline
+ * eligibility predicate (unpublished, withdrawn, anonymous, tombstoned). A row with no date is not due (every production
+ * row, ADR 0174; a row whose date migration 0195 cleared; a `catalog` row not superseded), and a dated row is
+ * not due while its date is ahead.
  */
 const liveSql = (eligible: string): string =>
   `AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = compute_derivatives.dataset_id AND ${eligible})`;
@@ -1092,7 +1101,7 @@ const promoteCatalogSql = (
   eligible: string,
 ): string => `UPDATE compute_derivatives SET retention = 'catalog', expires_at = NULL
  WHERE key = ?1 AND retention = 'canary' AND state = 'stored'
-   AND expires_at > datetime('now') ${liveSql(eligible)}`;
+   AND (expires_at IS NULL OR expires_at > datetime('now')) ${liveSql(eligible)}`;
 
 export const PROMOTE_CATALOG_SQL = promoteCatalogSql(PIPELINE_ELIGIBLE_SQL);
 
@@ -1106,30 +1115,46 @@ const NOT_A_KEPT_PARENT_SQL = `NOT EXISTS (SELECT 1 FROM compute_derivatives k
        AND (k.retention = 'published' OR (k.retention = 'catalog' AND k.superseded_at IS NULL)))`;
 
 /**
- * A later `catalog` row supersedes every other one of its dataset, recipe, input and profile: it is dated
- * `SUPERSEDED_GRACE_DAYS` ahead, once, unless a kept row names it as its parent. It runs right after the
- * promotion's audit row and only if that inserted one, which it does only if the promotion changed a row
- * (`changes()`), so a promotion that matched nothing supersedes nothing. `?1` dataset, `?2` recipe, `?3` input,
- * `?4` profile, `?5` the promoted key.
+ * What a supersede writes: `superseded_at`, and, where rows are dated (every environment but production), a date
+ * `SUPERSEDED_GRACE_DAYS` ahead (ADR 0123 decision 5). In production (ADR 0174) a superseded row keeps
+ * `expires_at` NULL: it is marked and kept.
  */
-export const SUPERSEDE_CATALOG_SQL = `UPDATE compute_derivatives
-   SET superseded_at = datetime('now'), expires_at = datetime('now', '+${SUPERSEDED_GRACE_DAYS} days')
+const supersedeSetSql = (dated: boolean): string =>
+  `SET superseded_at = datetime('now')${
+    dated ? `, expires_at = datetime('now', '+${SUPERSEDED_GRACE_DAYS} days')` : ""
+  }`;
+
+/**
+ * A later `catalog` row supersedes every other one of its dataset, recipe, input and profile: it is marked
+ * superseded (and dated where rows are dated), once, unless a kept row names it as its parent. It runs right
+ * after the promotion's audit row and only if that inserted one, which it does only if the promotion changed a
+ * row (`changes()`), so a promotion that matched nothing supersedes nothing. `?1` dataset, `?2` recipe, `?3`
+ * input, `?4` profile, `?5` the promoted key.
+ */
+const supersedeCatalogSql = (dated: boolean): string => `UPDATE compute_derivatives
+   ${supersedeSetSql(dated)}
  WHERE dataset_id = ?1 AND recipe = ?2 AND input = ?3 AND profile = ?4
    AND retention = 'catalog' AND superseded_at IS NULL AND key <> ?5
    AND ${NOT_A_KEPT_PARENT_SQL} AND changes() > 0`;
 
+/** The dated supersede, every environment but production; production's comes from {@link derivativeSql}. */
+export const SUPERSEDE_CATALOG_DATED_SQL = supersedeCatalogSql(true);
+
 /**
  * The supersede of an ancestor a promotion raised to `catalog`: the same rule, run at the end of the batch (after
- * the child's own supersede, so an earlier child the promotion dated no longer keeps its parent) and only if the
- * child now stands at `catalog`, which it can only have reached in this batch. `?1` to `?5` as above, `?6` the
- * child's key.
+ * the child's own supersede, so an earlier child the promotion superseded no longer keeps its parent) and only if
+ * the child now stands at `catalog`, which it can only have reached in this batch. `?1` to `?5` as above, `?6`
+ * the child's key.
  */
-export const SUPERSEDE_ANCESTOR_SQL = `UPDATE compute_derivatives
-   SET superseded_at = datetime('now'), expires_at = datetime('now', '+${SUPERSEDED_GRACE_DAYS} days')
+const supersedeAncestorSql = (dated: boolean): string => `UPDATE compute_derivatives
+   ${supersedeSetSql(dated)}
  WHERE dataset_id = ?1 AND recipe = ?2 AND input = ?3 AND profile = ?4
    AND retention = 'catalog' AND superseded_at IS NULL AND key <> ?5
    AND ${NOT_A_KEPT_PARENT_SQL}
    AND EXISTS (SELECT 1 FROM compute_derivatives c WHERE c.key = ?6 AND c.retention = 'catalog')`;
+
+/** The dated ancestor supersede, every environment but production; production's from {@link derivativeSql}. */
+export const SUPERSEDE_ANCESTOR_DATED_SQL = supersedeAncestorSql(true);
 
 /** `catalog` to `published`, only a stored catalog row that is not due; it never expires after this. `?1` key. */
 const promotePublishedSql = (
@@ -1141,18 +1166,25 @@ const promotePublishedSql = (
 export const PROMOTE_PUBLISHED_SQL = promotePublishedSql(PIPELINE_ELIGIBLE_SQL);
 
 /**
- * The four eligibility-bound statements of an environment: production's text, or, in a recognized
- * non-production environment, the one over the widened predicate that lets the compute fixture through.
- * Built per call from the (precomputed) predicate text; the exported constants are production's.
+ * The statements of an environment that differ by environment. The eligibility-bound ones: production's text,
+ * or, in a recognized non-production environment, the one over the widened predicate that lets the compute
+ * fixture through (the exported constants of those are production's). The three that date a row for retention
+ * (`store`, `supersedeCatalog`, `supersedeAncestor`): undated in production (`isExactProduction`, ADR 0174),
+ * where a stored derivative is kept, and dated as ADR 0123 decision 5 says everywhere else (the exported
+ * constants of those are the dated ones). Built per call from precomputed text.
  */
 export function derivativeSql(env: PipelineEnv) {
   const eligible = pipelineEligibleSql(env);
+  const dated = !isExactProduction(env);
   return {
     candidates: candidateStampsSql(eligible),
     insert: insertDerivativeSql(eligible),
     restore: restoreKeySql(eligible),
     promoteCatalog: promoteCatalogSql(eligible),
     promotePublished: promotePublishedSql(eligible),
+    store: storeRowSql(dated),
+    supersedeCatalog: supersedeCatalogSql(dated),
+    supersedeAncestor: supersedeAncestorSql(dated),
   };
 }
 
@@ -1617,6 +1649,7 @@ async function copyRow(
   row: DerivativeRow,
   budgets: Budgets,
   counts: DerivativeSyncCounts,
+  storeSql: string,
 ): Promise<void> {
   // The row's turn: rows are worked on by the longest wait, so ten that cannot be copied starve nothing.
   await db.prepare(TOUCH_ROW_SQL).bind(row.key).run();
@@ -1692,7 +1725,7 @@ async function copyRow(
   await bucketOf(stores, description).put(description.key, text, {
     httpMetadata: { contentType: "application/json" },
   });
-  const stored = await db.prepare(STORE_ROW_SQL).bind(row.key).run();
+  const stored = await db.prepare(storeSql).bind(row.key).run();
   if ((stored.meta?.changes ?? 0) > 0) counts.stored++;
   else await dropLateObject(stores, db, row, description);
 }
@@ -1831,10 +1864,11 @@ export async function syncDerivatives(
   if (keying) {
     try {
       const rows = (await db.prepare(COPYING_ROWS_SQL).bind(maxRows).all<DerivativeRow>()).results;
+      const storeSql = derivativeSql(env).store;
       for (const row of rows) {
         if (budgets.copies.left < 1) break;
         try {
-          await copyRow(stores, db, row, budgets, counts);
+          await copyRow(stores, db, row, budgets, counts, storeSql);
         } catch (err) {
           console.error(
             `[compute-derivatives] row_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
@@ -2059,10 +2093,8 @@ const promotionHoldsSql = (
   eligible: string,
   guardPartial = false,
 ): string => {
-  const childDate =
-    to === "catalog"
-      ? "c.expires_at > datetime('now')"
-      : "(c.expires_at IS NULL OR c.expires_at > datetime('now'))";
+  // Not due: no date (every production row, ADR 0174) or a date still ahead.
+  const childDate = "(c.expires_at IS NULL OR c.expires_at > datetime('now'))";
   const child = `EXISTS (SELECT 1 FROM compute_derivatives c WHERE c.key = ?2
        AND c.retention = '${to === "catalog" ? "canary" : "catalog"}' AND c.state = 'stored'
        AND ${childDate} AND ${liveOf("c", eligible)}${guardPartial ? ` AND ${partialGuardSql("c")}` : ""})`;
@@ -2163,7 +2195,7 @@ const ancestorNeedsRaise = (row: Ancestor, to: "catalog" | "published"): boolean
 /**
  * Whether raising `row` to `catalog` would supersede a WHOLE `catalog` row of its tuple with a partial one
  * (ADR 0123, amendment 2026-12-04): the row lacks stores (`unread_stores`) and a current `catalog` row of the
- * same dataset, recipe, input and profile lacks none. `SUPERSEDE_CATALOG_SQL` would date that row, so public
+ * same dataset, recipe, input and profile lacks none. The supersede would mark that row superseded, so public
  * pages would move from a derivative of every store to one of fewer; the promotion asks for that explicitly.
  */
 export const PARTIAL_SUPERSEDES_WHOLE_SQL = `SELECT 1 AS found FROM compute_derivatives
@@ -2282,14 +2314,14 @@ export async function promoteDerivative(
   if (input.to === "catalog") {
     statements.push(
       db
-        .prepare(SUPERSEDE_CATALOG_SQL)
+        .prepare(sql.supersedeCatalog)
         .bind(row.dataset_id, row.recipe, row.input, row.profile, row.key),
     );
     for (const a of raised) {
       if (a.retention !== "canary") continue;
       statements.push(
         db
-          .prepare(SUPERSEDE_ANCESTOR_SQL)
+          .prepare(sql.supersedeAncestor)
           .bind(a.dataset_id, a.recipe, a.input, a.profile, a.key, row.key),
       );
     }
