@@ -1070,8 +1070,8 @@ export type ComputePipelineRunDetailResponse = z.infer<
  *    `duplicate_key` means an earlier run with the same inputs holds the derivative under that key);
  *  - `awaiting_derivative`: it succeeded and the store has not decided yet;
  *  - `failed`: the copy could not be trusted (`derivative.failure` names why);
- *  - `expired`: the row expired, or its date has passed (a canary 30 days after it was stored), so its
- *    files are deleted or about to be;
+ *  - `expired`: the row expired, or its date has passed (outside production, a canary 30 days after it was
+ *    stored; in production, a row its dataset's deletion dated), so its files are deleted or about to be;
  *  - `copying`: its files are being copied;
  *  - `canary`: stored, and seen by administrators only;
  *  - `current`: stored, and the row public pages read while the dataset is public (`dataset_public`
