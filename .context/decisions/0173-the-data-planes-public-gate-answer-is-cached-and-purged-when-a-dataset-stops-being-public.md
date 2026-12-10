@@ -3,7 +3,7 @@
 **Status:** proposed
 **Date:** 2026-12-10
 **Owner:** Seyed Yahya Shirazi
-**Decided by:** the owner, 2026-12-10 (cache instead of throttling; a 7-day TTL)
+**Decided by:** the owner, 2026-12-10 (cache instead of throttling; a 7-day TTL; the operator re-purge command; the purge token's name)
 
 Issue #2975.
 Partially supersedes the ADR "The data plane streams a manifest, answers one question per read, and revalidates its edge copy" (0072) in one clause: "a dataset flipped private is refused on its very next request regardless of how fresh the window or the memo is".
@@ -37,10 +37,20 @@ The writes are pinned by `backend/test/public-gate-write-paths.test.ts`, which s
 - the delete in `routes/admin/imports.ts` is exempt: it removes a folded OpenNeuro shadow row, whose `ds` id the gate refuses before it reads D1 or the cache.
 
 **A failed purge is never reported as success, and it never reverts the transition.**
-`purgePublicGate` tries `GATE_PURGE_ATTEMPTS` (3) times with a doubling backoff; a purge that still fails is logged (`[gate] purge_failed`), written to the unsampled error record (`nemar_api_errors`, reason `gate-purge-failed`, path `gate-purge:<cause>`, the dataset id), and returned as `failed` with the key to purge by hand.
+`purgePublicGate` tries `GATE_PURGE_ATTEMPTS` (3) times with a doubling backoff; a purge that still fails is logged (`[gate] purge_failed`), written to the unsampled error record (`nemar_api_errors`, reason `gate-purge-failed`, path `gate-purge:<cause>`, the dataset id), and returned as `failed` with the key.
 Unpublish and withdraw answer 207 with `gate_purge_error`, and the CLI prints it and exits 1; a deletion is not `deleted` (207, with a warning); a fixture reset is a partial reset.
 The transition stands because the existing revert semantics put surfaces back only to keep GitHub, S3 and D1 in agreement: undoing a private flip to fix one cache entry would make the dataset public on every surface.
-Where this Worker has a Cache API but `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ZONE_ID` is unset, the purge is a failure, not a skip.
+Where this Worker has a Cache API but `CLOUDFLARE_CACHE_PURGE_TOKEN` or `CLOUDFLARE_ZONE_ID` is unset, the purge is a failure, not a skip.
+
+**The way out of a failed purge is `nemar admin dataset purge-gate <id>`**, which every `gate_purge_error` names.
+It calls `POST /admin/datasets/:id/purge-gate` (admin only), which runs the same `purgePublicGate` for any valid id, whatever its row says (purging a public dataset's key only costs its next request a D1 read), writes a `dataset_gate_purged` audit row, and answers 200 with the outcome, or 502 when the purge failed; that 502 carries `gate-purge-failed` and is the one record of it, because the route asks the helper not to record.
+The command exits 1 on a failure.
+
+**The purge token is `CLOUDFLARE_CACHE_PURGE_TOKEN`, a Worker secret with Zone > Cache Purge only**, renamed from `CLOUDFLARE_API_TOKEN`.
+The old name matched the GitHub deploy token (`secrets.CLOUDFLARE_API_TOKEN` in `deploy-backend.yml`, which keeps its name) and wrangler's own authentication variable, which invited a deploy-scoped token into the runtime Worker.
+The owner set it on the production and dev Workers on 2026-12-10.
+`CLOUDFLARE_ZONE_ID` is the nemar.org zone (`e684135de46029c91fd6c93715ace4ce`, Free plan), a plain variable in production `[vars]` and `[env.dev.vars]`; data.nemar.org, data-test.nemar.org, zarr.nemar.org and zarr-test.nemar.org are all in it.
+Setting it also turns on the purges that were inert until now: `/webhooks/zarr-ready`'s purge of a rebuilt dataset's zarr documents, and the quality views' purge by tag (ADR 0137 decision 7).
 
 **`latest` on the file path is resolved through a 60-second alias** (`LATEST_ALIAS_TTL_SECONDS`, `.../latest-alias/v1/<dataset_id>`), so a new publication is visible there within a minute.
 It removes the file path's last D1 statement for a `latest` request; a pinned version reads no D1 at all, so it needs no entry, and the per-path answer cache (ADR 0150) is unchanged.
@@ -54,7 +64,9 @@ A warm file request, pinned or `latest`, now reads no D1.
 - A request that read `public` just before a flip could write its entry after the purge; its write is started within the same request, while the purge follows the D1 write by at least the purge API's round trip, so the window is the gap between one request's D1 read and its own cache write.
   An entry written there lives until the TTL.
 - A write to `datasets.visibility` made outside the Worker (a hand-run `wrangler d1 execute`, a migration) purges nothing; whoever runs it purges the key by URL.
-- The purge needs `CLOUDFLARE_API_TOKEN` (Zone.Cache Purge) and `CLOUDFLARE_ZONE_ID` for the data host's zone in every environment with a cache; without them every transition away from public reports a failed purge.
+- The purge needs `CLOUDFLARE_CACHE_PURGE_TOKEN` and `CLOUDFLARE_ZONE_ID` in every environment with a cache; without them every transition away from public reports a failed purge.
+- Cloudflare's Free plan allows 800 URLs a second for purge by URL (100 per request) and 5 requests a minute for purge by tag, per account (Cloudflare's purge documentation, read 2026-12-10). The gate and the zarr documents purge by URL; the quality views purge by tag, so more than five unpublishes, withdrawals or concealments in a minute leave some quality views to their TTL, logged as `[quality] cache_purge_failed`.
+- Cloudflare's documentation says a purge by URL removes a `cache.put` entry stored under its own URL and cannot reach one stored under a custom cache key; the gate key is its own URL, but that a purge reaches it has not yet been seen on staging.
 - A Cloudflare API that does not answer holds an unpublish or a withdrawal for up to about 16 seconds (three 5-second attempts and the backoff).
 - A test that flips a row private directly in D1 now sees the dataset served until the key is purged; the route suites purge the key the way Cloudflare does before asserting a refusal.
 
@@ -67,6 +79,7 @@ A warm file request, pinned or `latest`, now reads no D1.
 
 ## Receipts
 
+- `backend/src/routes/admin/purge-gate.ts`, `nemar admin dataset purge-gate` in `src/commands/admin.ts`, `backend/wrangler-sccn.toml` (`CLOUDFLARE_ZONE_ID`, the `CLOUDFLARE_CACHE_PURGE_TOKEN` secret).
 - `backend/src/services/public-gate.ts` (`loadPublicGate`, `resolveVersionCached`, `purgePublicGate`, `PUBLIC_GATE_TTL_SECONDS`, `LATEST_ALIAS_TTL_SECONDS`), `backend/src/routes/data.ts`, `backend/src/services/visibility.ts`, `backend/src/services/deletion.ts`, `backend/src/routes/admin/datasets-lifecycle.ts`, `backend/src/middleware/server-errors.ts` (`gate-purge-failed`, the amendment of 2026-12-10 to the ADR "Production logs are sampled at 0.2, and every server failure is recorded unsampled in Analytics Engine", 0151).
-- Tests: `backend/test/public-gate-write-paths.test.ts`, `backend/test/data-route-d1-counts.test.ts`, `backend/test/unpublish.test.ts` ("the data plane's cached public answer is purged by the unpublish"), `backend/test/review-auto-require-paths.test.ts`, and the gate tests in `data-route-manifest-stream.test.ts`, `data-route-path-answer-cache.test.ts` and `git-file-broker.test.ts`.
+- Tests: `backend/test/purge-gate-route.test.ts`, `test/admin-purge-gate-cli.test.ts`, `backend/test/public-gate-write-paths.test.ts`, `backend/test/data-route-d1-counts.test.ts`, `backend/test/unpublish.test.ts` ("the data plane's cached public answer is purged by the unpublish"), `backend/test/review-auto-require-paths.test.ts`, and the gate tests in `data-route-manifest-stream.test.ts`, `data-route-path-answer-cache.test.ts` and `git-file-broker.test.ts`.
 - Issue #2975 (the production reading and the owner decisions of 2026-12-09 and 2026-12-10); PR #3012 (0.10.74, one statement per file request).
