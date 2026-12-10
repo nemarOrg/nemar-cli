@@ -286,6 +286,12 @@ export const ComputeStatusResponseSchema = z
         environment: z.string(),
         compute_enabled: z.boolean(),
         pipelines_dispatch_enabled: z.boolean(),
+        /**
+         * The owner's `COMPUTE_PRODUCT_DIRECT` is exactly "1" (plan derivative-store-direct, card D2): a
+         * pipeline job's product may go straight into the derivative store. Optional, so a CLI that reads an
+         * older Worker still parses its answer.
+         */
+        product_direct: z.boolean().optional(),
       })
       .passthrough(),
     tapis: z
