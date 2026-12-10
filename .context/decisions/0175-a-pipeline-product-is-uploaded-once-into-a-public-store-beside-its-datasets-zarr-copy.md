@@ -33,9 +33,10 @@ A public bucket brings two constraints: some product files carry facts about the
    A job id in a public folder name grants nothing: it opens no route and signs nothing.
    The key (ADR 0123 decisions 2 to 4 and 7, with their amendments) stays the derivative's identity, its deduplication and the name in every quality URL.
 3. **Addresses.**
-   The only addresses signed into the store are presigned PUTs of a job's own product files, at its own folder in S3 or its own records prefix in R2, each valid one hour and issued until that job's `complete`, by signer functions that accept no other key.
-   The stamp's `product_signed_until` is written before the first of them is signed.
-   No read address into either store is signed; the Worker's own reads are requests it signs and sends itself.
+   The store is two prefixes: `{dataset}/nemar-derivatives/` in S3 and `derivative-records/` in the records bucket.
+   The only addresses signed into them are presigned PUTs of a job's own product files, at its own folder under either prefix, each valid one hour and issued until that job's `complete`, by signer functions that accept no other key.
+   Before any address of an outputs request is signed, the stamp's `product_signed_until` is raised to that address's expiry when it is later, so it always covers the last address issued.
+   No read address into either prefix is signed; the Worker's own reads are requests it signs and sends itself, and the records bucket's other prefixes keep the signed addresses that ADR 0118 and ADR 0148 give them.
    This supersedes, for direct products, ADR 0123 decision 1's location (`d/` and the key) and the amendment of 2026-11-17's "no address into the derivatives bucket is ever signed", both of which still hold for the R2 derivative bucket.
 4. **Keying waits, and storing verifies by hash, then publishes.**
    A direct job is keyed only after `product_signed_until` plus 15 minutes, when no address it was given can still write.
@@ -44,7 +45,8 @@ A public bucket brings two constraints: some product files carry facts about the
 5. **Copies and legacy rows.**
    A job that uploaded to the results bucket is copied, as today, into the R2 derivative bucket at `d/{key}/`.
    An administrator's relocation moves a stored `d/` row into S3: each object is copied and checked, the files that carry hardware facts are redacted on the way, and the old objects are deleted.
-   A `d/` row is never promoted and never public.
+   A relocation moves only a row whose dataset passes the eligibility predicate and whose license tier is neither `noderiv` nor `unknown`, as decision 1 asks of a direct job.
+   A row whose objects are still under `d/` is never promoted and never public; a relocation is the only way it reaches S3.
 6. **Orphans.**
    A direct product that never becomes a stored derivative is deleted from S3 and from the records bucket by the daily pass, 7 days after its job ended.
    A product that no sync has examined is never deleted, only counted and warned about.
@@ -55,7 +57,7 @@ A public bucket brings two constraints: some product files carry facts about the
    A `canary` derivative is public, labeled unreviewed.
    In production nothing expires a stored derivative (the ADR "In production a stored derivative is kept").
 8. **A derivative of a dataset that is not public is never public.**
-   Four checks hold this: the eligibility predicate at dispatch; the predicate and the license tier again at the outputs request; the predicate again at the row's insert; and the bucket policy's carve-out, added on every transition away from public.
+   Five checks hold this: the eligibility predicate at dispatch; the predicate and the license tier again at the outputs request; the predicate again at the row's insert; the predicate and the license tier at a relocation (decision 5); and the bucket policy's carve-out, added on every transition away from public.
    A private-tier or embargoed dataset is private, fails the predicate and is never dispatched.
    A dataset's deletion deletes its derivatives' objects except the folders of `published` rows, and keeps the dataset's carve-out while such a row remains.
 9. **References.**
@@ -76,6 +78,7 @@ A public bucket brings two constraints: some product files carry facts about the
 - A failed direct product's non-private files stay readable at their unlisted folder for up to 7 days while the dataset is public (decision 6).
 - A derivative's public bytes are reachable without NEMAR's host, so the host's labels and listings are discovery, not access control: what is public in S3 is public by the policy already.
 - A dataset's size statistics and its import checks list only `{id}/objects/`, so derivative bytes count toward neither.
+- The `nemar` bucket is versioned, with no rule that expires a derivative object's noncurrent versions (ADR 0012), so a plain delete (an orphan, a failed product, a deleted dataset's derivatives) only adds a delete marker: the old bytes are no longer public, since the policy grants only `s3:GetObject`, but they stay stored and billed until a deletion by version or a lifecycle rule removes them.
 
 ## Alternatives considered
 
