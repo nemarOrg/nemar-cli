@@ -46,6 +46,7 @@ import { registerPublishCommentRoutes } from "./publish-comment";
 import { registerScreenBatchRoutes } from "./publish-screen-batch";
 import { registerQualityViewAdminRoutes } from "./quality-views";
 import type { AdminRouter } from "./shared";
+import { registerStoragePolicyRoutes } from "./storage-policy";
 import { registerUnpublishRoutes } from "./unpublish";
 import { registerUpstreamAckRoutes } from "./upstream-ack";
 import { registerUpstreamBackfillRoutes } from "./upstream-backfill";
@@ -141,3 +142,5 @@ registerComputeRunnerAdminRoutes(adminRoutes);
 // The derivative store (portable compute, card V1b; ADR 0123): admin, with `published` the owner's alone
 // (checked in the service). Dark wherever the derivatives bucket is not bound.
 registerComputeDerivativeAdminRoutes(adminRoutes);
+// The bucket policy's derivative carve-outs, rewritten on demand (ADR 0145, amendment of 2026-12-10).
+registerStoragePolicyRoutes(adminRoutes);
