@@ -41,8 +41,8 @@ export const storagePolicyRewriteResponseSchema = z.object({
    * private) in place of the exact ones, because they did not fit beside the dataset carve-outs.
    */
   closed: z.boolean(),
-  /** The live policy's size in bytes, null when the bucket has no policy. */
-  bytes_before: z.number().int().nonnegative().nullable(),
+  /** The live policy's size in bytes (a bucket with no policy is refused, `no_bucket_policy`). */
+  bytes_before: z.number().int().nonnegative(),
   /** The size in bytes of the policy the rewrite writes, or would write. */
   bytes_after: z.number().int().nonnegative(),
   /** AWS's cap on a bucket policy, in bytes. */
@@ -51,5 +51,10 @@ export const storagePolicyRewriteResponseSchema = z.object({
   fits: z.boolean(),
   /** Whether the policy was written: never on a dry run, nor when the entries were already current. */
   written: z.boolean(),
+  /**
+   * Whether the `storage.policy.rewrite` audit row was written: null when no policy was written,
+   * false when the policy was written and the audit row could not be (the Worker logged it).
+   */
+  audit_written: z.boolean().nullable(),
 });
 export type StoragePolicyRewriteResponse = z.infer<typeof storagePolicyRewriteResponseSchema>;

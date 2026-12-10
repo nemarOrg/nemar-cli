@@ -36,7 +36,8 @@ The dataset carve-outs come first. When the exact entries do not fit beside them
 20,480-byte cap, one closed entry (*/nemar-derivatives/*) keeps every derivative folder private in
 their place, the answer says closed, and the admins are alerted; the next write that fits restores
 the exact entries. Only a policy whose dataset carve-outs and closed entry pass the cap is refused
-(policy_full), with the alert, and nothing is written. Admin or owner.
+(policy_full), with the alert, and nothing is written. A bucket with no policy is refused
+(no_bucket_policy): a rewrite never creates one. Admin or owner.
 
 Exit codes:
   0  the rewrite ran (or the dry run answered), even when nothing changed.
@@ -56,13 +57,16 @@ function printRewrite(res: StoragePolicyRewriteResponse): void {
   }
   for (const id of res.added) console.log(`  + ${plain(id)}`);
   for (const id of res.removed) console.log(`  - ${plain(id)}`);
-  const before = res.bytes_before === null ? "no policy" : `${res.bytes_before} bytes`;
+  const before = `${res.bytes_before} bytes`;
   const over = res.fits ? "" : " (over the cap: a rewrite would be refused)";
   console.log(
     `policy: ${before} before, ${res.bytes_after} of ${res.cap_bytes} bytes after${over}`,
   );
   if (res.dry_run) console.log("Dry run: nothing was written.");
   else if (!res.written) console.log("Nothing to write: the entries were already current.");
+  if (res.audit_written === false) {
+    console.log("The policy was written, but its audit row could not be; the Worker logged it.");
+  }
 }
 
 export const storagePolicyCommand = new Command("policy").description(
