@@ -15,9 +15,11 @@
  * route answers `derivatives_unavailable` (503) and writes nothing. Every refusal is
  * `{ error: <sentence>, code: <word> }`; an invalid body names its fields and never echoes a value. The sync
  * is audited as counts only (`compute.derivatives.sync`) and a promotion in the same batch as the change
- * (`compute.derivative.promoted`). Nothing here mails anyone or calls GitHub. A row in the list, in `show` and in
- * a promotion's answer carries `location`, where its files are (`effectiveDerivativeLocation`): d/<key>/ for a row copied to the
- * derivatives bucket, else its folder's public prefix.
+ * (`compute.derivative.promoted`). Nothing here mails anyone or calls GitHub.
+ *
+ * A row in the list, in `show` and in a promotion's answer carries `location`, where its files are
+ * (`effectiveDerivativeLocation`): d/<key>/ for a row copied to the derivatives bucket, else its folder's public
+ * prefix (its private full files, when the predicate names any, are under the records prefix).
  */
 
 import type { Context } from "hono";

@@ -19,8 +19,11 @@
  * `derivativePublicPrefix`, `derivativeRecordsPrefix`).
  *
  * TODAY NOTHING IS DIRECT. No caller passes a product location to `jobOutputRef`, and every derivative row has its
- * `location` (migration 0196 set it on every row, and the store's insert writes it), so every ref is `results` or
- * `legacy` at the key each reader built before. Whether a product file is one of the full private files is
+ * `location`: migration 0196 set it on every row, the store's insert writes it, and the migration's trigger
+ * (`compute_derivatives_legacy_location`) writes it on any row inserted without one whose stamp's product was not
+ * signed direct (`product_signed_until` NULL), which covers a row an older Worker makes during a deploy. So every ref
+ * is `results` or `legacy` at the key each reader built before, and a row reads as stored direct only when its
+ * stamp's product went direct. Whether a product file is one of the full private files is
  * `isPrivateFull`, a predicate the caller passes; until the redaction contract defines it, every caller passes
  * `NO_PRIVATE_FULL`.
  *
@@ -30,7 +33,8 @@
  */
 
 import { RECIPE_PRODUCT_OUTPUT_PREFIX } from "../../../shared/compute-recipes.js";
-import { resultsOutputKey } from "../../../shared/contract/compute-launch.js";
+import { resultsLauncherKey, resultsOutputKey } from "../../../shared/contract/compute-launch.js";
+import { LAUNCHER_FILES } from "../../../shared/contract/compute.js";
 import {
   type DerivativeLocationFields,
   derivativePublicPrefix,
@@ -146,6 +150,16 @@ export function derivativeFileRef(
   return directRef(locationFieldsOf(row), path, isPrivateFull);
 }
 
+/** Where a job's outputs are listed in the results bucket: `jobs/{id}/outputs/`. A malformed job id throws. */
+export function resultsOutputsPrefix(jobId: string): string {
+  return resultsOutputKey(jobId, "x").slice(0, -1);
+}
+
+/** Where a job's launcher files are listed in the results bucket: `jobs/{id}/launcher/`. */
+export function resultsLauncherPrefix(jobId: string): string {
+  return resultsLauncherKey(jobId, LAUNCHER_FILES.result).slice(0, -LAUNCHER_FILES.result.length);
+}
+
 /** The location a row copied to the R2 derivative bucket has: `d/{key}/`. */
 export function legacyDerivativeLocation(key: string): string {
   return `${DERIVATIVE_OBJECT_PREFIX}${key}/`;
@@ -158,7 +172,8 @@ export function legacyDerivativeLocationSql(keyExpression: string): string {
 
 /**
  * The location an administrator reads for a row: its `location` when it was copied to the R2 derivative bucket,
- * else the public prefix of its folder.
+ * else the public prefix of its folder (its private full files, when the predicate names any, are under the
+ * records prefix).
  */
 export function effectiveDerivativeLocation(row: LocatedDerivative): string {
   return row.location ?? derivativePublicPrefix(locationFieldsOf(row));
@@ -231,7 +246,8 @@ export interface StoreRange {
 /**
  * One object's bytes, at most `maxBytes`: `ok` with the bytes, the object's size and its entity tag; `absent`;
  * `too_large` (its body is never read into memory); or `later` when the store cannot be reached. With `range`
- * only those bytes are read and `maxBytes` bounds them; `size` is still the whole object's.
+ * only those bytes are read and `maxBytes` bounds them (a longer range is `too_large` with `size` the range's
+ * length, and nothing is read); `size` is otherwise still the whole object's.
  */
 export type StoreRead =
   | { kind: "ok"; bytes: Uint8Array; size: number; etag: string }
@@ -269,6 +285,9 @@ export async function readStoreObject(
   maxBytes: number,
   range?: StoreRange,
 ): Promise<StoreRead> {
+  // A range longer than the bound is refused before anything is read: its bytes would be buffered first.
+  if (range !== undefined && range.length > maxBytes)
+    return { kind: "too_large", size: range.length };
   if (ref.store === "public") return readPublic(env, ref.key, maxBytes, range);
   const bucket = storeBucket(env, ref.store);
   if (bucket === null) return { kind: "later" };

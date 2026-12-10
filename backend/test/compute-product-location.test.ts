@@ -14,6 +14,8 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
 import { Miniflare } from "miniflare";
 import { resultsOutputKey } from "../../shared/contract/compute-launch.js";
 import {
@@ -35,6 +37,8 @@ import {
   legacyDerivativeLocationSql,
   readStoreObject,
   resultsKeyOf,
+  resultsLauncherPrefix,
+  resultsOutputsPrefix,
   storeBucket,
 } from "../src/services/compute-product-location";
 import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
@@ -221,6 +225,56 @@ describe("derivativeFileRef", () => {
   });
 });
 
+describe("the results prefixes", () => {
+  test("a job's outputs and launcher files are listed under jobs/{id}/outputs/ and jobs/{id}/launcher/", () => {
+    expect(resultsOutputsPrefix(JOB)).toBe(`jobs/${JOB}/outputs/`);
+    expect(resultsLauncherPrefix(JOB)).toBe(`jobs/${JOB}/launcher/`);
+    expect(() => resultsOutputsPrefix("job_x")).toThrow(RangeError);
+    expect(() => resultsLauncherPrefix("job_x")).toThrow(RangeError);
+  });
+});
+
+describe("no reader builds a location by hand", () => {
+  /**
+   * The card's gate, widened to the job prefixes built in a template: only the location module and the constants
+   * it reads may name a results output key, a d/ prefix or a job's outputs or launcher prefix.
+   */
+  const GATE =
+    /resultsOutputKey\(|DERIVATIVE_OBJECT_PREFIX\}|[`'"]d\/|jobs\/\$\{[^}]*\}\/(outputs|launcher)\//;
+  const src = join(import.meta.dir, "..", "src");
+
+  test("the gate's pattern catches each way a location was built (MUTATION: narrow it)", () => {
+    for (const line of [
+      "resultsOutputKey(job.id, path)",
+      "`${DERIVATIVE_OBJECT_PREFIX}${key}/`",
+      "`d/${key}/`",
+      "listObjects(results, `jobs/${job.id}/outputs/`)",
+      "listObjects(results, `jobs/${declared.job_id}/launcher/`)",
+    ]) {
+      expect([line, GATE.test(line)]).toEqual([line, true]);
+    }
+    expect(GATE.test('router.post("/jobs/:id/outputs/complete")')).toBe(false);
+  });
+
+  test("only the location module and its constants match it (MUTATION: build a prefix in a reader)", () => {
+    const found: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.name.endsWith(".ts") && GATE.test(readFileSync(path, "utf8"))) {
+          found.push(relative(src, path));
+        }
+      }
+    };
+    walk(src);
+    expect(found.sort()).toEqual([
+      "services/compute-derivative-constants.ts",
+      "services/compute-product-location.ts",
+    ]);
+  });
+});
+
 describe("which binding and which name a store has", () => {
   test("the three R2 stores have their bindings and interface names; the public bucket has neither", () => {
     const env = envOf();
@@ -273,6 +327,22 @@ describe("readStoreObject and headStoreObject", () => {
     await host.current.legacy.put(ref.key, "0123456789");
     const part = await readStoreObject(env, ref, 4, { offset: 3, length: 4 });
     expect(part.kind === "ok" && [text(part.bytes), part.size]).toEqual(["3456", 10]);
+  });
+
+  test("a range longer than the bound is too_large before anything is read (MUTATION: read it first)", async () => {
+    const env = envOf();
+    const pub = jobOutputRef({ id: JOB }, product, "product/t.tsv", NO_PRIVATE_FULL);
+    const legacy = { store: "legacy" as const, key: `d/${KEY}/t.tsv` };
+    // Neither object exists: an answer of too_large, not absent, says nothing was asked of the store.
+    expect(await readStoreObject(env, pub, 3, { offset: 0, length: 4 })).toEqual({
+      kind: "too_large",
+      size: 4,
+    });
+    expect(await readStoreObject(env, legacy, 3, { offset: 0, length: 4 })).toEqual({
+      kind: "too_large",
+      size: 4,
+    });
+    expect(standin.log).toEqual([]);
   });
 
   test("a public object is read with a signed GET and a signed HEAD through the stand-in", async () => {

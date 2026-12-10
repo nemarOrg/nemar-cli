@@ -49,7 +49,12 @@ import {
   isSafeComputePath,
 } from "../../../shared/contract/compute.js";
 import type { ComputeJobRow } from "./compute-jobs.js";
-import { NO_PRIVATE_FULL, jobOutputRef } from "./compute-product-location.js";
+import {
+  NO_PRIVATE_FULL,
+  jobOutputRef,
+  resultsLauncherPrefix,
+  resultsOutputsPrefix,
+} from "./compute-product-location.js";
 import { OUTPUTS_BODY_CEILING_BYTES, recordKey, sha256Hex } from "./compute-records.js";
 import type { TapisJob } from "./tapis/client.js";
 
@@ -239,13 +244,13 @@ export async function firstIncomplete(
   results: R2Bucket,
   declared: Declared,
 ): Promise<{ kind: "missing" | "short" } | null> {
-  const outputs = await listObjects(results, `jobs/${declared.job_id}/outputs/`);
+  const outputs = await listObjects(results, resultsOutputsPrefix(declared.job_id));
   for (const o of declared.outputs) {
     const there = listedOutput(outputs, declared.job_id, o.path);
     if (!there) return { kind: "missing" };
     if (there.size !== o.size) return { kind: "short" };
   }
-  const launcher = await listObjects(results, `jobs/${declared.job_id}/launcher/`);
+  const launcher = await listObjects(results, resultsLauncherPrefix(declared.job_id));
   for (const f of declared.launcher) {
     const there = launcher.get(resultsLauncherKey(declared.job_id, f.name));
     if (!there) return { kind: "missing" };
@@ -426,7 +431,7 @@ export async function verifyResults(
   // carries no checksum unless the launcher sends one, so an output without one is verified by size
   // alone (UNVERIFIED in the ADR: whether R2 returns a SHA-256 on a listing for the launcher's uploads).
   // Nothing counts how many were size-only: a count nobody reads is not a record.
-  const outputs = await listObjects(results, `jobs/${job.id}/outputs/`);
+  const outputs = await listObjects(results, resultsOutputsPrefix(job.id));
   for (const o of declared.value.outputs) {
     const there = listedOutput(outputs, job.id, o.path);
     if (!there) return fail("result_verification_failed", "output_missing");
@@ -436,7 +441,7 @@ export async function verifyResults(
     }
   }
 
-  const launcher = await listObjects(results, `jobs/${job.id}/launcher/`);
+  const launcher = await listObjects(results, resultsLauncherPrefix(job.id));
   for (const f of declared.value.launcher) {
     const there = launcher.get(resultsLauncherKey(job.id, f.name));
     if (!there || there.size !== f.size) {
