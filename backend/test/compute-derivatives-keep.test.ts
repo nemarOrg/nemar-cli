@@ -4,8 +4,9 @@
  * real migrated database (bun:sqlite behind `realD1`), Miniflare's R2 for the derivatives bucket and the one real
  * S3-interface stand-in for the server-side copy, as `compute-derivatives.test.ts` builds them. What is played is
  * a container's end: a job's product and the launcher's manifest are written to the results bucket and its state
- * is set with SQL the table accepts. Time is played the way that suite plays it: a row's own timestamps are moved
- * back with SQL, since the database's clock cannot be moved.
+ * is set with SQL the table accepts. Time is played the way that suite plays it: a row's own timestamps, its date
+ * included when it has one, are moved back with SQL, since the database's clock cannot be moved; so a production
+ * row that a regression dated would be due at the pass 31 days on.
  *
  * What is pinned: in production (`ENVIRONMENT` exactly "production") storing and superseding date no row, so a
  * canary and a superseded `catalog` row are still `stored`, with their objects, after a daily pass 31 days on; a
@@ -343,7 +344,8 @@ async function dailyPassDaysLater(env: Bindings, key: string, days: number) {
     env,
     `UPDATE compute_derivatives
         SET created_at = datetime(created_at, ?2), stored_at = datetime(stored_at, ?2),
-            superseded_at = CASE WHEN superseded_at IS NULL THEN NULL ELSE datetime(superseded_at, ?2) END
+            superseded_at = CASE WHEN superseded_at IS NULL THEN NULL ELSE datetime(superseded_at, ?2) END,
+            expires_at = CASE WHEN expires_at IS NULL THEN NULL ELSE datetime(expires_at, ?2) END
       WHERE key = ?1`,
     key,
     `-${days} days`,
@@ -393,6 +395,39 @@ describe("in production a stored derivative is kept", () => {
     });
     expect((await rowOf(env, a.key)).superseded_at).not.toBeNull();
     expect(await keysUnder(a.key)).toHaveLength(OBJECTS);
+  });
+
+  test("promoting a child raises its canary parent to catalog undated and supersedes the parent's older catalog row undated (MUTATION: date the production ancestor supersede; require a future date in the promotion's child check)", async () => {
+    const env = productionEnv();
+    // An older catalog row in the parent's tuple (dataset, recipe, input, profile).
+    const parentId = await dataset();
+    const older = await storeIn(env, await zarrJob(parentId));
+    expect(await promote(older.key, "admin", "catalog", env)).toBe(200);
+    await newerVersion(parentId, "1.1.0");
+    const parent = await storeIn(env, await zarrJob(parentId));
+    // A child of another dataset whose stamp names the parent, as the dispatcher records it (ADR 0148).
+    const childStamp = await zarrJob(await dataset());
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET parent_key = ?1 WHERE id = ?2",
+      parent.key,
+      childStamp,
+    );
+    const child = await storeIn(env, childStamp);
+    expect(child.expires_at).toBeNull();
+
+    expect(await promote(child.key, "admin", "catalog", env)).toBe(200);
+    for (const key of [child.key, parent.key]) {
+      expect(await rowOf(env, key)).toMatchObject({
+        state: "stored",
+        retention: "catalog",
+        superseded_at: null,
+        expires_at: null,
+      });
+    }
+    const superseded = await rowOf(env, older.key);
+    expect(superseded).toMatchObject({ state: "stored", retention: "catalog", expires_at: null });
+    expect(superseded.superseded_at).not.toBeNull();
   });
 
   test("a deleted dataset's canary and catalog rows are dated by the deletion, then expired and cleaned by the next daily pass", async () => {
@@ -476,9 +511,20 @@ describe("migration 0195 clears the dates of live rows and keeps a deleted datas
     .join("\n")
     .trim();
 
-  test("a live canary and a superseded catalog row lose their date; a deleted dataset's row keeps it and still ends (MUTATION: drop the dataset condition)", async () => {
+  test("a live canary and a superseded catalog row lose their date; a deleted dataset's row and an ended row keep theirs, and the deleted one still ends (MUTATION: drop the dataset condition; drop the state condition)", async () => {
     // Rows dated as ADR 0123 decision 5 dated them, which is what production's rows carry before this lands.
     const env = stagingEnv();
+    // A canary of a live dataset that already expired: an ended row, which the migration leaves as it is.
+    const ended = await storeIn(env, await zarrJob(await dataset()));
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
+      ended.key,
+    );
+    expect(await syncDerivatives(env)).toMatchObject({ expired: 1 });
+    const endedRow = await rowOf(env, ended.key);
+    expect(endedRow.state).toBe("expired");
+    expect(endedRow.expires_at).not.toBeNull();
     const liveId = await dataset();
     const live = await storeIn(env, await zarrJob(liveId));
     await newerVersion(liveId, "1.1.0");
@@ -505,6 +551,10 @@ describe("migration 0195 clears the dates of live rows and keeps a deleted datas
       retention: "catalog",
     });
     expect((await rowOf(env, gone.key)).expires_at).toBe(goneDate);
+    expect(await rowOf(env, ended.key)).toMatchObject({
+      state: "expired",
+      expires_at: endedRow.expires_at,
+    });
 
     // The next pass ends only the deleted dataset's row.
     const pass = await syncDerivatives(env);
