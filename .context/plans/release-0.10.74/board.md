@@ -81,8 +81,17 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | GATE | Seam review, epic to dev |  | lead |  | claude-opus | done | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,R1,R2,R3,R4,R5,H1 | 3025 | seam: ready-with-fixes; all fixed in #3027 or recorded; record on #3025 | 2026-12-09T11:58 | 1d | merged by owner approval: a5212b43 (2026-12-10); #2998 closed |
 | DOCS | [Docs anchors for new screen kinds](cards/DOCS.md) |  | implement |  | - | done | R1 | docs#175 | r1 comments: 2 imp 2 sugg fixed (copy at source + 0.10.74 note, e4b41669), manager verified | 2026-12-08T00:55 | 2h | docs#175 merged to docs main |
 | DOCS2 | Docs anchor kind-constant-name (nemarOrg/docs) |  | implement |  | - | done | R4 | docs#176 | r1 comments: ready (generator output identical at 1570278e) | 2026-12-08T02:05 | 1h | docs#176 merged |
-| POST | Close remaining milestone issues once 0.10.74 is live on main |  | lead |  | claude-opus | active | GATE |  |  | 2026-12-09T21:32-08:00 | 7d | wait for dev runs on a5212b43 (Tests 48480267651) toward #2996; rest waits for 0.10.74 on main |
+| POST | Close remaining milestone issues once 0.10.74 is live on main |  | lead |  | claude-opus | active | GATE |  |  | 2026-12-09T21:32-08:00 | 7d | driven through REL, WREL and the P* steps |
 | SEAM | [Seam review fixes](cards/SEAM.md) |  | hard |  | codex | done | H1 | 3027 | r1: 1 imp 2 sugg fixed (ce538622) + ADR 0153 amendment by lead (ced88f6d); no r2 (small, lead read diff); record posted on PR | 2026-12-09T12:40 | 4h | merged 40695577 into epic; docs#177 merged first (anchor test reads docs main) |
+| REL | release PR dev to main (0.10.74) |  | lead |  | claude-opus | active | GATE |  |  | 2026-12-09T21:38-08:00 | 2d | after green dev Tests on a5212b43: open dev->main PR, own seam review of main...dev, fix, then ask owner to merge (O3) |
+| WREL | website 0.2.51 to production (website#654) |  | lead |  | claude-opus | todo | REL |  |  |  | 1d | prepare-release.yml on staging, review, ask owner to merge to main |
+| P2996 | #2996 two green dev runs, shards within 2 min |  | lead |  | claude-opus | active | GATE |  |  | 2026-12-09T21:38-08:00 | 3d | run 1: Tests 48480267651; run 2: next dev push |
+| P2776 | #2776 three finished daily ticks on 0.10.74, D1 count vs 1,000 |  | lead |  | claude-opus | todo | REL |  |  |  | 4d | read prod ledger (H1 CLI) on the 3 dailies after deploy; close with counts |
+| P2804 | #2804 G2b ledger: QB4 default applied, db-backup source live |  | lead |  | claude-opus | todo | REL |  |  |  | 2d | confirm db-backup heartbeat rows in prod; record QB4 default; close epic |
+| P2869 | #2869 restore cohort + re-measure each mirror |  | lead |  | claude-opus | todo | WREL |  |  |  | 7d | after website 0.2.51 live: prepare per-dataset restore + content-recovery --apply --version commands; owner runs or approves (O2) |
+| P2900 | #2900 canary against real S3, then #2719 uncapped import |  | lead |  | claude-opus | todo | REL |  |  |  | 7d | prepare canary command and check; owner runs (O1); then #2719 import start for owner |
+| P2976 | #2976 nm000228 repair: annex sourcedata/BRIS .eeg |  | lead |  | claude-opus | todo | REL |  |  |  | 7d | prepare repair plan and commands; owner approves the write (O4) |
+| P2975 | #2975 O7 answer, re-milestone the 429 bound |  | lead |  | claude-opus | owner | REL |  |  |  | 2d | owner answers O7; then move #2975 to its milestone |
 
 ## Questions
 
