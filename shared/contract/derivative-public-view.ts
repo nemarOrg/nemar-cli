@@ -6,7 +6,10 @@
  * recipes' vendored copy of the lists hold one definition.
  *
  * THE RULE. A runner hardware fact is the runner's hardware identity or capacity: a model name, a
- * memory cap, limit or grant, a thread or core count, a peak or a measurement of memory.
+ * memory cap, limit or grant, a thread or core count, a width chosen from the runner's memory, a peak
+ * or a measurement of memory.
+ * A value computed only from the data and the recipe's constants is not a runner fact, even when it
+ * is in mebibytes.
  * The public face never carries one; administrators read the full records.
  * Kept: the device kind, whether the device fell back, library and image versions, timings, and every
  * scientific value, including the recipe's own constants (the ASR memory budget `maxmem`, the GPU
@@ -22,13 +25,21 @@
  * and proves that each file holding a listed member or column matches the patterns, and that no
  * other file holds one.
  *
+ * NO FULL DIGEST IN PUBLIC. A file's digest lets a dictionary search over the few removed values
+ * recover them, so no public file carries the digest of a private-full file's full form.
+ * A file that carries one is private-full too, and its public copy names the public digest and size
+ * instead (`rewriteDigests`); `publicCopies` builds every public copy to a fixpoint, because a
+ * rewritten file has a new digest that a file referring to it must name in turn.
+ * A content digest the Worker cannot recompute (`record_content_sha256`) is removed instead, from
+ * the recordings table and from the copy of its rows the dataset record embeds.
+ *
  * BYTE FAITHFUL. `redactJson` keeps every byte it does not remove: numbers, strings and member order
  * are copied from the input as written (a parse into JavaScript values would turn `80.0` into `80`),
  * and the output takes the layout the input used (no indentation, two or four spaces; the compact
  * separators with or without a space; the final newline).
  * An input whose layout it cannot reproduce exactly is refused, never reformatted.
- * Both functions return the input itself when nothing matched, and the same output for the same
- * input every time.
+ * `redactJson`, `redactTsv` and `rewriteDigests` return the input itself when nothing matched, and
+ * the same output for the same input every time.
  */
 
 /** The format of the full description, `describe` in `backend/src/services/compute-derivatives.ts`. */
@@ -49,16 +60,14 @@ export const PUBLIC_REDACTED_KEYS = Object.freeze([
   // the GPU memory cap the launcher passed, and the most the allocator could reserve
   "gpu_memory_cap_mb",
   "gpu_allocator_limit_mb",
-  // the plan of the run's width (`parallel.facts`): sized from the GPU and job memory, holding the
-  // allocator limit and one fit's estimated peak; its constants go with it
-  "parallel",
+  // the allocator limit the run's width plan took from the cap or the GPU's memory (`parallel.facts`)
   "allocator_limit_mb",
-  "r_mib",
-  // how many recordings the job decomposed at once, each pinned to its threads (a thread count)
+  // a width chosen from the runner's memory, which bounds its capacity (`width_for` derives it from
+  // the allocator limit): the recordings decomposed at once, and a fallback event's widths (writer)
   "parallel_width",
-  // a fallback event's widths and the GPU memory measured outside the job's allocator (writer)
   "width_before",
   "width_after",
+  // the GPU memory a fallback event measured outside the job's allocator (writer)
   "baseline_bytes",
   "baseline_mib",
   "others_bytes",
@@ -75,23 +84,54 @@ export const PUBLIC_REDACTED_KEYS = Object.freeze([
 ] as const);
 
 /**
- * The TSV header names that hold a runner hardware fact, the column removed.
- * None today: the recordings tables state the device kind, its reason and the fallback, all kept.
+ * Generic member names removed only where their parent member (the member whose value is the object
+ * that holds them) has the given name, and kept everywhere else.
+ * `parallel.width` is the width plan's width, chosen from the runner's memory; the plan's other
+ * members stay (`requested`, a dispatch setting; `k` and `context_mib`, recipe constants; `r_bound`
+ * and `r_mib`, the rank bound and one fit's planned bound, computed from the data and the constants).
  */
-export const PUBLIC_REDACTED_COLUMNS: readonly string[] = Object.freeze([]);
+export const PUBLIC_REDACTED_PARENTED: readonly {
+  readonly parent: string;
+  readonly member: string;
+}[] = Object.freeze([Object.freeze({ parent: "parallel", member: "width" })]);
 
 /**
- * The product-relative path suffixes of the files that carry a listed member or column: every
- * signalJourney record (per recording and per dataset) and the decomposition's `_ica.json`.
+ * The TSV header names removed with their column: `record_content_sha256`, the recordings tables'
+ * digest of each full record's content, which the Worker cannot recompute for the public record.
+ * The same columns leave a table a JSON record embeds (`recordings_table.columns` and the
+ * `recordings` rows of the dataset record).
+ * The tables' device columns (kind, reason, fallback) are kept.
  */
-export const PRIVATE_FULL_FILES = Object.freeze(["_signalJourney.json", "_ica.json"] as const);
+export const PUBLIC_REDACTED_COLUMNS: readonly string[] = Object.freeze(["record_content_sha256"]);
+
+/**
+ * The product-relative path suffixes of the private-full files: those that carry a listed member or
+ * column, or the full digest of another private-full file.
+ * Every signalJourney record (per recording and per dataset), the decomposition's `_ica.json`, the
+ * recordings tables (`record_content_sha256`) and the dataset's `_dataquality.json` (the dataset
+ * record's digest, `recipes.{recipe}.record_sha256`).
+ */
+export const PRIVATE_FULL_FILES = Object.freeze([
+  "_signalJourney.json",
+  "_ica.json",
+  "_recordings.tsv",
+  "_dataquality.json",
+] as const);
 
 /** Whether a product file goes in full to the private records bucket and redacted to the public one. */
 export function isPrivateFull(path: string): boolean {
   return PRIVATE_FULL_FILES.some((suffix) => path.endsWith(suffix));
 }
 
-export type PublicViewErrorCode = "not_utf8" | "not_json" | "layout" | "not_tsv" | "description";
+export type PublicViewErrorCode =
+  | "not_utf8"
+  | "not_json"
+  | "layout"
+  | "not_tsv"
+  | "description"
+  | "digest"
+  | "routing"
+  | "fixpoint";
 
 /** A file or description this contract cannot redact or build faithfully; `code` names why. */
 export class PublicViewError extends Error {
@@ -130,6 +170,11 @@ function decodeUtf8(bytes: Uint8Array): string {
   } catch {
     throw new PublicViewError("not_utf8", "the file is not UTF-8");
   }
+}
+
+/** `TextEncoder` backs its result with an `ArrayBuffer`; the assertion is what both type sets share. */
+function encodeText(text: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
 }
 
 class Parser {
@@ -274,57 +319,267 @@ function serialize(node: JsonNode, layout: Layout, level: number): string {
   return `${open}${inner}${parts.join(`,${inner}`)}\n${layout.indent.repeat(level)}${close}`;
 }
 
-/** The node without the listed members, or null when it held none. */
-function without(node: JsonNode, names: ReadonlySet<string>): JsonNode | null {
+/** The listed members, and the parented ones by parent. */
+interface Removal {
+  names: ReadonlySet<string>;
+  parented: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+/**
+ * The node without the listed members, or null when it held none.
+ * `parent` is the name of the member whose value is this node (null at the top and in an array).
+ */
+function without(node: JsonNode, removal: Removal, parent: string | null): JsonNode | null {
   if (node.kind === "scalar") return null;
   let changed = false;
   if (node.kind === "array") {
     const items = node.items.map((item) => {
-      const next = without(item, names);
+      const next = without(item, removal, null);
       if (next === null) return item;
       changed = true;
       return next;
     });
     return changed ? { kind: "array", items } : null;
   }
+  const local = parent === null ? undefined : removal.parented.get(parent);
   const members: JsonMember[] = [];
   for (const member of node.members) {
-    if (names.has(member.name)) {
+    if (removal.names.has(member.name) || local?.has(member.name)) {
       changed = true;
       continue;
     }
-    const next = without(member.value, names);
+    const next = without(member.value, removal, member.name);
     if (next !== null) changed = true;
     members.push(next === null ? member : { ...member, value: next });
   }
   return changed ? { kind: "object", members } : null;
 }
 
+const TABLE_SUFFIX = "_table";
+
+function stringOf(node: JsonNode): string | null {
+  return node.kind === "scalar" && node.text.startsWith('"')
+    ? (JSON.parse(node.text) as string)
+    : null;
+}
+
 /**
- * A JSON file without the listed members (`PUBLIC_REDACTED_KEYS` by default), wherever they occur,
- * every other byte as the input wrote it, in the input's layout and with its final newline if it had
- * one; the input itself when it held none.
- * Throws `PublicViewError`: `not_utf8`, `not_json`, or `layout` when the input's layout is not one
- * the function can reproduce exactly.
+ * The node without the listed columns of the tables a record embeds, or null when it held none.
+ * A record states a table as a member `{name}_table` whose `columns` lists the column names, and its
+ * rows as the sibling member `{name}` (each row an array in the columns' order, or an object): the
+ * listed columns leave both, as they leave the table's TSV file.
  */
-export function redactJson(
-  bytes: Uint8Array,
-  keys: readonly string[] = PUBLIC_REDACTED_KEYS,
-): Uint8Array {
+function withoutTableColumns(node: JsonNode, columns: ReadonlySet<string>): JsonNode | null {
+  if (node.kind === "scalar" || columns.size === 0) return null;
+  if (node.kind === "array") {
+    let changed = false;
+    const items = node.items.map((item) => {
+      const next = withoutTableColumns(item, columns);
+      if (next === null) return item;
+      changed = true;
+      return next;
+    });
+    return changed ? { kind: "array", items } : null;
+  }
+  const dropped = new Map<string, { indices: Set<number>; width: number }>();
+  for (const member of node.members) {
+    if (!member.name.endsWith(TABLE_SUFFIX) || member.value.kind !== "object") continue;
+    const list = member.value.members.find((m) => m.name === "columns")?.value;
+    if (list?.kind !== "array") continue;
+    const names = list.items.map(stringOf);
+    const indices = new Set(names.flatMap((n, i) => (n !== null && columns.has(n) ? [i] : [])));
+    if (indices.size > 0) {
+      dropped.set(member.name.slice(0, -TABLE_SUFFIX.length), { indices, width: names.length });
+    }
+  }
+  let changed = false;
+  const members = node.members.map((member): JsonMember => {
+    const tableOf = member.name.endsWith(TABLE_SUFFIX)
+      ? dropped.get(member.name.slice(0, -TABLE_SUFFIX.length))
+      : undefined;
+    if (tableOf !== undefined && member.value.kind === "object") {
+      changed = true;
+      return {
+        ...member,
+        value: {
+          kind: "object",
+          members: member.value.members.map((m) =>
+            m.name === "columns" && m.value.kind === "array"
+              ? {
+                  ...m,
+                  value: {
+                    kind: "array",
+                    items: m.value.items.filter((_, i) => !tableOf.indices.has(i)),
+                  },
+                }
+              : m,
+          ),
+        },
+      };
+    }
+    const rowsOf = dropped.get(member.name);
+    if (rowsOf !== undefined && member.value.kind === "array") {
+      changed = true;
+      const items = member.value.items.map((row): JsonNode => {
+        if (row.kind === "array") {
+          if (row.items.length !== rowsOf.width) {
+            throw new PublicViewError(
+              "layout",
+              `a row of ${member.name} is not as wide as its columns`,
+            );
+          }
+          return { kind: "array", items: row.items.filter((_, i) => !rowsOf.indices.has(i)) };
+        }
+        if (row.kind === "object") {
+          return { kind: "object", members: row.members.filter((m) => !columns.has(m.name)) };
+        }
+        throw new PublicViewError(
+          "layout",
+          `a row of ${member.name} is neither an array nor an object`,
+        );
+      });
+      return { ...member, value: { kind: "array", items } };
+    }
+    const next = withoutTableColumns(member.value, columns);
+    if (next === null) return member;
+    changed = true;
+    return { ...member, value: next };
+  });
+  return changed ? { kind: "object", members } : null;
+}
+
+/**
+ * Parse a JSON file, apply `change` to its tree, and write the changed tree in the input's layout
+ * with its final newline; the input itself when `change` returns null.
+ */
+function changeJson(bytes: Uint8Array, change: (tree: JsonNode) => JsonNode | null): Uint8Array {
   const text = decodeUtf8(bytes);
   const tree = new Parser(text).document();
-  const redacted = without(tree, new Set(keys));
-  if (redacted === null) return bytes;
+  const changed = change(tree);
+  if (changed === null) return bytes;
   const newline = text.endsWith("\n") ? "\n" : "";
   const body = newline === "" ? text : text.slice(0, -1);
   const layout = LAYOUTS.find((candidate) => serialize(tree, candidate, 0) === body);
   if (layout === undefined) {
     throw new PublicViewError(
       "layout",
-      "the file's layout is not one a recipe writes (no indentation, two or four spaces), so its redacted copy would not keep its other bytes",
+      "the file's layout is not one a recipe writes (no indentation, two or four spaces), so its public copy would not keep its other bytes",
     );
   }
-  return new TextEncoder().encode(`${serialize(redacted, layout, 0)}${newline}`);
+  return encodeText(`${serialize(changed, layout, 0)}${newline}`);
+}
+
+/**
+ * A JSON file without the listed members (`PUBLIC_REDACTED_KEYS` wherever they occur,
+ * `PUBLIC_REDACTED_PARENTED` under their parent only, by default) and without the listed columns
+ * (`PUBLIC_REDACTED_COLUMNS`) of a table the file embeds (`withoutTableColumns`: a `{name}_table`
+ * member's `columns` and the sibling `{name}` rows), every other byte as the input wrote it, in the input's layout and with its final newline if it had one; the input itself when it
+ * held none.
+ * Throws `PublicViewError`: `not_utf8`, `not_json`, or `layout` when the input's layout is not one
+ * the function can reproduce exactly.
+ */
+export function redactJson(
+  bytes: Uint8Array,
+  keys: readonly string[] = PUBLIC_REDACTED_KEYS,
+  parented: readonly { parent: string; member: string }[] = PUBLIC_REDACTED_PARENTED,
+  columns: readonly string[] = PUBLIC_REDACTED_COLUMNS,
+): Uint8Array {
+  const byParent = new Map<string, Set<string>>();
+  for (const { parent, member } of parented) {
+    byParent.set(parent, (byParent.get(parent) ?? new Set()).add(member));
+  }
+  const removal: Removal = { names: new Set(keys), parented: byParent };
+  return changeJson(bytes, (tree) => {
+    const members = without(tree, removal, null);
+    return withoutTableColumns(members ?? tree, new Set(columns)) ?? members;
+  });
+}
+
+// ---- digests -----------------------------------------------------------------------------------
+
+/** A file's public digest and size, keyed in a `DigestMap` by its full form's digest. */
+export interface PublicDigest {
+  sha256: string;
+  size: number;
+}
+
+/** Full digest (64 lowercase hexadecimal digits) to the same file's public digest and size. */
+export type DigestMap = ReadonlyMap<string, PublicDigest>;
+
+const SIZE_MEMBERS = new Set(["size", "bytes"]);
+const DIGEST_PREFIX = "sha256:";
+
+/** The public form of a string scalar that names a full digest of `map`, or null. */
+function publicDigestOf(text: string, map: DigestMap): { raw: string; to: PublicDigest } | null {
+  // a digest is written without escapes; a string with one is not a digest
+  if (text.length !== 66 && text.length !== 66 + DIGEST_PREFIX.length) return null;
+  const value = text.slice(1, -1);
+  const prefix = value.startsWith(DIGEST_PREFIX) ? DIGEST_PREFIX : "";
+  const to = map.get(value.slice(prefix.length));
+  return to === undefined ? null : { raw: `"${prefix}${to.sha256}"`, to };
+}
+
+function digestsRewritten(node: JsonNode, map: DigestMap): JsonNode | null {
+  if (node.kind === "scalar") return null;
+  if (node.kind === "array") {
+    let changed = false;
+    const items = node.items.map((item) => {
+      const found = item.kind === "scalar" ? publicDigestOf(item.text, map) : null;
+      const next = found === null ? digestsRewritten(item, map) : scalar(found.raw);
+      if (next === null) return item;
+      changed = true;
+      return next;
+    });
+    return changed ? { kind: "array", items } : null;
+  }
+  let changed = false;
+  const sizes = new Set<number>();
+  const members = node.members.map((member) => {
+    const found = member.value.kind === "scalar" ? publicDigestOf(member.value.text, map) : null;
+    if (found !== null) sizes.add(found.to.size);
+    const next = found === null ? digestsRewritten(member.value, map) : scalar(found.raw);
+    if (next === null) return member;
+    changed = true;
+    return { ...member, value: next };
+  });
+  if (!changed) return null;
+  const sized = members.filter((m) => SIZE_MEMBERS.has(m.name));
+  if (sized.length > 0 && sizes.size > 1) {
+    throw new PublicViewError("digest", "an object names two rewritten digests beside one size");
+  }
+  const [size] = sizes;
+  return {
+    kind: "object",
+    members:
+      size === undefined
+        ? members
+        : members.map((m) =>
+            SIZE_MEMBERS.has(m.name) ? { ...m, value: scalar(String(size)) } : m,
+          ),
+  };
+}
+
+function scalar(text: string): JsonNode {
+  return { kind: "scalar", text };
+}
+
+/**
+ * A JSON file whose string values that name a full digest of `map` (bare or `sha256:`-prefixed, as
+ * written) name the public digest instead, in the same form, with a `size` or `bytes` member of the
+ * same object set to the public size; every other byte as the input wrote it, in its layout; the
+ * input itself when it names none.
+ * Throws `PublicViewError` as `redactJson` does, and `digest` when one object names two rewritten
+ * digests beside a size.
+ */
+export function rewriteDigests(bytes: Uint8Array, map: DigestMap): Uint8Array {
+  if (map.size === 0) return bytes;
+  return changeJson(bytes, (tree) => {
+    if (tree.kind === "scalar") {
+      const found = publicDigestOf(tree.text, map);
+      return found === null ? null : scalar(found.raw);
+    }
+    return digestsRewritten(tree, map);
+  });
 }
 
 // ---- TSV ---------------------------------------------------------------------------------------
@@ -362,7 +617,7 @@ export function redactTsv(
     }
     return kept.map((index) => fields[index]).join("\t");
   });
-  return new TextEncoder().encode(`${rows.join(eol)}${final ? eol : ""}`);
+  return encodeText(`${rows.join(eol)}${final ? eol : ""}`);
 }
 
 /**
@@ -376,6 +631,90 @@ export function redactProductFile(path: string, bytes: Uint8Array): Uint8Array {
   if (path.endsWith(".json")) return redactJson(bytes);
   if (path.endsWith(".tsv")) return redactTsv(bytes);
   throw new PublicViewError("layout", `no redaction reads ${path}`);
+}
+
+/** One product file's public copy: the bytes the public bucket holds, their size and digest. */
+export interface PublicCopy {
+  path: string;
+  bytes: Uint8Array;
+  size: number;
+  sha256: string;
+  /** True for a private-full file, whose full form goes to the private records bucket. */
+  redacted: boolean;
+}
+
+/** How many times `publicCopies` rewrites references before it gives up on a cycle. */
+export const PUBLIC_COPY_PASSES = 8;
+const HEX64 = /[0-9a-f]{64}/g;
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Every product file's public copy, to a fixpoint: each private-full file redacted
+ * (`redactProductFile`), then each private-full JSON file's references to every file whose public
+ * bytes differ from its full bytes rewritten to the public digest and size (`rewriteDigests`, always
+ * from the redacted bytes), repeated until no digest changes.
+ * Any other file is its full bytes.
+ * Throws `PublicViewError`: as the redactions do; `fixpoint` when the references have not settled
+ * after `PUBLIC_COPY_PASSES` passes (files that name each other); and `routing` when any public copy
+ * still holds the full digest of a file whose public bytes differ (a file the patterns do not cover,
+ * or a reference `rewriteDigests` does not read).
+ */
+export async function publicCopies(
+  files: readonly { path: string; bytes: Uint8Array }[],
+): Promise<PublicCopy[]> {
+  const full = await Promise.all(files.map((f) => sha256Hex(f.bytes)));
+  const redacted = files.map((f) => redactProductFile(f.path, f.bytes));
+  const rewritable = files.map((f) => isPrivateFull(f.path) && f.path.endsWith(".json"));
+  const base = await Promise.all(
+    redacted.map((b, i) => (b === files[i].bytes ? full[i] : sha256Hex(b))),
+  );
+  let bytes = redacted;
+  let digests = base;
+  let settled = false;
+  for (let pass = 0; pass < PUBLIC_COPY_PASSES && !settled; pass++) {
+    const map = new Map<string, PublicDigest>();
+    digests.forEach((digest, i) => {
+      if (digest !== full[i]) map.set(full[i], { sha256: digest, size: bytes[i].length });
+    });
+    const next = redacted.map((b, i) => (rewritable[i] ? rewriteDigests(b, map) : b));
+    const nextDigests = await Promise.all(
+      next.map((b, i) => (b === redacted[i] ? base[i] : sha256Hex(b))),
+    );
+    settled = nextDigests.every((digest, i) => digest === digests[i]);
+    bytes = next;
+    digests = nextDigests;
+  }
+  if (!settled) {
+    throw new PublicViewError(
+      "fixpoint",
+      `the product's digest references did not settle in ${PUBLIC_COPY_PASSES} passes`,
+    );
+  }
+  const changed = new Set(full.filter((digest, i) => digest !== digests[i]));
+  const decoder = new TextDecoder("utf-8");
+  bytes.forEach((b, i) => {
+    const leaked = decoder
+      .decode(b)
+      .match(HEX64)
+      ?.find((hex) => changed.has(hex));
+    if (leaked !== undefined) {
+      throw new PublicViewError(
+        "routing",
+        `the public copy of ${files[i].path} holds the full digest ${leaked} of a redacted file`,
+      );
+    }
+  });
+  return files.map((f, i) => ({
+    path: f.path,
+    bytes: bytes[i],
+    size: bytes[i].length,
+    sha256: digests[i],
+    redacted: isPrivateFull(f.path),
+  }));
 }
 
 // ---- the public description --------------------------------------------------------------------
