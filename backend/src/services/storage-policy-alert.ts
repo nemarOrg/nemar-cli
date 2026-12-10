@@ -36,6 +36,7 @@ import {
   BucketPolicyFullError,
   MAX_BUCKET_POLICY_BYTES,
   POLICY_FULL_TAG,
+  type PolicyWriteContext,
   isPolicyNearCap,
 } from "./bucket-policy.js";
 import {
@@ -248,4 +249,24 @@ export async function alertIfPolicyFull(env: Bindings, err: unknown): Promise<vo
     bytes: err.bytes,
     capBytes: MAX_BUCKET_POLICY_BYTES,
   });
+}
+
+/**
+ * The context every policy writer of s3.ts takes: the env it rebuilds the
+ * derivative carve-outs from, and a sink that mails `derivatives_closed` when a
+ * write put the closed entry. Built here, not in s3.ts, so that s3.ts (which
+ * modules with no business sending mail import) never loads the mailer.
+ */
+export function policyWriteContext(env: Bindings): PolicyWriteContext {
+  return {
+    env,
+    onDerivativesClosed: async ({ bytes, exactBytes }) => {
+      await notifyStoragePolicyAlert(env, {
+        condition: "derivatives_closed",
+        bytes,
+        exactBytes,
+        capBytes: MAX_BUCKET_POLICY_BYTES,
+      });
+    },
+  };
 }

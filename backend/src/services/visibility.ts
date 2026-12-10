@@ -39,7 +39,11 @@ import {
   markDatasetPrivate,
   markDatasetPublic,
 } from "./s3.js";
-import { alertIfPolicyFull, notifyIfPolicyNearCap } from "./storage-policy-alert";
+import {
+  alertIfPolicyFull,
+  notifyIfPolicyNearCap,
+  policyWriteContext,
+} from "./storage-policy-alert";
 
 export type VisibilityTransitionResult =
   | {
@@ -76,9 +80,12 @@ async function setDatasetPublicity(
 ): Promise<void> {
   try {
     if (visibility === "public") {
-      await markDatasetPublic(s3Options(env), datasetId, env);
+      await markDatasetPublic(s3Options(env), datasetId, policyWriteContext(env));
     } else {
-      await notifyIfPolicyNearCap(env, await markDatasetPrivate(s3Options(env), datasetId, env));
+      await notifyIfPolicyNearCap(
+        env,
+        await markDatasetPrivate(s3Options(env), datasetId, policyWriteContext(env)),
+      );
     }
   } catch (err) {
     await alertIfPolicyFull(env, err);

@@ -27,6 +27,7 @@ import {
   alertIfPolicyFull,
   notifyIfPolicyNearCap,
   notifyStoragePolicyAlert,
+  policyWriteContext,
 } from "./storage-policy-alert.js";
 
 export interface DatasetMetadataColumns {
@@ -577,7 +578,7 @@ async function rewriteCarveOutsAfterTierChange(env: Bindings, datasetId: string)
         secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
         endpointUrl: testS3EndpointOverride(env),
       },
-      env,
+      policyWriteContext(env),
     );
     await notifyIfPolicyNearCap(env, result.written ? result.bytesAfter : null);
   } catch (err) {

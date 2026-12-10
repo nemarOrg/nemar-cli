@@ -64,6 +64,8 @@
  * so they are unit-testable. The S3 get/put wrappers live in s3.ts.
  */
 
+import type { Bindings } from "../types/bindings.js";
+
 type PolicyPrincipal = "*" | { [key: string]: string | string[] };
 type PolicyCondition = Record<string, Record<string, string | string[]>>;
 
@@ -640,6 +642,19 @@ export function hasHeadroomForNewDataset(
   const next = addPrivateDataset(policy, bucket, "~".repeat(NEW_ID_LENGTH));
   const bytes = policyByteSize(next);
   return { ok: bytes <= MAX_BUCKET_POLICY_BYTES, bytes };
+}
+
+/**
+ * What every policy writer of s3.ts is given: the Worker's environment (its
+ * D1, from which the derivative carve-outs are rebuilt at every write) and the
+ * sink a write tells when it put the closed derivative entry. The sink is a
+ * callback so s3.ts loads no mail module: `policyWriteContext(env)` in
+ * storage-policy-alert.ts builds the one that mails the admins.
+ */
+export interface PolicyWriteContext {
+  env: Bindings;
+  /** Told after a write that put the closed entry; `exactBytes` is what the exact entries would have cost. */
+  onDerivativesClosed(written: { bytes: number; exactBytes: number }): Promise<void>;
 }
 
 /**

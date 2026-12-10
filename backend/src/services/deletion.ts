@@ -13,7 +13,7 @@ import { isNonProductionEnv } from "./environment.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { deleteRepository } from "./github.js";
 import { type DeleteResult, deleteDatasetObjects, markDatasetPublic } from "./s3.js";
-import { alertIfPolicyFull } from "./storage-policy-alert.js";
+import { alertIfPolicyFull, policyWriteContext } from "./storage-policy-alert.js";
 
 export interface DeletionSteps {
   github: { success: boolean; error?: string };
@@ -168,7 +168,7 @@ export async function deleteDatasetCascade(
     // harmless (it keeps a now-empty prefix private), so a failure here must
     // not fail the deletion.
     try {
-      await markDatasetPublic(s3Options, datasetId, env);
+      await markDatasetPublic(s3Options, datasetId, policyWriteContext(env));
     } catch (err) {
       await alertIfPolicyFull(env, err);
       const msg = err instanceof Error ? err.message : String(err);

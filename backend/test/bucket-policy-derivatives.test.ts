@@ -52,7 +52,11 @@ import {
   markDatasetPublic,
   rewriteDerivativeCarveOuts,
 } from "../src/services/s3";
-import { alertIfPolicyFull, notifyStoragePolicyAlert } from "../src/services/storage-policy-alert";
+import {
+  alertIfPolicyFull,
+  notifyStoragePolicyAlert,
+  policyWriteContext,
+} from "../src/services/storage-policy-alert";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -287,7 +291,7 @@ describe("every policy write rebuilds the entries from D1", () => {
 
     // Any write rebuilds them: here the creation of another private dataset.
     seedDataset("nm000205", "unknown", "private");
-    await markDatasetPrivate(opts(), "nm000205", env());
+    await markDatasetPrivate(opts(), "nm000205", policyWriteContext(env()));
 
     const after = stored();
     expect(listDerivativeCarveOuts(after, BUCKET)).toEqual(["nm000201", "nm000202"]);
@@ -302,17 +306,17 @@ describe("every policy write rebuilds the entries from D1", () => {
     seedDataset("nm000201", "unknown", "private");
     s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, ["nm000201"]));
 
-    await markDatasetPublic(opts(), "nm000201", env());
+    await markDatasetPublic(opts(), "nm000201", policyWriteContext(env()));
     expect(puts()).toBe(1);
     expect(isDatasetPrivate(stored(), BUCKET, "nm000201")).toBe(false);
     expect(isDerivativesPrivate(stored(), BUCKET, "nm000201")).toBe(true);
     expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000201"]);
 
     // Idempotent: nothing to write.
-    await markDatasetPublic(opts(), "nm000201", env());
+    await markDatasetPublic(opts(), "nm000201", policyWriteContext(env()));
     expect(puts()).toBe(1);
 
-    await markDatasetPrivate(opts(), "nm000201", env());
+    await markDatasetPrivate(opts(), "nm000201", policyWriteContext(env()));
     expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual([]);
     expect(isDerivativesPrivate(stored(), BUCKET, "nm000201")).toBe(true);
   });
@@ -320,7 +324,7 @@ describe("every policy write rebuilds the entries from D1", () => {
   test("publishing an attribution dataset adds no entry", async () => {
     seedDataset("nm000203", "attribution", "private");
     s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, ["nm000203"]));
-    await markDatasetPublic(opts(), "nm000203", env());
+    await markDatasetPublic(opts(), "nm000203", policyWriteContext(env()));
     expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual([]);
     expect(isDerivativesPrivate(stored(), BUCKET, "nm000203")).toBe(false);
   });
@@ -345,11 +349,15 @@ describe("every policy write rebuilds the entries from D1", () => {
     s3.setBucketPolicy(live);
 
     await withFakeResend(async (calls) => {
-      const errors = await errorsDuring(() => markDatasetPublic(opts(), "nm000201", env()));
+      const errors = await errorsDuring(() =>
+        markDatasetPublic(opts(), "nm000201", policyWriteContext(env())),
+      );
       expect(errors.some((e) => e.startsWith(POLICY_DERIVATIVES_CLOSED_TAG))).toBe(true);
       // A second closed write the same day logs again and mails nothing more.
       seedDataset("nm000204", "unknown", "public");
-      const again = await errorsDuring(() => markDatasetPublic(opts(), "on000000", env()));
+      const again = await errorsDuring(() =>
+        markDatasetPublic(opts(), "on000000", policyWriteContext(env())),
+      );
       expect(again.some((e) => e.startsWith(POLICY_DERIVATIVES_CLOSED_TAG))).toBe(true);
       expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([CLOSED_SUBJECT]);
     });
@@ -367,7 +375,7 @@ describe("every policy write rebuilds the entries from D1", () => {
     seedDataset("nm000202", "noderiv", "public");
     seedDataset("nm000205", "attribution", "private");
     s3.setBucketPolicy(closedOf(buildPublicAccessPolicy(BUCKET, [...sparse(20), "nm000205"])));
-    await markDatasetPublic(opts(), "nm000205", env());
+    await markDatasetPublic(opts(), "nm000205", policyWriteContext(env()));
     expect(areDerivativesClosed(stored(), BUCKET)).toBe(false);
     expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000202"]);
   });
@@ -393,7 +401,7 @@ describe("every policy write rebuilds the entries from D1", () => {
     const before = JSON.stringify(stored());
     let caught: unknown;
     try {
-      await markDatasetPublic(opts(), "nm000201", env());
+      await markDatasetPublic(opts(), "nm000201", policyWriteContext(env()));
     } catch (err) {
       caught = err;
     }
@@ -582,7 +590,9 @@ describe("the administrator's rewrite", () => {
     ]);
     s3.setBucketPolicy(live);
 
-    const plan = await rewriteDerivativeCarveOuts(opts(), env(), { dryRun: true });
+    const plan = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()), {
+      dryRun: true,
+    });
     expect(plan).toEqual({
       added: ["nm000201", "nm000202"],
       removed: ["nm000209"],
@@ -596,14 +606,14 @@ describe("the administrator's rewrite", () => {
     expect(puts()).toBe(0);
     expect(stored()).toEqual(live);
 
-    const done = await rewriteDerivativeCarveOuts(opts(), env());
+    const done = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()));
     expect(done.written).toBe(true);
     expect(done.bytesAfter).toBe(policyByteSize(stored()));
     expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000201", "nm000202"]);
     expect(listPrivateDatasets(stored(), BUCKET)).toEqual(["nm000204"]);
 
     // Already current: nothing to write.
-    const again = await rewriteDerivativeCarveOuts(opts(), env());
+    const again = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()));
     expect(again).toMatchObject({ added: [], removed: [], written: false });
     expect(puts()).toBe(1);
   });
@@ -618,10 +628,12 @@ describe("the administrator's rewrite", () => {
         MAX_BUCKET_POLICY_BYTES,
     );
     s3.setBucketPolicy(live);
-    const plan = await rewriteDerivativeCarveOuts(opts(), env(), { dryRun: true });
+    const plan = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()), {
+      dryRun: true,
+    });
     expect(plan).toMatchObject({ closed: true, entries: 0, fits: true, written: false });
     expect(puts()).toBe(0);
-    const done = await rewriteDerivativeCarveOuts(opts(), env());
+    const done = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()));
     expect(done).toMatchObject({ closed: true, written: true });
     expect(areDerivativesClosed(stored(), BUCKET)).toBe(true);
   });
@@ -630,11 +642,13 @@ describe("the administrator's rewrite", () => {
     seedDataset("nm000201", "unknown", "public");
     const live = paddedUntil([], (p) => policyByteSize(closedOf(p)) > MAX_BUCKET_POLICY_BYTES);
     s3.setBucketPolicy(live);
-    const plan = await rewriteDerivativeCarveOuts(opts(), env(), { dryRun: true });
+    const plan = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()), {
+      dryRun: true,
+    });
     expect(plan.fits).toBe(false);
-    await expect(rewriteDerivativeCarveOuts(opts(), env())).rejects.toBeInstanceOf(
-      BucketPolicyFullError,
-    );
+    await expect(
+      rewriteDerivativeCarveOuts(opts(), policyWriteContext(env())),
+    ).rejects.toBeInstanceOf(BucketPolicyFullError);
     expect(puts()).toBe(0);
   });
 });
@@ -662,7 +676,7 @@ describe("the closed alert's daily stamp is its own", () => {
         bytes: 20_500,
         capBytes: MAX_BUCKET_POLICY_BYTES,
       });
-      await rewriteDerivativeCarveOuts(opts(), env());
+      await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()));
       expect(sendsTo(calls, ADMIN).map((m) => m.subject)).toEqual([FULL_SUBJECT, CLOSED_SUBJECT]);
     });
   });
@@ -671,7 +685,7 @@ describe("the closed alert's daily stamp is its own", () => {
     seedAdmin();
     s3.setBucketPolicy(closingPolicy());
     await withFakeResend(async (calls) => {
-      await rewriteDerivativeCarveOuts(opts(), env());
+      await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()));
       await notifyStoragePolicyAlert(env(), {
         condition: "full",
         bytes: 20_500,

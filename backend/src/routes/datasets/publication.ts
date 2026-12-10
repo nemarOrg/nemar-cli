@@ -84,7 +84,7 @@ import {
 } from "../../services/publication-review-view";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "../../services/repo-spec";
 import { markDatasetPrivate, markDatasetPublic } from "../../services/s3";
-import { alertIfPolicyFull } from "../../services/storage-policy-alert";
+import { alertIfPolicyFull, policyWriteContext } from "../../services/storage-policy-alert";
 import { checkSubmissionGate } from "../../services/submission-gate";
 import { SUBMISSION_POLICY_URL } from "../../services/submission-minimums";
 import {
@@ -1581,7 +1581,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
           endpointUrl: testS3EndpointOverride(c.env),
         },
         datasetId,
-        c.env,
+        policyWriteContext(c.env),
       );
     } catch (s3Error) {
       await alertIfPolicyFull(c.env, s3Error);
@@ -1645,7 +1645,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
             endpointUrl: testS3EndpointOverride(c.env),
           },
           datasetId,
-          c.env,
+          policyWriteContext(c.env),
         );
         s3Reverted = true;
       } catch (s3RevertError) {

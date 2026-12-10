@@ -38,6 +38,7 @@ import {
   alertIfPolicyFull,
   notifyIfPolicyNearCap,
   notifyStoragePolicyAlert,
+  policyWriteContext,
 } from "../../services/storage-policy-alert";
 import {
   generateDownloadPolicy,
@@ -557,7 +558,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
               endpointUrl: testS3EndpointOverride(c.env),
             },
             datasetId,
-            c.env,
+            policyWriteContext(c.env),
           );
           await notifyIfPolicyNearCap(c.env, written);
         } catch (s3Error) {
@@ -838,7 +839,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       try {
         await notifyIfPolicyNearCap(
           c.env,
-          await markDatasetPrivate(createS3Options, datasetId, c.env),
+          await markDatasetPrivate(createS3Options, datasetId, policyWriteContext(c.env)),
         );
       } catch (s3Error) {
         await alertIfPolicyFull(c.env, s3Error);
