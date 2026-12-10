@@ -95,6 +95,14 @@ export interface Bindings {
    *  name absent every entry point of the store answers `derivatives_unavailable` and writes nothing. */
   COMPUTE_DERIVATIVES?: R2Bucket;
   COMPUTE_DERIVATIVES_BUCKET_NAME?: string;
+  /**
+   * The owner's switch for the derivative store's automatic keying and copying (ADR 0123, amendment
+   * 2026-12-10). Exactly "1": the 30-minute tick and the daily pass key finished stamps and copy their
+   * objects. Absent or anything but "1": no automatic keying or copying; storing is done with
+   * `POST /admin/compute/derivatives/sync`, and expiry and deletion cleanup stay automatic in the daily pass.
+   * Set nowhere in `wrangler-sccn.toml` (`test/compute-derivatives-cron-switch-flag.test.ts`).
+   */
+  COMPUTE_DERIVATIVES_CRON?: string;
   /** Worker SECRETS, set by the owner: one R2 API token per environment (Object Read & Write on its
    *  buckets) and the account endpoint, which is never written in this repository. */
   COMPUTE_R2_ACCESS_KEY_ID?: string;

@@ -161,6 +161,7 @@ Each is private (no r2.dev access, no custom domain) and carries no lifecycle ru
 The copy from the results bucket is signed with the environment's existing compute key pair (`COMPUTE_R2_ACCESS_KEY_ID` and `COMPUTE_R2_SECRET_ACCESS_KEY`), whose token the owner extends to that environment's derivatives bucket and no other, so the store has no secret of its own, and no address into the derivatives bucket is ever signed: the copy is a request the Worker signs and sends itself.
 Reusing the pair has a cost: the token is Object Read & Write with no prefix scoping, so the pair that signs every records and results address can also overwrite or delete any derivative, a `published` one included; no lock or lifecycle rule protects a derivative, only the store's code and the pair staying in the Worker, Infisical and the owner's own commands, so a leak or a rotation of that pair is a derivatives event as well.
 Binding a bucket turns on no compute, though it starts the store's daily production pass, which reads no switch: that pass keys only a succeeded pipeline stamp, which only a job dispatched while `COMPUTE_ENABLED` is on can produce.
+The amendment of 2026-12-10 changes the last clause: that pass, and the storing tick, key and copy only when `COMPUTE_DERIVATIVES_CRON` is exactly "1".
 
 ## Amendment 2026-12-04 (nemar-cli #2861): a Zarr run that left stores unread is keyed by `nemar.input-digest.v3` and marked partial
 
@@ -219,3 +220,21 @@ A version 2 record with a non-empty `stores_unread` stays unkeyable, and nothing
 **Why an amendment and not a new ADR.**
 The Consequences sentence "A change is therefore a new format name (`v2`) and a new ADR" and the 2026-11-16 amendment's "single exception" to it stay as written.
 This change keeps the first half, a new format name, and was decided as an amendment to decision 7 in nemar-cli #2861 because it widens one keying check and leaves the store, the key and every earlier definition as they are; it is therefore a second exception to that sentence, stated here so that a reader of the earlier text finds it.
+
+## Amendment 2026-12-10 (nemar-cli #3036): automatic keying and copying read `COMPUTE_DERIVATIVES_CRON`, and retention stays automatic
+
+The amendment of 2026-11-17 said that binding a bucket starts a daily pass that reads no switch.
+From this amendment on, the keying and copying of both storing crons, the daily pass and the 30-minute storing tick of ADR 0148 decision 9, read `COMPUTE_DERIVATIVES_CRON`, and are off unless it is exactly the string "1".
+It is the owner's switch: it is set in no table of `backend/wrangler-sccn.toml`, and `backend/test/compute-derivatives-cron-switch-flag.test.ts` fails a change that sets it there; only the owner turns it on, in a reviewed pull request that edits that test.
+
+While it is off, storing is manual: an administrator advances the store with `POST /admin/compute/derivatives/sync`, which runs one bounded pass and reads no switch, so a finished run's `stored` checkpoint resolves, and a child recipe of ADR 0148 can start, only after such a sync.
+The storing tick does nothing at all, since it never ran retention.
+Retention stays automatic: the daily pass still marks due `canary` and `catalog` rows `expired`, deletes the objects of failed and expired rows (a deleted dataset's rows included), and warns of stamps a cleanup holds back; it only skips the keying of stamps (a restore under ADR 0148 decision 10 included) and the copying of rows.
+Decisions 1 to 7 and every earlier amendment are unchanged: a key, a row and an object stored by hand are the same as one stored by a cron.
+
+**Why.**
+Copying every finished product into the store is the part the owner wants done by hand for now, while expiry and deletion cleanup must not wait on anyone.
+The store's copy step is to be replaced by a design in which the runner uploads a product directly and nothing is copied; that design gets its own ADR, and until it lands this switch stays off.
+
+**Why an amendment and not a new ADR.**
+The verdict of this ADR, what the store holds and how a key is made, is unchanged; the amendment changes only what starts a pass, which the amendment of 2026-11-17 had stated, and points from that sentence here.

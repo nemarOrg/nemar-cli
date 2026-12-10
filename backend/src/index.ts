@@ -1378,9 +1378,11 @@ const workerHandlers = recordHandlerFailures({
         // every 30 minutes, at most 300 subrequests (`derivativeTickWorstCase`, which also counts this whole
         // tick's worst against the allowance); expiry and the cleanup of ended rows stay the daily pass's.
         // PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST, for the daily pass's reason: it writes to
-        // and deletes from a private bucket. It also refuses outside exact production on its own, is dark
-        // wherever the derivatives bucket is not bound, reads no compute switch, makes no DOI and sends no mail.
-        // One line, only when it did something.
+        // and deletes from a private bucket. It also refuses outside exact production on its own and is dark
+        // wherever the derivatives bucket is not bound. It runs only when the owner's COMPUTE_DERIVATIVES_CRON is
+        // exactly "1" (ADR 0123 amendment 2026-12-10); off, it does nothing, production advances storing through
+        // POST /admin/compute/derivatives/sync, and a child recipe waits for its parent's manual sync. It makes
+        // no DOI and sends no mail. One line, only when it did something.
         ctx.waitUntil(
           beat("compute-derivatives-tick", () => runComputeDerivativesTickCron(env))
             .then((r) => {
@@ -1707,14 +1709,18 @@ const workerHandlers = recordHandlerFailures({
             ),
           ),
       );
-      // Portable compute (card V1b, ADR 0123): the derivative store's one daily pass. It frees the
-      // `canary` and `catalog` derivatives that are due (the rows stay; a `published` one is never
-      // touched by code), keys the succeeded stamps that have no derivative, and copies at most 100
-      // objects server side from the results bucket into the derivatives bucket. PRODUCTION-ONLY, NOT in
-      // DEV_CRON_ALLOWLIST (it deletes from, and writes to, a private bucket), self-fenced to exact
-      // production, and dark wherever the derivatives bucket is not bound: with no binding it does
-      // nothing and writes nothing. It reads no compute switch, makes no DOI and sends no mail; staging
-      // and the local stack advance the store through the admin route. One line, only when it did something.
+      // Portable compute (card V1b, ADR 0123): the derivative store's one daily pass. Retention is
+      // always automatic: it frees the `canary` and `catalog` derivatives that are due and cleans the
+      // objects of ended rows, a deleted dataset's included (the rows stay; a `published` one is never
+      // touched by code). Keying the succeeded stamps that have no derivative and copying at most 100
+      // objects server side from the results bucket into the derivatives bucket happen only when the
+      // owner's COMPUTE_DERIVATIVES_CRON is exactly "1" (ADR 0123 amendment 2026-12-10); off, production
+      // advances storing through POST /admin/compute/derivatives/sync, and a child recipe waits for its
+      // parent's manual sync. PRODUCTION-ONLY, NOT in DEV_CRON_ALLOWLIST (it deletes from, and writes to,
+      // a private bucket), self-fenced to exact production, and dark wherever the derivatives bucket is
+      // not bound: with no binding it does nothing and writes nothing. It makes no DOI and sends no mail;
+      // staging and the local stack advance the store through the admin route. One line, only when it
+      // did something.
       ctx.waitUntil(
         beat("compute-derivatives-sweep", () => runComputeDerivativesCron(env))
           .then((r) => {
