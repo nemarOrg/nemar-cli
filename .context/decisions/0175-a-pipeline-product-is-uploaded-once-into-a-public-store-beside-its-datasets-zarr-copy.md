@@ -16,7 +16,7 @@ NEMAR now wants its derivatives permanent, public and advertised, served the way
 Three facts make that a small change.
 The launcher PUTs each output to whatever `https` address the Worker hands it and never reads that address's host, bucket or key, so S3 addresses need no launcher change.
 The Worker already signs S3 PUTs into `nemar` with its own key (`generatePresignedPutUrls`, for a dataset's `{id}/objects/`).
-And the policy's carve-out `nemar/{id}/*` covers every prefix under a dataset, so a new prefix there is kept off for a private dataset with no policy change.
+And the policy's carve-out `{bucket}/{id}/*` covers every prefix under a dataset, so a new prefix there is kept off for a private dataset with no policy change.
 A public bucket brings two constraints: some product files carry facts about the runner's hardware, which must not be public, and a dataset whose license forbids derivatives, or whose license is unknown, must have no public derivative.
 
 ## Decision
@@ -31,6 +31,7 @@ A public bucket brings two constraints: some product files carry facts about the
    The files that carry runner hardware facts, named by file name in the public-view contract (plan card D6), go in full to the private R2 records bucket at `derivative-records/{dataset}/{folder}/{path}`, where administrators read them; the Worker writes their redacted copies beside the public files.
    `derivative.json` names the source dataset's license and carries an attribution sentence; its public form is in S3 and its full form in the records bucket.
    The folder is `{recipe}_{recipe_version}_v{version}_{input}_{job_id}`, derived from the stamp's columns and the job id, never stored and never reused: a rerun is a new folder.
+   `{version}` is the dataset version without its leading `v`, so the folder names the version as its tag and Digital Object Identifier (DOI) do, with one `v` (`nemar-floor_1.0.0-b5_v1.0.3_zarr_job_...`): a stamp stores `v1.0.3`, and a folder never reads `_vv`.
    A job id in a public folder name grants nothing: it opens no route and signs nothing.
    The key (ADR 0123 decisions 2 to 4 and 7, with their amendments) stays the derivative's identity, its deduplication and the name in every quality URL.
 3. **Addresses.**
@@ -55,16 +56,27 @@ A public bucket brings two constraints: some product files carry facts about the
 6. **Orphans, and deletion by version.**
    A direct product that never becomes a stored derivative is deleted from S3 and from the records bucket by the daily pass, 7 days after its job ended.
    A product that no sync has examined is never deleted, only counted and warned about.
-   The `nemar` bucket is versioned (ADR 0012), so the store deletes a derivative object in S3 by version id: it lists the object versions under the folder and deletes each one, delete markers included, so no noncurrent copy stays behind.
-   A lifecycle rule cannot do this, because S3 filters a rule by a literal key prefix and the store's prefix sits under every dataset's own.
+   The `nemar` bucket is versioned (ADR 0012), so the store deletes a derivative object in S3 by version id: it lists the object versions under the folder and deletes each one, delete markers included, so a deleted derivative leaves no noncurrent copy behind.
+   No lifecycle rule backs this up.
+   ADR 0012 decision 3 tags archive objects `nemar-kind=archive` and expires their noncurrent versions bucket-wide, because an archive is rewritten at one key on every build.
+   A derivative folder is written once per job and never reused, and every delete the store makes is by version id, so a kept folder's only noncurrent versions are the earlier bodies of a retried upload.
+   No one can read those publicly, because the public statement grants `s3:GetObject`, which reads only the current version, and production keeps the store whole anyway (ADR 0174).
+   A noncurrent-version rule would never reach an orphan, whose files are current versions.
+   And tagging would need every launcher to send `x-amz-tagging`, which no runner before the checksum release (plan card NP3) could, `s3:PutObjectTagging` for the Worker's key, and a hand merge into the bucket's lifecycle document, which every write replaces wholesale.
 7. **Public, as the Zarr serving copy.**
-   The bucket policy makes a folder public with its dataset and keeps it off while the dataset is private: ADR 0145's carve-out covers `nemar/{id}/*` with no change.
-   A direct job's files that are not yet stored, half verified or orphaned, are publicly readable by anyone who has their address, unless a carve-out covers them, until they are stored or swept 7 days after the job ended; nothing lists or advertises them.
+   The bucket policy makes a folder public with its dataset and keeps it off while the dataset is private: ADR 0145's carve-out covers `{bucket}/{id}/*` with no change.
+   A direct job's files that are not yet stored, half verified or orphaned, are publicly readable by anyone who has their address, unless a carve-out covers them, and nothing lists or advertises them.
+   A decided orphan's files stay readable until the first daily sweep after its 7 days; a product that no sync has examined is never deleted (decision 6), so its files stay readable by address indefinitely.
    The public host, decided in its own ADR (plan card D5), redirects plain reads to S3 as the Zarr host does and lists stored rows only, never a row of a `noderiv` or `unknown` dataset.
    A `canary` derivative is public, labeled unreviewed.
    In production nothing expires a stored derivative (ADR 0174).
 8. **A derivative of a dataset that is not public is never public.**
-   Nor is a derivative of a dataset whose license tier is `noderiv` or `unknown`: for each such public dataset the bucket policy carves out `{id}/nemar-derivatives/*`, an entry kept current at every policy write and every change of the tier (an amendment of ADR 0145, plan card POL1), so its derivatives are stored in S3 like any other and are not publicly readable.
+   Nor is a derivative of a dataset whose license tier is `noderiv` or `unknown`: for each such public dataset the bucket policy carves out `{bucket}/{id}/nemar-derivatives/*`, an entry kept current at every policy write and every change of the tier (an amendment of ADR 0145, plan card POL1), so its derivatives are stored in S3 like any other and are not publicly readable.
+   Measured read-only in production on 2026-12-10, 44 public datasets need such an entry (26 `noderiv`, 18 `unknown`); at about 50 bytes each, not compacted, they take about 2.2 KB of ADR 0145's headroom.
+   At the cap the dataset carve-outs come first, and the derivative entries take whatever room is left.
+   When the exact derivative entries do not fit, a write replaces them all with one closed entry, `{bucket}/*/nemar-derivatives/*` (written `arn:aws:s3:::{bucket}/*/nemar-derivatives/*`), which makes every derivative folder private, logs `[bucket-policy:derivatives-closed]` and alerts at most once a day; the next write that fits restores the exact entries.
+   A write is refused only when the dataset carve-outs and the closed entry together exceed the cap: a change of tier is never refused, and no derivative is taken down.
+   ADR 0145's create-route headroom check counts the derivative entries as that one closed entry.
    Five checks hold this: the eligibility predicate at dispatch; the predicate and, for those two tiers, the license carve-out again at the outputs request; the predicate again at the row's insert; the predicate and the license carve-out at every call of a relocation (decision 5); and the bucket policy's carve-outs, the dataset's added on every transition away from public.
    A private-tier or embargoed dataset is private, fails the predicate and is never dispatched.
    A dataset's deletion deletes its derivatives' objects, every version of them (decision 6), except the folders of `published` rows, and keeps the dataset's carve-out while such a row remains.
@@ -84,8 +96,8 @@ A public bucket brings two constraints: some product files carry facts about the
 - Until a runner release sends the checksum, every file is read back and hashed, which costs a GET and its egress per file, and a job with a product file over 1 GiB is not direct.
 - The R2 derivative bucket keeps only legacy `d/` rows, until each is relocated or taken down, and rows copied from the results bucket; the copy code stays as the rollback path.
 - The Worker's Amazon Web Services key, which already signs dataset uploads, now also signs derivative PUTs and deletes derivative versions, so it needs `s3:ListBucketVersions` and `s3:DeleteObjectVersion` on the bucket, which the IAM (Identity and Access Management) check before the switch is set covers; each address names one key and lives one hour, and a leak of that key is a derivatives event too.
-- A failed or orphaned direct product of a dataset the policy leaves public is readable by its address for up to 7 days after its job ended (decision 7).
-- A `noderiv` or `unknown` public dataset costs one explicit entry of the bucket policy, under its 20,480-byte cap (ADR 0145), until the lasting policy design that ADR still owes replaces the deny-list.
+- A failed or orphaned direct product of a dataset the policy leaves public is readable by its address until the first daily sweep after its 7 days, and a product that no sync has examined stays readable by its address indefinitely (decisions 6 and 7).
+- A `noderiv` or `unknown` public dataset costs one explicit, uncompacted entry of the bucket policy, about 50 bytes; the 44 of 2026-12-10 take about 2.2 KB under the 20,480-byte cap (ADR 0145), and when the entries no longer fit every derivative folder closes instead of a write failing (decision 8), until the lasting policy design that ADR still owes replaces the deny-list.
 - A derivative's public bytes are reachable without NEMAR's host, so the host's labels and listings are discovery, not access control: what is public in S3 is public by the policy already.
 - A dataset's size statistics and its import checks list only `{id}/objects/`, so derivative bytes count toward neither.
 
@@ -97,13 +109,14 @@ A public bucket brings two constraints: some product files carry facts about the
 - **A folder named by the key:** the key is known only once the run's record is read, after the upload, so the upload would have to happen in two phases.
 - **Upload, then rename:** neither store renames an object, and a rename is a copy, which this decision removes.
 - **Keep the copy:** every byte written twice and hours of copying for a large product, for nothing the direct path lacks; the copy stays only as the rollback path.
-- **A lifecycle rule that expires noncurrent versions:** S3 filters a rule by a literal key prefix, and no prefix holds every dataset's `nemar-derivatives/` without the rest of the dataset.
+- **A tag-filtered lifecycle rule as a backstop (ADR 0012 decision 3's pattern):** a derivative folder is written once and deleted by version id, so its only noncurrent versions are a retried upload's earlier bodies, which are not public and are kept, a noncurrent-version rule never reaches an orphan's current files, and tagging would need an `x-amz-tagging` header no runner sends before the checksum release, `s3:PutObjectTagging` for the Worker's key and a hand merge into a lifecycle document that every write replaces wholesale.
 - **Decide signals now:** decision 10 reserves their form so the first direct uploads need not wait; the rest needs measurements and multipart upload, which belong to their own ADR.
 
 ## Receipts
 
-- Read on nemar-cli `dev` at `c5d314af`: `backend/src/services/s3.ts` (`s3OptionsFromEnv`, `generatePresignedPutUrls` and its one-hour default, `deleteDatasetObjects`, which deletes the whole `{id}/` prefix); `services/bucket-policy.ts` (the `NotResource` carve-out of `staging/*` and `nemar/{id}/*`); `routes/zarr-data.ts` (its header: the 302 to S3 before any database read, and why the bucket policy is the enforcement); `services/compute-outputs.ts` (its header: the quota claim, one-hour addresses, none after `complete`); `services/compute-s3.ts` (`COMPUTE_UPLOAD_SECONDS`, 3600); `services/compute-derivatives.ts` (its header, `derivativeSql`, the eligibility predicate in the row's insert); `services/compute-pipeline-eligibility.ts`; `shared/compute-recipes.ts` (`RECIPE_PRODUCT_OUTPUT_PREFIX`, `product/`); `shared/license-tiers.ts`; `backend/wrangler-sccn.toml` (the compute buckets and `S3_BUCKET`).
+- Read on nemar-cli `dev` at `c5d314af`: `backend/src/services/s3.ts` (`s3OptionsFromEnv`, `generatePresignedPutUrls` and its one-hour default, `deleteDatasetObjects`, which deletes the whole `{id}/` prefix); `services/bucket-policy.ts` (the `NotResource` carve-outs `{bucket}/staging/*` and `{bucket}/{id}/*`); `routes/zarr-data.ts` (its header: the 302 to S3 before any database read, and why the bucket policy is the enforcement); `services/compute-outputs.ts` (its header: the quota claim, one-hour addresses, none after `complete`); `services/compute-s3.ts` (`COMPUTE_UPLOAD_SECONDS`, 3600); `services/compute-derivatives.ts` (its header, `derivativeSql`, the eligibility predicate in the row's insert); `services/compute-pipeline-eligibility.ts`; `shared/compute-recipes.ts` (`RECIPE_PRODUCT_OUTPUT_PREFIX`, `product/`); `shared/license-tiers.ts`; `backend/wrangler-sccn.toml` (the compute buckets and `S3_BUCKET`).
 - ADR 0118 decision 7, ADR 0121 (a workstation holds no storage credential, so an upload address stays one file of one job), ADR 0123 with its amendments, ADR 0137 decision 7, ADR 0145, ADR 0148 decisions 3 and 9, and ADR 0174 (a stored derivative is kept in production).
 - Plan derivative-store-direct, cards D1, D2, D5, D6, NP3 and POL1, for what is built; the launcher's indifference to an address's host is the plan design note's reading of nemar-process.
 - Measured: staging's `nm099996` floor `1.0.0-b5` product, 41 objects and 572,600 bytes.
-  Nothing else here was measured: the prices are list prices as the plan states them, and the 75 minutes is computed from the one-hour addresses and the 15-minute margin.
+- Measured read-only in production on 2026-12-10: 44 public datasets whose license tier is `noderiv` (26) or `unknown` (18), each needing one derivative entry of about 50 bytes, about 2.2 KB of ADR 0145's headroom, not compacted.
+- Nothing else here was measured: the prices are list prices as the plan states them, and the 75 minutes is computed from the one-hour addresses and the 15-minute margin.
