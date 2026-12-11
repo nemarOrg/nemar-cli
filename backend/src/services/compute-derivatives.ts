@@ -286,7 +286,7 @@ export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
  *     another public file its checksum HEAD, its read and the count, 3; a records file, the runner file, its
  *     head, one ranged read and the count, 3);
  *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 5 each;
- *   with `orphans`, the orphan sweep of a pass with retention over that many stamps (`orphanSweepWorstCase`).
+ *   with `orphans`, the orphan sweep of a pass with retention over that many stamps (`orphanWorstCase`).
  * The daily pass and a manual sync are counted with these at their own bounds (`DERIVATIVE_STAMPS_PER_CALL`,
  * `DERIVATIVE_ROWS_PER_CLEANUP`, `DERIVATIVE_MAX_OBJECTS` and `ORPHAN_FOLDERS_PER_PASS`), which a test pins against
  * the invocation's allowances; the retention steps before them (the expiry, `cleanRows`, the restore-waiting count
@@ -305,7 +305,7 @@ export function derivativeTickWorstCase(
     10 * bounds.rows +
     4 * bounds.objects +
     5 * (bounds.stamps + bounds.rows) +
-    orphanSweepWorstCase(bounds.orphans ?? 0)
+    orphanWorstCase(bounds.orphans ?? 0)
   );
 }
 
@@ -318,14 +318,14 @@ export function derivativeTickWorstCase(
  * the drop of its failure rows, or its failure's audit row with their pruning), 1. At `ORPHAN_FOLDERS_PER_PASS` that
  * is 2 + 10 * (1 + 3 * 4 * 4 + 1) = 502.
  */
-export function orphanSweepWorstCase(stamps: number): number {
+export function orphanWorstCase(stamps: number): number {
   return stamps < 1
     ? 0
     : 2 + stamps * (1 + ORPHAN_FOLDERS_PER_STAMP * 4 * ORPHAN_BATCHES_PER_FOLDER + 1);
 }
 
 /** The D1 queries of the orphan sweep over `stamps` stamps: its scan and count, a stamp's re-checks and its mark. */
-export function orphanSweepWorstCaseD1(stamps: number): number {
+export function orphanWorstCaseD1(stamps: number): number {
   return stamps < 1 ? 0 : 2 + stamps * (ORPHAN_FOLDERS_PER_STAMP * ORPHAN_BATCHES_PER_FOLDER + 1);
 }
 
@@ -348,7 +348,7 @@ export function derivativeTickWorstCaseD1(
     4 * bounds.rows +
     bounds.objects +
     5 * (bounds.stamps + bounds.rows) +
-    orphanSweepWorstCaseD1(bounds.orphans ?? 0)
+    orphanWorstCaseD1(bounds.orphans ?? 0)
   );
 }
 

@@ -47,8 +47,8 @@ import {
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
   derivativesLogLine,
-  orphanSweepWorstCase,
-  orphanSweepWorstCaseD1,
+  orphanWorstCase,
+  orphanWorstCaseD1,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
   syncDerivatives,
@@ -1336,15 +1336,15 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
   }, 120_000);
 
   test("the sweep is counted in the worst case of a pass that sweeps, the daily pass at its own bounds fits the invocation, and the tick, which never sweeps, is unchanged (MUTATION: raise a bound)", () => {
-    expect(orphanSweepWorstCase(0)).toBe(0);
-    expect(orphanSweepWorstCaseD1(0)).toBe(0);
+    expect(orphanWorstCase(0)).toBe(0);
+    expect(orphanWorstCaseD1(0)).toBe(0);
     expect([ORPHAN_FOLDERS_PER_PASS, ORPHAN_FOLDERS_PER_STAMP, ORPHAN_BATCHES_PER_FOLDER]).toEqual([
       10, 3, 4,
     ]);
     // A stamp: its declaration, three folders of four turns of four requests, and its mark: 50; with the scan and
     // the count.
-    expect(orphanSweepWorstCase(ORPHAN_FOLDERS_PER_PASS)).toBe(502);
-    expect(orphanSweepWorstCaseD1(ORPHAN_FOLDERS_PER_PASS)).toBe(132);
+    expect(orphanWorstCase(ORPHAN_FOLDERS_PER_PASS)).toBe(502);
+    expect(orphanWorstCaseD1(ORPHAN_FOLDERS_PER_PASS)).toBe(132);
     expect(derivativeTickWorstCase()).toBe(283);
     // The daily pass and a manual sync at their own bounds, the largest a manual sync may ask (150 objects), with
     // the sweep: inside one invocation's allowances (the expiry and cleanRows before them are outside this count).
