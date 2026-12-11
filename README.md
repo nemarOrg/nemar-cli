@@ -308,6 +308,11 @@ nemar dataset ci [id]          # Check BIDS validation CI status
 nemar dataset manifest [ver]   # View version manifests
 ```
 
+#### Updating Private vs. Published Datasets
+
+- **Private datasets:** commit locally with `nemar dataset save` and push directly with `nemar dataset push`.
+- **Published datasets (`GH013` branch protection on `main`):** direct pushes to `main` are blocked. Use `nemar dataset update [path] -m "<title>" --description "<summary>"` (or `nemar dataset release <id>` for a version bump) to push a feature branch and open a pull request against `main` for `Run BIDS Validation`, `version-check`, and administrator review.
+
 ### Collaboration
 
 ```bash
