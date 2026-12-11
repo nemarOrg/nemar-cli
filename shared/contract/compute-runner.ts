@@ -246,7 +246,13 @@ export const RunnerTokenResponseSchema = z
   })
   .passthrough();
 
-/** One claimed job: its lease, the launch specification to run, the image and the size to run it at. */
+/**
+ * One claimed job: its lease, the launch specification to run, the image and the size to run it at. `disk_bytes`,
+ * only in the answer to a claim that stated `free_disk_bytes`: the job's disk need on the runner (card NP4), its byte
+ * bound plus what its launch stages there first. The Worker admits a claim on each job's byte bound; this equals
+ * `disk_bytes` while no runner job stages input (a guard test holds that, and a claim that states its disk is never
+ * handed a job whose launch stages bytes). A runner need not read it.
+ */
 export const RunnerClaimedJobSchema = z
   .object({
     id: jobIdSchema,
@@ -265,6 +271,7 @@ export const RunnerClaimedJobSchema = z
     memory_mb: safeInt(1, 16_777_216).nullable(),
     gpus: safeInt(0, 8),
     minutes: safeInt(1, MAX_SAFE),
+    disk_bytes: safeInt(0, MAX_SAFE).optional(),
   })
   .passthrough();
 

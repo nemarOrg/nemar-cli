@@ -625,7 +625,14 @@ describe("the JSON Schema is the contract the runner copies", () => {
     expect(Object.keys(jobDef.properties).sort()).toEqual(
       Object.keys(RunnerClaimedJobSchema.shape).sort(),
     );
-    expect([...jobDef.required].sort()).toEqual(Object.keys(RunnerClaimedJobSchema.shape).sort());
+    // The one optional key of a claimed job: its disk need, stated only to a claim that stated its disk (card NP4).
+    const jobShape = RunnerClaimedJobSchema.shape as Record<string, z.ZodTypeAny>;
+    expect([...jobDef.required].sort()).toEqual(
+      Object.keys(jobShape)
+        .filter((k) => !jobShape[k]?.isOptional())
+        .sort(),
+    );
+    expect(jobDef.required).not.toContain("disk_bytes");
   });
 
   test("every enumeration and constant is read from the constants", () => {
@@ -804,6 +811,10 @@ function generate(): Case[] {
   bound(answer, ["jobs", 0, "cores"], 256, 257);
   bound(answer, ["jobs", 0, "gpus"], 8, 9);
   bound(answer, ["jobs", 0, "minutes"], 1, 0);
+  // A claimed job's disk need (card NP4): optional, whole, zero or more, at most a safe integer.
+  bound(answer, ["jobs", 0, "disk_bytes"], 0, -1);
+  bound(answer, ["jobs", 0, "disk_bytes"], Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1);
+  bound(answer, ["jobs", 0, "disk_bytes"], 55 * 1024 ** 3, 1.5);
   bound(answer, ["jobs", 0, "memory_mb"], null, 0);
   bound(
     answer,

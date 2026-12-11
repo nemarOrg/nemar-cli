@@ -68,6 +68,7 @@ import {
   type LaunchSpecEnvValue,
   encodeLaunchSpec,
   encodeLaunchSpecEnv,
+  launchStagedBytes,
   resultsLauncherKey,
 } from "../../../shared/contract/compute-launch.js";
 import {
@@ -1332,6 +1333,8 @@ const refused = (outcome: Exclude<SubmitOutcome, "submitted" | "bound" | "alread
 export interface BuiltLaunch {
   launchSpecEnv: LaunchSpecEnvValue;
   digest: string;
+  /** What the launch stages on its host's disk before the entry runs (`launchStagedBytes`; card NP4). */
+  stagedBytes: number;
   imageDigest: string;
   /** The image the specification names, as a runner is told it (ADR 0121): reference, digest and SIF file name. */
   image: { uri: string; digest: string; sif: string };
@@ -1386,7 +1389,7 @@ export async function buildLaunch(env: Bindings, job: ComputeJobRow): Promise<Bu
   }));
   const token = await signComputeToken("job", { jobId: job.id, nonce: job.webhook_nonce }, secret);
   try {
-    const text = encodeLaunchSpec({
+    const document = {
       job_id: job.id,
       runtime: spec.runtime === "image" ? "image" : "python",
       ...(spec.entry === undefined ? {} : { entry: spec.entry }),
@@ -1410,12 +1413,14 @@ export async function buildLaunch(env: Bindings, job: ComputeJobRow): Promise<Bu
         max_total_bytes: LAUNCH_DATASET_LIMITS.maxTotalBytes,
       },
       job_token: token,
-    });
+    };
+    const text = encodeLaunchSpec(document);
     return {
       ok: true,
       launch: {
         launchSpecEnv: encodeLaunchSpecEnv(text),
         digest: await sha256Hex(new TextEncoder().encode(text)),
+        stagedBytes: launchStagedBytes(document),
         imageDigest: digest,
         image: { uri: imageRef, digest, sif },
       },
