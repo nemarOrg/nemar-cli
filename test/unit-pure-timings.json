@@ -865,7 +865,7 @@
     "test/content-recovery-large-object.test.ts": 962000,
     "test/content-recovery-verdict.test.ts": 23329,
     "test/content-recovery.test.ts": 41,
-    "test/contract-bzx-pack.unit.test.ts": 319,
+    "test/contract-bzx-pack.unit.test.ts": 165,
     "test/contract-derivative-location.unit.test.ts": 16,
     "test/contract-derivative-public-view.unit.test.ts": 115,
     "test/contract-derivatives-python.unit.test.ts": 138,

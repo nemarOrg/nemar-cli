@@ -178,7 +178,7 @@ function readAsClient(
   first: number,
 ): { reads: number; directory: ReturnType<typeof readBzxDirectory> } {
   let from = Math.max(0, file.length - first);
-  for (let reads = 1; reads <= 3; reads++) {
+  for (let reads = 1; reads <= 10; reads++) {
     try {
       const directory = readBzxDirectory(file.slice(from), {
         tailOffset: from,
@@ -191,7 +191,7 @@ function readAsClient(
       from = err.needFrom;
     }
   }
-  throw new Error("more than three reads");
+  throw new Error("more than ten reads");
 }
 
 describe("the vectors file", () => {
@@ -510,9 +510,11 @@ describe("readBzxDirectory", () => {
         }
       };
       expect(needFrom(from + 1)).toBe(from);
-      // A tail that holds the end record but not the ZIP64 locator before it names the locator.
-      const locator = bytes.length - 22 - utf8.encode(vector.comment).length - 20;
-      expect(needFrom(locator + 1)).toBe(locator);
+      // A tail that holds the end record but not the ZIP64 locator and end record before it names
+      // the ZIP64 end record, so one more read holds both.
+      const zip64End = bytes.length - 22 - utf8.encode(vector.comment).length - 20 - 56;
+      expect(needFrom(zip64End + 57)).toBe(zip64End);
+      expect(needFrom(zip64End + 1)).toBe(zip64End);
       const client = readAsClient({ length: bytes.length, slice: (f) => bytes.subarray(f) }, 30);
       expect(client.directory).toEqual(readBzxDirectory(bytes));
     });
@@ -537,6 +539,78 @@ describe("readBzxDirectory", () => {
     expect(directory.entries[1]?.localHeaderOffset).toBe(300 + 50 + 9);
     expect(directory.entries.at(-1)?.localHeaderOffset).toBeGreaterThan(999 * FOUR_GIB);
     expect(directory.centralDirectoryOffset).toBe(layout.centralDirectoryOffset);
+  });
+
+  test("the first read pins BZX_END_MAX_BYTES, and any first read finishes in three", () => {
+    // The longest comment (a format of 65487 bytes makes 65535) and a directory before the first read.
+    const comment = bzxComment(
+      utf8.encode(JSON.stringify({ attributes: { format: "f".repeat(65487), format_version: 2 } })),
+    );
+    expect(utf8.encode(comment).length).toBe(65535);
+    const infos: BzxEntryInfo[] = [{ path: "zarr.json", size: 300, crc32: 5 }];
+    for (let i = 0; i < 100; i++)
+      infos.push({ path: `eeg/0/c/${i}/0`, size: 0x1_0000_0005, crc32: i });
+    const layout = layoutBzx(infos, comment);
+    const tail = bzxTail(layout);
+    const file = {
+      length: layout.length,
+      slice: (from: number) => tail.subarray(from - layout.centralDirectoryOffset),
+    };
+    expect(layout.length - layout.centralDirectoryOffset).toBeGreaterThan(BZX_END_MAX_BYTES);
+    const first = readAsClient(file, BZX_END_MAX_BYTES);
+    expect(first.reads).toBe(2);
+    expect(first.directory.entries).toEqual(layout.entries);
+    expect(readAsClient(file, BZX_END_MAX_BYTES - 1).reads).toBeGreaterThan(2);
+    // Every first read, from one byte to past the end records, finishes in at most three.
+    const endRecord = 22 + 65535;
+    for (const size of [
+      1,
+      30,
+      endRecord - 1,
+      endRecord,
+      endRecord + 10,
+      endRecord + 21,
+      endRecord + 76,
+    ]) {
+      expect({ size, reads: readAsClient(file, size).reads <= 3 }).toEqual({ size, reads: true });
+    }
+    const small = packed(minimal);
+    const smallFile = { length: small.length, slice: (from: number) => small.subarray(from) };
+    for (let size = 1; size <= small.length; size++) {
+      expect({ size, reads: readAsClient(smallFile, size).reads <= 3 }).toEqual({
+        size,
+        reads: true,
+      });
+    }
+  });
+
+  test("refuses a directory size its entry count cannot explain", () => {
+    // Too short: five records counted as 100, which need at least 100 * 75 bytes.
+    const bytes = packed(minimal);
+    const zip64End = minimal.central_directory_offset + minimal.central_directory_size;
+    const many = edited(bytes, (v) => {
+      v.setBigUint64(zip64End + 24, 100n, true);
+      v.setBigUint64(zip64End + 32, 100n, true);
+    });
+    expect(refusalOf(() => readBzxDirectory(many))).toBe("layout");
+    // Too long: three records of 30000-byte names counted as one, which holds at most 74 + 65535.
+    const layout = layoutBzx(
+      [
+        { path: "zarr.json", size: 1, crc32: 0 },
+        { path: `a/${"x".repeat(30000)}`, size: 1, crc32: 0 },
+        { path: `b/${"x".repeat(30000)}`, size: 1, crc32: 0 },
+      ],
+      COMMENT,
+    );
+    const tail = bzxTail(layout);
+    const at = layout.centralDirectorySize;
+    const one = edited(tail, (v) => {
+      v.setBigUint64(at + 24, 1n, true);
+      v.setBigUint64(at + 32, 1n, true);
+    });
+    const where = { tailOffset: layout.centralDirectoryOffset, fileLength: layout.length };
+    expect(refusalOf(() => readBzxDirectory(tail, where))).toBe("none");
+    expect(refusalOf(() => readBzxDirectory(one, where))).toBe("layout");
   });
 
   test("a tail whose numbers pass 2^53 - 1 or the file is a BzxError, never a RangeError", () => {
@@ -571,7 +645,16 @@ describe("readBzxDirectory", () => {
     }
     for (let at = minimal.central_directory_offset; at < bytes.length; at++) {
       for (const flip of [0x01, 0x80, 0xff]) {
-        run(() => readBzxDirectory(edited(bytes, (v) => v.setUint8(at, v.getUint8(at) ^ flip))));
+        const changed = edited(bytes, (v) => v.setUint8(at, v.getUint8(at) ^ flip));
+        run(() => readBzxDirectory(changed));
+        for (const from of [minimal.central_directory_offset, bytes.length - 30]) {
+          run(() =>
+            readBzxDirectory(changed.subarray(from), {
+              tailOffset: from,
+              fileLength: bytes.length,
+            }),
+          );
+        }
       }
     }
     expect(outcomes.has("ok")).toBe(true);
