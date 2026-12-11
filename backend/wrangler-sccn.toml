@@ -631,7 +631,9 @@ routes = [
   { pattern = "api-test.nemar.org", custom_domain = true },
   { pattern = "data-test.nemar.org", custom_domain = true },
   { pattern = "zarr-test.nemar.org", custom_domain = true },
-  { pattern = "mcp-test.nemar.org", custom_domain = true }
+  { pattern = "mcp-test.nemar.org", custom_domain = true },
+  # The public derivative host (card D5, ADR 0178), staging only; production's route is card D5P's.
+  { pattern = "derivatives-test.nemar.org", custom_domain = true }
 ]
 
 # Smart Placement, explicitly restated for this environment (see the
@@ -827,6 +829,9 @@ ZARR_HOSTNAME = "zarr-test.nemar.org"
 # MCP server host fork (epic #1065 phase 2). The -test mirror of the prod
 # MCP_HOSTNAME, served by this same worker via the routes above.
 MCP_HOSTNAME = "mcp-test.nemar.org"
+# The public derivative host (card D5, ADR 0178): its sub-app answers 404 to everything until this is set.
+# Staging only; production's variable is card D5P's, with its route.
+DERIVATIVES_HOSTNAME = "derivatives-test.nemar.org"
 # Origin embedded in served-manifest bytes_url links (epic #923). Points at the
 # -test data host so dev-bucket-only datasets embed reachable durable links.
 # Prod leaves this unset -> buildBytesUrl defaults to https://data.nemar.org, so
