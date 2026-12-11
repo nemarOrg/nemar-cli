@@ -616,7 +616,7 @@ describe("a stored legacy row moves into its folder", () => {
     expect(answer.body).toMatchObject({ deleted: 4, done: true });
     expect(versionsUnder(d)).toEqual([]);
     expect((await audits(env, d.key)).map((a) => JSON.parse(a.details))).toEqual([
-      { step: "refused", code: "relocate_mismatch", deleted: 4, done: true, job_id: d.jobId },
+      { step: "refused", code: "relocate_mismatch", job_id: d.jobId },
     ]);
     // A description that is not this row's is a mismatch too.
     await derivatives().put(`d/${d.key}/derivative.json`, JSON.stringify({ format: "x" }));
@@ -703,25 +703,34 @@ describe("what is refused, and changes nothing", () => {
     // The table before it was written and deleted again; the refusal says so, and is audited.
     expect(answer.body).toMatchObject({ deleted: 1, done: true });
     expect((await audits(d.env, d.key)).map((a) => JSON.parse(a.details))).toEqual([
-      { step: "refused", code: "runner_facts_public", deleted: 1, done: true, job_id: d.jobId },
+      { step: "refused", code: "runner_facts_public", job_id: d.jobId },
     ]);
   });
 });
 
 describe("the guarded switch and the promotion guard", () => {
-  test("the switch matches only a stored, legacy row that is not published, dated by a takedown or carrying a DOI (MUTATION: drop a condition of RELOCATE_SWITCH_SQL)", async () => {
+  test("the switch matches only a stored, legacy row that is not published, dated by a takedown or carrying a DOI, while the call holds its lease (MUTATION: drop a condition of RELOCATE_SWITCH_SQL)", async () => {
+    const LEASE = "2099-01-01 00:00:00";
     const cases: Array<[string, string, number]> = [
       ["stored legacy", "state = 'stored'", 1],
       ["taken down", "taken_down_at = datetime('now')", 0],
       ["expired", "state = 'expired', ended_at = datetime('now')", 0],
       ["published", "retention = 'published'", 0],
       ["elsewhere", "location = 'd/elsewhere/'", 0],
+      ["another call's lease", "relocating_until = '2099-01-01 00:05:00'", 0],
+      ["no lease", "relocating_until = NULL", 0],
     ];
     for (const [name, set, want] of cases) {
       const d = await legacy({ recordings: 1 });
+      await sql(
+        d.env,
+        "UPDATE compute_derivatives SET relocating_until = ?1 WHERE key = ?2",
+        LEASE,
+        d.key,
+      );
       await sql(d.env, `UPDATE compute_derivatives SET ${set} WHERE key = ?1`, d.key);
       const before = await rowOf(d.env, d.key);
-      await d.env.DB.prepare(RELOCATE_SWITCH_SQL).bind(d.key).run();
+      await d.env.DB.prepare(RELOCATE_SWITCH_SQL).bind(d.key, LEASE).run();
       const after = await rowOf(d.env, d.key);
       // Read the row, not `changes`: the store's tables carry triggers.
       expect([name, after?.location === null ? 1 : 0]).toEqual([name, want]);
@@ -815,10 +824,13 @@ describe("no public copy is stranded, and steps belong to the row's life", () =>
     expect(versionsUnder(d)).toEqual([]);
   });
 
-  test("two calls at once copy and switch the row once: one switched audit, a whole folder (MUTATION: drop the switch's location guard)", async () => {
+  test("two calls at once: one copies and switches, the other is relocate_busy; one switched audit, a whole folder (MUTATION: drop the claim)", async () => {
     const d = await legacy();
     const [a, b] = await Promise.all([relocate(d.env, d.key), relocate(d.env, d.key)]);
-    expect([a.status, b.status]).toEqual([200, 200]);
+    expect([a, b].map((x) => x.body.step ?? x.body.code).sort()).toEqual([
+      "relocate_busy",
+      "switched",
+    ]);
     expect(await rowOf(d.env, d.key)).toMatchObject({ location: null });
     const steps = (await audits(d.env, d.key)).map((x) => JSON.parse(x.details).step);
     expect(steps.filter((step) => step === "switched")).toHaveLength(1);
@@ -878,5 +890,151 @@ describe("no public copy is stranded, and steps belong to the row's life", () =>
     );
     const answer = await relocate(d.env, d.key);
     expect([answer.status, answer.body.code]).toEqual([409, "not_relocatable"]);
+  });
+});
+
+describe("one call at a time on a row (review round 2)", () => {
+  const lease = (env: Bindings, key: string) =>
+    env.DB.prepare("SELECT relocating_until FROM compute_derivatives WHERE key = ?1")
+      .bind(key)
+      .first<{ relocating_until: string | null }>()
+      .then((r) => r?.relocating_until ?? null);
+
+  test("a call that arrives while another holds the row is relocate_busy: a refusal read before the switch cannot delete the live folder (MUTATION: drop the claim)", async () => {
+    const d = await legacy({ recordings: 2 });
+    const raw = d.env.DB;
+    let second: Answer | null = null;
+    // While A is about to switch, the dataset goes private and B arrives: B would be refused and delete A's folder.
+    const DB = wrapD1(
+      raw,
+      () => {},
+      async (statements) => {
+        if (second === null && statements.some((st) => st.sql === RELOCATE_SWITCH_SQL)) {
+          await raw
+            .prepare("UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1")
+            .bind(d.dataset)
+            .run();
+          second = await relocate(d.env, d.key);
+        }
+      },
+    );
+    const first = await relocateDerivative({ ...d.env, DB }, { key: d.key, userId: 1 });
+    expect(first).toMatchObject({ ok: true, step: "switched" });
+    expect(second).toMatchObject({ status: 409, body: { code: "relocate_busy" } });
+    // Nothing of A's folder was deleted, and the next call (the dataset still private) only cleans d/{key}/.
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(d.files.size + 1);
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "done" });
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(d.files.size + 1);
+    expect(versionsUnder(d).filter((v) => v.deleteMarker)).toEqual([]);
+    expect(await rowOf(d.env, d.key)).toMatchObject({ location: null, state: "stored" });
+    expect((await audits(d.env, d.key)).map((a) => JSON.parse(a.details).step)).not.toContain(
+      "refused",
+    );
+  });
+
+  test("the other order: a call already holding the row makes the newcomer relocate_busy, and its switch lands on a whole folder (MUTATION: drop the claim)", async () => {
+    const d = await legacy({ recordings: 2 });
+    const raw = d.env.DB;
+    let second: Answer | null = null;
+    // B holds the row; A arrives just after B's claim, before B reads the row.
+    const DB = wrapD1(raw, async (statement) => {
+      if (second === null && statement.startsWith("SELECT key, dataset_id")) {
+        second = await relocate(d.env, d.key);
+      }
+    });
+    const first = await relocateDerivative({ ...d.env, DB }, { key: d.key, userId: 1 });
+    expect(second).toMatchObject({ status: 409, body: { code: "relocate_busy" } });
+    expect(first).toMatchObject({ ok: true, step: "switched" });
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(d.files.size + 1);
+    expect(versionsUnder(d).filter((v) => v.deleteMarker)).toEqual([]);
+  });
+
+  test("a lease that has passed (a crashed call) is taken over, and one still held is not (MUTATION: refuse a passed lease)", async () => {
+    const d = await legacy({ recordings: 1 });
+    await sql(
+      d.env,
+      "UPDATE compute_derivatives SET relocating_until = datetime('now', '+3 minutes') WHERE key = ?1",
+      d.key,
+    );
+    const busy = await relocate(d.env, d.key);
+    expect([busy.status, busy.body.code]).toEqual([409, "relocate_busy"]);
+    expect(await keysUnder(pub(), d.publicPrefix)).toEqual([]);
+    expect(await audits(d.env, d.key)).toEqual([]);
+    await sql(
+      d.env,
+      "UPDATE compute_derivatives SET relocating_until = datetime('now', '-1 minutes') WHERE key = ?1",
+      d.key,
+    );
+    expect((await relocate(d.env, d.key)).body.step).toBe("switched");
+  });
+
+  test("the lease is released on success and on refusal (MUTATION: drop the release)", async () => {
+    const d = await legacy({ recordings: 1 });
+    expect((await relocate(d.env, d.key)).body.step).toBe("switched");
+    expect(await lease(d.env, d.key)).toBeNull();
+    const r = await legacy({ recordings: 1, recipe: "nemar-ica", recipeVersion: "1.0.0-b5" });
+    expect((await relocate(r.env, r.key)).body.code).toBe("runner_facts_unseparated");
+    expect(await lease(r.env, r.key)).toBeNull();
+    expect((await relocate(r.env, r.key)).body.code).toBe("runner_facts_unseparated");
+  });
+
+  test("a bucket policy that cannot be read is relocate_unavailable: the copies stay, nothing is deleted, no fault (MUTATION: abandon on relocate_unavailable)", async () => {
+    const d = await legacy({ recordings: 60, tier: "unknown" });
+    standin.setBucketPolicy(
+      PUBLIC_BUCKET,
+      withExactDerivativeCarveOuts(buildPublicAccessPolicy(PUBLIC_BUCKET, []), PUBLIC_BUCKET, [
+        d.dataset,
+      ]),
+    );
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "copying", copied: 150 });
+    standin.failWith({ op: "GetBucketPolicy", status: 500, code: "InternalError" });
+    const answer = await relocate(d.env, d.key);
+    expect([answer.status, answer.body.code]).toEqual([503, "relocate_unavailable"]);
+    expect(versionsUnder(d)).toHaveLength(150);
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "switched" });
+  });
+
+  test("a call whose lease was taken over deletes nothing, even when its switch is lost (MUTATION: drop the lease from mayClearFolder)", async () => {
+    const d = await legacy({ recordings: 2 });
+    const raw = d.env.DB;
+    // A slow call: its lease passes, another call takes the row over, and the row moves before the switch.
+    const DB = wrapD1(
+      raw,
+      () => {},
+      async (statements) => {
+        if (statements.some((st) => st.sql === RELOCATE_SWITCH_SQL)) {
+          await raw
+            .prepare(
+              "UPDATE compute_derivatives SET relocating_until = datetime('now', '+4 minutes'), taken_down_at = datetime('now'), expires_at = datetime('now', '+1 days') WHERE key = ?1",
+            )
+            .bind(d.key)
+            .run();
+        }
+      },
+    );
+    const result = await relocateDerivative({ ...d.env, DB }, { key: d.key, userId: 1 });
+    expect(result).toMatchObject({ ok: false, code: "not_relocatable", deleted: 0, done: false });
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(d.files.size + 1);
+  });
+
+  test("a lost switch on a key another job stored direct meanwhile is refused, and this job's folder is deleted (MUTATION: read any NULL location as switched)", async () => {
+    const d = await legacy({ recordings: 2 });
+    const raw = d.env.DB;
+    const DB = wrapD1(
+      raw,
+      () => {},
+      async (statements) => {
+        if (statements.some((st) => st.sql === RELOCATE_SWITCH_SQL)) {
+          await raw
+            .prepare("UPDATE compute_derivatives SET location = NULL, job_id = ?1 WHERE key = ?2")
+            .bind(`job_${"d".repeat(24)}`, d.key)
+            .run();
+        }
+      },
+    );
+    const result = await relocateDerivative({ ...d.env, DB }, { key: d.key, userId: 1 });
+    expect(result).toMatchObject({ ok: false, code: "not_relocatable", done: true });
+    expect(versionsUnder(d)).toEqual([]);
+    expect(await keysUnder(fx.harness.records, d.recordsPrefix)).toEqual([]);
   });
 });

@@ -25,6 +25,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
 import { Miniflare } from "miniflare";
+import {
+  buildPublicAccessPolicy,
+  withExactDerivativeCarveOuts,
+} from "../backend/src/services/bucket-policy";
 import type { Bindings } from "../backend/src/types/bindings";
 import {
   COMPUTE_KEYS,
@@ -720,6 +724,33 @@ describe("relocate", () => {
     expect((JSON.parse(rest.stdout) as Array<{ step: string }>).map((a) => a.step)).toEqual([
       "done",
     ]);
+  });
+
+  test("--until-done asks once more after a 503, and goes on (MUTATION: fail on the first 503)", async () => {
+    workerEnv = publicStore();
+    const prefix = await seedLegacy();
+    // An unknown license needs the carve-out, so every call reads the bucket policy; the first read fails.
+    await fx
+      .env()
+      .DB.prepare("UPDATE datasets SET license_tier = 'unknown' WHERE dataset_id = 'nm000104'")
+      .run();
+    publicStandin.setBucketPolicy(
+      PUBLIC_BUCKET,
+      withExactDerivativeCarveOuts(buildPublicAccessPolicy(PUBLIC_BUCKET, []), PUBLIC_BUCKET, [
+        "nm000104",
+      ]),
+    );
+    publicStandin.failWith({ op: "GetBucketPolicy", status: 500, code: "InternalError" });
+    seen = [];
+    const r = await runCli("admin", ["relocate", KEY, "--until-done"]);
+    publicStandin.setBucketPolicy(PUBLIC_BUCKET, null);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.trim().split("\n")).toEqual([
+      "switched: copied 3, skipped 0, at target 3/3, deleted 0",
+      "done: copied 0, skipped 0, at target 3/3, deleted 4",
+    ]);
+    expect(seen).toHaveLength(3);
+    expect((await derivativesHost.current.pub.list({ prefix })).objects).toHaveLength(4);
   });
 
   test("a refusal exits 1 with its word and changes nothing", async () => {
