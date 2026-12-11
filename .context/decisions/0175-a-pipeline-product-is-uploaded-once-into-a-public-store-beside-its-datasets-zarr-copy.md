@@ -98,6 +98,7 @@ A public bucket brings two constraints: some product files carry facts about the
 ## Consequences
 
 - The results quota claim still counts a direct product's bytes, though they never sit in the results bucket: the claim is unchanged, so a person's share and the platform total count a product as before.
+  (Amended 2026-12-10, card SIG1c, below: a direct product's files leave the claim.)
 - From a job's end to `stored` is about 75 minutes: keying waits out the last address's hour and the 15-minute margin, then the next sync verifies and publishes the product, with no copy; while the storing crons are off, that sync is an administrator's.
 - S3 storage, requests and egress are the Open Data bucket's, at list prices $0.023 per GB-month stored, $0.005 per 1,000 PUTs, $0.0004 per 1,000 GETs and $0.09 per GB of egress, the same exposure the Zarr serving copy has; the Open Data program's sponsorship may cover them.
 - Until a runner release sends the checksum, every file is read back and hashed, which costs a GET and its egress per file, and a job with a product file over 1 GiB is not direct.
@@ -108,6 +109,24 @@ A public bucket brings two constraints: some product files carry facts about the
 - A `noderiv` or `unknown` public dataset costs one explicit, uncompacted entry of the bucket policy, about 50 bytes; the 44 of 2026-12-10 take about 2.2 KB under the 20,480-byte cap (ADR 0145), and when the entries no longer fit every derivative folder closes instead of a write failing (decision 8), until the lasting policy design that ADR still owes replaces the deny-list.
 - A derivative's public bytes are reachable without NEMAR's host, so the host's labels and listings are discovery, not access control: what is public in S3 is public by the policy already.
 - A dataset's size statistics and its import checks list only `{id}/objects/`, so derivative bytes count toward neither.
+
+## Amendment 2026-12-10 (plan derivative-store-direct, card SIG1c): a direct product leaves the results quota claim
+
+The first consequence above, that the results quota claim still counts a direct product's bytes, is replaced.
+
+- **What the claim counts.** The claim of an outputs request (`CLAIM_RESULTS_BYTES_SQL`) counts the bytes the results bucket will hold: the launcher's four files and every output signed into that bucket.
+  A direct job's product files, signed into the public store or the records bucket, are not claimed, so they count toward neither a person's share nor the platform total.
+  A job whose product goes to the results bucket (the switch off, or any condition of decision 1 not met) claims every byte, as before.
+- **Why.** The claim bounds what the results bucket holds for its retention, and a direct product is never there.
+  Counting it would refuse the signals release outright: one generation of the floor's signals is about 5.15 terabytes (TB), 4.7 times the default policy's platform total of 1,024 GiB (ADR 0176 decision 11).
+  A direct product is bounded instead by its job's byte bound, which the outputs route still enforces on the whole declaration (`results_too_large`), and is kept in production by ADR 0174.
+- **The job's byte bound.** For a job of a recipe that writes derivative signals, on the Zarr input, the bound is the policy's `resultLimits.maxJobBytes` plus the `int16` level-0 bytes of its dataset's electroencephalography (EEG) stores (the sum of `n_channels * n_samples * 2` over the serving index's EEG stores), read at dispatch from the index the job's memory is sized from (ADR 0163).
+  The dataset's part is kept on the job's stamp (`compute_pipeline_stamps.signal_bytes`, migration 0201), never on `compute_jobs`, and the policy's part is read when the bound is used.
+  An index that does not state every store's size keeps no part, and the job has the policy's bound alone.
+- **A signal goes direct only with a signed checksum** (ADR 0176 decision 8): a declared `.bzx` from a launcher below `CHECKSUM_RUNNER_VERSION` sends the job to the results bucket whatever its size, a replay without the checksum is refused `bad_state`, and the store verifies a `.bzx` by one HEAD in checksum mode, never reads it, and does not count it against a pass's read budget; a HEAD that names no digest fails the row `upload_mismatch`.
+- **The runner's disk.** A job holds its whole product on the runner's disk before uploading it.
+  A runner's claim may state `free_disk_bytes`, and such a claim is handed only jobs whose byte bound fits in what is left of it, each job of one answer using up its bound; a claim without it is handed jobs as before.
+- **What this costs.** Direct products are no longer bounded in total by the policy: nothing but each job's bound, the daily dispatch cap and the owner's switch limits how much a run of the pipeline writes into the store.
 
 ## Alternatives considered
 
