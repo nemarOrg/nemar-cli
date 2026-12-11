@@ -483,6 +483,8 @@ const VALID: Record<string, unknown> = {
     orphans_waiting: 2,
     orphans_overdue: 1,
     orphans_undecided: 1,
+    datasets_purging: 1,
+    objects_purged: 3,
   },
   ComputePolicyResponseSchema: {
     version: 2,

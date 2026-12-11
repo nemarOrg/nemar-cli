@@ -8,6 +8,7 @@
 
 import { SYSTEM_USER_ID } from "../lib/constants.js";
 import type { Bindings } from "../types/bindings.js";
+import { PURGE_OWE_SQL } from "./compute-derivatives.js";
 import { type LocatedDerivative, derivativePublicPrefixOf } from "./compute-product-location.js";
 import { isDevOwnedDatasetId, isValidDatasetId } from "./datasetId.js";
 import { isNonProductionEnv } from "./environment.js";
@@ -52,6 +53,8 @@ export interface DeletionResult {
  * Delete a dataset and all associated resources.
  *
  * Steps:
+ * 0. Record that the dataset owes a purge of its derivatives (card D8), when it has any; a failure refuses the
+ *    deletion before anything is deleted
  * 1. Delete GitHub repository (idempotent, continues on 404)
  * 2. Delete S3 objects (unless skipS3 is set)
  * 3. Delete D1 records (dataset_versions, publication_requests,
@@ -153,6 +156,21 @@ export async function deleteDatasetCascade(
   if (ownerRow?.owner_user_id === SYSTEM_USER_ID) {
     throw new Error(
       `Refusing to delete system catalog dataset "${datasetId}" (owner=nemar-system); it is managed by the nemar.org catalog sync.`,
+    );
+  }
+
+  // Step 0: the derivative purge this deletion owes (plan derivative-store-direct, card D8; ADR 0175 decision 8).
+  // Written BEFORE anything is deleted, because step 3 removes the stamps, which are the only other record of a
+  // direct product's folder: the store's daily pass then deletes every version under `{id}/nemar-derivatives/`
+  // but the folders of `published` rows, and everything under `derivative-records/{id}/`. A dataset with no
+  // signed stamp and no derivative row has nothing there, and nothing is written for it. A record that cannot be
+  // written refuses the deletion, so no deletion leaves its derivatives with nobody owing their purge.
+  try {
+    await db.prepare(PURGE_OWE_SQL).bind(datasetId).run();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Refusing to delete "${datasetId}": the purge of its derivatives could not be recorded, so nothing was deleted (${msg})`,
     );
   }
 
