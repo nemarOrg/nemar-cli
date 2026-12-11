@@ -71,6 +71,7 @@ import {
   recipeRunsOn,
   recipeServingIndexArguments,
   recipeServingIndexAttestationArguments,
+  recipeSignalBytes,
   recipeSourceCommitArguments,
   recipeZarrArguments,
   recipeZarrBase,
@@ -411,6 +412,24 @@ export const rerunOfView = (rerunOf: number): number | null => (rerunOf === 0 ? 
 const claimSql = (rerun: boolean): string => (rerun ? RERUN_CLAIM_STAMP_SQL : CLAIM_STAMP_SQL);
 
 const STAMP_BY_ID_SQL = `SELECT ${STAMP_COLUMNS} FROM compute_pipeline_stamps WHERE id = ?1`;
+
+/**
+ * Keep a signal recipe's bytes on the stamp it claimed (`?1` the stamp, `?2` the bytes; migration 0201): only while
+ * the stamp is open and has no job yet, so the job never exists, and is never claimable, without its bound.
+ * `updated_at` is not touched (the open-stamp queues are ordered by it).
+ */
+export const STAMP_SIGNAL_BYTES_SQL = `UPDATE compute_pipeline_stamps SET signal_bytes = ?2
+ WHERE id = ?1 AND state = 'dispatched' AND job_id IS NULL`;
+
+/**
+ * Whether a recipe writes derivative signals: its entry's `signals`, or in a test also a name in the global
+ * `NEMAR_SIGNAL_RECIPES` (the `NEMAR_CHECKSUM_RUNNER_VERSION` pattern: a deployed Worker cannot set a global). No
+ * entry declares signals before nemar-floor `1.0.0-b6` (card B6), and a test must still drive that path.
+ */
+export function recipeWritesSignals(recipe: Pick<ComputeRecipe, "name" | "signals">): boolean {
+  const extra = (globalThis as { NEMAR_SIGNAL_RECIPES?: unknown }).NEMAR_SIGNAL_RECIPES;
+  return recipe.signals === true || (Array.isArray(extra) && extra.includes(recipe.name));
+}
 
 /** Link the job a claimed stamp made: only while the stamp is still open and has none. */
 export const LINK_STAMP_SQL = `UPDATE compute_pipeline_stamps
@@ -1190,6 +1209,27 @@ export async function dispatchPipelineJob(
     return fail("dataset_not_eligible", datasetId, { version: tag });
   }
   const key = await pipelineKey(stamp);
+
+  // A signal recipe's job on the Zarr input is bounded by the policy's `maxJobBytes` plus its dataset's EEG stores
+  // as `int16` (ADR 0176 decision 11), read from the same index its memory was sized from (ADR 0163). The dataset's
+  // part is kept on the stamp BEFORE the job exists, so no runner can claim the job without its bound.
+  const writesSignals = recipeWritesSignals(recipe);
+  const signalBytes = recipeSignalBytes(recipe, recipeInput, resolved.storeSizes, writesSignals);
+  if (signalBytes !== null) {
+    try {
+      await db.prepare(STAMP_SIGNAL_BYTES_SQL).bind(stampId, signalBytes).run();
+    } catch (err) {
+      await finishStamp(db, stampId, "failed", "create_failed");
+      console.error(
+        `[compute-pipeline] signal_bytes_unwritten stamp=${stampId} error=${err instanceof Error ? err.name : "unknown"}`,
+      );
+      return fail("create_failed", datasetId, { version: tag, stampId });
+    }
+  } else if (writesSignals && recipeInput === "zarr") {
+    // The index does not state every store's size: the job is held to the policy's bound alone, and a product over
+    // it is refused `results_too_large` at its outputs request.
+    console.warn(`[compute-pipeline] signal_bytes_unknown dataset=${datasetId} stamp=${stampId}`);
+  }
 
   // The job, from the specification built above. The stamp is ended whatever happens next.
   let created: Awaited<ReturnType<typeof createJob>>;
