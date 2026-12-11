@@ -368,6 +368,29 @@ export const LaunchSpecSchema = z
 
 export type LaunchSpec = z.infer<typeof LaunchSpecSchema>;
 
+/** What {@link launchStagedBytes} reads of a launch specification: the members that name what is staged. */
+export interface StagedMembers {
+  bundle?: { size: number };
+  serving_index?: { size: number };
+  derivative_inputs?: readonly { size: number }[];
+  datasets: readonly unknown[];
+  limits: { max_total_bytes: number };
+}
+
+/**
+ * The bytes a launch stages on its host's disk before the entry runs, read from the specification alone (card
+ * NP4): the code bundle's `size`, the serving index's `size`, every derivative input's `size`, and, when it names
+ * any dataset, `limits.max_total_bytes`, the most the launcher stages of the datasets (it refuses a selection over
+ * it before fetching a file; a dataset entry states no size of its own). A runner job stages none of them today: a
+ * Zarr job names no bundle, no serving index, no derivative input and no dataset, so it stages 0 bytes.
+ */
+export function launchStagedBytes(spec: StagedMembers): number {
+  let staged = (spec.bundle?.size ?? 0) + (spec.serving_index?.size ?? 0);
+  for (const input of spec.derivative_inputs ?? []) staged += input.size;
+  if (spec.datasets.length > 0) staged += spec.limits.max_total_bytes;
+  return staged;
+}
+
 /** What {@link refineRunnable} reads: the members a launch and a local launch specification share. */
 export interface RunnableSpec {
   entry?: string;
