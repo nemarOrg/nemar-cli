@@ -51,6 +51,12 @@ import {
 } from "./routes/data";
 import { datasetRoutes } from "./routes/datasets";
 import { derivativesHostRoutes } from "./routes/derivatives-host";
+import {
+  channelSearchRoutes,
+  cohortRoutes,
+  eventSearchRoutes,
+  subjectSearchRoutes,
+} from "./routes/entity-search";
 import { mailRoutes } from "./routes/mail";
 import { mcpRoutes } from "./routes/mcp";
 import { meshRoutes } from "./routes/mesh";
@@ -276,6 +282,10 @@ api.route("/news", newsRoutes);
 // Public statistics (epic #2713, #2717): aggregates of the OpenNeuro mirrors' time to publish and
 // availability, no dataset named. The website's status card reads it.
 api.route("/stats", statsRoutes);
+api.route("/events", eventSearchRoutes);
+api.route("/channels", channelSearchRoutes);
+api.route("/subjects", subjectSearchRoutes);
+api.route("/cohorts", cohortRoutes);
 // Unsubscribe links in community mail (epic #2260 phase 2): public, no session, the signed token is the
 // whole authority. Mounted with the rest of `api`, so it is also at /nemar/mail.
 api.route("/mail", mailRoutes);
