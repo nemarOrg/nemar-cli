@@ -18,6 +18,7 @@ import { secureHeaders } from "hono/secure-headers";
 // keeps both in lockstep and asserts equality post-bump, so drift between
 // the two manifests fails the bump rather than silently shipping.
 import pkg from "../../package.json" with { type: "json" };
+import { DERIVATIVE_HOST_PROXY_MOUNT } from "../../shared/contract/derivative-host.js";
 import { guardD1Handlers, guardD1Requests } from "./lib/d1-guard";
 import { notFoundResponse } from "./lib/not-found";
 import { optionalAuthMiddleware } from "./middleware/auth";
@@ -49,6 +50,7 @@ import {
   exposeHeaders,
 } from "./routes/data";
 import { datasetRoutes } from "./routes/datasets";
+import { derivativesHostRoutes } from "./routes/derivatives-host";
 import { mailRoutes } from "./routes/mail";
 import { mcpRoutes } from "./routes/mcp";
 import { meshRoutes } from "./routes/mesh";
@@ -110,7 +112,7 @@ import { isNonProductionEnv } from "./services/environment";
 import { performOwedGithubRemovals } from "./services/github-removals-owed";
 import { beat, errorDetail, heartbeatHandlers } from "./services/heartbeat";
 import { canRunHeartbeatCheck, runHeartbeatCheckCron } from "./services/heartbeat-check";
-import { resolveHostRoute } from "./services/host-routing";
+import { isDerivativesHost, resolveHostRoute } from "./services/host-routing";
 import { sweepIdentifierScreens } from "./services/identifier-screen";
 import {
   runIdentifierSweepTick,
@@ -488,12 +490,29 @@ app.use("*", async (c, next) => {
   if (route === "mcp") {
     return mcpRoutes.fetch(c.req.raw, c.env, c.executionCtx);
   }
+  // derivatives.nemar.org (derivatives-test.nemar.org in staging): the public derivative host (card D5,
+  // ADR 0178), its own sub-app like the zarr fork; resolveHostRoute calls it `api` (see isDerivativesHost).
+  // The path is rewritten under the sub-app's one mount, so the sub-app and the rate limiter see the same
+  // path shape on every host; the sub-app answers 404 to everything until DERIVATIVES_HOSTNAME is set.
+  if (isDerivativesHost(new URL(c.req.url).hostname, c.env)) {
+    const url = new URL(c.req.url);
+    url.pathname = `${DERIVATIVE_HOST_PROXY_MOUNT}${url.pathname}`;
+    return derivativesHostRoutes.fetch(new Request(url, c.req.raw), c.env, c.executionCtx);
+  }
   return next();
 });
 
 // Dev / workers.dev access to the zarr proxy (prod uses the zarr.nemar.org host
 // fork above). Must precede the catch-all api mount.
 app.route("/zarrproxy", zarrDataRoutes);
+// Dev / workers.dev access to the derivative host (its host fork above rewrites to this same mount). Must
+// precede the catch-all api mount.
+app.all(DERIVATIVE_HOST_PROXY_MOUNT, (c) =>
+  derivativesHostRoutes.fetch(c.req.raw, c.env, c.executionCtx),
+);
+app.all(`${DERIVATIVE_HOST_PROXY_MOUNT}/*`, (c) =>
+  derivativesHostRoutes.fetch(c.req.raw, c.env, c.executionCtx),
+);
 // Dev / workers.dev access to the MCP server (prod uses the mcp.nemar.org host
 // fork above). A single-path forward (not a `.route()` sub-tree mount, unlike
 // /zarrproxy above): mcpRoutes' own routing then sees the request at exactly
@@ -1382,9 +1401,11 @@ const workerHandlers = recordHandlerFailures({
         // every 30 minutes, at most 300 subrequests (`derivativeTickWorstCase`, which also counts this whole
         // tick's worst against the allowance); expiry and the cleanup of ended rows stay the daily pass's.
         // PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST, for the daily pass's reason: it writes to
-        // and deletes from a private bucket. It also refuses outside exact production on its own, is dark
-        // wherever the derivatives bucket is not bound, reads no compute switch, makes no DOI and sends no mail.
-        // One line, only when it did something.
+        // and deletes from a private bucket. It also refuses outside exact production on its own and is dark
+        // wherever the derivatives bucket is not bound. It runs only when the owner's COMPUTE_DERIVATIVES_CRON is
+        // exactly "1" (ADR 0123 amendment 2026-12-10); off, it does nothing, production advances storing through
+        // POST /admin/compute/derivatives/sync, and a child recipe waits for its parent's manual sync. It makes
+        // no DOI and sends no mail. One line, only when it did something.
         ctx.waitUntil(
           beat("compute-derivatives-tick", () => runComputeDerivativesTickCron(env))
             .then((r) => {
@@ -1713,14 +1734,18 @@ const workerHandlers = recordHandlerFailures({
             ),
           ),
       );
-      // Portable compute (card V1b, ADR 0123): the derivative store's one daily pass. It frees the
-      // `canary` and `catalog` derivatives that are due (the rows stay; a `published` one is never
-      // touched by code), keys the succeeded stamps that have no derivative, and copies at most 100
-      // objects server side from the results bucket into the derivatives bucket. PRODUCTION-ONLY, NOT in
-      // DEV_CRON_ALLOWLIST (it deletes from, and writes to, a private bucket), self-fenced to exact
-      // production, and dark wherever the derivatives bucket is not bound: with no binding it does
-      // nothing and writes nothing. It reads no compute switch, makes no DOI and sends no mail; staging
-      // and the local stack advance the store through the admin route. One line, only when it did something.
+      // Portable compute (card V1b, ADR 0123): the derivative store's one daily pass. Retention is
+      // always automatic: it frees the `canary` and `catalog` derivatives that are due and cleans the
+      // objects of ended rows, a deleted dataset's included (the rows stay; a `published` one is never
+      // touched by code). Keying the succeeded stamps that have no derivative and copying at most 100
+      // objects server side from the results bucket into the derivatives bucket happen only when the
+      // owner's COMPUTE_DERIVATIVES_CRON is exactly "1" (ADR 0123 amendment 2026-12-10); off, production
+      // advances storing through POST /admin/compute/derivatives/sync, and a child recipe waits for its
+      // parent's manual sync. PRODUCTION-ONLY, NOT in DEV_CRON_ALLOWLIST (it deletes from, and writes to,
+      // a private bucket), self-fenced to exact production, and dark wherever the derivatives bucket is
+      // not bound: with no binding it does nothing and writes nothing. It makes no DOI and sends no mail;
+      // staging and the local stack advance the store through the admin route. One line, only when it
+      // did something.
       ctx.waitUntil(
         beat("compute-derivatives-sweep", () => runComputeDerivativesCron(env))
           .then((r) => {

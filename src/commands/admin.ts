@@ -291,6 +291,7 @@ import { oidcCommand } from "./admin-oidc.js";
 import { prReviewsCommand } from "./admin-pr-reviews.js";
 import { publishCommand } from "./admin-publish.js";
 import { repullCommand } from "./admin-repull.js";
+import { storageCommand } from "./admin-storage.js";
 import { upstreamStatusCommand } from "./admin-upstream-status.js";
 
 /**
@@ -345,6 +346,7 @@ Dataset Management:
                       retry, verify, coverage, weekly, triage
   fleet             - Across all datasets: drift, enforce, require-review, revalidate,
                       sweep, summary, zarr-catalog, e2e-test
+  storage           - The public bucket's policy: policy rewrite (derivative carve-outs)
 
 Examples:
   $ nemar admin users --verified           # List users awaiting approval
@@ -11695,6 +11697,8 @@ adminCommand.addCommand(oidcCommand);
 adminCommand.addCommand(mailCommand);
 adminCommand.addCommand(meshCommand);
 adminCommand.addCommand(computeCommand);
+// The public bucket's policy: its derivative carve-outs rewritten on demand (ADR 0145, amendment of 2026-12-10).
+adminCommand.addCommand(storageCommand);
 adminCommand.addCommand(heartbeatsCommand);
 
 // Last, so every live command is registered before the moved-command stubs are checked

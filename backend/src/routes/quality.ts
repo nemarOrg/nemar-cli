@@ -81,7 +81,7 @@ import { serveRecordingViews } from "../services/quality-serve.js";
 import type { Bindings } from "../types/bindings.js";
 
 const DERIVATIVE_FIELDS = `cd.key, cd.dataset_id, cd.recipe, cd.version, cd.recipe_version, cd.input, cd.retention, cd.stored_at,
-       cd.quality_plugins, cd.checkpoint_map, COALESCE(e.epoch, 0) AS epoch`;
+       cd.quality_plugins, cd.checkpoint_map, cd.job_id, cd.location, COALESCE(e.epoch, 0) AS epoch`;
 
 const GATED_FROM = `FROM datasets d
   JOIN compute_derivatives cd ON cd.dataset_id = d.dataset_id AND cd.recipe = ?2
@@ -206,8 +206,7 @@ export async function qualityHandler(
   if (!isValidDatasetId(datasetId)) return refuse("quality_not_found");
   const asked = parseQualityPath(segments);
   if (typeof asked === "string") return refuse(asked);
-  const bucket = env.COMPUTE_DERIVATIVES;
-  if (!derivativesBound(env) || bucket === undefined) return refuse("quality_not_found");
+  if (!derivativesBound(env)) return refuse("quality_not_found");
 
   // 2. The dataset and the derivative, in one statement.
   let row: DerivativeRead | null;
@@ -266,8 +265,8 @@ export async function qualityHandler(
   // the steps the admin mount runs too); or the recording's outcomes and link (`quality-processing.ts`).
   const served =
     asked.kind === "processing"
-      ? await serveRecordingProcessing(bucket, row, asked.recording, { tag: "quality" })
-      : await serveRecordingViews(bucket, row, asked, { tag: "quality" });
+      ? await serveRecordingProcessing(env, row, asked.recording, { tag: "quality" })
+      : await serveRecordingViews(env, row, asked, { tag: "quality" });
   if (!served.ok) {
     // The derivative's table is immutable, so a recording it does not list stays unlisted under this key:
     // remembered in the edge cache (never sent to a client, which still gets no-store), so a probe of

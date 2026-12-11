@@ -95,6 +95,23 @@ export interface Bindings {
    *  name absent every entry point of the store answers `derivatives_unavailable` and writes nothing. */
   COMPUTE_DERIVATIVES?: R2Bucket;
   COMPUTE_DERIVATIVES_BUCKET_NAME?: string;
+  /**
+   * The owner's switch for the derivative store's automatic keying and copying (ADR 0123, amendment
+   * 2026-12-10). Exactly "1": the 30-minute tick and the daily pass key finished stamps and copy their
+   * objects. Absent or anything but "1": no automatic keying or copying; storing is done with
+   * `POST /admin/compute/derivatives/sync`, and expiry and deletion cleanup stay automatic in the daily pass.
+   * Set nowhere in `wrangler-sccn.toml` (`test/compute-derivatives-cron-switch-flag.test.ts`).
+   */
+  COMPUTE_DERIVATIVES_CRON?: string;
+  /**
+   * The owner's switch for the direct derivative store (ADR 0175 decision 1; plan derivative-store-direct, card
+   * D2). Exactly "1": a pipeline job whose recipe version, dataset and license allow it uploads its product
+   * straight into the public S3 bucket at `{dataset}/nemar-derivatives/{folder}/` (its runner file into the
+   * records bucket), and the store keys and verifies it there. Absent or anything but "1": every product goes to
+   * the results bucket and is copied as before. Set nowhere in `wrangler-sccn.toml`
+   * (`test/compute-product-direct-flag.test.ts`).
+   */
+  COMPUTE_PRODUCT_DIRECT?: string;
   /** Worker SECRETS, set by the owner: one R2 API token per environment (Object Read & Write on its
    *  buckets) and the account endpoint, which is never written in this repository. */
   COMPUTE_R2_ACCESS_KEY_ID?: string;
@@ -172,6 +189,12 @@ export interface Bindings {
    *  is unchanged; staging sets mcp-test.nemar.org so the one dev worker
    *  answers on the -test host. See index.ts host fork and routes/mcp.ts. */
   MCP_HOSTNAME?: string;
+  /** Hostname of the public derivative host (plan derivative-store-direct, card D5; ADR 0178). Unlike the
+   *  hosts above it has no default that lights it: the host fork sends `derivatives.nemar.org` to the sub-app
+   *  when this is unset, and the sub-app answers 404 to every request until this is set. Only staging's
+   *  `[env.dev.vars]` sets it (`derivatives-test.nemar.org`); production's is card D5P's. See
+   *  routes/derivatives-host.ts. */
+  DERIVATIVES_HOSTNAME?: string;
   /** Base origin for data-plane bytes_url links embedded in served manifests
    *  (epic #923), no trailing slash. Defaults to https://data.nemar.org so prod
    *  output is byte-identical; staging sets https://data-test.nemar.org so

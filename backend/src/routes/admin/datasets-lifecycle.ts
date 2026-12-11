@@ -37,7 +37,11 @@ import {
   runEnrichmentForDataset,
 } from "../../services/dataset-reindex";
 import { embedsNonPublic, reembedDatasetVector } from "../../services/dataset-search";
-import { ProdRepoFenceError, deleteDatasetCascade } from "../../services/deletion";
+import {
+  ProdRepoFenceError,
+  deleteDatasetCascade,
+  publishedDerivativeFolders,
+} from "../../services/deletion";
 import { DOCTOR_CHECKS, getCheck, listChecks } from "../../services/doctor/registry";
 import type { CheckContext, Finding } from "../../services/doctor/types";
 import type { DoiResolutionSummary } from "../../services/doi-metadata";
@@ -1535,7 +1539,9 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
         accessKeyId: c.env.AWS_ACCESS_KEY_ID,
         secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
       };
-      const s3Result = await deleteDatasetObjects(s3Options, datasetId, true);
+      // A published derivative's folder is never deleted (ADR 0175 decision 8), a reset included.
+      const keep = await publishedDerivativeFolders(db, datasetId);
+      const s3Result = await deleteDatasetObjects(s3Options, datasetId, true, keep);
       steps.s3_deleted = s3Result.deleted;
     } catch (err) {
       console.error(
