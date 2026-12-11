@@ -29,7 +29,7 @@ import {
   compileNeuroschemaValidator,
   formatAjvErrors,
 } from "../../test/contract/neuroschema-validator";
-import { promoteDerivative as promoteRow } from "../src/services/compute-derivatives";
+import { promoteDerivative } from "../src/services/compute-derivatives";
 import {
   readPipelineExtensions,
   reconcilePipelineProgress,
@@ -76,8 +76,16 @@ const derivativesHost = keepMiniflareForFile({
   probe: ({ bucket }) => bucket.list({ limit: 1 }),
 });
 
+/**
+ * A promotion raises only a row whose files are in its folder of the public store (plan derivative-store-direct
+ * card D3), and only a version D6's contract lists goes there: the rows these cases promote are seeded in that
+ * layout, of nemar-ica's registry version listed as a separated (`checked`) one through the contract's test seam.
+ */
+const seams = globalThis as { NEMAR_SEPARATED_RECIPES?: unknown };
+
 beforeAll(async () => {
   harness = await startComputeHarness();
+  seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-ica", recipe_version: ICA.version }];
 }, 120_000);
 
 beforeEach(async () => {
@@ -90,6 +98,7 @@ beforeEach(async () => {
 }, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
+  seams.NEMAR_SEPARATED_RECIPES = undefined;
   await harness?.dispose();
 }, 30_000);
 
@@ -100,38 +109,6 @@ let seq = 0;
 const DOCUMENT = "desc-nemarica_dataquality.json";
 const DATASET_RECORD = "desc-nemarica_signalJourney.json";
 const TABLE = "desc-nemarica_recordings.tsv";
-
-/**
- * The admin route's promotion (`promoteDerivative`) of rows still under `d/{key}/`, as production holds them and as
- * `seedDerivative` writes them. Since card D3 such a row is never promoted (`legacy_location`); what these cases pin
- * is the quality summary a promotion shows, not where the files are, and nemar-ica's are never relocated. So every
- * row under `d/{key}/` is given its folder's layout (`location` NULL, with SQL the table accepts) for the promotion
- * and its legacy location back after it, as a row promoted before the guard keeps it.
- */
-async function promoteDerivative(
-  e: Bindings,
-  input: Parameters<typeof promoteRow>[1],
-): ReturnType<typeof promoteRow> {
-  const legacy = (
-    await e.DB.prepare("SELECT key FROM compute_derivatives WHERE location IS NOT NULL").all<{
-      key: string;
-    }>()
-  ).results.map((r) => r.key);
-  await e.DB.prepare(
-    "UPDATE compute_derivatives SET location = NULL WHERE location IS NOT NULL",
-  ).run();
-  try {
-    return await promoteRow(e, input);
-  } finally {
-    for (const key of legacy) {
-      await e.DB.prepare(
-        "UPDATE compute_derivatives SET location = 'd/' || key || '/' WHERE key = ?1",
-      )
-        .bind(key)
-        .run();
-    }
-  }
-}
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -329,6 +306,7 @@ describe("a page shows a summary once its derivative is promoted", () => {
     expect(await readPipelineExtensions(env.DB, run.datasetId)).toEqual({});
 
     const key = await seedDerivative(env.DB, {
+      location: null,
       datasetId: run.datasetId,
       stampId: run.stampId,
       jobId: run.jobId,
@@ -378,12 +356,14 @@ describe("a page shows a summary once its derivative is promoted", () => {
     expect(await kept(a.stampId)).not.toBeNull();
     expect(await kept(b.stampId)).not.toBeNull();
     const keyA = await seedDerivative(env.DB, {
+      location: null,
       datasetId: a.datasetId,
       stampId: a.stampId,
       jobId: a.jobId,
       storedAt: "2026-11-21 10:00:00",
     });
     const keyB = await seedDerivative(env.DB, {
+      location: null,
       datasetId: a.datasetId,
       stampId: b.stampId,
       jobId: b.jobId,
@@ -422,12 +402,14 @@ describe("a page shows a summary once its derivative is promoted", () => {
     });
     await reconcilePipelineProgress(env);
     const keyA = await seedDerivative(env.DB, {
+      location: null,
       datasetId: a.datasetId,
       stampId: a.stampId,
       jobId: a.jobId,
       storedAt: "2026-11-21 10:00:00",
     });
     const keyB = await seedDerivative(env.DB, {
+      location: null,
       datasetId: a.datasetId,
       stampId: b.stampId,
       jobId: b.jobId,
