@@ -86,8 +86,10 @@ import {
 } from "./helpers/compute-lifecycle-fixture";
 import {
   FLOOR_TUPLE,
+  GRANDFATHERED_FLOOR_VERSION,
   floorTable,
   fundPipelines,
+  pinGrandfatheredFloor,
   recipeRecord,
   seedEegDataset,
   seedPipelinesAccount,
@@ -103,6 +105,7 @@ import {
 import { logged } from "./helpers/logs";
 import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
+import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
 // --- The world -------------------------------------------------------------------------------------------------
 
@@ -265,7 +268,7 @@ const sql = async (env: Bindings, text: string, ...binds: unknown[]) =>
 async function dataset(env: Bindings, id = freshId()): Promise<string> {
   await seedEegDataset(env, id, { owner: await seedUser(env.DB, {}) });
   github.tag(id, "v1.0.0", COMMIT);
-  github.index(id, { source_commit: COMMIT, store_count: 3 });
+  github.index(id, sizedServingIndex(COMMIT));
   await sql(
     env,
     `UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3,
@@ -312,15 +315,13 @@ async function dispatchJob(
     r.jobId,
   );
   const token = await signComputeToken("job", { jobId: r.jobId, nonce }, CALLBACK_SECRET);
-  const recipeVersion = o.recipeVersion ?? FLOOR_TUPLE.version;
-  if (recipeVersion !== FLOOR_TUPLE.version) {
-    await sql(
-      env,
-      "UPDATE compute_pipeline_stamps SET recipe_version = ?1 WHERE id = ?2",
-      recipeVersion,
-      r.stampId,
-    );
-  }
+  // The world's stamps name the grandfathered floor version, or a case's own (a separated one through the
+  // `NEMAR_SEPARATED_RECIPES` seam), never the registry's current version (card B6).
+  const recipeVersion = o.recipeVersion ?? GRANDFATHERED_FLOOR_VERSION;
+  await pinGrandfatheredFloor(env.DB, r.stampId, {
+    version: recipeVersion,
+    rerun: o.rerun === true,
+  });
   return { env, id, jobId: r.jobId, stampId: r.stampId, version: r.version, recipeVersion, token };
 }
 
@@ -343,9 +344,7 @@ async function productOf(job: Job, o: ProductOptions = {}): Promise<Map<string, 
     locations: LOCATIONS,
   }));
   const record = recipeRecord({
-    ...(job.recipeVersion === FLOOR_TUPLE.version
-      ? {}
-      : { recipe: { id: "nemar-floor", version: job.recipeVersion } }),
+    recipe: { id: "nemar-floor", version: job.recipeVersion },
     dataset: { id: job.id, version: job.version, source_commit: COMMIT },
     reader: READER,
     process: { build: "nemar-process-test", image_tag: "test" },

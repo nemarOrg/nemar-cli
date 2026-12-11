@@ -51,8 +51,10 @@ import {
 } from "./helpers/compute-lifecycle-fixture";
 import {
   FLOOR_TUPLE,
+  GRANDFATHERED_FLOOR_VERSION,
   floorTable,
   fundPipelines,
+  pinGrandfatheredFloor,
   recipeRecord,
   seedEegDataset,
   seedPipelinesAccount,
@@ -67,6 +69,7 @@ import {
 } from "./helpers/github-compare-standin";
 import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
+import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
 // --- The world -------------------------------------------------------------------------------------------------
 
@@ -223,7 +226,7 @@ const sql = async (env: Bindings, text: string, ...binds: unknown[]) =>
 async function dataset(env: Bindings, tier = "attribution", id = freshId()): Promise<string> {
   await seedEegDataset(env, id, { owner: await seedUser(env.DB, {}) });
   github.tag(id, "v1.0.0", COMMIT);
-  github.index(id, { source_commit: COMMIT, store_count: 3 });
+  github.index(id, sizedServingIndex(COMMIT));
   await sql(
     env,
     `UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3,
@@ -278,15 +281,13 @@ async function dispatchJob(
     r.jobId,
   );
   const token = await signComputeToken("job", { jobId: r.jobId, nonce }, CALLBACK_SECRET);
-  const recipeVersion = o.recipeVersion ?? FLOOR_TUPLE.version;
-  if (recipeVersion !== FLOOR_TUPLE.version) {
-    await sql(
-      env,
-      "UPDATE compute_pipeline_stamps SET recipe_version = ?1 WHERE id = ?2",
-      recipeVersion,
-      r.stampId,
-    );
-  }
+  // The world's stamps name the grandfathered floor version, or a case's own (a separated one through the
+  // `NEMAR_SEPARATED_RECIPES` seam), never the registry's current version (card B6).
+  const recipeVersion = o.recipeVersion ?? GRANDFATHERED_FLOOR_VERSION;
+  await pinGrandfatheredFloor(env.DB, r.stampId, {
+    version: recipeVersion,
+    rerun: o.rerun === true,
+  });
   return { env, id, jobId: r.jobId, stampId: r.stampId, version: r.version, recipeVersion, token };
 }
 
@@ -308,9 +309,7 @@ async function recordOf(
       ? undefined
       : { sha256: sha(enc(o.storesText)), bytes: enc(o.storesText).length };
   return recipeRecord({
-    ...(job.recipeVersion === FLOOR_TUPLE.version
-      ? {}
-      : { recipe: { id: "nemar-floor", version: job.recipeVersion } }),
+    recipe: { id: "nemar-floor", version: job.recipeVersion },
     dataset: { id: job.id, version: job.version, source_commit: COMMIT },
     reader: READER,
     process: { build: "nemar-process-test", image_tag: "test" },
@@ -595,7 +594,7 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
       expect(signedPath).toContain(`_v1.0.0_zarr_${job.jobId}/`);
       expect(signedPath).not.toContain("_vv");
       expect(signedPath).toBe(
-        `/${PUBLIC_BUCKET}/${job.id}/nemar-derivatives/nemar-floor_${FLOOR_TUPLE.version}_v1.0.0_zarr_${job.jobId}/${path.slice("product/".length)}`,
+        `/${PUBLIC_BUCKET}/${job.id}/nemar-derivatives/nemar-floor_${GRANDFATHERED_FLOOR_VERSION}_v1.0.0_zarr_${job.jobId}/${path.slice("product/".length)}`,
       );
       expect(u.headers).toEqual({});
     }
@@ -1068,7 +1067,7 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     // the policy is not written (its carve-out stays).
     const devId = "xx090123";
     await seedEegDataset(env, devId, { owner: await seedUser(env.DB, {}) });
-    const folder = `nemar-floor_${FLOOR_TUPLE.version}_v1.0.0_zarr_job_${"a".repeat(24)}`;
+    const folder = `nemar-floor_${GRANDFATHERED_FLOOR_VERSION}_v1.0.0_zarr_job_${"a".repeat(24)}`;
     await sql(
       env,
       `INSERT INTO compute_derivatives
@@ -1078,7 +1077,7 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
                'stored', 'published', 1, datetime('now'), NULL)`,
       "f".repeat(64),
       devId,
-      FLOOR_TUPLE.version,
+      GRANDFATHERED_FLOOR_VERSION,
       FLOOR_TUPLE.engine,
       `sha256:${"1".repeat(64)}`,
       `sha256:${"2".repeat(64)}`,
@@ -1441,7 +1440,7 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
                'd/' || ?1 || '/')`,
       "9".repeat(64),
       checked.job.id,
-      FLOOR_TUPLE.version,
+      GRANDFATHERED_FLOOR_VERSION,
       FLOOR_TUPLE.engine,
       `sha256:${"1".repeat(64)}`,
       `sha256:${"2".repeat(64)}`,
