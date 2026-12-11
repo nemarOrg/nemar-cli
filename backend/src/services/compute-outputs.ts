@@ -536,9 +536,11 @@ export async function handleOutputs(
     // against the new holder's job) and presigns nothing.
     if (job.executor !== "tapis" && now.lease_id !== job.lease_id) return refuse("bad_state");
     if (now.results_bytes === null) return refuseAndRecord(env, now, "results_quota_exceeded");
-    // Claimed already: a replay is the same declaration, and only that.
+    // Claimed already: a replay is the same declaration, and only that. A Worker from before ADR 0175's amendment of
+    // 2026-12-10 claimed the whole declaration, a direct product included; a replay it outlived is the same request.
     const same =
-      now.results_bytes === claimedBytes && (await declaredMatches(bucket, job.id, text));
+      (now.results_bytes === claimedBytes || now.results_bytes === total) &&
+      (await declaredMatches(bucket, job.id, text));
     if (!same) return refuse("bad_state");
   }
 

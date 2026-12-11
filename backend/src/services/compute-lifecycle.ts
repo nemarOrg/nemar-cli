@@ -2556,6 +2556,7 @@ export function jobView(job: ComputeJobRow): ComputeJobView {
     tapis_synced_at: job.tapis_synced_at,
     outputs_completed: job.outputs_completed_at !== null,
     results_verified: job.results_verified_at !== null,
+    // The claim against the results quota: a direct product's files are not in it (ADR 0175, amendment of 2026-12-10).
     results_bytes: job.results_bytes,
     records_copied: job.result_records_at !== null,
     partner_state: job.partner_state,
