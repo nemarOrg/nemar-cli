@@ -56,6 +56,7 @@ import {
 import { adminRoutes } from "../src/routes/admin";
 import { computeRoutes } from "../src/routes/compute";
 import { computeRunnerRoutes } from "../src/routes/compute-runners";
+import { floorStoreSizes, recipeMemory } from "../src/services/compute-floor-memory";
 import { getJob } from "../src/services/compute-jobs";
 import { LAUNCH_DATASET_LIMITS, UNCOPIED_TERMINAL_SQL } from "../src/services/compute-lifecycle";
 import { RUNNER_TERMINAL_TRANSITION_SQL } from "../src/services/compute-lifecycle";
@@ -101,6 +102,7 @@ import {
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
 import { CUDA_DIGEST, CUDA_REF } from "./helpers/recipe-version-fixture";
+import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
 // --- The world ---------------------------------------------------------------------------------------
 
@@ -204,7 +206,7 @@ async function dataset(e: Bindings = env): Promise<string> {
   const id = `nm${String(1000 + ++seq).padStart(6, "0")}`;
   await seedEegDataset(e, id);
   github.tag(id, "v1.0.0", COMMIT);
-  github.index(id, { source_commit: COMMIT, store_count: 3 });
+  github.index(id, sizedServingIndex(COMMIT));
   await e.DB.prepare(
     "UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3 WHERE dataset_id = ?2",
   )
@@ -2590,17 +2592,22 @@ describe("a floor job's memory is sized from its dataset's serving index (ADR 01
     expect(answered.map((j) => j.id)).toEqual([wanted[2]]);
   });
 
-  test("an index that does not state a store's size gives the registry's figure, in the row and the dry run (MUTATION: size from the stores that are known)", async () => {
-    const id = await sizedDataset(smallIndex(3, { n_samples: null }));
+  test("an index that does not state a store's size gives the registry's figure, and the floor, which writes signals from 1.0.0-b6, is not dispatched on it: the dry run is blocked index_unsized (MUTATION: size from the stores that are known)", async () => {
+    const index = smallIndex(3, { n_samples: null });
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    expect(recipeMemory(floor, "zarr", floorStoreSizes(index))).toEqual({
+      basis: "registry",
+      memoryMb: 16384,
+    });
+    // ADR 0176 decision 11 (card SIG1c): a signal recipe's Zarr job needs every store's size for its bound, so the
+    // registry's figure is never a dispatched floor job's on such an index
+    const id = await sizedDataset(index);
     const dry = await pipelineDryRun(env, {
       recipe: "nemar-floor",
       datasetId: id,
       executor: "runner",
     });
-    expect(dry).toMatchObject({
-      would_dispatch: [{ dataset_id: id, memory_mb: 16384, memory_basis: "registry" }],
-    });
-    expect((await row(await dispatch(env, id))).memory_mb).toBe(16384);
+    expect(dry).toMatchObject({ would_dispatch: [], blocked: { code: "index_unsized" } });
   });
 
   test("a sized job whose records never landed is replayed with the same figure, so its digest matches (MUTATION: drop the sizes from the rebuilt specification)", async () => {
@@ -2652,6 +2659,13 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
     })),
   });
 
+  /**
+   * An index that lists no EEG store: the floor's Zarr job over it adds no signal bytes, so its bound is the policy's
+   * alone. nemar-floor writes signals from 1.0.0-b6 on (card B6), so this is how a case makes a job of the policy's
+   * bound beside a signal job.
+   */
+  const noEegIndex = () => ({ source_commit: COMMIT, store_count: 0, stores: [] });
+
   async function indexed(index: Record<string, unknown>): Promise<string> {
     const id = await dataset();
     github.index(id, index);
@@ -2666,7 +2680,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
       signal_bytes: number | null;
     };
 
-  /** Dispatch the floor as a recipe that writes signals (the seam stands for card B6's entry). */
+  /** Dispatch the floor, which writes signals (its own entry since card B6; the seam that stood for it is harmless). */
   async function dispatchSignals(datasetId: string): Promise<string> {
     signalSeam.NEMAR_SIGNAL_RECIPES = ["nemar-floor"];
     try {
@@ -2676,14 +2690,14 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
     }
   }
 
-  test("the dispatch keeps 30 GiB of int16 on the stamp of a signal recipe's job, so its bound is 50 GiB; the b5 floor keeps none (MUTATION: write the bytes for every recipe)", async () => {
+  test("the dispatch keeps 30 GiB of int16 on the stamp of a signal recipe's job, so its bound is 50 GiB; an index of no EEG store keeps 0 (MUTATION: write the bytes for every recipe)", async () => {
     const jobId = await dispatchSignals(await indexed(thirtyGibIndex()));
     expect((await stampOf(jobId)).signal_bytes).toBe(30 * GIB);
     const job = (await getJob(env.DB, jobId)) as NonNullable<Awaited<ReturnType<typeof getJob>>>;
     // The default policy's 20 GiB a job, plus the stamp's 30.
     expect(jobByteBound(20 * GIB, await jobSignalBytes(env.DB, job))).toBe(50 * GIB);
-    const plain = await dispatch(env, await indexed(thirtyGibIndex()));
-    expect((await stampOf(plain)).signal_bytes).toBeNull();
+    const plain = await dispatch(env, await indexed(noEegIndex()));
+    expect((await stampOf(plain)).signal_bytes).toBe(0);
   });
 
   /** Dispatch the floor as a signal recipe and return the refusal, which a case expects. */
@@ -2803,7 +2817,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
     ).jobs as unknown as Claimed[];
     expect(answered.map((j) => j.id)).toEqual([first]);
     // A job of the policy's bound alone fits beside it in 70 GiB: 50 + 20.
-    const plain = await dispatch(env, await indexed(thirtyGibIndex()));
+    const plain = await dispatch(env, await indexed(noEegIndex()));
     const other = await runner();
     const both = RunnerClaimResponseSchema.parse(
       (await claim(other, 3, { free_disk_bytes: 70 * GIB })).body,
@@ -2812,7 +2826,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
   });
 
   test("a stated free disk below the policy's bound is handed no job at all; zero is a valid figure (MUTATION: skip jobs with no signal bytes)", async () => {
-    await dispatch(env, await indexed(thirtyGibIndex()));
+    await dispatch(env, await indexed(noEegIndex()));
     const r = await runner();
     for (const free of [0, 20 * GIB - 1]) {
       const res = await claim(r, 1, { free_disk_bytes: free });
@@ -2885,7 +2899,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
   describe("each job's disk need counts what its launch stages, and the answer states it (card NP4)", () => {
     test("a Zarr runner job's answer states disk_bytes equal to its bound: 50 GiB for a signal job, 20 GiB for one without; a claim without the disk states none (MUTATION: drop disk_bytes)", async () => {
       const signal = await dispatchSignals(await indexed(thirtyGibIndex()));
-      const plain = await dispatch(env, await indexed(thirtyGibIndex()));
+      const plain = await dispatch(env, await indexed(noEegIndex()));
       await age(signal, "created_at", "-2 minutes");
       await age(plain, "created_at", "-1 minutes");
       const r = await runner();
@@ -2903,7 +2917,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
         expect(launchStagedBytes(LaunchSpecSchema.parse(JSON.parse(text.text)))).toBe(0);
       }
       // A claim that states no disk is answered as before, with no disk need.
-      await dispatch(env, await indexed(thirtyGibIndex()));
+      await dispatch(env, await indexed(noEegIndex()));
       const before = RunnerClaimResponseSchema.parse((await claim(await runner(), 1)).body).jobs;
       expect(before).toHaveLength(1);
       expect(Object.keys(before[0] as object)).not.toContain("disk_bytes");
@@ -2930,8 +2944,8 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
     }
 
     test("a job handed before a staged one in the same answer is still answered, and the staged one is given back uncounted (MUTATION: drop the jobs already handed)", async () => {
-      const ordinary = await dispatch(env, await indexed(thirtyGibIndex()));
-      const staged = await dispatch(env, await indexed(thirtyGibIndex()));
+      const ordinary = await dispatch(env, await indexed(noEegIndex()));
+      const staged = await dispatch(env, await indexed(noEegIndex()));
       await age(ordinary, "created_at", "-3 minutes");
       await age(staged, "created_at", "-2 minutes");
       await stageInput(staged);
@@ -2951,8 +2965,8 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
     });
 
     test("a disk claim never hands a job whose recorded launch stages bytes: its claim goes back uncounted, it is logged, and nothing more is handed in that answer; a claim without the disk is handed it as before (MUTATION: drop the check, count the give-back, or go on to the next job)", async () => {
-      const staged = await dispatch(env, await indexed(thirtyGibIndex()));
-      const after = await dispatch(env, await indexed(thirtyGibIndex()));
+      const staged = await dispatch(env, await indexed(noEegIndex()));
+      const after = await dispatch(env, await indexed(noEegIndex()));
       await age(staged, "created_at", "-2 minutes");
       await age(after, "created_at", "-1 minutes");
       await stageInput(staged);

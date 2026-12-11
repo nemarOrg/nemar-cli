@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import {
   RECIPE_SOURCE_COMMIT_FLAG,
+  checkpointMapAt,
   findRecipe,
   recipeArguments,
   recipeInputStoresPath,
@@ -100,7 +101,9 @@ import {
 } from "./helpers/compute-lifecycle-fixture";
 import {
   FLOOR_TUPLE,
+  GRANDFATHERED_FLOOR_VERSION,
   fundPipelines,
+  pinGrandfatheredFloor,
   recipeRecord,
   seedEegDataset,
   seedPipelinesAccount,
@@ -120,6 +123,7 @@ import {
 import { logged } from "./helpers/logs";
 import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
+import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
 // --- The world -------------------------------------------------------------------------------------------------
 
@@ -327,7 +331,7 @@ async function dataset(id = freshId()): Promise<string> {
   // A real owner: the cascade refuses a dataset the catalog sentinel owns.
   await seedEegDataset(env, id, { owner: await seedUser(env.DB, {}) });
   github.tag(id, "v1.0.0", COMMIT);
-  github.index(id, { source_commit: COMMIT, store_count: 3 });
+  github.index(id, sizedServingIndex(COMMIT));
   await env.DB.prepare(
     "UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3 WHERE dataset_id = ?2",
   )
@@ -466,6 +470,7 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
   const id = o.id ?? (await dataset());
   const r = await dispatch(env, id, { executor: "runner", rerun: o.rerun === true });
   if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
+  await pinGrandfatheredFloor(env.DB, r.stampId, { rerun: o.rerun === true });
   const version = r.version;
   const rows = o.rows ?? rowsOf(STORES);
   const v3 = o.unreadRows !== undefined || o.scheme !== undefined;
@@ -501,6 +506,7 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
     else if (o.storesFile !== "omit") more.push([path, text]);
   }
   const record = recipeRecord({
+    recipe: { id: "nemar-floor", version: GRANDFATHERED_FLOOR_VERSION },
     dataset: { id, version, source_commit: COMMIT },
     reader: READER,
     process:
@@ -567,7 +573,16 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
  * writes it; null is a record that states none.
  */
 async function bidsJob(
-  over: { id?: string; sourceCommit?: string | null; stampDigest?: string } = {},
+  over: {
+    id?: string;
+    sourceCommit?: string | null;
+    stampDigest?: string;
+    /**
+     * Keep the registry's current version instead of pinning the grandfathered one: only for a case that reads the
+     * coverage card, which counts the registry's current version alone (a pinned run is never in it).
+     */
+    atRegistryVersion?: boolean;
+  } = {},
 ): Promise<Made> {
   const env = envOf();
   await seedPipelinesAccount(env, { reuse: true });
@@ -575,7 +590,11 @@ async function bidsJob(
   const id = over.id ?? (await dataset());
   const r = await dispatch(env, id);
   if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
+  if (over.atRegistryVersion !== true) await pinGrandfatheredFloor(env.DB, r.stampId);
   const record = recipeRecord({
+    ...(over.atRegistryVersion === true
+      ? {}
+      : { recipe: { id: "nemar-floor", version: GRANDFATHERED_FLOOR_VERSION } }),
     dataset: {
       id,
       version: r.version,
@@ -841,7 +860,7 @@ describe("a finished Zarr job becomes a stored derivative", () => {
         dataset: made.id,
         version: "v1.0.0",
         recipe: "nemar-floor",
-        recipe_version: FLOOR_TUPLE.version,
+        recipe_version: GRANDFATHERED_FLOOR_VERSION,
         engine: FLOOR_TUPLE.engine,
         input: "zarr",
         profile: "serving",
@@ -850,7 +869,7 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     );
     expect(description.GeneratedBy).toMatchObject({
       recipe: "nemar-floor",
-      recipe_version: FLOOR_TUPLE.version,
+      recipe_version: GRANDFATHERED_FLOOR_VERSION,
       image_digest: row.image_digest,
       job_id: made.jobId,
       process: { build: "nemar-process-test", image_tag: "test" },
@@ -872,7 +891,7 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     expect(description.Profile).toBe("serving");
     expect(description.Description).toBe(SERVING_PROFILE_SENTENCE);
     expect(description.Citation).toBe(
-      `Derived from ${made.id} version v1.0.0 (DOI 10.82901/nemar.${made.id}.v1.0.0) by NEMAR's nemar-floor ${FLOOR_TUPLE.version}.`,
+      `Derived from ${made.id} version v1.0.0 (DOI 10.82901/nemar.${made.id}.v1.0.0) by NEMAR's nemar-floor ${GRANDFATHERED_FLOOR_VERSION}.`,
     );
     expect(description.files).toHaveLength(5);
     // It never states an archived recording's rate.
@@ -1769,7 +1788,9 @@ describe("every keying check of the ADR, each failed alone", () => {
     expect(description.Profile).toBe("archive");
     expect(description.Description).toBeUndefined();
     expect(JSON.stringify(description)).not.toContain(SERVING_PROFILE_SENTENCE);
-    expect(description.Citation).toContain(`by NEMAR's nemar-floor ${FLOOR_TUPLE.version}.`);
+    expect(description.Citation).toContain(
+      `by NEMAR's nemar-floor ${GRANDFATHERED_FLOOR_VERSION}.`,
+    );
   });
 
   test("a row whose content_sha256 has 63 digits is undigestable, not stores_differ or digest_mismatch, and a keyable stamp after it is still stored (MUTATION: remove the catch that turns an inputDigestV2 throw into undigestable)", async () => {
@@ -2338,8 +2359,12 @@ describe("a run of a retired recipe version keyed after the registry moved on (n
     expect(row.recipe_version).toBe("1.0.0-b3");
     const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
     expect(floor.version).not.toBe("1.0.0-b3");
+    // b3's own map, which is not the current one since 1.0.0-b6 counts the Zarr input's signal step
     expect(JSON.parse(row.checkpoint_map as string)).toEqual(
-      floor.checkpoints.map((c) => ({ checkpoint: c.checkpoint, steps: [...c.steps] })),
+      (checkpointMapAt(floor, "1.0.0-b3") ?? []).map((c) => ({
+        checkpoint: c.checkpoint,
+        steps: [...c.steps],
+      })),
     );
     expect(row.quality_plugins).toBe("[]");
   });
@@ -3112,7 +3137,9 @@ describe("a derivative the store decided not to keep reads the same in the grid,
     const env = envOf();
     // Every recording passed, but the record states another commit than the dispatcher handed the run: the store
     // can never key it, whatever later passes find.
-    const made = await bidsJob({ sourceCommit: SOURCE });
+    // The coverage card counts the registry's current version: this run is of it (an archive run, copied from the
+    // results bucket, which no direct rule decides).
+    const made = await bidsJob({ sourceCommit: SOURCE, atRegistryVersion: true });
     const before = await views(env, made.id, made.stampId);
     expect([before.cell.mark, before.stored.mark]).toEqual(["pending", "pending"]);
     // Undecided, the run is complete by its last checkpoint: the store may still keep it.
@@ -3133,7 +3160,7 @@ describe("a derivative the store decided not to keep reads the same in the grid,
 
   test("a run whose derivative is stored stays complete, and its stored cell reads passed at once", async () => {
     const env = envOf();
-    const made = await bidsJob();
+    const made = await bidsJob({ atRegistryVersion: true });
     expect(await syncAll(env)).toMatchObject({ created: 1, stored: 1, errored: 0 });
     const after = await views(env, made.id, made.stampId);
     const kept = { passed: 2, failed: 0, skipped: 0, total: 2 };
@@ -3795,11 +3822,20 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
     );
     await syncAll(env);
     expect(await mapOf()).toBeNull();
-    // Of the version the registry holds: that version's map.
-    const floor = findRecipe("nemar-floor");
-    await sql(env, "UPDATE compute_derivatives SET recipe_version = ?1", floor?.version);
+    // Of the version the registry holds: that version's map (the row was made at the pinned 1.0.0-b5, whose map
+    // the row recorded; the current one counts the Zarr input's signal step too).
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    await sql(env, "UPDATE compute_derivatives SET recipe_version = ?1", floor.version);
     await syncAll(env);
-    expect(await mapOf()).toBe(registry);
+    expect(JSON.parse((await mapOf()) as string)).toEqual(
+      floor.checkpoints.map((c) => ({ checkpoint: c.checkpoint, steps: [...c.steps] })),
+    );
+    expect(JSON.parse(registry as string)).toEqual(
+      (checkpointMapAt(floor, GRANDFATHERED_FLOOR_VERSION) ?? []).map((c) => ({
+        checkpoint: c.checkpoint,
+        steps: [...c.steps],
+      })),
+    );
     // A recorded map is the row's own, never replaced.
     const own = JSON.stringify([{ checkpoint: "import", steps: ["load"] }]);
     await sql(env, "UPDATE compute_derivatives SET checkpoint_map = ?1", own);

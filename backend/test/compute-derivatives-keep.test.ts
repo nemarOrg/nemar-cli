@@ -58,7 +58,9 @@ import {
 import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
+  GRANDFATHERED_FLOOR_VERSION,
   fundPipelines,
+  pinGrandfatheredFloor,
   recipeRecord,
   seedEegDataset,
   seedPipelinesAccount,
@@ -73,6 +75,7 @@ import {
 import { MIGRATIONS_DIR } from "./helpers/miniflare-d1";
 import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
+import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
 // --- The world -------------------------------------------------------------------------------------------------
 
@@ -226,7 +229,7 @@ async function dataset(): Promise<string> {
   const env = stagingEnv();
   await seedEegDataset(env, id, { owner: await seedUser(env.DB, {}) });
   github.tag(id, "v1.0.0", COMMIT);
-  github.index(id, { source_commit: COMMIT, store_count: 3 });
+  github.index(id, sizedServingIndex(COMMIT));
   await env.DB.prepare(
     "UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3 WHERE dataset_id = ?2",
   )
@@ -265,7 +268,9 @@ async function zarrJob(id: string, rerun = false): Promise<number> {
     ...(rerun ? { rerun: true } : {}),
   });
   if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
+  await pinGrandfatheredFloor(env.DB, r.stampId, { rerun });
   const record = recipeRecord({
+    recipe: { id: "nemar-floor", version: GRANDFATHERED_FLOOR_VERSION },
     dataset: { id, version: r.version, source_commit: COMMIT },
     reader: READER,
     process: { build: "nemar-process-test", image_tag: "test" },

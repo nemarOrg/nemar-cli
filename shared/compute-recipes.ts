@@ -321,6 +321,15 @@ export const RECIPE_PRE_CHECKS = [
  */
 export const RECIPE_PLUGIN_STEPS = ["nemar-quality", "nemar-spectrum"] as const;
 
+/**
+ * Steps of a recipe's record on the Zarr input only, after its step order's: `signal`, nemar-floor's writer of a
+ * recording's derivative signal (ADR 0176), from `1.0.0-b6` on. Each counts at `quality`, after the floor's `qc`.
+ * nemar-process declares the same ids as `ZARR_STEPS` beside `STEP_ORDER` in the floor's `steps.py`; `STEP_ORDER`,
+ * which the floor on the archive input and nemar-ica share, does not list them, so neither the archive input's
+ * steps nor nemar-ica's map holds one. A recording that fails in `signal` names it in the recordings table.
+ */
+export const RECIPE_ZARR_STEPS = ["signal"] as const;
+
 const FLOOR_PREPROCESS_STEPS = Object.freeze([
   "flatline",
   "drift",
@@ -342,11 +351,21 @@ const checkpoint = (name: DeclarableCheckpoint, steps: readonly string[]): Recip
  */
 const RECIPE_ENGINE = "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7";
 
-/** nemar-floor's checkpoint map, declared once for its current version and the retired ones that share it. */
-const FLOOR_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
+/** nemar-floor's checkpoint map from 1.0.0-b3 to 1.0.0-b5, kept for those retired versions. */
+const FLOOR_CHECKPOINTS_TO_B5: readonly RecipeCheckpoint[] = Object.freeze([
   checkpoint("import", ["load", "signal_channels"]),
   checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
   checkpoint("quality", ["qc"]),
+]);
+
+/**
+ * nemar-floor's checkpoint map from 1.0.0-b6 on: the earlier map, with the Zarr input's own steps
+ * ({@link RECIPE_ZARR_STEPS}: `signal`, ADR 0176) counted at `quality` after `qc`.
+ */
+const FLOOR_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
+  checkpoint("import", ["load", "signal_channels"]),
+  checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
+  checkpoint("quality", ["qc", ...RECIPE_ZARR_STEPS]),
 ]);
 
 /** nemar-ica's checkpoint map, declared once for its current version and the retired ones that share it. */
@@ -383,6 +402,13 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
  * (nemarOrg/nemar-process#175); and `nemar-ica` scales each component to a mixing column of RMS 1 before
  * ICLabel (nemarOrg/nemar-process#177). The checkpoint maps do not change.
  *
+ * 1.0.0-b6, of both recipes, writes every runner fact of a job (thread counts and pins, GPU facts, widths) to the
+ * job's private runner file `desc-{label}_runner.json` and to no other product file, so nemar-ica's plan no longer
+ * states its thread count (nemarOrg/nemar-process#182); and `nemar-floor` on the Zarr input writes each recording's
+ * cleaned EEG as one `.bzx` in a last step `signal` (ADR 0176, nemarOrg/nemar-process#186), which its map counts at
+ * `quality` ({@link RECIPE_ZARR_STEPS}), and the floor declares `signals`. nemar-ica's map does not change, and
+ * each recipe's `1.0.0-b5` map is kept under `retired`.
+ *
  * THE VERSIONS AND THE ENGINE ARE COPIES. Their authoritative sources are in nemarOrg/nemar-process:
  * each recipe's `RECIPE_VERSION` in `recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py` (a
  * pre-release `1.0.0-b<N>` until that layer's first release, `docs/recipes.md`), and for the engine the
@@ -414,7 +440,7 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
 export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
   Object.freeze({
     name: "nemar-floor",
-    version: "1.0.0-b5",
+    version: "1.0.0-b6",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
@@ -436,12 +462,16 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     autoDispatch: true,
     eligibility: "eeg",
     checkpoints: FLOOR_CHECKPOINTS,
-    // 1.0.0-b3 and 1.0.0-b4 declared the same map, kept under `retired` (the mechanism of nemar-cli #2864): a b3
-    // or b4 run stamped or keyed after the move reads it.
+    // 1.0.0-b3 to 1.0.0-b5 declared the map without `signal`, kept under `retired` (the mechanism of nemar-cli
+    // #2864): a b3, b4 or b5 run stamped or keyed after the move reads it.
     retired: Object.freeze([
-      { version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS },
-      { version: "1.0.0-b4", checkpoints: FLOOR_CHECKPOINTS },
+      { version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
+      { version: "1.0.0-b4", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
+      { version: "1.0.0-b5", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
     ]),
+    // From 1.0.0-b6 on its Zarr jobs write derivative signals (ADR 0176), so a Zarr job's bound adds its stores'
+    // int16 level-0 bytes; the archive input writes none.
+    signals: true,
     // Six files per recording (record, channels, bad segments, sample mask, filters, qc) and four for the
     // dataset (table, record, dataQuality, decisions): the policy's 5,000 stops at about 830 recordings, and an
     // auto-dispatched dataset can hold more. 25,000 admits about 4,160.
@@ -452,7 +482,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     name: "nemar-ica",
     // From 1.0.0-b3 on it starts from the floor as it is (floor-then-ica, #2584): the floor's own values, run in the job
     // or replayed from the stored floor's decisions file (`--floor-decisions`), in place of legacy NEMAR's.
-    version: "1.0.0-b5",
+    version: "1.0.0-b6",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
@@ -498,11 +528,12 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // The floor steps it re-runs as preparation map as in the floor, except its re-run `qc` (ADR 0134); its
     // quality plugins follow the decomposition at `quality` (ADR 0137).
     checkpoints: ICA_CHECKPOINTS,
-    // 1.0.0-b3 and 1.0.0-b4 declared the same map, kept under `retired` (the mechanism of nemar-cli #2864): a b3
-    // or b4 run stamped or keyed after the move reads it.
+    // 1.0.0-b3 to 1.0.0-b5 declared the same map, kept under `retired` (the mechanism of nemar-cli #2864): a b3, b4
+    // or b5 run stamped or keyed after the move reads it.
     retired: Object.freeze([
       { version: "1.0.0-b3", checkpoints: ICA_CHECKPOINTS },
       { version: "1.0.0-b4", checkpoints: ICA_CHECKPOINTS },
+      { version: "1.0.0-b5", checkpoints: ICA_CHECKPOINTS },
     ]),
     // 17 files per recording with its views, the record included (the floor's five, the recipe's nine, the
     // two plugin views `_icclasses.json` and `_spectrum.tsv`, and the record; ADR 0137, nemar-process P7),
