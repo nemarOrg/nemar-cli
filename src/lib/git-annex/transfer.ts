@@ -9,6 +9,11 @@
 import { lstatSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "bun";
+import {
+  type S3CredentialSource,
+  isRefreshingCredentialSource,
+  resolveS3CredentialSource,
+} from "../aws-credential-source.js";
 import { displayName } from "../display-name.js";
 import { annexKeyDeclaredSize } from "../s3-server-copy.js";
 import { chunkAddTargets } from "./init.js";
@@ -1698,23 +1703,34 @@ export async function listAnnexedKeys(datasetPath: string): Promise<Map<string, 
  * at the remote is sent (see {@link runJsonCopy}). A caller that may have an object of the
  * wrong size under a pending key's name must pass it, or git-annex finds that object,
  * records it present and sends nothing.
+ *
+ * `credentials` is resolved again before each chunk's `git annex copy` starts (#3069). When it
+ * is a refreshing source (a function: the aws CLI's login session on an operator's machine),
+ * chunks are also bounded by content bytes ({@link COPY_CHUNK_MAX_CONTENT_BYTES}), so no one
+ * process signs with a session for longer than a chunk takes.
  */
 export async function copyPathsToAnnexRemote(
   datasetPath: string,
   remoteName: string,
   paths: string[],
   jobs = 4,
-  credentials?: S3Credentials,
-  options: { fast?: boolean } = {},
+  credentials?: S3CredentialSource,
+  options: {
+    fast?: boolean;
+    /** The content-byte bound of a chunk under a refreshing source; a test lowers it. */
+    maxChunkBytes?: number;
+  } = {},
 ): Promise<CopyOutcome> {
   if (paths.length === 0) {
     return { success: true, filesCopied: 0, filesSent: 0, sentPaths: [], output: "understood" };
   }
   // As in copyToAnnexRemote (#2675).
-  const env = awsCredentialEnv(credentials);
   const vouched = await vouchForExpectedRemotes(
     datasetPath,
-    await expectedForCopy(datasetPath, env),
+    await expectedForCopy(
+      datasetPath,
+      awsCredentialEnv(await resolveS3CredentialSource(credentials)),
+    ),
   );
   const outcome = await copyPathsInChunks();
   return explainUnverified(outcome, remoteName, vouched.skipped);
@@ -1732,7 +1748,17 @@ export async function copyPathsToAnnexRemote(
           ? "partial"
           : "understood";
     try {
-      for (const chunk of chunkAddTargets(paths)) {
+      const chunks = isRefreshingCredentialSource(credentials)
+        ? chunkAddTargets(paths).flatMap((argvChunk) =>
+            chunkPathsByContentBytes(
+              argvChunk.map((path) => ({ path, bytes: contentBytes(datasetPath, path) })),
+              options.maxChunkBytes,
+            ),
+          )
+        : chunkAddTargets(paths);
+      for (const chunk of chunks) {
+        // Resolved per chunk: a refreshing source hands out the session valid now (#3069).
+        const env = awsCredentialEnv(await resolveS3CredentialSource(credentials));
         const run = await runJsonCopy(
           datasetPath,
           remoteName,
@@ -1769,5 +1795,44 @@ export async function copyPathsToAnnexRemote(
         output,
       };
     }
+  }
+}
+
+/** Most annexed content one `git annex copy` moves when its credentials refresh (#3069). */
+export const COPY_CHUNK_MAX_CONTENT_BYTES = 2 * 1024 ** 3;
+
+/**
+ * Split `items`, in order, into runs whose content totals at most `maxBytes`. A single item larger
+ * than `maxBytes` is a chunk of its own; no chunk is empty. Pure, exported for its unit test.
+ */
+export function chunkPathsByContentBytes(
+  items: readonly { path: string; bytes: number }[],
+  maxBytes = COPY_CHUNK_MAX_CONTENT_BYTES,
+): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let currentBytes = 0;
+  for (const { path, bytes } of items) {
+    if (current.length > 0 && currentBytes + bytes > maxBytes) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(path);
+    currentBytes += bytes;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+/**
+ * The size of the content a working-tree path holds here (the annex object its symlink resolves
+ * to), or 0 when it cannot be read: a path whose content is absent sends nothing.
+ */
+function contentBytes(datasetPath: string, path: string): number {
+  try {
+    return statSync(join(datasetPath, path)).size;
+  } catch {
+    return 0;
   }
 }
