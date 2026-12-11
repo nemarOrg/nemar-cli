@@ -884,6 +884,44 @@ describe("the queue and the dry run read the input", () => {
     expect((await stampsOf(w.d1, id)).map((s) => s.input).sort()).toEqual(["bids", "zarr"]);
   });
 
+  test("with signals declared, the daily queue spends nothing on an unsized index: it reads bids, which writes no signals, so the dataset is dispatched and no index_unsized stamp is written, nor is the dataset after it held up; a Zarr queue of a signal recipe is refused (card SIG1c; MUTATION: size the bids input)", async () => {
+    const [w] = worlds() as [World];
+    await ready(w);
+    const env = w.env();
+    const signalSeam = globalThis as { NEMAR_SIGNAL_RECIPES?: unknown };
+    const unsized = await dataset(w);
+    const sized = await dataset(w);
+    github.index(unsized, {
+      source_commit: COMMIT,
+      store_count: 1,
+      stores: [
+        {
+          path: "sub-0/eeg/sub-0_task-rest_eeg.set",
+          zarr: "sub-0/eeg/sub-0_task-rest_eeg.zarr",
+          groups: [{ name: "eeg", modality: "EEG", rate: 250, n_channels: 32, n_samples: null }],
+        },
+      ],
+    });
+    signalSeam.NEMAR_SIGNAL_RECIPES = ["nemar-floor"];
+    try {
+      expect(await candidates(env)).toEqual(expect.arrayContaining([unsized, sized]));
+      await expect(candidates(env, "zarr")).rejects.toThrow(/not queued over the Zarr input/);
+      const run = await dispatchEligible(env, { recipe: "nemar-floor", limit: 50, actor: ADMIN });
+      for (const id of [unsized, sized]) {
+        expect(run.results.filter((r) => r.datasetId === id).map((r) => r.ok)).toEqual([true]);
+      }
+      expect(run.results.some((r) => !r.ok && r.code === "index_unsized")).toBe(false);
+    } finally {
+      signalSeam.NEMAR_SIGNAL_RECIPES = undefined;
+    }
+    for (const id of [unsized, sized]) {
+      expect((await stampsOf(w.d1, id)).map((s) => [s.input, s.state, s.refusal_code])).toEqual([
+        ["bids", "dispatched", null],
+      ]);
+    }
+    expect(await count(w.d1, "compute_pipeline_stamps", "refusal_code = 'index_unsized'")).toBe(0);
+  });
+
   test("a dry run is blocked only by a live stamp of its own input (MUTATION: drop input from the live-stamp read)", async () => {
     const [w] = worlds() as [World];
     await ready(w);

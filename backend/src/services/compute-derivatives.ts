@@ -84,6 +84,7 @@ import {
   type RecipeInput,
   findRecipe,
   inputBlockWithStores,
+  isSignalFile,
   recipeCheckpointMap,
   recipeImageDigestArg,
   recipeKeysServingIndex,
@@ -2036,6 +2037,8 @@ async function failDirectRow(
  * product files at their sizes; then each file, in manifest order from `copied`, has its size and SHA-256 checked,
  * one object unit of the budget each and at most `Budgets.hashBytes` a pass: a public file uploaded with a signed
  * checksum by a HEAD in checksum mode, any other file read and hashed (streamed from S3, read in ranges from R2).
+ * A derivative signal (`.bzx`) is verified by that HEAD alone, whatever its size, and never read: a HEAD that names
+ * no digest fails the row, and its bytes never count against `Budgets.hashBytes` (ADR 0176 decision 8).
  * For a `checked` rule each public `.json` and `.tsv` file is read once, in that same step: its bytes are hashed
  * and checked for a runner fact (`runnerFactProblems`), so the check is bounded by the same budget. When every file
  * holds, the full `derivative.json` goes to the records prefix and the public one to the folder, and the row is
@@ -2105,12 +2108,29 @@ async function storeDirectRow(
   let hashed = 0;
   while (copied < files.length && budgets.copies.left > 0) {
     const file = files[copied] as ProductFile;
+    // A derivative signal is verified by one HEAD and never read (ADR 0176 decision 8): no byte of it counts against
+    // the pass's read budget, whatever its size.
+    const signal = isSignalFile(file.path);
     // A file over the pass's read budget is hashed alone, in a pass of its own.
-    if (hashed > 0 && hashed + file.size > budgets.hashBytes) break;
+    if (!signal && hashed > 0 && hashed + file.size > budgets.hashBytes) break;
     const ref = derivativeFileRef(row, file.path, isPrivate);
     let found: { size: number; sha256: string } | null = null;
     let problems = 0;
-    if (ref.store === "public" && checked && isCheckedText(file.path)) {
+    if (signal) {
+      // Uploaded only with a signed checksum (the outputs route sends no other `.bzx` direct): S3 answers the digest
+      // it verified. A signal it answers none for, or one outside the public store, is never read back to make up
+      // for it: the row fails.
+      if (ref.store !== "public") return failDirectRow(db, row, "upload_mismatch", counts);
+      const head = await headPublicChecksum(stores.env, ref.key);
+      if (head.kind === "later") {
+        counts.later++;
+        return;
+      }
+      if (head.kind === "absent" || head.sha256 === null) {
+        return failDirectRow(db, row, "upload_mismatch", counts);
+      }
+      found = { size: head.size, sha256: head.sha256 };
+    } else if (ref.store === "public" && checked && isCheckedText(file.path)) {
       // Read once: these bytes are hashed and checked for a runner fact (decision 21 bounds them at 64 MiB).
       const read = await readStoreObject(stores.env, ref, DIRECT_CHECK_MAX_BYTES);
       if (read.kind === "later") {
@@ -2143,7 +2163,7 @@ async function storeDirectRow(
       found = read;
     }
     budgets.copies.left--;
-    hashed += file.size;
+    if (!signal) hashed += file.size;
     if (found.size !== file.size || found.sha256 !== file.sha256) {
       return failDirectRow(db, row, "upload_mismatch", counts);
     }
