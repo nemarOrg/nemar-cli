@@ -61,6 +61,11 @@ let seen: string[] = [];
 let lastSyncBody: unknown = null;
 /** What the Worker's environment is for a request: the store bound, unless a test says. */
 let workerEnv: Partial<Bindings> = {};
+/**
+ * A Worker from before card D4: its sync answer carries no orphan count. The real answer with those keys taken out,
+ * as that Worker sent it.
+ */
+let workerBeforeOrphans = false;
 
 const server = Bun.serve({
   port: 0,
@@ -71,7 +76,7 @@ const server = Bun.serve({
     if (url.pathname.endsWith("/derivatives/sync")) {
       lastSyncBody = JSON.parse((await req.clone().text()) || "{}");
     }
-    return handle(
+    const res = await handle(
       req,
       fx.env({
         ENVIRONMENT: "development",
@@ -80,6 +85,10 @@ const server = Bun.serve({
         ...workerEnv,
       }),
     );
+    if (!workerBeforeOrphans || !url.pathname.endsWith("/derivatives/sync")) return res;
+    const body = (await res.json()) as Record<string, unknown>;
+    for (const key of Object.keys(body)) if (key.startsWith("orphans_")) delete body[key];
+    return Response.json(body, { status: res.status });
   },
 });
 const API = `http://127.0.0.1:${server.port}`;
@@ -147,6 +156,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   seen = [];
   workerEnv = {};
+  workerBeforeOrphans = false;
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-derivatives-cli-"));
 }, COMPUTE_RESET_BUDGET_MS);
 
@@ -502,7 +512,7 @@ describe("sync", () => {
     expect(JSON.parse(json.stdout)).toMatchObject({ ok: true, examined: 0, copied: 0 });
     // The direct store's counts (card D2) are printed too, and the orphan sweep's (card D4).
     expect(r.stdout).toContain("direct: verified 0, awaiting addresses 0");
-    expect(r.stdout).toContain("orphans: deleted 0, waiting 0, undecided 0");
+    expect(r.stdout).toContain("orphans: deleted 0, waiting 0, overdue 0, undecided 0");
   });
 
   test("it prints how many orphaned folders wait and how many products are undecided (card D4; MUTATION: drop the orphans line)", async () => {
@@ -536,13 +546,29 @@ describe("sync", () => {
     }
     const r = await runCli("admin", ["sync"]);
     expect(r.exitCode).toBe(0);
-    expect(r.stdout).toContain("orphans: deleted 0, waiting 1, undecided 1");
+    expect(r.stdout).toContain("orphans: deleted 0, waiting 1, overdue 1, undecided 1");
     const json = await runCli("admin", ["sync", "--json"]);
     expect(JSON.parse(json.stdout)).toMatchObject({
       orphans_deleted: 0,
       orphans_waiting: 1,
+      orphans_overdue: 1,
       orphans_undecided: 1,
     });
+    const help = await runCli("admin", ["sync", "--help-all"]);
+    expect(help.stdout.replace(/\s+/g, " ")).toContain("the whole backlog of decided folders");
+    expect(help.stdout.replace(/\s+/g, " ")).toContain(
+      "Expiry, cleanup and the orphan sweep stay global.",
+    );
+  });
+
+  test("a Worker from before the orphan sweep sends no orphan count, and no orphans line is printed (MUTATION: print the line whatever the answer)", async () => {
+    workerBeforeOrphans = true;
+    const r = await runCli("admin", ["sync"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("examined 0: created 0");
+    expect(r.stdout).not.toContain("orphans:");
+    const json = await runCli("admin", ["sync", "--json"]);
+    expect(Object.keys(JSON.parse(json.stdout)).some((k) => k.startsWith("orphans_"))).toBe(false);
   });
 
   test("--dataset is repeatable and is sent as the body's datasets, each once (card D2 decision 12)", async () => {

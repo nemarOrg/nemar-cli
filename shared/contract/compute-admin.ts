@@ -1662,8 +1662,10 @@ export const DerivativeSyncResponseSchema = z
     verified: z.number().optional(),
     /** Orphaned folders swept this pass (card D4); absent from an older Worker. */
     orphans_deleted: z.number().optional(),
-    /** Orphaned folders decided and not yet swept (card D4); absent from an older Worker. */
+    /** Orphaned folders decided and not yet swept, the whole backlog (card D4); absent from an older Worker. */
     orphans_waiting: z.number().optional(),
+    /** Of those, the folders whose job ended 7 days ago or more that a pass has not finished (card D4). */
+    orphans_overdue: z.number().optional(),
     /** Finished products ended 7 days ago that no sync has decided, never deleted (card D4). */
     orphans_undecided: z.number().optional(),
   })

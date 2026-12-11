@@ -481,6 +481,7 @@ const VALID: Record<string, unknown> = {
     verified: 41,
     orphans_deleted: 1,
     orphans_waiting: 2,
+    orphans_overdue: 1,
     orphans_undecided: 1,
   },
   ComputePolicyResponseSchema: {
