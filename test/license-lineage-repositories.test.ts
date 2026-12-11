@@ -673,3 +673,86 @@ describe("an OSF project whose license is Other", () => {
     }
   });
 });
+
+describe("Figshare collection pagination (#2880) and DataCite rightsList fallback (#2949)", () => {
+  test("figshare collection with >10 items resolves via paginated articles endpoint (#2880)", async () => {
+    const collectionDoi = "10.6084/m9.figshare.c.8887521";
+    const members = Array.from({ length: 12 }, (_, idx) => ({ id: 900100 + idx }));
+    standIn.override(`datacite /dois/${collectionDoi}`, {
+      status: 200,
+      body: JSON.stringify({
+        data: {
+          attributes: {
+            types: { resourceTypeGeneral: "Collection" },
+            titles: [{ title: "12-item Figshare collection" }],
+            creators: [{ name: "Test Author" }],
+            publisher: "figshare",
+            rightsList: [],
+          },
+        },
+      }),
+    });
+    standIn.override("figshare /v2/collections/8887521/articles", {
+      status: 200,
+      body: JSON.stringify(members),
+    });
+    for (const m of members) {
+      standIn.override(`figshare /v2/articles/${m.id}`, {
+        status: 200,
+        body: JSON.stringify({
+          id: m.id,
+          defined_type_name: "dataset",
+          license: { name: "CC BY 4.0", url: "https://creativecommons.org/licenses/by/4.0/" },
+        }),
+      });
+    }
+    const r = await run(inputs("CC-BY-4.0", [{ DOI: collectionDoi }]));
+    expect(r.outcome).toBe("compatible_attribution");
+    expect(r.sources[0]).toMatchObject({
+      id: collectionDoi,
+      resolver: "figshare",
+      license: "cc-by",
+      status: "resolved",
+    });
+  });
+
+  test("single figshare article with omitted v2 license falls back to DataCite rightsList (#2949)", async () => {
+    const versionedDoi = "10.25452/figshare.plus.28309158.v1";
+    standIn.override("figshare /v2/articles/28309158", {
+      status: 200,
+      body: JSON.stringify({
+        id: 28309158,
+        doi: versionedDoi,
+        defined_type_name: "dataset",
+        title: "Figshare+ dataset without v2 license",
+        authors: [{ full_name: "Test Author" }],
+        license: null,
+      }),
+    });
+    standIn.override(`datacite /dois/${versionedDoi}`, {
+      status: 200,
+      body: JSON.stringify({
+        data: {
+          attributes: {
+            types: { resourceTypeGeneral: "Dataset" },
+            rightsList: [
+              {
+                rightsIdentifier: "CC-BY-4.0",
+                rightsIdentifierScheme: "SPDX",
+                rightsUri: "https://creativecommons.org/licenses/by/4.0/legalcode",
+              },
+            ],
+          },
+        },
+      }),
+    });
+    const r = await run(inputs("CC-BY-4.0", [{ URL: "https://figshare.com/articles/dataset/test/28309158" }]));
+    expect(r.outcome).toBe("compatible_attribution");
+    expect(r.sources[0]).toMatchObject({
+      id: versionedDoi,
+      resolver: "figshare",
+      license: "cc-by",
+      status: "resolved",
+    });
+  });
+});

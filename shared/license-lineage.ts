@@ -2134,13 +2134,16 @@ function unknownLicense(
   };
 }
 
+const FIGSHARE_COLLECTION_PAGE_SIZE = 100;
+const MAX_FIGSHARE_COLLECTION_PAGES = 20;
+
 /**
  * A DataCite `Collection` (ADR 0139 decision 7, amendment of 2026-11-27): a collection's own rights
  * are not its members' (`10.6084/m9.figshare.c.6979581.v1` declares CC BY 4.0 on DataCite while
  * its one member is CC0), so they are never used. A figshare collection is judged by its members'
- * licenses, read from figshare's API, the most restrictive winning; a collection with no member,
- * more than {@link MAX_COLLECTION_MEMBERS}, or a member whose license cannot be read is
- * `unresolved`. Any other collection is `unresolved`: an administrator decides.
+ * licenses, read from figshare's API (paginated), the most restrictive winning; a collection with
+ * no member or a member whose license cannot be read is `unresolved`. Any other collection is
+ * `unresolved`: an administrator decides.
  */
 async function resolveCollection(
   doi: string,
@@ -2158,21 +2161,28 @@ async function resolveCollection(
       evidence_url: dcUrl,
     });
   }
-  const listUrl = `${o.bases.figshare}/v2/collections/${fs[1]}/articles?page_size=${MAX_COLLECTION_MEMBERS + 1}`;
+  const baseUrl = `${o.bases.figshare}/v2/collections/${fs[1]}/articles`;
   const base = {
     id: doi,
     resolver: "figshare" as const,
     resource_type: "Collection",
     ...described,
-    evidence_url: listUrl,
+    evidence_url: `${baseUrl}?page_size=${FIGSHARE_COLLECTION_PAGE_SIZE}&page=1`,
   };
-  const list = await o.get(listUrl);
-  if (list.kind === "failed") return failedRecord(doi, list.status, listUrl);
-  if (list.kind === "absent") return failedRecord(doi, "not_found", listUrl);
-  if (!Array.isArray(list.body)) return failedRecord(doi, "unparseable", listUrl);
-  const ids = list.body.map((m) => (isRecord(m) && Number.isInteger(m.id) ? Number(m.id) : null));
-  if (ids.length === 0 || ids.length > MAX_COLLECTION_MEMBERS) return unknownLicense(base);
-  if (ids.some((id) => id === null)) return failedRecord(doi, "unparseable", listUrl);
+  const ids: number[] = [];
+  for (let page = 1; page <= MAX_FIGSHARE_COLLECTION_PAGES; page++) {
+    const listUrl = `${baseUrl}?page_size=${FIGSHARE_COLLECTION_PAGE_SIZE}&page=${page}`;
+    const list = await o.get(listUrl);
+    if (list.kind === "failed") return failedRecord(doi, list.status, listUrl);
+    if (list.kind === "absent") return failedRecord(doi, "not_found", listUrl);
+    if (!Array.isArray(list.body)) return failedRecord(doi, "unparseable", listUrl);
+    for (const m of list.body) {
+      if (!isRecord(m) || !Number.isInteger(m.id)) return failedRecord(doi, "unparseable", listUrl);
+      ids.push(Number(m.id));
+    }
+    if (list.body.length < FIGSHARE_COLLECTION_PAGE_SIZE) break;
+  }
+  if (ids.length === 0) return unknownLicense(base);
   const values: NormalizedLicenseValue[] = [];
   const raws: string[] = [];
   const entries: Array<DeclaredLicense | null> = [];
@@ -2358,7 +2368,30 @@ async function resolveFigshareArticle(
     (t): t is string => typeof t === "string" && t.trim() !== "",
   );
   if (texts.length === 0) {
-    return dataLike ? unknownLicense(described) : withLicense(described, [], [], false, []);
+    if (!dataLike) return withLicense(described, [], [], false, []);
+    // Some institutional Figshare v2 article responses omit `license` even when DataCite
+    // `rightsList` on the versioned DOI declares an open license (#2949).
+    if (doi !== fallbackId) {
+      const dcUrl = `${o.bases.datacite}/dois/${encodeURIComponent(doi)}`;
+      const dcGot = await o.get(dcUrl);
+      if (dcGot.kind === "ok" && isRecord(dcGot.body)) {
+        const dcData = isRecord(dcGot.body.data) ? dcGot.body.data : null;
+        const dcAttr = dcData && isRecord(dcData.attributes) ? dcData.attributes : null;
+        if (dcAttr) {
+          const dcLic = dataciteLicenses(dcAttr.rightsList);
+          if (dcLic.values.length > 0) {
+            return withLicense(
+              { ...described, evidence_url: dcUrl },
+              dcLic.values,
+              dcLic.raws,
+              dataLike,
+              dcLic.declared,
+            );
+          }
+        }
+      }
+    }
+    return unknownLicense(described);
   }
   let value = normalizeLicense(texts[0]);
   for (const t of texts.slice(1)) {
