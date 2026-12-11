@@ -547,7 +547,9 @@ export function structuralSummary(dir: string, tree: Tree): StructuralSummary {
   // the rest by the screen's own coverage rule. Unknown names fold into `.other`.
   for (const path of rawPaths) {
     const match = readerMatch(path);
-    if (match) add(REVIEW_FORMATS.has(match.extension) ? match.extension : ".other", 1);
+    if (match && match.extension === match.reader.extensions[0]) {
+      add(REVIEW_FORMATS.has(match.extension) ? match.extension : ".other", 1);
+    }
   }
   for (const [format, n] of Object.entries(formatCoverage(rawPaths).unscreened)) {
     add(REVIEW_FORMATS.has(format) ? format : ".other", n);
