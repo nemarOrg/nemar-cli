@@ -18,6 +18,8 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { AwsClient } from "aws4fetch";
 import { Miniflare } from "miniflare";
 import { findRecipe, recipeRequiredOutputs } from "../../shared/compute-recipes";
@@ -988,7 +990,7 @@ describe("review round 1 (card D4)", () => {
     expect(await sweptAt(job)).not.toBeNull();
   }, 60_000);
 
-  test("once declared.json has left the results bucket, the hold stamp's claimed version names the signed folder, which is swept (round 2; MUTATION: drop the claimed version's folder)", async () => {
+  test("regression (round 2): once declared.json has left the results bucket, the hold stamp's claimed version names the signed folder, which is swept, never only the rewritten stamp's empty one (MUTATION: drop the claimed version's folder)", async () => {
     const env = envOf();
     const job = await rewrittenJob(env, true);
     const held = await env.DB.prepare(
@@ -1006,20 +1008,18 @@ describe("review round 1 (card D4)", () => {
     expect(await sweptAt(job)).not.toBeNull();
   }, 60_000);
 
-  test("with no declaration and no hold stamp, a succeeded stamp's signed folder cannot be confirmed: never marked, counted overdue (round 2; MUTATION: fall back to the stamp's folder)", async () => {
+  test("with no declaration and no hold stamp, the stamp's own columns name the signed folder: it is swept and marked (the lead's ruling, round 2; MUTATION: skip the stamp's own folder)", async () => {
     const env = envOf();
-    const job = await rewrittenJob(env, false);
+    // No rewrite, so no hold: the stamp's columns are the claim's. Its row fails upload_mismatch.
+    const job = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
     await fx.harness.results.delete(declaredKey(job.jobId));
-    const before = versionsOf(job);
-    expect(before.length).toBeGreaterThan(0);
-    let r: Counts = { status: 0 };
-    const lines = await logged(async () => {
-      r = await sync(env);
-    });
-    expect(lines).toContain(`[compute-derivatives] orphan_unnamed stamp=${job.stampId}`);
-    expect([r.errored, ...orphans(r)]).toEqual([1, 0, 1, 1, 0]);
-    expect(await sweptAt(job)).toBeNull();
-    expect(versionsOf(job)).toEqual(before);
+    expect(versionsOf(job).length).toBeGreaterThan(0);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
   }, 60_000);
 
   for (const variant of ["a relocation lease", "a copying row"] as const) {
@@ -1144,6 +1144,107 @@ describe("review round 1 (card D4)", () => {
     const next = await sync(env);
     expect(next.orphans_deleted).toBe(1);
   }, 60_000);
+});
+
+describe("a stamp's folder fields are rewritten by one statement only (the lead's ruling, round 2)", () => {
+  /** The folder fields of a stamp: what its folder is named from. */
+  const FOLDER_FIELDS = ["dataset_id", "version", "recipe", "recipe_version", "input", "job_id"];
+  /**
+   * The writes allowed after a stamp's addresses are signed: `SUCCEED_STAMP_SQL`'s `recipe_version` (the hold is
+   * written just before it, checked below) and `LINK_STAMP_SQL`'s `job_id` while it is NULL. A migration that ran
+   * before any product was signed direct (0196) writes no live stamp's folder: 0141 set the input of a retired recipe.
+   */
+  const ALLOWED: Record<string, string[]> = {
+    SUCCEED_STAMP_SQL: ["recipe_version"],
+    LINK_STAMP_SQL: ["job_id"],
+    "0141_compute_pipeline_stamps_input.sql": ["input"],
+  };
+  const SRC = join(import.meta.dir, "..", "src");
+
+  /** Every `.ts` and `.sql` file under backend/src, with its text. */
+  function sources(): Array<{ file: string; text: string }> {
+    const out: Array<{ file: string; text: string }> = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (/\.(ts|sql)$/.test(entry.name))
+          out.push({ file: path, text: readFileSync(path, "utf8") });
+      }
+    };
+    walk(SRC);
+    return out;
+  }
+
+  /**
+   * Every statement that writes `compute_pipeline_stamps` (an UPDATE, or an upsert's DO UPDATE): its name (the
+   * constant or function it is declared in, or the migration's file), and the columns its SET clause assigns.
+   */
+  function stampWrites(files: Array<{ file: string; text: string }>) {
+    const writes: Array<{ name: string; file: string; assigned: string[]; text: string }> = [];
+    for (const { file, text } of files) {
+      const re =
+        /UPDATE\s+compute_pipeline_stamps\b|INSERT\s+(?:OR\s+\w+\s+)?INTO\s+compute_pipeline_stamps\b/g;
+      for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+        const rest = text.slice(m.index);
+        const stop = rest.search(/[`;]/);
+        const statement = stop < 0 ? rest : rest.slice(0, stop);
+        const set = /\bSET\b([\s\S]*?)(?:\bWHERE\b|\bFROM\b|$)/.exec(
+          m[0].startsWith("INSERT")
+            ? (/\bDO\s+UPDATE\b([\s\S]*)/.exec(statement)?.[1] ?? "")
+            : statement,
+        );
+        if (set === null) continue;
+        // Only top-level assignments: `column =` at the clause's start or after a comma.
+        const assigned = [...(set[1] as string).matchAll(/(?:^|,)\s*([a-z_]+)\s*=/g)].map(
+          (a) => a[1] as string,
+        );
+        const before = text.slice(0, m.index);
+        const declared = [...before.matchAll(/(?:const|function)\s+([A-Za-z0-9_]+)/g)].at(-1)?.[1];
+        const name = file.endsWith(".sql") ? (file.split("/").at(-1) as string) : (declared ?? "?");
+        writes.push({ name, file, assigned, text: statement });
+      }
+    }
+    return writes;
+  }
+
+  test("no statement in backend/src writes a folder field but SUCCEED_STAMP_SQL's recipe_version and LINK_STAMP_SQL's job_id while NULL (MUTATION: add an UPDATE of recipe_version)", () => {
+    const writes = stampWrites(sources());
+    // The scan sees the statements it must: it is not vacuous.
+    expect(writes.map((w) => w.name)).toEqual(
+      expect.arrayContaining(["SUCCEED_STAMP_SQL", "LINK_STAMP_SQL", "ORPHAN_MARK_SWEPT_SQL"]),
+    );
+    const offenders = writes
+      .map((w) => ({
+        name: w.name,
+        fields: w.assigned.filter(
+          (c) => FOLDER_FIELDS.includes(c) && !(ALLOWED[w.name] ?? []).includes(c),
+        ),
+      }))
+      .filter((w) => w.fields.length > 0);
+    expect(offenders).toEqual([]);
+    const link = writes.find((w) => w.name === "LINK_STAMP_SQL");
+    expect(link?.text).toMatch(/\bjob_id\s+IS\s+NULL\b/);
+  });
+
+  test("SUCCEED_STAMP_SQL runs only in a function that writes HOLD_TUPLE_SQL before it (MUTATION: move the hold after the rewrite)", () => {
+    const uses: string[] = [];
+    for (const { file, text } of sources()) {
+      const re = /\.prepare\(\s*SUCCEED_STAMP_SQL\s*\)/g;
+      for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+        const before = text.slice(0, m.index);
+        const fnStart = Math.max(
+          ...[...before.matchAll(/(?:^|\n)(?:export\s+)?(?:async\s+)?function\s/g)].map(
+            (f) => f.index,
+          ),
+        );
+        const inFunction = before.slice(fnStart);
+        uses.push(file);
+        expect([file, /\.prepare\(\s*HOLD_TUPLE_SQL\s*\)/.test(inFunction)]).toEqual([file, true]);
+      }
+    }
+    expect(uses).toHaveLength(1);
+  });
 });
 
 describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {

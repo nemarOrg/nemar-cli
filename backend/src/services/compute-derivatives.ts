@@ -4074,7 +4074,7 @@ const ORPHAN_CLAIMED_VERSION_SQL = `(SELECT h.recipe_version FROM compute_pipeli
  * `?1` the most.
  */
 export const ORPHAN_CANDIDATES_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.input, s.job_id,
-       s.state, ${ORPHAN_CLAIMED_VERSION_SQL} AS claimed_recipe_version
+       ${ORPHAN_CLAIMED_VERSION_SQL} AS claimed_recipe_version
   FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
  WHERE ${ORPHAN_DELETABLE_SQL}
  ORDER BY COALESCE(${ORPHAN_LAST_FAILURE_SQL}, 0) ASC, julianday(j.ended_at) ASC, s.id ASC LIMIT ?1`;
@@ -4126,8 +4126,6 @@ interface OrphanStamp {
   recipe_version: string;
   input: string;
   job_id: string;
-  /** The stamp's state: a `succeeded` one may have had its `recipe_version` rewritten. */
-  state: string;
   /** The version its job claimed, from a hold stamp (`ORPHAN_CLAIMED_VERSION_SQL`); null when there is none. */
   claimed_recipe_version: string | null;
 }
@@ -4174,11 +4172,13 @@ function folderOfStamp(stamp: OrphanStamp, recipeVersion: string): OrphanFolder 
  *    the stamp's job id;
  *  - the folder its claimed version names, when a hold stamp records that its success rewrote `recipe_version`
  *    (review round 2): this names the signed folder after `declared.json` has left the results bucket;
- *  - the folder its own columns name.
- * When the declaration is gone and the stamp succeeded with no hold stamp, the signed folder cannot be confirmed
- * (review round 2's conservative rule): it throws `OrphanUnnamedError` and the stamp is never marked, so it stays
- * overdue for an administrator. A folder that cannot be named throws `OrphanUnnamedError`; a declaration that cannot
- * be read throws.
+ *  - the folder its own columns name, always.
+ * After its addresses are signed, a stamp's folder fields (its dataset, version, recipe, recipe version, input and
+ * job) are rewritten by one statement only, `SUCCEED_STAMP_SQL`'s `recipe_version`, and the stamp sync writes the hold
+ * (`HOLD_TUPLE_SQL`) just before it (the lead's ruling of review round 2, held by a source scan in
+ * `compute-derivative-orphans.test.ts`): so with no hold, the stamp's own columns are the claim's and name the signed
+ * folder. A stamp none of whose folders can be named throws `OrphanUnnamedError` (`orphan_unnamed`); a declaration
+ * that cannot be read throws.
  */
 async function orphanTargets(stores: Stores, stamp: OrphanStamp): Promise<OrphanFolder[]> {
   const declared = await readJobProduct(stores.env, stamp.job_id);
@@ -4201,13 +4201,7 @@ async function orphanTargets(stores: Stores, stamp: OrphanStamp): Promise<Orphan
     add({ public: declared.product_location, records: declared.product_records });
   }
   if (stamp.claimed_recipe_version !== null) {
-    const claimed = folderOfStamp(stamp, stamp.claimed_recipe_version);
-    if (claimed === null && declared === null) {
-      throw new OrphanUnnamedError("the claimed version names no folder");
-    }
-    add(claimed);
-  } else if (declared === null && stamp.state === "succeeded") {
-    throw new OrphanUnnamedError("the signed folder cannot be confirmed");
+    add(folderOfStamp(stamp, stamp.claimed_recipe_version));
   }
   const own = folderOfStamp(stamp, stamp.recipe_version);
   if (own === null && folders.length === 0)
