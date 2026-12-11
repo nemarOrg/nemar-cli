@@ -913,6 +913,7 @@
     "test/decision-card-confirm.unit.test.ts": 99,
     "test/decision-card-display.unit.test.ts": 26,
     "test/decision-card.unit.test.ts": 46,
+    "test/derivatives-command.test.ts": 5240,
     "test/device-login.unit.test.ts": 1051,
     "test/dispatch-chunk.unit.test.ts": 381,
     "test/docs-anchors.unit.test.ts": 130,
