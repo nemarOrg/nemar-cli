@@ -2595,6 +2595,12 @@ export async function deleteObjects(
  * left. It is required, so no caller deletes a published folder by default. A `keep` entry that is not one of this dataset's
  * derivative folders is refused, so it can never spare anything else.
  *
+ * A delete here is plain, so in the versioned `nemar` bucket it leaves each object's versions behind a delete marker.
+ * Under `{id}/nemar-derivatives/` that is deliberate: the delete makes the current objects unreadable at once, before
+ * a deletion drops the dataset's carve-out, and the purge a deletion records (`purgeDeletedDatasets` in
+ * compute-derivatives.ts, card D8) then deletes every version and delete marker there by version id, sparing the
+ * same folders. The rest of `{id}/` keeps its noncurrent versions.
+ *
  * Validates the dataset ID before proceeding to prevent accidental deletion
  * of unrelated S3 paths.
  */
@@ -2964,6 +2970,58 @@ export async function listDerivativeVersions(
     }
   }
   return { versions, truncated: xml.includes("<IsTruncated>true</IsTruncated>") };
+}
+
+/** One page of the folders under a dataset's derivative prefix (`listDerivativeFolders`). */
+export interface DerivativeFolderPage {
+  /** The derivative folders of the page (`{dataset}/nemar-derivatives/{folder}/`), each one `isDerivativePrefix` accepts. */
+  folders: string[];
+  /** Entries of the page that are not such a folder: a key straight under the prefix, or a folder of another shape. */
+  strays: number;
+  truncated: boolean;
+  /** Where the next page starts (`key-marker`), when the page is truncated. */
+  nextKeyMarker: string | null;
+}
+
+/**
+ * The folders under `{dataset}/nemar-derivatives/` that hold any version or delete marker (`ListObjectVersions` with
+ * the delimiter `/`, so a folder whose objects are all noncurrent or deleted is named too), one page of at most 1,000
+ * entries, from `keyMarker` (null: the first page). A folder the marker names is not named again, so a store that
+ * repeats a rolled-up folder on the next page cannot make one page read as another. A refusal throws.
+ */
+export async function listDerivativeFolders(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  keyMarker: string | null,
+): Promise<DerivativeFolderPage> {
+  if (!isValidDatasetId(datasetId)) throw new Error("not a dataset id");
+  const prefix = `${datasetId}/${DERIVATIVE_SEGMENT}/`;
+  const params = new URLSearchParams({ versions: "", prefix, delimiter: "/", "max-keys": "1000" });
+  if (keyMarker !== null) params.set("key-marker", keyMarker);
+  const signed = await createS3Client(options).sign(
+    `${derivativeOrigin(options)}/?${params.toString()}`,
+    { method: "GET" },
+  );
+  const res = await fetchSignedNoStore(signed, derivativeRequestSignal());
+  const xml = await res.text();
+  if (!res.ok || !xml.includes("<ListVersionsResult")) {
+    throw new Error(`a derivative folder listing answered HTTP ${res.status}`);
+  }
+  const folders: string[] = [];
+  let strays = 0;
+  for (const m of xml.matchAll(/<CommonPrefixes>([\s\S]*?)<\/CommonPrefixes>/g)) {
+    const folder = tagOf(m[1] as string, "Prefix");
+    if (folder === null || folder === keyMarker) continue;
+    if (folder.startsWith(prefix) && isDerivativePrefix(folder)) folders.push(folder);
+    else strays++;
+  }
+  strays += [...xml.matchAll(/<(Version|DeleteMarker)>/g)].length;
+  const truncated = xml.includes("<IsTruncated>true</IsTruncated>");
+  const nextKeyMarker = truncated ? tagOf(xml, "NextKeyMarker") : null;
+  if (truncated && nextKeyMarker === null) {
+    throw new Error("a truncated derivative folder listing gave no key marker");
+  }
+  return { folders, strays, truncated, nextKeyMarker };
 }
 
 /**
