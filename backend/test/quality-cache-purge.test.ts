@@ -51,7 +51,7 @@ beforeEach(() => {
   answer = 200;
 });
 
-const configured = { CLOUDFLARE_API_TOKEN: "test-token", CLOUDFLARE_ZONE_ID: "zone123" };
+const configured = { CLOUDFLARE_CACHE_PURGE_TOKEN: "test-token", CLOUDFLARE_ZONE_ID: "zone123" };
 
 describe("purgeCacheTags", () => {
   test("posts the tags to the zone's purge endpoint with the token", async () => {

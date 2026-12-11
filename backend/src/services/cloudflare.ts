@@ -13,7 +13,7 @@
  * + ETag revalidation bounds staleness on its own; a missed purge only delays a
  * metadata refresh by up to the TTL). Callers log and carry on.
  *
- * Auth: a scoped Cloudflare API token (`CLOUDFLARE_API_TOKEN`, Workers secret)
+ * Auth: a scoped Cloudflare API token (`CLOUDFLARE_CACHE_PURGE_TOKEN`, Workers secret)
  * with the `Zone.Cache Purge` permission on the SCCN zone (`CLOUDFLARE_ZONE_ID`).
  */
 
@@ -22,7 +22,7 @@ import type { Bindings } from "../types/bindings.js";
 
 /** Cloudflare's single-file purge cap is 30 URLs per request on
  *  Free/Pro/Business plans; chunk larger lists to stay within it. */
-const PURGE_URLS_PER_REQUEST = 30;
+export const PURGE_URLS_PER_REQUEST = 30;
 
 /** How long one purge request may take before it is abandoned and reported as failed. */
 export const PURGE_TIMEOUT_MS = 5000;
@@ -56,7 +56,7 @@ export function normalizePurgeUrls(urls: string[]): string[] {
  * Purge a set of absolute URLs from the Cloudflare edge cache.
  *
  * No-ops (returns `ok: true`) when the integration is unconfigured
- * (`CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ZONE_ID` unset) or the URL list is
+ * (`CLOUDFLARE_CACHE_PURGE_TOKEN` / `CLOUDFLARE_ZONE_ID` unset) or the URL list is
  * empty, so a deploy without the secrets degrades to "TTL-only" caching rather
  * than erroring. Never throws.
  */
@@ -81,11 +81,11 @@ async function postPurge(
 ): Promise<PurgeResult> {
   if (unique.length === 0) return { ok: true, submitted: 0 };
 
-  if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ZONE_ID) {
+  if (!env.CLOUDFLARE_CACHE_PURGE_TOKEN || !env.CLOUDFLARE_ZONE_ID) {
     return {
       ok: true,
       submitted: 0,
-      detail: "cloudflare purge skipped: CLOUDFLARE_API_TOKEN/CLOUDFLARE_ZONE_ID unset",
+      detail: "cloudflare purge skipped: CLOUDFLARE_CACHE_PURGE_TOKEN/CLOUDFLARE_ZONE_ID unset",
     };
   }
 
@@ -98,7 +98,7 @@ async function postPurge(
       const res = await fetch(endpoint, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
+          Authorization: `Bearer ${env.CLOUDFLARE_CACHE_PURGE_TOKEN}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ [kind]: batch }),

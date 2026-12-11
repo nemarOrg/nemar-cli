@@ -15,6 +15,12 @@ import { isNonProductionEnv } from "./environment.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { deleteRepository } from "./github.js";
 import {
+  type GateDefer,
+  type GatePurgeOutcome,
+  gatePurgeError,
+  purgePublicGate,
+} from "./public-gate.js";
+import {
   type DeleteResult,
   deleteDatasetObjects,
   markDatasetPublic,
@@ -34,6 +40,12 @@ export interface DeletionSteps {
   };
   /** #646 Phase 4: Vectorize vector removal (skipped when VECTORIZE unbound). */
   vectorize: { success: boolean; skipped?: boolean; error?: string };
+  /**
+   * The purge of the data plane's cached public gate answer (ADR 0173), after the row is gone. Skipped
+   * (`not-public`) only for a row read as not public; a row already absent is purged (a retry).
+   * Absent when the D1 delete did not run to success.
+   */
+  gatePurge?: GatePurgeOutcome;
 }
 
 export interface DeletionResult {
@@ -105,7 +117,12 @@ export async function deleteDatasetCascade(
   db: D1Database,
   env: Bindings,
   datasetId: string,
-  options: { skipS3?: boolean; bypassGovernance?: boolean } = {},
+  options: {
+    skipS3?: boolean;
+    bypassGovernance?: boolean;
+    /** The request's `waitUntil`, for the gate purge's delayed second attempt (ADR 0173). */
+    defer?: GateDefer;
+  } = {},
 ): Promise<DeletionResult> {
   if (!isValidDatasetId(datasetId)) {
     throw new Error(`Invalid dataset ID: "${datasetId}"`);
@@ -147,10 +164,12 @@ export async function deleteDatasetCascade(
   // remove the dataset from the upstream nemar.org catalog.
   // ownerRow is null when the dataset doesn't exist: optional-chaining lets it
   // fall through to the cascade, which no-ops correctly on a missing row.
+  // Visibility is read here too: a row that was public may have a cached public gate answer, which
+  // is purged once the row is gone (ADR 0173).
   const ownerRow = await db
-    .prepare("SELECT owner_user_id FROM datasets WHERE dataset_id = ?")
+    .prepare("SELECT owner_user_id, visibility FROM datasets WHERE dataset_id = ?")
     .bind(datasetId)
-    .first<{ owner_user_id: number }>();
+    .first<{ owner_user_id: number; visibility: string }>();
   if (ownerRow?.owner_user_id === SYSTEM_USER_ID) {
     throw new Error(
       `Refusing to delete system catalog dataset "${datasetId}" (owner=nemar-system); it is managed by the nemar.org catalog sync.`,
@@ -349,6 +368,20 @@ export async function deleteDatasetCascade(
     warnings.push(`D1 cleanup failed: ${steps.d1.error}`);
   }
 
+  // Step 3b: the row is gone, so drop the data plane's cached public answer for it (ADR 0173). A
+  // failed purge is retried and recorded inside, and the deletion is not reported as complete.
+  // Skipped only for a row this call read and saw was not public: a row that was ALREADY absent
+  // may be a retry of a deletion whose purge failed (an import rollback, review of #3035), so it
+  // is purged again rather than reported clean.
+  if (steps.d1.success) {
+    steps.gatePurge =
+      ownerRow && ownerRow.visibility !== "public"
+        ? { status: "skipped", reason: "not-public" }
+        : await purgePublicGate(env, datasetId, "delete", { defer: options.defer });
+    const purgeError = gatePurgeError(steps.gatePurge);
+    if (purgeError) warnings.push(purgeError);
+  }
+
   // Step 4: remove the Vectorize vector (#646 Phase 4) so a deleted dataset
   // can't surface as an orphan that the id-only hydration then drops. Guarded +
   // non-fatal: a Vectorize blip shouldn't block the rest of the cascade.
@@ -367,7 +400,10 @@ export async function deleteDatasetCascade(
   return {
     datasetId,
     deleted:
-      steps.d1.success && steps.github.success && (options.skipS3 || steps.s3.failed.length === 0),
+      steps.d1.success &&
+      steps.github.success &&
+      (options.skipS3 || steps.s3.failed.length === 0) &&
+      steps.gatePurge?.status !== "failed",
     steps,
     warnings,
     published_derivatives_held: publishedDerivativesHeld,
