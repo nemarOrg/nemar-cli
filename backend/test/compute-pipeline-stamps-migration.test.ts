@@ -564,6 +564,8 @@ describe("the rule: one live or succeeded stamp per tuple", () => {
         "derivative_skip_at",
         "derivative_held_by",
         "quality_entry",
+        // Migration 0201 (card SIG1c): a signal recipe's job keeps its dataset's EEG stores as int16 bytes.
+        "signal_bytes",
       ].sort(),
     );
     for (const c of cols) expect(c).not.toMatch(/name|email|orcid|country|affiliation|user/i);
