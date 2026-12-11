@@ -175,10 +175,11 @@ export const RunnerTokenRequestSchema = z
 
 /**
  * A claim: how many jobs the runner has room for, and what it can run them with. `free_disk_bytes`, optional: the
- * bytes the runner has free for products, since a job holds its whole product on the runner's disk before it
- * uploads it (ADR 0176 decision 11). A claim that states it is handed only jobs whose byte bound fits in it, all
- * the jobs of one answer together; a claim without it is handed jobs as before. A runner sends it only to a Worker
- * that reads it: the request is closed, so an older Worker refuses the claim `invalid_body`.
+ * runner's disk for products, its CAPACITY and not what is free after the jobs it already holds, since a job holds
+ * its whole product on the runner's disk before it uploads it (ADR 0176 decision 11). The Worker counts the jobs the
+ * runner holds itself: a claim that states it is handed a job only while that job's byte bound and the bounds of
+ * every job the runner holds fit in it; a claim without it is handed jobs as before. A runner sends it only to a
+ * Worker that reads it: the request is closed, so an older Worker refuses the claim `invalid_body`.
  */
 export const RunnerClaimRequestSchema = z
   .object({

@@ -98,7 +98,7 @@
       }
     },
     "RunnerClaimRequest": {
-      "description": "Claim: how many jobs the runner has room for, and what it can run them with. free_disk_bytes, optional, is the bytes the runner has free for products: a claim that states it is handed only jobs whose byte bound fits in it, all the jobs of one answer together, and a claim without it is handed jobs as before. Send it only to a Worker that reads it: the request is closed.",
+      "description": "Claim: how many jobs the runner has room for, and what it can run them with. free_disk_bytes, optional, is the runner's disk for products, its capacity and not what is free after the jobs it already holds: the Worker counts those, and a claim that states it is handed a job only while that job's byte bound and the bounds of every job the runner holds fit in it; a claim without it is handed jobs as before. Send it only to a Worker that reads it: the request is closed.",
       "type": "object",
       "additionalProperties": false,
       "required": ["protocol", "free_slots", "runtimes", "arch", "runner_version"],
