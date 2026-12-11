@@ -79,24 +79,50 @@ describe("a refreshing source in a real git-annex copy", () => {
    * A `git-annex` wrapper first on PATH: it logs, per invocation, the subcommand and the
    * AWS_ACCESS_KEY_ID it was started with, fails the next `copy` runs while its failure counter is
    * above zero (as an expired session would: exit 1, nothing moved), and otherwise runs the real
-   * git-annex with the same arguments. git finds `git annex` on PATH (no git-annex in its
+   * git-annex with the same arguments. `failNextCopiesAfterFirstPath` instead makes the next copy
+   * really send its first path and then exit 1, as a session expiring mid-chunk would; with `lose`
+   * it then drops that path from the remote again (`drop --from --force`), so the retry sends it a
+   * second time. git finds `git annex` on PATH (no git-annex in its
    * exec-path), so every copy goes through it and does real work.
    */
   function annexWrapper(name: string): {
     copies: () => string[];
     failNextCopies: (n: number) => void;
+    failNextCopyAfterFirstPath: (options?: { lose?: boolean }) => void;
     use: <T>(body: () => Promise<T>) => Promise<T>;
   } {
     const dir = join(scratch.root, `wrapper-${name}`);
     mkdirSync(dir, { recursive: true });
     const log = join(dir, "log");
     const fails = join(dir, "fails");
+    const partial = join(dir, "partial");
     writeFileSync(log, "");
     writeFileSync(fails, "0");
+    writeFileSync(partial, "none");
     writeFileSync(
       join(dir, "git-annex"),
       `#!/bin/sh
 echo "$1 \${AWS_ACCESS_KEY_ID:-none}" >> "${log}"
+if [ "$1" = "copy" ] && [ "$(cat "${partial}")" != "none" ]; then
+  mode=$(cat "${partial}")
+  echo none > "${partial}"
+  opts=""
+  remote=""
+  prev=""
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    opts="$opts $1"
+    [ "$prev" = "--to" ] && remote="$1"
+    prev="$1"
+    shift
+  done
+  shift
+  "${realAnnex}" $opts -- "$1"
+  if [ "$mode" = "lose" ]; then
+    "${realAnnex}" drop --from "$remote" --force -- "$1" > /dev/null 2>&1
+  fi
+  echo "stand-in: ExpiredToken" >&2
+  exit 1
+fi
 if [ "$1" = "copy" ]; then
   n=$(cat "${fails}")
   if [ "$n" -gt 0 ]; then
@@ -116,6 +142,8 @@ exec "${realAnnex}" "$@"
           .filter((l) => l.startsWith("copy "))
           .map((l) => l.slice("copy ".length)),
       failNextCopies: (n) => writeFileSync(fails, String(n)),
+      failNextCopyAfterFirstPath: (options = {}) =>
+        writeFileSync(partial, options.lose ? "lose" : "keep"),
       use: async (body) => {
         const path = process.env.PATH;
         process.env.PATH = `${dir}:${path ?? ""}`;
@@ -149,7 +177,8 @@ exec "${realAnnex}" "$@"
   async function threeFileRepo(name: string): Promise<{ dir: string; files: string[] }> {
     const dir = await makeRepo(scratch.root, name);
     const files = ["sub-01/eeg/a.edf", "sub-01/eeg/b.edf", "sub-02/eeg/c.edf"];
-    for (const f of files) writeFile(dir, f, "x".repeat(100));
+    // 100 bytes each, and distinct: identical content would be one key sent once.
+    for (const f of files) writeFile(dir, f, f.padEnd(100, "x"));
     expect((await gitAnnexAdd(dir, files)).success).toBe(true);
     await initDirectoryRemote(scratch.root, dir, "store");
     return { dir, files };
@@ -200,6 +229,47 @@ exec "${realAnnex}" "$@"
     // The retry's session was forced past the cache.
     expect(forced).toEqual([false, false, true]);
     expect(await listAnnexedPaths(dir, "store")).toEqual(new Set(files));
+  });
+
+  test("a retry counts what each attempt sent once, and takes the retry's output state", async () => {
+    const { dir, files } = await threeFileRepo("retry-accounting");
+    const annex = annexWrapper("retry-accounting");
+    // The first attempt sends a.edf and fails; a.edf is then lost from the remote, so the retry
+    // sends all three, a.edf a second time.
+    annex.failNextCopyAfterFirstPath({ lose: true });
+    const { source, forced } = countingSource();
+    const result = await annex.use(() => copyPathsToAnnexRemote(dir, "store", files, 2, source));
+    expect(result.success, result.error).toBe(true);
+    expect(forced).toEqual([false, false, true]);
+    expect(annex.copies()).toEqual(["AKIA0002", "AKIA0003"]);
+    expect(result.filesCopied).toBe(3);
+    // a.edf by the first attempt, b.edf and c.edf by the retry: a.edf's second send is not a
+    // second file sent.
+    expect(result.filesSent).toBe(3);
+    expect(new Set(result.sentPaths)).toEqual(new Set(files));
+    // The first attempt printed one record of three ("partial"); the retry printed all three.
+    expect(result.output).toBe("understood");
+    expect(await listAnnexedPaths(dir, "store")).toEqual(new Set(files));
+  });
+
+  test("a failed refresh keeps the first attempt's error and counts, and runs no retry", async () => {
+    const { dir, files } = await threeFileRepo("refresh-fails");
+    const annex = annexWrapper("refresh-fails");
+    annex.failNextCopyAfterFirstPath();
+    const source = async (request: { force?: boolean } = {}) => {
+      if (request.force) throw new Error("stand-in: aws login needed");
+      return { accessKeyId: "AKIASOURCE", secretAccessKey: SECRET };
+    };
+    const result = await annex.use(() => copyPathsToAnnexRemote(dir, "store", files, 2, source));
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("stand-in: ExpiredToken");
+    expect(result.error).toContain(
+      "refreshing the AWS session to retry failed: stand-in: aws login needed",
+    );
+    expect(annex.copies()).toHaveLength(1);
+    expect(result.filesSent).toBe(1);
+    expect(result.sentPaths).toEqual([files[0] as string]);
+    expect(result.filesCopied).toBe(1);
   });
 
   test("a chunk that fails again after the retry is reported, and not retried a third time", async () => {

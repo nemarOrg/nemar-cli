@@ -1761,43 +1761,68 @@ export async function copyPathsToAnnexRemote(
           )
         : chunkAddTargets(paths);
       for (const chunk of chunks) {
-        const copyChunk = async (force: boolean) =>
+        const copyChunk = (env: Record<string, string> | undefined) =>
           runJsonCopy(
             datasetPath,
             remoteName,
             jobs,
             chunk,
-            // Resolved per attempt: a refreshing source hands out the session valid now (#3069).
-            awsCredentialEnv(await resolveS3CredentialSource(credentials, { force })),
+            env,
             chunk.length,
             options.fast === true,
           );
-        let run = await copyChunk(false);
+        // Resolved per attempt: a refreshing source hands out the session valid now (#3069).
+        let run = await copyChunk(awsCredentialEnv(await resolveS3CredentialSource(credentials)));
         if (!run.success && isRefreshingCredentialSource(credentials)) {
-          // The session may have expired mid-copy: once more, with a session fetched anew. What the
-          // first attempt sent stays counted as sent; the retry's records cover the whole chunk.
+          // The session may have expired mid-copy: once more, with a session fetched anew.
           const first = run;
-          filesSent += first.filesSent;
-          for (const path of first.sentPaths) sentPaths.add(path);
-          output = worse(output, first.output);
+          const firstError = first.error ?? "git annex copy failed";
+          let retryEnv: Record<string, string> | undefined;
+          let refreshError: string | null = null;
           try {
-            run = await copyChunk(true);
-          } catch (e) {
-            throw new Error(
-              `${first.error ?? "git annex copy failed"}; refreshing the AWS session to retry failed: ${e instanceof Error ? e.message : String(e)}`,
+            retryEnv = awsCredentialEnv(
+              await resolveS3CredentialSource(credentials, { force: true }),
             );
+          } catch (e) {
+            refreshError = e instanceof Error ? e.message : String(e);
           }
-          // A file the first attempt sent and the retry sent again is one send, not two.
-          const firstSent = new Set(first.sentPaths);
-          run = {
-            ...run,
-            filesSent: run.sentPaths.filter((path) => !firstSent.has(path)).length,
-            ...(run.success
-              ? {}
-              : {
-                  error: `${run.error ?? "git annex copy failed"} (retried once with a refreshed AWS session)`,
-                }),
-          };
+          if (refreshError !== null) {
+            // No retry: the first attempt's outcome, counts included, with both reasons.
+            run = {
+              ...first,
+              error: `${firstError}; refreshing the AWS session to retry failed: ${refreshError}`,
+            };
+          } else {
+            let retry: CopyOutcome;
+            try {
+              retry = await copyChunk(retryEnv);
+            } catch (e) {
+              retry = {
+                success: false,
+                error: `the retry with a refreshed AWS session could not run: ${e instanceof Error ? e.message : String(e)}`,
+                filesCopied: 0,
+                filesSent: 0,
+                sentPaths: [],
+                output: "unrecognized",
+              };
+            }
+            // What the first attempt sent stays counted as sent; the retry's records cover the
+            // whole chunk, so its success count replaces the first's. A file both attempts sent is
+            // one send, not two. A retry that succeeds does not inherit the first's output state.
+            filesSent += first.filesSent;
+            for (const path of first.sentPaths) sentPaths.add(path);
+            if (!retry.success) output = worse(output, first.output);
+            const firstSent = new Set(first.sentPaths);
+            run = {
+              ...retry,
+              filesSent: retry.sentPaths.filter((path) => !firstSent.has(path)).length,
+              ...(retry.success
+                ? {}
+                : {
+                    error: `${firstError}; ${retry.error ?? "git annex copy failed"} (retried once with a refreshed AWS session)`,
+                  }),
+            };
+          }
         }
         filesCopied += run.filesCopied;
         filesSent += run.filesSent;
