@@ -1304,7 +1304,8 @@
     "test/zarr-write-out.test.ts": 67,
     "test/admin-dataset-doi-enrich.unit.test.ts": 6770,
     "backend/test/dataset-record-availability.test.ts": 836,
-    "backend/test/data-route-d1-counts.test.ts": 1024
+    "backend/test/data-route-d1-counts.test.ts": 1024,
+    "backend/test/derivatives-host.test.ts": 886
   },
   "version": 1
 }

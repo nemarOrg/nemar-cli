@@ -18,6 +18,7 @@ import { secureHeaders } from "hono/secure-headers";
 // keeps both in lockstep and asserts equality post-bump, so drift between
 // the two manifests fails the bump rather than silently shipping.
 import pkg from "../../package.json" with { type: "json" };
+import { DERIVATIVE_HOST_PROXY_MOUNT } from "../../shared/contract/derivative-host.js";
 import { guardD1Handlers, guardD1Requests } from "./lib/d1-guard";
 import { notFoundResponse } from "./lib/not-found";
 import { optionalAuthMiddleware } from "./middleware/auth";
@@ -49,6 +50,7 @@ import {
   exposeHeaders,
 } from "./routes/data";
 import { datasetRoutes } from "./routes/datasets";
+import { derivativesHostRoutes } from "./routes/derivatives-host";
 import { mailRoutes } from "./routes/mail";
 import { mcpRoutes } from "./routes/mcp";
 import { meshRoutes } from "./routes/mesh";
@@ -110,7 +112,7 @@ import { isNonProductionEnv } from "./services/environment";
 import { performOwedGithubRemovals } from "./services/github-removals-owed";
 import { beat, errorDetail, heartbeatHandlers } from "./services/heartbeat";
 import { canRunHeartbeatCheck, runHeartbeatCheckCron } from "./services/heartbeat-check";
-import { resolveHostRoute } from "./services/host-routing";
+import { isDerivativesHost, resolveHostRoute } from "./services/host-routing";
 import { sweepIdentifierScreens } from "./services/identifier-screen";
 import {
   runIdentifierSweepTick,
@@ -487,12 +489,29 @@ app.use("*", async (c, next) => {
   if (route === "mcp") {
     return mcpRoutes.fetch(c.req.raw, c.env, c.executionCtx);
   }
+  // derivatives.nemar.org (derivatives-test.nemar.org in staging): the public derivative host (card D5,
+  // ADR 0178), its own sub-app like the zarr fork; resolveHostRoute calls it `api` (see isDerivativesHost).
+  // The path is rewritten under the sub-app's one mount, so the sub-app and the rate limiter see the same
+  // path shape on every host; the sub-app answers 404 to everything until DERIVATIVES_HOSTNAME is set.
+  if (isDerivativesHost(new URL(c.req.url).hostname, c.env)) {
+    const url = new URL(c.req.url);
+    url.pathname = `${DERIVATIVE_HOST_PROXY_MOUNT}${url.pathname}`;
+    return derivativesHostRoutes.fetch(new Request(url, c.req.raw), c.env, c.executionCtx);
+  }
   return next();
 });
 
 // Dev / workers.dev access to the zarr proxy (prod uses the zarr.nemar.org host
 // fork above). Must precede the catch-all api mount.
 app.route("/zarrproxy", zarrDataRoutes);
+// Dev / workers.dev access to the derivative host (its host fork above rewrites to this same mount). Must
+// precede the catch-all api mount.
+app.all(DERIVATIVE_HOST_PROXY_MOUNT, (c) =>
+  derivativesHostRoutes.fetch(c.req.raw, c.env, c.executionCtx),
+);
+app.all(`${DERIVATIVE_HOST_PROXY_MOUNT}/*`, (c) =>
+  derivativesHostRoutes.fetch(c.req.raw, c.env, c.executionCtx),
+);
 // Dev / workers.dev access to the MCP server (prod uses the mcp.nemar.org host
 // fork above). A single-path forward (not a `.route()` sub-tree mount, unlike
 // /zarrproxy above): mcpRoutes' own routing then sees the request at exactly
