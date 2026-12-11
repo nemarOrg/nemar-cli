@@ -31,7 +31,8 @@
  * its folders, `/{dataset}/{folder}/` the files its public description lists, and `/k/{key}/...` a redirect to
  * the folder. A derivative is listed only when its dataset passes `QUALITY_DATASET_GATE_SQL` with a license tier
  * other than `noderiv` and `unknown`, and its row is `stored` with a null `location` and not past its date (a
- * takedown dates the row; the daily pass ends it later); anything else answers as absent. No listing reads S3's or R2's listing API: rows come from D1, files from the public description.
+ * takedown dates the row; the daily pass ends it later); anything else answers as absent. No listing reads S3's
+ * or R2's listing API: rows come from D1, files from the public description.
  *
  * NO D1 READ ON EVERY REQUEST (#2975). The gate's public answer is kept 60 seconds; the dataset's rows, each
  * folder's description, each folder's license and attribution (for the listings), each file's size (for a ranged
@@ -43,8 +44,8 @@
  * CORS, the rate limit and the cache lifetimes are the Zarr host's: its origin list and headers
  * (`corsHeaders`), its per-address data-plane bucket on every proxied request, observe-only on a redirect.
  * Every answer written here (redirects, preflights and the limiter's 429 included) carries
- * `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`; a file's content type comes from the contract's fixed list; every name in
- * an HTML index is escaped.
+ * `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`; a file's content
+ * type comes from the contract's fixed list; every name in an HTML index is escaped.
  */
 
 import type { Context } from "hono";
@@ -455,8 +456,8 @@ export const DERIVATIVE_HOST_GATE_SQL = `SELECT 1 AS listed FROM datasets d
 
 /**
  * A row that is listed once its dataset passes the gate: stored, stored direct, and not past its date. A takedown
- * (`TAKEDOWN_SQL`) only dates the row and the daily pass expires it later, so a dated row must stop being listed
- * and served at once, not at that pass.
+ * (`TAKEDOWN_SQL`) only dates the row and the daily pass expires it later, so a dated row stops being listed and
+ * served when the dataset's cached rows expire (within 300 seconds, or at once on a tag purge), not at that pass.
  */
 const LISTED_ROW_SQL =
   "cd.state = 'stored' AND cd.location IS NULL AND (cd.expires_at IS NULL OR cd.expires_at > datetime('now'))";
