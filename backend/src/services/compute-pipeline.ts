@@ -1837,6 +1837,13 @@ export function pipelineCandidatesSql(env: Pick<Bindings, "ENVIRONMENT">): strin
  * Which predicate is the environment's: the production one unless `env.ENVIRONMENT` is recognized as not
  * production, where the compute fixture is let through as well (plan S1); the statement and the re-check
  * take the same decision.
+ *
+ * A SIGNAL RECIPE IS NEVER QUEUED OVER THE ZARR INPUT (card SIG1c). Its run there is sized from each dataset's
+ * serving index (`signalSizing`), and one the index does not size is refused `index_unsized` only after its stamp
+ * is claimed: a queue over that input would claim a refused stamp for such a dataset on every run and spend a try of
+ * {@link PIPELINE_RUN_EXTRA_TRIES} on it. No queue reads that input today (the Tapis queue reads `bids`, which writes
+ * no signals, and a runner run names one dataset), so asking for those candidates is a programming error and throws;
+ * a queue that wants them reads each index and skips the unsized ones first.
  */
 export async function pipelineCandidates(
   env: Pick<Bindings, "DB" | "ENVIRONMENT">,
@@ -1845,6 +1852,9 @@ export async function pipelineCandidates(
   after = "",
   input: RecipeInput = defaultInput("tapis"),
 ): Promise<Candidate[]> {
+  if (input === "zarr" && recipeWritesSignals(recipe)) {
+    throw new RangeError("a signal recipe is not queued over the Zarr input");
+  }
   const out: Candidate[] = [];
   let cursor = after;
   const statement = pipelineCandidatesSql(env);
