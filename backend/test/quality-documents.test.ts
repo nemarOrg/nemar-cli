@@ -76,8 +76,16 @@ const derivativesHost = keepMiniflareForFile({
   probe: ({ bucket }) => bucket.list({ limit: 1 }),
 });
 
+/**
+ * A promotion raises only a row whose files are in its folder of the public store (plan derivative-store-direct
+ * card D3), and only a version D6's contract lists goes there: the rows these cases promote are seeded in that
+ * layout, of nemar-ica's registry version listed as a separated (`checked`) one through the contract's test seam.
+ */
+const seams = globalThis as { NEMAR_SEPARATED_RECIPES?: unknown };
+
 beforeAll(async () => {
   harness = await startComputeHarness();
+  seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-ica", recipe_version: ICA.version }];
 }, 120_000);
 
 beforeEach(async () => {
@@ -90,6 +98,7 @@ beforeEach(async () => {
 }, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
+  seams.NEMAR_SEPARATED_RECIPES = undefined;
   await harness?.dispose();
 }, 30_000);
 
@@ -297,6 +306,7 @@ describe("a page shows a summary once its derivative is promoted", () => {
     expect(await readPipelineExtensions(env.DB, run.datasetId)).toEqual({});
 
     const key = await seedDerivative(env.DB, {
+      location: null,
       datasetId: run.datasetId,
       stampId: run.stampId,
       jobId: run.jobId,
@@ -346,12 +356,14 @@ describe("a page shows a summary once its derivative is promoted", () => {
     expect(await kept(a.stampId)).not.toBeNull();
     expect(await kept(b.stampId)).not.toBeNull();
     const keyA = await seedDerivative(env.DB, {
+      location: null,
       datasetId: a.datasetId,
       stampId: a.stampId,
       jobId: a.jobId,
       storedAt: "2026-11-21 10:00:00",
     });
     const keyB = await seedDerivative(env.DB, {
+      location: null,
       datasetId: a.datasetId,
       stampId: b.stampId,
       jobId: b.jobId,
@@ -390,12 +402,14 @@ describe("a page shows a summary once its derivative is promoted", () => {
     });
     await reconcilePipelineProgress(env);
     const keyA = await seedDerivative(env.DB, {
+      location: null,
       datasetId: a.datasetId,
       stampId: a.stampId,
       jobId: a.jobId,
       storedAt: "2026-11-21 10:00:00",
     });
     const keyB = await seedDerivative(env.DB, {
+      location: null,
       datasetId: a.datasetId,
       stampId: b.stampId,
       jobId: b.jobId,

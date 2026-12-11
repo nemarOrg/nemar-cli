@@ -102,6 +102,12 @@ export async function seedDerivative(
     recipeVersion?: string;
     /** The quality plugins the row recorded, as JSON; by default the registry's for nemar-ica. */
     qualityPlugins?: string | null;
+    /**
+     * Where its files are: d/{key}/ by default (a row copied to the derivative bucket), or null for a row whose
+     * files are in its folder of the public store (stored direct or relocated, plan derivative-store-direct card
+     * D3), the only kind a promotion raises.
+     */
+    location?: string | null;
   },
 ): Promise<string> {
   const key = input.key ?? (++keySeq).toString(16).padStart(64, "0");
@@ -143,6 +149,13 @@ export async function seedDerivative(
         : JSON.stringify(recipeQualityPlugins(ICA)),
     )
     .run();
+  // The insert writes d/{key}/ (and the store's insert trigger would for a NULL); the folder layout is set after it.
+  if (input.location !== undefined) {
+    await db
+      .prepare("UPDATE compute_derivatives SET location = ?2 WHERE key = ?1")
+      .bind(key, input.location)
+      .run();
+  }
   return key;
 }
 

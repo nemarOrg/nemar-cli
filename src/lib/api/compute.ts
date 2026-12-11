@@ -66,6 +66,8 @@ import {
   ComputeStatusResponseSchema,
   type ComputeUnmatchedResponse,
   ComputeUnmatchedResponseSchema,
+  type DerivativeRelocateResponse,
+  DerivativeRelocateResponseSchema,
   type DerivativeTakedownCategory,
   type DerivativeTakedownResponse,
   DerivativeTakedownResponseSchema,
@@ -605,6 +607,29 @@ export async function takedownComputeDerivative(
     DerivativeTakedownResponseSchema,
   );
 }
+
+/**
+ * `POST /admin/compute/derivatives/:key/relocate` (admin; plan derivative-store-direct card D3): one bounded step
+ * of moving a stored derivative from `d/<key>/` in the private derivative bucket into its folder of the public
+ * store. The answer names the step (`copying`, `switched`, `cleaning`, `done`) and this call's counts; the
+ * caller repeats it until `done`.
+ */
+export async function relocateComputeDerivative(key: string): Promise<DerivativeRelocateResponse> {
+  return request(
+    `/admin/compute/derivatives/${encodeURIComponent(key)}/relocate`,
+    { method: "POST", body: "{}" },
+    true,
+    DerivativeRelocateResponseSchema,
+    "json",
+    RELOCATE_REQUEST_TIMEOUT_MS,
+  );
+}
+
+/**
+ * How long the command waits on one relocation call: above the Worker's working budget (two minutes from its claim)
+ * and the last request it may still have in flight (one more), so a call that hangs ends as a network failure.
+ */
+const RELOCATE_REQUEST_TIMEOUT_MS = 180_000;
 
 /**
  * The fixed word of a compute route's refusal (`rawBody.code`) and, for a refused dataset, the terms of

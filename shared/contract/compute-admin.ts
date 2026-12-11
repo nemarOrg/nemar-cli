@@ -1564,9 +1564,71 @@ export const DerivativeTakedownResponseSchema = z
         doi: z.string().nullable(),
         location: z.string().nullable().optional(),
         taken_down_at: z.string().nullable().optional(),
+        /** `legacy` or `folder` (`derivativeLayout`); absent from a Worker older than the field. */
+        layout: z.string().optional(),
       })
       .passthrough(),
   })
   .passthrough();
 
 export type DerivativeTakedownResponse = z.infer<typeof DerivativeTakedownResponseSchema>;
+
+// The layout of a derivative's files, as an administrator's view of a row names it (plan
+// derivative-store-direct, card D3): `legacy` while the row's `location` column is set (its files are under
+// `d/{key}/` in the R2 derivative bucket, and it is never promoted), `folder` once it is NULL (its files are in
+// its own job's folder of the public store, and its private files under the records prefix). Derived, never
+// stored: the view's `location` member is where the files are, whichever layout holds them.
+
+/** The two layouts of a derivative's files. */
+export const DERIVATIVE_LAYOUTS = ["legacy", "folder"] as const;
+
+export type DerivativeLayout = (typeof DERIVATIVE_LAYOUTS)[number];
+
+/** A row's layout, from its raw `location` column: `legacy` while it is set, `folder` once it is NULL. */
+export function derivativeLayout(location: string | null): DerivativeLayout {
+  return location === null ? "folder" : "legacy";
+}
+
+// `POST /admin/compute/derivatives/:key/relocate` (admin; plan derivative-store-direct card D3, ADR 0175
+// decision 5): move one stored `legacy` derivative into the public store, a bounded step a call. The body is
+// empty. Each call answers the step it took, in this order over the calls of one relocation:
+//  - `copying`: it copied some files to their targets, and some are still to copy;
+//  - `switched`: every file was at its target, both descriptions were written and the row now names its folder;
+//  - `cleaning`: it deleted some of the old `d/{key}/` objects, and some are left;
+//  - `done`: nothing is left under `d/{key}/`.
+// A refusal is `{ error, code }`; a call that changed nothing says so by its word.
+
+/** The steps of a relocation, in the order its calls take them. */
+export const DERIVATIVE_RELOCATE_STEPS = ["copying", "switched", "cleaning", "done"] as const;
+
+export type DerivativeRelocateStep = (typeof DERIVATIVE_RELOCATE_STEPS)[number];
+
+/**
+ * The answer to one relocation call: its step, the counts of this call (`copied` files written, `skipped` files
+ * found already at their targets, `deleted` old objects), how many files the derivative has and how many stand at
+ * their targets after the call, and the row as it now stands. Open, so a member the Worker adds is kept; `step`
+ * is a string here, since a released command must not break on a step it does not know.
+ */
+export const DerivativeRelocateResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    step: z.string(),
+    files: z.number().int(),
+    at_target: z.number().int(),
+    copied: z.number().int(),
+    skipped: z.number().int(),
+    deleted: z.number().int(),
+    derivative: z
+      .object({
+        key: z.string(),
+        dataset_id: z.string(),
+        state: z.string(),
+        retention: z.string(),
+        location: z.string().nullable(),
+        layout: z.string(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
+export type DerivativeRelocateResponse = z.infer<typeof DerivativeRelocateResponseSchema>;

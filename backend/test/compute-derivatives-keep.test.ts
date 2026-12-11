@@ -18,6 +18,11 @@
  * before any row is read, a row with a DOI, a `published`, a `failed` and an ended row are refused `not_removable`,
  * a body with free text is refused, and a staging supersede does not put off a takedown's date.
  *
+ * A row is promoted only once it is relocated into its folder of the public bucket (card D3): a case that raises a
+ * row relocates it first through the real admin route, under a staging-shaped Worker whose public bucket is the S3
+ * stand-in (`nemar-dev`, versioned); production drops the test endpoint, so a production-shaped Worker here has no
+ * public bucket configured, and the folder of a relocated row it ends is cleaned by a staging-shaped pass.
+ *
  * Every case that names a MUTATION is held by that line: remove it and the case fails.
  */
 
@@ -30,6 +35,7 @@ import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/comp
 import {
   CANARY_DAYS,
   SUPERSEDED_GRACE_DAYS,
+  derivativePublicPrefix,
   inputDigestV2,
 } from "../../shared/contract/derivatives";
 import {
@@ -71,6 +77,8 @@ import { retryInfrastructure } from "./helpers/neurobagel-harness";
 // --- The world -------------------------------------------------------------------------------------------------
 
 const DERIVATIVES_BUCKET = "nemar-compute-derivatives";
+/** The public bucket a relocation writes into (versioned, as `nemar` is). */
+const PUBLIC_BUCKET = "nemar-dev";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const READER = "eegprep-lean@0.3.1+89abcdef0123456789abcdef0123456789abcdef";
 const STORES = ["sub-01/eeg/sub-01_task-rest_eeg.edf", "sub-02/eeg/sub-02_task-rest_eeg.edf"];
@@ -86,6 +94,7 @@ const OBJECTS = 6;
 
 let fx: LifecycleFixture;
 let derivatives: R2Bucket;
+let publicBucket: R2Bucket;
 let standin: ComputeS3Standin;
 let github: GithubCompareStandin;
 const handle = makeComputeApp();
@@ -109,12 +118,14 @@ const derivativesHost = keepMiniflareForFile({
             modules: true,
             script: "export default { fetch() { return new Response('ok') } }",
             compatibilityDate: "2024-12-01",
-            r2Buckets: ["COMPUTE_DERIVATIVES"],
+            r2Buckets: ["COMPUTE_DERIVATIVES", "PUBLIC"],
           }),
         async (mf) => {
           const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+          const pub = (await mf.getR2Bucket("PUBLIC")) as unknown as R2Bucket;
           await bucket.list({ limit: 1 });
-          return { bucket };
+          await pub.list({ limit: 1 });
+          return { bucket, pub };
         },
       ),
     ),
@@ -125,19 +136,23 @@ const standinBuckets: Record<string, R2Bucket> = {};
 
 function useLiveBuckets(): void {
   derivatives = derivativesHost.current.bucket;
+  publicBucket = derivativesHost.current.pub;
+  standinBuckets[PUBLIC_BUCKET] = publicBucket;
   standinBuckets[HARNESS_BUCKETS.records] = fx.harness.records;
   standinBuckets[HARNESS_BUCKETS.results] = fx.harness.results;
   standinBuckets[DERIVATIVES_BUCKET] = derivatives;
 }
 
 async function emptyDerivatives(): Promise<void> {
-  let cursor: string | undefined;
-  do {
-    const listed = await derivatives.list({ cursor });
-    const keys = listed.objects.map((o) => o.key);
-    if (keys.length > 0) await derivatives.delete(keys);
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
+  for (const bucket of [derivatives, publicBucket]) {
+    let cursor: string | undefined;
+    do {
+      const listed = await bucket.list({ cursor });
+      const keys = listed.objects.map((o) => o.key);
+      if (keys.length > 0) await bucket.delete(keys);
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor);
+  }
 }
 
 beforeAll(async () => {
@@ -150,6 +165,7 @@ beforeAll(async () => {
     accessKeyId: fx.harness.standin.accessKeyId,
     secretAccessKey: fx.harness.standin.secretAccessKey,
     buckets: standinBuckets,
+    versioned: [PUBLIC_BUCKET],
   });
   seams.NEMAR_COMPUTE_S3_URL = standin.url;
 }, 120_000);
@@ -161,6 +177,7 @@ beforeEach(async () => {
   await emptyDerivatives();
   standin.log.length = 0;
   standin.clearFailures();
+  standin.resetVersions();
   await seedComputeUsers(fx.harness.db);
 }, COMPUTE_RESET_BUDGET_MS);
 
@@ -180,11 +197,28 @@ const stagingEnv = (over: Partial<Bindings> = {}): Bindings =>
     COMPUTE_RUNNERS_ENABLED: "1",
     COMPUTE_DERIVATIVES: derivatives,
     COMPUTE_DERIVATIVES_BUCKET_NAME: DERIVATIVES_BUCKET,
+    // The public bucket, through the stand-in's test endpoint (a staging-shaped Worker honors it).
+    S3_BUCKET: PUBLIC_BUCKET,
+    AWS_REGION: "auto",
+    AWS_ACCESS_KEY_ID: standin.accessKeyId,
+    AWS_SECRET_ACCESS_KEY: standin.secretAccessKey,
+    S3_ENDPOINT_URL: `${standin.url}/${PUBLIC_BUCKET}`,
     ...over,
   });
 
-/** Production, with `COMPUTE_DERIVATIVES_CRON` off: the daily pass is retention only, storing is by hand. */
-const productionEnv = (): Bindings => stagingEnv({ ENVIRONMENT: "production" });
+/**
+ * Production, with `COMPUTE_DERIVATIVES_CRON` off: the daily pass is retention only, storing is by hand. Production
+ * drops the test endpoint, so no public bucket is configured here: nothing it does can reach a real S3 host.
+ */
+const productionEnv = (): Bindings =>
+  stagingEnv({
+    ENVIRONMENT: "production",
+    S3_BUCKET: undefined,
+    AWS_REGION: undefined,
+    AWS_ACCESS_KEY_ID: undefined,
+    AWS_SECRET_ACCESS_KEY: undefined,
+    S3_ENDPOINT_URL: undefined,
+  });
 
 /** A public EEG dataset whose Zarr copy is ready and whose tag and index name `COMMIT`. */
 async function dataset(): Promise<string> {
@@ -304,8 +338,27 @@ const rowOf = async (env: Bindings, key: string): Promise<Der> =>
     .bind(key)
     .first<Der>()) as Der;
 
-const keysUnder = async (key: string): Promise<string[]> =>
-  (await derivatives.list({ prefix: `d/${key}/` })).objects.map((o) => o.key);
+/** The objects of a row where its files are: under d/{key}/, or, once relocated, in its public folder. */
+const keysUnder = async (key: string): Promise<string[]> => {
+  const row = await stagingEnv()
+    .DB.prepare(
+      "SELECT dataset_id, recipe, recipe_version, version, input, job_id, location FROM compute_derivatives WHERE key = ?1",
+    )
+    .bind(key)
+    .first<Record<string, string | null>>();
+  if (row === null || row.location !== null) {
+    return (await derivatives.list({ prefix: `d/${key}/` })).objects.map((o) => o.key);
+  }
+  const prefix = derivativePublicPrefix({
+    dataset: row.dataset_id as string,
+    recipe: row.recipe as string,
+    recipe_version: row.recipe_version as string,
+    version: row.version as string,
+    input: row.input as string,
+    job_id: row.job_id as string,
+  });
+  return (await publicBucket.list({ prefix })).objects.map((o) => o.key);
+};
 
 const sql = (env: Bindings, text: string, ...binds: unknown[]) =>
   env.DB.prepare(text)
@@ -343,6 +396,37 @@ async function promote(key: string, who: ComputeWho, klass: string, env: Binding
     env,
   );
   return res.status;
+}
+
+/**
+ * Relocate a stored row into its folder of the public bucket through the real admin route, until it is done (card
+ * D3), under a staging-shaped Worker: only a relocated row is promoted. Its dataset is given an open license first,
+ * as a relocation without a carve-out requires (ADR 0175 decision 8). The row's dates are not touched.
+ */
+async function relocated(key: string): Promise<void> {
+  const env = stagingEnv();
+  await sql(
+    env,
+    `UPDATE datasets SET license_tier = 'attribution'
+      WHERE dataset_id = (SELECT dataset_id FROM compute_derivatives WHERE key = ?1)`,
+    key,
+  );
+  for (let call = 0; call < 10; call++) {
+    const res = await handle(
+      new Request(`http://api.test/admin/compute/derivatives/${key}/relocate`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${COMPUTE_KEYS.admin}`,
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    if (((await res.json()) as { step: string }).step === "done") return;
+  }
+  throw new Error("the relocation did not finish");
 }
 
 /** The owner's takedown, through the real route: its status and its answer. */
@@ -407,6 +491,8 @@ describe("in production a stored derivative is kept", () => {
     const a = await storeIn(env, await zarrJob(id));
     await newerVersion(id, "1.1.0");
     const b = await storeIn(env, await zarrJob(id));
+    await relocated(a.key);
+    await relocated(b.key);
 
     // An undated production canary is promotable (MUTATION: require a future date to promote).
     expect(await promote(a.key, "admin", "catalog", env)).toBe(200);
@@ -432,6 +518,7 @@ describe("in production a stored derivative is kept", () => {
     // An older catalog row in the parent's tuple (dataset, recipe, input, profile).
     const parentId = await dataset();
     const older = await storeIn(env, await zarrJob(parentId));
+    await relocated(older.key);
     expect(await promote(older.key, "admin", "catalog", env)).toBe(200);
     await newerVersion(parentId, "1.1.0");
     const parent = await storeIn(env, await zarrJob(parentId));
@@ -445,6 +532,11 @@ describe("in production a stored derivative is kept", () => {
     );
     const child = await storeIn(env, childStamp);
     expect(child.expires_at).toBeNull();
+    // A parent still under d/{key}/ refuses its child's promotion (card D3); relocated, it is raised with it.
+    await relocated(child.key);
+    expect(await promote(child.key, "admin", "catalog", env)).toBe(409);
+    expect((await rowOf(env, parent.key)).retention).toBe("canary");
+    await relocated(parent.key);
 
     expect(await promote(child.key, "admin", "catalog", env)).toBe(200);
     for (const key of [child.key, parent.key]) {
@@ -466,6 +558,7 @@ describe("in production a stored derivative is kept", () => {
     const canary = await storeIn(env, await zarrJob(id));
     await newerVersion(id, "1.1.0");
     const catalog = await storeIn(env, await zarrJob(id));
+    await relocated(catalog.key);
     expect(await promote(catalog.key, "admin", "catalog", env)).toBe(200);
     // A pass before the deletion ends nothing.
     expect(await runComputeDerivativesCron(env)).toMatchObject({ expired: 0 });
@@ -481,12 +574,18 @@ describe("in production a stored derivative is kept", () => {
       expect(due?.due).toBe(1);
     }
 
+    // The daily pass expires both and cleans the canary's d/{key}/. The relocated catalog row's files are in the
+    // public bucket, which a production-shaped Worker cannot reach in a test (production drops the test endpoint),
+    // so its cleanup waits for a pass that can: a staging-shaped one deletes its folder.
     const pass = await runComputeDerivativesCron(env);
-    expect(pass).toMatchObject({ expired: 2, deleted: 2 * OBJECTS });
+    expect(pass).toMatchObject({ expired: 2, deleted: OBJECTS });
     for (const key of [canary.key, catalog.key]) {
       expect((await rowOf(env, key)).state).toBe("expired");
-      expect(await keysUnder(key)).toEqual([]);
     }
+    expect(await keysUnder(canary.key)).toEqual([]);
+    expect(await keysUnder(catalog.key)).toHaveLength(OBJECTS);
+    expect(await syncDerivatives(stagingEnv())).toMatchObject({ deleted: OBJECTS });
+    expect(await keysUnder(catalog.key)).toEqual([]);
   });
 });
 
@@ -563,6 +662,8 @@ describe("migration 0195 clears the dates of live rows and keeps a deleted datas
     const live = await storeIn(env, await zarrJob(liveId));
     await newerVersion(liveId, "1.1.0");
     const newer = await storeIn(env, await zarrJob(liveId));
+    await relocated(live.key);
+    await relocated(newer.key);
     expect(await promote(live.key, "admin", "catalog", env)).toBe(200);
     expect(await promote(newer.key, "admin", "catalog", env)).toBe(200);
     const superseded = await rowOf(env, live.key);
@@ -797,6 +898,7 @@ describe("the owner takes one derivative down", () => {
   test("the database refuses to raise a taken-down row to published, or to give it a DOI (MUTATION: drop the migration's CHECK)", async () => {
     const env = productionEnv();
     const row = await storeIn(env, await zarrJob(await dataset()));
+    await relocated(row.key);
     expect(await promote(row.key, "admin", "catalog", env)).toBe(200);
     expect(await takedown(row.key, "owner", env)).toMatchObject(OK);
     for (const set of [
@@ -836,9 +938,11 @@ describe("the owner takes one derivative down", () => {
     const env = stagingEnv();
     const id = await dataset();
     const a = await storeIn(env, await zarrJob(id));
+    await relocated(a.key);
     expect(await promote(a.key, "admin", "catalog", env)).toBe(200);
     await newerVersion(id, "1.1.0");
     const b = await storeIn(env, await zarrJob(id));
+    await relocated(b.key);
     // Taken down, then superseded before any pass has run.
     expect(await takedown(a.key, "owner", env)).toMatchObject(OK);
     const dated = (await rowOf(env, a.key)).expires_at;

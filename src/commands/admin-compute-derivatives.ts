@@ -7,14 +7,17 @@
  *   nemar admin compute derivatives promote <key> [--to catalog|published] [--json]
  *   nemar admin compute derivatives sync [--max-objects <n>] [--dataset <id>]... [--json]
  *   nemar admin compute derivatives takedown <key> --category <c> [--reference <ref>] [--yes] [--json]
+ *   nemar admin compute derivatives relocate <key> [--until-done] [--json]
  *
  * A finished pipeline job's product is copied, server side, into a private bucket under a key that names what
  * the job read; this command lists those derivatives, shows one with its description, raises its retention
  * class one step, and runs one bounded pass of the store (which is what the production cron does daily, and
  * the only way a staging or local Worker advances it). Raising to `published` is the OWNER's alone, and so is
  * `takedown`, which dates one derivative now so the next daily pass ends it (ADR 0174 decision 2); the Worker
- * decides both from the key's role, never this command. Nothing here lowers a class, mints a DOI or reads an
- * object's bytes. Every command takes `--json` (standard output stays pure JSON) and
+ * decides both from the key's role, never this command. `relocate` moves one stored derivative from
+ * `d/<key>/` in the private derivative bucket into its folder of the public store (plan derivative-store-direct
+ * card D3), a bounded step a call; a derivative still under `d/<key>/` is never promoted. Nothing here lowers a
+ * class, mints a DOI or reads an object's bytes. Every command takes `--json` (standard output stays pure JSON) and
  * exits 1 on any failure, and a Worker whose store is not bound answers `derivatives_unavailable`.
  */
 
@@ -29,7 +32,11 @@ import { COMPUTE_DATASET_ID_RE } from "../../shared/contract/compute.js";
 import { partialDerivativeText } from "../../shared/contract/derivatives.js";
 import { failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
 import { request } from "../lib/api/client.js";
-import { computeRefusalCode, takedownComputeDerivative } from "../lib/api/compute.js";
+import {
+  computeRefusalCode,
+  relocateComputeDerivative,
+  takedownComputeDerivative,
+} from "../lib/api/compute.js";
 import { ApiError } from "../lib/api/errors.js";
 import { YES_DESCRIPTION, YES_OPTION, confirm } from "../lib/confirm.js";
 import { plain } from "../lib/terminal-text.js";
@@ -39,6 +46,29 @@ const SYNC_DATASETS_MAX = 50;
 
 /** The most objects one sync may be asked to copy: the Worker's `DERIVATIVE_MAX_OBJECTS`, which it enforces. */
 const MAX_OBJECTS = 150;
+
+/**
+ * The most relocation calls `--until-done` makes: the largest legacy row (4,205 files, 150 a call) needs about
+ * 30 to copy and a few to clean, so 200 is room and a bound.
+ */
+export const RELOCATE_MAX_CALLS = 200;
+
+/** The pause before `--until-done` asks once more after a 503 (`relocate_unavailable`), in milliseconds. */
+export const RELOCATE_RETRY_PAUSE_MS = 2000;
+
+/**
+ * One relocation call; under `--until-done` a 503 (a store or the bucket policy could not be reached) is asked once
+ * more after a short pause, and a second one is the answer.
+ */
+async function relocateOnce(key: string, retry: boolean) {
+  try {
+    return await relocateComputeDerivative(key);
+  } catch (err) {
+    if (!retry || !(err instanceof ApiError) || err.statusCode !== 503) throw err;
+    await new Promise((resolve) => setTimeout(resolve, RELOCATE_RETRY_PAUSE_MS));
+    return relocateComputeDerivative(key);
+  }
+}
 
 const say = (line: string): void => console.log(line);
 
@@ -72,6 +102,8 @@ const RowSchema = z
     unread_stores: z.number().int().nullable().optional(),
     /** Where the derivative's files are; absent from a Worker older than the field. */
     location: z.string().nullable().optional(),
+    /** `legacy` (under d/<key>/) or `folder` (card D3); absent from a Worker older than the field. */
+    layout: z.string().optional(),
   })
   .passthrough();
 
@@ -188,8 +220,11 @@ Raises a derivative's retention class one step, and never lowers one:
 A derivative made from another (an ICA derivative from its floor) is raised WITH its parents: every
 ancestor it names is raised to at least the same class, so publishing a child publishes its parents too,
 which cannot be undone either. The raised parents are printed. A parent that cannot be raised (missing,
-expired, failed or no longer eligible) refuses the whole promotion with parent_not_promotable, its reason
-and the parent's key, and nothing is changed.
+expired, failed, no longer eligible or still under d/<key>/) refuses the whole promotion with
+parent_not_promotable, its reason and the parent's key, and nothing is changed.
+
+A derivative whose files are still under d/<key>/ in the private derivative bucket (its layout is legacy) is
+never raised (legacy_location): move it into the public store first with relocate.
 
 A partial derivative (made by a run that could not read some of the dataset's stores) is not raised to
 catalog over a catalog derivative of the same dataset, recipe, input and profile that read every store,
@@ -199,8 +234,8 @@ Admin or owner for catalog; owner for published. --json prints the Worker's answ
 
 Exit codes:
   0  the derivative was raised.
-  1  the key is wrong or unknown, the class is refused (not_promotable, owner_only, parent_not_promotable),
-     the question was not answered yes, or the Worker could not be reached.`;
+  1  the key is wrong or unknown, the class is refused (not_promotable, legacy_location, owner_only,
+     parent_not_promotable), the question was not answered yes, or the Worker could not be reached.`;
 
 const SYNC_HELP = `
 Runs one bounded pass of the store: marks what is due expired and deletes its objects (a published derivative is
@@ -239,6 +274,39 @@ Exit codes:
   1  the key, the category or the reference is wrong, the key is unknown, the Worker refused (owner_only,
      not_removable, derivatives_unavailable), the question was not answered yes, or the Worker could not be
      reached.`;
+
+const RELOCATE_HELP = `
+Moves one stored derivative from d/<key>/ in the private derivative bucket into its own folder of the public
+store, the layout a pipeline product uploaded straight there has. Every file is copied as it is (no byte
+changes), checked against the size and SHA-256 its description names, and written; then both descriptions are
+written and the row is switched to the folder; then the old objects under d/<key>/ are deleted. A derivative
+still under d/<key>/ is never promoted (legacy_location): relocate it first.
+
+Each call takes one bounded step and prints it: copying (some files copied, more to come), switched (every
+file in place and the row moved), cleaning (some old objects deleted) or done (nothing left under d/<key>/).
+
+  --until-done  call again until the answer is done, at most ${RELOCATE_MAX_CALLS} calls; a call answered
+                relocate_unavailable is asked once more after a short pause
+
+Only one call works on a derivative at a time: another that arrives meanwhile is refused relocate_busy
+and changes nothing (a crashed call's hold passes after five minutes).
+
+Refused, with the row unchanged: not_relocatable (only a stored canary or catalog derivative with no DOI, not
+taken down, whose files are under d/<key>/), not_eligible (its dataset no longer passes the pipeline rule),
+license_carveout_missing (its dataset's license does not permit a public derivative and the bucket policy does
+not keep its folder private), runner_facts_unseparated (its recipe version is not listed for the public store),
+runner_facts_public (a public file holds a runner fact), relocate_mismatch (a file is not what its description
+says), relocate_too_large, relocate_busy, relocate_unavailable (try again; nothing is deleted, and what earlier
+calls copied stays until the call is repeated or the derivative ends). Every other refusal of a
+derivative still under d/<key>/ deletes what earlier calls had written into its folder, at most 1,000 objects a
+call (the answer's deleted and done); a takedown has the daily pass delete the rest.
+
+Admin or owner. --json prints the Worker's answer as it is; with --until-done, a JSON array of every answer, in
+order.
+
+Exit codes:
+  0  the step was taken (with --until-done: the relocation is done).
+  1  the key is wrong or unknown, the Worker refused or could not be reached, or --until-done ran out of calls.`;
 
 export const derivativesCommand = new Command("derivatives").description(
   "Read, raise and take down the derivative store of pipeline products (admin)",
@@ -304,6 +372,7 @@ derivativesCommand
       );
       if (r.superseded_at !== null) say(`  superseded ${word(r.superseded_at)}`);
       if (typeof r.location === "string") say(`  location ${plain(r.location)}`);
+      if (typeof r.layout === "string") say(`  layout ${word(r.layout)}`);
       const d = res.description as { Citation?: unknown; Description?: unknown } | null;
       if (d && typeof d.Citation === "string") say(`  ${plain(d.Citation)}`);
       if (d && typeof d.Description === "string") say(`  ${plain(d.Description)}`);
@@ -517,3 +586,58 @@ derivativesCommand
       }
     },
   );
+
+/** One relocation answer as a line: the step and this call's counts. */
+function relocateLine(res: {
+  step: string;
+  files: number;
+  at_target: number;
+  copied: number;
+  skipped: number;
+  deleted: number;
+}): string {
+  return (
+    `${word(res.step)}: copied ${res.copied}, skipped ${res.skipped}, at target ${res.at_target}/${res.files}, ` +
+    `deleted ${res.deleted}`
+  );
+}
+
+derivativesCommand
+  .command("relocate <key>")
+  .description("Move a stored derivative from d/<key>/ into its folder of the public store (admin)")
+  .option(
+    "--until-done",
+    `Call again until the relocation is done (at most ${RELOCATE_MAX_CALLS} calls)`,
+  )
+  .option("--json", "Print the Worker's answer as JSON")
+  .addHelpText("after", RELOCATE_HELP)
+  .action(async (key: string, o: { untilDone?: boolean; json?: boolean }) => {
+    const json = o.json === true;
+    if (!requireSignedIn()) return;
+    if (!KEY_RE.test(key)) {
+      failMessage("A derivative key is 64 lowercase hexadecimal digits.", { json, answered: true });
+      return;
+    }
+    const answers: unknown[] = [];
+    try {
+      for (let call = 1; ; call++) {
+        const res = await relocateOnce(key, o.untilDone === true);
+        answers.push(res);
+        if (!json) say(relocateLine(res));
+        if (o.untilDone !== true || res.step === "done") break;
+        if (call >= RELOCATE_MAX_CALLS) {
+          if (json) console.log(JSON.stringify(answers, null, 2));
+          failMessage(
+            `The relocation is not done after ${RELOCATE_MAX_CALLS} calls; run the command again to go on.`,
+            { json, answered: true },
+          );
+          return;
+        }
+      }
+    } catch (err) {
+      if (json && answers.length > 0) console.log(JSON.stringify(answers, null, 2));
+      failRequest(err, json, "Could not relocate the derivative.");
+      return;
+    }
+    if (json) console.log(JSON.stringify(o.untilDone === true ? answers : answers[0], null, 2));
+  });
