@@ -545,10 +545,16 @@ setWorkerRouteSource(() => app.routes);
  *   delete manually via `nemar admin dataset delete`. Real archive data is only
  *   ever removed by a deliberate human action.
  *
- * `defer` is the scheduled event's `waitUntil`, handed to every cascade delete and import rollback
- * here so the gate purge's delayed second attempt (ADR 0173) runs instead of being skipped.
+ * Every cascade delete and import rollback here is handed `defer`, which collects the gate purge's
+ * delayed second attempt (ADR 0173); the run awaits them all before it returns, so they finish
+ * inside this job's own `beat` instead of a second `ctx.waitUntil`, which `scheduled()` does not
+ * allow (test/scheduled-heartbeat-wiring.unit.test.ts). Each is bounded by `WAIT_UNTIL_CEILING_MS`.
  */
-async function scheduledCleanup(env: Bindings, defer?: GateDefer): Promise<void> {
+async function scheduledCleanup(env: Bindings): Promise<void> {
+  const deferred: Promise<unknown>[] = [];
+  const defer: GateDefer = (work) => {
+    deferred.push(work);
+  };
   const db = env.DB;
   const now = new Date();
   const results: Array<{
@@ -1020,6 +1026,7 @@ async function scheduledCleanup(env: Bindings, defer?: GateDefer): Promise<void>
   } catch (err) {
     console.error("Scheduled cleanup: failed to write audit log:", err);
   }
+  await Promise.allSettled(deferred);
   console.log(
     `Scheduled cleanup: ${deleted} deleted, ${failed} failed; staleness warned=${staleness.warned} adminNotified=${staleness.adminNotified} reset=${staleness.reset}; importsSwept=${importsSwept}; blockedSweep unblocked=${blockedSweep.unblocked} reblocked=${blockedSweep.reblocked} errors=${blockedSweep.errors} deferred=${blockedSweep.deferred} skipped=${blockedSweep.skipped}; testAccountSweep ran=${testAccountSweep.ran} tombstoned=${testAccountSweep.tombstoned} skipped=${testAccountSweep.skipped} errors=${testAccountSweep.errors}`,
   );
@@ -1572,9 +1579,7 @@ const workerHandlers = recordHandlerFailures({
     // nothing reaches the shared nemarDatasets org, a DOI or the prod bucket) and refuses an
     // account with a dataset, a collaboration, a request or upload access. Bounded to one
     // batch per run.
-    ctx.waitUntil(
-      beat("scheduled-cleanup", () => scheduledCleanup(env, (work) => ctx.waitUntil(work))),
-    );
+    ctx.waitUntil(beat("scheduled-cleanup", () => scheduledCleanup(env)));
     // #646 Phase 4: drain stale vectors (embedding_dirty=1) — the backstop for
     // changes that don't go through the inline enrich/reindex re-embed.
     // Safe outside prod: writes only to the env-bound (dev) Vectorize index.

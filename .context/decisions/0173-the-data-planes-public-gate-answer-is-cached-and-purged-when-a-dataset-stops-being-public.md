@@ -30,7 +30,7 @@ Every other data-plane route uses the cached gate.
 **Every transition away from public purges that dataset's key by URL**, through `purgeCacheUrls` (Cloudflare's purge by URL, global within seconds), after the D1 write.
 The writes are pinned by `backend/test/public-gate-write-paths.test.ts`, which scans `backend/src` and fails on a new one until it is classified:
 
-- `applyDatasetVisibility` (`services/visibility.ts`), which unpublish and withdraw run, purges for every private target, including a row already private, before the quality views' tag purge; a re-run of unpublish or withdraw usually stops before reaching it ("nothing to unpublish", `skip-done`), so the retry of a lost purge is `nemar admin dataset purge-gate <id>`;
+- `applyDatasetVisibility` (`services/visibility.ts`), which unpublish and withdraw run, purges for every private target, including a row already private, before the quality views' tag purge; a re-run of unpublish or withdraw usually stops before reaching it ("nothing to unpublish", `skip-done`), so the retry of a lost purge is `nemar admin dataset doctor purge-gate <id>`;
 - `deleteDatasetCascade` (`services/deletion.ts`), used by the admin delete, bulk delete, draft delete, import rollback, import recovery and the cleanup cron, purges after its D1 batch unless it read the row and saw it was not public: a row already absent is purged too, because a retried rollback whose first purge failed finds no row (review of #3035);
 - the E2E fixture reset (`POST /admin/datasets/:id/reset`, `routes/admin/datasets-lifecycle.ts`) purges after it sets the row private;
 - the two deletes in `routes/datasets/upload.ts` are exempt: each rolls back a row the same request inserted as private;
@@ -42,7 +42,7 @@ Unpublish and withdraw answer 207 with `gate_purge_error`, and the CLI prints it
 The transition stands because the existing revert semantics put surfaces back only to keep GitHub, S3 and D1 in agreement: undoing a private flip to fix one cache entry would make the dataset public on every surface.
 Where this Worker has a Cache API but `CLOUDFLARE_CACHE_PURGE_TOKEN` or `CLOUDFLARE_ZONE_ID` is unset, the purge is a failure, not a skip.
 
-**The way out of a failed purge is `nemar admin dataset purge-gate <id>`**, which every `gate_purge_error` names.
+**The way out of a failed purge is `nemar admin dataset doctor purge-gate <id>`**, which every `gate_purge_error` names.
 It calls `POST /admin/datasets/:id/purge-gate` (admin only), which runs the same `purgePublicGate` for any valid id, whatever its row says (purging a public dataset's key only costs its next request a D1 read), writes a `dataset_gate_purged` audit row, and answers 200 with the outcome, or 502 when the purge failed; that 502 carries `gate-purge-failed` and is the one record of it, because the route asks the helper not to record.
 The command exits 1 on a failure.
 
@@ -65,7 +65,7 @@ A warm file request, pinned or `latest`, now reads no D1.
   Its write is started within the same request, so the window is short, but it is not zero; so every successful purge is repeated `GATE_REPURGE_DELAY_MS` (10 s) later through the request's `waitUntil`, and a failure of that second purge is logged (`[gate] second_purge_failed`) and recorded (`gate-purge-failed`, path `gate-purge:<cause>:second`).
   Cloudflare keeps `waitUntil` work alive for about 30 seconds after the response (`WAIT_UNTIL_CEILING_MS`), and work past that is cancelled before it can log or record anything, so the delay is chosen for the worst case to end inside it: 10 s, then three attempts of 5 s each (`PURGE_TIMEOUT_MS`) and 0.75 s of backoff, 25.75 s in all; a test computes this from the exported constants.
   The residual window is a request whose D1 read came before the flip and whose cache write came more than 10 seconds after the first purge, which needs a request stalled between the two for that long.
-  Every caller that takes a dataset away from public passes its `waitUntil`: the routes, the scheduled cleanup (its cascade deletes and its import rollbacks) and the import-state callback's recovery. Only a caller with no execution context at all skips the second purge, with a log line (`[gate] second_purge_skipped`), rather than holding itself for 10 seconds.
+  Every caller that takes a dataset away from public hands the second purge to something that outlives it: the routes and the import-state callback's recovery pass their `waitUntil`, and the scheduled cleanup (its cascade deletes and its import rollbacks) collects them and awaits them before it returns, inside its own `beat`, because `scheduled()` allows no other `ctx.waitUntil`. Only a caller with no execution context at all skips the second purge, with a log line (`[gate] second_purge_skipped`), rather than holding itself for 10 seconds.
 - **What the cached gate cannot serve.** The routes that read the row's own text after the gate (`metadata.json` and the page bundle) ask for a public row, so a stale public answer can serve files until the purge lands, but never a private dataset's name, description or authors (review of #3035).
 - A write to `datasets.visibility` made outside the Worker (a hand-run `wrangler d1 execute`, a migration) purges nothing; whoever runs it purges the key by URL.
 - The purge needs `CLOUDFLARE_CACHE_PURGE_TOKEN` and `CLOUDFLARE_ZONE_ID` in every environment with a cache; without them every transition away from public reports a failed purge.
@@ -87,7 +87,7 @@ A warm file request, pinned or `latest`, now reads no D1.
 
 ## Receipts
 
-- `backend/src/routes/admin/purge-gate.ts`, `nemar admin dataset purge-gate` in `src/commands/admin.ts`, `backend/wrangler-sccn.toml` (`CLOUDFLARE_ZONE_ID`, the `CLOUDFLARE_CACHE_PURGE_TOKEN` secret).
+- `backend/src/routes/admin/purge-gate.ts`, `nemar admin dataset doctor purge-gate` in `src/commands/admin.ts`, `backend/wrangler-sccn.toml` (`CLOUDFLARE_ZONE_ID`, the `CLOUDFLARE_CACHE_PURGE_TOKEN` secret).
 - `backend/src/services/public-gate.ts` (`loadPublicGate`, `resolveVersionCached`, `purgePublicGate`, `PUBLIC_GATE_TTL_SECONDS`, `LATEST_ALIAS_TTL_SECONDS`), `backend/src/routes/data.ts`, `backend/src/services/visibility.ts`, `backend/src/services/deletion.ts`, `backend/src/routes/admin/datasets-lifecycle.ts`, `backend/src/middleware/server-errors.ts` (`gate-purge-failed`, the amendment of 2026-12-10 to the ADR "Production logs are sampled at 0.2, and every server failure is recorded unsampled in Analytics Engine", 0151).
 - Tests: `backend/test/purge-gate-route.test.ts`, `backend/test/public-gate-purge-paths.test.ts`, `test/admin-purge-gate-cli.test.ts`, `backend/test/public-gate-write-paths.test.ts`, `backend/test/data-route-d1-counts.test.ts`, `backend/test/unpublish.test.ts` ("the data plane's cached public answer is purged by the unpublish"), `backend/test/review-auto-require-paths.test.ts`, and the gate tests in `data-route-manifest-stream.test.ts`, `data-route-path-answer-cache.test.ts` and `git-file-broker.test.ts`.
 - Issue #2975 (the production reading and the owner decisions of 2026-12-09 and 2026-12-10); PR #3012 (0.10.74, one statement per file request).
