@@ -500,8 +500,49 @@ describe("sync", () => {
     const json = await runCli("owner", ["sync", "--json"]);
     expect(json.exitCode).toBe(0);
     expect(JSON.parse(json.stdout)).toMatchObject({ ok: true, examined: 0, copied: 0 });
-    // The direct store's counts (card D2) are printed too.
+    // The direct store's counts (card D2) are printed too, and the orphan sweep's (card D4).
     expect(r.stdout).toContain("direct: verified 0, awaiting addresses 0");
+    expect(r.stdout).toContain("orphans: deleted 0, waiting 0, undecided 0");
+  });
+
+  test("it prints how many orphaned folders wait and how many products are undecided (card D4; MUTATION: drop the orphans line)", async () => {
+    // Two direct jobs that ended 60 days ago, written with SQL the tables accept: one failed (its fate is decided,
+    // and its folder waits for a sweep this Worker cannot reach: no public store is configured here), one finished
+    // whose stamp succeeded and that no sync has examined (undecided, never deleted).
+    const db = fx.env().DB;
+    for (const [n, jobState, stampState, failure] of [
+      [1, "failed", "failed", "container_failed"],
+      [2, "finished", "succeeded", null],
+    ] as const) {
+      const jobId = `job_${String(n).padStart(24, "0")}`;
+      await db
+        .prepare(
+          `INSERT INTO compute_jobs (id, account_id, source, kind, app_id, app_version, spec_digest, partition,
+                                     pool, nodes, cores_per_node, minutes, state, failure_code, held_milli, ended_at)
+           VALUES (?1, 1, 'pipeline', 'batch', 'nemar-launch', '1.0.0', ?2, 'shared', 'cpu', 1, 4, 60, ?3, ?4, 0,
+                   datetime('now', '-60 days'))`,
+        )
+        .bind(jobId, "d".repeat(64), jobState, failure)
+        .run();
+      await db
+        .prepare(
+          `INSERT INTO compute_pipeline_stamps (dataset_id, version, recipe, recipe_version, engine, attempt, state,
+                                                job_id, input, refusal_code, product_signed_until)
+           VALUES ('nm000104', 'v1.0.0', 'nemar-floor', '1.0.0-b5', 'eegprep@0.5.0', ?1, ?2, ?3, 'zarr', ?4,
+                   datetime('now', '-60 days'))`,
+        )
+        .bind(n, stampState, jobId, stampState === "failed" ? "job_failed" : null)
+        .run();
+    }
+    const r = await runCli("admin", ["sync"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("orphans: deleted 0, waiting 1, undecided 1");
+    const json = await runCli("admin", ["sync", "--json"]);
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      orphans_deleted: 0,
+      orphans_waiting: 1,
+      orphans_undecided: 1,
+    });
   });
 
   test("--dataset is repeatable and is sent as the body's datasets, each once (card D2 decision 12)", async () => {
