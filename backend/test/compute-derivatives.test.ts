@@ -1933,6 +1933,7 @@ describe("every keying check of the ADR, each failed alone", () => {
         "verified",
         "orphans_deleted",
         "orphans_waiting",
+        "orphans_overdue",
         "orphans_undecided",
       ].sort(),
     );
