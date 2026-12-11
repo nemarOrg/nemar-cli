@@ -51,7 +51,12 @@ import {
   runComputeDerivativesTickCron,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
-import { dispatchPipelineJob, syncPipelineStamps } from "../src/services/compute-pipeline";
+import {
+  HOLD_TUPLE_SQL,
+  dispatchPipelineJob,
+  syncPipelineStamps,
+} from "../src/services/compute-pipeline";
+import { declaredKey } from "../src/services/compute-product-location";
 import { signComputeToken } from "../src/services/compute-tokens";
 import { DERIVATIVE_REQUEST_TIMEOUT_MS } from "../src/services/s3";
 import type { Bindings } from "../src/types/bindings";
@@ -941,27 +946,80 @@ describe("review round 1 (card D4)", () => {
     expect(await sweptAt(job)).not.toBeNull();
   }, 60_000);
 
-  test("a stamp whose recipe_version its success rewrote after the folder was signed: the declared folder is swept, not only the stamp's (finding 1; MUTATION: sweep the stamp's folder alone)", async () => {
-    const env = envOf();
+  /**
+   * A stamp whose success rewrote its `recipe_version` (the record named another version than the claim's), as the
+   * stamp sync does it: the hold of the claimed tuple first (`HOLD_TUPLE_SQL`, the real statement, unless `hold` is
+   * false), then the rewrite `SUCCEED_STAMP_SQL` makes. Then a sync decides it (its row fails, or a skip).
+   */
+  async function rewrittenJob(env: Bindings, hold: boolean): Promise<Job> {
     const { job } = await runJob(env);
-    const signed = publicPrefix(job);
-    expect(await keysOf(pub(), signed)).not.toEqual([]);
-    // What SUCCEED_STAMP_SQL writes when the record names another version than the claim's.
+    expect(await keysOf(pub(), publicPrefix(job))).not.toEqual([]);
+    if (hold) {
+      await sql(
+        env,
+        HOLD_TUPLE_SQL,
+        job.id,
+        job.version,
+        "nemar-floor",
+        job.recipeVersion,
+        FLOOR_TUPLE.engine,
+        job.jobId,
+        "zarr",
+      );
+    }
     await sql(
       env,
       "UPDATE compute_pipeline_stamps SET recipe_version = '1.0.0-b6' WHERE id = ?1",
       job.stampId,
     );
     const decided = await sync(env);
-    const row = await rowOf(job);
-    // Decided either way: a row failed (its folder is not the declared one) or a skip.
-    expect(row?.state === "failed" || (await skipOf(job)) !== null).toBe(true);
     expect(decided.stored).toBe(0);
+    expect((await rowOf(job))?.state === "failed" || (await skipOf(job)) !== null).toBe(true);
     await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    return job;
+  }
+
+  test("a stamp whose recipe_version its success rewrote after the folder was signed: the declared folder is swept, not only the stamp's (finding 1; MUTATION: sweep the stamp's folder alone)", async () => {
+    const env = envOf();
+    const job = await rewrittenJob(env, false);
     const r = await sync(env);
     expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
-    expect(standin.versionsOf(PUBLIC_BUCKET, signed)).toEqual([]);
+    expect(versionsOf(job)).toEqual([]);
     expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+
+  test("once declared.json has left the results bucket, the hold stamp's claimed version names the signed folder, which is swept (round 2; MUTATION: drop the claimed version's folder)", async () => {
+    const env = envOf();
+    const job = await rewrittenJob(env, true);
+    const held = await env.DB.prepare(
+      "SELECT recipe_version, refusal_code FROM compute_pipeline_stamps WHERE job_id = ?1 AND id <> ?2",
+    )
+      .bind(job.jobId, job.stampId)
+      .first<{ recipe_version: string; refusal_code: string }>();
+    expect(held).toEqual({ recipe_version: job.recipeVersion, refusal_code: "tuple_mismatch" });
+    // The results bucket's lifecycle took the declaration.
+    await fx.harness.results.delete(declaredKey(job.jobId));
+    expect(versionsOf(job).length).toBeGreaterThan(0);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+
+  test("with no declaration and no hold stamp, a succeeded stamp's signed folder cannot be confirmed: never marked, counted overdue (round 2; MUTATION: fall back to the stamp's folder)", async () => {
+    const env = envOf();
+    const job = await rewrittenJob(env, false);
+    await fx.harness.results.delete(declaredKey(job.jobId));
+    const before = versionsOf(job);
+    expect(before.length).toBeGreaterThan(0);
+    let r: Counts = { status: 0 };
+    const lines = await logged(async () => {
+      r = await sync(env);
+    });
+    expect(lines).toContain(`[compute-derivatives] orphan_unnamed stamp=${job.stampId}`);
+    expect([r.errored, ...orphans(r)]).toEqual([1, 0, 1, 1, 0]);
+    expect(await sweptAt(job)).toBeNull();
+    expect(versionsOf(job)).toEqual(before);
   }, 60_000);
 
   for (const variant of ["a relocation lease", "a copying row"] as const) {
@@ -998,7 +1056,7 @@ describe("review round 1 (card D4)", () => {
     }, 60_000);
   }
 
-  test("a stamp that fails on every pass does not starve the others: a failed stamp goes behind them at the next pass (finding 5; MUTATION: drop the failure ordering)", async () => {
+  test("a stamp that fails on every pass does not starve the others: a failed stamp goes behind them at the next pass, and keeps only its latest failure row (finding 5, round 2; MUTATION: drop the failure ordering; drop the pruning)", async () => {
     const env = envOf();
     const good = await mismatchedJob(env);
     await sync(env);
@@ -1043,6 +1101,13 @@ describe("review round 1 (card D4)", () => {
     expect(next.orphans_deleted).toBe(1);
     expect(versionsOf(good)).toEqual([]);
     expect(await sweptAt(good)).not.toBeNull();
+    // Nine of them failed again this pass: each stamp still keeps only its latest failure row (round 2's pruning).
+    const after = await env.DB.prepare(
+      "SELECT COUNT(*) AS n, COUNT(DISTINCT resource_id) AS stamps FROM audit_log WHERE action = ?1",
+    )
+      .bind(ORPHAN_FAILED_AUDIT_ACTION)
+      .first<{ n: number; stamps: number }>();
+    expect(after).toEqual({ n: ORPHAN_FOLDERS_PER_PASS, stamps: ORPHAN_FOLDERS_PER_PASS });
   }, 60_000);
 
   test("a version page that is empty but truncated is not an empty folder: nothing is marked (finding 6; MUTATION: read it as empty)", async () => {
@@ -1082,7 +1147,7 @@ describe("review round 1 (card D4)", () => {
 });
 
 describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
-  test("an S3 request that times out leaves the folder for the next pass, counted waiting, not errored (MUTATION: drop the request bound)", async () => {
+  test("an S3 request that times out leaves the folder for the next pass, counted waiting, not errored, and its failure row goes once it is swept (MUTATION: drop the request bound; keep the row after the mark)", async () => {
     const env = envOf();
     const job = await mismatchedJob(env);
     await sync(env);
@@ -1106,9 +1171,16 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
     expect(await sweptAt(job)).toBeNull();
     seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
     expect(DERIVATIVE_REQUEST_TIMEOUT_MS).toBe(60_000);
+    const failures = () =>
+      env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?1 AND resource_id = ?2")
+        .bind(ORPHAN_FAILED_AUDIT_ACTION, String(job.stampId))
+        .first<{ n: number }>();
+    expect((await failures())?.n).toBe(1);
     const next = await sync(env);
     expect([next.errored, ...orphans(next)]).toEqual([0, 1, 0, 0, 0]);
     expect(versionsOf(job)).toEqual([]);
+    // Swept: its failure row goes with the mark (round 2's pruning).
+    expect((await failures())?.n).toBe(0);
   }, 60_000);
 
   test(`a pass whose working budget (${ORPHAN_SWEEP_BUDGET_MS / 1000} s) is spent starts no new batch (MUTATION: drop the budget check)`, async () => {
@@ -1166,11 +1238,12 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
     expect(orphanSweepWorstCase(0)).toBe(0);
     expect(orphanSweepWorstCaseD1(0)).toBe(0);
     expect([ORPHAN_FOLDERS_PER_PASS, ORPHAN_FOLDERS_PER_STAMP, ORPHAN_BATCHES_PER_FOLDER]).toEqual([
-      10, 2, 4,
+      10, 3, 4,
     ]);
-    // A stamp: its declaration, two folders of four turns of four requests, and its mark: 34; with the scan and count.
-    expect(orphanSweepWorstCase(ORPHAN_FOLDERS_PER_PASS)).toBe(342);
-    expect(orphanSweepWorstCaseD1(ORPHAN_FOLDERS_PER_PASS)).toBe(92);
+    // A stamp: its declaration, three folders of four turns of four requests, and its mark: 50; with the scan and
+    // the count.
+    expect(orphanSweepWorstCase(ORPHAN_FOLDERS_PER_PASS)).toBe(502);
+    expect(orphanSweepWorstCaseD1(ORPHAN_FOLDERS_PER_PASS)).toBe(132);
     expect(derivativeTickWorstCase()).toBe(283);
     // The daily pass and a manual sync at their own bounds, the largest a manual sync may ask (150 objects), with
     // the sweep: inside one invocation's allowances (the expiry and cleanRows before them are outside this count).
@@ -1181,8 +1254,8 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
       orphans: ORPHAN_FOLDERS_PER_PASS,
     };
     expect([daily.stamps, daily.rows, daily.objects]).toEqual([20, 10, 150]);
-    expect(derivativeTickWorstCase(daily)).toBe(1_436);
-    expect(derivativeTickWorstCaseD1(daily)).toBe(516);
+    expect(derivativeTickWorstCase(daily)).toBe(1_596);
+    expect(derivativeTickWorstCaseD1(daily)).toBe(556);
     expect(derivativeTickWorstCase(daily)).toBeLessThanOrEqual(SUBREQUESTS_PER_INVOCATION);
     expect(derivativeTickWorstCaseD1(daily)).toBeLessThanOrEqual(D1_QUERIES_PER_INVOCATION);
     // A turn that starts at the end of the budget may still send a listing and a delete, each bounded at 60 s:

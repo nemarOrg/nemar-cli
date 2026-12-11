@@ -152,6 +152,7 @@ import {
   pipelineEligibleSql,
 } from "./compute-pipeline-eligibility.js";
 import { resolveDecidedStored } from "./compute-pipeline-progress.js";
+import { TUPLE_MISMATCH_WORD } from "./compute-pipeline.js";
 import {
   type JobProduct,
   type LocatedDerivative,
@@ -313,8 +314,9 @@ export function derivativeTickWorstCase(
  * pass and a manual sync; the storing tick never sweeps, so its bounds name none and this is 0): the candidate scan
  * and the closing count, 1 each; a stamp, the read of its job's declaration (1), at most `ORPHAN_FOLDERS_PER_STAMP`
  * folders of at most `ORPHAN_BATCHES_PER_FOLDER` turns of at most 4 (the re-check in D1, a version listing, and
- * either the delete of those versions or the records listing and its delete), and its mark or its failure's audit
- * row, 1. At `ORPHAN_FOLDERS_PER_PASS` that is 2 + 10 * (1 + 2 * 4 * 4 + 1) = 342.
+ * either the delete of those versions or the records listing and its delete), and one batch at its end (its mark with
+ * the drop of its failure rows, or its failure's audit row with their pruning), 1. At `ORPHAN_FOLDERS_PER_PASS` that
+ * is 2 + 10 * (1 + 3 * 4 * 4 + 1) = 502.
  */
 export function orphanSweepWorstCase(stamps: number): number {
   return stamps < 1
@@ -3943,13 +3945,16 @@ export const ORPHAN_FOLDERS_PER_PASS = 10;
 /**
  * The turns one folder takes at most in a pass (a turn is a re-check, then one batch of deletes or the listings that
  * find nothing left): a folder within the delete budget needs three, one batch, the records prefix, and the empty
- * listings that let it be marked. A larger one is finished by later passes. A stamp has at most two folders (the one
- * its job declared and, when the stamp names another, that one too), each with these turns.
+ * listings that let it be marked. A larger one is finished by later passes. A stamp has at most
+ * `ORPHAN_FOLDERS_PER_STAMP` folders, each with these turns.
  */
 export const ORPHAN_BATCHES_PER_FOLDER = 4;
 
-/** The folders one stamp's sweep reaches at most (`orphanTargets`). */
-export const ORPHAN_FOLDERS_PER_STAMP = 2;
+/**
+ * The folders one stamp's sweep reaches at most (`orphanTargets`): the one its job declared, the one its claimed
+ * version names (a hold stamp, `HOLD_TUPLE_SQL`), and the one its own columns name, each once.
+ */
+export const ORPHAN_FOLDERS_PER_STAMP = 3;
 
 /**
  * The sweep's working budget in a pass, in milliseconds from its start: no turn starts after it (the D3 advisor's
@@ -4027,17 +4032,49 @@ const ORPHAN_DELETABLE_SQL = `${ORPHAN_SIGNED_SQL} AND ${ORPHAN_ENDED_SQL} AND $
 const ORPHAN_KEEPS_RECORDS_SQL = `EXISTS (SELECT 1 FROM compute_derivatives r
      WHERE ${ORPHAN_ROWS_OF_SQL} AND r.failure = 'runner_facts_public')`;
 
+/**
+ * The pruning of the failure rows (review round 2): after a failure is recorded, every older one of that stamp is
+ * deleted, so a stamp keeps only its latest. `?1` the stamp's id as text.
+ */
+export const ORPHAN_FAILURES_PRUNE_SQL = `DELETE FROM audit_log
+ WHERE action = '${ORPHAN_FAILED_AUDIT_ACTION}' AND resource_type = 'compute_pipeline_stamp' AND resource_id = ?1
+   AND id < (SELECT MAX(a.id) FROM audit_log a
+              WHERE a.action = '${ORPHAN_FAILED_AUDIT_ACTION}' AND a.resource_type = 'compute_pipeline_stamp'
+                AND a.resource_id = ?1)`;
+
+/**
+ * And once the stamp is marked swept, its failure rows go, in the batch of the mark and only if the stamp is swept.
+ * `?1` the stamp's id as text.
+ */
+export const ORPHAN_FAILURES_DROP_SQL = `DELETE FROM audit_log
+ WHERE action = '${ORPHAN_FAILED_AUDIT_ACTION}' AND resource_type = 'compute_pipeline_stamp' AND resource_id = ?1
+   AND EXISTS (SELECT 1 FROM compute_pipeline_stamps
+                WHERE id = CAST(?1 AS INTEGER) AND product_swept_at IS NOT NULL)`;
+
 /** The audit row of the stamp's latest failed sweep, or NULL when none failed. */
 const ORPHAN_LAST_FAILURE_SQL = `(SELECT MAX(a.id) FROM audit_log a
      WHERE a.resource_type = 'compute_pipeline_stamp' AND a.resource_id = CAST(s.id AS TEXT)
        AND a.action = '${ORPHAN_FAILED_AUDIT_ACTION}')`;
 
 /**
+ * The recipe version the stamp's job CLAIMED, when its success rewrote it (review round 2): the hold stamp the
+ * stamp sync writes before the rewrite (`HOLD_TUPLE_SQL`, a `failed` stamp of the same dataset, version and job with
+ * the word `tuple_mismatch` and the claimed version). The outputs route signed the folder from the claim's columns,
+ * so this names it even once the job's `declared.json` has left the results bucket. NULL when there is none.
+ */
+const ORPHAN_CLAIMED_VERSION_SQL = `(SELECT h.recipe_version FROM compute_pipeline_stamps h
+     WHERE h.job_id = s.job_id AND h.id <> s.id AND h.dataset_id = s.dataset_id AND h.version = s.version
+       AND h.recipe = s.recipe AND h.input = s.input
+       AND h.state = 'failed' AND h.refusal_code = '${TUPLE_MISMATCH_WORD}'
+     ORDER BY h.id ASC LIMIT 1)`;
+
+/**
  * The stamps to sweep: those whose sweep never failed first, the job that ended longest ago first; then those whose
  * sweep failed, the one that failed longest ago first, so a folder that fails on every pass never holds the others.
  * `?1` the most.
  */
-export const ORPHAN_CANDIDATES_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.input, s.job_id
+export const ORPHAN_CANDIDATES_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.input, s.job_id,
+       s.state, ${ORPHAN_CLAIMED_VERSION_SQL} AS claimed_recipe_version
   FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
  WHERE ${ORPHAN_DELETABLE_SQL}
  ORDER BY COALESCE(${ORPHAN_LAST_FAILURE_SQL}, 0) ASC, julianday(j.ended_at) ASC, s.id ASC LIMIT ?1`;
@@ -4089,6 +4126,10 @@ interface OrphanStamp {
   recipe_version: string;
   input: string;
   job_id: string;
+  /** The stamp's state: a `succeeded` one may have had its `recipe_version` rewritten. */
+  state: string;
+  /** The version its job claimed, from a hold stamp (`ORPHAN_CLAIMED_VERSION_SQL`); null when there is none. */
+  claimed_recipe_version: string | null;
 }
 
 /** One folder of a stamp: its public prefix and its records prefix. */
@@ -4108,17 +4149,43 @@ const timedOut = (err: unknown): boolean => {
   return name === "TimeoutError" || name === "AbortError";
 };
 
+/** The folder a stamp's columns name with `recipeVersion`, or null when the contract cannot name it. */
+function folderOfStamp(stamp: OrphanStamp, recipeVersion: string): OrphanFolder | null {
+  const own: LocatedDerivative = {
+    dataset_id: stamp.dataset_id,
+    version: stamp.version,
+    recipe: stamp.recipe,
+    recipe_version: recipeVersion,
+    input: stamp.input,
+    job_id: stamp.job_id,
+    location: null,
+  };
+  try {
+    return { public: derivativePublicPrefixOf(own), records: derivativeRecordsPrefixOf(own) };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * The folders a stamp's sweep deletes (review round 1, finding 1): the folder its job's `declared.json` names (where
- * the outputs route signed its addresses, from the claim's columns), after checking it is a derivative folder of the
- * stamp's dataset whose name ends in the stamp's job id; and the folder the stamp's own columns name when that is
- * another (a stamp whose `recipe_version` its success rewrote). With no declaration (a results bucket that no longer
- * holds it), the stamp's folder alone. A folder that cannot be named this way throws `OrphanUnnamedError`; a
- * declaration that cannot be read throws.
+ * The folders a stamp's sweep deletes, each once:
+ *  - the folder its job's `declared.json` names (where the outputs route signed its addresses, from the claim's
+ *    columns; review round 1), after checking it is a derivative folder of the stamp's dataset whose name ends in
+ *    the stamp's job id;
+ *  - the folder its claimed version names, when a hold stamp records that its success rewrote `recipe_version`
+ *    (review round 2): this names the signed folder after `declared.json` has left the results bucket;
+ *  - the folder its own columns name.
+ * When the declaration is gone and the stamp succeeded with no hold stamp, the signed folder cannot be confirmed
+ * (review round 2's conservative rule): it throws `OrphanUnnamedError` and the stamp is never marked, so it stays
+ * overdue for an administrator. A folder that cannot be named throws `OrphanUnnamedError`; a declaration that cannot
+ * be read throws.
  */
 async function orphanTargets(stores: Stores, stamp: OrphanStamp): Promise<OrphanFolder[]> {
   const declared = await readJobProduct(stores.env, stamp.job_id);
   const folders: OrphanFolder[] = [];
+  const add = (folder: OrphanFolder | null): void => {
+    if (folder !== null && !folders.some((f) => f.public === folder.public)) folders.push(folder);
+  };
   if (declared !== null) {
     const folder = declared.product_location.slice(
       `${stamp.dataset_id}/${DERIVATIVE_PUBLIC_PREFIX}/`.length,
@@ -4131,16 +4198,21 @@ async function orphanTargets(stores: Stores, stamp: OrphanStamp): Promise<Orphan
     ) {
       throw new OrphanUnnamedError("the declared folder is not the stamp's job's");
     }
-    folders.push({ public: declared.product_location, records: declared.product_records });
+    add({ public: declared.product_location, records: declared.product_records });
   }
-  const own: LocatedDerivative = { ...stamp, location: null };
-  let derived: OrphanFolder | null = null;
-  try {
-    derived = { public: derivativePublicPrefixOf(own), records: derivativeRecordsPrefixOf(own) };
-  } catch {
-    if (declared === null) throw new OrphanUnnamedError("the stamp names no folder");
+  if (stamp.claimed_recipe_version !== null) {
+    const claimed = folderOfStamp(stamp, stamp.claimed_recipe_version);
+    if (claimed === null && declared === null) {
+      throw new OrphanUnnamedError("the claimed version names no folder");
+    }
+    add(claimed);
+  } else if (declared === null && stamp.state === "succeeded") {
+    throw new OrphanUnnamedError("the signed folder cannot be confirmed");
   }
-  if (derived !== null && !folders.some((f) => f.public === derived.public)) folders.push(derived);
+  const own = folderOfStamp(stamp, stamp.recipe_version);
+  if (own === null && folders.length === 0)
+    throw new OrphanUnnamedError("the stamp names no folder");
+  add(own);
   return folders;
 }
 
@@ -4182,14 +4254,17 @@ async function sweepOrphans(
           counts.errored++;
           console.error(`[compute-derivatives] ${word} stamp=${stamp.id} error=${errorName(err)}`);
         }
-        await auditLogStatement(db, {
-          userId: null,
-          action: ORPHAN_FAILED_AUDIT_ACTION,
-          resourceType: "compute_pipeline_stamp",
-          resourceId: String(stamp.id),
-          details: JSON.stringify({ word }),
-        })
-          .run()
+        await db
+          .batch([
+            auditLogStatement(db, {
+              userId: null,
+              action: ORPHAN_FAILED_AUDIT_ACTION,
+              resourceType: "compute_pipeline_stamp",
+              resourceId: String(stamp.id),
+              details: JSON.stringify({ word }),
+            }),
+            db.prepare(ORPHAN_FAILURES_PRUNE_SQL).bind(String(stamp.id)),
+          ])
           .catch((e) =>
             console.error(
               `[compute-derivatives] orphan_failure_unrecorded stamp=${stamp.id} error=${errorName(e)}`,
@@ -4246,6 +4321,9 @@ async function sweepStamp(
     }
     if (!done) return false;
   }
-  const marked = await db.prepare(ORPHAN_MARK_SWEPT_SQL).bind(stamp.id).run();
-  return (marked.meta?.changes ?? 0) > 0;
+  const [marked] = await db.batch([
+    db.prepare(ORPHAN_MARK_SWEPT_SQL).bind(stamp.id),
+    db.prepare(ORPHAN_FAILURES_DROP_SQL).bind(String(stamp.id)),
+  ]);
+  return (marked?.meta?.changes ?? 0) > 0;
 }
