@@ -39,6 +39,7 @@ import { ApiError, errorDetail } from "./api/errors.js";
 import { requestPublication } from "./api/publish.js";
 
 import { LEDGER_REPO_PATH } from "../../scripts/scrub/ledger.js";
+import { type S3CredentialSource, importS3CredentialSource } from "./aws-credential-source.js";
 import { fetchRecoveryReport } from "./content-recovery-report.js";
 import { cloneDataset, pushToGitHub } from "./git-annex/clone-push.js";
 import { configureGitHubRemote } from "./git-annex/github.js";
@@ -870,22 +871,18 @@ function readBidsDescription(datasetPath: string): Record<string, unknown> {
 }
 
 /**
- * Resolve S3 credentials from environment variables.
- * In CI, these come from GitHub secrets. Locally, from env.
+ * The AWS credential environment a git-annex call against nemar-s3 runs with, resolved from
+ * `source` now: a refreshing source (the aws CLI's login session on an operator's machine, #3069)
+ * hands out the session valid at this moment, so each call resolves it again rather than reusing
+ * one taken at the start of the prepare.
  */
-function resolveS3Credentials(): S3Credentials {
-  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error(
-      "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set in environment for S3 operations",
-    );
-  }
-  return {
-    accessKeyId,
-    secretAccessKey,
-    sessionToken: process.env.AWS_SESSION_TOKEN,
-  };
+async function s3EnvNow(source: S3CredentialSource): Promise<Record<string, string> | undefined> {
+  return awsCredentialEnv(await s3CredentialsNow(source));
+}
+
+/** {@link s3EnvNow}'s credentials themselves, for a call that takes them rather than an env. */
+async function s3CredentialsNow(source: S3CredentialSource): Promise<S3Credentials> {
+  return typeof source === "function" ? await source() : source;
 }
 
 /**
@@ -1810,16 +1807,19 @@ async function prepareImportSteps(
   // SAME uuid. No data is copied here — that's the copy phase.
   let nemarUuid = "";
   let items: ImportManifestItem[] = [];
-  let s3Creds: S3Credentials | null = null;
+  let s3Creds: S3CredentialSource | null = null;
   // What the push may vouch for: the nemar-s3 configured below, when it is.
   let expectedRemotes: ExpectedRemotes = {};
+  // That remote's configuration, so the push's marker read can take credentials valid then (#3069).
+  let configuredNemarS3: S3RemoteConfig | null = null;
   // The remote is needed whenever bytes have to reach S3, which is no longer only
   // when upstream keys exist: a dataset whose only data is un-annexed (every
   // `_motion.tsv` under upstream's 1 MB bar) has an empty keyUrlMap and still
   // needs somewhere to upload (#1159).
   if (!options.skipData && (keyUrlMap.size > 0 || unannexedData.length > 0)) {
     const s3Spinner = ora("Setting up NEMAR S3 remote...").start();
-    s3Creds = resolveS3Credentials();
+    // CI's exported keys, or else the aws CLI's login session, refreshed as it nears expiry (#3069).
+    s3Creds = importS3CredentialSource();
     // #1320: an annex-uuid at the prefix that the git-annex branch (merged in Step 4b) does not
     // record as nemar-s3 makes initremote/enableremote fail on this attempt and on every retry.
     // Refused here, before the remote is touched, naming both uuids and the recovery that fits.
@@ -1829,7 +1829,7 @@ async function prepareImportSteps(
         prefix: `${nemarId}/objects`,
         region: S3_REGION,
         originAnnex: originAnnex.state,
-        env: awsCredentialEnv(s3Creds),
+        env: await s3EnvNow(s3Creds),
       }),
     );
     if ("refuse" in preflight) {
@@ -1838,14 +1838,15 @@ async function prepareImportSteps(
     }
     if ("warn" in preflight) console.log(chalk.yellow(`  ${preflight.warn}`));
     const nemarS3 = nemarS3RemoteConfig(nemarId);
-    const s3Result = await configureS3Remote(datasetPath, nemarS3, s3Creds);
+    const s3Result = await configureS3Remote(datasetPath, nemarS3, await s3CredentialsNow(s3Creds));
     if (!s3Result.success) {
       s3Spinner.fail(`Failed to configure S3 remote: ${s3Result.error}`);
       process.exit(1);
     }
     // A retry enabled the nemar-s3 an earlier attempt recorded: vouched for (#2675) only as the
     // remote NEMAR configures, before the upload below and the push need it.
-    expectedRemotes = { [nemarS3.name]: expectedS3Remote(nemarS3, awsCredentialEnv(s3Creds)) };
+    configuredNemarS3 = nemarS3;
+    expectedRemotes = { [nemarS3.name]: expectedS3Remote(nemarS3, await s3EnvNow(s3Creds)) };
     const vouched = await verifyExpectedRemotes(datasetPath, expectedRemotes);
     if (!vouched.ok) {
       s3Spinner.fail(vouched.error);
@@ -2074,6 +2075,17 @@ async function prepareImportSteps(
   // git-annex branch once keys are registered. A `warning` (main landed but the
   // git-annex branch did not) is a hard fail — the dataset would be uncloneable.
   const pushSpinner = ora("Pushing to nemarDatasets...").start();
+  if (s3Creds && configuredNemarS3) {
+    // The marker is read with the session valid now, not the one step 5 began with (#3069).
+    try {
+      expectedRemotes = {
+        [configuredNemarS3.name]: expectedS3Remote(configuredNemarS3, await s3EnvNow(s3Creds)),
+      };
+    } catch (err) {
+      pushSpinner.fail(`Failed to push: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+  }
   const pushResult = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
   if (!pushResult.success) {
     pushSpinner.fail(`Failed to push: ${pushResult.error}`);
@@ -2497,9 +2509,10 @@ export async function finalizeImport(
     }
     cloneSpinner.succeed(`Cloned ${nemarId}`);
 
-    const s3Creds = resolveS3Credentials();
+    // CI's exported keys, or else the aws CLI's login session, refreshed as it nears expiry (#3069).
+    const s3Creds = importS3CredentialSource();
     const nemarS3 = nemarS3RemoteConfig(nemarId, options.s3TestEndpoint);
-    const s3Result = await configureS3Remote(datasetPath, nemarS3, s3Creds);
+    const s3Result = await configureS3Remote(datasetPath, nemarS3, await s3CredentialsNow(s3Creds));
     if (!s3Result.success) {
       console.error(chalk.red(`Failed to enable S3 remote: ${s3Result.error}`));
       process.exit(1);
@@ -2508,7 +2521,7 @@ export async function finalizeImport(
     // configures, under the uuid prepare recorded, before the push below.
     const expectedRemotes: ExpectedRemotes = {
       [nemarS3.name]: {
-        ...expectedS3Remote(nemarS3, awsCredentialEnv(s3Creds)),
+        ...expectedS3Remote(nemarS3, await s3EnvNow(s3Creds)),
         ...(manifest.nemarUuid ? { uuid: manifest.nemarUuid } : {}),
       },
     };
@@ -2577,7 +2590,24 @@ export async function finalizeImport(
     registerSpinner.succeed(registered.message);
 
     const pushSpinner = ora("Pushing git-annex branch...").start();
-    const pushResult = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
+    // The marker is read with the session valid now, not the one taken before the gates (#3069).
+    let pushExpected: ExpectedRemotes;
+    try {
+      pushExpected = {
+        [nemarS3.name]: {
+          ...expectedS3Remote(nemarS3, await s3EnvNow(s3Creds)),
+          ...(manifest.nemarUuid ? { uuid: manifest.nemarUuid } : {}),
+        },
+      };
+    } catch (err) {
+      pushSpinner.fail(
+        `Failed to push git-annex branch: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      process.exit(1);
+    }
+    const pushResult = await pushToGitHub(datasetPath, "origin", undefined, {
+      expectedRemotes: pushExpected,
+    });
     if (!pushResult.success) {
       pushSpinner.fail(`Failed to push git-annex branch: ${pushResult.error}`);
       process.exit(1);
