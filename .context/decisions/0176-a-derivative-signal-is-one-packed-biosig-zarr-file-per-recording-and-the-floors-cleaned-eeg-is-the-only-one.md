@@ -135,8 +135,8 @@ The measurements behind the numbers below are in Receipts, each labeled measured
     - **Files a job.** The signal is one more file a recording, at most seven with it, so the recipe's 25,000 outputs bound a job at 3,570 recordings (the Worker reads an outputs request of that many entries, and the launcher sends up to the Worker's 64 MiB ceiling); the three catalog datasets above that count (5,314 to 6,477 EEG recordings) need a higher bound or more than one job.
     - **Bytes a job.** A recipe that writes signals gets its own `maxJobBytes`, sized from the serving index as its memory is (ADR 0163): at the default policy's 20 GiB, 30 of the 706 EEG datasets, holding 63% of the catalog's EEG bytes, would be refused (computed).
     - **The results quota.** A direct product's bytes never enter the results bucket, so they leave the results quota claim, or the claim is bounded per pass: one generation of the floor's signals is about 5.15 TB, 4.7 times the default policy's platform total of 1,024 GiB.
-    - How the bytes a job, the results quota and the runner's disk are held is in ADR 0175's amendment of 2026-12-10 (card SIG1c).
     - **The runner's disk.** A job holds its whole product before uploading it: about 1.8 TB for the largest dataset (computed).
+    - How the bytes a job, the results quota and the runner's disk are held is in ADR 0175's amendment of 2026-12-10 (card SIG1c).
 12. **S3 Intelligent-Tiering is optional for a signal.**
     A signal's presigned `PUT` may sign `x-amz-storage-class: INTELLIGENT_TIERING`; storage is not charged to NEMAR under the Open Data program, so the class is a choice, not a requirement.
     At list prices, a signal that nobody reads for 30 days would then be $0.0125 a GB-month instead of $0.023, and $0.004 after 90 days, still read in milliseconds with no retrieval fee, with $0.0025 a month for each 1,000 objects monitored; every other product file stays in S3 Standard.

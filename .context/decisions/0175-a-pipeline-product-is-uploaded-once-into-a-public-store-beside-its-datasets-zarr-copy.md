@@ -122,10 +122,11 @@ The first consequence above, that the results quota claim still counts a direct 
   A direct product is bounded instead by its job's byte bound, which the outputs route still enforces on the whole declaration (`results_too_large`), and is kept in production by ADR 0174.
 - **The job's byte bound.** For a job of a recipe that writes derivative signals, on the Zarr input, the bound is the policy's `resultLimits.maxJobBytes` plus the `int16` level-0 bytes of its dataset's electroencephalography (EEG) stores (the sum of `n_channels * n_samples * 2` over the serving index's EEG stores), read at dispatch from the index the job's memory is sized from (ADR 0163).
   The dataset's part is kept on the job's stamp (`compute_pipeline_stamps.signal_bytes`, migration 0201), never on `compute_jobs`, and the policy's part is read when the bound is used.
-  An index that does not state every store's size keeps no part, and the job has the policy's bound alone.
+  An index that does not state every store's size cannot bound the job, so such a job is not dispatched: its stamp ends `refused` with the word `index_unsized`.
 - **A signal goes direct only with a signed checksum** (ADR 0176 decision 8): a declared `.bzx` from a launcher below `CHECKSUM_RUNNER_VERSION` sends the job to the results bucket whatever its size, a replay without the checksum is refused `bad_state`, and the store verifies a `.bzx` by one HEAD in checksum mode, never reads it, and does not count it against a pass's read budget; a HEAD that names no digest fails the row `upload_mismatch`.
 - **The runner's disk.** A job holds its whole product on the runner's disk before uploading it.
-  A runner's claim may state `free_disk_bytes`, and such a claim is handed only jobs whose byte bound fits in what is left of it, each job of one answer using up its bound; a claim without it is handed jobs as before.
+  A runner's claim may state `free_disk_bytes`, its disk for products: its capacity, not what is free after the jobs it already holds.
+  Such a claim is handed a job only while that job's byte bound and the bounds of every job the runner holds (each claimed job that is not over, as cores and memory are held against its registration) fit in it; a claim without it is handed jobs as before.
 - **What this costs.** Direct products are no longer bounded in total by the policy: nothing but each job's bound, the daily dispatch cap and the owner's switch limits how much a run of the pipeline writes into the store.
 
 ## Alternatives considered
