@@ -249,13 +249,18 @@ async function enableSpecialRemoteWithParams(
   return { success: true };
 }
 
+const ANNEX_UUID_CONFLICT_RE =
+  /annex-uuid file indicates it is used by a different special remote/i;
+
 /**
  * Init a special remote, falling back to enableremote when the remote is
  * already registered (resume from a prior failed run). The fallback fires
  * pre-emptively via `annexRemoteExists`, and post-hoc when initremote stderr
- * matches `ANNEX_REMOTE_EXISTS_RE`. Any other initremote failure surfaces the
- * raw stderr so callers can see the underlying error (S3 access denied,
- * bucket region mismatch, etc.).
+ * matches `ANNEX_REMOTE_EXISTS_RE`. When an interrupted unpushed draft left
+ * `<nm>/objects/annex-uuid` on S3 before `git-annex` was pushed (#3062),
+ * retries `initremote` with `sameuuid=yes`. Any other initremote failure
+ * surfaces the raw stderr so callers can see the underlying error (S3 access
+ * denied, bucket region mismatch, etc.).
  */
 export async function initOrEnableSpecialRemote(
   path: string,
@@ -267,10 +272,17 @@ export async function initOrEnableSpecialRemote(
     return enableSpecialRemoteWithParams(path, name, params, env);
   }
 
-  const { stderr, exitCode } = await runCommand(["git", "annex", "initremote", name, ...params], {
+  let { stderr, exitCode } = await runCommand(["git", "annex", "initremote", name, ...params], {
     cwd: path,
     env,
   });
+
+  if (exitCode !== 0 && ANNEX_UUID_CONFLICT_RE.test(stderr) && !params.includes("sameuuid=yes")) {
+    ({ stderr, exitCode } = await runCommand(
+      ["git", "annex", "initremote", name, ...params, "sameuuid=yes"],
+      { cwd: path, env },
+    ));
+  }
 
   if (exitCode !== 0) {
     if (ANNEX_REMOTE_EXISTS_RE.test(stderr)) {
