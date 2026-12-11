@@ -407,7 +407,7 @@ async function listAction(datasetArg: string | undefined, options: CommonOptions
     const store = resolveStore(options.store);
     const answer = await readDataset(store, dataset);
     if (options.json) {
-      console.log(JSON.stringify({ store, ...answer }, null, 2));
+      console.log(JSON.stringify({ ...answer, store }, null, 2));
       return;
     }
     const n = answer.folders.length;
@@ -425,7 +425,7 @@ async function listAction(datasetArg: string | undefined, options: CommonOptions
 async function listRoot(store: string, json: boolean | undefined): Promise<void> {
   const answer = await readRoot(store);
   if (json) {
-    console.log(JSON.stringify({ store, ...answer }, null, 2));
+    console.log(JSON.stringify({ ...answer, store }, null, 2));
     return;
   }
   const n = answer.datasets.length;
@@ -446,7 +446,7 @@ async function filesAction(
     const store = resolveStore(options.store);
     const answer = await readFolder(store, dataset, folder);
     if (options.json) {
-      console.log(JSON.stringify({ store, ...answer }, null, 2));
+      console.log(JSON.stringify({ ...answer, store }, null, 2));
       return;
     }
     const total = answer.files.reduce((sum, f) => sum + f.size, 0);
@@ -484,6 +484,17 @@ type FileOutcome =
 /** The infix of a file's temporary name while it downloads. */
 const PART_INFIX = ".nemar-part-";
 
+/** The random suffix of a temporary name: six bytes as twelve hexadecimal digits. */
+const PART_SUFFIX_BYTES = 6;
+
+/** Whether `name` is a temporary name this command made for the file named `base`. */
+export function isPartOf(name: string, base: string): boolean {
+  if (!name.startsWith(`${base}${PART_INFIX}`)) return false;
+  return new RegExp(`^[0-9a-f]{${PART_SUFFIX_BYTES * 2}}$`).test(
+    name.slice(base.length + PART_INFIX.length),
+  );
+}
+
 /** The SHA-256 of a file on disk. */
 async function sha256OfFile(path: string): Promise<string> {
   const hash = createHash("sha256");
@@ -501,9 +512,9 @@ async function alreadyHere(path: string, file: DerivativeHostFile): Promise<bool
 
 /** Delete the temporary files an earlier, interrupted run left beside `target`. */
 function removeParts(target: string): void {
-  const prefix = `${basename(target)}${PART_INFIX}`;
+  const base = basename(target);
   for (const name of readdirSync(dirname(target))) {
-    if (name.startsWith(prefix)) rmSync(join(dirname(target), name), { force: true });
+    if (isPartOf(name, base)) rmSync(join(dirname(target), name), { force: true });
   }
 }
 
@@ -541,7 +552,7 @@ async function downloadOne(
     return failed("store", error instanceof Error ? error.message : "the store could not be read");
   }
   const { response, stall, stalled, stallSeconds, done } = request;
-  const temp = `${target}${PART_INFIX}${randomBytes(6).toString("hex")}`;
+  const temp = `${target}${PART_INFIX}${randomBytes(PART_SUFFIX_BYTES).toString("hex")}`;
   // Whether the step that failed wrote to this machine or read from the network.
   let writing = false;
   try {
@@ -549,7 +560,8 @@ async function downloadOne(
       return failed("store", (await refusal(response, "the store does not serve it")).message);
     }
     const encoding = response.headers.get("content-encoding");
-    if (encoding !== null && encoding.trim().toLowerCase() !== "identity") {
+    const coding = encoding?.trim().toLowerCase() ?? "";
+    if (coding !== "" && coding !== "identity") {
       return failed(
         "store",
         `the store sent the file encoded (${plain(encoding)}), so its digest cannot be checked`,
@@ -623,7 +635,8 @@ async function pooled<T, R>(
 /**
  * Where each listed file goes under `root`, or a failure when the listing could write anywhere else
  * or write one place twice: a path that leaves the folder, two paths that are the same file on a
- * case-insensitive or normalizing file system, and a path that is also another path's directory.
+ * case-insensitive or normalizing file system, a path that is also another path's directory, and a
+ * name this command uses for its temporary files.
  */
 export function planTargets(
   files: DerivativeHostFile[],
@@ -643,7 +656,10 @@ export function planTargets(
     if (segments === null || target === null || !target.startsWith(root + sep)) {
       throw refuse("a file outside the folder", file.path);
     }
-    const keys = segments.map((s) => s.normalize("NFC").toLowerCase());
+    if ((segments[segments.length - 1] as string).includes(PART_INFIX)) {
+      throw refuse("a file with the name of a temporary download", file.path);
+    }
+    const keys = segments.map(nameKey);
     const key = keys.join("/");
     if (fileKeys.has(key)) throw refuse("the same file twice", file.path);
     fileKeys.set(key, file.path);
@@ -654,6 +670,19 @@ export function planTargets(
     if (dirKeys.has(key)) throw refuse("a file that is also a directory", path);
   }
   return planned;
+}
+
+/**
+ * One name as a case-insensitive, normalizing file system compares it: NFC, full case folding (upper
+ * then lower, so the long s and both sigmas meet their plain letters), and without the trailing dots
+ * and spaces Windows drops.
+ */
+function nameKey(segment: string): string {
+  return segment
+    .normalize("NFC")
+    .toUpperCase()
+    .toLowerCase()
+    .replace(/[. ]+$/, "");
 }
 
 /** A failure when `dir` exists and is not a directory. */

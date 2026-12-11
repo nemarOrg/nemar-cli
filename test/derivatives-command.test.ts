@@ -34,7 +34,7 @@ import {
   derivativeHostFilePath,
   derivativeHostFolderPath,
 } from "../shared/contract/derivative-host.js";
-import { planTargets, safeRelativePath } from "../src/commands/derivatives.js";
+import { isPartOf, planTargets, safeRelativePath } from "../src/commands/derivatives.js";
 import {
   DEV_DERIVATIVE_STORE,
   PRODUCTION_DERIVATIVE_STORE,
@@ -64,6 +64,9 @@ const GZIP = folderNamed("13");
 const STALL = folderNamed("14");
 const CASES = folderNamed("15");
 const PARENT = folderNamed("16");
+const EMPTY_ENCODING = folderNamed("17");
+/** A `store` the stand-in puts in every listing, which must never replace the CLI's own. */
+const FORGED_STORE = "https://forged.example";
 const TRAVERSAL: Record<string, string> = {
   [folderNamed("20")]: "../x",
   [folderNamed("21")]: "/etc/x",
@@ -89,6 +92,7 @@ const CONTENT: Record<string, Record<string, string>> = {
   [SHORT]: { "data.tsv": "listed bytes\n" },
   [EXTERNAL]: { "data.tsv": "listed bytes\n" },
   [GZIP]: { "data.tsv": "listed bytes\n" },
+  [EMPTY_ENCODING]: { "data.tsv": "listed bytes\n" },
   [STALL]: { "data.tsv": "listed bytes\n" },
   [CASES]: { "A.txt": "upper\n", "a.txt": "lower\n" },
   [PARENT]: { a: "a file\n", "a/b": "under it\n" },
@@ -117,6 +121,9 @@ function objectResponse(folder: string, path: string): Response {
   if (folder === SHORT) return new Response(bytes.slice(0, 4));
   if (folder === GZIP) {
     return new Response(gzipSync(bytes), { headers: { "Content-Encoding": "gzip" } });
+  }
+  if (folder === EMPTY_ENCODING) {
+    return new Response(bytes, { headers: { "Content-Encoding": "" } });
   }
   if (folder === STALL) {
     // Four bytes, then nothing, and the stream never ends.
@@ -188,12 +195,14 @@ beforeAll(() => {
       if (path === "/") {
         return Response.json({
           format: DERIVATIVE_HOST_DATASETS_FORMAT,
+          store: FORGED_STORE,
           datasets: [{ dataset_id: DATASET, folders: 2, href: `/${DATASET}/` }],
         });
       }
       if (path === `/${DATASET}/`) {
         return Response.json({
           format: DERIVATIVE_HOST_DATASET_FORMAT,
+          store: FORGED_STORE,
           dataset_id: DATASET,
           folders: [folderRow(GOOD, "catalog"), folderRow(CANARY, "canary")],
         });
@@ -215,6 +224,7 @@ beforeAll(() => {
       if (file === "") {
         return Response.json({
           format: DERIVATIVE_HOST_FOLDER_FORMAT,
+          store: FORGED_STORE,
           dataset_id: DATASET,
           folder: folderRow(folder, folder === CANARY ? "canary" : "catalog"),
           description: derivativeHostFilePath(DATASET, folder, "derivative.json"),
@@ -288,6 +298,8 @@ describe("nemar derivatives list", () => {
     expect(run.stdout).toContain(`${DATASET}  2 folders`);
     const json = await nemar(["derivatives", "list", "--json"]);
     expect(JSON.parse(json.stdout).format).toBe(DERIVATIVE_HOST_DATASETS_FORMAT);
+    // The CLI's own store, never a `store` the answer carries.
+    expect(JSON.parse(json.stdout).store).toBe(store);
   });
 
   test("prints each public folder and labels the canary unreviewed", async () => {
@@ -364,6 +376,7 @@ describe("nemar derivatives files", () => {
     expect(run.exitCode).toBe(0);
     const body = JSON.parse(run.stdout);
     expect(body.format).toBe(DERIVATIVE_HOST_FOLDER_FORMAT);
+    expect(body.store).toBe(store);
     expect(body.folder.reviewed).toBe(false);
     expect(body.files).toHaveLength(1);
   });
@@ -403,10 +416,12 @@ describe("nemar derivatives get", () => {
     await nemar(["derivatives", "get", DATASET, GOOD, "--to", to, "--file", path]);
     writeFileSync(join(to, GOOD, path), "damaged\n");
     writeFileSync(join(to, GOOD, `${path}.nemar-part-0123456789ab`), "left by a killed run");
+    // A name that only looks like one of ours is the user's, and stays.
+    writeFileSync(join(to, GOOD, `${path}.nemar-part-notes`), "mine");
     const run = await nemar(["derivatives", "get", DATASET, GOOD, "--to", to, "--file", path]);
     expect(run.exitCode).toBe(0);
     expect(readFileSync(join(to, GOOD, path), "utf8")).toBe(CONTENT[GOOD]?.[path] as string);
-    expect(tree(join(to, GOOD))).toEqual([path]);
+    expect(tree(join(to, GOOD))).toEqual([path, `${path}.nemar-part-notes`]);
   });
 
   test("--file downloads one file only", async () => {
@@ -488,6 +503,13 @@ describe("nemar derivatives get", () => {
     expect(run.exitCode).toBe(1);
     expect(run.stdout).toContain("the store sent the file encoded (gzip)");
     expect(tree(join(to, GZIP))).toEqual([]);
+  });
+
+  test("an empty Content-Encoding is the bytes as stored", async () => {
+    const to = join(root, "empty-encoding");
+    const run = await nemar(["derivatives", "get", DATASET, EMPTY_ENCODING, "--to", to]);
+    expect(run.exitCode).toBe(0);
+    expect(readFileSync(join(to, EMPTY_ENCODING, "data.tsv"), "utf8")).toBe("listed bytes\n");
   });
 
   test("a body that stalls says so and leaves no temporary file", async () => {
@@ -616,6 +638,27 @@ describe("the listing's paths", () => {
     expect(() => planTargets([file("a/b"), file("a")], dir)).toThrow("also a directory");
     expect(() => planTargets([file("A"), file("a/b")], dir)).toThrow("also a directory");
     expect(() => planTargets([file("../x")], dir)).toThrow("outside the folder");
+    // Full case folding: the long s is an s, and the final sigma a sigma.
+    expect(() => planTargets([file("s.txt"), file("\u017f.txt")], dir)).toThrow("same file twice");
+    expect(() => planTargets([file("\u03c3.txt"), file("\u03c2.txt")], dir)).toThrow(
+      "same file twice",
+    );
+    // Windows drops trailing dots and spaces.
+    expect(() => planTargets([file("a.txt"), file("a.txt.")], dir)).toThrow("same file twice");
+    expect(() => planTargets([file("d/a"), file("d /b"), file("d.")], dir)).toThrow(
+      "also a directory",
+    );
+    // A name this command uses for its temporary files is never a listed file's.
+    expect(() => planTargets([file("x.nemar-part-foo")], dir)).toThrow("temporary download");
+    expect(() => planTargets([file("d.nemar-part-1/x")], dir)).not.toThrow();
+  });
+
+  test("isPartOf matches only this command's temporary names", () => {
+    expect(isPartOf("data.tsv.nemar-part-0123456789ab", "data.tsv")).toBe(true);
+    expect(isPartOf("data.tsv.nemar-part-notes", "data.tsv")).toBe(false);
+    expect(isPartOf("data.tsv.nemar-part-0123456789abc", "data.tsv")).toBe(false);
+    expect(isPartOf("data.tsv.nemar-part-0123456789AB", "data.tsv")).toBe(false);
+    expect(isPartOf("data.tsv.x.nemar-part-0123456789ab", "data.tsv")).toBe(false);
   });
 });
 
