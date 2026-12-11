@@ -4466,12 +4466,12 @@ VALUES (NULL, '${PURGE_PREFLIGHT_AUDIT_ACTION}', 'dataset', ?1, NULL)`,
 
 /**
  * The one-time record of the deletions made before this card, shipped as data migration 0203 (a test holds the two
- * equal): every dataset id that a derivative row or a deletion's audit row (`dataset_deleted`, whose id is its
- * `resource_id` or its details' `dataset_id`) names, that no dataset row holds and that has no open record. The daily
- * pass then drains them. What it misses:
- *  - a deletion whose only trace was a signed stamp (no derivative row) and that wrote no `dataset_deleted` row: the
- *    bulk delete, the scheduled cleanup, the import rollback and the import recovery write none, and the stamps went
- *    with the dataset;
+ * equal): every dataset id that a derivative row or a deletion's audit row names (a `dataset_deleted` row, whose id is
+ * its `resource_id` or its details' `dataset_id`, or a `bulk_delete` row, whose details' `ids` list them), that no
+ * dataset row holds and that has no open record. The daily pass then drains them. What it misses:
+ *  - a deletion whose only trace was a signed stamp (no derivative row) and that wrote no such audit row: the
+ *    scheduled cleanup, the import rollback and the import recovery write none, and the stamps went with the dataset
+ *    (a bulk delete whose audit write failed is missed the same way);
  *  - an id a live dataset holds again (a fixture made again under its id): it is skipped, and its earlier
  *    incarnation's derivatives are left until that dataset is deleted.
  */
@@ -4481,7 +4481,12 @@ SELECT NULL, '${PURGE_OWED_AUDIT_ACTION}', 'dataset', g.id, '{"source":"backfill
         UNION
         SELECT COALESCE(a.resource_id,
                         CASE WHEN json_valid(a.details) THEN json_extract(a.details, '$.dataset_id') END) AS id
-          FROM audit_log a WHERE a.action = 'dataset_deleted') g
+          FROM audit_log a WHERE a.action = 'dataset_deleted'
+        UNION
+        SELECT j.value AS id
+          FROM audit_log b,
+               json_each(CASE WHEN json_valid(b.details) THEN b.details ELSE '{}' END, '$.ids') j
+         WHERE b.action = 'bulk_delete') g
  WHERE g.id IS NOT NULL AND typeof(g.id) = 'text' AND ${PURGE_ID_SHAPE_SQL("g.id")}
    AND ${PURGE_GONE_SQL("g.id")}
    AND NOT EXISTS (${PURGE_OPEN_SQL("g.id")})`;

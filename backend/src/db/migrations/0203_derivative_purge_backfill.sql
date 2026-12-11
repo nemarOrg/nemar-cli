@@ -7,14 +7,15 @@
 -- `derivative-records/{id}/` in the records bucket, except the public folder and the records folder of each
 -- `published` row. A deletion made before that wrote no such row, and its stamps are gone.
 --
--- This statement writes that row, once, for every dataset id that a derivative row or a deletion's audit row
--- (`dataset_deleted`, whose id is its resource_id or its details' dataset_id) names, that no dataset row holds and
--- that has no open record. It is `PURGE_BACKFILL_SQL` of backend/src/services/compute-derivatives.ts, character for
+-- This statement writes that row, once, for every dataset id that a derivative row or a deletion's audit row names
+-- (`dataset_deleted`, whose id is its resource_id or its details' dataset_id, or `bulk_delete`, whose details' ids list
+-- them), that no dataset row holds and that has no open record. It is `PURGE_BACKFILL_SQL` of backend/src/services/compute-derivatives.ts, character for
 -- character (a test holds the two equal); the daily pass drains what it writes, five datasets a pass.
 --
 -- WHAT IT MISSES:
---  - a deletion whose only trace was a signed stamp (no derivative row) and that wrote no `dataset_deleted` row: the
---    bulk delete, the scheduled cleanup, the import rollback and the import recovery write none;
+--  - a deletion whose only trace was a signed stamp (no derivative row) and that wrote no such audit row: the
+--    scheduled cleanup, the import rollback and the import recovery write none (nor a bulk delete whose audit write
+--    failed);
 --  - an id a live dataset holds again: it is skipped, and its earlier incarnation's derivatives are left until that
 --    dataset is deleted.
 --
@@ -26,7 +27,12 @@ SELECT NULL, 'compute.derivative.purge_owed', 'dataset', g.id, '{"source":"backf
         UNION
         SELECT COALESCE(a.resource_id,
                         CASE WHEN json_valid(a.details) THEN json_extract(a.details, '$.dataset_id') END) AS id
-          FROM audit_log a WHERE a.action = 'dataset_deleted') g
+          FROM audit_log a WHERE a.action = 'dataset_deleted'
+        UNION
+        SELECT j.value AS id
+          FROM audit_log b,
+               json_each(CASE WHEN json_valid(b.details) THEN b.details ELSE '{}' END, '$.ids') j
+         WHERE b.action = 'bulk_delete') g
  WHERE g.id IS NOT NULL AND typeof(g.id) = 'text' AND length(g.id) = 8 AND substr(g.id, 1, 2) NOT GLOB '*[^a-z]*' AND substr(g.id, 3) NOT GLOB '*[^0-9]*'
    AND NOT EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = g.id)
    AND NOT EXISTS (SELECT 1 FROM audit_log o
