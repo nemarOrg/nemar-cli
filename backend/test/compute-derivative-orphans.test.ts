@@ -1523,7 +1523,7 @@ async function syncUntilPurged(env: Bindings, most: number): Promise<Counts[]> {
 }
 
 describe("a deleted dataset's derivatives are purged, every version, but the published folders (card D8)", () => {
-  test("a stored row, a published row, an orphan whose stamp the cascade removed, noncurrent versions and delete markers, strays, and the records prefix: after the passes only the published row's public folder and records folder are left, untouched, and its description still reads (MUTATION: drop the published keep; drop the published records keep; skip the records prefix; skip the strays; drop the record at deletion)", async () => {
+  test("a stored row, a published row, an orphan whose stamp the cascade removed, noncurrent versions and delete markers, strays, and the records prefix: after the passes only the published row's public folder and records folder are left, untouched, and its description still reads (MUTATION: drop the published keep; drop the published records keep; skip the records prefix; skip the strays; skip an empty-named folder; drop the record at deletion)", async () => {
     const env = envOf();
     await dataset(env, FIXTURE);
     // A: stored, then published by the owner.
@@ -1562,6 +1562,9 @@ describe("a deleted dataset's derivatives are purged, every version, but the pub
     // object straight under the records prefix, and a records folder of the orphan C.
     await putKey(`${FIXTURE}/nemar-derivatives/stray.json`);
     await putKey(`${FIXTURE}/nemar-derivatives/not-a-folder/x.json`);
+    // And a folder with an empty name.
+    await putKey(`${FIXTURE}/nemar-derivatives//x.json`);
+    expect(standin.versionsOf(PUBLIC_BUCKET, `${FIXTURE}/nemar-derivatives//`)).toHaveLength(1);
     await fx.harness.records.put(`derivative-records/${FIXTURE}/stray.json`, "{}");
     await fx.harness.records.put(`${recordsPrefix(c.job)}x.json`, "{}");
     expect((await recordsOfDataset(FIXTURE)).length).toBeGreaterThan(4);
@@ -2014,7 +2017,7 @@ describe("the record a deletion writes (card D8)", () => {
     expect(await recordsOfDataset(FIXTURE)).toEqual([]);
   }, 90_000);
 
-  test("the backfill (migration 0203) records the deletions made before the purge existed: a derivative row's dataset and a deletion's audit row, never a live dataset, and never twice", async () => {
+  test("the backfill (migration 0203) records the deletions made before the purge existed: a derivative row's dataset, a deletion's audit row and a bulk delete's ids, never a live dataset, and never twice (MUTATION: drop the bulk delete ids)", async () => {
     const env = envOf();
     const job = await fixtureWithOrphan(env);
     const live = await dataset(env);
@@ -2032,6 +2035,18 @@ describe("the record a deletion writes (card D8)", () => {
       env,
       "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (NULL, 'dataset_deleted', 'dataset', ?1, 'not json')",
       live,
+    );
+    // A bulk delete (its ids in the details) of a dataset whose only trace was a signed stamp, gone with it.
+    await sql(
+      env,
+      "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (NULL, 'bulk_delete', 'dataset', ?1, ?2)",
+      `nm099994,${live}`,
+      JSON.stringify({ deleted: 1, failed: 1, ids: ["nm099994", live] }),
+    );
+    // A bulk delete row whose details are not JSON names nothing.
+    await sql(
+      env,
+      "INSERT INTO audit_log (user_id, action, details) VALUES (NULL, 'bulk_delete', 'not json')",
     );
     // An audit row with no id and details that are not JSON names nothing.
     await sql(
@@ -2053,6 +2068,7 @@ describe("the record a deletion writes (card D8)", () => {
     await sql(env, migration);
     expect(await owedOf(env, FIXTURE)).toHaveLength(1);
     expect(await owedOf(env, "nm099995")).toHaveLength(1);
+    expect(await owedOf(env, "nm099994")).toHaveLength(1);
     expect(await owedOf(env, live)).toEqual([]);
     const answers = await syncUntilPurged(env, 3);
     expect(answers.at(-1)?.datasets_purging).toBe(0);
