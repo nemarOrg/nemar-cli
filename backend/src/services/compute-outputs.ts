@@ -9,8 +9,11 @@
  *  2. the number of outputs is within the policy's `resultLimits.maxFiles`, or a pipeline job's recipe's own
  *     (`resultMaxFilesFor`) (`too_many_outputs`);
  *  3. no file is over `RESULT_MAX_FILE_BYTES` (5 GB, until presigned multipart is verified on R2) and
- *     the whole is within the job limit `resultLimits.maxJobBytes` (`results_too_large`);
- *  4. the bytes are CLAIMED in ONE conditional UPDATE of `results_bytes` whose WHERE holds the person's
+ *     the whole is within the job limit `resultLimits.maxJobBytes`, plus the signal bytes its stamp keeps for a
+ *     job of a recipe that writes signals (`jobByteBound`; ADR 0176 decision 11) (`results_too_large`);
+ *  4. the bytes the RESULTS BUCKET will hold (the launcher's four files and every output signed into it, never a
+ *     direct product's files: ADR 0175, amendment of 2026-12-10) are CLAIMED in ONE conditional UPDATE of
+ *     `results_bytes` whose WHERE holds the person's
  *     share and the platform's total (`results_quota_exceeded`): the two sums are read INSIDE the
  *     statement that writes, so two jobs racing for the last bytes cannot both win. (Reading a sum in
  *     one query and writing in another is the mistake that statement exists to prevent.) A job with no
@@ -40,7 +43,8 @@
  * file, D6's `isPrivate`, into the records bucket at `derivative-records/{dataset}/{folder}/`): a stamp names the
  * job, its dataset passes the eligibility predicate now, a `noderiv` or `unknown` dataset's derivative folder is
  * carved out of the bucket policy (`isDerivativesPrivate`), D6's `directRule` lists the recipe version, the folder
- * can be derived, and the size rules hold (a file over 1 GiB only with a signed checksum; a `checked` job's public
+ * can be derived, and the size rules hold (a file over 1 GiB, and a derivative signal `.bzx` of any size, only with a
+ * signed checksum, ADR 0176 decision 8; a `checked` job's public
  * `.json` and `.tsv` files at most 64 MiB together). Anything else goes to the results bucket as before. The
  * decision is written into `declared.json` (`product_location`, `product_records`, `product_rule`), which a replay
  * and every reader then follow, and the stamp's `product_signed_until` is raised to the addresses' expiry BEFORE
@@ -53,7 +57,11 @@
  * a missing or short one; it sets `outputs_completed_at` once and is idempotent.
  */
 
-import { RECIPE_PRODUCT_OUTPUT_PREFIX } from "../../../shared/compute-recipes.js";
+import {
+  RECIPE_PRODUCT_OUTPUT_PREFIX,
+  isSignalFile,
+  jobByteBound,
+} from "../../../shared/compute-recipes.js";
 import {
   COMPUTE_REFUSAL_STATUS,
   TERMINAL_COMPUTE_STATES,
@@ -95,7 +103,7 @@ import {
   resultsKeyOf,
 } from "./compute-product-location.js";
 import { outputsBodyLimitBytes, resultMaxFilesFor } from "./compute-records.js";
-import { runnerVersionAtLeast } from "./compute-runner-queue.js";
+import { jobSignalBytes, runnerVersionAtLeast } from "./compute-runner-queue.js";
 import {
   COMPUTE_UPLOAD_SECONDS,
   type Presigned,
@@ -108,7 +116,8 @@ import { declaredKey, declaredText, firstIncomplete, readDeclared } from "./comp
 import { derivativeKeyProblem, getBucketPolicy, presignDerivativePut } from "./s3.js";
 
 /**
- * Claim the declared bytes: `?1` the job, `?2` the bytes, `?3` 1 to skip the quotas (the launcher's own
+ * Claim the declared bytes: `?1` the job, `?2` the bytes the results bucket will hold (a direct product's files are
+ * not among them), `?3` 1 to skip the quotas (the launcher's own
  * files after a refusal), `?4` the window as a SQLite modifier (`-30 days`), `?5` the person's share,
  * `?6` the platform's total. ONE statement: the person's other unexpired totals and every other job's
  * unexpired totals are read inside it, so D1 serialises two claims and the second sees the first.
@@ -308,6 +317,9 @@ async function decideProduct(
     return null;
   }
   if (!checksums && product.some((o) => o.size > DIRECT_UNCHECKED_FILE_MAX_BYTES)) return null;
+  // A signal is verified by S3's own checksum and never read back (ADR 0176 decision 8): one goes direct only from
+  // a launcher that is offered signed checksums.
+  if (!checksums && product.some((o) => isSignalFile(o.path))) return null;
   if (rule === "checked") {
     const text = product
       .filter((o) => {
@@ -402,9 +414,11 @@ export async function handleOutputs(
   if (!bucket || !computeS3(env)) return refuse("compute_disabled");
   let policy: Awaited<ReturnType<typeof getPolicy>>["policy"];
   let maxFiles: number;
+  let maxJobBytes: number;
   try {
     policy = (await getPolicy(env.DB)).policy;
     maxFiles = await resultMaxFilesFor(env.DB, job, policy.resultLimits.maxFiles);
+    maxJobBytes = jobByteBound(policy.resultLimits.maxJobBytes, await jobSignalBytes(env.DB, job));
   } catch {
     return refuse("compute_disabled");
   }
@@ -448,7 +462,7 @@ export async function handleOutputs(
   if (
     sizes.some((n) => n > RESULT_MAX_FILE_BYTES) ||
     launcher.some((f) => f.size > launcherFileCap(f.name, maxFiles)) ||
-    total > policy.resultLimits.maxJobBytes
+    total > maxJobBytes
   ) {
     return refuseAndRecord(env, job, "results_too_large");
   }
@@ -465,15 +479,16 @@ export async function handleOutputs(
     } catch {
       return refuse("bad_state");
     }
-    // The 1 GiB rule holds on a replay too (decision 16): a direct product with a file over it was accepted only
-    // with signed checksums, so a replay that is not offered them is refused rather than signed without them.
+    // The 1 GiB rule and the signal rule hold on a replay too (decision 16; ADR 0176 decision 8): a direct product
+    // with a file over 1 GiB or a `.bzx` was accepted only with signed checksums, so a replay that is not offered
+    // them is refused rather than signed without them.
     if (
       product !== null &&
       !checksums &&
       outputs.some(
         (o) =>
           o.path.startsWith(RECIPE_PRODUCT_OUTPUT_PREFIX) &&
-          o.size > DIRECT_UNCHECKED_FILE_MAX_BYTES,
+          (o.size > DIRECT_UNCHECKED_FILE_MAX_BYTES || isSignalFile(o.path)),
       )
     ) {
       return refuse("bad_state");
@@ -491,11 +506,20 @@ export async function handleOutputs(
     }
   }
 
+  // What the claim counts: the bytes the results bucket will hold, the launcher's four files and every output signed
+  // into it. A direct product's files are in the store, not the results bucket, and are never claimed (ADR 0175,
+  // amendment of 2026-12-10): a generation of signals is several times the platform's total.
+  const claimedBytes =
+    launcher.reduce((sum, f) => sum + f.size, 0) +
+    outputs
+      .filter((o) => jobOutputRef(job, product, o.path, isPrivate).store === "results")
+      .reduce((sum, o) => sum + o.size, 0);
+
   // The claim: ONE conditional UPDATE, the sums read inside it.
   const claimed = await env.DB.prepare(CLAIM_RESULTS_BYTES_SQL)
     .bind(
       job.id,
-      total,
+      claimedBytes,
       recorded !== null ? 1 : 0,
       `-${policy.retention.resultsDays} days`,
       policy.resultLimits.maxStoredBytesPerPerson,
@@ -513,7 +537,8 @@ export async function handleOutputs(
     if (job.executor !== "tapis" && now.lease_id !== job.lease_id) return refuse("bad_state");
     if (now.results_bytes === null) return refuseAndRecord(env, now, "results_quota_exceeded");
     // Claimed already: a replay is the same declaration, and only that.
-    const same = now.results_bytes === total && (await declaredMatches(bucket, job.id, text));
+    const same =
+      now.results_bytes === claimedBytes && (await declaredMatches(bucket, job.id, text));
     if (!same) return refuse("bad_state");
   }
 

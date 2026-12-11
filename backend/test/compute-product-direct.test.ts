@@ -23,6 +23,7 @@ import {
   recipeInputStoresPath,
   recipeRequiredOutputs,
 } from "../../shared/compute-recipes";
+import { DEFAULT_COMPUTE_POLICY } from "../../shared/contract/compute";
 import { COMPUTE_JOB_TOKEN_HEADER } from "../../shared/contract/compute-launch";
 import { RUNNER_LEASE_HEADER } from "../../shared/contract/compute-runner";
 import { inputDigestV2, inputDigestV3 } from "../../shared/contract/derivatives";
@@ -58,6 +59,7 @@ import {
 } from "./helpers/compute-pipeline-fixture";
 import { makeRoutesApp } from "./helpers/compute-routes-app";
 import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
+import { setPolicy } from "./helpers/compute-seed";
 import { seedUser } from "./helpers/compute-seed";
 import {
   type GithubCompareStandin,
@@ -82,6 +84,7 @@ const WANTED = recipeRequiredOutputs(FLOOR);
 const RUNNER_FILE = "product/desc-nemarfloor_runner.json";
 
 let fx: LifecycleFixture;
+let users: Awaited<ReturnType<typeof seedComputeUsers>>;
 let standin: ComputeS3Standin;
 let github: GithubCompareStandin;
 const admin = makeComputeApp();
@@ -92,6 +95,7 @@ const seams = globalThis as {
   NEMAR_COMPUTE_S3_URL?: string;
   NEMAR_CHECKSUM_RUNNER_VERSION?: string;
   NEMAR_SEPARATED_RECIPES?: unknown;
+  NEMAR_SIGNAL_RECIPES?: unknown;
 };
 const previous = {
   github: seams.NEMAR_GITHUB_API_URL,
@@ -170,7 +174,8 @@ beforeEach(async () => {
   standin.resetVersions();
   seams.NEMAR_CHECKSUM_RUNNER_VERSION = undefined;
   seams.NEMAR_SEPARATED_RECIPES = undefined;
-  await seedComputeUsers(fx.harness.db);
+  seams.NEMAR_SIGNAL_RECIPES = undefined;
+  users = await seedComputeUsers(fx.harness.db);
 }, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
@@ -180,6 +185,7 @@ afterAll(async () => {
   seams.NEMAR_COMPUTE_S3_URL = previous.s3;
   seams.NEMAR_CHECKSUM_RUNNER_VERSION = undefined;
   seams.NEMAR_SEPARATED_RECIPES = undefined;
+  seams.NEMAR_SIGNAL_RECIPES = undefined;
   standin?.stop();
   await fx?.dispose();
 }, 30_000);
@@ -1488,6 +1494,215 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     // At most two files a pass, each read once (a text file) or headed and read (another public file).
     expect(reads.length).toBeGreaterThan(3);
     expect(Math.max(...reads)).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("derivative signals in the store and the outputs route (card SIG1c; ADR 0176 decisions 8 and 11)", () => {
+  const GIB = 1024 ** 3;
+  const BZX = "sub-01/eeg/sub-01_task-rest_desc-nemarfloor_eeg.bzx";
+  const BZX_PATH = `product/${BZX}`;
+  /** A small packed signal's bytes: the store never reads them, so their content is the test's. */
+  const BZX_BYTES = new Uint8Array(Array.from({ length: 96 }, (_, i) => i));
+
+  const signalOps = (op: string) =>
+    standin.log.filter(
+      (e) => e.op === op && e.bucket === PUBLIC_BUCKET && e.key?.endsWith(".bzx") === true,
+    );
+
+  /** Three EEG stores of 64 channels whose `int16` level 0 sums to exactly 30 GiB. */
+  const thirtyGibIndex = () => ({
+    source_commit: COMMIT,
+    store_count: 3,
+    stores: STORES.concat("sub-03/eeg/sub-03_task-rest_eeg.edf").map((path) => ({
+      path,
+      zarr: path.replace(/\.edf$/, ".zarr"),
+      groups: [
+        { name: "eeg_250hz", modality: "EEG", rate: 250, n_channels: 64, n_samples: 83_886_080 },
+      ],
+    })),
+  });
+
+  /** A floor job dispatched as a recipe that writes signals (the seam stands for card B6's entry), over 30 GiB. */
+  async function signalJob(env: Bindings): Promise<Job> {
+    const id = await dataset(env);
+    github.index(id, thirtyGibIndex());
+    seams.NEMAR_SIGNAL_RECIPES = ["nemar-floor"];
+    try {
+      return await dispatchJob(env, { id });
+    } finally {
+      seams.NEMAR_SIGNAL_RECIPES = undefined;
+    }
+  }
+
+  /** Ten declared signal files of 4.5 GiB, 45 GiB in all, each under the 5 GB a file. */
+  const fortyFiveGib = () => {
+    const extra: Array<[string, Uint8Array]> = [];
+    const sizes = new Map<string, number>();
+    for (let i = 0; i < 10; i++) {
+      const path = `sub-${i}/eeg/sub-${i}_task-rest_desc-nemarfloor_eeg.bzx`;
+      extra.push([path, BZX_BYTES]);
+      sizes.set(`product/${path}`, 4.5 * GIB);
+    }
+    return { extra, sizes };
+  };
+
+  const resultsBytes = async (env: Bindings, jobId: string) =>
+    (
+      await env.DB.prepare("SELECT results_bytes FROM compute_jobs WHERE id = ?1")
+        .bind(jobId)
+        .first<{ results_bytes: number | null }>()
+    )?.results_bytes;
+
+  test("a .bzx from a launcher below CHECKSUM_RUNNER_VERSION sends the job to the results bucket, however small (MUTATION: drop the signal rule)", async () => {
+    seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
+    const env = envOf();
+    const job = await dispatchJob(env);
+    const files = await productOf(job, { extra: [[BZX, BZX_BYTES]] });
+    const reply = await outputs(job, files, { launcherVersion: "1.9.0" });
+    expect(reply.status).toBe(200);
+    const uploads = reply.body.uploads as Upload[];
+    expect(uploads.every((u) => bucketOfUrl(u.url) === HARNESS_BUCKETS.results)).toBe(true);
+    expect(uploads.every((u) => Object.keys(u.headers ?? {}).length === 0)).toBe(true);
+    // The same product without the signal goes direct from that launcher: the .bzx alone decided it.
+    const plain = await dispatchJob(env);
+    const direct = await outputs(plain, await productOf(plain), { launcherVersion: "1.9.0" });
+    const bin = (direct.body.uploads as Upload[]).find((u) => u.path.endsWith(".bin")) as Upload;
+    expect(bucketOfUrl(bin.url)).toBe(PUBLIC_BUCKET);
+  });
+
+  test("a replay of a direct job declaring a .bzx without signed checksums is refused bad_state (MUTATION: drop the signal from the replay rule)", async () => {
+    seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
+    const env = envOf();
+    const job = await dispatchJob(env);
+    const files = await productOf(job, { extra: [[BZX, BZX_BYTES]] });
+    const first = await outputs(job, files, { launcherVersion: "2.0.0" });
+    expect(first.status).toBe(200);
+    const replay = await outputs(job, files, { launcherVersion: "1.0.0" });
+    expect([replay.status, replay.body.code]).toEqual([409, "bad_state"]);
+  });
+
+  test("a 2 GiB .bzx is signed straight into S3 with its checksum, and the store verifies a .bzx by one HEAD, never read, outside the pass's read budget (MUTATION: hash it; count it)", async () => {
+    seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
+    const env = envOf();
+    // The outputs route: 2 GiB declared, signed into the public bucket with the manifest's digest.
+    const big = await dispatchJob(env);
+    const bigFiles = await productOf(big, { extra: [[BZX, BZX_BYTES]] });
+    const reply = await outputs(big, bigFiles, {
+      launcherVersion: "2.0.0",
+      sizes: new Map([[BZX_PATH, 2 * GIB]]),
+    });
+    expect(reply.status).toBe(200);
+    const signal = (reply.body.uploads as Upload[]).find((u) => u.path.endsWith(".bzx")) as Upload;
+    expect(bucketOfUrl(signal.url)).toBe(PUBLIC_BUCKET);
+    expect(signal.headers).toEqual({
+      "x-amz-checksum-sha256": createHash("sha256").update(BZX_BYTES).digest("base64"),
+    });
+
+    // The store, with a read budget of one byte a pass: each other file takes a pass of its own (test (d')), and the
+    // .bzx (96 bytes, over the budget) is verified in the same pass as another file, so one pass fewer than files.
+    const { job, files } = await runJob(env, {
+      launcherVersion: "2.0.0",
+      extra: [[BZX, BZX_BYTES]],
+    });
+    standin.log.length = 0;
+    let passes = 0;
+    let row: Row | null = null; // the first pass keys the stamp and makes the row
+    while (row?.state !== "stored" && passes < files.size) {
+      const r = await syncDerivatives(env, { maxHashBytes: 1 });
+      if (!r.available) throw new Error("the store is dark");
+      expect(r.errored).toBe(0);
+      passes++;
+      row = await rowOf(env, job.stampId);
+    }
+    expect([row?.state, row?.copied, passes]).toEqual(["stored", files.size, files.size - 1]);
+    expect(signalOps("GetObject")).toHaveLength(0);
+    expect(signalOps("HeadObject")).toHaveLength(1);
+  });
+
+  test("a .bzx whose HEAD names no digest fails the row upload_mismatch and is never read back (MUTATION: fall back to hashing it)", async () => {
+    seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
+    const env = envOf();
+    const { job } = await runJob(env, { launcherVersion: "2.0.0", extra: [[BZX, BZX_BYTES]] });
+    // The same bytes uploaded again through an address that signs no checksum: S3 holds no verified digest for them.
+    const unsigned = await presignDerivativePut(
+      s3OptionsFromEnv(env),
+      `${publicPrefix(job)}${BZX}`,
+      {
+        expiresIn: 60,
+      },
+    );
+    const put = await fetch(unsigned.url, { method: "PUT", body: BZX_BYTES });
+    await put.text();
+    expect(put.status).toBe(200);
+    standin.log.length = 0;
+    expect((await sync(env)).errored).toBe(0);
+    const row = (await rowOf(env, job.stampId)) as Row;
+    expect([row.state, row.failure]).toEqual(["failed", "upload_mismatch"]);
+    expect(signalOps("GetObject")).toHaveLength(0);
+    expect(signalOps("HeadObject")).toHaveLength(1);
+  });
+
+  test("a signal recipe's job over 30 GiB of int16 is bounded at 50 GiB: a 45 GiB product is accepted, 51 GiB is not, and the b5 floor's 20 GiB refuses 45 (MUTATION: read the policy's bound alone)", async () => {
+    seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
+    const env = envOf();
+    const { extra, sizes } = fortyFiveGib();
+    const job = await signalJob(env);
+    const files = await productOf(job, { extra });
+    const accepted = await outputs(job, files, { launcherVersion: "2.0.0", sizes });
+    expect(accepted.status).toBe(200);
+
+    const over = await signalJob(env);
+    const overSizes = new Map(sizes);
+    overSizes.set("product/sub-0/eeg/sub-0_task-rest_desc-nemarfloor_eeg.bzx", 4.5 * GIB + 6 * GIB);
+    const refused = await outputs(over, await productOf(over, { extra }), {
+      launcherVersion: "2.0.0",
+      sizes: overSizes,
+    });
+    expect([refused.status, refused.body.code]).toEqual([413, "results_too_large"]);
+
+    const plain = await dispatchJob(env);
+    const plainReply = await outputs(plain, await productOf(plain, { extra }), {
+      launcherVersion: "2.0.0",
+      sizes,
+    });
+    expect([plainReply.status, plainReply.body.code]).toEqual([413, "results_too_large"]);
+  });
+
+  test("a direct job's product bytes are not in the quota claim, its launcher files are; a results-bucket job claims everything (MUTATION: claim the total)", async () => {
+    seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
+    // A platform total of 1 GiB: a 45 GiB direct product still claims only its launcher's bytes.
+    const env = envOf();
+    await setPolicy(env.DB, users.owner, {
+      resultLimits: { ...DEFAULT_COMPUTE_POLICY.resultLimits, maxStoredBytesTotal: GIB },
+    });
+    const { extra, sizes } = fortyFiveGib();
+    const job = await signalJob(env);
+    const files = await productOf(job, { extra });
+    const reply = await outputs(job, files, { launcherVersion: "2.0.0", sizes });
+    expect(reply.status).toBe(200);
+    const launcherBytes = [...launcherOf(job, files).values()].reduce((n, b) => n + b.length, 0);
+    expect(await resultsBytes(env, job.jobId)).toBe(launcherBytes);
+    // A replay is the same claim, and only that.
+    expect((await outputs(job, files, { launcherVersion: "2.0.0", sizes })).status).toBe(200);
+    expect(await resultsBytes(env, job.jobId)).toBe(launcherBytes);
+
+    // The switch off: the product goes to the results bucket, every byte is claimed, and 45 GiB passes the total.
+    const off = envOf(OFF);
+    const results = await signalJob(off);
+    const refused = await outputs(results, await productOf(results, { extra }), {
+      env: off,
+      launcherVersion: "2.0.0",
+      sizes,
+    });
+    expect([refused.status, refused.body.code]).toEqual([409, "results_quota_exceeded"]);
+    // A small results-bucket job claims its outputs and its launcher's files together.
+    const small = await dispatchJob(off);
+    const smallFiles = await productOf(small);
+    expect((await outputs(small, smallFiles, { env: off })).status).toBe(200);
+    const all =
+      [...smallFiles.values()].reduce((n, b) => n + b.length, 0) +
+      [...launcherOf(small, smallFiles).values()].reduce((n, b) => n + b.length, 0);
+    expect(await resultsBytes(off, small.jobId)).toBe(all);
   });
 });
 
