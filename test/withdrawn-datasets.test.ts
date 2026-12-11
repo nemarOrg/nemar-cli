@@ -95,14 +95,16 @@ describe("parseWithdrawnDatasets", () => {
   });
 
   test("every entry is reinstated and records how much of its data is available", async () => {
-    // ADR 0164 replaced ADR 0064's 90% withdrawal rule for availability: a
+    // For OpenNeuro mirrors, ADR 0164 replaced ADR 0064's 90% withdrawal rule
+    // for availability (the rule still holds for every other dataset): a
     // mirror stays listed whatever share of its data keys is available, and
-    // shows that share. So a reinstated entry need not clear the threshold
+    // shows that share. Every entry here is such a mirror. So a reinstated entry need not clear the threshold
     // (on008092 is at 0%), but it must say how much is there.
     const raw = await Bun.file(`${import.meta.dir}/../scripts/withdrawn-datasets.json`).json();
     const entries = parseWithdrawnDatasets(raw);
     const reinstated = entries.filter((e) => e.withdrawn === false);
     expect(reinstated.length).toBe(entries.length);
+    expect(entries.every((e) => e.dataset_id.startsWith("on"))).toBe(true);
     for (const entry of reinstated) {
       expect(entry.data_available).toBeDefined();
     }
@@ -116,8 +118,6 @@ describe("parseWithdrawnDatasets", () => {
     const entries = parseWithdrawnDatasets(raw);
     // Every entry is reinstated, so `--all` has nothing to withdraw or restore.
     expect(stillWithdrawn(entries)).toHaveLength(0);
-    // The guard that matters: a dataset we restored must not be a withdraw target.
-    expect(stillWithdrawn(entries).map((e) => e.dataset_id)).not.toContain("on008092");
   });
 
   test("an entry with no `withdrawn` field counts as still withdrawn", () => {
@@ -134,8 +134,10 @@ describe("parseWithdrawnDatasets", () => {
   test("refuses `recovered` on an entry that is still marked withdrawn", () => {
     // A contradiction the type permits: `recovered` says the content came back,
     // so the dataset cannot still be down. The converse is legitimate and is
-    // deliberately not checked -- `upstream_403` with `withdrawn: false` is
-    // "upstream fixed it".
+    // deliberately not checked -- `upstream_403` with `withdrawn: false` is a
+    // dataset reinstated while upstream still refuses it, either because
+    // upstream fixed it later or because ADR 0164 keeps an OpenNeuro mirror
+    // listed with its availability shown (on008092).
     expect(() =>
       parseWithdrawnDatasets([
         { dataset_id: "on008065", reason: "recovered", note: "came back", withdrawn: true },

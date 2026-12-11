@@ -106,12 +106,14 @@ function startNoticesStub(): { url: string; stop: () => void } {
 function startWithdrawStub(): {
   url: string;
   withdrawRequests: string[];
+  withdrawBodies: Array<{ reason?: string; dry_run?: boolean }>;
   stop: () => void;
 } {
   const withdrawRequests: string[] = [];
+  const withdrawBodies: Array<{ reason?: string; dry_run?: boolean }> = [];
   const server = Bun.serve({
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/notices") {
         return new Response(JSON.stringify({ notices: [] }), {
@@ -122,6 +124,7 @@ function startWithdrawStub(): {
       const withdrawMatch = url.pathname.match(/^\/admin\/datasets\/([^/]+)\/withdraw$/);
       if (withdrawMatch && req.method === "POST") {
         withdrawRequests.push(withdrawMatch[1]);
+        withdrawBodies.push((await req.json()) as { reason?: string; dry_run?: boolean });
         return new Response(
           JSON.stringify({ resumed: false, visibility: { status: "ok" }, dois: [] }),
           { status: 200, headers: { "content-type": "application/json" } },
@@ -133,6 +136,7 @@ function startWithdrawStub(): {
   return {
     url: `http://localhost:${server.port}`,
     withdrawRequests,
+    withdrawBodies,
     stop: () => server.stop(true),
   };
 }
@@ -270,6 +274,16 @@ describe("nemar admin dataset withdraw resolves its default file from source (PR
       expect(one.stdout + one.stderr).toContain("on008092 was reinstated (upstream_403)");
       // The guard: a reinstated dataset must never reach the network step.
       expect(stub.withdrawRequests).toEqual([]);
+      // And a forced target does reach it, with the reason only the real file
+      // supplies (#1049: "the file loaded and the target reached the network
+      // step"). No --apply, so the request is a dry run against the stub.
+      const forced = await run(
+        ["bun", "run", CLI_ENTRY, "admin", "dataset", "withdraw", "on008092", "--force", "--json"],
+        env,
+      );
+      expect(forced.exitCode).toBe(0);
+      expect(stub.withdrawRequests).toEqual(["on008092"]);
+      expect(stub.withdrawBodies).toEqual([{ reason: "upstream_403", dry_run: true }]);
     } finally {
       stub.stop();
       rmSync(configDir, { recursive: true, force: true });
