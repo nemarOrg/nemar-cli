@@ -70,7 +70,7 @@ A public bucket brings two constraints: some product files carry facts about the
    The bucket policy makes a folder public with its dataset and keeps it off while the dataset is private: ADR 0145's carve-out covers `{bucket}/{id}/*` with no change.
    A direct job's files that are not yet stored, half verified or orphaned, are publicly readable by anyone who has their address, unless a carve-out covers them, and nothing lists or advertises them.
    A decided orphan's files stay readable until the first daily sweep after its 7 days; a product that no sync has examined is never deleted (decision 6), so its files stay readable by address indefinitely.
-   The public host, decided in its own ADR (plan card D5), redirects plain reads to S3 as the Zarr host does and lists stored rows only, never a row of a `noderiv` or `unknown` dataset.
+   The public host, decided in its own ADR ([ADR 0178](0178-the-public-derivative-host-is-the-zarr-hosts-twin-and-lists-only-stored-derivatives.md), plan card D5), redirects plain reads to S3 as the Zarr host does and lists stored rows only, never a row of a `noderiv` or `unknown` dataset.
    A `canary` derivative is public, labeled unreviewed.
    In production nothing expires a stored derivative (ADR 0174).
 8. **A derivative of a dataset that is not public is never public.**

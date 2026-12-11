@@ -32,10 +32,11 @@ In December 2026 parallel downloaders overloaded D1 on the data plane (#2975), s
    Every `HEAD`, and every other read from an allowlisted origin, is answered by the Worker: the dataset gate, then the dataset's listed rows (the folder must be one), then the folder's public `derivative.json` (the file must be one it lists, or the description itself), then the Workers Cache API, then one read through the location module (`derivativeFileRef`, then `readStoreObject` with the asked range, or `headStoreObject`), never a key built by hand or a second signer.
    Because the Worker's own reads are not bound by the bucket policy, the gate and the row are the enforcement here, and both are checked on every request before any cached byte.
    A file larger than 32 MiB, whole or one range, is redirected instead.
+   A read redirected this way is not usable from a browser page, because S3 answers no cross-origin read; ADR 0176 decision 9 accepts that for a signal, and the bound keeps every read a page needs under it.
    A `.bzx` (ADR 0176 decision 9) is `application/zip`; a read of one from an allowlisted origin is proxied only when it asks for exactly one byte range of at most 8 MiB, and any other `GET` of one is redirected.
 4. **The index lists stored derivatives only.**
    `/` lists the datasets with a listed derivative; `/{dataset}/` its folders, each with its folder, recipe, recipe version, dataset version, input, profile, key, retention, `reviewed`, `stored_at`, `superseded_at`, `unread_stores`, object count, bytes, and the license and attribution its public description states; `/{dataset}/{folder}/` the files of its public description; `/k/{key}/` and `/k/{key}/{path}` redirect to the folder.
-   A derivative is listed only when its dataset passes the quality route's gate (`QUALITY_DATASET_GATE_SQL`: active, public, not concealed, first published, not withdrawn, not tombstoned) with a license tier other than `noderiv` and `unknown`, and its row is `stored` with a null `location`.
+   A derivative is listed only when its dataset passes the quality route's gate (`QUALITY_DATASET_GATE_SQL`: active, public, not concealed, first published, not withdrawn, not tombstoned) with a license tier other than `noderiv` and `unknown`, and its row is `stored` with a null `location` and not past its date (`expires_at`): a takedown dates the row at once (ADR 0174's amendment), and the host stops listing and serving it then, not at the daily pass that later expires it.
    Anything else answers as absent: 404 `not_found` with `Cache-Control: public, max-age=60`.
    A direct job's files that are not yet stored are therefore never listed, though they stay readable in S3 by their address until stored or swept (ADR 0175 decisions 6 and 7).
    Listings come from D1 and the public `derivative.json`, never from an S3 or R2 listing, and the host writes nothing.
@@ -44,22 +45,24 @@ In December 2026 parallel downloaders overloaded D1 on the data plane (#2975), s
    A `canary` derivative is public and listed with `reviewed: false`, labeled "Unreviewed canary" in HTML; every other class is `reviewed: true` (ADR 0174).
    A derivative of a `noderiv` or `unknown` dataset is never listed and never proxied, whatever the bucket holds.
 6. **Caching keeps D1 off the file path.**
-   The gate's public answer is kept 60 seconds, the dataset's rows and each folder's description 300 seconds, the `/` listing 60 seconds and a key's dataset 300 seconds; a refusal is never kept.
+   The gate's public answer is kept 60 seconds; the dataset's rows, each folder's description, a small entry of each folder's license and attribution for the listings, each file's size for a ranged read, and a key's dataset 300 seconds; the `/` listing 60 seconds; a refusal is never kept.
+   A listing reads at most four descriptions at once.
    Every entry but the `/` listing carries the tag `nemar-dq-{dataset}`, so the purge that an unpublish, a withdrawal or a concealment already sends for the quality views reaches them.
    No epoch is part of any key (correcting the plan's design note).
    A proxied file is kept by the Zarr host's lifetime for a chunk, one day: a folder is written once and never reused (ADR 0175 decision 2).
 7. **CORS, the rate limit and the headers are the Zarr host's.**
    The host uses the Zarr host's origin list and CORS headers, and its per-address data-plane rate-limit bucket on every proxied request, observe-only on a redirect.
-   Every answer the Worker writes carries `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`; a file's content type comes from a fixed list, never from S3; every name in an HTML index is escaped.
+   Every answer the Worker writes, redirects, preflights and the rate limiter's 429 included, carries `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`; a file's content type comes from a fixed list, never from S3; every name in an HTML index is escaped.
 
 ## Consequences
 
 - Staging serves the store at `derivatives-test.nemar.org` from the deploy that carries card D5; production serves nothing until card D5P, which needs only the route and the variable.
 - A plain client's file request never touches D1 or the Worker's cache; a browser's costs D1 at most once a minute a dataset (the gate) and once every five minutes (the rows), plus one S3 read of the description every five minutes a folder.
-- A change of visibility, status, concealment or license tier reaches a cached gate within 60 seconds, or at once where the tag purge runs; a `stored` row that is taken down (ADR 0174's amendment) stays listed for up to 300 seconds.
+- A change of visibility, status, concealment or license tier reaches a cached gate within 60 seconds, or at once where the tag purge runs.
+- A row that is taken down or past its date stops being listed and served when the dataset's cached rows expire, within 300 seconds, or at once where the tag purge runs; the takedown route does not purge the tag today, so for a takedown the window is the 300 seconds.
 - A cold `/{dataset}/` listing reads one public description per listed folder, so a dataset with many reruns costs that many S3 reads every five minutes it is asked for.
 - What is public in S3 stays public by its address whatever the host lists: an orphaned or half-verified product, until the sweep; the host's labels and listings are discovery, not access control.
-- A store fault is a fixed word: `unavailable` (503) when the bucket cannot be reached, `store_error` (502) when it answers an error or a stored row's description is unreadable.
+- A store fault is a fixed word: `unavailable` (503) when the bucket cannot be reached (a network failure included), `store_error` (502) when it answers an error or a stored row's description is unreadable.
 
 ## Alternatives considered
 
@@ -71,6 +74,6 @@ In December 2026 parallel downloaders overloaded D1 on the data plane (#2975), s
 
 ## Receipts
 
-- Read on nemar-cli `dev` at `b75a65ca`: `backend/src/routes/zarr-data.ts` (the redirect before D1, `isRedirectCandidate`, `s3PublicUrl`, `allowedOrigin`, `corsHeaders`, the Range cache), `backend/src/middleware/rateLimit.ts` (the data-plane bucket and `observeOnly`), `backend/src/routes/quality.ts` (`QUALITY_DATASET_GATE_SQL`, the tag `nemar-dq-{id}`), `backend/src/services/compute-product-location.ts` (`derivativeFileRef`, `readStoreObject` with its range), `shared/contract/derivatives.ts` (`DERIVATIVE_FOLDER_RE`, `DERIVATIVE_PUBLIC_PREFIX`) and `shared/contract/derivative-public-view.ts` (`isPrivate`, the public description).
+- Read on nemar-cli `dev` at `b75a65ca`: `backend/src/routes/zarr-data.ts` (the redirect before D1, `isRedirectCandidate`, `s3PublicUrl`, `allowedOrigin`, `corsHeaders`, the Range cache), `backend/src/middleware/rateLimit.ts` (the data-plane bucket and `observeOnly`), `backend/src/routes/quality.ts` (the tag `nemar-dq-{id}`), `backend/src/services/quality-documents.ts` (`QUALITY_DATASET_GATE_SQL`), `backend/src/services/compute-derivatives.ts` (`TAKEDOWN_SQL`), `backend/src/services/compute-product-location.ts` (`derivativeFileRef`, `readStoreObject` with its range), `shared/contract/derivatives.ts` (`DERIVATIVE_FOLDER_RE`, `DERIVATIVE_PUBLIC_PREFIX`) and `shared/contract/derivative-public-view.ts` (`isPrivate`, the public description).
 - ADR 0175 decisions 2, 6, 7 and 8; ADR 0176 decisions 6 and 9; ADR 0137 decision 7; ADR 0145; ADR 0174.
 - Tested by `backend/test/derivatives-host.test.ts` through the real Worker, a bun:sqlite D1 with every migration and an S3 stand-in that answers `Range`.
