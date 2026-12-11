@@ -6406,6 +6406,7 @@ datasetCommand
   .description("Push commits and data to remotes")
   .option("-j, --jobs <number>", "Parallel upload streams for S3", "4")
   .option("--no-s3", "Skip pushing data to S3 remote")
+  .option("--s3-only", "Skip git push and copy annexed data to S3 only")
   .option("--pr", "Create a pull request after pushing")
   .option(
     "-t, --title <title>",
@@ -6675,7 +6676,9 @@ Examples:
     }
 
     // Push git to GitHub (main + git-annex, which now records the S3 copies)
-    spinner = ora("Pushing to GitHub...").start();
+    if (!options.s3Only) {
+      spinner = ora("Pushing to GitHub...").start();
+    }
     const gitResult = await pushToGitHub(cwd, "origin", undefined, {
       expectedRemotes: pushExpected,
     });
