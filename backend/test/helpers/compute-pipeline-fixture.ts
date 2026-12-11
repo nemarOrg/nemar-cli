@@ -159,28 +159,36 @@ export const GRANDFATHERED_FLOOR_VERSION = (() => {
  * Pin a dispatched stamp to {@link GRANDFATHERED_FLOOR_VERSION} (or `version`), as its world's records name it. The
  * claim numbered the stamp's attempt and chose its rerun key within the registry's tuple; pinned, it takes them
  * within the pinned tuple as the claim states them (migrations 0141 and 0169): the next attempt number, and for an
- * administrator's `rerun` the id of the tuple's newest `succeeded` stamp (0 when there is none).
+ * administrator's `rerun` the id of the tuple's newest `succeeded` stamp (0 when there is none), the stamp itself
+ * left out of both. A pinned version is never the registry's current one (refused), so it writes no signals: the
+ * signal bytes the claim kept for the registry's signal recipe are cleared, and the job's bound is the policy's
+ * alone, unless a case that is about signals says `signals` (ADR 0176 decision 11).
  */
 export async function pinGrandfatheredFloor(
   db: D1Database,
   stampId: number,
-  o: { version?: string; rerun?: boolean } = {},
+  o: { version?: string; rerun?: boolean; signals?: boolean } = {},
 ): Promise<void> {
   const version = o.version ?? GRANDFATHERED_FLOOR_VERSION;
+  if (version === FLOOR_TUPLE.version) {
+    throw new Error(`a world never pins the registry's current version ${version}`);
+  }
   const r = await db
     .prepare(
       `UPDATE compute_pipeline_stamps AS s
           SET recipe_version = ?1,
               attempt = 1 + COALESCE((SELECT MAX(t.attempt) FROM compute_pipeline_stamps t
                  WHERE t.dataset_id = s.dataset_id AND t.version = s.version AND t.recipe = s.recipe
-                   AND t.recipe_version = ?1 AND t.engine = s.engine AND t.input = s.input), 0),
+                   AND t.recipe_version = ?1 AND t.engine = s.engine AND t.input = s.input
+                   AND t.id <> s.id), 0),
               rerun_of = CASE WHEN ?3 = 1 THEN COALESCE((SELECT MAX(t.id) FROM compute_pipeline_stamps t
                  WHERE t.dataset_id = s.dataset_id AND t.version = s.version AND t.recipe = s.recipe
                    AND t.recipe_version = ?1 AND t.engine = s.engine AND t.input = s.input
-                   AND t.state = 'succeeded'), 0) ELSE 0 END
+                   AND t.state = 'succeeded' AND t.id <> s.id), 0) ELSE 0 END,
+              signal_bytes = CASE WHEN ?4 = 1 THEN signal_bytes ELSE NULL END
         WHERE s.id = ?2`,
     )
-    .bind(version, stampId, o.rerun === true ? 1 : 0)
+    .bind(version, stampId, o.rerun === true ? 1 : 0, o.signals === true ? 1 : 0)
     .run();
   if ((r.meta?.changes ?? 0) < 1) throw new Error(`stamp ${stampId} was not pinned to ${version}`);
   // The job's idempotency key is the attempt's (`pipelineKey`): the pinned stamp's, as a claim of the pinned tuple

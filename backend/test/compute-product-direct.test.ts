@@ -259,7 +259,13 @@ const checkedLists = () => {
 
 async function dispatchJob(
   env: Bindings,
-  o: { id?: string; tier?: string; rerun?: boolean; recipeVersion?: string } = {},
+  o: {
+    id?: string;
+    tier?: string;
+    rerun?: boolean;
+    recipeVersion?: string;
+    signals?: boolean;
+  } = {},
 ): Promise<Job> {
   await seedPipelinesAccount(env, { reuse: true });
   await fundPipelines(env);
@@ -287,6 +293,7 @@ async function dispatchJob(
   await pinGrandfatheredFloor(env.DB, r.stampId, {
     version: recipeVersion,
     rerun: o.rerun === true,
+    signals: o.signals === true,
   });
   return { env, id, jobId: r.jobId, stampId: r.stampId, version: r.version, recipeVersion, token };
 }
@@ -575,6 +582,27 @@ const bytesOf = async (bucket: R2Bucket, key: string): Promise<Uint8Array | null
 const bucketOfUrl = (url: string) => new URL(url).pathname.split("/")[1];
 
 // --- The cases, in the card's order ------------------------------------------------------------------------------
+
+describe("the world pins its stamps, never to the registry's version (card B6)", () => {
+  test("a stamp is pinned to the grandfathered floor version with its own attempt, and pinning the registry's current version is refused (MUTATION: drop the guard)", async () => {
+    const env = envOf();
+    const job = await dispatchJob(env);
+    const row = await env.DB.prepare(
+      "SELECT recipe_version, attempt, rerun_of, signal_bytes FROM compute_pipeline_stamps WHERE id = ?1",
+    )
+      .bind(job.stampId)
+      .first();
+    expect(row).toEqual({
+      recipe_version: GRANDFATHERED_FLOOR_VERSION,
+      attempt: 1,
+      rerun_of: 0,
+      signal_bytes: null,
+    });
+    await expect(
+      pinGrandfatheredFloor(env.DB, job.stampId, { version: FLOOR_TUPLE.version }),
+    ).rejects.toThrow(/never pins the registry's current version/);
+  });
+});
 
 describe("a pipeline product goes straight into the public store (card D2)", () => {
   test("(a) the outputs answer signs every product file into S3, the launcher files into results, after the stamp is raised", async () => {
@@ -1520,16 +1548,14 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
     })),
   });
 
-  /** A floor job dispatched as a recipe that writes signals (the seam stands for card B6's entry), over 30 GiB. */
+  /**
+   * A floor job over 30 GiB of int16: the registry's floor writes signals from 1.0.0-b6 on (card B6), so its claim
+   * keeps the stores' bytes on the stamp, and the world's pin keeps them (`signals`), the case being about signals.
+   */
   async function signalJob(env: Bindings): Promise<Job> {
     const id = await dataset(env);
     github.index(id, thirtyGibIndex());
-    seams.NEMAR_SIGNAL_RECIPES = ["nemar-floor"];
-    try {
-      return await dispatchJob(env, { id });
-    } finally {
-      seams.NEMAR_SIGNAL_RECIPES = undefined;
-    }
+    return await dispatchJob(env, { id, signals: true });
   }
 
   /** Ten declared signal files of 4.5 GiB, 45 GiB in all, each under the 5 GB a file. */
@@ -1636,7 +1662,7 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
     expect(signalOps("HeadObject")).toHaveLength(1);
   });
 
-  test("a signal recipe's job over 30 GiB of int16 is bounded at 50 GiB: a 45 GiB product is accepted, 51 GiB is not, and the b5 floor's 20 GiB refuses 45 (MUTATION: read the policy's bound alone)", async () => {
+  test("a signal recipe's job over 30 GiB of int16 is bounded at 50 GiB: a 45 GiB product is accepted, 51 GiB is not, and the b5 floor's 20 GiB exactly refuses 45 (MUTATION: read the policy's bound alone; keep the b6 claim's signal bytes on a pinned b5 stamp)", async () => {
     seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
     const env = envOf();
     const { extra, sizes } = fortyFiveGib();
@@ -1654,7 +1680,15 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
     });
     expect([refused.status, refused.body.code]).toEqual([413, "results_too_large"]);
 
+    // The world's b5 floor writes no signals: its stamp keeps no signal bytes, so its bound is the policy's 20 GiB
+    // exactly (the dispatch's sized index gave the registry's b6 claim 312,000,000 bytes, which the pin cleared).
     const plain = await dispatchJob(env);
+    const kept = await env.DB.prepare(
+      "SELECT signal_bytes FROM compute_pipeline_stamps WHERE id = ?1",
+    )
+      .bind(plain.stampId)
+      .first<{ signal_bytes: number | null }>();
+    expect(kept?.signal_bytes).toBeNull();
     const plainReply = await outputs(plain, await productOf(plain, { extra }), {
       launcherVersion: "2.0.0",
       sizes,
