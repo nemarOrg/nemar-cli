@@ -1706,8 +1706,12 @@ export async function listAnnexedKeys(datasetPath: string): Promise<Map<string, 
  *
  * `credentials` is resolved again before each chunk's `git annex copy` starts (#3069). When it
  * is a refreshing source (a function: the aws CLI's login session on an operator's machine),
- * chunks are also bounded by content bytes ({@link COPY_CHUNK_MAX_CONTENT_BYTES}), so no one
- * process signs with a session for longer than a chunk takes.
+ * chunks are also bounded by content bytes ({@link COPY_CHUNK_MAX_CONTENT_BYTES}), which keeps
+ * each process's work small but does not bound how long it runs: a slow uplink, a single file over
+ * the bound, or a session handed out shortly before its refresh margin can still expire mid-copy.
+ * So a chunk that fails under a refreshing source is run once more with a session fetched anew
+ * (`force`); git-annex skips the keys the first attempt already put at the remote. A static
+ * source gets no retry, and its chunks are bounded by argv size alone, as before.
  */
 export async function copyPathsToAnnexRemote(
   datasetPath: string,
@@ -1757,17 +1761,44 @@ export async function copyPathsToAnnexRemote(
           )
         : chunkAddTargets(paths);
       for (const chunk of chunks) {
-        // Resolved per chunk: a refreshing source hands out the session valid now (#3069).
-        const env = awsCredentialEnv(await resolveS3CredentialSource(credentials));
-        const run = await runJsonCopy(
-          datasetPath,
-          remoteName,
-          jobs,
-          chunk,
-          env,
-          chunk.length,
-          options.fast === true,
-        );
+        const copyChunk = async (force: boolean) =>
+          runJsonCopy(
+            datasetPath,
+            remoteName,
+            jobs,
+            chunk,
+            // Resolved per attempt: a refreshing source hands out the session valid now (#3069).
+            awsCredentialEnv(await resolveS3CredentialSource(credentials, { force })),
+            chunk.length,
+            options.fast === true,
+          );
+        let run = await copyChunk(false);
+        if (!run.success && isRefreshingCredentialSource(credentials)) {
+          // The session may have expired mid-copy: once more, with a session fetched anew. What the
+          // first attempt sent stays counted as sent; the retry's records cover the whole chunk.
+          const first = run;
+          filesSent += first.filesSent;
+          for (const path of first.sentPaths) sentPaths.add(path);
+          output = worse(output, first.output);
+          try {
+            run = await copyChunk(true);
+          } catch (e) {
+            throw new Error(
+              `${first.error ?? "git annex copy failed"}; refreshing the AWS session to retry failed: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          }
+          // A file the first attempt sent and the retry sent again is one send, not two.
+          const firstSent = new Set(first.sentPaths);
+          run = {
+            ...run,
+            filesSent: run.sentPaths.filter((path) => !firstSent.has(path)).length,
+            ...(run.success
+              ? {}
+              : {
+                  error: `${run.error ?? "git annex copy failed"} (retried once with a refreshed AWS session)`,
+                }),
+          };
+        }
         filesCopied += run.filesCopied;
         filesSent += run.filesSent;
         for (const path of run.sentPaths) sentPaths.add(path);
