@@ -1,0 +1,1417 @@
+/**
+ * The orphan sweep (plan derivative-store-direct, card D4; ADR 0175 decision 6): a direct job's product that never
+ * becomes a stored derivative (an unkeyable product, a second job of a key, a row failed `upload_mismatch`, a failed
+ * job's partial upload) is deleted from the public S3 bucket, every version and delete marker, and from the records
+ * bucket, 7 days after its job ended, once its fate was decided; a finished product that no sync has examined is
+ * never deleted, only counted (`orphans_undecided`) and warned about once.
+ *
+ * Real stores and real routes, no mocks: the outputs and complete calls go through the REAL compute router (the
+ * launcher's job token and the runner's lease), every sync through the REAL admin route, the daily pass through its
+ * REAL entry point, over a real migrated database (bun:sqlite behind `realD1`), Miniflare's R2 through the Worker's
+ * own bindings, and the one S3 stand-in (`helpers/compute-s3-standin.ts`) over the records, results and derivatives
+ * buckets AND the public bucket (`nemar-dev`, versioned as `nemar` is). The test plays the launcher (it PUTs to the
+ * addresses it is handed) and a container's end and the passing of days (the job's state and `ended_at` set with
+ * SQL the table accepts, as `compute-product-direct.test.ts` does); NEMAR's own logic is never stood in for.
+ *
+ * Every case that names a MUTATION is held by that line: remove it and the case fails.
+ */
+
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { AwsClient } from "aws4fetch";
+import { Miniflare } from "miniflare";
+import { findRecipe, recipeRequiredOutputs } from "../../shared/compute-recipes";
+import { DerivativeSyncResponseSchema } from "../../shared/contract/compute-admin";
+import { COMPUTE_JOB_TOKEN_HEADER } from "../../shared/contract/compute-launch";
+import { RUNNER_LEASE_HEADER } from "../../shared/contract/compute-runner";
+import { inputDigestV2 } from "../../shared/contract/derivatives";
+import {
+  D1_QUERIES_PER_INVOCATION,
+  SUBREQUESTS_PER_INVOCATION,
+} from "../src/lib/invocation-budget";
+import {
+  DERIVATIVE_MAX_OBJECTS,
+  DERIVATIVE_ROWS_PER_CLEANUP,
+  DERIVATIVE_STAMPS_PER_CALL,
+  DIRECT_KEYING_MARGIN_MINUTES,
+  ORPHAN_BATCHES_PER_FOLDER,
+  ORPHAN_DAYS,
+  ORPHAN_FAILED_AUDIT_ACTION,
+  ORPHAN_FOLDERS_PER_PASS,
+  ORPHAN_FOLDERS_PER_STAMP,
+  ORPHAN_LEASE_HEADROOM_SECONDS,
+  ORPHAN_STILL_DELETABLE_SQL,
+  ORPHAN_SWEEP_BUDGET_MS,
+  derivativeTickWorstCase,
+  derivativeTickWorstCaseD1,
+  derivativesLogLine,
+  orphanWorstCase,
+  orphanWorstCaseD1,
+  runComputeDerivativesCron,
+  runComputeDerivativesTickCron,
+  syncDerivatives,
+} from "../src/services/compute-derivatives";
+import {
+  HOLD_TUPLE_SQL,
+  dispatchPipelineJob,
+  syncPipelineStamps,
+} from "../src/services/compute-pipeline";
+import { declaredKey } from "../src/services/compute-product-location";
+import { signComputeToken } from "../src/services/compute-tokens";
+import { DERIVATIVE_REQUEST_TIMEOUT_MS } from "../src/services/s3";
+import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
+import {
+  CALLBACK_SECRET,
+  type LifecycleFixture,
+  startLifecycleFixture,
+} from "./helpers/compute-lifecycle-fixture";
+import {
+  FLOOR_TUPLE,
+  floorTable,
+  fundPipelines,
+  recipeRecord,
+  seedEegDataset,
+  seedPipelinesAccount,
+} from "./helpers/compute-pipeline-fixture";
+import { makeRoutesApp } from "./helpers/compute-routes-app";
+import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
+import { seedUser } from "./helpers/compute-seed";
+import { wrapD1 } from "./helpers/d1";
+import {
+  type GithubCompareStandin,
+  startGithubCompareStandin,
+} from "./helpers/github-compare-standin";
+import { logged } from "./helpers/logs";
+import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
+import { retryInfrastructure } from "./helpers/neurobagel-harness";
+
+// --- The world -------------------------------------------------------------------------------------------------
+
+const PUBLIC_BUCKET = "nemar-dev";
+const DERIVATIVES_BUCKET = "nemar-compute-derivatives";
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const READER = "eegprep-lean@0.3.1+89abcdef0123456789abcdef0123456789abcdef";
+const STORES = ["sub-01/eeg/sub-01_task-rest_eeg.edf", "sub-02/eeg/sub-02_task-rest_eeg.edf"];
+const CONTENT = "ab".repeat(32);
+const LOCATIONS = "cd".repeat(32);
+const ADMIN = { kind: "admin", userId: 1 } as const;
+const LEASE = "0123456789abcdef0123456789abcdef";
+const FLOOR = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+const WANTED = recipeRequiredOutputs(FLOOR);
+const RUNNER_FILE = "product/desc-nemarfloor_runner.json";
+/** A floor version a case lists as `checked` (the global `NEMAR_SEPARATED_RECIPES`): its runner file goes to records. */
+const CHECKED_VERSION = "1.0.0-b7";
+
+let fx: LifecycleFixture;
+let standin: ComputeS3Standin;
+let github: GithubCompareStandin;
+const admin = makeComputeApp();
+const routes = makeRoutesApp();
+const seams = globalThis as {
+  NEMAR_GITHUB_API_URL?: string;
+  NEMAR_ZARR_INDEX_BASE?: string;
+  NEMAR_COMPUTE_S3_URL?: string;
+  NEMAR_SEPARATED_RECIPES?: unknown;
+  /** The clock the sweep reads for its working budget (`orphanSweepNow`). */
+  NEMAR_ORPHAN_SWEEP_CLOCK?: unknown;
+  /** A shorter bound on each request into a derivative folder (`derivativeRequestSignal`). */
+  NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown;
+};
+const previous = {
+  github: seams.NEMAR_GITHUB_API_URL,
+  index: seams.NEMAR_ZARR_INDEX_BASE,
+  s3: seams.NEMAR_COMPUTE_S3_URL,
+};
+
+const host = keepMiniflareForFile({
+  start: () =>
+    retryInfrastructure("miniflare", () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response('ok') } }",
+            compatibilityDate: "2024-12-01",
+            r2Buckets: ["COMPUTE_DERIVATIVES", "PUBLIC"],
+          }),
+        async (mf) => {
+          const derivatives = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+          const pub = (await mf.getR2Bucket("PUBLIC")) as unknown as R2Bucket;
+          await derivatives.list({ limit: 1 });
+          await pub.list({ limit: 1 });
+          return { derivatives, pub };
+        },
+      ),
+    ),
+  probe: ({ derivatives }) => derivatives.list({ limit: 1 }),
+});
+
+/** What the S3 stand-in serves, refreshed before each test. */
+const served: Record<string, R2Bucket> = {};
+const pub = (): R2Bucket => host.current.pub;
+const derivatives = (): R2Bucket => host.current.derivatives;
+
+function useLiveBuckets(): void {
+  served[HARNESS_BUCKETS.records] = fx.harness.records;
+  served[HARNESS_BUCKETS.results] = fx.harness.results;
+  served[DERIVATIVES_BUCKET] = derivatives();
+  served[PUBLIC_BUCKET] = pub();
+}
+
+async function emptyBucket(bucket: R2Bucket): Promise<void> {
+  let cursor: string | undefined;
+  do {
+    const listed = await bucket.list({ cursor });
+    const keys = listed.objects.map((o) => o.key);
+    if (keys.length > 0) await bucket.delete(keys);
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+}
+
+beforeAll(async () => {
+  fx = await startLifecycleFixture();
+  github = startGithubCompareStandin();
+  seams.NEMAR_GITHUB_API_URL = github.url;
+  seams.NEMAR_ZARR_INDEX_BASE = github.indexBase;
+  useLiveBuckets();
+  standin = startComputeS3Standin({
+    accessKeyId: fx.harness.standin.accessKeyId,
+    secretAccessKey: fx.harness.standin.secretAccessKey,
+    buckets: served,
+    versioned: [PUBLIC_BUCKET],
+  });
+  seams.NEMAR_COMPUTE_S3_URL = standin.url;
+}, 120_000);
+
+beforeEach(async () => {
+  github.reset();
+  await fx.reset();
+  useLiveBuckets();
+  await emptyBucket(derivatives());
+  await emptyBucket(pub());
+  await emptyBucket(fx.harness.records);
+  standin.log.length = 0;
+  standin.clearFailures();
+  standin.resetVersions();
+  seams.NEMAR_SEPARATED_RECIPES = undefined;
+  seams.NEMAR_ORPHAN_SWEEP_CLOCK = undefined;
+  seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+  await seedComputeUsers(fx.harness.db);
+}, COMPUTE_RESET_BUDGET_MS);
+
+afterAll(async () => {
+  github?.stop();
+  seams.NEMAR_GITHUB_API_URL = previous.github;
+  seams.NEMAR_ZARR_INDEX_BASE = previous.index;
+  seams.NEMAR_COMPUTE_S3_URL = previous.s3;
+  seams.NEMAR_SEPARATED_RECIPES = undefined;
+  seams.NEMAR_ORPHAN_SWEEP_CLOCK = undefined;
+  seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+  standin?.stop();
+  await fx?.dispose();
+}, 30_000);
+
+/** Development, the store bound, the public bucket configured through its test endpoint, the switch on. */
+const envOf = (over: Partial<Bindings> = {}): Bindings =>
+  fx.env({
+    ENVIRONMENT: "development",
+    COMPUTE_RUNNERS_ENABLED: "1",
+    COMPUTE_DERIVATIVES: derivatives(),
+    COMPUTE_DERIVATIVES_BUCKET_NAME: DERIVATIVES_BUCKET,
+    S3_BUCKET: PUBLIC_BUCKET,
+    AWS_REGION: "auto",
+    AWS_ACCESS_KEY_ID: standin.accessKeyId,
+    AWS_SECRET_ACCESS_KEY: standin.secretAccessKey,
+    S3_ENDPOINT_URL: `${standin.url}/${PUBLIC_BUCKET}`,
+    COMPUTE_PRODUCT_DIRECT: "1",
+    ...over,
+  });
+
+const enc = (text: string) => new TextEncoder().encode(text);
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+let seq = 0;
+const freshId = () => `nm${String(42_000 + ++seq).padStart(6, "0")}`;
+
+const sql = async (env: Bindings, text: string, ...binds: unknown[]) =>
+  env.DB.prepare(text)
+    .bind(...binds)
+    .run();
+
+/** A public EEG dataset whose Zarr copy is ready. */
+async function dataset(env: Bindings, id = freshId()): Promise<string> {
+  await seedEegDataset(env, id, { owner: await seedUser(env.DB, {}) });
+  github.tag(id, "v1.0.0", COMMIT);
+  github.index(id, { source_commit: COMMIT, store_count: 3 });
+  await sql(
+    env,
+    `UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3,
+            license_tier = 'attribution', license = 'CC-BY-4.0', authors = 'Ada Lovelace; Alan Turing'
+      WHERE dataset_id = ?2`,
+    COMMIT,
+    id,
+  );
+  return id;
+}
+
+/** A dispatched runner job of `nemar-floor`, as a runner holds it after its claim. */
+interface Job {
+  env: Bindings;
+  id: string;
+  jobId: string;
+  stampId: number;
+  version: string;
+  recipeVersion: string;
+  token: string;
+}
+
+async function dispatchJob(
+  env: Bindings,
+  o: { id?: string; rerun?: boolean; recipeVersion?: string } = {},
+): Promise<Job> {
+  await seedPipelinesAccount(env, { reuse: true });
+  await fundPipelines(env);
+  const id = o.id ?? (await dataset(env));
+  const r = await dispatchPipelineJob(env, {
+    recipe: "nemar-floor",
+    datasetId: id,
+    actor: ADMIN,
+    executor: "runner",
+    rerun: o.rerun === true,
+  });
+  if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
+  const nonce = crypto.randomUUID();
+  await sql(
+    env,
+    "UPDATE compute_jobs SET lease_id = ?1, webhook_nonce = ?2 WHERE id = ?3",
+    LEASE,
+    nonce,
+    r.jobId,
+  );
+  const token = await signComputeToken("job", { jobId: r.jobId, nonce }, CALLBACK_SECRET);
+  const recipeVersion = o.recipeVersion ?? FLOOR_TUPLE.version;
+  if (recipeVersion !== FLOOR_TUPLE.version) {
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET recipe_version = ?1 WHERE id = ?2",
+      recipeVersion,
+      r.stampId,
+    );
+  }
+  return { env, id, jobId: r.jobId, stampId: r.stampId, version: r.version, recipeVersion, token };
+}
+
+interface ProductOptions {
+  recipeVersion?: string;
+  /** The runner file's text, for a checked version (it goes to the records bucket). */
+  runnerFile?: string;
+  /** Recordings of the table: `[path, status, code]`; every store succeeded by default. */
+  table?: Array<[string, string, string | null]>;
+  /** More members of the record's `nemar` block (a runner fact, say). */
+  nemar?: Record<string, unknown>;
+}
+
+/** The job's outputs, every path as the launcher declares it (`product/...`), with their bytes. */
+async function productOf(job: Job, o: ProductOptions = {}): Promise<Map<string, Uint8Array>> {
+  const rows = STORES.map((path) => ({
+    path,
+    group: "eeg",
+    content_sha256: CONTENT,
+    locations: LOCATIONS,
+  }));
+  const record = recipeRecord({
+    ...(job.recipeVersion === FLOOR_TUPLE.version
+      ? {}
+      : { recipe: { id: "nemar-floor", version: job.recipeVersion } }),
+    dataset: { id: job.id, version: job.version, source_commit: COMMIT },
+    reader: READER,
+    process: { build: "nemar-process-test", image_tag: "test" },
+    input: {
+      kind: "zarr",
+      zarr_engine_version: "0.4.2",
+      input_digest: await inputDigestV2(rows as never),
+      stores: STORES,
+      stores_content: rows,
+      stores_unread: [],
+    },
+    ...(o.nemar ?? {}),
+  });
+  const files = new Map<string, Uint8Array>();
+  files.set(WANTED.record, enc(record));
+  const table = o.table ?? STORES.map((p) => [p, "succeeded", null] as [string, string, null]);
+  files.set(
+    WANTED.table,
+    enc(
+      floorTable(
+        table.map(([p, status, code]) => [p, status, code, code === null ? null : "load"]),
+      ),
+    ),
+  );
+  files.set("product/sub-01_qc.json", enc(JSON.stringify({ n: 1, id: job.id })));
+  files.set("product/sub-02_qc.json", enc(JSON.stringify({ n: 2, id: job.id })));
+  files.set("product/sub-01_signal.bin", new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
+  if (o.runnerFile !== undefined) files.set(RUNNER_FILE, enc(o.runnerFile));
+  return files;
+}
+
+/** The launcher's own four files for these outputs. */
+function launcherOf(job: Job, files: Map<string, Uint8Array>): Map<string, Uint8Array> {
+  const manifest = {
+    job_id: job.jobId,
+    files: [...files].map(([path, bytes]) => ({ path, size: bytes.length, sha256: sha(bytes) })),
+  };
+  return new Map([
+    ["result.json", enc(JSON.stringify({ job_id: job.jobId, failure_code: null, exit_number: 0 }))],
+    ["provenance.json", enc(JSON.stringify({ job_id: job.jobId }))],
+    ["manifest.json", enc(JSON.stringify(manifest))],
+    ["launcher.log", enc("launcher log line\n")],
+  ]);
+}
+
+interface Upload {
+  path: string;
+  url: string;
+  headers?: Record<string, string>;
+}
+
+const jobHeaders = (job: Job) => ({
+  "Content-Type": "application/json",
+  [COMPUTE_JOB_TOKEN_HEADER]: job.token,
+  [RUNNER_LEASE_HEADER]: LEASE,
+});
+
+/** The launcher's outputs call, through the real compute router: the addresses it is handed. */
+async function outputs(job: Job, files: Map<string, Uint8Array>): Promise<Upload[]> {
+  const launcher = launcherOf(job, files);
+  const res = await routes(
+    new Request(`http://api.test/compute/jobs/${job.jobId}/outputs`, {
+      method: "POST",
+      headers: jobHeaders(job),
+      body: JSON.stringify({
+        outputs: [...files].map(([path, bytes]) => ({
+          path,
+          size: bytes.length,
+          sha256: sha(bytes),
+        })),
+        launcher: [...launcher].map(([name, bytes]) => ({ name, size: bytes.length })),
+      }),
+    }),
+    job.env,
+  );
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { uploads: Upload[] }).uploads;
+}
+
+/** PUT the files `which` names to their addresses, with exactly the headers each address names. */
+async function upload(
+  job: Job,
+  files: Map<string, Uint8Array>,
+  uploads: Upload[],
+  o: {
+    which?: (path: string) => boolean;
+    body?: (path: string, bytes: Uint8Array) => Uint8Array;
+  } = {},
+): Promise<void> {
+  const launcher = launcherOf(job, files);
+  for (const u of uploads) {
+    if (o.which !== undefined && !o.which(u.path)) continue;
+    const bytes = u.path.startsWith("outputs/")
+      ? (files.get(u.path.slice("outputs/".length)) as Uint8Array)
+      : (launcher.get(u.path.slice("launcher/".length)) as Uint8Array);
+    const res = await fetch(u.url, {
+      method: "PUT",
+      headers: u.headers ?? {},
+      body: o.body === undefined ? bytes : o.body(u.path, bytes),
+    });
+    await res.text();
+    expect(res.status).toBe(200);
+  }
+}
+
+async function complete(job: Job): Promise<void> {
+  const res = await routes(
+    new Request(`http://api.test/compute/jobs/${job.jobId}/outputs/complete`, {
+      method: "POST",
+      headers: jobHeaders(job),
+    }),
+    job.env,
+  );
+  await res.text();
+  expect(res.status).toBe(200);
+}
+
+/** Rewind the stamp's addresses past the keying margin: the hour and the 15 minutes have passed. */
+const addressesExpired = (job: Job) =>
+  sql(
+    job.env,
+    `UPDATE compute_pipeline_stamps SET product_signed_until = datetime('now', '-${
+      DIRECT_KEYING_MARGIN_MINUTES + 1
+    } minutes') WHERE id = ?1`,
+    job.stampId,
+  );
+
+/** A job declared, uploaded, completed and finished (its stamp synced by the real stamp sync), addresses expired. */
+async function runJob(
+  env: Bindings,
+  o: ProductOptions & {
+    id?: string;
+    rerun?: boolean;
+    body?: (path: string, bytes: Uint8Array) => Uint8Array;
+  } = {},
+): Promise<{ job: Job; files: Map<string, Uint8Array> }> {
+  const job = await dispatchJob(env, o);
+  const files = await productOf(job, o);
+  await upload(job, files, await outputs(job, files), { body: o.body });
+  await complete(job);
+  await sql(
+    env,
+    "UPDATE compute_jobs SET state = 'finished', ended_at = datetime('now'), results_verified_at = datetime('now') WHERE id = ?1",
+    job.jobId,
+  );
+  const stamps = await syncPipelineStamps(env);
+  if (stamps.succeeded !== 1)
+    throw new Error(`the stamp did not succeed: ${JSON.stringify(stamps)}`);
+  await addressesExpired(job);
+  return { job, files };
+}
+
+/** The passing of days: the job ended `days` days ago (a terminal job's own column, as its end wrote it). */
+const endedDaysAgo = (job: Job, days: number) =>
+  sql(
+    job.env,
+    `UPDATE compute_jobs SET ended_at = datetime('now', '-${days} days') WHERE id = ?1`,
+    job.jobId,
+  );
+
+type Counts = { status: number } & Record<string, unknown>;
+
+/** A sync through the real admin route; its answer parses as the contract's. */
+async function sync(env: Bindings, body: Record<string, unknown> = {}): Promise<Counts> {
+  const res = await admin(
+    new Request("http://api.test/admin/compute/derivatives/sync", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${COMPUTE_KEYS.admin}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }),
+    env,
+  );
+  const json = (await res.json()) as Record<string, unknown>;
+  if (res.status === 200) expect(DerivativeSyncResponseSchema.safeParse(json).success).toBe(true);
+  return { status: res.status, ...json };
+}
+
+/** The sweep's counts in the answer's order: deleted, waiting, overdue, undecided. */
+const orphans = (r: Counts) => [
+  r.orphans_deleted,
+  r.orphans_waiting,
+  r.orphans_overdue,
+  r.orphans_undecided,
+];
+
+const folderOf = (job: Job) =>
+  `nemar-floor_${job.recipeVersion}_v${job.version.replace(/^v/, "")}_zarr_${job.jobId}`;
+const publicPrefix = (job: Job) => `${job.id}/nemar-derivatives/${folderOf(job)}/`;
+const recordsPrefix = (job: Job) => `derivative-records/${job.id}/${folderOf(job)}/`;
+
+async function keysOf(bucket: R2Bucket, prefix: string): Promise<string[]> {
+  const out: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const listed = await bucket.list({ prefix, cursor });
+    out.push(...listed.objects.map((o) => o.key));
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+  return out.sort();
+}
+
+/** Every version and delete marker the public bucket holds under a job's folder. */
+const versionsOf = (job: Job) => standin.versionsOf(PUBLIC_BUCKET, publicPrefix(job));
+
+const sweptAt = async (job: Job): Promise<string | null> =>
+  (
+    (await job.env.DB.prepare("SELECT product_swept_at FROM compute_pipeline_stamps WHERE id = ?1")
+      .bind(job.stampId)
+      .first<{ product_swept_at: string | null }>()) as { product_swept_at: string | null }
+  ).product_swept_at;
+
+const skipOf = async (job: Job): Promise<string | null> =>
+  (
+    (await job.env.DB.prepare("SELECT derivative_skip FROM compute_pipeline_stamps WHERE id = ?1")
+      .bind(job.stampId)
+      .first<{ derivative_skip: string | null }>()) as { derivative_skip: string | null }
+  ).derivative_skip;
+
+const rowOf = (job: Job) =>
+  job.env.DB.prepare(
+    "SELECT key, state, failure, copied, location FROM compute_derivatives WHERE stamp_id = ?1",
+  )
+    .bind(job.stampId)
+    .first<{
+      key: string;
+      state: string;
+      failure: string | null;
+      copied: number;
+      location: string | null;
+    }>();
+
+/** A client that writes as S3 clients do: a retried upload's earlier body, and a delete marker. */
+const s3 = () =>
+  new AwsClient({
+    accessKeyId: standin.accessKeyId,
+    secretAccessKey: standin.secretAccessKey,
+    service: "s3",
+    region: "auto",
+  });
+
+async function putVersioned(job: Job, path: string, body: string): Promise<void> {
+  const res = await s3().fetch(`${standin.url}/${PUBLIC_BUCKET}/${publicPrefix(job)}${path}`, {
+    method: "PUT",
+    body,
+  });
+  await res.text();
+  expect(res.status).toBe(200);
+}
+
+/** An unkeyable job of a checked version: a recording ended `out_of_memory`, and a runner file in records. */
+async function unkeyableJob(env: Bindings): Promise<Job> {
+  seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+  const { job } = await runJob(env, {
+    recipeVersion: CHECKED_VERSION,
+    runnerFile: JSON.stringify({ host_cores: 8 }),
+    table: [
+      [STORES[0] as string, "succeeded", null],
+      [STORES[1] as string, "failed", "out_of_memory"],
+    ],
+  });
+  return job;
+}
+
+/** A job whose row fails `upload_mismatch`: one file's bytes differ from the digest it declared. */
+async function mismatchedJob(env: Bindings, id?: string): Promise<Job> {
+  const flip = (path: string, bytes: Uint8Array) =>
+    path === "outputs/product/sub-01_signal.bin" ? Uint8Array.from(bytes).reverse() : bytes;
+  const { job } = await runJob(env, { id, body: flip });
+  return job;
+}
+
+/** A checked job with a runner file in the records bucket whose row fails `upload_mismatch`: a flipped file. */
+async function mismatchedCheckedJob(env: Bindings): Promise<Job> {
+  seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+  const flip = (path: string, bytes: Uint8Array) =>
+    path === "outputs/product/sub-01_signal.bin" ? Uint8Array.from(bytes).reverse() : bytes;
+  const { job } = await runJob(env, {
+    recipeVersion: CHECKED_VERSION,
+    runnerFile: JSON.stringify({ host_cores: 8 }),
+    body: flip,
+  });
+  return job;
+}
+
+// --- The cases, in the card's order ------------------------------------------------------------------------------
+
+describe("a decided orphan is swept 7 days after its job ended (card D4)", () => {
+  test("an unkeyable direct job ended 8 days ago: every S3 version and delete marker and its records are deleted and the stamp is marked; the same ended 6 days ago is untouched and waits", async () => {
+    const env = envOf();
+    const old = await unkeyableJob(env);
+    const young = await unkeyableJob(env);
+    const keyed = await sync(env);
+    expect(keyed.derivative_unkeyable).toEqual({ transient_failure: 2 });
+    expect([await skipOf(old), await skipOf(young)]).toEqual([
+      "transient_failure",
+      "transient_failure",
+    ]);
+    // Both are decided, neither is 7 days old: both wait.
+    expect(orphans(keyed)).toEqual([0, 2, 0, 0]);
+    // A retried upload's earlier body and a delete marker under the old folder, as S3 clients leave them.
+    await putVersioned(old, "sub-01_qc.json", "{}");
+    await putVersioned(old, "stray.json", "{}");
+    expect(
+      (
+        await s3().fetch(`${standin.url}/${PUBLIC_BUCKET}/${publicPrefix(old)}stray.json`, {
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(204);
+    expect(versionsOf(old).some((v) => v.deleteMarker)).toBe(true);
+    expect(versionsOf(old).some((v) => !v.isLatest && !v.deleteMarker)).toBe(true);
+    expect(await keysOf(fx.harness.records, recordsPrefix(old))).toHaveLength(1);
+    await endedDaysAgo(old, ORPHAN_DAYS + 1);
+    await endedDaysAgo(young, ORPHAN_DAYS - 1);
+    const youngKeys = await keysOf(pub(), publicPrefix(young));
+    const youngVersions = versionsOf(young);
+    expect(youngKeys.length).toBeGreaterThan(0);
+    standin.log.length = 0;
+
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 1, 0, 0]);
+    expect(versionsOf(old)).toEqual([]);
+    expect(await keysOf(pub(), publicPrefix(old))).toEqual([]);
+    expect(await keysOf(fx.harness.records, recordsPrefix(old))).toEqual([]);
+    expect(await sweptAt(old)).not.toBeNull();
+    // Deleted by version id, every one: no plain delete, which would leave a delete marker.
+    expect(standin.log.some((q) => q.op === "DeleteObject")).toBe(false);
+    expect(
+      standin.log.filter((q) => q.op === "DeleteObjects" && q.bucket === PUBLIC_BUCKET),
+    ).toHaveLength(1);
+
+    expect(await keysOf(pub(), publicPrefix(young))).toEqual(youngKeys);
+    expect(versionsOf(young)).toEqual(youngVersions);
+    expect(await keysOf(fx.harness.records, recordsPrefix(young))).toHaveLength(1);
+    expect(await sweptAt(young)).toBeNull();
+
+    // Swept once: a later pass reads nothing of it again.
+    standin.log.length = 0;
+    const again = await sync(env);
+    expect(orphans(again)).toEqual([0, 1, 0, 0]);
+    expect(standin.log.filter((q) => q.key === null && q.op === "ListObjectVersions")).toEqual([]);
+  }, 60_000);
+
+  test("a duplicate-key job's folder is deleted after 7 days, and the stored row of that key keeps every object", async () => {
+    const env = envOf();
+    const first = await runJob(env);
+    expect((await sync(env)).stored).toBe(1);
+    const second = await runJob(env, { id: first.job.id, rerun: true });
+    const decided = await sync(env);
+    expect([decided.duplicate, decided.created]).toEqual([1, 0]);
+    expect(await skipOf(second.job)).toBe("duplicate_key");
+    const keptKeys = await keysOf(pub(), publicPrefix(first.job));
+    const keptVersions = versionsOf(first.job);
+    expect(keptKeys).toContain(`${publicPrefix(first.job)}derivative.json`);
+    expect(await keysOf(pub(), publicPrefix(second.job))).toHaveLength(second.files.size);
+    await endedDaysAgo(first.job, ORPHAN_DAYS + 30);
+    await endedDaysAgo(second.job, ORPHAN_DAYS + 1);
+
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(second.job)).toEqual([]);
+    expect(await sweptAt(second.job)).not.toBeNull();
+    expect(await keysOf(pub(), publicPrefix(first.job))).toEqual(keptKeys);
+    expect(versionsOf(first.job)).toEqual(keptVersions);
+    expect((await rowOf(first.job))?.state).toBe("stored");
+    expect(await sweptAt(first.job)).toBeNull();
+  }, 60_000);
+
+  test("a failed upload_mismatch row's folder is deleted after 7 days; the row is not the cleanup's (copied 0)", async () => {
+    const env = envOf();
+    const job = await mismatchedJob(env);
+    const failed = await sync(env);
+    expect(failed.failed).toBe(1);
+    expect(await rowOf(job)).toMatchObject({
+      state: "failed",
+      failure: "upload_mismatch",
+      copied: 0,
+    });
+    expect(orphans(failed)).toEqual([0, 1, 0, 0]);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
+    // The row stays as it was: the sweep marks the stamp, never the row.
+    expect(await rowOf(job)).toMatchObject({
+      state: "failed",
+      failure: "upload_mismatch",
+      copied: 0,
+    });
+  }, 60_000);
+
+  test("a failed job's partial upload is deleted after 7 days", async () => {
+    const env = envOf();
+    const job = await dispatchJob(env);
+    const files = await productOf(job);
+    const uploads = await outputs(job, files);
+    // The container died after two of its product files.
+    let left = 2;
+    await upload(job, files, uploads, {
+      which: (path) => path.startsWith("outputs/product/") && left-- > 0,
+    });
+    expect(await keysOf(pub(), publicPrefix(job))).toHaveLength(2);
+    await sql(
+      env,
+      "UPDATE compute_jobs SET state = 'failed', failure_code = 'container_failed', ended_at = datetime('now') WHERE id = ?1",
+      job.jobId,
+    );
+    await syncPipelineStamps(env);
+    await addressesExpired(job);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+});
+
+describe("an undecided product is never deleted (card D4)", () => {
+  test("a finished job with a succeeded stamp, no row and no skip, ended 60 days ago: untouched, counted orphans_undecided, one warning line (MUTATION: drop the decided rule)", async () => {
+    const env = envOf();
+    const { job, files } = await runJob(env);
+    await endedDaysAgo(job, 60);
+    // A sync keyed to another dataset leaves this stamp unexamined; the sweep is global, as expiry is.
+    const other = await dataset(env);
+    const lines = await logged(async () => {
+      const r = await sync(env, { datasets: [other] });
+      expect([r.examined, r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0, 0, 1]);
+    });
+    expect(lines.filter((l) => l.includes("orphans_undecided"))).toEqual([
+      "[compute-derivatives] orphans_undecided count=1",
+    ]);
+    expect(await keysOf(pub(), publicPrefix(job))).toHaveLength(files.size);
+    expect(standin.log.some((q) => q.op === "DeleteObjects")).toBe(false);
+    expect(await sweptAt(job)).toBeNull();
+    expect(await skipOf(job)).toBeNull();
+    expect(await rowOf(job)).toBeNull();
+  }, 60_000);
+});
+
+describe("a folder a row names, or a relocation holds, is never touched (card D4)", () => {
+  test("folders held by a copying and a stored row are never touched, whatever else says the job's fate is decided (MUTATION: drop the named-folder guard)", async () => {
+    const env = envOf();
+    const copying = await runJob(env);
+    const stored = await runJob(env);
+    // One object a pass: the first row stays copying (its listings take the pass), the second is stored after.
+    await sync(env, { max_objects: 1, datasets: [copying.job.id] });
+    expect((await rowOf(copying.job))?.state).toBe("copying");
+    for (let pass = 0; pass < 4 && (await rowOf(stored.job))?.state !== "stored"; pass++) {
+      await sync(env, { datasets: [stored.job.id] });
+    }
+    expect((await rowOf(stored.job))?.state).toBe("stored");
+    // Each stamp also reads as decided (a skip written beside its row), and both jobs ended long ago: only the
+    // rows' names keep the folders.
+    for (const { job } of [copying, stored]) {
+      await sql(
+        env,
+        "UPDATE compute_pipeline_stamps SET derivative_skip = 'transient_failure', derivative_skip_at = datetime('now') WHERE id = ?1",
+        job.stampId,
+      );
+      await endedDaysAgo(job, ORPHAN_DAYS + 30);
+    }
+    const before = [
+      await keysOf(pub(), publicPrefix(copying.job)),
+      await keysOf(pub(), publicPrefix(stored.job)),
+    ];
+    // A pass keyed to no dataset of theirs, so the copying row is not worked on.
+    const other = await dataset(env);
+    const r = await sync(env, { datasets: [other] });
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0, 0]);
+    expect([
+      await keysOf(pub(), publicPrefix(copying.job)),
+      await keysOf(pub(), publicPrefix(stored.job)),
+    ]).toEqual(before);
+    expect(standin.log.some((q) => q.op === "DeleteObjects")).toBe(false);
+    expect([await sweptAt(copying.job), await sweptAt(stored.job)]).toEqual([null, null]);
+  }, 90_000);
+
+  test("a stored legacy d/ row's would-be folder, half written by a relocation, is never touched", async () => {
+    // A results job: its product went to the results bucket and was copied under d/{key}/.
+    const env = envOf({ COMPUTE_PRODUCT_DIRECT: undefined });
+    const dispatched = await dispatchJob(env);
+    const files = await productOf(dispatched);
+    await upload(dispatched, files, await outputs(dispatched, files));
+    await complete(dispatched);
+    await sql(
+      env,
+      "UPDATE compute_jobs SET state = 'finished', ended_at = datetime('now'), results_verified_at = datetime('now') WHERE id = ?1",
+      dispatched.jobId,
+    );
+    expect((await syncPipelineStamps(env)).succeeded).toBe(1);
+    for (let pass = 0; pass < 3 && (await rowOf(dispatched))?.state !== "stored"; pass++) {
+      await sync(env);
+    }
+    const row = await rowOf(dispatched);
+    expect(row?.state).toBe("stored");
+    expect(row?.location).toBe(`d/${row?.key}/`);
+    // A relocation copied two files into the would-be folder and has not switched yet.
+    await putVersioned(dispatched, "sub-01_qc.json", JSON.stringify({ n: 1, id: dispatched.id }));
+    await putVersioned(dispatched, "sub-02_qc.json", JSON.stringify({ n: 2, id: dispatched.id }));
+    await endedDaysAgo(dispatched, ORPHAN_DAYS + 30);
+    const half = versionsOf(dispatched);
+    expect(half).toHaveLength(2);
+
+    // As it is (its stamp signed nothing direct) the folder is no orphan of any job.
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0, 0]);
+    expect(versionsOf(dispatched)).toEqual(half);
+    // And were its stamp read as signed and decided, the stored row still names the folder.
+    await sql(
+      env,
+      `UPDATE compute_pipeline_stamps SET product_signed_until = datetime('now', '-40 days'),
+              derivative_skip = 'transient_failure', derivative_skip_at = datetime('now') WHERE id = ?1`,
+      dispatched.stampId,
+    );
+    const named = await sync(env);
+    expect([named.errored, ...orphans(named)]).toEqual([0, 0, 0, 0, 0]);
+    expect(versionsOf(dispatched)).toEqual(half);
+    expect(await keysOf(derivatives(), `d/${row?.key}/`)).not.toEqual([]);
+    expect(await sweptAt(dispatched)).toBeNull();
+  }, 60_000);
+
+  test(`a key whose relocating_until is ${ORPHAN_LEASE_HEADROOM_SECONDS - 30} seconds in the past or later is skipped, and swept once it is more than ${ORPHAN_LEASE_HEADROOM_SECONDS} seconds past (MUTATION: drop the lease guard; drop its headroom)`, async () => {
+    const env = envOf();
+    const job = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const key = (await rowOf(job))?.key as string;
+    const files = await keysOf(pub(), publicPrefix(job));
+    expect(files.length).toBeGreaterThan(0);
+    for (const at of ["+60 seconds", "-1 seconds", "-60 seconds"]) {
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET relocating_until = datetime('now', ?2) WHERE key = ?1",
+        key,
+        at,
+      );
+      const r = await sync(env);
+      expect([at, r.errored, ...orphans(r)]).toEqual([at, 0, 0, 1, 1, 0]);
+      expect(await keysOf(pub(), publicPrefix(job))).toEqual(files);
+      expect(await sweptAt(job)).toBeNull();
+    }
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET relocating_until = datetime('now', '-120 seconds') WHERE key = ?1",
+      key,
+    );
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+});
+
+describe("a row the cleanup selects is the cleanup's (card D4)", () => {
+  test("an expired direct row with objects left is cleaned by cleanRow and never swept, and its stamp is marked only once the cleanup is done (MUTATION: drop the cleanup-row guard)", async () => {
+    const env = envOf();
+    const { job } = await runJob(env);
+    expect((await sync(env)).stored).toBe(1);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 minutes') WHERE stamp_id = ?1",
+      job.stampId,
+    );
+    const r = await sync(env);
+    expect(r.expired).toBe(1);
+    // The cleanup deleted the folder; the row still counts objects that may stand (a day must pass), so it is
+    // still the cleanup's: the sweep neither counts it swept nor marks its stamp.
+    expect(versionsOf(job)).toEqual([]);
+    expect((await rowOf(job))?.copied).toBeGreaterThan(0);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 1, 0]);
+    expect(await sweptAt(job)).toBeNull();
+    // A day later the cleanup counts the row down to 0, and the sweep, after it in the same pass, marks the empty
+    // folder swept.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET ended_at = datetime('now', '-2 days') WHERE stamp_id = ?1",
+      job.stampId,
+    );
+    const after = await sync(env);
+    expect((await rowOf(job))?.copied).toBe(0);
+    expect(orphans(after)).toEqual([1, 0, 0, 0]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+});
+
+describe("review round 1 (card D4)", () => {
+  test("a runner_facts_public row's records prefix is kept: the sweep deletes only its public folder and marks the stamp once that is empty (L1; MUTATION: ignore the kept records)", async () => {
+    const env = envOf();
+    seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+    const { job } = await runJob(env, {
+      recipeVersion: CHECKED_VERSION,
+      runnerFile: JSON.stringify({ host_cores: 8 }),
+      nemar: { threads: 4 },
+    });
+    expect((await sync(env)).failed).toBe(1);
+    expect(await rowOf(job)).toMatchObject({ state: "failed", failure: "runner_facts_public" });
+    // A day later the cleanup is done with it (its count reaches 0), its runner file kept for an administrator.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET ended_at = datetime('now', '-2 days') WHERE stamp_id = ?1",
+      job.stampId,
+    );
+    await sync(env);
+    expect((await rowOf(job))?.copied).toBe(0);
+    const runner = await keysOf(fx.harness.records, recordsPrefix(job));
+    expect(runner).toEqual([`${recordsPrefix(job)}desc-nemarfloor_runner.json`]);
+    // A retried upload lands late in the public folder; 7 days on, the sweep deletes it and keeps the records.
+    await putVersioned(job, "late.json", "{}");
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await keysOf(fx.harness.records, recordsPrefix(job))).toEqual(runner);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+
+  /**
+   * A stamp whose success rewrote its `recipe_version` (the record named another version than the claim's), as the
+   * stamp sync does it: the hold of the claimed tuple first (`HOLD_TUPLE_SQL`, the real statement, unless `hold` is
+   * false), then the rewrite `SUCCEED_STAMP_SQL` makes. Then a sync decides it (its row fails, or a skip).
+   */
+  async function rewrittenJob(env: Bindings, hold: boolean): Promise<Job> {
+    const { job } = await runJob(env);
+    expect(await keysOf(pub(), publicPrefix(job))).not.toEqual([]);
+    if (hold) {
+      await sql(
+        env,
+        HOLD_TUPLE_SQL,
+        job.id,
+        job.version,
+        "nemar-floor",
+        job.recipeVersion,
+        FLOOR_TUPLE.engine,
+        job.jobId,
+        "zarr",
+      );
+    }
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET recipe_version = '1.0.0-b6' WHERE id = ?1",
+      job.stampId,
+    );
+    const decided = await sync(env);
+    expect(decided.stored).toBe(0);
+    expect((await rowOf(job))?.state === "failed" || (await skipOf(job)) !== null).toBe(true);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    return job;
+  }
+
+  test("a stamp whose recipe_version its success rewrote after the folder was signed: the declared folder is swept, not only the stamp's (finding 1; MUTATION: sweep the stamp's folder alone)", async () => {
+    const env = envOf();
+    const job = await rewrittenJob(env, false);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+
+  test("regression (round 2): once declared.json has left the results bucket, the hold stamp's claimed version names the signed folder, which is swept, never only the rewritten stamp's empty one (MUTATION: drop the claimed version's folder)", async () => {
+    const env = envOf();
+    const job = await rewrittenJob(env, true);
+    const held = await env.DB.prepare(
+      "SELECT recipe_version, refusal_code FROM compute_pipeline_stamps WHERE job_id = ?1 AND id <> ?2",
+    )
+      .bind(job.jobId, job.stampId)
+      .first<{ recipe_version: string; refusal_code: string }>();
+    expect(held).toEqual({ recipe_version: job.recipeVersion, refusal_code: "tuple_mismatch" });
+    // The results bucket's lifecycle took the declaration.
+    await fx.harness.results.delete(declaredKey(job.jobId));
+    expect(versionsOf(job).length).toBeGreaterThan(0);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+
+  test("with no declaration and no hold stamp, the stamp's own columns name the signed folder: it is swept and marked (the lead's ruling, round 2; MUTATION: skip the stamp's own folder)", async () => {
+    const env = envOf();
+    // No rewrite, so no hold: the stamp's columns are the claim's. Its row fails upload_mismatch.
+    const job = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    await fx.harness.results.delete(declaredKey(job.jobId));
+    expect(versionsOf(job).length).toBeGreaterThan(0);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+
+  for (const variant of ["a relocation lease", "a copying row"] as const) {
+    test(`the rule is read again before every turn: ${variant} between the public folder's turn and the records' stops the sweep (finding 2; MUTATION: drop the per-turn re-check)`, async () => {
+      const env = envOf();
+      const job = await mismatchedCheckedJob(env);
+      await sync(env);
+      const row = await rowOf(job);
+      expect(row).toMatchObject({ state: "failed", failure: "upload_mismatch", copied: 0 });
+      await endedDaysAgo(job, ORPHAN_DAYS + 1);
+      const runner = await keysOf(fx.harness.records, recordsPrefix(job));
+      expect(runner).toHaveLength(1);
+      let rechecks = 0;
+      const raw = env.DB;
+      const DB = wrapD1(raw, async (statement) => {
+        if (statement !== ORPHAN_STILL_DELETABLE_SQL || ++rechecks !== 2) return;
+        await raw
+          .prepare(
+            variant === "a relocation lease"
+              ? "UPDATE compute_derivatives SET relocating_until = datetime('now', '+60 seconds') WHERE key = ?1"
+              : "UPDATE compute_derivatives SET state = 'copying', failure = NULL, ended_at = NULL WHERE key = ?1",
+          )
+          .bind(row?.key)
+          .run();
+      });
+      const r = await sync({ ...env, DB });
+      expect(rechecks).toBe(2);
+      // Turn 1 deleted the public folder; turn 2 found the folder held and stopped before the records.
+      expect(versionsOf(job)).toEqual([]);
+      expect(await keysOf(fx.harness.records, recordsPrefix(job))).toEqual(runner);
+      expect(await sweptAt(job)).toBeNull();
+      expect([r.errored, r.orphans_deleted]).toEqual([0, 0]);
+      if (variant === "a relocation lease") expect(r.orphans_waiting).toBe(1);
+    }, 60_000);
+  }
+
+  test("a stamp that fails on every pass does not starve the others: a failed stamp goes behind them at the next pass, and keeps only its latest failure row (finding 5, round 2; MUTATION: drop the failure ordering; drop the pruning)", async () => {
+    const env = envOf();
+    const good = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(good, ORPHAN_DAYS + 1);
+    // Ten older decided stamps signed direct whose folder the contract cannot name (a version with two `v`s) and
+    // whose job declared nothing readable, written with SQL the tables accept.
+    for (let n = 1; n <= ORPHAN_FOLDERS_PER_PASS; n++) {
+      const jobId = `job_${String(n).padStart(24, "f")}`;
+      await sql(
+        env,
+        `INSERT INTO compute_jobs (id, account_id, source, kind, app_id, app_version, spec_digest, partition,
+                                   pool, nodes, cores_per_node, minutes, state, failure_code, held_milli, ended_at)
+         VALUES (?1, 1, 'pipeline', 'batch', 'nemar-launch', '1.0.0', ?2, 'shared', 'cpu', 1, 4, 60, 'failed',
+                 'container_failed', 0, datetime('now', '-30 days'))`,
+        jobId,
+        "d".repeat(64),
+      );
+      await sql(
+        env,
+        `INSERT INTO compute_pipeline_stamps (dataset_id, version, recipe, recipe_version, engine, attempt, state,
+                                              job_id, input, refusal_code, product_signed_until)
+         VALUES ('nm042999', 'vv1.0.0', 'nemar-floor', '1.0.0-b5', 'eegprep@0.5.0', ?1, 'failed', ?2, 'zarr',
+                 'job_failed', datetime('now', '-30 days'))`,
+        n,
+        jobId,
+      );
+    }
+    let first: Counts = { status: 0 };
+    const lines = await logged(async () => {
+      first = await sync(env);
+    });
+    expect(
+      lines.filter((l) => /^\[compute-derivatives\] orphan_unnamed stamp=\d+$/.test(l)),
+    ).toHaveLength(ORPHAN_FOLDERS_PER_PASS);
+    expect([first.errored, first.orphans_deleted]).toEqual([ORPHAN_FOLDERS_PER_PASS, 0]);
+    expect(await sweptAt(good)).toBeNull();
+    const audits = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?1")
+      .bind(ORPHAN_FAILED_AUDIT_ACTION)
+      .first<{ n: number }>();
+    expect(audits?.n).toBe(ORPHAN_FOLDERS_PER_PASS);
+    const next = await sync(env);
+    expect(next.orphans_deleted).toBe(1);
+    expect(versionsOf(good)).toEqual([]);
+    expect(await sweptAt(good)).not.toBeNull();
+    // Nine of them failed again this pass: each stamp still keeps only its latest failure row (round 2's pruning).
+    const after = await env.DB.prepare(
+      "SELECT COUNT(*) AS n, COUNT(DISTINCT resource_id) AS stamps FROM audit_log WHERE action = ?1",
+    )
+      .bind(ORPHAN_FAILED_AUDIT_ACTION)
+      .first<{ n: number; stamps: number }>();
+    expect(after).toEqual({ n: ORPHAN_FOLDERS_PER_PASS, stamps: ORPHAN_FOLDERS_PER_PASS });
+  }, 60_000);
+
+  test("a version page that is empty but truncated is not an empty folder: nothing is marked (finding 6; MUTATION: read it as empty)", async () => {
+    const env = envOf();
+    const job = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const before = versionsOf(job);
+    expect(before.length).toBeGreaterThan(0);
+    // S3 answers a page with no entry under the prefix and more to come (an HTTP response fixture of that case).
+    const realFetch = globalThis.fetch;
+    let pages = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.method === "GET" && new URL(req.url).searchParams.has("versions")) {
+        pages++;
+        return new Response(
+          '<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>true</IsTruncated></ListVersionsResult>',
+          { status: 200, headers: { "Content-Type": "application/xml" } },
+        );
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    let r: Counts;
+    try {
+      r = await sync(env);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(pages).toBeGreaterThan(0);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 1, 0]);
+    expect(await sweptAt(job)).toBeNull();
+    expect(versionsOf(job)).toEqual(before);
+    const next = await sync(env);
+    expect(next.orphans_deleted).toBe(1);
+  }, 60_000);
+});
+
+describe("a stamp's folder fields are rewritten by one statement only (the lead's ruling, round 2)", () => {
+  /** The folder fields of a stamp: what its folder is named from. */
+  const FOLDER_FIELDS = ["dataset_id", "version", "recipe", "recipe_version", "input", "job_id"];
+  /**
+   * The writes allowed after a stamp's addresses are signed: `SUCCEED_STAMP_SQL`'s `recipe_version` (the hold is
+   * written just before it, checked below) and `LINK_STAMP_SQL`'s `job_id` while it is NULL. A migration that ran
+   * before any product was signed direct (0196) writes no live stamp's folder: 0141 set the input of a retired recipe.
+   */
+  const ALLOWED: Record<string, string[]> = {
+    SUCCEED_STAMP_SQL: ["recipe_version"],
+    LINK_STAMP_SQL: ["job_id"],
+    "0141_compute_pipeline_stamps_input.sql": ["input"],
+  };
+  const SRC = join(import.meta.dir, "..", "src");
+
+  /** Every `.ts` and `.sql` file under backend/src, with its text. */
+  function sources(): Array<{ file: string; text: string }> {
+    const out: Array<{ file: string; text: string }> = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (/\.(ts|sql)$/.test(entry.name))
+          out.push({ file: path, text: readFileSync(path, "utf8") });
+      }
+    };
+    walk(SRC);
+    return out;
+  }
+
+  /**
+   * Every statement that writes `compute_pipeline_stamps` (an UPDATE, or an upsert's DO UPDATE): its name (the
+   * constant or function it is declared in, or the migration's file), and the columns its SET clause assigns.
+   */
+  function stampWrites(files: Array<{ file: string; text: string }>) {
+    const writes: Array<{ name: string; file: string; assigned: string[]; text: string }> = [];
+    for (const { file, text } of files) {
+      const re =
+        /UPDATE\s+compute_pipeline_stamps\b|INSERT\s+(?:OR\s+\w+\s+)?INTO\s+compute_pipeline_stamps\b/g;
+      for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+        const rest = text.slice(m.index);
+        const stop = rest.search(/[`;]/);
+        const statement = stop < 0 ? rest : rest.slice(0, stop);
+        const set = /\bSET\b([\s\S]*?)(?:\bWHERE\b|\bFROM\b|$)/.exec(
+          m[0].startsWith("INSERT")
+            ? (/\bDO\s+UPDATE\b([\s\S]*)/.exec(statement)?.[1] ?? "")
+            : statement,
+        );
+        if (set === null) continue;
+        // Only top-level assignments: `column =` at the clause's start or after a comma.
+        const assigned = [...(set[1] as string).matchAll(/(?:^|,)\s*([a-z_]+)\s*=/g)].map(
+          (a) => a[1] as string,
+        );
+        const before = text.slice(0, m.index);
+        const declared = [...before.matchAll(/(?:const|function)\s+([A-Za-z0-9_]+)/g)].at(-1)?.[1];
+        const name = file.endsWith(".sql") ? (file.split("/").at(-1) as string) : (declared ?? "?");
+        writes.push({ name, file, assigned, text: statement });
+      }
+    }
+    return writes;
+  }
+
+  test("no statement in backend/src writes a folder field but SUCCEED_STAMP_SQL's recipe_version and LINK_STAMP_SQL's job_id while NULL (MUTATION: add an UPDATE of recipe_version)", () => {
+    const writes = stampWrites(sources());
+    // The scan sees the statements it must: it is not vacuous.
+    expect(writes.map((w) => w.name)).toEqual(
+      expect.arrayContaining(["SUCCEED_STAMP_SQL", "LINK_STAMP_SQL", "ORPHAN_MARK_SWEPT_SQL"]),
+    );
+    const offenders = writes
+      .map((w) => ({
+        name: w.name,
+        fields: w.assigned.filter(
+          (c) => FOLDER_FIELDS.includes(c) && !(ALLOWED[w.name] ?? []).includes(c),
+        ),
+      }))
+      .filter((w) => w.fields.length > 0);
+    expect(offenders).toEqual([]);
+    const link = writes.find((w) => w.name === "LINK_STAMP_SQL");
+    expect(link?.text).toMatch(/\bjob_id\s+IS\s+NULL\b/);
+  });
+
+  test("SUCCEED_STAMP_SQL runs only in a function that writes HOLD_TUPLE_SQL before it (MUTATION: move the hold after the rewrite)", () => {
+    const uses: string[] = [];
+    for (const { file, text } of sources()) {
+      const re = /\.prepare\(\s*SUCCEED_STAMP_SQL\s*\)/g;
+      for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+        const before = text.slice(0, m.index);
+        const fnStart = Math.max(
+          ...[...before.matchAll(/(?:^|\n)(?:export\s+)?(?:async\s+)?function\s/g)].map(
+            (f) => f.index,
+          ),
+        );
+        const inFunction = before.slice(fnStart);
+        uses.push(file);
+        expect([file, /\.prepare\(\s*HOLD_TUPLE_SQL\s*\)/.test(inFunction)]).toEqual([file, true]);
+      }
+    }
+    expect(uses).toHaveLength(1);
+  });
+});
+
+describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
+  test("an S3 request that times out leaves the folder for the next pass, counted waiting, not errored, and its failure row goes once it is swept (MUTATION: drop the request bound; keep the row after the mark)", async () => {
+    const env = envOf();
+    const job = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = 300;
+    // The version listing hangs past its bound before S3 answers.
+    standin.failWith({
+      op: "ListObjectVersions",
+      status: 503,
+      code: "SlowDown",
+      beforeAnswer: () => new Promise((resolve) => setTimeout(resolve, 1_500)),
+    });
+    const lines = await logged(async () => {
+      const r = await sync(env);
+      expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 1, 0]);
+    });
+    expect(lines.some((l) => l.startsWith("[compute-derivatives] orphan_sweep_timeout "))).toBe(
+      true,
+    );
+    expect(versionsOf(job).length).toBeGreaterThan(0);
+    expect(await sweptAt(job)).toBeNull();
+    seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+    expect(DERIVATIVE_REQUEST_TIMEOUT_MS).toBe(60_000);
+    const failures = () =>
+      env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?1 AND resource_id = ?2")
+        .bind(ORPHAN_FAILED_AUDIT_ACTION, String(job.stampId))
+        .first<{ n: number }>();
+    expect((await failures())?.n).toBe(1);
+    const next = await sync(env);
+    expect([next.errored, ...orphans(next)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    // Swept: its failure row goes with the mark (round 2's pruning).
+    expect((await failures())?.n).toBe(0);
+  }, 60_000);
+
+  test(`a pass whose working budget (${ORPHAN_SWEEP_BUDGET_MS / 1000} s) is spent starts no new batch (MUTATION: drop the budget check)`, async () => {
+    const env = envOf();
+    const a = await mismatchedJob(env);
+    const b = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(a, ORPHAN_DAYS + 2);
+    await endedDaysAgo(b, ORPHAN_DAYS + 1);
+    // The budget is spent while the first folder's first batch runs: the clock moves on at its re-check.
+    let now = Date.now();
+    seams.NEMAR_ORPHAN_SWEEP_CLOCK = () => now;
+    const DB = wrapD1(env.DB, (statement) => {
+      if (statement === ORPHAN_STILL_DELETABLE_SQL) now += ORPHAN_SWEEP_BUDGET_MS + 1;
+    });
+    standin.log.length = 0;
+    const r = await sync({ ...env, DB });
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 2, 2, 0]);
+    expect(standin.log.filter((q) => q.op === "DeleteObjects")).toHaveLength(1);
+    expect(versionsOf(a)).toEqual([]);
+    expect(await sweptAt(a)).toBeNull();
+    expect(versionsOf(b).length).toBeGreaterThan(0);
+    seams.NEMAR_ORPHAN_SWEEP_CLOCK = undefined;
+    const next = await sync(env);
+    expect(orphans(next)).toEqual([2, 0, 0, 0]);
+  }, 90_000);
+
+  test("a folder of 2,500 objects with a delete budget of 1,000 takes three passes (MUTATION: mark the stamp before both listings are empty)", async () => {
+    const env = envOf();
+    const job = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const existing = (await keysOf(pub(), publicPrefix(job))).length;
+    // Written through S3, as an upload writes them, fifty at a time.
+    const paths = Array.from(
+      { length: 2_500 - existing },
+      (_, i) => `more/${String(i).padStart(4, "0")}.json`,
+    );
+    for (let i = 0; i < paths.length; i += 50) {
+      await Promise.all(paths.slice(i, i + 50).map((path) => putVersioned(job, path, "{}")));
+    }
+    expect(versionsOf(job)).toHaveLength(2_500);
+    const deleted: number[] = [];
+    for (let pass = 1; pass <= 3; pass++) {
+      const r = await sync(env);
+      deleted.push(r.deleted as number);
+      expect([pass, r.errored, r.orphans_deleted]).toEqual([pass, 0, pass === 3 ? 1 : 0]);
+      expect([pass, (await sweptAt(job)) !== null]).toEqual([pass, pass === 3]);
+    }
+    expect(deleted).toEqual([1_000, 1_000, 500]);
+    expect(versionsOf(job)).toEqual([]);
+  }, 120_000);
+
+  test("the sweep is counted in the worst case of a pass that sweeps, the daily pass at its own bounds fits the invocation, and the tick, which never sweeps, is unchanged (MUTATION: raise a bound)", () => {
+    expect(orphanWorstCase(0)).toBe(0);
+    expect(orphanWorstCaseD1(0)).toBe(0);
+    expect([ORPHAN_FOLDERS_PER_PASS, ORPHAN_FOLDERS_PER_STAMP, ORPHAN_BATCHES_PER_FOLDER]).toEqual([
+      10, 3, 4,
+    ]);
+    // A stamp: its declaration, three folders of four turns of four requests, and its mark: 50; with the scan and
+    // the count.
+    expect(orphanWorstCase(ORPHAN_FOLDERS_PER_PASS)).toBe(502);
+    expect(orphanWorstCaseD1(ORPHAN_FOLDERS_PER_PASS)).toBe(132);
+    expect(derivativeTickWorstCase()).toBe(283);
+    // The daily pass and a manual sync at their own bounds, the largest a manual sync may ask (150 objects), with
+    // the sweep: inside one invocation's allowances (the expiry and cleanRows before them are outside this count).
+    const daily = {
+      stamps: DERIVATIVE_STAMPS_PER_CALL,
+      rows: DERIVATIVE_ROWS_PER_CLEANUP,
+      objects: DERIVATIVE_MAX_OBJECTS,
+      orphans: ORPHAN_FOLDERS_PER_PASS,
+    };
+    expect([daily.stamps, daily.rows, daily.objects]).toEqual([20, 10, 150]);
+    expect(derivativeTickWorstCase(daily)).toBe(1_596);
+    expect(derivativeTickWorstCaseD1(daily)).toBe(556);
+    expect(derivativeTickWorstCase(daily)).toBeLessThanOrEqual(SUBREQUESTS_PER_INVOCATION);
+    expect(derivativeTickWorstCaseD1(daily)).toBeLessThanOrEqual(D1_QUERIES_PER_INVOCATION);
+    // A turn that starts at the end of the budget may still send a listing and a delete, each bounded at 60 s:
+    // the S3 tail fits in a third of a scheduled event's 15 minutes of wall time.
+    expect(ORPHAN_SWEEP_BUDGET_MS + 2 * DERIVATIVE_REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(
+      (15 * 60 * 1000) / 3,
+    );
+  });
+});
+
+describe("when the sweep runs (card D4)", () => {
+  test("with COMPUTE_DERIVATIVES_CRON absent the daily pass still sweeps; the storing tick never does (MUTATION: run the sweep only when keying; run it on the tick)", async () => {
+    const env = envOf();
+    const decided = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(decided, ORPHAN_DAYS + 1);
+    // Production, where the public store is not configured here (a production environment drops the stand-in's
+    // test endpoint, so nothing may reach S3): the passes make their counts and delete nothing.
+    const production = envOf({
+      ENVIRONMENT: "production",
+      S3_BUCKET: undefined,
+      S3_ENDPOINT_URL: undefined,
+    });
+    // The tick never sweeps, so it counts no orphan, where a sweep would count the decided folder waiting.
+    const tick = await runComputeDerivativesTickCron({
+      ...production,
+      COMPUTE_DERIVATIVES_CRON: "1",
+    });
+    expect(tick).not.toBeNull();
+    expect(orphans(tick as unknown as Counts)).toEqual([0, 0, 0, 0]);
+    const unexamined = await runJob(env);
+    await endedDaysAgo(unexamined.job, ORPHAN_DAYS + 1);
+    const daily = await runComputeDerivativesCron(production);
+    expect(daily).toMatchObject({
+      examined: 0,
+      orphans_waiting: 1,
+      orphans_overdue: 1,
+      orphans_undecided: 1,
+    });
+    // The daily pass's one line says them, counts only.
+    expect(derivativesLogLine(daily as NonNullable<typeof daily>, "daily")?.line).toContain(
+      "orphans_deleted=0 orphans_waiting=1 orphans_overdue=1 orphans_undecided=1",
+    );
+    expect(standin.log.some((q) => q.op === "DeleteObjects")).toBe(false);
+    // The daily pass's options when the switch is absent, `keying: false`, in an environment that reaches the
+    // stand-in: the decided folder goes, the unexamined one stays.
+    const off = await syncDerivatives(env, { keying: false });
+    expect(off).toMatchObject({
+      examined: 0,
+      orphans_deleted: 1,
+      orphans_waiting: 0,
+      orphans_overdue: 0,
+      orphans_undecided: 1,
+    });
+    expect(versionsOf(decided)).toEqual([]);
+    expect(await keysOf(pub(), publicPrefix(unexamined.job))).toHaveLength(unexamined.files.size);
+  }, 90_000);
+});

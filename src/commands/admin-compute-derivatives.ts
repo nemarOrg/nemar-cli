@@ -26,6 +26,7 @@ import { z } from "zod";
 import {
   DERIVATIVE_TAKEDOWN_CATEGORIES,
   DERIVATIVE_TAKEDOWN_REFERENCE_RE,
+  DerivativeSyncResponseSchema,
   type DerivativeTakedownCategory,
 } from "../../shared/contract/compute-admin.js";
 import { COMPUTE_DATASET_ID_RE } from "../../shared/contract/compute.js";
@@ -114,26 +115,6 @@ const ShowSchema = z.object({ derivative: RowSchema, description: z.unknown() })
 const PromoteSchema = z
   .object({ ok: z.literal(true), derivative: RowSchema, parents: z.array(z.string()).optional() })
   .passthrough();
-const SyncSchema = z
-  .object({
-    ok: z.literal(true),
-    examined: z.number(),
-    created: z.number(),
-    duplicate: z.number(),
-    derivative_unkeyable: z.record(z.string(), z.number()),
-    copied: z.number(),
-    stored: z.number(),
-    failed: z.number(),
-    expired: z.number(),
-    deleted: z.number(),
-    later: z.number(),
-    errored: z.number(),
-    /** The direct store's counts (card D2); absent from an older Worker. */
-    awaiting_addresses: z.number().optional(),
-    verified: z.number().optional(),
-  })
-  .passthrough();
-
 const get = <T>(path: string, schema: z.ZodType<T>): Promise<T> => request(path, {}, true, schema);
 
 const post = <T>(path: string, body: unknown, schema: z.ZodType<T>): Promise<T> =>
@@ -243,11 +224,16 @@ never touched), decides the succeeded pipeline stamps that have no derivative (a
 ADR 0123 is skipped and counted under its word), and copies at most --max-objects objects server side from
 the results bucket. A product a job uploaded straight into the public store is not copied: its files are
 checked by size and SHA-256 where they are, and a job whose upload addresses can still write is counted as
-awaiting addresses and keyed about 75 minutes after its last address was signed. The production cron runs the
-same pass once a day with 100; a development or staging Worker advances only through this command.
+awaiting addresses and keyed about 75 minutes after its last address was signed. Such a product that never
+becomes a stored derivative is deleted 7 days after its job ended, once its fate is decided; one that no pass has
+examined is never deleted, only counted as undecided. The orphans line says how many folders this pass deleted,
+how many wait (the whole backlog of decided folders, of any age), how many of those are overdue (their job ended
+7 days ago or more and no pass has finished them) and how many products are undecided. The production cron runs
+the same pass once a day with 100; a development or staging Worker advances only through this command.
 
   --max-objects <n>  objects copied or checked at most (default 100, at most 150); deleting has a bound of its own
-  --dataset <id>     key and store only this dataset; repeat for more (at most 50). Expiry and cleanup stay global.
+  --dataset <id>     key and store only this dataset; repeat for more (at most 50). Expiry, cleanup and the
+                     orphan sweep stay global.
 
 Admin or owner. --json prints the Worker's answer as it is.
 
@@ -495,7 +481,7 @@ derivativesCommand
       body.max_objects = n;
     }
     try {
-      const res = await post("/admin/compute/derivatives/sync", body, SyncSchema);
+      const res = await post("/admin/compute/derivatives/sync", body, DerivativeSyncResponseSchema);
       if (json) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -511,8 +497,20 @@ derivativesCommand
           `  direct: verified ${res.verified ?? 0}, awaiting addresses ${res.awaiting_addresses ?? 0}`,
         );
       }
+      // The orphan sweep's counts (card D4); a Worker from before it sends none.
+      if (
+        typeof res.orphans_deleted === "number" ||
+        typeof res.orphans_waiting === "number" ||
+        typeof res.orphans_overdue === "number" ||
+        typeof res.orphans_undecided === "number"
+      ) {
+        say(
+          `  orphans: deleted ${res.orphans_deleted ?? 0}, waiting ${res.orphans_waiting ?? 0}, ` +
+            `overdue ${res.orphans_overdue ?? 0}, undecided ${res.orphans_undecided ?? 0}`,
+        );
+      }
       for (const [w, n] of Object.entries(res.derivative_unkeyable)) {
-        say(`  skipped ${n} as ${word(w)}`);
+        if (typeof n === "number") say(`  skipped ${n} as ${word(w)}`);
       }
     } catch (err) {
       failRequest(err, json, "Could not run the derivative store.");
