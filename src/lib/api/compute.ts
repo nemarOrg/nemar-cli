@@ -66,6 +66,8 @@ import {
   ComputeStatusResponseSchema,
   type ComputeUnmatchedResponse,
   ComputeUnmatchedResponseSchema,
+  type DerivativeRelocateResponse,
+  DerivativeRelocateResponseSchema,
   type DerivativeTakedownCategory,
   type DerivativeTakedownResponse,
   DerivativeTakedownResponseSchema,
@@ -603,6 +605,21 @@ export async function takedownComputeDerivative(
     },
     true,
     DerivativeTakedownResponseSchema,
+  );
+}
+
+/**
+ * `POST /admin/compute/derivatives/:key/relocate` (admin; plan derivative-store-direct card D3): one bounded step
+ * of moving a stored derivative from `d/<key>/` in the private derivative bucket into its folder of the public
+ * store. The answer names the step (`copying`, `switched`, `cleaning`, `done`) and this call's counts; the
+ * caller repeats it until `done`.
+ */
+export async function relocateComputeDerivative(key: string): Promise<DerivativeRelocateResponse> {
+  return request(
+    `/admin/compute/derivatives/${encodeURIComponent(key)}/relocate`,
+    { method: "POST", body: "{}" },
+    true,
+    DerivativeRelocateResponseSchema,
   );
 }
 
