@@ -55,6 +55,12 @@ export const BIDS_VALIDATION_BLOCK_REASONS = [
   "bids_validation_failed",
 ] as const;
 
+/** All block_reason values re-evaluated by the blocked-request sweep. */
+export const SWEEPABLE_BLOCK_REASONS = [
+  ...BIDS_VALIDATION_BLOCK_REASONS,
+  "min_requirements_failed",
+] as const;
+
 export type BlockedBidsAction =
   | { kind: "unblock" }
   | { kind: "reblock"; blockReason: "bids_validation_failed" }
@@ -162,7 +168,7 @@ export function blockedCandidateQuery(
   limit: number,
 ): { sql: string; binds: (string | number)[] } {
   const { clause, ids } = blockedSweepScope(nonProduction);
-  const placeholders = BIDS_VALIDATION_BLOCK_REASONS.map(() => "?").join(", ");
+  const placeholders = SWEEPABLE_BLOCK_REASONS.map(() => "?").join(", ");
   return {
     sql: `SELECT pr.id, pr.dataset_id, pr.block_reason, pr.anonymous, pr.updated_at, d.github_repo,
                  d.source, d.is_exemplar
@@ -173,7 +179,7 @@ export function blockedCandidateQuery(
             ${clause}
           ORDER BY pr.updated_at ASC
           LIMIT ?`,
-    binds: [...BIDS_VALIDATION_BLOCK_REASONS, ...ids, limit],
+    binds: [...SWEEPABLE_BLOCK_REASONS, ...ids, limit],
   };
 }
 
