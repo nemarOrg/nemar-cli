@@ -133,8 +133,21 @@ function retryAfterSecondsOf(response: Response): number | undefined {
  * 500, 502 or bare 503 on purpose, with a meaning the caller reads. A network failure (status 0)
  * never gets here; callers classify it.
  */
-function transientRetryWaitSeconds(response: Response, rawBody: string): number | null {
-  if (response.status !== 503) return null;
+function transientRetryWaitSeconds(
+  response: Response,
+  rawBody: string,
+  attempt: number,
+  allowMethodRetry: boolean,
+): number | null {
+  if (response.status === 429) {
+    const retryAfter = retryAfterSecondsOf(response);
+    if (retryAfter !== undefined) {
+      return Math.min(retryAfter, TRANSIENT_RETRY_AFTER_CAP_SECONDS);
+    }
+    const base = Math.min(2 ** (attempt - 1), TRANSIENT_RETRY_AFTER_CAP_SECONDS);
+    return Math.max(1, Math.round(base * (0.75 + Math.random() * 0.5)));
+  }
+  if (!allowMethodRetry || response.status !== 503) return null;
   const retryAfter = retryAfterSecondsOf(response);
   if (retryAfter === undefined) return null;
   let mode: unknown;
@@ -331,8 +344,8 @@ export async function request<T>(
       });
     }
     const retryWaitSeconds =
-      retryable && attempt <= TRANSIENT_RETRY_AFTER_MAX_RETRIES
-        ? transientRetryWaitSeconds(response, rawBody)
+      retryTransient && attempt <= TRANSIENT_RETRY_AFTER_MAX_RETRIES
+        ? transientRetryWaitSeconds(response, rawBody, attempt, retryable)
         : null;
     if (isDebugEnabled()) {
       recordHttpExchange({
