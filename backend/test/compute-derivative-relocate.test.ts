@@ -31,20 +31,25 @@ import { qualityProcessingPath } from "../../shared/contract/quality-route";
 import { dataRoutes } from "../src/routes/data";
 import {
   buildPublicAccessPolicy,
+  isDerivativesPrivate,
   withExactDerivativeCarveOuts,
 } from "../src/services/bucket-policy";
 import {
   DERIVATIVE_RELOCATE_AUDIT_ACTION,
   RELOCATE_FILES_PER_CALL,
+  RELOCATE_FILE_MAX_BYTES,
   RELOCATE_SWITCH_SQL,
+  relocateDerivative,
+  syncDerivatives,
 } from "../src/services/compute-derivatives";
-import { presignDerivativePut, s3OptionsFromEnv } from "../src/services/s3";
+import { getBucketPolicy, presignDerivativePut, s3OptionsFromEnv } from "../src/services/s3";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
 import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import { FLOOR_TABLE_COLUMNS, seedEegDataset } from "./helpers/compute-pipeline-fixture";
 import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
+import { wrapD1 } from "./helpers/d1";
 import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
 
@@ -217,6 +222,8 @@ async function legacy(
     recipeVersion?: string;
     retention?: "canary" | "catalog";
     tier?: string;
+    /** More product files, by path under the derivative (a runner file goes to the records bucket). */
+    extra?: Array<[string, Uint8Array]>;
   } = {},
 ): Promise<Legacy> {
   const env = envOf();
@@ -280,6 +287,7 @@ async function legacy(
     `desc-${label}_recordings.tsv`,
     enc(`${FLOOR_TABLE_COLUMNS.join("\t")}\n${rows.join("\n")}\n`),
   );
+  for (const [path, body] of o.extra ?? []) files.set(path, body);
   const ordered = new Map([...files].sort(([a], [b]) => compare(a, b)));
   const bytes = [...ordered.values()].reduce((sum, b) => sum + b.byteLength, 0);
   await sql(
@@ -377,6 +385,25 @@ async function promote(env: Bindings, key: string): Promise<Answer> {
   );
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
+
+/** The owner's takedown through the real admin route. */
+async function takedown(env: Bindings, key: string): Promise<number> {
+  const res = await admin(
+    new Request(`http://api.test/admin/compute/derivatives/${key}/takedown`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${COMPUTE_KEYS.owner}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ category: "defect" }),
+    }),
+    env,
+  );
+  return res.status;
+}
+
+/** Every version and delete marker the public bucket holds under a row's folder. */
+const versionsUnder = (d: Legacy) => standin.versionsOf(PUBLIC_BUCKET, d.publicPrefix);
 
 const rowOf = (env: Bindings, key: string) =>
   env.DB.prepare(
@@ -585,7 +612,12 @@ describe("a stored legacy row moves into its folder", () => {
     expect(await rowOf(env, d.key)).toMatchObject({ location: `d/${d.key}/`, state: "stored" });
     expect(await bytesOf(pub(), `${d.publicPrefix}${victim}`)).toBeNull();
     expect(await bytesOf(pub(), `${d.publicPrefix}derivative.json`)).toBeNull();
-    expect(await audits(env, d.key)).toEqual([]);
+    // The four files before it were copied, and are deleted again, every version: no public copy is stranded.
+    expect(answer.body).toMatchObject({ deleted: 4, done: true });
+    expect(versionsUnder(d)).toEqual([]);
+    expect((await audits(env, d.key)).map((a) => JSON.parse(a.details))).toEqual([
+      { step: "refused", code: "relocate_mismatch", deleted: 4, done: true, job_id: d.jobId },
+    ]);
     // A description that is not this row's is a mismatch too.
     await derivatives().put(`d/${d.key}/derivative.json`, JSON.stringify({ format: "x" }));
     expect((await relocate(env, d.key)).body.code).toBe("relocate_mismatch");
@@ -625,19 +657,30 @@ describe("what is refused, and changes nothing", () => {
     expect(await keysUnder(pub(), d.publicPrefix)).toEqual([]);
   });
 
-  test("an unknown-license row is refused license_carveout_missing without its carve-out, and relocated with it (MUTATION: drop the carve-out check)", async () => {
-    const d = await legacy({ recordings: 1, tier: "unknown" });
-    const refused = await relocate(d.env, d.key);
-    expect([refused.status, refused.body.code]).toEqual([409, "license_carveout_missing"]);
-    expect(await keysUnder(pub(), d.publicPrefix)).toEqual([]);
-    standin.setBucketPolicy(
-      PUBLIC_BUCKET,
-      withExactDerivativeCarveOuts(buildPublicAccessPolicy(PUBLIC_BUCKET, []), PUBLIC_BUCKET, [
-        d.dataset,
-      ]),
-    );
-    const moved = await relocate(d.env, d.key);
-    expect([moved.status, moved.body.step]).toEqual([200, "switched"]);
+  test("a noderiv or unknown-license row is refused license_carveout_missing without its carve-out, and relocated with it into a folder that stays private (MUTATION: drop the carve-out check)", async () => {
+    for (const tier of ["noderiv", "unknown"]) {
+      standin.setBucketPolicy(PUBLIC_BUCKET, null);
+      const d = await legacy({ recordings: 1, tier });
+      const refused = await relocate(d.env, d.key);
+      expect([tier, refused.status, refused.body.code]).toEqual([
+        tier,
+        409,
+        "license_carveout_missing",
+      ]);
+      expect(await keysUnder(pub(), d.publicPrefix)).toEqual([]);
+      standin.setBucketPolicy(
+        PUBLIC_BUCKET,
+        withExactDerivativeCarveOuts(buildPublicAccessPolicy(PUBLIC_BUCKET, []), PUBLIC_BUCKET, [
+          d.dataset,
+        ]),
+      );
+      const moved = await relocate(d.env, d.key);
+      expect([tier, moved.status, moved.body.step]).toEqual([tier, 200, "switched"]);
+      // The relocation writes no policy: the folder it filled is still carved out of public reads.
+      const policy = await getBucketPolicy(s3OptionsFromEnv(d.env));
+      expect([tier, isDerivativesPrivate(policy, PUBLIC_BUCKET, d.dataset)]).toEqual([tier, true]);
+      expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(d.files.size + 1);
+    }
   });
 
   test("a nemar-ica 1.0.0-b5 row is runner_facts_unseparated and stays where it is (MUTATION: relocate an unlisted version)", async () => {
@@ -648,7 +691,7 @@ describe("what is refused, and changes nothing", () => {
     expect(await keysUnder(pub(), d.publicPrefix)).toEqual([]);
   });
 
-  test("a checked version whose record holds threads is runner_facts_public and nothing of it reaches S3 (MUTATION: skip the runner-fact check)", async () => {
+  test("a checked version whose record holds threads is runner_facts_public, nothing of it stays in S3, and the refusal is audited (MUTATION: skip the runner-fact check; drop the refusal's audit)", async () => {
     seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
     const d = await legacy({ recordings: 1, recipeVersion: CHECKED_VERSION });
     const answer = await relocate(d.env, d.key);
@@ -656,7 +699,12 @@ describe("what is refused, and changes nothing", () => {
     expect(await rowOf(d.env, d.key)).toMatchObject({ location: `d/${d.key}/` });
     expect(await keysUnder(pub(), d.publicPrefix)).toEqual([]);
     // Every version is gone too: nothing noncurrent is left behind.
-    expect(standin.versionsOf(PUBLIC_BUCKET, d.publicPrefix)).toEqual([]);
+    expect(versionsUnder(d)).toEqual([]);
+    // The table before it was written and deleted again; the refusal says so, and is audited.
+    expect(answer.body).toMatchObject({ deleted: 1, done: true });
+    expect((await audits(d.env, d.key)).map((a) => JSON.parse(a.details))).toEqual([
+      { step: "refused", code: "runner_facts_public", deleted: 1, done: true, job_id: d.jobId },
+    ]);
   });
 });
 
@@ -681,7 +729,7 @@ describe("the guarded switch and the promotion guard", () => {
     }
   });
 
-  test("a legacy row is refused legacy_location, and the same row once relocated is promoted (MUTATION: drop the guard)", async () => {
+  test("a legacy row is refused legacy_location, and the same row once relocated is promoted (MUTATION: drop both legacy_location returns of promoteDerivative)", async () => {
     const d = await legacy({ recordings: 1 });
     const refused = await promote(d.env, d.key);
     expect([refused.status, refused.body.code]).toEqual([409, "legacy_location"]);
@@ -691,5 +739,144 @@ describe("the guarded switch and the promotion guard", () => {
     expect(allowed.status).toBe(200);
     expect(allowed.body.derivative).toMatchObject({ retention: "catalog", layout: "folder" });
     expect(DERIVATIVE_LAYOUTS).toEqual(["legacy", "folder"]);
+  });
+});
+
+describe("no public copy is stranded, and steps belong to the row's life", () => {
+  test("a refusal on the second call of a row of more than 150 files deletes every version the first call wrote (MUTATION: refuse without deleting the folder)", async () => {
+    const d = await legacy({ recordings: 60 });
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "copying", copied: 150 });
+    expect(versionsUnder(d)).toHaveLength(150);
+    await sql(d.env, "UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1", d.dataset);
+    const refused = await relocate(d.env, d.key);
+    expect([refused.status, refused.body.code]).toEqual([409, "not_eligible"]);
+    expect(refused.body).toMatchObject({ deleted: 150, done: true });
+    expect(versionsUnder(d)).toEqual([]);
+    expect(await rowOf(d.env, d.key)).toMatchObject({ location: `d/${d.key}/` });
+  });
+
+  test("a row taken down after one call is cleaned by the next pass: d/{key}/ and every version of its would-be folder (MUTATION: drop the folder from cleanRow)", async () => {
+    const d = await legacy({ recordings: 60 });
+    expect(d.files.size).toBe(182);
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "copying" });
+    expect(versionsUnder(d).length).toBeGreaterThan(0);
+    expect(await takedown(d.env, d.key)).toBe(200);
+    const pass = await syncDerivatives(d.env);
+    expect(pass).toMatchObject({ expired: 1 });
+    expect(await keysUnder(derivatives(), `d/${d.key}/`)).toEqual([]);
+    expect(versionsUnder(d)).toEqual([]);
+  });
+
+  test("a row that moves between the copy and the switch keeps d/{key}/, and what was written is deleted (MUTATION: leave the folder on a lost switch)", async () => {
+    const d = await legacy({ recordings: 2 });
+    const raw = d.env.DB;
+    // The owner takes the row down while the relocation copies, just before its switch.
+    const DB = wrapD1(
+      raw,
+      () => {},
+      async (statements) => {
+        if (statements.some((st) => st.sql === RELOCATE_SWITCH_SQL)) {
+          await raw
+            .prepare(
+              "UPDATE compute_derivatives SET expires_at = datetime('now'), taken_down_at = datetime('now') WHERE key = ?1",
+            )
+            .bind(d.key)
+            .run();
+        }
+      },
+    );
+    const result = await relocateDerivative({ ...d.env, DB }, { key: d.key, userId: 1 });
+    expect(result).toMatchObject({ ok: false, code: "not_relocatable", done: true });
+    expect(await rowOf(d.env, d.key)).toMatchObject({ location: `d/${d.key}/` });
+    expect(versionsUnder(d)).toEqual([]);
+    expect(await keysUnder(fx.harness.records, d.recordsPrefix)).toEqual([]);
+    expect((await audits(d.env, d.key)).map((a) => JSON.parse(a.details).step)).toEqual([
+      "refused",
+    ]);
+  });
+
+  test("a row that lists a file over the read bound is refused before anything is written (MUTATION: check the size only when the file is read)", async () => {
+    const d = await legacy({ recordings: 2 });
+    const described = JSON.parse(
+      new TextDecoder().decode(
+        (await bytesOf(derivatives(), `d/${d.key}/derivative.json`)) as Uint8Array,
+      ),
+    ) as { files: Array<{ path: string; size: number }> };
+    // The last file in order claims more than one read may take; every file before it is small.
+    (described.files.at(-1) as { size: number }).size = RELOCATE_FILE_MAX_BYTES + 1;
+    await derivatives().put(
+      `d/${d.key}/derivative.json`,
+      JSON.stringify({ ...described, format: "nemar.derivative.v1", key: d.key }),
+    );
+    standin.log.length = 0;
+    const answer = await relocate(d.env, d.key);
+    expect([answer.status, answer.body.code]).toEqual([409, "relocate_too_large"]);
+    expect(standin.log.filter((r) => r.op === "PutObject")).toEqual([]);
+    expect(versionsUnder(d)).toEqual([]);
+  });
+
+  test("two calls at once copy and switch the row once: one switched audit, a whole folder (MUTATION: drop the switch's location guard)", async () => {
+    const d = await legacy();
+    const [a, b] = await Promise.all([relocate(d.env, d.key), relocate(d.env, d.key)]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(await rowOf(d.env, d.key)).toMatchObject({ location: null });
+    const steps = (await audits(d.env, d.key)).map((x) => JSON.parse(x.details).step);
+    expect(steps.filter((step) => step === "switched")).toHaveLength(1);
+    expect(steps).not.toContain("refused");
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(d.files.size + 1);
+    for (const [path, body] of d.files) {
+      expect(sha((await bytesOf(pub(), `${d.publicPrefix}${path}`)) as Uint8Array)).toBe(sha(body));
+    }
+  });
+
+  test("a runner file goes whole to the records bucket, never to S3, and one already there with its digest is skipped (MUTATION: send every file to the public folder)", async () => {
+    const runner = enc(JSON.stringify({ gpu_name: "test", threads: 8 }));
+    const d = await legacy({
+      recordings: 1,
+      extra: [["desc-nemarfloor_runner.json", runner]],
+    });
+    // The runner file is already in place from an earlier call; the table before it is not.
+    await fx.harness.records.put(`${d.recordsPrefix}desc-nemarfloor_runner.json`, runner);
+    const answer = await relocate(d.env, d.key);
+    expect(answer.body).toMatchObject({ step: "switched", skipped: 1, copied: d.files.size - 1 });
+    expect(await bytesOf(pub(), `${d.publicPrefix}desc-nemarfloor_runner.json`)).toBeNull();
+    expect(
+      sha(
+        (await bytesOf(
+          fx.harness.records,
+          `${d.recordsPrefix}desc-nemarfloor_runner.json`,
+        )) as Uint8Array,
+      ),
+    ).toBe(sha(runner));
+    const publicOne = JSON.parse(
+      new TextDecoder().decode(
+        (await bytesOf(pub(), `${d.publicPrefix}derivative.json`)) as Uint8Array,
+      ),
+    ) as { files: Array<{ path: string }> };
+    expect(publicOne.files.map((f) => f.path)).not.toContain("desc-nemarfloor_runner.json");
+  });
+
+  test("once switched, the old objects are deleted even after the dataset stops being eligible (MUTATION: run the gate before the cleaning step)", async () => {
+    const d = await legacy({ recordings: 1 });
+    expect((await relocate(d.env, d.key)).body.step).toBe("switched");
+    await sql(d.env, "UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1", d.dataset);
+    expect((await relocate(d.env, d.key)).body).toMatchObject({
+      step: "done",
+      deleted: d.files.size + 1,
+    });
+    expect(await keysUnder(derivatives(), `d/${d.key}/`)).toEqual([]);
+  });
+
+  test("a switch belongs to the job of the row's life: a row with another job is not read as relocated (MUTATION: drop the job from RELOCATE_SWITCHED_SQL)", async () => {
+    const d = await legacy({ recordings: 1 });
+    expect((await relocate(d.env, d.key)).body.step).toBe("switched");
+    await sql(
+      d.env,
+      "UPDATE compute_derivatives SET job_id = ?1 WHERE key = ?2",
+      `job_${"e".repeat(24)}`,
+      d.key,
+    );
+    const answer = await relocate(d.env, d.key);
+    expect([answer.status, answer.body.code]).toEqual([409, "not_relocatable"]);
   });
 });

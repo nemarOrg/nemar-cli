@@ -61,6 +61,7 @@ import {
   derivativesLogLine,
   partialGuardSql,
   promoteDerivative,
+  raiseAncestorSql,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
   syncDerivatives,
@@ -73,6 +74,7 @@ import {
   sourceCommitForRun,
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
+import { pipelineEligibleSql } from "../src/services/compute-pipeline-eligibility";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
 import {
   ComputeS3Error,
@@ -285,8 +287,21 @@ afterAll(async () => {
 }, 30_000);
 
 /**
+ * No public bucket configured: what a production-shaped Worker gets here. Production drops the test endpoint, so
+ * with the bucket configured its requests would go to a real S3 host; without it nothing can.
+ */
+const NO_PUBLIC_STORE: Partial<Bindings> = {
+  S3_BUCKET: undefined,
+  AWS_REGION: undefined,
+  AWS_ACCESS_KEY_ID: undefined,
+  AWS_SECRET_ACCESS_KEY: undefined,
+  S3_ENDPOINT_URL: undefined,
+};
+
+/**
  * Development: compute runs there; the store is bound unless a case says it is not, and the public bucket is
- * configured through its test endpoint (a relocation writes there, and a relocated row's cleanup deletes there).
+ * configured through its test endpoint (a relocation writes there, and a relocated row's cleanup deletes there). A
+ * production-shaped environment gets no public bucket (`NO_PUBLIC_STORE`).
  */
 const envOf = (over: Partial<Bindings> = {}): Bindings =>
   fx.env({
@@ -299,6 +314,7 @@ const envOf = (over: Partial<Bindings> = {}): Bindings =>
     AWS_ACCESS_KEY_ID: standin.accessKeyId,
     AWS_SECRET_ACCESS_KEY: standin.secretAccessKey,
     S3_ENDPOINT_URL: `${standin.url}/${PUBLIC_BUCKET}`,
+    ...(over.ENVIRONMENT === "production" ? NO_PUBLIC_STORE : {}),
     ...over,
   });
 
@@ -1356,6 +1372,7 @@ describe("dark until bound", () => {
       expect(
         await runComputeDerivativesCron({
           ...env,
+          ...NO_PUBLIC_STORE,
           ENVIRONMENT: "production",
           COMPUTE_DERIVATIVES_CRON: "1",
         }),
@@ -4160,6 +4177,7 @@ describe("a key whose canary row failed or expired is stored again by a later ru
     const tick = await logged(async () => {
       await runComputeDerivativesTickCron({
         ...failing,
+        ...NO_PUBLIC_STORE,
         ENVIRONMENT: "production",
         COMPUTE_DERIVATIVES_CRON: "1",
       } as Bindings);
@@ -4171,7 +4189,11 @@ describe("a key whose canary row failed or expired is stored again by a later ru
     expect(daily).toContain("[compute-derivatives] restore_waiting stamps=1 oldest_days=4");
     // The daily cron says it with its keying switch off too: retention, and its warning, stay automatic.
     const dailyOff = await logged(async () => {
-      await runComputeDerivativesCron({ ...failing, ENVIRONMENT: "production" } as Bindings);
+      await runComputeDerivativesCron({
+        ...failing,
+        ...NO_PUBLIC_STORE,
+        ENVIRONMENT: "production",
+      } as Bindings);
     });
     expect(dailyOff).toContain("[compute-derivatives] restore_waiting stamps=1 oldest_days=4");
   });
@@ -4658,7 +4680,7 @@ describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
     });
   });
 
-  test("a row under d/{key}/ is never promoted: refused legacy_location, and every promotion statement carries the condition (card D3; MUTATION: drop the guard or its SQL term)", async () => {
+  test("a row under d/{key}/ is never promoted: refused legacy_location, and the catalog and published statements carry the condition (card D3; MUTATION: drop NOT_LEGACY_SQL from promoteCatalogSql or promotePublishedSql)", async () => {
     const env = envOf();
     const [only] = (await chain(1, true)) as [Der];
     expect(only.location).toBe(`d/${only.key}/`);
@@ -4682,6 +4704,33 @@ describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
     // Relocated, the same row is raised.
     await relocated(only.key);
     expect((await retention(only.key, "owner", "published")).status).toBe(200);
+  });
+
+  test("each legacy term of an ancestor's raise refuses on its own, replayed at statement level (card D3; MUTATION: drop NOT_LEGACY_SQL from raiseAncestorSql, or from the child or the ancestor term of promotionHoldsSql)", async () => {
+    const env = envOf();
+    const [parent, child] = (await chain(2)) as [Der, Der];
+    const [other] = (await chain(1)) as [Der];
+    const raise = raiseAncestorSql(1, "catalog", pipelineEligibleSql(env));
+    const toLegacy = (key: string) =>
+      sql(env, "UPDATE compute_derivatives SET location = 'd/' || key || '/' WHERE key = ?1", key);
+    const toFolder = (key: string) =>
+      sql(env, "UPDATE compute_derivatives SET location = NULL WHERE key = ?1", key);
+    // The raised row itself under d/{key}/, every other row in its folder: only the raise's own term refuses it.
+    await toLegacy(parent.key);
+    await sql(env, raise, parent.key, child.key, other.key);
+    expect((await rowOf(parent.key)).retention).toBe("canary");
+    // An ancestor the promotion names under d/{key}/, the raised row in its folder: only the holds' ancestor term.
+    await sql(env, raise, other.key, child.key, parent.key);
+    expect((await rowOf(other.key)).retention).toBe("canary");
+    await toFolder(parent.key);
+    // The child under d/{key}/: only the holds' child term.
+    await toLegacy(child.key);
+    await sql(env, raise, parent.key, child.key, parent.key);
+    expect((await rowOf(parent.key)).retention).toBe("canary");
+    await toFolder(child.key);
+    // Every row in its folder: the same statement raises.
+    await sql(env, raise, parent.key, child.key, parent.key);
+    expect((await rowOf(parent.key)).retention).toBe("catalog");
   });
 
   test("a parent still under d/{key}/ refuses its relocated child with parent_legacy_location, and nothing is raised (MUTATION: drop the ancestor's check)", async () => {
