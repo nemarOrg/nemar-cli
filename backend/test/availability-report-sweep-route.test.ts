@@ -138,7 +138,7 @@ function seedDataset(
     opts.githubRepo === undefined ? `nemarDatasets/${id}` : opts.githubRepo,
     opts.isSandbox ?? 0,
     opts.isExemplar ?? 0,
-    opts.stamped ? '{"availability_report_at":"2026-07-01 00:00:00"}' : null,
+    opts.stamped ? '{"availability_report_at":"2099-07-01 00:00:00"}' : null,
     opts.dataComplete ?? null,
     version === "doi" ? `10.82901/nemar.${id}.v1.0.0` : null,
   );
@@ -375,5 +375,25 @@ describe("availability-report-sweep candidate SQL (pinned, no route dispatch)", 
     ).run("nm000300");
     expect(remainingCount()).toBe(1);
     expect(candidates(false)).toEqual(["on000301"]);
+  });
+
+  test("re-selects a stamped dataset when updated_at is newer than availability_report_at (#2138)", () => {
+    seedDataset("nm000337");
+    db.prepare(
+      `UPDATE datasets
+          SET sweep_stamps = json_object('availability_report_at', '2026-10-06 03:00:28'),
+              updated_at = '2026-11-10 04:18:00'
+        WHERE dataset_id = ?`,
+    ).run("nm000337");
+    expect(candidates(false)).toEqual(["nm000337"]);
+    expect(remainingCount()).toBe(1);
+
+    db.prepare(
+      `UPDATE datasets
+          SET sweep_stamps = json_object('availability_report_at', '2026-11-10 05:00:00')
+        WHERE dataset_id = ?`,
+    ).run("nm000337");
+    expect(candidates(false)).toEqual([]);
+    expect(remainingCount()).toBe(0);
   });
 });
