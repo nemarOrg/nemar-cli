@@ -12,7 +12,7 @@
  */
 
 import { DERIVATIVE_HOST, DERIVATIVE_TEST_HOST } from "../../shared/contract/derivative-host.js";
-import { isLoopbackHostname } from "./data-hosts.js";
+import { parseDataHostOrigin } from "./data-hosts.js";
 import { normalizeHostname } from "./production-hosts.js";
 
 export const PRODUCTION_DERIVATIVE_STORE = `https://${DERIVATIVE_HOST}`;
@@ -46,21 +46,10 @@ export function derivativeStoreForApi(apiUrl: string): string | null {
 }
 
 /**
- * The origin a `--store` option names, or null when it is not one: a bare `https` origin (no path,
- * query, fragment or credentials). Plain `http` is accepted for a loopback address only, so a test
- * can serve a store on its own machine; it is never accepted for a host on a network.
+ * The origin a `--store` option names, or null when it is not one: the data hosts' rule
+ * (`parseDataHostOrigin`), a bare `https` origin with no path, query, fragment or credentials, and
+ * plain `http` for a loopback address only, so a test can serve a store on its own machine.
  */
 export function parseDerivativeStore(value: string): string | null {
-  const text = value.trim().replace(/\/+$/, "");
-  if (text === "" || /[?#@]/.test(text)) return null;
-  let url: URL;
-  try {
-    url = new URL(text);
-  } catch {
-    return null;
-  }
-  if (url.username !== "" || url.password !== "" || url.pathname !== "/") return null;
-  if (url.protocol === "https:") return url.origin;
-  if (url.protocol === "http:" && isLoopbackHostname(url.hostname)) return url.origin;
-  return null;
+  return parseDataHostOrigin(value.trim().replace(/\/+$/, "/"));
 }
