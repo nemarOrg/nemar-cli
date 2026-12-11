@@ -3059,7 +3059,8 @@ export async function listDerivativeFolders(
     const folder = tagOf(m[1] as string, "Prefix");
     if (folder === null || folder === keyMarker || !folder.startsWith(prefix)) continue;
     const name = folder.slice(prefix.length);
-    if (name.length > 1 && name.indexOf("/") === name.length - 1) folders.push(folder);
+    // Any name, the empty one too (`{id}/nemar-derivatives//`): a folder left out here would never be purged.
+    if (name.length >= 1 && name.indexOf("/") === name.length - 1) folders.push(folder);
   }
   const versions = versionsIn(xml, prefix).filter((v) => !v.key.slice(prefix.length).includes("/"));
   const truncated = xml.includes("<IsTruncated>true</IsTruncated>");
