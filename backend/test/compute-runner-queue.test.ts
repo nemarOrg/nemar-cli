@@ -32,7 +32,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { findRecipe } from "../../shared/compute-recipes";
+import { findRecipe, jobByteBound } from "../../shared/compute-recipes";
 import { LAUNCHER_FILES } from "../../shared/contract/compute";
 import { ComputeStatusResponseSchema } from "../../shared/contract/compute-admin";
 import { LaunchSpecSchema, decodeLaunchSpecEnv } from "../../shared/contract/compute-launch";
@@ -57,9 +57,12 @@ import {
 } from "../src/services/compute-pipeline";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
 import {
+  CLAIM_RUNNER_JOB_DISK_SQL,
   CLAIM_RUNNER_JOB_SQL,
+  claimRunnerJobSql,
   claimRunnerJobs,
   completeRunnerJob,
+  jobSignalBytes,
   runnerVersionAtLeast,
   sweepRunnerLeases,
 } from "../src/services/compute-runner-queue";
@@ -2606,5 +2609,143 @@ describe("a floor job's memory is sized from its dataset's serving index (ADR 01
     await age(jobId, "created_at", "-6 minutes");
     expect((await sweepRunnerLeases(env)).replayed).toBe(1);
     expect((await row(jobId)).records_written_at).not.toBeNull();
+  });
+});
+
+// --- A signal recipe's job bound and the runner's free disk (card SIG1c; ADR 0176 decision 11) --------------------
+
+describe("a signal recipe's job is bounded by its dataset's stores, and a runner's free disk by that bound (card SIG1c)", () => {
+  const GIB = 1024 ** 3;
+  const signalSeam = globalThis as { NEMAR_SIGNAL_RECIPES?: unknown };
+
+  /** An index of three EEG stores of 64 channels whose `int16` level 0 sums to exactly 30 GiB. */
+  const thirtyGibIndex = (over: Record<string, unknown> = {}) => ({
+    source_commit: COMMIT,
+    store_count: 3,
+    stores: Array.from({ length: 3 }, (_, i) => ({
+      path: `sub-${i}/eeg/sub-${i}_task-rest_eeg.set`,
+      zarr: `sub-${i}/eeg/sub-${i}_task-rest_eeg.zarr`,
+      groups: [
+        {
+          name: "eeg_250hz",
+          modality: "EEG",
+          rate: 250,
+          n_channels: 64,
+          n_samples: 83_886_080,
+          ...over,
+        },
+      ],
+    })),
+  });
+
+  async function indexed(index: Record<string, unknown>): Promise<string> {
+    const id = await dataset();
+    github.index(id, index);
+    return id;
+  }
+
+  const stampOf = async (jobId: string) =>
+    (await env.DB.prepare("SELECT id, signal_bytes FROM compute_pipeline_stamps WHERE job_id = ?1")
+      .bind(jobId)
+      .first<{ id: number; signal_bytes: number | null }>()) as {
+      id: number;
+      signal_bytes: number | null;
+    };
+
+  /** Dispatch the floor as a recipe that writes signals (the seam stands for card B6's entry). */
+  async function dispatchSignals(datasetId: string): Promise<string> {
+    signalSeam.NEMAR_SIGNAL_RECIPES = ["nemar-floor"];
+    try {
+      return await dispatch(env, datasetId);
+    } finally {
+      signalSeam.NEMAR_SIGNAL_RECIPES = undefined;
+    }
+  }
+
+  test("the dispatch keeps 30 GiB of int16 on the stamp of a signal recipe's job, so its bound is 50 GiB; the b5 floor keeps none (MUTATION: write the bytes for every recipe)", async () => {
+    const jobId = await dispatchSignals(await indexed(thirtyGibIndex()));
+    expect((await stampOf(jobId)).signal_bytes).toBe(30 * GIB);
+    const job = (await getJob(env.DB, jobId)) as NonNullable<Awaited<ReturnType<typeof getJob>>>;
+    // The default policy's 20 GiB a job, plus the stamp's 30.
+    expect(jobByteBound(20 * GIB, await jobSignalBytes(env.DB, job))).toBe(50 * GIB);
+    const plain = await dispatch(env, await indexed(thirtyGibIndex()));
+    expect((await stampOf(plain)).signal_bytes).toBeNull();
+  });
+
+  test("an index that does not state every store's size keeps no bytes: the policy's bound alone (MUTATION: sum the stores that are known)", async () => {
+    const jobId = await dispatchSignals(await indexed(thirtyGibIndex({ n_samples: null })));
+    expect((await stampOf(jobId)).signal_bytes).toBeNull();
+  });
+
+  test("the column holds a whole number of bytes, zero or more (migration 0201's CHECK)", async () => {
+    const jobId = await dispatchSignals(await indexed(thirtyGibIndex()));
+    const { id } = await stampOf(jobId);
+    for (const bad of [-1, 1.5, "thirty"]) {
+      await expect(
+        (async () =>
+          sql("UPDATE compute_pipeline_stamps SET signal_bytes = ?1 WHERE id = ?2", bad, id))(),
+      ).rejects.toThrow(/CHECK constraint failed/);
+    }
+    await sql("UPDATE compute_pipeline_stamps SET signal_bytes = 0 WHERE id = ?1", id);
+    expect((await stampOf(jobId)).signal_bytes).toBe(0);
+  });
+
+  test("a runner stating 10 GiB free is not handed a 50 GiB job, and a runner stating none is (MUTATION: drop the free-disk term)", async () => {
+    const jobId = await dispatchSignals(await indexed(thirtyGibIndex()));
+    const small = await runner();
+    const tenFree = await claim(small, 3, { free_disk_bytes: 10 * GIB });
+    expect(tenFree.status).toBe(200);
+    expect(RunnerClaimResponseSchema.parse(tenFree.body).jobs).toHaveLength(0);
+    // 50 GiB less one byte is still short of the bound; exactly the bound is enough.
+    const almost = await claim(small, 3, { free_disk_bytes: 50 * GIB - 1 });
+    expect(RunnerClaimResponseSchema.parse(almost.body).jobs).toHaveLength(0);
+    const none = RunnerClaimResponseSchema.parse((await claim(await runner(), 3)).body)
+      .jobs as unknown as Claimed[];
+    expect(none.map((j) => j.id)).toEqual([jobId]);
+  });
+
+  test("a stated free disk is used up by each job one claim hands out: 60 GiB admits one 50 GiB job, not two (MUTATION: compare each job with the whole figure)", async () => {
+    const first = await dispatchSignals(await indexed(thirtyGibIndex()));
+    const second = await dispatchSignals(await indexed(thirtyGibIndex()));
+    await age(first, "created_at", "-2 minutes");
+    await age(second, "created_at", "-1 minutes");
+    const r = await runner();
+    const answered = RunnerClaimResponseSchema.parse(
+      (await claim(r, 3, { free_disk_bytes: 60 * GIB })).body,
+    ).jobs as unknown as Claimed[];
+    expect(answered.map((j) => j.id)).toEqual([first]);
+    // A job of the policy's bound alone fits beside it in 70 GiB: 50 + 20.
+    const plain = await dispatch(env, await indexed(thirtyGibIndex()));
+    const other = await runner();
+    const both = RunnerClaimResponseSchema.parse(
+      (await claim(other, 3, { free_disk_bytes: 70 * GIB })).body,
+    ).jobs as unknown as Claimed[];
+    expect(both.map((j) => j.id)).toEqual([second, plain]);
+  });
+
+  test("a stated free disk below the policy's bound is handed no job at all; zero is a valid figure (MUTATION: skip jobs with no signal bytes)", async () => {
+    await dispatch(env, await indexed(thirtyGibIndex()));
+    const r = await runner();
+    for (const free of [0, 20 * GIB - 1]) {
+      const res = await claim(r, 1, { free_disk_bytes: free });
+      expect([free, res.status, RunnerClaimResponseSchema.parse(res.body).jobs.length]).toEqual([
+        free,
+        200,
+        0,
+      ]);
+    }
+    expect(
+      RunnerClaimResponseSchema.parse((await claim(r, 1, { free_disk_bytes: 20 * GIB })).body).jobs,
+    ).toHaveLength(1);
+  });
+
+  test("a claim that states none runs the statement it ran before; one that states it, the free-disk text (MUTATION: one statement for both)", () => {
+    expect(claimRunnerJobSql({ ENVIRONMENT: "production" } as Bindings)).toBe(CLAIM_RUNNER_JOB_SQL);
+    expect(claimRunnerJobSql({ ENVIRONMENT: "production" } as Bindings, true)).toBe(
+      CLAIM_RUNNER_JOB_DISK_SQL,
+    );
+    expect(CLAIM_RUNNER_JOB_SQL).not.toContain("?10");
+    expect(CLAIM_RUNNER_JOB_DISK_SQL).toContain("<= ?10");
+    expect(CLAIM_RUNNER_JOB_DISK_SQL.split("?11 + COALESCE")).toHaveLength(3);
   });
 });
