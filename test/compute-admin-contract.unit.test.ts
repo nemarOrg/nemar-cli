@@ -446,6 +446,24 @@ const VALID: Record<string, unknown> = {
       taken_down_at: "2026-12-10 23:00:00",
     },
   },
+  DerivativeRelocateResponseSchema: {
+    ok: true,
+    step: "switched",
+    files: 59,
+    at_target: 59,
+    copied: 59,
+    skipped: 0,
+    deleted: 0,
+    derivative: {
+      key: "a".repeat(64),
+      dataset_id: "nm000118",
+      state: "stored",
+      retention: "canary",
+      location:
+        "nm000118/nemar-derivatives/nemar-floor_1.0.0-b5_v1.0.3_zarr_job_0123456789abcdef01234567/",
+      layout: "folder",
+    },
+  },
   ComputePolicyResponseSchema: {
     version: 2,
     is_default: false,

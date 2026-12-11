@@ -1,5 +1,5 @@
 /**
- * `nemar admin compute derivatives list|show|promote|sync|takedown` (portable compute, card V1b; ADR 0123), driven
+ * `nemar admin compute derivatives list|show|promote|sync|takedown|relocate` (portable compute, card V1b; ADR 0123), driven
  * through the real entry point against the REAL routes: the Worker's admin router behind its real
  * authentication and admin middleware, over real SQLite carrying every migration, served on a loopback port
  * and reached through TEST_API_URL. The derivatives bucket is Miniflare's R2 through the Worker's own
@@ -10,13 +10,16 @@
  * `show` prints a row and says when it has no description yet; `promote` raises one step, an administrator is
  * refused `published` with `owner_only` and the owner is not, an unknown key and a class that is not one exit 1
  * with the word; `sync` prints its counts; `takedown` dates a row for the owner with a category and a reference,
- * refuses an administrator with `owner_only` and a published row with `not_removable`, and asks first; wrong arguments are refused before anything is sent; a member's key
- * and no key exit 1.
+ * refuses an administrator with `owner_only` and a published row with `not_removable`, and asks first; `promote` refuses
+ * a row still under `d/<key>/` with `legacy_location`, and `relocate --until-done` moves one into its folder of the
+ * public bucket (Miniflare's R2 behind the one S3 stand-in, `nemar-dev`) and stops at `done`; wrong arguments are
+ * refused before anything is sent; a member's key and no key exit 1.
  *
  * CI TIER: integration, like the other CLI suites that start the binary against a local server.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,12 +32,16 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "../backend/test/helpers/compute-app";
-import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
+import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "../backend/test/helpers/compute-harness";
 import {
   type LifecycleFixture,
   startLifecycleFixture,
 } from "../backend/test/helpers/compute-lifecycle-fixture";
 import { seedEegDataset } from "../backend/test/helpers/compute-pipeline-fixture";
+import {
+  type ComputeS3Standin,
+  startComputeS3Standin,
+} from "../backend/test/helpers/compute-s3-standin";
 import { keepMiniflareForFile } from "../backend/test/helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "../backend/test/helpers/neurobagel-harness";
 
@@ -80,12 +87,14 @@ const derivativesHost = keepMiniflareForFile({
         modules: true,
         script: "export default { fetch() { return new Response('ok') } }",
         compatibilityDate: "2024-12-01",
-        r2Buckets: ["COMPUTE_DERIVATIVES"],
+        r2Buckets: ["COMPUTE_DERIVATIVES", "PUBLIC"],
       });
       try {
         const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+        const pub = (await mf.getR2Bucket("PUBLIC")) as unknown as R2Bucket;
         await bucket.list({ limit: 1 });
-        return { mf, bucket };
+        await pub.list({ limit: 1 });
+        return { mf, bucket, pub };
       } catch (err) {
         await mf.dispose().catch(() => {});
         throw err;
@@ -94,17 +103,43 @@ const derivativesHost = keepMiniflareForFile({
   probe: ({ bucket }) => bucket.list({ limit: 1 }),
 });
 
+/** The public bucket a relocation writes into, and the S3 stand-in that serves it (versioned, as `nemar` is). */
+const PUBLIC_BUCKET = "nemar-dev";
+const publicServed: Record<string, R2Bucket> = {};
+let publicStandin: ComputeS3Standin;
+
 beforeAll(async () => {
   fx = await startLifecycleFixture();
+  publicServed[PUBLIC_BUCKET] = derivativesHost.current.pub;
+  publicStandin = startComputeS3Standin({
+    accessKeyId: fx.harness.standin.accessKeyId,
+    secretAccessKey: fx.harness.standin.secretAccessKey,
+    buckets: publicServed,
+    versioned: [PUBLIC_BUCKET],
+  });
 }, 120_000);
 
 afterAll(async () => {
   server.stop(true);
+  publicStandin?.stop();
   await fx?.dispose();
 }, 30_000);
 
+/** Every object of a bucket deleted, so a case starts from empty stores. */
+async function emptyBucket(bucket: R2Bucket): Promise<void> {
+  for (;;) {
+    const listed = await bucket.list({ limit: 1000 });
+    if (listed.objects.length === 0) return;
+    await bucket.delete(listed.objects.map((o) => o.key));
+  }
+}
+
 beforeEach(async () => {
   await fx.reset();
+  publicServed[PUBLIC_BUCKET] = derivativesHost.current.pub;
+  await emptyBucket(derivativesHost.current.bucket);
+  await emptyBucket(derivativesHost.current.pub);
+  publicStandin.resetVersions();
   await seedComputeUsers(fx.harness.db);
   seen = [];
   workerEnv = {};
@@ -164,8 +199,11 @@ async function runCli(
 
 const KEY = "a1".repeat(32);
 
-/** A stored `canary` derivative of `nm000104`, written with SQL the table accepts. */
-async function seedStored(key = KEY, dataset = "nm000104"): Promise<void> {
+/**
+ * A stored `canary` derivative of `nm000104`, written with SQL the table accepts: under `d/<key>/` (a copied row),
+ * or with `folder` in its folder of the public store (a relocated or direct row, which alone may be promoted).
+ */
+async function seedStored(key = KEY, dataset = "nm000104", folder = false): Promise<void> {
   // A derivative is kept only while its dataset is there: the promotions check it.
   await seedEegDataset(fx.env(), dataset);
   await fx
@@ -188,6 +226,13 @@ async function seedStored(key = KEY, dataset = "nm000104"): Promise<void> {
       Math.floor(Math.random() * 1_000_000) + 1,
     )
     .run();
+  if (folder) {
+    await fx
+      .env()
+      .DB.prepare("UPDATE compute_derivatives SET location = NULL WHERE key = ?1")
+      .bind(key)
+      .run();
+  }
 }
 
 describe("a Worker whose store is not bound", () => {
@@ -199,6 +244,7 @@ describe("a Worker whose store is not bound", () => {
       ["promote", KEY],
       ["sync"],
       ["takedown", KEY, "--category", "superseded", "--yes"],
+      ["relocate", KEY],
     ]) {
       const r = await runCli("admin", args);
       expect(r.exitCode).toBe(1);
@@ -308,7 +354,7 @@ describe("a partial derivative (ADR 0123, amendment 2026-12-04)", () => {
 describe("promote", () => {
   test("a partial derivative is refused over a whole catalog one, and --allow-partial raises it", async () => {
     const WHOLE = "c4".repeat(32);
-    await seedStored();
+    await seedStored(KEY, "nm000104", true);
     const db = fx.env().DB;
     // A second derivative of the same dataset, recipe and input, made by another run.
     await db
@@ -318,11 +364,15 @@ describe("promote", () => {
             image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at,
             location)
          SELECT ?1, dataset_id, version, recipe, recipe_version, engine, input, profile, ?2, image_digest,
-                ?3, stamp_id + 1, state, copied, object_count, bytes, stored_at, expires_at,
-                'd/' || ?1 || '/'
+                ?3, stamp_id + 1, state, copied, object_count, bytes, stored_at, expires_at, NULL
            FROM compute_derivatives WHERE key = ?4`,
       )
       .bind(WHOLE, `sha256:${"d5".repeat(32)}`, `job_${WHOLE.slice(0, 24)}`, KEY)
+      .run();
+    // The insert's trigger gives a row with no signed product the legacy location: it is in its folder.
+    await db
+      .prepare("UPDATE compute_derivatives SET location = NULL WHERE key = ?1")
+      .bind(WHOLE)
       .run();
     await db
       .prepare("UPDATE compute_derivatives SET unread_stores = 1 WHERE key = ?1")
@@ -338,7 +388,7 @@ describe("promote", () => {
   });
 
   test("an administrator raises to catalog, is refused published, and the owner is not", async () => {
-    await seedStored();
+    await seedStored(KEY, "nm000104", true);
     const catalog = await runCli("admin", ["promote", KEY]);
     expect(catalog.exitCode).toBe(0);
     expect(catalog.stdout).toContain("raised to catalog");
@@ -357,7 +407,7 @@ describe("promote", () => {
   });
 
   test("raising to published asks first, and without a yes sends nothing (MUTATION: skip the question)", async () => {
-    await seedStored();
+    await seedStored(KEY, "nm000104", true);
     expect((await runCli("admin", ["promote", KEY])).exitCode).toBe(0);
     seen = [];
     // Standard input is not a terminal here, so the question cannot be answered: nothing is changed.
@@ -377,8 +427,8 @@ describe("promote", () => {
 
   test("a child is raised with its parents, which are printed, and a parent that cannot be raised refuses it with its reason and key (ADR 0148 decision 11)", async () => {
     const PARENT = "b2".repeat(32);
-    await seedStored(PARENT, "nm000105");
-    await seedStored();
+    await seedStored(PARENT, "nm000105", true);
+    await seedStored(KEY, "nm000104", true);
     const db = fx.env().DB;
     await db
       .prepare("UPDATE compute_derivatives SET parent_key = ?1 WHERE key = ?2")
@@ -419,6 +469,16 @@ describe("promote", () => {
     expect(compute.stdout).toContain("derivatives");
     const sync = await runCli("admin", ["sync", "--help"]);
     expect(sync.stdout.replace(/\s+/g, " ")).toContain("at most 150");
+  });
+
+  test("a derivative still under d/<key>/ is refused legacy_location, and show says its layout (MUTATION: drop the guard)", async () => {
+    await seedStored();
+    const refused = await runCli("admin", ["promote", KEY]);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout + refused.stderr).toContain("legacy_location");
+    expect((await runCli("admin", ["show", KEY])).stdout).toContain("  layout legacy\n");
+    const help = await runCli("admin", ["promote", "--help-all"]);
+    expect(help.stdout.replace(/\s+/g, " ")).toContain("legacy_location");
   });
 
   test("an unknown key exits 1 with its word", async () => {
@@ -546,6 +606,145 @@ describe("takedown", () => {
     });
     const help = await runCli("owner", ["takedown", "--help-all"]);
     expect(help.stdout.replace(/\s+/g, " ")).toContain("the OWNER's alone");
+  });
+});
+
+describe("relocate", () => {
+  /** The Worker's view of the public bucket: configured through the stand-in's test endpoint. */
+  const publicStore = (): Partial<Bindings> => ({
+    S3_BUCKET: PUBLIC_BUCKET,
+    AWS_REGION: "auto",
+    AWS_ACCESS_KEY_ID: publicStandin.accessKeyId,
+    AWS_SECRET_ACCESS_KEY: publicStandin.secretAccessKey,
+    S3_ENDPOINT_URL: `${publicStandin.url}/${PUBLIC_BUCKET}`,
+  });
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+  /**
+   * A stored nemar-floor `1.0.0-b5` derivative under `d/<key>/`, as the copy path leaves one: its row, its three
+   * files and its description, its dataset of an open license.
+   */
+  async function seedLegacy(): Promise<string> {
+    await seedStored();
+    const db = fx.env().DB;
+    await db
+      .prepare(
+        "UPDATE compute_derivatives SET recipe_version = '1.0.0-b5', object_count = 3, copied = 3 WHERE key = ?1",
+      )
+      .bind(KEY)
+      .run();
+    await db
+      .prepare("UPDATE datasets SET license_tier = 'attribution' WHERE dataset_id = 'nm000104'")
+      .run();
+    const files: Array<[string, string]> = [
+      [
+        "desc-nemarfloor_recordings.tsv",
+        "path\tdatatype\tstatus\nsub-01/eeg/sub-01_eeg.edf\teeg\tsucceeded\n",
+      ],
+      [
+        "desc-nemarfloor_signalJourney.json",
+        JSON.stringify({ extensions: { nemar: { recipe: { id: "nemar-floor" } } } }),
+      ],
+      ["sub-01/eeg/sub-01_desc-nemarfloor_qc.json", JSON.stringify({ threads: 4 })],
+    ];
+    const bucket = derivativesHost.current.bucket;
+    for (const [path, text] of files) await bucket.put(`d/${KEY}/${path}`, text);
+    await bucket.put(
+      `d/${KEY}/derivative.json`,
+      JSON.stringify({
+        format: "nemar.derivative.v1",
+        key: KEY,
+        files: files.map(([path, text]) => ({
+          path,
+          size: new TextEncoder().encode(text).byteLength,
+          sha256: sha(text),
+        })),
+      }),
+    );
+    return `nm000104/nemar-derivatives/nemar-floor_1.0.0-b5_v1.0.0_zarr_job_${KEY.slice(0, 24)}/`;
+  }
+
+  const location = () =>
+    fx
+      .env()
+      .DB.prepare("SELECT location FROM compute_derivatives WHERE key = ?1")
+      .bind(KEY)
+      .first<{ location: string | null }>();
+
+  test("--until-done calls until done: it copies and switches, then deletes, and the row is in its folder (MUTATION: stop after one call)", async () => {
+    workerEnv = publicStore();
+    const prefix = await seedLegacy();
+    seen = [];
+    const r = await runCli("admin", ["relocate", KEY, "--until-done"]);
+    expect(r.exitCode).toBe(0);
+    const lines = r.stdout.trim().split("\n");
+    expect(lines).toEqual([
+      "switched: copied 3, skipped 0, at target 3/3, deleted 0",
+      "done: copied 0, skipped 0, at target 3/3, deleted 4",
+    ]);
+    expect(seen).toEqual([
+      `POST /admin/compute/derivatives/${KEY}/relocate`,
+      `POST /admin/compute/derivatives/${KEY}/relocate`,
+    ]);
+    expect((await location())?.location).toBeNull();
+    const listed = await derivativesHost.current.pub.list({ prefix });
+    expect(listed.objects.map((o) => o.key).sort()).toEqual([
+      `${prefix}derivative.json`,
+      `${prefix}desc-nemarfloor_recordings.tsv`,
+      `${prefix}desc-nemarfloor_signalJourney.json`,
+      `${prefix}sub-01/eeg/sub-01_desc-nemarfloor_qc.json`,
+    ]);
+    expect((await derivativesHost.current.bucket.list({ prefix: `d/${KEY}/` })).objects).toEqual(
+      [],
+    );
+    // Shown in its folder now, and promotable.
+    const shown = await runCli("admin", ["show", KEY]);
+    expect(shown.stdout).toContain("  layout folder\n");
+    expect(shown.stdout).toContain(`  location ${prefix}\n`);
+    expect((await runCli("admin", ["promote", KEY])).exitCode).toBe(0);
+  });
+
+  test("without --until-done one step is taken, and --json prints the Worker's answer; with it, every answer in order", async () => {
+    workerEnv = publicStore();
+    await seedLegacy();
+    const one = await runCli("admin", ["relocate", KEY, "--json"]);
+    expect(one.exitCode).toBe(0);
+    expect(JSON.parse(one.stdout)).toMatchObject({
+      ok: true,
+      step: "switched",
+      copied: 3,
+      derivative: { key: KEY, layout: "folder" },
+    });
+    const rest = await runCli("admin", ["relocate", KEY, "--until-done", "--json"]);
+    expect(rest.exitCode).toBe(0);
+    expect((JSON.parse(rest.stdout) as Array<{ step: string }>).map((a) => a.step)).toEqual([
+      "done",
+    ]);
+  });
+
+  test("a refusal exits 1 with its word and changes nothing", async () => {
+    workerEnv = publicStore();
+    // Its recipe version (1.0.0) is not listed for the public store.
+    await seedStored();
+    const unlisted = await runCli("admin", ["relocate", KEY, "--until-done"]);
+    expect(unlisted.exitCode).toBe(1);
+    expect(unlisted.stdout + unlisted.stderr).toContain("runner_facts_unseparated");
+    expect((await location())?.location).toBe(`d/${KEY}/`);
+    seen = [];
+    const short = await runCli("admin", ["relocate", "short"]);
+    expect(short.exitCode).toBe(1);
+    expect(seen).toEqual([]);
+    const unknown = await runCli("admin", ["relocate", "e5".repeat(32)]);
+    expect(unknown.exitCode).toBe(1);
+    expect(unknown.stdout + unknown.stderr).toContain("derivative_not_found");
+    // Without the public store configured the Worker takes no step.
+    workerEnv = {};
+    const dark = await runCli("admin", ["relocate", KEY]);
+    expect(dark.exitCode).toBe(1);
+    expect(dark.stdout + dark.stderr).toContain("derivatives_unavailable");
+    const help = await runCli("admin", ["relocate", "--help-all"]);
+    expect(help.stdout).toContain("--until-done");
+    expect(help.stdout).toContain("at most 200 calls");
   });
 });
 

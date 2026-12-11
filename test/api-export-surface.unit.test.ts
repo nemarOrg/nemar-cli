@@ -315,6 +315,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "putComputePolicy",
     "readComputeRecord",
     "releaseComputeHold",
+    "relocateComputeDerivative",
     "renewComputeResults",
     "requestComputeAccess",
     "requeueComputeAccessReport",
@@ -528,6 +529,7 @@ const POST_SPLIT_ADDITIONS = [
   "requeueComputeAccessReport", // epic #2005 phase A7: reporting, holds, ACCESS reports and the observer (admin/compute)
   "mintComputeObserverRun", // epic #2005 phase A7: reporting, holds, ACCESS reports and the observer (admin/compute)
   "takedownComputeDerivative", // derivative-store-direct card K2: POST /admin/compute/derivatives/:key/takedown (owner)
+  "relocateComputeDerivative", // derivative-store-direct card D3: POST /admin/compute/derivatives/:key/relocate (admin)
   "moveComputeCharge", // epic #2021 phase D4: POST /admin/compute/jobs/:id/move-charge (owner)
   "createOidcClient", // epic #2014 phase #2016: POST /admin/oidc/clients (shared/contract/oidc-admin.ts)
   "listOidcClients", // epic #2014 phase #2016: GET /admin/oidc/clients
