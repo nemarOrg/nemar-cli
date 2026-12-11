@@ -1696,6 +1696,13 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
     );
     const other = await outputs(job, files, { launcherVersion: "2.0.0", sizes });
     expect([other.status, other.body.code]).toEqual([409, "bad_state"]);
+    // Back to this Worker's claim, so the platform total below holds only the launcher's bytes of this job.
+    await sql(
+      env,
+      "UPDATE compute_jobs SET results_bytes = ?1 WHERE id = ?2",
+      launcherBytes,
+      job.jobId,
+    );
 
     // The switch off: the product goes to the results bucket, every byte is claimed, and 45 GiB passes the total.
     const off = envOf(OFF);
