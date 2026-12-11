@@ -140,6 +140,7 @@ import {
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
 import { GITHUB_TAGS_ENV, seedGithubTagsToken } from "./helpers/github-tags";
+import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
 // --- The fixture and the two engines ---------------------------------------------------------------
 
@@ -236,7 +237,7 @@ async function zarrDataset(
   for (const [version] of versions?.versions ?? [["1.0.0"]]) {
     github.tag(id, `v${version}`, COMMIT);
   }
-  github.index(id, { source_commit: COMMIT, store_count: 3 });
+  github.index(id, sizedServingIndex(COMMIT));
   await env.DB.prepare(
     "UPDATE datasets SET zarr_source_commit = ?1, zarr_status = ?2, zarr_store_count = ?3 WHERE dataset_id = ?4",
   )
