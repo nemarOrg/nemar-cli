@@ -226,14 +226,16 @@ the results bucket. A product a job uploaded straight into the public store is n
 checked by size and SHA-256 where they are, and a job whose upload addresses can still write is counted as
 awaiting addresses and keyed about 75 minutes after its last address was signed. Such a product that never
 becomes a stored derivative is deleted 7 days after its job ended, once its fate is decided; one that no pass has
-examined is never deleted, only counted as undecided. The orphans line says how many folders this pass deleted,
-how many wait (the whole backlog of decided folders, of any age), how many of those are overdue (their job ended
-7 days ago or more and no pass has finished them) and how many products are undecided. The production cron runs
+examined is never deleted, only counted as undecided. A deleted dataset's derivatives are purged, every version, but
+the folders of its published derivatives; the purge line says how many deleted datasets still owe one and how many
+objects this pass purged. The orphans line says how many folders this pass deleted, how many wait (the whole
+backlog of decided folders, of any age), how many of those are overdue (their job ended 7 days ago or more and no
+pass has finished them) and how many products are undecided. The production cron runs
 the same pass once a day with 100; a development or staging Worker advances only through this command.
 
   --max-objects <n>  objects copied or checked at most (default 100, at most 150); deleting has a bound of its own
-  --dataset <id>     key and store only this dataset; repeat for more (at most 50). Expiry, cleanup and the
-                     orphan sweep stay global.
+  --dataset <id>     key and store only this dataset; repeat for more (at most 50). Expiry, cleanup, the
+                     orphan sweep and the deleted-dataset purge stay global.
 
 Admin or owner. --json prints the Worker's answer as it is.
 
@@ -507,6 +509,12 @@ derivativesCommand
         say(
           `  orphans: deleted ${res.orphans_deleted ?? 0}, waiting ${res.orphans_waiting ?? 0}, ` +
             `overdue ${res.orphans_overdue ?? 0}, undecided ${res.orphans_undecided ?? 0}`,
+        );
+      }
+      // The deleted-dataset purge's counts (card D8); a Worker from before it sends neither.
+      if (typeof res.datasets_purging === "number" || typeof res.objects_purged === "number") {
+        say(
+          `  purge: datasets owing ${res.datasets_purging ?? 0}, objects purged ${res.objects_purged ?? 0}`,
         );
       }
       for (const [w, n] of Object.entries(res.derivative_unkeyable)) {
