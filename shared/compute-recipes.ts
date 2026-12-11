@@ -177,6 +177,13 @@ export interface ComputeRecipe {
    */
   resultLimits?: RecipeResultLimits;
   /**
+   * The recipe writes derivative signals (ADR 0176: one `.bzx` a recording, on the Zarr input only). A pipeline job
+   * of such a recipe on the Zarr input is held to the policy's `resultLimits.maxJobBytes` PLUS the `int16` level-0
+   * bytes of its dataset's EEG stores, read from the serving index at dispatch ({@link recipeSignalBytes}).
+   * nemar-floor declares it from `1.0.0-b6` on (card B6); no `1.0.0-b5` entry does. Absent: no signal.
+   */
+  signals?: boolean;
+  /**
    * The entry's own exit codes that mean "nothing to process" for this recipe (#2065; ADR 0118, amendment of
    * 2026-12-02): a pipeline job that fails `runtime_error` / `entry_failed` with one of these as the
    * `entry_exit_code` of a TRUSTED `result.json` ends its stamp {@link NOTHING_TO_PROCESS_WORD}, which is never
@@ -506,6 +513,66 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     terminalEntryExits: NEMAR_ICA_TERMINAL_EXITS,
   }),
 ]) as readonly ComputeRecipe[];
+
+// --- Derivative signals (ADR 0176) ------------------------------------------------------------------------------
+
+/** The suffix of a derivative signal file: one packed biosig-zarr store a recording (ADR 0175 decision 10). */
+export const SIGNAL_FILE_SUFFIX = ".bzx";
+
+/** Whether a product path is a derivative signal file. */
+export function isSignalFile(path: string): boolean {
+  return path.endsWith(SIGNAL_FILE_SUFFIX);
+}
+
+/** The bytes of one sample of a signal: `int16` (ADR 0176 decision 3). */
+export const SIGNAL_SAMPLE_BYTES = 2;
+
+/** One EEG store of a serving index, by the size of its EEG group, or null when the index does not state it. */
+export type SignalStoreSize = { channels: number; samples: number } | null;
+
+/**
+ * The `int16` level-0 bytes of a dataset's EEG stores, before compression: the sum of `channels * samples * 2`.
+ * It is an upper bound on the signal files a recipe writes for them, since each file holds at most its store's
+ * channels and samples, compressed.
+ * Null when there is no list, when any store's size is unknown, or when the sum is not a safe integer: the bytes
+ * cannot be bounded, so no bound is raised.
+ */
+export function signalStoreBytes(
+  sizes: readonly SignalStoreSize[] | null | undefined,
+): number | null {
+  if (sizes === null || sizes === undefined) return null;
+  let total = 0;
+  for (const size of sizes) {
+    if (size === null) return null;
+    total += size.channels * size.samples * SIGNAL_SAMPLE_BYTES;
+  }
+  return Number.isSafeInteger(total) ? total : null;
+}
+
+/**
+ * The bytes a job of `recipe` over `input` may add to the policy's `maxJobBytes` for its signals: for a recipe that
+ * writes signals, on the Zarr input, {@link signalStoreBytes} of the stores the serving index lists.
+ * Null for any other recipe or input, and when the sizes are not known.
+ * `writesSignals` stands for the entry's own flag (the backend's test seam passes it).
+ */
+export function recipeSignalBytes(
+  recipe: Pick<ComputeRecipe, "signals">,
+  input: RecipeInput,
+  sizes: readonly SignalStoreSize[] | null | undefined,
+  writesSignals: boolean = recipe.signals === true,
+): number | null {
+  if (!writesSignals || input !== "zarr") return null;
+  return signalStoreBytes(sizes);
+}
+
+/**
+ * A job's byte bound: the policy's `maxJobBytes`, plus its signal bytes when it has any ({@link recipeSignalBytes},
+ * kept on its stamp). The outputs route refuses a job over it `results_too_large`, and a runner that states its
+ * free disk is handed only a job within it.
+ */
+export function jobByteBound(policyMaxJobBytes: number, signalBytes: number | null): number {
+  return policyMaxJobBytes + (signalBytes ?? 0);
+}
 
 /** The recipe of a name, or null. Exact: no case fold, no trim. */
 export function findRecipe(name: unknown): ComputeRecipe | null {

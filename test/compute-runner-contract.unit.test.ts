@@ -654,6 +654,13 @@ describe("the JSON Schema is the contract the runner copies", () => {
       minimum: 1,
       maximum: RUNNER_MAX_FREE_SLOTS,
     });
+    // Optional: a claim without it is handed jobs as before.
+    expect(claim.free_disk_bytes).toEqual({
+      type: "integer",
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    });
+    expect((DEFS.RunnerClaimRequest as Json).required).not.toContain("free_disk_bytes");
     const answer = (DEFS.RunnerClaimResponse as Json).properties;
     expect(answer.jobs.maxItems).toBe(RUNNER_MAX_FREE_SLOTS);
     expect(answer.jobs.items.properties.launch_spec_env.maxLength).toBe(LAUNCH_SPEC_ENV_MAX_CHARS);
@@ -755,6 +762,10 @@ function generate(): Case[] {
   };
   bound(claim, ["free_slots"], RUNNER_MAX_FREE_SLOTS, RUNNER_MAX_FREE_SLOTS + 1);
   bound(claim, ["free_slots"], 1, 0);
+  // The runner's free disk (card SIG1c): optional, whole, zero or more, at most a safe integer.
+  bound(claim, ["free_disk_bytes"], 0, -1);
+  bound(claim, ["free_disk_bytes"], Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1);
+  bound(claim, ["free_disk_bytes"], 10 * 1024 ** 3, 1.5);
   bound(
     claim,
     ["runner_version"],
