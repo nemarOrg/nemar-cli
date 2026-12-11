@@ -226,7 +226,8 @@ describe("awsCliCredentialProvider", () => {
   test("a CLI that does not answer in time is killed and reported", async () => {
     const aws = makeStandIn();
     // exec: the shell becomes sleep, so the kill reaches the process holding the pipes.
-    writeFileSync(join(aws.dir, "aws"), "#!/bin/sh\nexec sleep 10\n");
+    // It prints to stderr first: the message must still say it timed out.
+    writeFileSync(join(aws.dir, "aws"), "#!/bin/sh\necho 'still waiting' >&2\nexec sleep 10\n");
     const provider = awsCliCredentialProvider({ env: aws.env, timeoutMs: 300 });
     const started = Date.now();
     const error = await provider().then(
@@ -235,7 +236,8 @@ describe("awsCliCredentialProvider", () => {
     );
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(error?.message).toContain("aws configure export-credentials --format process");
-    expect(error?.message).toContain("timed out");
+    expect(error?.message).toContain("timed out after 300 ms and was killed");
+    expect(error?.message).toContain("still waiting");
     expect(AWS_CLI_CREDENTIALS_TIMEOUT_MS).toBe(60_000);
     expect(error?.message).toContain("aws login");
   });

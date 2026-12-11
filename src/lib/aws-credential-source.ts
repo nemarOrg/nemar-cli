@@ -177,26 +177,29 @@ export function awsCliCredentialProvider(
     Object.entries(options.env ?? {}).filter((e): e is [string, string] => e[1] !== undefined),
   );
 
+  const timeoutMs = options.timeoutMs ?? AWS_CLI_CREDENTIALS_TIMEOUT_MS;
+
   async function fetchFresh(): Promise<S3Credentials> {
     const run = await runCommand([...AWS_CLI_CREDENTIALS_COMMAND], {
       env,
       unsetEnv: [...AWS_ENV_CREDENTIAL_NAMES],
       sensitiveOutput: true,
-      timeout: options.timeoutMs ?? AWS_CLI_CREDENTIALS_TIMEOUT_MS,
+      timeout: timeoutMs,
     }).catch((err: unknown) => {
       throw new Error(
         `Could not run \`${commandText()}\` (${err instanceof Error ? err.message : String(err)}); the aws CLI is needed when AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set. ${loginHint()}`,
       );
     });
-    if (run.exitCode !== 0) {
+    if (run.timedOut || run.exitCode !== 0) {
       // stderr is the CLI's explanation (an expired login, no profile); stdout is never quoted.
       const said = redactCredentials(run.stderr.trim(), credentialValues(env)).slice(
         0,
         STDERR_QUOTE_MAX,
       );
-      throw new Error(
-        `\`${commandText()}\` failed (exit ${run.exitCode}${said ? `: ${said}` : ""}). ${loginHint()}`,
-      );
+      const how = run.timedOut
+        ? `timed out after ${timeoutMs % 1000 === 0 ? `${timeoutMs / 1000} s` : `${timeoutMs} ms`} and was killed`
+        : `failed (exit ${run.exitCode})`;
+      throw new Error(`\`${commandText()}\` ${how}${said ? `: ${said}` : ""}. ${loginHint()}`);
     }
     cached = parseProcessCredentials(run.stdout);
     return cached.credentials;
