@@ -1,5 +1,5 @@
 /**
- * `nemar admin dataset purge-gate <id>` (ADR 0173), and the exit code of a lifecycle command whose
+ * `nemar admin dataset doctor purge-gate <id>` (ADR 0173), and the exit code of a lifecycle command whose
  * purge of the data plane's cached public answer failed.
  *
  * The purge-gate command runs against the real backend (`startPublishCli`: the admin router behind
@@ -43,7 +43,7 @@ function jsonOf(stdout: string): any {
   return JSON.parse(stdout.slice(start));
 }
 
-describe("nemar admin dataset purge-gate", () => {
+describe("nemar admin dataset doctor purge-gate", () => {
   const h = startPublishCli();
   let cloudflare: ReturnType<typeof Bun.serve>;
   const purgeBodies: unknown[] = [];
@@ -80,14 +80,14 @@ describe("nemar admin dataset purge-gate", () => {
   });
 
   test("purges the dataset's gate key, then again as the delayed second purge, and exits 0", async () => {
-    const r = await h.cli(["admin", "dataset", "purge-gate", ID]);
+    const r = await h.cli(["admin", "dataset", "doctor", "purge-gate", ID]);
     expect(r.exitCode).toBe(0);
     expect(output(r)).toContain(`Purged ${KEY_URL}`);
     expect(purgeBodies).toEqual([{ files: [KEY_URL] }, { files: [KEY_URL] }]);
   });
 
   test("--json prints the Worker's answer", async () => {
-    const r = await h.cli(["admin", "dataset", "purge-gate", ID, "--json"]);
+    const r = await h.cli(["admin", "dataset", "doctor", "purge-gate", ID, "--json"]);
     expect(r.exitCode).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual({
       dataset_id: ID,
@@ -98,21 +98,21 @@ describe("nemar admin dataset purge-gate", () => {
 
   test("a failed purge exits 1 and says so (MUTATION: answer 200 for a failed purge)", async () => {
     purgeStatus = 500;
-    const r = await h.cli(["admin", "dataset", "purge-gate", ID]);
+    const r = await h.cli(["admin", "dataset", "doctor", "purge-gate", ID]);
     expect(r.exitCode).toBe(1);
     expect(output(r)).toContain("Gate purge failed");
     expect(purgeBodies.length).toBeGreaterThan(1);
   });
 
   test("a mistyped id exits 1 before anything is sent", async () => {
-    const r = await h.cli(["admin", "dataset", "purge-gate", "nm12"]);
+    const r = await h.cli(["admin", "dataset", "doctor", "purge-gate", "nm12"]);
     expect(r.exitCode).toBe(1);
     expect(purgeBodies).toEqual([]);
   });
 });
 
 describe("a lifecycle command whose gate purge failed exits 1", () => {
-  const PURGE_ERROR = `The data plane's cached public answer was not purged (HTTP 500); data.nemar.org can keep serving this dataset's files for up to 7 days. The change itself stands. Retry the purge with \`nemar admin dataset purge-gate nm000999\` (it purges https://data.nemar.org/__nemar-internal/public-gate/v1/nm000999).`;
+  const PURGE_ERROR = `The data plane's cached public answer was not purged (HTTP 500); data.nemar.org can keep serving this dataset's files for up to 7 days. The change itself stands. Retry the purge with \`nemar admin dataset doctor purge-gate nm000999\` (it purges https://data.nemar.org/__nemar-internal/public-gate/v1/nm000999).`;
 
   /** The Worker's 207 for a flip that stood and a purge that did not. */
   const answer = (req: RecordedRequest): Response => {
@@ -161,7 +161,7 @@ describe("a lifecycle command whose gate purge failed exits 1", () => {
     ]);
     expect(cli.requests.map((q) => q.path)).toEqual(["/admin/datasets/nm000999/unpublish"]);
     expect(r.exitCode).toBe(1);
-    expect(r.stdout).toContain("nemar admin dataset purge-gate nm000999");
+    expect(r.stdout).toContain("nemar admin dataset doctor purge-gate nm000999");
   });
 
   test("withdraw --json still exits 1 when the purge failed (review of #3035)", async () => {
@@ -212,6 +212,6 @@ describe("a lifecycle command whose gate purge failed exits 1", () => {
     ]);
     expect(cli.requests.map((q) => q.path)).toEqual(["/admin/datasets/nm000999/withdraw"]);
     expect(r.exitCode).toBe(1);
-    expect(r.stdout).toContain("nemar admin dataset purge-gate nm000999");
+    expect(r.stdout).toContain("nemar admin dataset doctor purge-gate nm000999");
   });
 });

@@ -379,7 +379,7 @@ export async function purgePublicGate(
 
 /** The operator's command that retries one dataset's gate purge (`POST /admin/datasets/:id/purge-gate`). */
 export function purgeGateCommand(datasetId: string): string {
-  return `nemar admin dataset purge-gate ${datasetId}`;
+  return `nemar admin dataset doctor purge-gate ${datasetId}`;
 }
 
 /**

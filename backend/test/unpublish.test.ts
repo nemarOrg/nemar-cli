@@ -1042,7 +1042,7 @@ describe("the data plane's cached public answer is purged by the unpublish (ADR 
     });
     expect(r.status).toBe(207);
     expect(r.body.visibility).toEqual({ status: "ok" });
-    expect(r.body.gate_purge_error).toContain(`nemar admin dataset purge-gate ${ID}`);
+    expect(r.body.gate_purge_error).toContain(`nemar admin dataset doctor purge-gate ${ID}`);
     expect(r.body.dois.every((d: Json) => d.status === "ok")).toBe(true);
     expect(row()?.visibility).toBe("private");
     expect(points.map((p) => p.blobs?.[6])).toEqual(["gate-purge-failed"]);

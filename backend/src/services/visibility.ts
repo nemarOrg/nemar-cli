@@ -282,7 +282,7 @@ export async function applyDatasetVisibility(
   // A failure is retried inside, recorded, and returned; it never reverts the flip, because a revert
   // would make the dataset public on every surface to fix one cache entry. Unpublish and withdraw
   // usually stop before reaching here on a re-run, so the retry of a lost purge is
-  // `nemar admin dataset purge-gate <id>`, which every `gate_purge_error` names.
+  // `nemar admin dataset doctor purge-gate <id>`, which every `gate_purge_error` names.
   const gatePurge =
     visibility === "private"
       ? await purgePublicGate(env, datasetId, "private", { defer: opts.defer })

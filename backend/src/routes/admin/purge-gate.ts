@@ -4,7 +4,7 @@
  * POST /admin/datasets/:id/purge-gate purges the data plane's public gate key for one dataset through
  * `purgePublicGate`, the helper every write away from public uses, and answers with its outcome. It is
  * the way out after an unpublish, a withdrawal or a deletion reported `gate_purge_error`
- * (`nemar admin dataset purge-gate <id>`).
+ * (`nemar admin dataset doctor purge-gate <id>`).
  *
  * Any valid id is accepted, whatever its row says: purging a public dataset's key only costs its next
  * request a D1 read, and a deleted dataset has no row left to say anything.

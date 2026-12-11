@@ -1,6 +1,6 @@
 /**
  * The operator's re-purge of one dataset's cached public gate answer (ADR 0173):
- * `POST /admin/datasets/:id/purge-gate`, the backend of `nemar admin dataset purge-gate <id>`.
+ * `POST /admin/datasets/:id/purge-gate`, the backend of `nemar admin dataset doctor purge-gate <id>`.
  *
  * Real throughout: the admin router behind its real auth over bun:sqlite with every migration
  * applied, the shared in-memory Cache API double installed where the Worker finds it, and the Worker
