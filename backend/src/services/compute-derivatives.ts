@@ -113,6 +113,7 @@ import {
 } from "../../../shared/contract/derivative-public-view.js";
 import {
   CANARY_DAYS,
+  DERIVATIVE_PUBLIC_PREFIX,
   DerivativeContractError,
   type DerivativeKeyFields,
   type RetentionClass,
@@ -131,6 +132,7 @@ import {
   AUDIT_IF_PREVIOUS_CHANGED_SQL,
   AUDIT_LOG_INSERT_SQL,
   auditLogParams,
+  auditLogStatement,
 } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
 import { VERSION_DOI_SQL } from "./anonymity.js";
@@ -282,7 +284,12 @@ export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
  *     rule's public `.json` or `.tsv` file is one read, hashed and checked from the same bytes, and the count, 2;
  *     another public file its checksum HEAD, its read and the count, 3; a records file, the runner file, its
  *     head, one ranged read and the count, 3);
- *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 5 each.
+ *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 5 each;
+ *   with `orphans`, the orphan sweep of a pass with retention over that many stamps (`orphanSweepWorstCase`).
+ * The daily pass and a manual sync are counted with these at their own bounds (`DERIVATIVE_STAMPS_PER_CALL`,
+ * `DERIVATIVE_ROWS_PER_CLEANUP`, `DERIVATIVE_MAX_OBJECTS` and `ORPHAN_FOLDERS_PER_PASS`), which a test pins against
+ * the invocation's allowances; the retention steps before them (the expiry, `cleanRows`, the restore-waiting count
+ * and the checkpoint-map fill) are outside this count.
  */
 export function derivativeTickWorstCase(
   bounds: { stamps: number; rows: number; objects: number; orphans?: number } = {
@@ -302,14 +309,22 @@ export function derivativeTickWorstCase(
 }
 
 /**
- * The subrequests of the orphan sweep (card D4) over `folders` folders, which a pass with retention adds (the daily
+ * The subrequests of the orphan sweep (card D4) over `stamps` stamps, which a pass with retention adds (the daily
  * pass and a manual sync; the storing tick never sweeps, so its bounds name none and this is 0): the candidate scan
- * and the closing count, 1 each; a folder, at most `ORPHAN_BATCHES_PER_FOLDER` turns of at most 4 (the re-check in
- * D1, a version listing, and either the delete of those versions or the records listing and its delete), and the
- * mark, 1. At `ORPHAN_FOLDERS_PER_PASS` that is 2 + 10 * 17 = 172.
+ * and the closing count, 1 each; a stamp, the read of its job's declaration (1), at most `ORPHAN_FOLDERS_PER_STAMP`
+ * folders of at most `ORPHAN_BATCHES_PER_FOLDER` turns of at most 4 (the re-check in D1, a version listing, and
+ * either the delete of those versions or the records listing and its delete), and its mark or its failure's audit
+ * row, 1. At `ORPHAN_FOLDERS_PER_PASS` that is 2 + 10 * (1 + 2 * 4 * 4 + 1) = 342.
  */
-export function orphanSweepWorstCase(folders: number): number {
-  return folders < 1 ? 0 : 2 + folders * (4 * ORPHAN_BATCHES_PER_FOLDER + 1);
+export function orphanSweepWorstCase(stamps: number): number {
+  return stamps < 1
+    ? 0
+    : 2 + stamps * (1 + ORPHAN_FOLDERS_PER_STAMP * 4 * ORPHAN_BATCHES_PER_FOLDER + 1);
+}
+
+/** The D1 queries of the orphan sweep over `stamps` stamps: its scan and count, a stamp's re-checks and its mark. */
+export function orphanSweepWorstCaseD1(stamps: number): number {
+  return stamps < 1 ? 0 : 2 + stamps * (ORPHAN_FOLDERS_PER_STAMP * ORPHAN_BATCHES_PER_FOLDER + 1);
 }
 
 /**
@@ -325,15 +340,13 @@ export function derivativeTickWorstCaseD1(
     objects: DERIVATIVE_TICK_MAX_OBJECTS,
   },
 ): number {
-  const folders = bounds.orphans ?? 0;
   return (
     4 +
     4 * bounds.stamps +
     4 * bounds.rows +
     bounds.objects +
     5 * (bounds.stamps + bounds.rows) +
-    // The orphan sweep's D1 share: its scan and count, and a folder's re-checks and its mark.
-    (folders < 1 ? 0 : 2 + folders * (ORPHAN_BATCHES_PER_FOLDER + 1))
+    orphanSweepWorstCaseD1(bounds.orphans ?? 0)
   );
 }
 
@@ -1407,7 +1420,7 @@ export interface DerivativeSyncCounts {
   failed: number;
   /** Rows marked `expired`. */
   expired: number;
-  /** Objects deleted this call, expiry and failure together. */
+  /** Objects deleted this call: expiry, failure and the orphan sweep (card D4) together. */
   deleted: number;
   /** Stamps or rows left to the next call because a read or a copy could not be done. */
   later: number;
@@ -1422,11 +1435,10 @@ export interface DerivativeSyncCounts {
   verified: number;
   /** Folders of direct products that never became a stored derivative, swept this call (card D4). */
   orphans_deleted: number;
-  /**
-   * Such folders decided and not yet swept after this call: younger than `ORPHAN_DAYS`, left by the budget, a
-   * request that timed out, a live relocation lease, or a cleanup that has not finished (card D4).
-   */
+  /** Such folders decided and not yet swept after this call, the whole backlog (`ORPHAN_COUNTS_SQL` names why). */
   orphans_waiting: number;
+  /** Of those, the folders whose job ended `ORPHAN_DAYS` ago or more that a pass has not finished (card D4). */
+  orphans_overdue: number;
   /**
    * Finished direct products, ended `ORPHAN_DAYS` ago, that no sync has decided (a succeeded stamp with no row and
    * no skip): never deleted, and warned about (card D4).
@@ -1455,6 +1467,7 @@ const emptyCounts = (): DerivativeSyncCounts => ({
   verified: 0,
   orphans_deleted: 0,
   orphans_waiting: 0,
+  orphans_overdue: 0,
   orphans_undecided: 0,
 });
 
@@ -1510,19 +1523,39 @@ async function deleteDirectSome(
   budget: Budget,
   records: boolean,
 ): Promise<{ deleted: number; done: boolean }> {
+  return deleteFolderSome(
+    stores,
+    derivativePublicPrefixOf(row),
+    records ? derivativeRecordsPrefixOf(row) : null,
+    budget,
+  );
+}
+
+/**
+ * One batch of a folder's deletes, by its prefixes: the versions and delete markers of the public prefix by version
+ * id, or, once its listing is empty, the objects of the records prefix (none when `records` is null). A version page
+ * that is empty but truncated is not an empty folder (review round 1, finding 6): it deletes nothing and is not done.
+ */
+async function deleteFolderSome(
+  stores: Stores,
+  publicPrefix: string,
+  records: string | null,
+  budget: Budget,
+): Promise<{ deleted: number; done: boolean }> {
   const options = publicStoreOptions(stores.env);
   if (options === null) throw new Error("the public store is not configured");
   const limit = Math.min(1000, budget.left);
   if (limit < 1) return { deleted: 0, done: false };
-  const listed = await listDerivativeVersions(options, derivativePublicPrefixOf(row), limit);
+  const listed = await listDerivativeVersions(options, publicPrefix, limit);
   if (listed.versions.length > 0) {
     const result = await deleteDerivativeVersions(options, listed.versions);
     if (result.failed.length > 0) throw new Error("a derivative version delete was refused");
     budget.left -= listed.versions.length;
     return { deleted: listed.versions.length, done: false };
   }
-  if (!records) return { deleted: 0, done: true };
-  return deleteSome(stores.records, derivativeRecordsPrefixOf(row), budget);
+  if (listed.truncated) return { deleted: 0, done: false };
+  if (records === null) return { deleted: 0, done: true };
+  return deleteSome(stores.records, records, budget);
 }
 
 /**
@@ -2568,6 +2601,7 @@ export function derivativesLogLine(
     result.verified +
     result.orphans_deleted +
     result.orphans_waiting +
+    result.orphans_overdue +
     result.orphans_undecided;
   if (active === 0) return null;
   return {
@@ -2578,7 +2612,7 @@ export function derivativesLogLine(
       `expired=${result.expired} deleted=${result.deleted} later=${result.later} errored=${result.errored} ` +
       `awaiting_addresses=${result.awaiting_addresses} verified=${result.verified} ` +
       `orphans_deleted=${result.orphans_deleted} orphans_waiting=${result.orphans_waiting} ` +
-      `orphans_undecided=${result.orphans_undecided}`,
+      `orphans_overdue=${result.orphans_overdue} orphans_undecided=${result.orphans_undecided}`,
   };
 }
 
@@ -3903,25 +3937,34 @@ export const ORPHAN_DAYS = 7;
  */
 export const ORPHAN_LEASE_HEADROOM_SECONDS = RELOCATE_FENCE_HEADROOM_SECONDS;
 
-/** The folders one pass sweeps at most, oldest job first. */
+/** The stamps one pass sweeps at most: the stamps whose sweep never failed first, then the oldest job. */
 export const ORPHAN_FOLDERS_PER_PASS = 10;
 
 /**
  * The turns one folder takes at most in a pass (a turn is a re-check, then one batch of deletes or the listings that
  * find nothing left): a folder within the delete budget needs three, one batch, the records prefix, and the empty
- * listings that let it be marked. A larger one is finished by later passes.
+ * listings that let it be marked. A larger one is finished by later passes. A stamp has at most two folders (the one
+ * its job declared and, when the stamp names another, that one too), each with these turns.
  */
 export const ORPHAN_BATCHES_PER_FOLDER = 4;
 
+/** The folders one stamp's sweep reaches at most (`orphanTargets`). */
+export const ORPHAN_FOLDERS_PER_STAMP = 2;
+
 /**
- * The sweep's working budget in a pass, in milliseconds from its start: no batch starts after it (the D3 advisor's
+ * The sweep's working budget in a pass, in milliseconds from its start: no turn starts after it (the D3 advisor's
  * ruling of 2026-12-10). The daily pass runs in a scheduled event, whose wall time Cloudflare bounds at 15 minutes
  * ("Scheduled Workers have a maximum wall time of 15 minutes per invocation", the Workers limits page, read
- * 2026-12-11); a third of that is 300 seconds, and this is 120. With every request into a folder abandoned after
- * `DERIVATIVE_REQUEST_TIMEOUT_MS` (60 seconds), the sweep's last request ends at most 180 seconds after it started.
+ * 2026-12-11); a third of that is 300 seconds. A turn that starts just inside this budget may still send a version
+ * listing and then a delete, each abandoned after `DERIVATIVE_REQUEST_TIMEOUT_MS` (60 seconds), so the sweep's S3
+ * requests end at most 120 + 2 * 60 = 240 seconds after it started. The R2 binding calls (the declaration's read, the
+ * records listing and its delete) and the D1 statements are not request-bounded: they are not counted in that figure.
  * A manual sync is a request, which has no wall-time bound while its caller waits.
  */
 export const ORPHAN_SWEEP_BUDGET_MS = 120_000;
+
+/** The audit action of a stamp whose sweep failed or timed out: it goes behind the others at the next pass. */
+export const ORPHAN_FAILED_AUDIT_ACTION = "compute.derivative.orphan_failed";
 
 /** The clock the sweep reads for its budget: `Date.now`, or a test's (the global `NEMAR_ORPHAN_SWEEP_CLOCK`). */
 function orphanSweepNow(): number {
@@ -3977,14 +4020,33 @@ const ORPHAN_HELD_SQL = `(${ORPHAN_NAMED_SQL}
 const ORPHAN_DELETABLE_SQL = `${ORPHAN_SIGNED_SQL} AND ${ORPHAN_ENDED_SQL} AND ${ORPHAN_DECIDED_SQL}
    AND NOT ${ORPHAN_HELD_SQL}`;
 
-/** The folders to sweep, the job that ended longest ago first. `?1` the most. */
+/**
+ * A row of the job failed `runner_facts_public`: `cleanRow` keeps its records prefix (the private runner file) for an
+ * administrator, and so does the sweep, which deletes only its public folder (the lead's ruling L1, review round 1).
+ */
+const ORPHAN_KEEPS_RECORDS_SQL = `EXISTS (SELECT 1 FROM compute_derivatives r
+     WHERE ${ORPHAN_ROWS_OF_SQL} AND r.failure = 'runner_facts_public')`;
+
+/** The audit row of the stamp's latest failed sweep, or NULL when none failed. */
+const ORPHAN_LAST_FAILURE_SQL = `(SELECT MAX(a.id) FROM audit_log a
+     WHERE a.resource_type = 'compute_pipeline_stamp' AND a.resource_id = CAST(s.id AS TEXT)
+       AND a.action = '${ORPHAN_FAILED_AUDIT_ACTION}')`;
+
+/**
+ * The stamps to sweep: those whose sweep never failed first, the job that ended longest ago first; then those whose
+ * sweep failed, the one that failed longest ago first, so a folder that fails on every pass never holds the others.
+ * `?1` the most.
+ */
 export const ORPHAN_CANDIDATES_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.input, s.job_id
   FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
  WHERE ${ORPHAN_DELETABLE_SQL}
- ORDER BY julianday(j.ended_at) ASC, s.id ASC LIMIT ?1`;
+ ORDER BY COALESCE(${ORPHAN_LAST_FAILURE_SQL}, 0) ASC, julianday(j.ended_at) ASC, s.id ASC LIMIT ?1`;
 
-/** The same rule for one stamp, read again just before each batch of its folder. `?1` the stamp. */
-export const ORPHAN_STILL_DELETABLE_SQL = `SELECT 1 AS ok
+/**
+ * The same rule for one stamp, read again just before each turn of its folders, with whether its records prefix is
+ * kept. No row: the stamp is not the sweep's now. `?1` the stamp.
+ */
+export const ORPHAN_STILL_DELETABLE_SQL = `SELECT ${ORPHAN_KEEPS_RECORDS_SQL} AS keep_records
   FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
  WHERE s.id = ?1 AND ${ORPHAN_DELETABLE_SQL}`;
 
@@ -3998,12 +4060,20 @@ export const ORPHAN_MARK_SWEPT_SQL = `UPDATE compute_pipeline_stamps SET product
   WHERE s.id = ?1 AND ${ORPHAN_DELETABLE_SQL})`;
 
 /**
- * What the sweep says after its work: `waiting`, the decided folders not yet swept that no row names (of any age,
- * leased or being cleaned included); `undecided`, the finished products ended `ORPHAN_DAYS` ago that no sync has
- * decided (no row of the job, no skip, and the job and its stamp did not fail), which are never deleted.
+ * What the sweep says after its work, over the stamps signed direct and not swept:
+ *  - `waiting`: the whole backlog, every folder whose fate was decided that no copying or stored row names, of any
+ *    age. It holds, besides what is simply waiting for its 7 days: a folder left by the pass's caps (its delete
+ *    budget, its working budget, `ORPHAN_FOLDERS_PER_PASS`, `ORPHAN_BATCHES_PER_FOLDER`); one whose request timed
+ *    out or whose turn threw; one held by a relocation lease or by a row `cleanRow` still cleans; one the contract
+ *    cannot name (`orphan_unnamed`, logged each pass); and one whose job's `ended_at` cannot be read (never swept).
+ *  - `overdue`: those of the backlog whose job ended `ORPHAN_DAYS` ago or more, which a pass has not finished.
+ *  - `undecided`: the finished products ended `ORPHAN_DAYS` ago that no sync has decided (no row of the job, no skip,
+ *    and the job and its stamp did not fail), which are never deleted.
  */
 export const ORPHAN_COUNTS_SQL = `SELECT
     COALESCE(SUM(CASE WHEN ${ORPHAN_DECIDED_SQL} AND NOT ${ORPHAN_NAMED_SQL} THEN 1 ELSE 0 END), 0) AS waiting,
+    COALESCE(SUM(CASE WHEN ${ORPHAN_DECIDED_SQL} AND NOT ${ORPHAN_NAMED_SQL} AND ${ORPHAN_ENDED_SQL}
+      THEN 1 ELSE 0 END), 0) AS overdue,
     COALESCE(SUM(CASE WHEN NOT ${ORPHAN_DECIDED_SQL} AND ${ORPHAN_ENDED_SQL}
       AND NOT EXISTS (SELECT 1 FROM compute_derivatives r WHERE ${ORPHAN_ROWS_OF_SQL}) THEN 1 ELSE 0 END), 0)
       AS undecided
@@ -4021,6 +4091,17 @@ interface OrphanStamp {
   job_id: string;
 }
 
+/** One folder of a stamp: its public prefix and its records prefix. */
+interface OrphanFolder {
+  public: string;
+  records: string;
+}
+
+/** A stamp whose folder cannot be named, or whose declaration names a folder that is not its job's. */
+class OrphanUnnamedError extends Error {
+  override name = "OrphanUnnamedError";
+}
+
 /** Whether a throw is a request abandoned at its bound (`derivativeRequestSignal`). */
 const timedOut = (err: unknown): boolean => {
   const name = (err as { name?: unknown } | null)?.name;
@@ -4028,11 +4109,48 @@ const timedOut = (err: unknown): boolean => {
 };
 
 /**
+ * The folders a stamp's sweep deletes (review round 1, finding 1): the folder its job's `declared.json` names (where
+ * the outputs route signed its addresses, from the claim's columns), after checking it is a derivative folder of the
+ * stamp's dataset whose name ends in the stamp's job id; and the folder the stamp's own columns name when that is
+ * another (a stamp whose `recipe_version` its success rewrote). With no declaration (a results bucket that no longer
+ * holds it), the stamp's folder alone. A folder that cannot be named this way throws `OrphanUnnamedError`; a
+ * declaration that cannot be read throws.
+ */
+async function orphanTargets(stores: Stores, stamp: OrphanStamp): Promise<OrphanFolder[]> {
+  const declared = await readJobProduct(stores.env, stamp.job_id);
+  const folders: OrphanFolder[] = [];
+  if (declared !== null) {
+    const folder = declared.product_location.slice(
+      `${stamp.dataset_id}/${DERIVATIVE_PUBLIC_PREFIX}/`.length,
+      -1,
+    );
+    if (
+      !declared.product_location.startsWith(`${stamp.dataset_id}/${DERIVATIVE_PUBLIC_PREFIX}/`) ||
+      !folder.endsWith(`_${stamp.job_id}`) ||
+      folder.includes("/")
+    ) {
+      throw new OrphanUnnamedError("the declared folder is not the stamp's job's");
+    }
+    folders.push({ public: declared.product_location, records: declared.product_records });
+  }
+  const own: LocatedDerivative = { ...stamp, location: null };
+  let derived: OrphanFolder | null = null;
+  try {
+    derived = { public: derivativePublicPrefixOf(own), records: derivativeRecordsPrefixOf(own) };
+  } catch {
+    if (declared === null) throw new OrphanUnnamedError("the stamp names no folder");
+  }
+  if (derived !== null && !folders.some((f) => f.public === derived.public)) folders.push(derived);
+  return folders;
+}
+
+/**
  * Sweep the folders of direct products that never became a stored derivative (card D4; ADR 0175 decision 6), within
- * the pass's delete budget and `ORPHAN_SWEEP_BUDGET_MS`, at most `ORPHAN_FOLDERS_PER_PASS` folders; then count what
- * waits and what is undecided, and warn once when anything is undecided. A folder whose request times out, or whose
- * batch throws, is left for the next pass (a throw that is not a timeout is also `errored`). With the public store not
- * configured nothing is deleted and the counts are still made.
+ * the pass's delete budget and `ORPHAN_SWEEP_BUDGET_MS`, at most `ORPHAN_FOLDERS_PER_PASS` stamps; then count what
+ * waits, what is overdue and what is undecided, and warn once when anything is undecided. A stamp whose request times
+ * out, whose turn throws, or whose folder cannot be named is left for the next pass and recorded
+ * (`ORPHAN_FAILED_AUDIT_ACTION`), so the next pass takes it after the others; a throw that is not a timeout is also
+ * `errored`. With the public store not configured nothing is deleted and the counts are still made.
  */
 async function sweepOrphans(
   stores: Stores,
@@ -4048,24 +4166,43 @@ async function sweepOrphans(
     for (const stamp of stamps) {
       if (budget.left < 1 || orphanSweepNow() > deadline) break;
       try {
-        if (await sweepFolder(stores, db, stamp, budget, deadline, counts))
+        if (await sweepStamp(stores, db, stamp, budget, deadline, counts)) {
           counts.orphans_deleted++;
-      } catch (err) {
-        if (timedOut(err)) {
-          console.warn(
-            `[compute-derivatives] orphan_sweep_timeout stamp=${stamp.id} error=${errorName(err)}`,
-          );
-        } else {
-          console.error(
-            `[compute-derivatives] orphan_sweep_failed stamp=${stamp.id} error=${errorName(err)}`,
-          );
-          counts.errored++;
         }
+      } catch (err) {
+        let word = "orphan_sweep_failed";
+        if (err instanceof OrphanUnnamedError) {
+          word = "orphan_unnamed";
+          counts.errored++;
+          console.error(`[compute-derivatives] ${word} stamp=${stamp.id}`);
+        } else if (timedOut(err)) {
+          word = "orphan_sweep_timeout";
+          console.warn(`[compute-derivatives] ${word} stamp=${stamp.id} error=${errorName(err)}`);
+        } else {
+          counts.errored++;
+          console.error(`[compute-derivatives] ${word} stamp=${stamp.id} error=${errorName(err)}`);
+        }
+        await auditLogStatement(db, {
+          userId: null,
+          action: ORPHAN_FAILED_AUDIT_ACTION,
+          resourceType: "compute_pipeline_stamp",
+          resourceId: String(stamp.id),
+          details: JSON.stringify({ word }),
+        })
+          .run()
+          .catch((e) =>
+            console.error(
+              `[compute-derivatives] orphan_failure_unrecorded stamp=${stamp.id} error=${errorName(e)}`,
+            ),
+          );
       }
     }
   }
-  const tally = await db.prepare(ORPHAN_COUNTS_SQL).first<{ waiting: number; undecided: number }>();
+  const tally = await db
+    .prepare(ORPHAN_COUNTS_SQL)
+    .first<{ waiting: number; overdue: number; undecided: number }>();
   counts.orphans_waiting = tally?.waiting ?? 0;
+  counts.orphans_overdue = tally?.overdue ?? 0;
   counts.orphans_undecided = tally?.undecided ?? 0;
   if (counts.orphans_undecided > 0) {
     console.warn(`[compute-derivatives] orphans_undecided count=${counts.orphans_undecided}`);
@@ -4073,12 +4210,13 @@ async function sweepOrphans(
 }
 
 /**
- * One folder's turns, at most `ORPHAN_BATCHES_PER_FOLDER`: each re-reads the rule (no copying or stored row of the
- * job, no live lease), then deletes one batch from the budget (every version and delete marker of the public folder
- * by version id first, then the records prefix's objects). A turn that deletes nothing has found both listings empty,
- * and the stamp is marked swept. Says whether it was marked; a throw is the caller's.
+ * One stamp's folders (`orphanTargets`), each in at most `ORPHAN_BATCHES_PER_FOLDER` turns: each turn re-reads the
+ * rule (no copying or stored row of the job, no live lease) and whether the records prefix is kept, then deletes one
+ * batch from the budget (every version and delete marker of the public folder by version id first, then, unless it
+ * is kept, the records prefix's objects). A turn that deletes nothing has found its listings empty, and the folder is
+ * done; once every folder is done the stamp is marked swept. Says whether it was marked; a throw is the caller's.
  */
-async function sweepFolder(
+async function sweepStamp(
   stores: Stores,
   db: D1Database,
   stamp: OrphanStamp,
@@ -4086,28 +4224,28 @@ async function sweepFolder(
   deadline: number,
   counts: DerivativeSyncCounts,
 ): Promise<boolean> {
-  const folder: LocatedDerivative = {
-    dataset_id: stamp.dataset_id,
-    version: stamp.version,
-    recipe: stamp.recipe,
-    recipe_version: stamp.recipe_version,
-    input: stamp.input,
-    job_id: stamp.job_id,
-    location: null,
-  };
-  // A folder the contract cannot name was never signed (the outputs route signs only a named one), so nothing of it
-  // can stand; it is said, and left unmarked for an administrator.
-  derivativePublicPrefixOf(folder);
-  for (let turn = 0; turn < ORPHAN_BATCHES_PER_FOLDER; turn++) {
-    if (budget.left < 1 || orphanSweepNow() > deadline) return false;
-    const still = await db.prepare(ORPHAN_STILL_DELETABLE_SQL).bind(stamp.id).first();
-    if (still === null) return false;
-    const batch = await deleteDirectSome(stores, folder, budget, true);
-    counts.deleted += batch.deleted;
-    if (batch.deleted > 0) continue;
-    if (!batch.done) return false;
-    const marked = await db.prepare(ORPHAN_MARK_SWEPT_SQL).bind(stamp.id).run();
-    return (marked.meta?.changes ?? 0) > 0;
+  for (const folder of await orphanTargets(stores, stamp)) {
+    let done = false;
+    for (let turn = 0; turn < ORPHAN_BATCHES_PER_FOLDER && !done; turn++) {
+      if (budget.left < 1 || orphanSweepNow() > deadline) return false;
+      const still = await db
+        .prepare(ORPHAN_STILL_DELETABLE_SQL)
+        .bind(stamp.id)
+        .first<{ keep_records: number }>();
+      if (still === null) return false;
+      const batch = await deleteFolderSome(
+        stores,
+        folder.public,
+        still.keep_records === 1 ? null : folder.records,
+        budget,
+      );
+      counts.deleted += batch.deleted;
+      if (batch.deleted > 0) continue;
+      if (!batch.done) return false;
+      done = true;
+    }
+    if (!done) return false;
   }
-  return false;
+  const marked = await db.prepare(ORPHAN_MARK_SWEPT_SQL).bind(stamp.id).run();
+  return (marked.meta?.changes ?? 0) > 0;
 }

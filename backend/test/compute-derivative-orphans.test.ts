@@ -26,10 +26,19 @@ import { COMPUTE_JOB_TOKEN_HEADER } from "../../shared/contract/compute-launch";
 import { RUNNER_LEASE_HEADER } from "../../shared/contract/compute-runner";
 import { inputDigestV2 } from "../../shared/contract/derivatives";
 import {
+  D1_QUERIES_PER_INVOCATION,
+  SUBREQUESTS_PER_INVOCATION,
+} from "../src/lib/invocation-budget";
+import {
+  DERIVATIVE_MAX_OBJECTS,
+  DERIVATIVE_ROWS_PER_CLEANUP,
+  DERIVATIVE_STAMPS_PER_CALL,
   DIRECT_KEYING_MARGIN_MINUTES,
   ORPHAN_BATCHES_PER_FOLDER,
   ORPHAN_DAYS,
+  ORPHAN_FAILED_AUDIT_ACTION,
   ORPHAN_FOLDERS_PER_PASS,
+  ORPHAN_FOLDERS_PER_STAMP,
   ORPHAN_LEASE_HEADROOM_SECONDS,
   ORPHAN_STILL_DELETABLE_SQL,
   ORPHAN_SWEEP_BUDGET_MS,
@@ -37,6 +46,7 @@ import {
   derivativeTickWorstCaseD1,
   derivativesLogLine,
   orphanSweepWorstCase,
+  orphanSweepWorstCaseD1,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
   syncDerivatives,
@@ -294,6 +304,8 @@ interface ProductOptions {
   runnerFile?: string;
   /** Recordings of the table: `[path, status, code]`; every store succeeded by default. */
   table?: Array<[string, string, string | null]>;
+  /** More members of the record's `nemar` block (a runner fact, say). */
+  nemar?: Record<string, unknown>;
 }
 
 /** The job's outputs, every path as the launcher declares it (`product/...`), with their bytes. */
@@ -319,6 +331,7 @@ async function productOf(job: Job, o: ProductOptions = {}): Promise<Map<string, 
       stores_content: rows,
       stores_unread: [],
     },
+    ...(o.nemar ?? {}),
   });
   const files = new Map<string, Uint8Array>();
   files.set(WANTED.record, enc(record));
@@ -487,7 +500,13 @@ async function sync(env: Bindings, body: Record<string, unknown> = {}): Promise<
   return { status: res.status, ...json };
 }
 
-const orphans = (r: Counts) => [r.orphans_deleted, r.orphans_waiting, r.orphans_undecided];
+/** The sweep's counts in the answer's order: deleted, waiting, overdue, undecided. */
+const orphans = (r: Counts) => [
+  r.orphans_deleted,
+  r.orphans_waiting,
+  r.orphans_overdue,
+  r.orphans_undecided,
+];
 
 const folderOf = (job: Job) =>
   `nemar-floor_${job.recipeVersion}_v${job.version.replace(/^v/, "")}_zarr_${job.jobId}`;
@@ -575,6 +594,19 @@ async function mismatchedJob(env: Bindings, id?: string): Promise<Job> {
   return job;
 }
 
+/** A checked job with a runner file in the records bucket whose row fails `upload_mismatch`: a flipped file. */
+async function mismatchedCheckedJob(env: Bindings): Promise<Job> {
+  seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+  const flip = (path: string, bytes: Uint8Array) =>
+    path === "outputs/product/sub-01_signal.bin" ? Uint8Array.from(bytes).reverse() : bytes;
+  const { job } = await runJob(env, {
+    recipeVersion: CHECKED_VERSION,
+    runnerFile: JSON.stringify({ host_cores: 8 }),
+    body: flip,
+  });
+  return job;
+}
+
 // --- The cases, in the card's order ------------------------------------------------------------------------------
 
 describe("a decided orphan is swept 7 days after its job ended (card D4)", () => {
@@ -589,7 +621,7 @@ describe("a decided orphan is swept 7 days after its job ended (card D4)", () =>
       "transient_failure",
     ]);
     // Both are decided, neither is 7 days old: both wait.
-    expect(orphans(keyed)).toEqual([0, 2, 0]);
+    expect(orphans(keyed)).toEqual([0, 2, 0, 0]);
     // A retried upload's earlier body and a delete marker under the old folder, as S3 clients leave them.
     await putVersioned(old, "sub-01_qc.json", "{}");
     await putVersioned(old, "stray.json", "{}");
@@ -611,7 +643,7 @@ describe("a decided orphan is swept 7 days after its job ended (card D4)", () =>
     standin.log.length = 0;
 
     const r = await sync(env);
-    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 1, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 1, 0, 0]);
     expect(versionsOf(old)).toEqual([]);
     expect(await keysOf(pub(), publicPrefix(old))).toEqual([]);
     expect(await keysOf(fx.harness.records, recordsPrefix(old))).toEqual([]);
@@ -630,7 +662,7 @@ describe("a decided orphan is swept 7 days after its job ended (card D4)", () =>
     // Swept once: a later pass reads nothing of it again.
     standin.log.length = 0;
     const again = await sync(env);
-    expect(orphans(again)).toEqual([0, 1, 0]);
+    expect(orphans(again)).toEqual([0, 1, 0, 0]);
     expect(standin.log.filter((q) => q.key === null && q.op === "ListObjectVersions")).toEqual([]);
   }, 60_000);
 
@@ -650,7 +682,7 @@ describe("a decided orphan is swept 7 days after its job ended (card D4)", () =>
     await endedDaysAgo(second.job, ORPHAN_DAYS + 1);
 
     const r = await sync(env);
-    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
     expect(versionsOf(second.job)).toEqual([]);
     expect(await sweptAt(second.job)).not.toBeNull();
     expect(await keysOf(pub(), publicPrefix(first.job))).toEqual(keptKeys);
@@ -669,10 +701,10 @@ describe("a decided orphan is swept 7 days after its job ended (card D4)", () =>
       failure: "upload_mismatch",
       copied: 0,
     });
-    expect(orphans(failed)).toEqual([0, 1, 0]);
+    expect(orphans(failed)).toEqual([0, 1, 0, 0]);
     await endedDaysAgo(job, ORPHAN_DAYS + 1);
     const r = await sync(env);
-    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
     expect(versionsOf(job)).toEqual([]);
     expect(await sweptAt(job)).not.toBeNull();
     // The row stays as it was: the sweep marks the stamp, never the row.
@@ -703,7 +735,7 @@ describe("a decided orphan is swept 7 days after its job ended (card D4)", () =>
     await addressesExpired(job);
     await endedDaysAgo(job, ORPHAN_DAYS + 1);
     const r = await sync(env);
-    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
     expect(versionsOf(job)).toEqual([]);
     expect(await sweptAt(job)).not.toBeNull();
   }, 60_000);
@@ -718,7 +750,7 @@ describe("an undecided product is never deleted (card D4)", () => {
     const other = await dataset(env);
     const lines = await logged(async () => {
       const r = await sync(env, { datasets: [other] });
-      expect([r.examined, r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0, 1]);
+      expect([r.examined, r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0, 0, 1]);
     });
     expect(lines.filter((l) => l.includes("orphans_undecided"))).toEqual([
       "[compute-derivatives] orphans_undecided count=1",
@@ -760,7 +792,7 @@ describe("a folder a row names, or a relocation holds, is never touched (card D4
     // A pass keyed to no dataset of theirs, so the copying row is not worked on.
     const other = await dataset(env);
     const r = await sync(env, { datasets: [other] });
-    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0, 0]);
     expect([
       await keysOf(pub(), publicPrefix(copying.job)),
       await keysOf(pub(), publicPrefix(stored.job)),
@@ -797,7 +829,7 @@ describe("a folder a row names, or a relocation holds, is never touched (card D4
 
     // As it is (its stamp signed nothing direct) the folder is no orphan of any job.
     const r = await sync(env);
-    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 0, 0, 0]);
     expect(versionsOf(dispatched)).toEqual(half);
     // And were its stamp read as signed and decided, the stored row still names the folder.
     await sql(
@@ -807,7 +839,7 @@ describe("a folder a row names, or a relocation holds, is never touched (card D4
       dispatched.stampId,
     );
     const named = await sync(env);
-    expect([named.errored, ...orphans(named)]).toEqual([0, 0, 0, 0]);
+    expect([named.errored, ...orphans(named)]).toEqual([0, 0, 0, 0, 0]);
     expect(versionsOf(dispatched)).toEqual(half);
     expect(await keysOf(derivatives(), `d/${row?.key}/`)).not.toEqual([]);
     expect(await sweptAt(dispatched)).toBeNull();
@@ -829,7 +861,7 @@ describe("a folder a row names, or a relocation holds, is never touched (card D4
         at,
       );
       const r = await sync(env);
-      expect([at, r.errored, ...orphans(r)]).toEqual([at, 0, 0, 1, 0]);
+      expect([at, r.errored, ...orphans(r)]).toEqual([at, 0, 0, 1, 1, 0]);
       expect(await keysOf(pub(), publicPrefix(job))).toEqual(files);
       expect(await sweptAt(job)).toBeNull();
     }
@@ -839,7 +871,7 @@ describe("a folder a row names, or a relocation holds, is never touched (card D4
       key,
     );
     const r = await sync(env);
-    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
     expect(versionsOf(job)).toEqual([]);
     expect(await sweptAt(job)).not.toBeNull();
   }, 60_000);
@@ -862,7 +894,7 @@ describe("a row the cleanup selects is the cleanup's (card D4)", () => {
     // still the cleanup's: the sweep neither counts it swept nor marks its stamp.
     expect(versionsOf(job)).toEqual([]);
     expect((await rowOf(job))?.copied).toBeGreaterThan(0);
-    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 1, 0]);
     expect(await sweptAt(job)).toBeNull();
     // A day later the cleanup counts the row down to 0, and the sweep, after it in the same pass, marks the empty
     // folder swept.
@@ -873,8 +905,179 @@ describe("a row the cleanup selects is the cleanup's (card D4)", () => {
     );
     const after = await sync(env);
     expect((await rowOf(job))?.copied).toBe(0);
-    expect(orphans(after)).toEqual([1, 0, 0]);
+    expect(orphans(after)).toEqual([1, 0, 0, 0]);
     expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+});
+
+describe("review round 1 (card D4)", () => {
+  test("a runner_facts_public row's records prefix is kept: the sweep deletes only its public folder and marks the stamp once that is empty (L1; MUTATION: ignore the kept records)", async () => {
+    const env = envOf();
+    seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+    const { job } = await runJob(env, {
+      recipeVersion: CHECKED_VERSION,
+      runnerFile: JSON.stringify({ host_cores: 8 }),
+      nemar: { threads: 4 },
+    });
+    expect((await sync(env)).failed).toBe(1);
+    expect(await rowOf(job)).toMatchObject({ state: "failed", failure: "runner_facts_public" });
+    // A day later the cleanup is done with it (its count reaches 0), its runner file kept for an administrator.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET ended_at = datetime('now', '-2 days') WHERE stamp_id = ?1",
+      job.stampId,
+    );
+    await sync(env);
+    expect((await rowOf(job))?.copied).toBe(0);
+    const runner = await keysOf(fx.harness.records, recordsPrefix(job));
+    expect(runner).toEqual([`${recordsPrefix(job)}desc-nemarfloor_runner.json`]);
+    // A retried upload lands late in the public folder; 7 days on, the sweep deletes it and keeps the records.
+    await putVersioned(job, "late.json", "{}");
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await keysOf(fx.harness.records, recordsPrefix(job))).toEqual(runner);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+
+  test("a stamp whose recipe_version its success rewrote after the folder was signed: the declared folder is swept, not only the stamp's (finding 1; MUTATION: sweep the stamp's folder alone)", async () => {
+    const env = envOf();
+    const { job } = await runJob(env);
+    const signed = publicPrefix(job);
+    expect(await keysOf(pub(), signed)).not.toEqual([]);
+    // What SUCCEED_STAMP_SQL writes when the record names another version than the claim's.
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET recipe_version = '1.0.0-b6' WHERE id = ?1",
+      job.stampId,
+    );
+    const decided = await sync(env);
+    const row = await rowOf(job);
+    // Decided either way: a row failed (its folder is not the declared one) or a skip.
+    expect(row?.state === "failed" || (await skipOf(job)) !== null).toBe(true);
+    expect(decided.stored).toBe(0);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const r = await sync(env);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 1, 0, 0, 0]);
+    expect(standin.versionsOf(PUBLIC_BUCKET, signed)).toEqual([]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+
+  for (const variant of ["a relocation lease", "a copying row"] as const) {
+    test(`the rule is read again before every turn: ${variant} between the public folder's turn and the records' stops the sweep (finding 2; MUTATION: drop the per-turn re-check)`, async () => {
+      const env = envOf();
+      const job = await mismatchedCheckedJob(env);
+      await sync(env);
+      const row = await rowOf(job);
+      expect(row).toMatchObject({ state: "failed", failure: "upload_mismatch", copied: 0 });
+      await endedDaysAgo(job, ORPHAN_DAYS + 1);
+      const runner = await keysOf(fx.harness.records, recordsPrefix(job));
+      expect(runner).toHaveLength(1);
+      let rechecks = 0;
+      const raw = env.DB;
+      const DB = wrapD1(raw, async (statement) => {
+        if (statement !== ORPHAN_STILL_DELETABLE_SQL || ++rechecks !== 2) return;
+        await raw
+          .prepare(
+            variant === "a relocation lease"
+              ? "UPDATE compute_derivatives SET relocating_until = datetime('now', '+60 seconds') WHERE key = ?1"
+              : "UPDATE compute_derivatives SET state = 'copying', failure = NULL, ended_at = NULL WHERE key = ?1",
+          )
+          .bind(row?.key)
+          .run();
+      });
+      const r = await sync({ ...env, DB });
+      expect(rechecks).toBe(2);
+      // Turn 1 deleted the public folder; turn 2 found the folder held and stopped before the records.
+      expect(versionsOf(job)).toEqual([]);
+      expect(await keysOf(fx.harness.records, recordsPrefix(job))).toEqual(runner);
+      expect(await sweptAt(job)).toBeNull();
+      expect([r.errored, r.orphans_deleted]).toEqual([0, 0]);
+      if (variant === "a relocation lease") expect(r.orphans_waiting).toBe(1);
+    }, 60_000);
+  }
+
+  test("a stamp that fails on every pass does not starve the others: a failed stamp goes behind them at the next pass (finding 5; MUTATION: drop the failure ordering)", async () => {
+    const env = envOf();
+    const good = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(good, ORPHAN_DAYS + 1);
+    // Ten older decided stamps signed direct whose folder the contract cannot name (a version with two `v`s) and
+    // whose job declared nothing readable, written with SQL the tables accept.
+    for (let n = 1; n <= ORPHAN_FOLDERS_PER_PASS; n++) {
+      const jobId = `job_${String(n).padStart(24, "f")}`;
+      await sql(
+        env,
+        `INSERT INTO compute_jobs (id, account_id, source, kind, app_id, app_version, spec_digest, partition,
+                                   pool, nodes, cores_per_node, minutes, state, failure_code, held_milli, ended_at)
+         VALUES (?1, 1, 'pipeline', 'batch', 'nemar-launch', '1.0.0', ?2, 'shared', 'cpu', 1, 4, 60, 'failed',
+                 'container_failed', 0, datetime('now', '-30 days'))`,
+        jobId,
+        "d".repeat(64),
+      );
+      await sql(
+        env,
+        `INSERT INTO compute_pipeline_stamps (dataset_id, version, recipe, recipe_version, engine, attempt, state,
+                                              job_id, input, refusal_code, product_signed_until)
+         VALUES ('nm042999', 'vv1.0.0', 'nemar-floor', '1.0.0-b5', 'eegprep@0.5.0', ?1, 'failed', ?2, 'zarr',
+                 'job_failed', datetime('now', '-30 days'))`,
+        n,
+        jobId,
+      );
+    }
+    let first: Counts = { status: 0 };
+    const lines = await logged(async () => {
+      first = await sync(env);
+    });
+    expect(
+      lines.filter((l) => /^\[compute-derivatives\] orphan_unnamed stamp=\d+$/.test(l)),
+    ).toHaveLength(ORPHAN_FOLDERS_PER_PASS);
+    expect([first.errored, first.orphans_deleted]).toEqual([ORPHAN_FOLDERS_PER_PASS, 0]);
+    expect(await sweptAt(good)).toBeNull();
+    const audits = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?1")
+      .bind(ORPHAN_FAILED_AUDIT_ACTION)
+      .first<{ n: number }>();
+    expect(audits?.n).toBe(ORPHAN_FOLDERS_PER_PASS);
+    const next = await sync(env);
+    expect(next.orphans_deleted).toBe(1);
+    expect(versionsOf(good)).toEqual([]);
+    expect(await sweptAt(good)).not.toBeNull();
+  }, 60_000);
+
+  test("a version page that is empty but truncated is not an empty folder: nothing is marked (finding 6; MUTATION: read it as empty)", async () => {
+    const env = envOf();
+    const job = await mismatchedJob(env);
+    await sync(env);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    const before = versionsOf(job);
+    expect(before.length).toBeGreaterThan(0);
+    // S3 answers a page with no entry under the prefix and more to come (an HTTP response fixture of that case).
+    const realFetch = globalThis.fetch;
+    let pages = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.method === "GET" && new URL(req.url).searchParams.has("versions")) {
+        pages++;
+        return new Response(
+          '<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>true</IsTruncated></ListVersionsResult>',
+          { status: 200, headers: { "Content-Type": "application/xml" } },
+        );
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    let r: Counts;
+    try {
+      r = await sync(env);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(pages).toBeGreaterThan(0);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 1, 0]);
+    expect(await sweptAt(job)).toBeNull();
+    expect(versionsOf(job)).toEqual(before);
+    const next = await sync(env);
+    expect(next.orphans_deleted).toBe(1);
   }, 60_000);
 });
 
@@ -894,7 +1097,7 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
     });
     const lines = await logged(async () => {
       const r = await sync(env);
-      expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 0]);
+      expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 1, 0]);
     });
     expect(lines.some((l) => l.startsWith("[compute-derivatives] orphan_sweep_timeout "))).toBe(
       true,
@@ -904,7 +1107,7 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
     seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
     expect(DERIVATIVE_REQUEST_TIMEOUT_MS).toBe(60_000);
     const next = await sync(env);
-    expect([next.errored, ...orphans(next)]).toEqual([0, 1, 0, 0]);
+    expect([next.errored, ...orphans(next)]).toEqual([0, 1, 0, 0, 0]);
     expect(versionsOf(job)).toEqual([]);
   }, 60_000);
 
@@ -923,14 +1126,14 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
     });
     standin.log.length = 0;
     const r = await sync({ ...env, DB });
-    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 2, 0]);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 2, 2, 0]);
     expect(standin.log.filter((q) => q.op === "DeleteObjects")).toHaveLength(1);
     expect(versionsOf(a)).toEqual([]);
     expect(await sweptAt(a)).toBeNull();
     expect(versionsOf(b).length).toBeGreaterThan(0);
     seams.NEMAR_ORPHAN_SWEEP_CLOCK = undefined;
     const next = await sync(env);
-    expect(orphans(next)).toEqual([2, 0, 0]);
+    expect(orphans(next)).toEqual([2, 0, 0, 0]);
   }, 90_000);
 
   test("a folder of 2,500 objects with a delete budget of 1,000 takes three passes (MUTATION: mark the stamp before both listings are empty)", async () => {
@@ -959,29 +1162,32 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
     expect(versionsOf(job)).toEqual([]);
   }, 120_000);
 
-  test("the sweep is counted in the worst case of a pass that sweeps, and the tick, which never sweeps, is unchanged", () => {
+  test("the sweep is counted in the worst case of a pass that sweeps, the daily pass at its own bounds fits the invocation, and the tick, which never sweeps, is unchanged (MUTATION: raise a bound)", () => {
     expect(orphanSweepWorstCase(0)).toBe(0);
-    expect(orphanSweepWorstCase(ORPHAN_FOLDERS_PER_PASS)).toBe(172);
-    expect(ORPHAN_BATCHES_PER_FOLDER).toBe(4);
+    expect(orphanSweepWorstCaseD1(0)).toBe(0);
+    expect([ORPHAN_FOLDERS_PER_PASS, ORPHAN_FOLDERS_PER_STAMP, ORPHAN_BATCHES_PER_FOLDER]).toEqual([
+      10, 2, 4,
+    ]);
+    // A stamp: its declaration, two folders of four turns of four requests, and its mark: 34; with the scan and count.
+    expect(orphanSweepWorstCase(ORPHAN_FOLDERS_PER_PASS)).toBe(342);
+    expect(orphanSweepWorstCaseD1(ORPHAN_FOLDERS_PER_PASS)).toBe(92);
     expect(derivativeTickWorstCase()).toBe(283);
-    expect(
-      derivativeTickWorstCase({
-        stamps: 2,
-        rows: 3,
-        objects: 50,
-        orphans: ORPHAN_FOLDERS_PER_PASS,
-      }),
-    ).toBe(283 + 172);
-    expect(
-      derivativeTickWorstCaseD1({
-        stamps: 2,
-        rows: 3,
-        objects: 50,
-        orphans: ORPHAN_FOLDERS_PER_PASS,
-      }) - derivativeTickWorstCaseD1(),
-    ).toBe(2 + ORPHAN_FOLDERS_PER_PASS * (ORPHAN_BATCHES_PER_FOLDER + 1));
-    // At most a third of a scheduled event's 15 minutes of wall time, with the 60-second request tail inside it.
-    expect(ORPHAN_SWEEP_BUDGET_MS + DERIVATIVE_REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(
+    // The daily pass and a manual sync at their own bounds, the largest a manual sync may ask (150 objects), with
+    // the sweep: inside one invocation's allowances (the expiry and cleanRows before them are outside this count).
+    const daily = {
+      stamps: DERIVATIVE_STAMPS_PER_CALL,
+      rows: DERIVATIVE_ROWS_PER_CLEANUP,
+      objects: DERIVATIVE_MAX_OBJECTS,
+      orphans: ORPHAN_FOLDERS_PER_PASS,
+    };
+    expect([daily.stamps, daily.rows, daily.objects]).toEqual([20, 10, 150]);
+    expect(derivativeTickWorstCase(daily)).toBe(1_436);
+    expect(derivativeTickWorstCaseD1(daily)).toBe(516);
+    expect(derivativeTickWorstCase(daily)).toBeLessThanOrEqual(SUBREQUESTS_PER_INVOCATION);
+    expect(derivativeTickWorstCaseD1(daily)).toBeLessThanOrEqual(D1_QUERIES_PER_INVOCATION);
+    // A turn that starts at the end of the budget may still send a listing and a delete, each bounded at 60 s:
+    // the S3 tail fits in a third of a scheduled event's 15 minutes of wall time.
+    expect(ORPHAN_SWEEP_BUDGET_MS + 2 * DERIVATIVE_REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(
       (15 * 60 * 1000) / 3,
     );
   });
@@ -1006,14 +1212,19 @@ describe("when the sweep runs (card D4)", () => {
       COMPUTE_DERIVATIVES_CRON: "1",
     });
     expect(tick).not.toBeNull();
-    expect(orphans(tick as unknown as Counts)).toEqual([0, 0, 0]);
+    expect(orphans(tick as unknown as Counts)).toEqual([0, 0, 0, 0]);
     const unexamined = await runJob(env);
     await endedDaysAgo(unexamined.job, ORPHAN_DAYS + 1);
     const daily = await runComputeDerivativesCron(production);
-    expect(daily).toMatchObject({ examined: 0, orphans_waiting: 1, orphans_undecided: 1 });
+    expect(daily).toMatchObject({
+      examined: 0,
+      orphans_waiting: 1,
+      orphans_overdue: 1,
+      orphans_undecided: 1,
+    });
     // The daily pass's one line says them, counts only.
     expect(derivativesLogLine(daily as NonNullable<typeof daily>, "daily")?.line).toContain(
-      "orphans_deleted=0 orphans_waiting=1 orphans_undecided=1",
+      "orphans_deleted=0 orphans_waiting=1 orphans_overdue=1 orphans_undecided=1",
     );
     expect(standin.log.some((q) => q.op === "DeleteObjects")).toBe(false);
     // The daily pass's options when the switch is absent, `keying: false`, in an environment that reaches the
@@ -1023,6 +1234,7 @@ describe("when the sweep runs (card D4)", () => {
       examined: 0,
       orphans_deleted: 1,
       orphans_waiting: 0,
+      orphans_overdue: 0,
       orphans_undecided: 1,
     });
     expect(versionsOf(decided)).toEqual([]);
