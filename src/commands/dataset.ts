@@ -6062,6 +6062,7 @@ datasetCommand
   .option("-j, --jobs <number>", "Parallel download streams", "4")
   .option("--stimuli", "Include stimuli/ content (skipped by default; can be large)")
   .option("--derivatives", "Include derivatives/ content (skipped by default; can be large)")
+  .option("--all", "Fetch all annexed keys across all commits (including historical versions)")
   .option(
     "--skip-port-check",
     "Skip the porting-in-progress check (use if falsely blocked on an OpenNeuro-sourced dataset)",
@@ -6251,6 +6252,11 @@ Examples:
 
     const paths = files.length > 0 ? files : undefined;
 
+    if (options.all && paths) {
+      console.error(chalk.red("Error: --all cannot be combined with specific file paths"));
+      process.exit(1);
+    }
+
     const filter = chooseGetFilter(paths, {
       stimuli: options.stimuli,
       derivatives: options.derivatives,
@@ -6260,12 +6266,16 @@ Examples:
     // Print skip/summary lines first so the user sees them even when the
     // filtered precount is empty (e.g., a dataset whose only annex content
     // lives under stimuli/).
-    for (const line of filter.summary) {
-      console.log(chalk.dim(`  ${line}`));
+    if (!options.all) {
+      for (const line of filter.summary) {
+        console.log(chalk.dim(`  ${line}`));
+      }
     }
 
     // Pre-count pending files+bytes scoped to the same paths the get will use.
-    const pending = await countPendingDownload(cwd, paths, matchArgs);
+    // `--all` fetches historical keys across all commits, which HEAD-scoped
+    // pre-counting cannot see; skip pre-count and early-return when `--all` is set.
+    const pending = options.all ? null : await countPendingDownload(cwd, paths, matchArgs);
 
     if (pending && pending.fileCount === 0) {
       console.log(chalk.green("All data files already present"));
@@ -6275,9 +6285,11 @@ Examples:
       return;
     }
 
-    const desc = paths
-      ? `Getting ${paths.length} path(s)${pending ? ` (${pending.fileCount} files, ${formatBytesCli(pending.totalBytes)})` : ""}...`
-      : `Getting all data files${pending ? ` (${pending.fileCount} files, ${formatBytesCli(pending.totalBytes)})` : ""}...`;
+    const desc = options.all
+      ? "Getting all annexed keys (including historical commits)..."
+      : paths
+        ? `Getting ${paths.length} path(s)${pending ? ` (${pending.fileCount} files, ${formatBytesCli(pending.totalBytes)})` : ""}...`
+        : `Getting all data files${pending ? ` (${pending.fileCount} files, ${formatBytesCli(pending.totalBytes)})` : ""}...`;
     console.log(chalk.bold(desc));
 
     const tracker = new DownloadProgressTracker(pending?.fileCount ?? 0, pending?.totalBytes ?? 0);
@@ -6292,6 +6304,7 @@ Examples:
       credentials: getS3Creds,
       extraArgs: matchArgs,
       requireComplete: Boolean(options.requireComplete),
+      all: Boolean(options.all),
       noVerify,
       onProgress: (line) => tracker.processLine(line),
     });

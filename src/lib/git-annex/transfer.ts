@@ -348,6 +348,8 @@ export async function getDatasetData(
     onProgress?: DownloadProgressCallback;
     /** Treat any unavailable file as a failure (CLI --require-complete). */
     requireComplete?: boolean;
+    /** Fetch all annexed keys across all commits (`git annex get --all`). */
+    all?: boolean;
     /**
      * Run this invocation with `-c annex.verify=false`: git-annex skips
      * hashing each file against its key on receipt. Passed as a one-off `-c`
@@ -398,8 +400,7 @@ export async function getDatasetData(
       "--json-progress",
       "-J",
       jobs.toString(),
-      ...extraArgs,
-      ...paths,
+      ...(options.all ? ["--all"] : [...extraArgs, ...paths]),
     ];
 
     const proc = spawn({
