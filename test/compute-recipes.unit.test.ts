@@ -258,8 +258,9 @@ const IMAGE_VERSION = JSON.parse(
  * registry and the image agree. Card B6 (plan derivative-store-direct) merges the registry's `1.0.0-b6` before the
  * owner releases the image that carries it, and the fixture is that image's own output, never written by hand: until
  * the release, the image prints each recipe's newest retired version, with that version's map. The owner's release
- * regenerates the fixture from the new image and sets this back to null; the test below fails until both are done
- * together, so the allowance cannot outlive the move.
+ * regenerates the fixture from the new image and sets this back to null, in card B6's PR 2 (the one that adds both
+ * b6 versions to `SEPARATED_RECIPES`) at the latest; the test below fails until both are done together, so the
+ * allowance cannot outlive the move.
  */
 const IMAGE_BEHIND_REGISTRY: Readonly<Record<string, string>> | null = Object.freeze({
   "nemar-floor": "1.0.0-b5",
@@ -1287,5 +1288,18 @@ describe("derivative signals (ADR 0176; card SIG1c)", () => {
         expect([recipe.name, recipe.signals === true]).toEqual([recipe.name, false]);
       }
     }
+  });
+
+  test("nemar-floor 1.0.0-b6 declares signals, and a recipe declares them exactly when its map counts a Zarr-only step (MUTATION: drop the floor's signals)", () => {
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    expect([floor.version, floor.signals]).toEqual(["1.0.0-b6", true]);
+    const zarrOnly: readonly string[] = RECIPE_ZARR_STEPS;
+    for (const recipe of COMPUTE_RECIPES) {
+      const counts = recipe.checkpoints.some((c) => c.steps.some((s) => zarrOnly.includes(s)));
+      expect([recipe.name, recipe.signals === true]).toEqual([recipe.name, counts]);
+    }
+    // the floor's Zarr job adds its stores' int16 level-0 bytes; its archive job adds none
+    expect(recipeSignalBytes(floor, "zarr", THIRTY_GIB)).toBe(30 * GIB);
+    expect(recipeSignalBytes(floor, "bids", THIRTY_GIB)).toBeNull();
   });
 });

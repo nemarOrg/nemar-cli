@@ -180,8 +180,7 @@ export interface ComputeRecipe {
    * The recipe writes derivative signals (ADR 0176: one `.bzx` a recording, on the Zarr input only). A pipeline job
    * of such a recipe on the Zarr input is held to the policy's `resultLimits.maxJobBytes` PLUS the `int16` level-0
    * bytes of its dataset's EEG stores, read from the serving index at dispatch ({@link recipeSignalBytes}).
-   * nemar-floor `1.0.0-b6` declares it before any of its jobs dispatches (card B6); no `1.0.0-b5` entry does. Absent:
-   * no signal.
+   * nemar-floor declares it from `1.0.0-b6` on (card B6); no `1.0.0-b5` entry does. Absent: no signal.
    */
   signals?: boolean;
   /**
@@ -407,9 +406,8 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
  * job's private runner file `desc-{label}_runner.json` and to no other product file, so nemar-ica's plan no longer
  * states its thread count (nemarOrg/nemar-process#182); and `nemar-floor` on the Zarr input writes each recording's
  * cleaned EEG as one `.bzx` in a last step `signal` (ADR 0176, nemarOrg/nemar-process#186), which its map counts at
- * `quality` ({@link RECIPE_ZARR_STEPS}). nemar-ica's map does not change, and each recipe's `1.0.0-b5` map is kept
- * under `retired`. The floor's entry does not declare `signals` yet: its job's signal bound (ADR 0176 decision 11)
- * is declared before any `1.0.0-b6` job dispatches, with the test worlds whose serving indexes size their stores.
+ * `quality` ({@link RECIPE_ZARR_STEPS}), and the floor declares `signals`. nemar-ica's map does not change, and
+ * each recipe's `1.0.0-b5` map is kept under `retired`.
  *
  * THE VERSIONS AND THE ENGINE ARE COPIES. Their authoritative sources are in nemarOrg/nemar-process:
  * each recipe's `RECIPE_VERSION` in `recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py` (a
@@ -471,6 +469,9 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
       { version: "1.0.0-b4", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
       { version: "1.0.0-b5", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
     ]),
+    // From 1.0.0-b6 on its Zarr jobs write derivative signals (ADR 0176), so a Zarr job's bound adds its stores'
+    // int16 level-0 bytes; the archive input writes none.
+    signals: true,
     // Six files per recording (record, channels, bad segments, sample mask, filters, qc) and four for the
     // dataset (table, record, dataQuality, decisions): the policy's 5,000 stops at about 830 recordings, and an
     // auto-dispatched dataset can hold more. 25,000 admits about 4,160.
