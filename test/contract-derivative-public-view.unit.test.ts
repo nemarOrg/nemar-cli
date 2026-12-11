@@ -2,8 +2,9 @@
  * The runner-fact contract of a derivative (plan derivative-store-direct, card D6): the private runner
  * file, the runner facts no other product file may hold and the check that finds them, which recipe
  * versions go direct, and the public description, held over the recipes' real products.
- * `test/fixtures/derivative-public-view/` holds a real nemar-floor 1.0.0-b5 product and the ICA views
- * fixture of nemar-process (its README names both sources).
+ * `test/fixtures/derivative-public-view/` holds a real nemar-floor 1.0.0-b5 product, and the ICA views
+ * fixture of nemar-process at 1.0.0-b5 (runner facts in its records) and at 1.0.0-b6 (runner facts in its runner
+ * file only, card B6); its README names every source.
  *
  * Real code, no mocks: the module is pure, so every test calls it.
  *
@@ -59,6 +60,7 @@ function problemsOf(files: { path: string; bytes: Uint8Array }[]): string[] {
 
 const FLOOR = product("nemar-floor");
 const ICA = product("nemar-ica");
+const ICA_B6 = product("nemar-ica-b6");
 const ENGINE = "/extensions/nemar/engine";
 const ENGINE_FACTS = [
   `${ENGINE}/environment/MKL_NUM_THREADS`,
@@ -213,6 +215,40 @@ describe("runnerFactProblems over the ICA fixture", () => {
       (f) => f.path,
     );
     expect(holding).toEqual(["desc-nemarica_signalJourney.json", ICA_DOCUMENT, ICA_RECORD]);
+  });
+});
+
+describe("runnerFactProblems over the nemar-ica 1.0.0-b6 product, its runner facts separated (card B6)", () => {
+  const RUNNER_FILE = "desc-nemarica_runner.json";
+  const json = (path: string) =>
+    JSON.parse(new TextDecoder().decode(ICA_B6.find((f) => f.path === path)?.bytes));
+
+  test("it is the b5 fixture's product at 1.0.0-b6, plus the job's runner file", () => {
+    expect(ICA_B6.map((f) => f.path)).toEqual([...ICA.map((f) => f.path), RUNNER_FILE].sort());
+    expect(json(ICA_DOCUMENT).recipeVersion).toBe("1.0.0-b6");
+    expect(json(RUNNER_FILE).recipe).toEqual({ id: "nemar-ica", version: "1.0.0-b6" });
+  });
+
+  test("outside its runner file no file holds a runner fact, where the b5 files held them (MUTATION: a runner fact left in _ica.json)", () => {
+    const outside = ICA_B6.filter((f) => !isPrivate(f.path));
+    expect(outside.map((f) => f.path)).not.toContain(RUNNER_FILE);
+    expect(outside).toHaveLength(ICA_B6.length - 1);
+    expect(problemsOf(outside)).toEqual([]);
+    // the same files at b5 held them, so the check is not passing for want of anything to find
+    expect(problemsOf(ICA).length).toBeGreaterThan(0);
+  });
+
+  test("the runner file is the one private file, and it holds the facts the b5 records held (MUTATION: drop gpu_name from RUNNER_FACT_KEYS)", () => {
+    const runner = ICA_B6.filter((f) => isPrivate(f.path));
+    expect(runner.map((f) => f.path)).toEqual([RUNNER_FILE]);
+    const members = new Set(
+      runner
+        .flatMap((f) => runnerFactProblems(f.path, f.bytes))
+        .map((p) => (p.kind === "member" ? p.member : p.kind)),
+    );
+    for (const name of ["gpu_name", "threads", "threadpools", "OMP_NUM_THREADS", "width"]) {
+      expect([name, members.has(name)]).toEqual([name, true]);
+    }
   });
 });
 
