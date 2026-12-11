@@ -32,10 +32,20 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { findRecipe, jobByteBound } from "../../shared/compute-recipes";
+import {
+  COMPUTE_RECIPES,
+  RECIPE_INPUTS,
+  findRecipe,
+  jobByteBound,
+  recipeRunsInput,
+} from "../../shared/compute-recipes";
 import { LAUNCHER_FILES } from "../../shared/contract/compute";
 import { ComputeStatusResponseSchema } from "../../shared/contract/compute-admin";
-import { LaunchSpecSchema, decodeLaunchSpecEnv } from "../../shared/contract/compute-launch";
+import {
+  LaunchSpecSchema,
+  decodeLaunchSpecEnv,
+  launchStagedBytes,
+} from "../../shared/contract/compute-launch";
 import {
   RUNNER_LEASE_HEADER,
   RUNNER_PROTOCOL,
@@ -47,12 +57,13 @@ import { adminRoutes } from "../src/routes/admin";
 import { computeRoutes } from "../src/routes/compute";
 import { computeRunnerRoutes } from "../src/routes/compute-runners";
 import { getJob } from "../src/services/compute-jobs";
-import { UNCOPIED_TERMINAL_SQL } from "../src/services/compute-lifecycle";
+import { LAUNCH_DATASET_LIMITS, UNCOPIED_TERMINAL_SQL } from "../src/services/compute-lifecycle";
 import { RUNNER_TERMINAL_TRANSITION_SQL } from "../src/services/compute-lifecycle";
 import {
   dispatchPipelineJob,
   pipelineDryRun,
   poolOfRecipe,
+  recipeJobSpec,
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
@@ -64,6 +75,7 @@ import {
   claimRunnerJobSql,
   claimRunnerJobs,
   completeRunnerJob,
+  jobDiskBytes,
   jobSignalBytes,
   runnerVersionAtLeast,
   sweepRunnerLeases,
@@ -2868,5 +2880,96 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
       const held = await count("SELECT COUNT(*) AS n FROM compute_jobs WHERE runner_id = ?1", r.id);
       expect([round, held]).toEqual([round, 1]);
     }
+  });
+
+  describe("each job's disk need counts what its launch stages, and the answer states it (card NP4)", () => {
+    test("a Zarr runner job's answer states disk_bytes equal to its bound: 50 GiB for a signal job, 20 GiB for one without; a claim without the disk states none (MUTATION: drop disk_bytes, or add the staged bytes twice)", async () => {
+      const signal = await dispatchSignals(await indexed(thirtyGibIndex()));
+      const plain = await dispatch(env, await indexed(thirtyGibIndex()));
+      await age(signal, "created_at", "-2 minutes");
+      await age(plain, "created_at", "-1 minutes");
+      const r = await runner();
+      const answered = RunnerClaimResponseSchema.parse(
+        (await claim(r, 2, { free_disk_bytes: 100 * GIB })).body,
+      ).jobs;
+      expect(answered.map((j) => [j.id, j.disk_bytes])).toEqual([
+        [signal, 50 * GIB],
+        [plain, 20 * GIB],
+      ]);
+      // Each is the job's bound: a Zarr launch stages nothing on the runner's disk.
+      for (const job of answered) {
+        const text = decodeLaunchSpecEnv(job.launch_spec_env);
+        if (!text.ok) throw new Error("the answer's launch value does not decode");
+        expect(launchStagedBytes(LaunchSpecSchema.parse(JSON.parse(text.text)))).toBe(0);
+      }
+      // A claim that states no disk is answered as before, with no disk need.
+      await dispatch(env, await indexed(thirtyGibIndex()));
+      const before = RunnerClaimResponseSchema.parse((await claim(await runner(), 1)).body).jobs;
+      expect(before).toHaveLength(1);
+      expect(Object.keys(before[0] as object)).not.toContain("disk_bytes");
+    });
+
+    test("the pure computation: a 40 GiB bound and a spec staging a 15 GiB derivative input and a 0-byte serving index need 55 GiB; a bundle and a dataset selection count too (MUTATION: leave out any member)", () => {
+      const none = { datasets: [], limits: { max_total_bytes: 7 * GIB } };
+      // A spec value: the launch schema caps a derivative input at 256 MiB, the arithmetic is the rule.
+      const staged = launchStagedBytes({
+        ...none,
+        derivative_inputs: [{ size: 15 * GIB }],
+        serving_index: { size: 0 },
+      });
+      expect(staged).toBe(15 * GIB);
+      expect(jobDiskBytes(20 * GIB, 20 * GIB, staged)).toBe(55 * GIB);
+      expect(jobDiskBytes(20 * GIB, null, 0)).toBe(20 * GIB);
+      expect(launchStagedBytes({ ...none, bundle: { size: 3 } })).toBe(3);
+      expect(launchStagedBytes({ ...none, serving_index: { size: 5 } })).toBe(5);
+      expect(launchStagedBytes({ ...none, derivative_inputs: [{ size: 1 }, { size: 2 }] })).toBe(3);
+      // A dataset entry states no size: the launch's cap on the selection is the most it stages.
+      expect(launchStagedBytes({ ...none, datasets: [{ id: "nm000001" }] })).toBe(7 * GIB);
+      expect(launchStagedBytes(none)).toBe(0);
+    });
+
+    test("GUARD: no job a runner can claim stages anything, so the claim statement may count each held job's bound alone (fails the day one does: then the statement must count the staged bytes)", () => {
+      // The statement reads `compute_jobs` and the stamps; the staged part lives in the launch specification in
+      // the records bucket. Every input a runner runs, of every recipe, is checked through the dispatch's own
+      // builder: the members `buildLaunch` copies into the launch must stage nothing.
+      let checked = 0;
+      for (const recipe of COMPUTE_RECIPES) {
+        for (const input of RECIPE_INPUTS) {
+          if (!recipeRunsInput(recipe, input, "runner")) continue;
+          const spec = recipeJobSpec(recipe, {
+            datasetId: "nm099996",
+            tag: "v1.0.0",
+            input,
+            image: {
+              ref: `ghcr.io/example/nemar-python@${RUNTIME_IMAGE_DIGEST}`,
+              digest: RUNTIME_IMAGE_DIGEST,
+            },
+            zarrSource: {
+              sourceCommit: COMMIT,
+              tagCommit: COMMIT,
+              equivalence: "exact",
+              deltaPaths: [],
+            },
+            sourceCommit: COMMIT,
+            servingIndex: { staged: true, sha256: "a".repeat(64), size: 1 },
+            env: { ENVIRONMENT: "production" },
+          } as Parameters<typeof recipeJobSpec>[1]);
+          const members = spec as unknown as Record<string, unknown>;
+          const staged = launchStagedBytes({
+            bundle: spec.bundle,
+            serving_index:
+              spec.serving_index !== undefined && "size" in spec.serving_index
+                ? spec.serving_index
+                : undefined,
+            derivative_inputs: members.derivative_inputs as { size: number }[] | undefined,
+            datasets: spec.datasets,
+            limits: { max_total_bytes: LAUNCH_DATASET_LIMITS.maxTotalBytes },
+          });
+          expect([recipe.name, input, staged]).toEqual([recipe.name, input, 0]);
+          checked++;
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+    });
   });
 });

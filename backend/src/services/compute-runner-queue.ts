@@ -27,6 +27,13 @@
  * the runner already holds fit in that figure, as cores and memory are held against the registration. A claim that
  * states none runs {@link CLAIM_RUNNER_JOB_SQL}, the statement it ran before.
  *
+ * A JOB'S DISK NEED (card NP4): `disk_bytes`, its byte bound plus what its launch stages on the runner's disk before
+ * the entry runs ({@link jobDiskBytes}), stated for each job a claim that states its disk is handed. The staged part
+ * is read from the launch specification, which lives in the records bucket and not in `compute_jobs` (its columns are
+ * frozen), so the claim statement cannot read a held job's: it counts each job's byte bound alone. That is the whole
+ * need while a runner job stages nothing, and every runner job today is a Zarr job, which names no bundle, serving
+ * index, derivative input or dataset; a test fails the day one stages bytes, and the statement must then count them.
+ *
  * LEASES. A claim's lease lasts `RUNNER_LEASE_SECONDS` on D1's clock; a heartbeat renews it. An unstarted
  * expired lease RELEASES the claim (the count stays counted: at the third the job fails `runner_lost`
  * `claims_exhausted`). A started job whose lease expires is `unreported`, KEEPING its lease id, so a runner
@@ -55,6 +62,7 @@ import {
   type RecipeInput,
   type ZarrCommitAttestation,
   findRecipe,
+  jobByteBound,
 } from "../../../shared/compute-recipes.js";
 import {
   type ComputeFailureCode,
@@ -346,6 +354,19 @@ export interface ClaimResult {
   jobs: RunnerClaimedJob[];
 }
 
+/**
+ * A job's disk need on the runner (card NP4): its byte bound (`jobByteBound`, the policy's `maxJobBytes` plus its
+ * signal bytes), which its product may fill before it is uploaded, plus `stagedBytes`, what its launch stages there
+ * first (`launchStagedBytes`).
+ */
+export function jobDiskBytes(
+  policyMaxJobBytes: number,
+  signalBytes: number | null,
+  stagedBytes: number,
+): number {
+  return jobByteBound(policyMaxJobBytes, signalBytes) + stagedBytes;
+}
+
 const TERMINAL_FAILED = (
   code: ComputeFailureCode,
   detail: ComputeFailureDetail | null,
@@ -378,6 +399,8 @@ const TERMINAL_FAILED = (
  *
  * `freeDiskBytes`, when the claim states it: a job is handed out only while its byte bound and those of every job the
  * runner holds fit in it ({@link CLAIM_RUNNER_JOB_DISK_SQL}); a policy that cannot be read then hands out nothing.
+ * Each job such a claim is handed states its `disk_bytes` ({@link jobDiskBytes}); a claim without it is answered as
+ * before, with none.
  */
 export async function claimRunnerJobs(
   env: Bindings,
@@ -457,6 +480,15 @@ export async function claimRunnerJobs(
         await endRunnerJob(env, job, { kind: "launch_unbuildable" });
         continue;
       }
+      // Read before the launch's digest is written, so a read that throws leaves no launch recorded.
+      const diskBytes =
+        disk === null
+          ? null
+          : jobDiskBytes(
+              disk.policyMaxJobBytes,
+              await jobSignalBytes(db, job),
+              built.launch.stagedBytes,
+            );
       const wrote = await db
         .prepare(LAUNCH_DIGEST_UNDER_LEASE_SQL)
         .bind(job.id, leaseId, runner.id, built.launch.digest)
@@ -472,6 +504,7 @@ export async function claimRunnerJobs(
         memory_mb: job.memory_mb,
         gpus: job.gpus,
         minutes: job.minutes,
+        ...(diskBytes === null ? {} : { disk_bytes: diskBytes }),
       });
     } catch (err) {
       // A store that threw (the records bucket) after the claim committed: the claim goes back, COUNTED, so
