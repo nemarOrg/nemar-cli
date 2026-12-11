@@ -1598,11 +1598,18 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
       "x-amz-checksum-sha256": createHash("sha256").update(BZX_BYTES).digest("base64"),
     });
 
-    // The store, with a read budget of one byte a pass: each other file takes a pass of its own (test (d')), and the
-    // .bzx (96 bytes, over the budget) is verified in the same pass as another file, so one pass fewer than files.
+    // The store, with a read budget of one byte a pass: each other file takes a pass of its own (test (d')), and a
+    // .bzx (96 bytes, over the budget) never ends a pass nor fills one. The manifest is in path order: one .bzx
+    // starts the first pass and the file after it still fits (it adds nothing to the bytes read), and one ends the
+    // last pass after a file that was hashed (it is not stopped by them): two passes fewer than files.
+    const first = "aa/sub-00_task-rest_desc-nemarfloor_eeg.bzx";
+    const last = "zz/sub-99_task-rest_desc-nemarfloor_eeg.bzx";
     const { job, files } = await runJob(env, {
       launcherVersion: "2.0.0",
-      extra: [[BZX, BZX_BYTES]],
+      extra: [
+        [first, BZX_BYTES],
+        [last, BZX_BYTES],
+      ],
     });
     standin.log.length = 0;
     let passes = 0;
@@ -1614,9 +1621,9 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
       passes++;
       row = await rowOf(env, job.stampId);
     }
-    expect([row?.state, row?.copied, passes]).toEqual(["stored", files.size, files.size - 1]);
+    expect([row?.state, row?.copied, passes]).toEqual(["stored", files.size, files.size - 2]);
     expect(signalOps("GetObject")).toHaveLength(0);
-    expect(signalOps("HeadObject")).toHaveLength(1);
+    expect(signalOps("HeadObject")).toHaveLength(2);
   });
 
   test("a .bzx whose HEAD names no digest fails the row upload_mismatch and is never read back (MUTATION: fall back to hashing it)", async () => {
