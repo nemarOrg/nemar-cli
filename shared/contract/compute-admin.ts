@@ -1668,6 +1668,10 @@ export const DerivativeSyncResponseSchema = z
     orphans_overdue: z.number().optional(),
     /** Finished products ended 7 days ago that no sync has decided, never deleted (card D4). */
     orphans_undecided: z.number().optional(),
+    /** Deleted datasets that still owe a purge of their derivatives after this pass (card D8); absent from an older Worker. */
+    datasets_purging: z.number().optional(),
+    /** Object versions, delete markers and records objects of deleted datasets purged this pass (card D8). */
+    objects_purged: z.number().optional(),
   })
   .passthrough();
 

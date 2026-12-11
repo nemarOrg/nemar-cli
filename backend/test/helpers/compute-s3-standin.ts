@@ -28,7 +28,9 @@
  *    verified when the current version was uploaded with that header, and nothing when it was uploaded without;
  *  - a bucket named in `versioned` keeps object versions: a PUT over an object keeps the old body as a noncurrent
  *    version, a plain DELETE writes a delete marker, `ListObjectVersions` (`GET /?versions`) names every version
- *    and delete marker under a prefix (newest first per key), and `DeleteObjects` (`POST /?delete`) by version id
+ *    and delete marker under a prefix (newest first per key; with `delimiter`, the folders below the prefix as
+ *    `CommonPrefixes`, each counted once; from `key-marker`, with `NextKeyMarker` on a truncated page, as S3 pages it;
+ *    card D8), and `DeleteObjects` (`POST /?delete`) by version id
  *    removes exactly that version or marker, the newest that remains becoming current. An object written straight
  *    into the Miniflare bucket, never through this server, is version `null`, as an object from before S3
  *    versioning is. The versions live in this server's memory beside the bucket, which holds the current bodies;
@@ -563,17 +565,51 @@ export function startComputeS3Standin(options: StandinOptions): ComputeS3Standin
     if (isVersionList) {
       const prefix = url.searchParams.get("prefix") ?? "";
       const max = Math.min(Number(url.searchParams.get("max-keys") ?? 1000) || 1000, 1000);
-      const all = await listVersions(bucketName, bucket, prefix);
-      const page = all.slice(0, max);
+      const delimiter = url.searchParams.get("delimiter") ?? "";
+      const marker = url.searchParams.get("key-marker") ?? "";
+      // In key order, as S3 lists: a version or marker, or, with a delimiter, the folder that rolls up every key
+      // with the delimiter after the prefix (counted once toward `max-keys`). A key marker skips every key up to it,
+      // and every key of the folder it names.
+      type Entry = { folder: string } | { version: StandinVersion };
+      const entries: Entry[] = [];
+      for (const v of await listVersions(bucketName, bucket, prefix)) {
+        if (
+          marker !== "" &&
+          (v.key <= marker ||
+            (delimiter !== "" && marker.endsWith(delimiter) && v.key.startsWith(marker)))
+        )
+          continue;
+        const at = delimiter === "" ? -1 : v.key.indexOf(delimiter, prefix.length);
+        if (at < 0) {
+          entries.push({ version: v });
+          continue;
+        }
+        const folder = v.key.slice(0, at + delimiter.length);
+        const last = entries[entries.length - 1];
+        if (last === undefined || !("folder" in last) || last.folder !== folder)
+          entries.push({ folder });
+      }
+      const page = entries.slice(0, max);
+      const truncated = entries.length > max;
+      const tail = page[page.length - 1];
+      const nextKeyMarker =
+        !truncated || tail === undefined ? "" : "folder" in tail ? tail.folder : tail.version.key;
       const body = page
-        .map((v) =>
+        .filter((e): e is { version: StandinVersion } => "version" in e)
+        .map(({ version: v }) =>
           v.deleteMarker
             ? `<DeleteMarker><Key>${escapeXml(v.key)}</Key><VersionId>${v.versionId}</VersionId><IsLatest>${v.isLatest}</IsLatest></DeleteMarker>`
             : `<Version><Key>${escapeXml(v.key)}</Key><VersionId>${v.versionId}</VersionId><IsLatest>${v.isLatest}</IsLatest><Size>${v.size}</Size></Version>`,
         )
         .join("");
+      const folders = page
+        .filter((e): e is { folder: string } => "folder" in e)
+        .map((e) => `<CommonPrefixes><Prefix>${escapeXml(e.folder)}</Prefix></CommonPrefixes>`)
+        .join("");
       return xml(
-        `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><Name>${escapeXml(bucketName)}</Name><Prefix>${escapeXml(prefix)}</Prefix><MaxKeys>${max}</MaxKeys><IsTruncated>${all.length > max}</IsTruncated>${body}</ListVersionsResult>`,
+        `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><Name>${escapeXml(bucketName)}</Name><Prefix>${escapeXml(prefix)}</Prefix><MaxKeys>${max}</MaxKeys><IsTruncated>${truncated}</IsTruncated>${
+          nextKeyMarker === "" ? "" : `<NextKeyMarker>${escapeXml(nextKeyMarker)}</NextKeyMarker>`
+        }${body}${folders}</ListVersionsResult>`,
         200,
       );
     }

@@ -8,6 +8,7 @@
 
 import { SYSTEM_USER_ID } from "../lib/constants.js";
 import type { Bindings } from "../types/bindings.js";
+import { PURGE_OWE_SQL, PURGE_PREFLIGHT_SQL } from "./compute-derivatives.js";
 import { type LocatedDerivative, derivativePublicPrefixOf } from "./compute-product-location.js";
 import { isDevOwnedDatasetId, isValidDatasetId } from "./datasetId.js";
 import { isNonProductionEnv } from "./environment.js";
@@ -52,10 +53,13 @@ export interface DeletionResult {
  * Delete a dataset and all associated resources.
  *
  * Steps:
+ * 0. The pre-flight of the derivative purge's record (card D8): a write that cannot be made refuses the deletion
+ *    before anything is deleted
  * 1. Delete GitHub repository (idempotent, continues on 404)
  * 2. Delete S3 objects (unless skipS3 is set)
  * 3. Delete D1 records (dataset_versions, publication_requests,
- *    dataset_collaborators, datasets) in a single atomic batch
+ *    dataset_collaborators, datasets) in a single atomic batch, which also
+ *    records the derivative purge the dataset owes, before it deletes the stamps
  */
 /**
  * Thrown when a non-production worker attempts to cascade-delete a dataset
@@ -69,20 +73,17 @@ export class ProdRepoFenceError extends Error {
   }
 }
 
-/** A dataset's `published` derivatives, where their files are: what a deletion never touches. */
+/** The read of a dataset's `published` derivatives (`?1`), where their files are: what a deletion never touches. */
+export const PUBLISHED_DERIVATIVES_SQL = `SELECT dataset_id, version, recipe, recipe_version, input, job_id, location
+           FROM compute_derivatives WHERE dataset_id = ?1 AND retention = 'published'`;
+
+/** A dataset's `published` derivatives (`PUBLISHED_DERIVATIVES_SQL`). */
 async function publishedDerivatives(
   db: D1Database,
   datasetId: string,
 ): Promise<LocatedDerivative[]> {
-  return (
-    await db
-      .prepare(
-        `SELECT dataset_id, version, recipe, recipe_version, input, job_id, location
-           FROM compute_derivatives WHERE dataset_id = ?1 AND retention = 'published'`,
-      )
-      .bind(datasetId)
-      .all<LocatedDerivative>()
-  ).results;
+  return (await db.prepare(PUBLISHED_DERIVATIVES_SQL).bind(datasetId).all<LocatedDerivative>())
+    .results;
 }
 
 /** The public folders of the rows stored direct among them, which `deleteDatasetObjects` must spare. */
@@ -156,6 +157,19 @@ export async function deleteDatasetCascade(
     );
   }
 
+  // Step 0: the pre-flight of the derivative purge (plan derivative-store-direct, card D8; ADR 0175 decision 8). The
+  // record that the dataset owes a purge is written in step 3's batch, where it is exact (see there); this writes an
+  // audit row and deletes it in one batch, so nothing stands, and a deletion whose D1 cannot take that write is
+  // refused BEFORE the repository and the objects are deleted, not after.
+  try {
+    await db.batch(PURGE_PREFLIGHT_SQL.map((sql) => db.prepare(sql).bind(datasetId)));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Refusing to delete "${datasetId}": the purge of its derivatives could not be recorded, so nothing was deleted (${msg})`,
+    );
+  }
+
   const warnings: string[] = [];
   const steps: DeletionSteps = {
     github: { success: false },
@@ -182,6 +196,9 @@ export async function deleteDatasetCascade(
     // A `published` derivative is never deleted by code (ADR 0123 decision 5; ADR 0175 decision 8): the folders
     // of the dataset's published rows stored direct are spared, and while any published row remains the
     // dataset's carve-out is kept (card D2 decision 10). A read that fails spares everything under the prefix.
+    // Every other current object under `{id}/nemar-derivatives/`, in a derivative folder or not, is plain-deleted
+    // here, so it is unreadable at once; its versions and the delete markers this leaves are the purge's that step
+    // 3 records, by version id (card D8; ADR 0175, amendment of 2026-12-11).
     let published: LocatedDerivative[] | null = null;
     try {
       published = await publishedDerivatives(db, datasetId);
@@ -279,6 +296,17 @@ export async function deleteDatasetCascade(
         .bind(datasetId),
       db.prepare("DELETE FROM upstream_repull_dispatches WHERE dataset_id = ?").bind(datasetId),
       db.prepare("DELETE FROM upstream_repulls WHERE dataset_id = ?").bind(datasetId),
+      // The derivative purge the dataset owes (card D8; ADR 0175 decision 8 and its amendment), written BEFORE the
+      // stamps are deleted below: they are the only other record of a direct product's folder and of the addresses
+      // its job was handed. In this atomic batch it reads the stamps as they stand when they go, so an address
+      // raised, or a stamp signed, while steps 1 and 2 ran is in it, and nothing can be signed after; and a batch
+      // that fails writes no record. The store's daily pass then deletes every version and delete marker under
+      // `{id}/nemar-derivatives/` and every object under `derivative-records/{id}/`, except the public folder and
+      // the records folder of each `published` row. A dataset with no signed stamp and no derivative row has
+      // nothing there, and nothing is written for it.
+      db
+        .prepare(PURGE_OWE_SQL)
+        .bind(datasetId),
       // NEMAR's own pipeline stamps (migration 0117) have no foreign key and go with the dataset. The
       // JOB rows and the ledger of the runs stay, by design (design section 9): they are the record of
       // what was spent, and carry no dataset-level data. The live progress (migration 0156, ADR 0134) goes

@@ -74,6 +74,13 @@
  *    records prefix of a direct job whose fate was decided and that ended `ORPHAN_DAYS` ago, unless a copying or
  *    stored row of that job names the folder or a relocation lease on it is live (`sweepOrphans`); a finished
  *    product that no sync has examined is never deleted, only counted (`orphans_undecided`) and warned about.
+ *  - A DELETED DATASET'S DERIVATIVES ARE PURGED, EVERY VERSION (card D8; ADR 0175 decision 8 and its amendment). A
+ *    dataset's deletion records that the dataset owes a purge (`PURGE_OWE_SQL`, an audit row) in the D1 batch that
+ *    removes its stamps. The daily pass and a manual sync (never the storing tick) then delete, in bounded passes,
+ *    every version and delete marker under `{id}/nemar-derivatives/` by version id, of every key in a folder or not,
+ *    and every object under `derivative-records/{id}/`, except the public folder and the records folder of each
+ *    `published` row; the record is cleared once both are empty (`purgeDeletedDatasets`). A dataset whose id a
+ *    dataset row holds again is never purged.
  *  - NOTHING HERE TOUCHES A DOI, GITHUB OR MAIL. A log line carries ids and fixed words, never a path.
  */
 
@@ -114,6 +121,7 @@ import {
 import {
   CANARY_DAYS,
   DERIVATIVE_PUBLIC_PREFIX,
+  DERIVATIVE_RECORDS_PREFIX,
   DerivativeContractError,
   type DerivativeKeyFields,
   type RetentionClass,
@@ -184,13 +192,18 @@ import {
   objectKeyProblem,
 } from "./compute-s3.js";
 import { readDoc, readRecordedSpec } from "./compute-verify.js";
+import { isValidDatasetId } from "./datasetId.js";
 import { isExactProduction } from "./repull-switches.js";
 import {
   createS3Client,
+  deleteDatasetDerivativeVersions,
   deleteDerivativeVersions,
   derivativeKeyProblem,
+  derivativePageKeys,
   derivativeRequestSignal,
   getBucketPolicy,
+  listDatasetDerivativeVersions,
+  listDerivativeFolders,
   listDerivativeVersions,
   putDerivativeObject,
 } from "./s3.js";
@@ -286,14 +299,17 @@ export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
  *     another public file its checksum HEAD, its read and the count, 3; a records file, the runner file, its
  *     head, one ranged read and the count, 3);
  *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 5 each;
- *   with `orphans`, the orphan sweep of a pass with retention over that many stamps (`orphanWorstCase`).
+ *   with `orphans`, the orphan sweep of a pass with retention over that many stamps (`orphanWorstCase`, card D4);
+ *   with `purges`, the purge of a pass with retention over that many deleted datasets (`purgeWorstCase`, card D8).
+ *   The storing tick names neither: it never sweeps and never purges.
  * The daily pass and a manual sync are counted with these at their own bounds (`DERIVATIVE_STAMPS_PER_CALL`,
- * `DERIVATIVE_ROWS_PER_CLEANUP`, `DERIVATIVE_MAX_OBJECTS` and `ORPHAN_FOLDERS_PER_PASS`), which a test pins against
+ * `DERIVATIVE_ROWS_PER_CLEANUP`, `DERIVATIVE_MAX_OBJECTS`, `ORPHAN_FOLDERS_PER_PASS` and `PURGE_DATASETS_PER_PASS`),
+ * which a test pins against
  * the invocation's allowances; the retention steps before them (the expiry, `cleanRows`, the restore-waiting count
  * and the checkpoint-map fill) are outside this count.
  */
 export function derivativeTickWorstCase(
-  bounds: { stamps: number; rows: number; objects: number; orphans?: number } = {
+  bounds: { stamps: number; rows: number; objects: number; orphans?: number; purges?: number } = {
     stamps: DERIVATIVE_TICK_STAMPS,
     rows: DERIVATIVE_TICK_ROWS,
     objects: DERIVATIVE_TICK_MAX_OBJECTS,
@@ -301,6 +317,7 @@ export function derivativeTickWorstCase(
 ): number {
   return (
     4 +
+    purgeWorstCase(bounds.purges ?? 0) +
     12 * bounds.stamps +
     10 * bounds.rows +
     4 * bounds.objects +
@@ -330,13 +347,31 @@ export function orphanWorstCaseD1(stamps: number): number {
 }
 
 /**
+ * The subrequests of the purge (card D8) over `datasets` deleted datasets, which a pass with retention adds: the
+ * candidate scan and the closing count, 1 each; a dataset, at most `PURGE_STEPS_PER_DATASET` steps of at most 3 (the
+ * re-check in D1, then two requests: a folder's version listing and its delete, a folder listing and the delete of
+ * the versions straight under the prefix, a records folder's listing and its delete, or a records listing and the
+ * delete of the objects straight under it), and one batch at its end (its clearing, or its move to the back of the
+ * queue), 1. At `PURGE_DATASETS_PER_PASS` that is 2 + 5 * (30 * 3 + 1) = 457.
+ */
+export function purgeWorstCase(datasets: number): number {
+  return datasets < 1 ? 0 : 2 + datasets * (PURGE_STEPS_PER_DATASET * 3 + 1);
+}
+
+/** The D1 queries of the purge over `datasets` datasets: its scan and count, a dataset's re-checks and its end. */
+export function purgeWorstCaseD1(datasets: number): number {
+  return datasets < 1 ? 0 : 2 + datasets * (PURGE_STEPS_PER_DATASET + 1);
+}
+
+/**
  * The D1 queries of one storing pass at its worst (a batch is one): the four scans (the awaiting count is card
  * D2's); a stamp's insert, holder read and dataset read and skip (4); a copying row's turn, version read, store
  * and late-object read (4; a row stored direct, its turn, version read and store or its failure: 3); an object's
- * count (1); a stored checkpoint resolved (5).
+ * count (1); a stored checkpoint resolved (5); with `orphans`, the orphan sweep's (`orphanWorstCaseD1`, card D4); with
+ * `purges`, the purge's (`purgeWorstCaseD1`, card D8).
  */
 export function derivativeTickWorstCaseD1(
-  bounds: { stamps: number; rows: number; objects: number; orphans?: number } = {
+  bounds: { stamps: number; rows: number; objects: number; orphans?: number; purges?: number } = {
     stamps: DERIVATIVE_TICK_STAMPS,
     rows: DERIVATIVE_TICK_ROWS,
     objects: DERIVATIVE_TICK_MAX_OBJECTS,
@@ -344,6 +379,7 @@ export function derivativeTickWorstCaseD1(
 ): number {
   return (
     4 +
+    purgeWorstCaseD1(bounds.purges ?? 0) +
     4 * bounds.stamps +
     4 * bounds.rows +
     bounds.objects +
@@ -1422,7 +1458,7 @@ export interface DerivativeSyncCounts {
   failed: number;
   /** Rows marked `expired`. */
   expired: number;
-  /** Objects deleted this call: expiry, failure and the orphan sweep (card D4) together. */
+  /** Objects deleted this call: expiry, failure, the orphan sweep (card D4) and the purge (card D8) together. */
   deleted: number;
   /** Stamps or rows left to the next call because a read or a copy could not be done. */
   later: number;
@@ -1446,6 +1482,13 @@ export interface DerivativeSyncCounts {
    * no skip): never deleted, and warned about (card D4).
    */
   orphans_undecided: number;
+  /**
+   * Deleted datasets that still owe a purge of their derivatives after this call (card D8), whether or not this call
+   * worked on them; one whose id a dataset holds again is counted and never purged.
+   */
+  datasets_purging: number;
+  /** Object versions, delete markers and records objects of deleted datasets that the purge deleted this call (card D8). */
+  objects_purged: number;
 }
 
 export type DerivativeSyncResult =
@@ -1471,6 +1514,8 @@ const emptyCounts = (): DerivativeSyncCounts => ({
   orphans_waiting: 0,
   orphans_overdue: 0,
   orphans_undecided: 0,
+  datasets_purging: 0,
+  objects_purged: 0,
 });
 
 interface Budget {
@@ -2521,6 +2566,15 @@ export async function syncDerivatives(
       console.error(`[compute-derivatives] orphan_sweep_failed error=${errorName(err)}`);
       counts.errored++;
     }
+
+    // 3c. The derivatives of deleted datasets (card D8), every version, from what is left of the delete budget. Also
+    //     retention's, so never the storing tick's, and whatever `keying` is.
+    try {
+      await purgeDeletedDatasets(stores, db, budgets.deletes, counts);
+    } catch (err) {
+      console.error(`[compute-derivatives] purge_failed error=${errorName(err)}`);
+      counts.errored++;
+    }
   }
 
   // 4. Each run whose derivative is now decided (a skip logged, a row stored, failed or expired) has its `stored`
@@ -2537,7 +2591,8 @@ export async function syncDerivatives(
  * production block too), one `syncDerivatives` with the default budget. Retention is always automatic: with
  * `COMPUTE_DERIVATIVES_CRON` anything but exactly "1" (the owner's switch, ADR 0123 amendment 2026-12-10) the
  * pass still expires what is due, cleans the objects of ended rows (a deleted dataset's included) and says the
- * stamps a cleanup holds back (`restore_waiting`) and sweeps the orphaned direct products (card D4), but keys no
+ * stamps a cleanup holds back (`restore_waiting`), sweeps the orphaned direct products (card D4) and purges the
+ * derivatives of deleted datasets (card D8), but keys no
  * stamp and copies nothing; storing is then done with `POST /admin/compute/derivatives/sync`. Null when it did not
  * run.
  */
@@ -2604,7 +2659,9 @@ export function derivativesLogLine(
     result.orphans_deleted +
     result.orphans_waiting +
     result.orphans_overdue +
-    result.orphans_undecided;
+    result.orphans_undecided +
+    result.datasets_purging +
+    result.objects_purged;
   if (active === 0) return null;
   return {
     level: result.errored > 0 ? "error" : "log",
@@ -2614,7 +2671,8 @@ export function derivativesLogLine(
       `expired=${result.expired} deleted=${result.deleted} later=${result.later} errored=${result.errored} ` +
       `awaiting_addresses=${result.awaiting_addresses} verified=${result.verified} ` +
       `orphans_deleted=${result.orphans_deleted} orphans_waiting=${result.orphans_waiting} ` +
-      `orphans_overdue=${result.orphans_overdue} orphans_undecided=${result.orphans_undecided}`,
+      `orphans_overdue=${result.orphans_overdue} orphans_undecided=${result.orphans_undecided} ` +
+      `datasets_purging=${result.datasets_purging} objects_purged=${result.objects_purged}`,
   };
 }
 
@@ -4320,4 +4378,416 @@ async function sweepStamp(
     db.prepare(ORPHAN_FAILURES_DROP_SQL).bind(String(stamp.id)),
   ]);
   return (marked?.meta?.changes ?? 0) > 0;
+}
+
+// --- A deleted dataset's derivatives (card D8) ---------------------------------------------------------------------
+
+/**
+ * The audit action of a deleted dataset that owes a purge of its derivatives (ADR 0175 decision 8, as amended for card
+ * D8): `resource_type` 'dataset' and `resource_id` the dataset id. A deletion writes one in the same D1 batch that
+ * removes the dataset's stamps (`PURGE_OWE_SQL`), and the purge deletes every record of the dataset once it has found
+ * nothing left. The audit log is the record because nothing else outlives the cascade with the dataset id: the stamps
+ * go with it, and a dataset whose only trace is an orphaned folder has no row.
+ */
+export const PURGE_OWED_AUDIT_ACTION = "compute.derivative.purge_owed";
+
+/** The audit action written when a dataset's purge is done, in the batch that clears its records. */
+export const PURGE_DONE_AUDIT_ACTION = "compute.derivative.purged";
+
+/**
+ * The action of the deletion's pre-flight write (`PURGE_PREFLIGHT_SQL`): written and deleted in one batch, so it never
+ * stands, and a deletion that could not write it is refused before anything is deleted.
+ */
+export const PURGE_PREFLIGHT_AUDIT_ACTION = "compute.derivative.purge_preflight";
+
+/** The deleted datasets one pass purges at most, the one that has waited longest first. */
+export const PURGE_DATASETS_PER_PASS = 5;
+
+/**
+ * The steps one dataset takes at most in a pass. A step is a re-check, then one of: one batch of a folder's versions;
+ * one listing of the public prefix's folders, with the delete of the versions of keys straight under it; one batch of
+ * a records folder's objects; one listing of the records prefix's folders, with the delete of the objects straight
+ * under it. A small folder takes two (its batch, then the empty listing that ends it); what a pass does not reach is
+ * finished by later passes.
+ */
+export const PURGE_STEPS_PER_DATASET = 30;
+
+/**
+ * The purge's working budget in a pass, in milliseconds from its start: no step starts after it. The purge runs after
+ * the orphan sweep (`ORPHAN_SWEEP_BUDGET_MS`, whose S3 requests end at most 240 seconds after it started), and a step
+ * that starts just inside this budget may still send a listing and a delete, each abandoned after
+ * `DERIVATIVE_REQUEST_TIMEOUT_MS`; so the two together end their S3 requests at most 240 + 60 + 2 * 60 = 420 seconds
+ * into the pass, inside half of a scheduled event's 15 minutes. It reads the sweep's clock (`orphanSweepNow`). The R2
+ * calls (the records listings and deletes) and the D1 statements are not request-bounded, as in the sweep.
+ */
+export const PURGE_BUDGET_MS = 60_000;
+
+/** A dataset id as the compute tables check it: two lowercase letters and six digits. */
+const PURGE_ID_SHAPE_SQL = (column: string): string =>
+  `length(${column}) = 8 AND substr(${column}, 1, 2) NOT GLOB '*[^a-z]*' AND substr(${column}, 3) NOT GLOB '*[^0-9]*'`;
+
+/** The open records of dataset `param`. */
+const PURGE_OPEN_SQL = (param: string): string => `SELECT 1 FROM audit_log o
+     WHERE o.action = '${PURGE_OWED_AUDIT_ACTION}' AND o.resource_type = 'dataset' AND o.resource_id = ${param}`;
+
+/** No dataset row holds the id in `column`: the dataset is deleted, and not made again under its id. */
+const PURGE_GONE_SQL = (column: string): string =>
+  `NOT EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = ${column})`;
+
+/**
+ * Record that dataset `?1` owes a purge. It runs in the deletion's D1 batch (services/deletion.ts), BEFORE the batch
+ * deletes the stamps: the batch is atomic, so the record and the deletion of the stamps stand or fail together, and
+ * what it reads is exact. It writes only when the dataset has anything the purge could find (a stamp whose product was
+ * signed into the store, or a derivative row: nothing else writes under either prefix). It keeps the latest expiry of
+ * an address the stamps were handed (`signed_until`), which nothing outlives: an upload under such an address may still
+ * land, so the purge waits until it has expired with `DIRECT_KEYING_MARGIN_MINUTES`; once the stamps are gone nothing
+ * more can be signed. A second deletion of the id (a dataset made again under it) writes a second record; the purge
+ * reads them as one.
+ */
+export const PURGE_OWE_SQL = `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+SELECT NULL, '${PURGE_OWED_AUDIT_ACTION}', 'dataset', ?1,
+       json_object('source', 'deletion', 'signed_until',
+                   (SELECT MAX(s.product_signed_until) FROM compute_pipeline_stamps s WHERE s.dataset_id = ?1))
+ WHERE EXISTS (SELECT 1 FROM compute_pipeline_stamps s
+                WHERE s.dataset_id = ?1 AND s.product_signed_until IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM compute_derivatives r WHERE r.dataset_id = ?1)`;
+
+/**
+ * The deletion's pre-flight (services/deletion.ts, step 0): a write of `PURGE_PREFLIGHT_AUDIT_ACTION` for dataset `?1`
+ * and its delete, in one batch, so nothing stands. A deletion whose pre-flight fails is refused before anything is
+ * deleted, since its batch could not write the record either.
+ */
+export const PURGE_PREFLIGHT_SQL = [
+  `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+VALUES (NULL, '${PURGE_PREFLIGHT_AUDIT_ACTION}', 'dataset', ?1, NULL)`,
+  `DELETE FROM audit_log
+ WHERE action = '${PURGE_PREFLIGHT_AUDIT_ACTION}' AND resource_type = 'dataset' AND resource_id = ?1`,
+] as const;
+
+/**
+ * The one-time record of the deletions made before this card, shipped as data migration 0203 (a test holds the two
+ * equal): every dataset id that a derivative row or a deletion's audit row names (a `dataset_deleted` row, whose id is
+ * its `resource_id` or its details' `dataset_id`, or a `bulk_delete` row, whose details' `ids` list them), that no
+ * dataset row holds and that has no open record. The daily pass then drains them. What it misses:
+ *  - a deletion whose only trace was a signed stamp (no derivative row) and that wrote no such audit row: the
+ *    scheduled cleanup, the import rollback and the import recovery write none, and the stamps went with the dataset
+ *    (a bulk delete whose audit write failed is missed the same way);
+ *  - an id a live dataset holds again (a fixture made again under its id): it is skipped, and its earlier
+ *    incarnation's derivatives are left until that dataset is deleted.
+ */
+export const PURGE_BACKFILL_SQL = `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+SELECT NULL, '${PURGE_OWED_AUDIT_ACTION}', 'dataset', g.id, '{"source":"backfill"}'
+  FROM (SELECT dataset_id AS id FROM compute_derivatives
+        UNION
+        SELECT COALESCE(a.resource_id,
+                        CASE WHEN json_valid(a.details) THEN json_extract(a.details, '$.dataset_id') END) AS id
+          FROM audit_log a WHERE a.action = 'dataset_deleted'
+        UNION
+        SELECT j.value AS id
+          FROM audit_log b,
+               json_each(CASE WHEN json_valid(b.details) THEN b.details ELSE '{}' END, '$.ids') j
+         WHERE b.action = 'bulk_delete') g
+ WHERE g.id IS NOT NULL AND typeof(g.id) = 'text' AND ${PURGE_ID_SHAPE_SQL("g.id")}
+   AND ${PURGE_GONE_SQL("g.id")}
+   AND NOT EXISTS (${PURGE_OPEN_SQL("g.id")})`;
+
+/**
+ * The deleted datasets to purge: those with an open record whose id no dataset row holds and whose last address has
+ * expired with the keying margin, the one whose latest record is oldest first (a dataset whose pass failed was moved
+ * to the back, `PURGE_REQUEUE_SQL`). `?1` the most.
+ */
+export const PURGE_CANDIDATES_SQL = `SELECT a.resource_id AS dataset_id, MAX(a.id) AS owed_id
+  FROM audit_log a
+ WHERE a.action = '${PURGE_OWED_AUDIT_ACTION}' AND a.resource_type = 'dataset'
+   AND ${PURGE_ID_SHAPE_SQL("a.resource_id")}
+   AND ${PURGE_GONE_SQL("a.resource_id")}
+ GROUP BY a.resource_id
+HAVING COALESCE(MAX(CASE WHEN json_valid(a.details) THEN json_extract(a.details, '$.signed_until') END), '')
+         <= datetime('now', '-${DIRECT_KEYING_MARGIN_MINUTES} minutes')
+ ORDER BY MAX(a.id) ASC LIMIT ?1`;
+
+/**
+ * Whether dataset `?1` is the purge's now: a record of it is open, no dataset row holds its id, and no row of it holds a
+ * relocation lease that ran out less than `ORPHAN_LEASE_HEADROOM_SECONDS` ago or is still running (as the sweep honors
+ * one: a relocation call that began before the deletion may still be writing into a folder).
+ */
+export const PURGE_STILL_OWED_SQL = `SELECT 1 AS owed WHERE EXISTS (${PURGE_OPEN_SQL("?1")})
+   AND ${PURGE_GONE_SQL("?1")}
+   AND NOT EXISTS (SELECT 1 FROM compute_derivatives r
+                    WHERE r.dataset_id = ?1 AND r.relocating_until IS NOT NULL
+                      AND r.relocating_until > datetime('now', '-${ORPHAN_LEASE_HEADROOM_SECONDS} seconds'))`;
+
+/** The `published` rows of dataset `?1`, whatever their location: their folders and records are never the purge's. */
+export const PURGE_PUBLISHED_SQL = `SELECT dataset_id, version, recipe, recipe_version, input, job_id, location
+  FROM compute_derivatives WHERE dataset_id = ?1 AND retention = 'published'`;
+
+/** Clear dataset `?1`'s records up to the one the pass read (`?2`), once the purge has found nothing left. */
+export const PURGE_CLEAR_SQL = `DELETE FROM audit_log
+ WHERE action = '${PURGE_OWED_AUDIT_ACTION}' AND resource_type = 'dataset' AND resource_id = ?1 AND id <= ?2`;
+
+/**
+ * Move dataset `?1` to the back of the queue after a pass that failed or timed out on it: a copy of its latest record,
+ * with the fixed word `?2` as `last_failure`, then (`PURGE_PRUNE_SQL`) every older record of it goes. Nothing is
+ * written when no record is open.
+ */
+export const PURGE_REQUEUE_SQL = `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+SELECT NULL, action, resource_type, resource_id,
+       CASE WHEN json_valid(details) THEN json_set(details, '$.last_failure', ?2)
+            ELSE json_object('last_failure', ?2) END
+  FROM audit_log
+ WHERE id = (SELECT MAX(o.id) FROM audit_log o WHERE o.action = '${PURGE_OWED_AUDIT_ACTION}'
+               AND o.resource_type = 'dataset' AND o.resource_id = ?1)`;
+
+/** Every record of dataset `?1` but its latest. */
+export const PURGE_PRUNE_SQL = `DELETE FROM audit_log
+ WHERE action = '${PURGE_OWED_AUDIT_ACTION}' AND resource_type = 'dataset' AND resource_id = ?1
+   AND id < (SELECT MAX(o.id) FROM audit_log o WHERE o.action = '${PURGE_OWED_AUDIT_ACTION}'
+               AND o.resource_type = 'dataset' AND o.resource_id = ?1)`;
+
+/**
+ * How many deleted datasets owe a purge: an open record and no dataset row holding the id. A record whose id a dataset
+ * holds again (a fixture made again under its id) is not counted, nor worked on, until that dataset is deleted too; a
+ * deletion whose D1 batch failed writes no record at all, since the record is written in that batch.
+ */
+export const PURGE_COUNT_SQL = `SELECT COUNT(DISTINCT a.resource_id) AS n FROM audit_log a
+ WHERE a.action = '${PURGE_OWED_AUDIT_ACTION}' AND a.resource_type = 'dataset' AND ${PURGE_GONE_SQL("a.resource_id")}`;
+
+/** A `published` row's folder that cannot be named: nothing of its dataset is purged until it can be. */
+class PurgeUnnamedError extends Error {
+  override name = "PurgeUnnamedError";
+}
+
+/** What the purge of one dataset never touches: the public folders and the records folders of its `published` rows. */
+interface PurgeKeeps {
+  public: Set<string>;
+  records: Set<string>;
+}
+
+/**
+ * What dataset `datasetId`'s purge never touches, or null when the dataset is not the purge's now
+ * (`PURGE_STILL_OWED_SQL`: its record was cleared, a dataset row holds its id again, or a relocation lease is live).
+ * Read at every step, in one batch. A legacy row's would-be folder is kept too: a relocation copies into it (card D3).
+ */
+async function purgeKeeps(db: D1Database, datasetId: string): Promise<PurgeKeeps | null> {
+  const [owed, published] = await db.batch([
+    db.prepare(PURGE_STILL_OWED_SQL).bind(datasetId),
+    db.prepare(PURGE_PUBLISHED_SQL).bind(datasetId),
+  ]);
+  if ((owed?.results?.length ?? 0) === 0) return null;
+  const keep: PurgeKeeps = { public: new Set(), records: new Set() };
+  for (const row of (published?.results ?? []) as LocatedDerivative[]) {
+    try {
+      const located = { ...row, location: null };
+      keep.public.add(derivativePublicPrefixOf(located));
+      keep.records.add(derivativeRecordsPrefixOf(located));
+    } catch {
+      throw new PurgeUnnamedError("a published row's folder cannot be named");
+    }
+  }
+  return keep;
+}
+
+/**
+ * Purge the derivatives of deleted datasets (card D8; ADR 0175 decision 8), within the pass's delete budget and
+ * `PURGE_BUDGET_MS`, at most `PURGE_DATASETS_PER_PASS` datasets; then count those that still owe one, whatever
+ * happened (the count is made in a `finally`, so a failed scan is not read as nothing owed). A dataset whose request
+ * times out, or whose step throws, is moved to the back of the queue for the next pass; a throw that is not a timeout is
+ * also `errored`. With the public store not configured nothing is purged and the count is still made. Log lines carry
+ * counts and fixed words only.
+ */
+async function purgeDeletedDatasets(
+  stores: Stores,
+  db: D1Database,
+  budget: Budget,
+  counts: DerivativeSyncCounts,
+): Promise<void> {
+  const deadline = orphanSweepNow() + PURGE_BUDGET_MS;
+  try {
+    if (publicStoreOptions(stores.env) === null || budget.left < 1) return;
+    const owed = (
+      await db
+        .prepare(PURGE_CANDIDATES_SQL)
+        .bind(PURGE_DATASETS_PER_PASS)
+        .all<{ dataset_id: string; owed_id: number }>()
+    ).results;
+    let purged = 0;
+    for (const record of owed) {
+      if (budget.left < 1 || orphanSweepNow() > deadline) break;
+      try {
+        if (await purgeDataset(stores, db, record, budget, deadline, counts)) purged++;
+      } catch (err) {
+        let word = "purge_dataset_failed";
+        if (err instanceof PurgeUnnamedError) {
+          word = "purge_unnamed";
+          counts.errored++;
+          console.error(`[compute-derivatives] ${word}`);
+        } else if (timedOut(err)) {
+          word = "purge_timeout";
+          console.warn(`[compute-derivatives] ${word} error=${errorName(err)}`);
+        } else {
+          counts.errored++;
+          console.error(`[compute-derivatives] ${word} error=${errorName(err)}`);
+        }
+        await db
+          .batch([
+            db.prepare(PURGE_REQUEUE_SQL).bind(record.dataset_id, word),
+            db.prepare(PURGE_PRUNE_SQL).bind(record.dataset_id),
+          ])
+          .catch((e) =>
+            console.error(`[compute-derivatives] purge_requeue_failed error=${errorName(e)}`),
+          );
+      }
+    }
+    if (purged > 0) console.log(`[compute-derivatives] datasets_purged count=${purged}`);
+  } finally {
+    counts.datasets_purging = (await db.prepare(PURGE_COUNT_SQL).first<{ n: number }>())?.n ?? 0;
+  }
+}
+
+/** Count `n` objects deleted by the purge. */
+function purgeTally(counts: DerivativeSyncCounts, n: number): void {
+  counts.deleted += n;
+  counts.objects_purged += n;
+}
+
+/**
+ * One batch of the versions and delete markers under `prefix`, a folder of the dataset's derivative prefix, by version
+ * id; or, when its listing is empty, whether nothing is left (a page that is empty but truncated is not). A refused
+ * delete throws.
+ */
+async function purgePrefixSome(
+  options: NonNullable<ReturnType<typeof publicStoreOptions>>,
+  datasetId: string,
+  prefix: string,
+  budget: Budget,
+): Promise<{ deleted: number; done: boolean }> {
+  const limit = Math.min(1000, budget.left);
+  if (limit < 1) return { deleted: 0, done: false };
+  const listed = await listDatasetDerivativeVersions(options, datasetId, prefix, limit);
+  if (listed.versions.length === 0) return { deleted: 0, done: !listed.truncated };
+  const result = await deleteDatasetDerivativeVersions(options, datasetId, listed.versions);
+  if (result.failed.length > 0) throw new Error("a derivative version delete was refused");
+  budget.left -= listed.versions.length;
+  return { deleted: listed.versions.length, done: false };
+}
+
+/**
+ * One deleted dataset, in at most `PURGE_STEPS_PER_DATASET` steps. Each step re-reads whether the dataset is still the
+ * purge's and what its `published` rows keep (`purgeKeeps`), then does one thing, the public prefix first:
+ *  - a batch of the first folder queued that is not kept (`purgePrefixSome`; a folder of any name, a derivative
+ *    folder or not);
+ *  - with none queued, a listing of the folders of `{id}/nemar-derivatives/` (from the first page, or from the page
+ *    after one that held only kept folders), which deletes by version id the versions of keys straight under the
+ *    prefix that it names, and queues its folders that are not kept;
+ *  - once a listing from the first page found nothing but kept folders, the same for `derivative-records/{id}/` in the
+ *    records bucket (which keeps no versions): a batch of a records folder that is not kept, or a listing that deletes
+ *    the objects straight under the prefix and queues its folders.
+ * When both are done, the records of the dataset are cleared and `purged` is written, in one batch. Says whether they
+ * were cleared; a throw is the caller's.
+ */
+async function purgeDataset(
+  stores: Stores,
+  db: D1Database,
+  record: { dataset_id: string; owed_id: number },
+  budget: Budget,
+  deadline: number,
+  counts: DerivativeSyncCounts,
+): Promise<boolean> {
+  const datasetId = record.dataset_id;
+  if (!isValidDatasetId(datasetId)) throw new PurgeUnnamedError("not a dataset id");
+  const options = publicStoreOptions(stores.env);
+  if (options === null) return false;
+  const recordsRoot = `${DERIVATIVE_RECORDS_PREFIX}/${datasetId}/`;
+  const pub = { queue: [] as string[], marker: null as string | null, done: false };
+  const rec = { queue: [] as string[], cursor: undefined as string | undefined, done: false };
+  for (let step = 0; step < PURGE_STEPS_PER_DATASET; step++) {
+    if (budget.left < 1 || orphanSweepNow() > deadline) return false;
+    const kept = await purgeKeeps(db, datasetId);
+    if (kept === null) return false;
+    if (!pub.done) {
+      pub.queue = pub.queue.filter((f) => !kept.public.has(f));
+      const folder = pub.queue[0];
+      if (folder !== undefined) {
+        const batch = await purgePrefixSome(options, datasetId, folder, budget);
+        purgeTally(counts, batch.deleted);
+        if (batch.deleted > 0) continue;
+        if (!batch.done) return false;
+        pub.queue.shift();
+        // The queue is drained: the next listing starts from the first page again, so the prefix is only ever done
+        // by a listing that names nothing but kept folders.
+        if (pub.queue.length === 0) pub.marker = null;
+        continue;
+      }
+      const page = await listDerivativeFolders(options, datasetId, pub.marker);
+      if (page.versions.length > 0) {
+        const straight = page.versions.slice(0, Math.min(1000, budget.left));
+        const result = await deleteDatasetDerivativeVersions(options, datasetId, straight);
+        if (result.failed.length > 0) throw new Error("a derivative version delete was refused");
+        budget.left -= straight.length;
+        purgeTally(counts, straight.length);
+        pub.marker = null;
+        continue;
+      }
+      pub.queue = page.folders.filter((f) => !kept.public.has(f));
+      if (pub.queue.length > 0) continue;
+      if (page.truncated) {
+        pub.marker = page.nextKeyMarker;
+        continue;
+      }
+      pub.done = true;
+      continue;
+    }
+    if (!rec.done) {
+      rec.queue = rec.queue.filter((f) => !kept.records.has(f));
+      const folder = rec.queue[0];
+      if (folder !== undefined) {
+        const batch = await deleteSome(stores.records, folder, budget);
+        purgeTally(counts, batch.deleted);
+        if (batch.deleted > 0) continue;
+        if (!batch.done) return false;
+        rec.queue.shift();
+        if (rec.queue.length === 0) rec.cursor = undefined;
+        continue;
+      }
+      const listed = await stores.records.list({
+        prefix: recordsRoot,
+        delimiter: "/",
+        limit: derivativePageKeys(),
+        cursor: rec.cursor,
+      });
+      const straight = listed.objects
+        .map((o) => o.key)
+        .filter((k) => k.startsWith(recordsRoot) && !k.slice(recordsRoot.length).includes("/"))
+        .slice(0, Math.min(1000, budget.left));
+      if (straight.length > 0) {
+        await stores.records.delete(straight);
+        budget.left -= straight.length;
+        purgeTally(counts, straight.length);
+        rec.cursor = undefined;
+        continue;
+      }
+      rec.queue = (listed.delimitedPrefixes ?? []).filter(
+        (p) => p.startsWith(recordsRoot) && p.length > recordsRoot.length && !kept.records.has(p),
+      );
+      if (rec.queue.length > 0) continue;
+      if (listed.truncated) {
+        rec.cursor = listed.cursor;
+        continue;
+      }
+      rec.done = true;
+      continue;
+    }
+    await db.batch([
+      db.prepare(PURGE_CLEAR_SQL).bind(datasetId, record.owed_id),
+      auditLogStatement(db, {
+        userId: null,
+        action: PURGE_DONE_AUDIT_ACTION,
+        resourceType: "dataset",
+        resourceId: datasetId,
+        details: JSON.stringify({ kept_folders: kept.public.size }),
+      }),
+    ]);
+    return true;
+  }
+  return false;
 }

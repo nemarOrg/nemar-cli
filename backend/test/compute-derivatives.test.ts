@@ -1935,6 +1935,8 @@ describe("every keying check of the ADR, each failed alone", () => {
         "orphans_waiting",
         "orphans_overdue",
         "orphans_undecided",
+        "datasets_purging",
+        "objects_purged",
       ].sort(),
     );
     expect(Object.keys(r.derivative_unkeyable).sort()).toEqual([

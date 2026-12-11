@@ -584,7 +584,13 @@ describe("in production a stored derivative is kept", () => {
     }
     expect(await keysUnder(canary.key)).toEqual([]);
     expect(await keysUnder(catalog.key)).toHaveLength(OBJECTS);
-    expect(await syncDerivatives(stagingEnv())).toMatchObject({ deleted: OBJECTS });
+    // That pass also purges what the deletion owes (card D8): the relocated row's full description in the records
+    // bucket, one object, after which nothing is owed.
+    expect(await syncDerivatives(stagingEnv())).toMatchObject({
+      deleted: OBJECTS + 1,
+      objects_purged: 1,
+      datasets_purging: 0,
+    });
     expect(await keysUnder(catalog.key)).toEqual([]);
   });
 });

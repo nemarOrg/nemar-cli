@@ -44,11 +44,25 @@ import {
   ORPHAN_LEASE_HEADROOM_SECONDS,
   ORPHAN_STILL_DELETABLE_SQL,
   ORPHAN_SWEEP_BUDGET_MS,
+  PURGE_BACKFILL_SQL,
+  PURGE_BUDGET_MS,
+  PURGE_CANDIDATES_SQL,
+  PURGE_DATASETS_PER_PASS,
+  PURGE_DONE_AUDIT_ACTION,
+  PURGE_OWED_AUDIT_ACTION,
+  PURGE_OWE_SQL,
+  PURGE_PREFLIGHT_AUDIT_ACTION,
+  PURGE_PREFLIGHT_SQL,
+  PURGE_STEPS_PER_DATASET,
+  PURGE_STILL_OWED_SQL,
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
   derivativesLogLine,
+  getDerivativeView,
   orphanWorstCase,
   orphanWorstCaseD1,
+  purgeWorstCase,
+  purgeWorstCaseD1,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
   syncDerivatives,
@@ -60,6 +74,7 @@ import {
 } from "../src/services/compute-pipeline";
 import { declaredKey } from "../src/services/compute-product-location";
 import { signComputeToken } from "../src/services/compute-tokens";
+import { PUBLISHED_DERIVATIVES_SQL, deleteDatasetCascade } from "../src/services/deletion";
 import { DERIVATIVE_REQUEST_TIMEOUT_MS } from "../src/services/s3";
 import type { Bindings } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
@@ -120,6 +135,8 @@ const seams = globalThis as {
   NEMAR_ORPHAN_SWEEP_CLOCK?: unknown;
   /** A shorter bound on each request into a derivative folder (`derivativeRequestSignal`). */
   NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown;
+  /** Fewer entries a page of a dataset's derivative prefix (`derivativePageKeys`, card D8). */
+  NEMAR_DERIVATIVE_PAGE_KEYS?: unknown;
 };
 const previous = {
   github: seams.NEMAR_GITHUB_API_URL,
@@ -200,6 +217,7 @@ beforeEach(async () => {
   seams.NEMAR_SEPARATED_RECIPES = undefined;
   seams.NEMAR_ORPHAN_SWEEP_CLOCK = undefined;
   seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+  seams.NEMAR_DERIVATIVE_PAGE_KEYS = undefined;
   await seedComputeUsers(fx.harness.db);
 }, COMPUTE_RESET_BUDGET_MS);
 
@@ -211,6 +229,7 @@ afterAll(async () => {
   seams.NEMAR_SEPARATED_RECIPES = undefined;
   seams.NEMAR_ORPHAN_SWEEP_CLOCK = undefined;
   seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+  seams.NEMAR_DERIVATIVE_PAGE_KEYS = undefined;
   standin?.stop();
   await fx?.dispose();
 }, 30_000);
@@ -1347,16 +1366,18 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
     expect(orphanWorstCaseD1(ORPHAN_FOLDERS_PER_PASS)).toBe(132);
     expect(derivativeTickWorstCase()).toBe(283);
     // The daily pass and a manual sync at their own bounds, the largest a manual sync may ask (150 objects), with
-    // the sweep: inside one invocation's allowances (the expiry and cleanRows before them are outside this count).
+    // the sweep and the purge (card D8: 457 subrequests and 157 D1 queries of it): inside one invocation's
+    // allowances (the expiry and cleanRows before them are outside this count).
     const daily = {
       stamps: DERIVATIVE_STAMPS_PER_CALL,
       rows: DERIVATIVE_ROWS_PER_CLEANUP,
       objects: DERIVATIVE_MAX_OBJECTS,
       orphans: ORPHAN_FOLDERS_PER_PASS,
+      purges: PURGE_DATASETS_PER_PASS,
     };
     expect([daily.stamps, daily.rows, daily.objects]).toEqual([20, 10, 150]);
-    expect(derivativeTickWorstCase(daily)).toBe(1_596);
-    expect(derivativeTickWorstCaseD1(daily)).toBe(556);
+    expect(derivativeTickWorstCase(daily)).toBe(1_596 + 457);
+    expect(derivativeTickWorstCaseD1(daily)).toBe(556 + 157);
     expect(derivativeTickWorstCase(daily)).toBeLessThanOrEqual(SUBREQUESTS_PER_INVOCATION);
     expect(derivativeTickWorstCaseD1(daily)).toBeLessThanOrEqual(D1_QUERIES_PER_INVOCATION);
     // A turn that starts at the end of the budget may still send a listing and a delete, each bounded at 60 s:
@@ -1414,4 +1435,662 @@ describe("when the sweep runs (card D4)", () => {
     expect(versionsOf(decided)).toEqual([]);
     expect(await keysOf(pub(), publicPrefix(unexamined.job))).toHaveLength(unexamined.files.size);
   }, 90_000);
+});
+
+// --- A deleted dataset's derivatives (card D8) ---------------------------------------------------------------------
+
+/**
+ * The compute fixture: eligible outside production and dev-owned, so this development Worker may both run the
+ * pipeline over it and cascade-delete it (the prod-repo fence), with every S3 request reaching the stand-in.
+ */
+const FIXTURE = "nm099996";
+
+/** Every version and delete marker the public bucket holds under a dataset's derivative prefix. */
+const datasetVersions = (id: string) =>
+  standin.versionsOf(PUBLIC_BUCKET, `${id}/nemar-derivatives/`);
+
+/** The keys of the records bucket under a dataset's records prefix. */
+const recordsOfDataset = (id: string) => keysOf(fx.harness.records, `derivative-records/${id}/`);
+
+/** The open purge records of a dataset, oldest first. */
+const owedOf = async (env: Bindings, id: string) =>
+  (
+    await env.DB.prepare(
+      "SELECT id, details FROM audit_log WHERE action = ?1 AND resource_type = 'dataset' AND resource_id = ?2 ORDER BY id",
+    )
+      .bind(PURGE_OWED_AUDIT_ACTION, id)
+      .all<{ id: number; details: string }>()
+  ).results;
+
+/** A retention change through the real admin route. */
+async function retention(env: Bindings, key: string, who: "admin" | "owner", klass: string) {
+  const res = await admin(
+    new Request(`http://api.test/admin/compute/derivatives/${key}/retention`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${COMPUTE_KEYS[who]}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ class: klass }),
+    }),
+    env,
+  );
+  await res.text();
+  expect(res.status).toBe(200);
+}
+
+/** Write `n` versions into a folder of a dataset through S3, as uploads and retried uploads write them. */
+async function writeVersions(prefix: string, n: number): Promise<void> {
+  const paths = Array.from({ length: n }, (_, i) => `more/${String(i).padStart(4, "0")}.json`);
+  for (let i = 0; i < paths.length; i += 50) {
+    await Promise.all(
+      paths.slice(i, i + 50).map(async (path) => {
+        const res = await s3().fetch(`${standin.url}/${PUBLIC_BUCKET}/${prefix}${path}`, {
+          method: "PUT",
+          body: "{}",
+        });
+        await res.text();
+        expect(res.status).toBe(200);
+      }),
+    );
+  }
+}
+
+/** Write one object through S3 at `key` of the public bucket, as any S3 client writes it. */
+async function putKey(key: string): Promise<void> {
+  const res = await s3().fetch(`${standin.url}/${PUBLIC_BUCKET}/${key}`, {
+    method: "PUT",
+    body: "{}",
+  });
+  await res.text();
+  expect(res.status).toBe(200);
+}
+
+/** The fixture with one direct job whose row failed `upload_mismatch`: a folder the purge must find. */
+async function fixtureWithOrphan(env: Bindings): Promise<Job> {
+  await dataset(env, FIXTURE);
+  const job = await mismatchedJob(env, FIXTURE);
+  expect((await sync(env)).failed).toBe(1);
+  return job;
+}
+
+/** Sync until the purge owes nothing (at most `most` passes), the answers in order. */
+async function syncUntilPurged(env: Bindings, most: number): Promise<Counts[]> {
+  const answers: Counts[] = [];
+  for (let pass = 0; pass < most; pass++) {
+    const r = await sync(env);
+    answers.push(r);
+    if (r.datasets_purging === 0) break;
+  }
+  return answers;
+}
+
+describe("a deleted dataset's derivatives are purged, every version, but the published folders (card D8)", () => {
+  test("a stored row, a published row, an orphan whose stamp the cascade removed, noncurrent versions and delete markers, strays, and the records prefix: after the passes only the published row's public folder and records folder are left, untouched, and its description still reads (MUTATION: drop the published keep; drop the published records keep; skip the records prefix; skip the strays; skip an empty-named folder; drop the record at deletion)", async () => {
+    const env = envOf();
+    await dataset(env, FIXTURE);
+    // A: stored, then published by the owner.
+    const a = await runJob(env, { id: FIXTURE });
+    expect((await sync(env)).stored).toBe(1);
+    // C: a second job of A's key, skipped `duplicate_key`: its folder is an orphan the sweep would take after 7 days.
+    const c = await runJob(env, { id: FIXTURE, rerun: true });
+    expect((await sync(env)).duplicate).toBe(1);
+    seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+    // B: a checked version, stored, its runner file in records.
+    const b = await runJob(env, {
+      id: FIXTURE,
+      rerun: true,
+      recipeVersion: CHECKED_VERSION,
+      runnerFile: JSON.stringify({ host_cores: 8 }),
+    });
+    expect((await sync(env)).stored).toBe(1);
+    const rowA = (await rowOf(a.job))?.key as string;
+    await retention(env, rowA, "admin", "catalog");
+    await retention(env, rowA, "owner", "published");
+    // A retried upload's earlier body and a delete marker under B's folder, as S3 clients leave them.
+    await putVersioned(b.job, "sub-01_qc.json", "{}");
+    await putVersioned(b.job, "stray.json", "{}");
+    await (
+      await s3().fetch(`${standin.url}/${PUBLIC_BUCKET}/${publicPrefix(b.job)}stray.json`, {
+        method: "DELETE",
+      })
+    ).text();
+    expect(versionsOf(b.job).some((v) => v.deleteMarker)).toBe(true);
+    expect(versionsOf(b.job).some((v) => !v.isLatest && !v.deleteMarker)).toBe(true);
+    expect(await keysOf(pub(), publicPrefix(c.job))).toHaveLength(c.files.size);
+    expect(await keysOf(fx.harness.records, recordsPrefix(b.job))).toContain(
+      `${recordsPrefix(b.job)}${RUNNER_FILE.slice("product/".length)}`,
+    );
+    // Strays, which no derivative wrote: a key straight under the public prefix, a folder of another name, an
+    // object straight under the records prefix, and a records folder of the orphan C.
+    await putKey(`${FIXTURE}/nemar-derivatives/stray.json`);
+    await putKey(`${FIXTURE}/nemar-derivatives/not-a-folder/x.json`);
+    // And a folder with an empty name.
+    await putKey(`${FIXTURE}/nemar-derivatives//x.json`);
+    expect(standin.versionsOf(PUBLIC_BUCKET, `${FIXTURE}/nemar-derivatives//`)).toHaveLength(1);
+    await fx.harness.records.put(`derivative-records/${FIXTURE}/stray.json`, "{}");
+    await fx.harness.records.put(`${recordsPrefix(c.job)}x.json`, "{}");
+    expect((await recordsOfDataset(FIXTURE)).length).toBeGreaterThan(4);
+    const publishedRecords = await keysOf(fx.harness.records, recordsPrefix(a.job));
+    expect(publishedRecords).toContain(`${recordsPrefix(a.job)}derivative.json`);
+    const publishedVersions = versionsOf(a.job);
+    const publishedKeys = await keysOf(pub(), publicPrefix(a.job));
+    expect(publishedKeys).toContain(`${publicPrefix(a.job)}derivative.json`);
+
+    const deleted = await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    expect(deleted.steps.d1.success).toBe(true);
+    expect(deleted.published_derivatives_held).toBe(1);
+    // The stamps went with the dataset; the record of the purge it owes did not.
+    const stamps = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM compute_pipeline_stamps WHERE dataset_id = ?1",
+    )
+      .bind(FIXTURE)
+      .first<{ n: number }>();
+    expect(stamps?.n).toBe(0);
+    expect(await owedOf(env, FIXTURE)).toHaveLength(1);
+    // The deletion's plain delete left the versions behind delete markers, outside the published folder.
+    expect(versionsOf(c.job).some((v) => v.deleteMarker)).toBe(true);
+    expect(versionsOf(c.job).some((v) => !v.deleteMarker)).toBe(true);
+    expect(versionsOf(a.job)).toEqual(publishedVersions);
+
+    const answers = await syncUntilPurged(env, 4);
+    const last = answers[answers.length - 1] as Counts;
+    expect(last.datasets_purging).toBe(0);
+    expect(answers.every((r) => r.errored === 0)).toBe(true);
+    expect(answers.reduce((n, r) => n + (r.objects_purged as number), 0)).toBeGreaterThan(0);
+    // Only the published folder's versions are left, every one of them as it was; in records, only its records
+    // folder, so an administrator still reads its full description.
+    expect(datasetVersions(FIXTURE)).toEqual(publishedVersions);
+    expect(await keysOf(pub(), publicPrefix(a.job))).toEqual(publishedKeys);
+    expect(await recordsOfDataset(FIXTURE)).toEqual(publishedRecords);
+    const view = await getDerivativeView(env, rowA);
+    expect(view?.row.retention).toBe("published");
+    expect(view?.description).not.toBeNull();
+    // The record is cleared and the purge is written down; a later pass owes nothing and purges nothing.
+    expect(await owedOf(env, FIXTURE)).toEqual([]);
+    const done = await env.DB.prepare(
+      "SELECT details FROM audit_log WHERE action = ?1 AND resource_id = ?2",
+    )
+      .bind(PURGE_DONE_AUDIT_ACTION, FIXTURE)
+      .first<{ details: string }>();
+    expect(JSON.parse(done?.details as string)).toEqual({ kept_folders: 1 });
+    const again = await sync(env);
+    expect([again.datasets_purging, again.objects_purged]).toEqual([0, 0]);
+  }, 120_000);
+
+  test("a prefix of 2,500 versions with a delete budget of 1,000 takes three passes, and the record is cleared only once both listings are empty (MUTATION: clear before the listings are empty)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    // After the deletion's plain delete, the folder is topped up to exactly 2,500 versions through S3.
+    await writeVersions(publicPrefix(job), 2_500 - versionsOf(job).length);
+    expect(datasetVersions(FIXTURE)).toHaveLength(2_500);
+    const purged: number[] = [];
+    const owing: number[] = [];
+    for (let pass = 1; pass <= 3; pass++) {
+      const r = await sync(env);
+      expect(r.errored).toBe(0);
+      purged.push(r.objects_purged as number);
+      owing.push(r.datasets_purging as number);
+    }
+    expect(purged).toEqual([1_000, 1_000, 500]);
+    expect(owing).toEqual([1, 1, 0]);
+    expect(datasetVersions(FIXTURE)).toEqual([]);
+    expect(await owedOf(env, FIXTURE)).toEqual([]);
+  }, 180_000);
+
+  test("a request that times out leaves the work for the next pass: counted owing, not errored, moved to the back of the queue (MUTATION: drop the request bound)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    const before = versionsOf(job);
+    expect(before.length).toBeGreaterThan(0);
+    seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = 300;
+    standin.failWith({
+      op: "ListObjectVersions",
+      status: 503,
+      code: "SlowDown",
+      beforeAnswer: () => new Promise((resolve) => setTimeout(resolve, 1_500)),
+    });
+    const lines = await logged(async () => {
+      const r = await sync(env);
+      expect([r.errored, r.datasets_purging, r.objects_purged]).toEqual([0, 1, 0]);
+    });
+    expect(lines.some((l) => l.startsWith("[compute-derivatives] purge_timeout "))).toBe(true);
+    // Counts and fixed words only: no dataset id in any line of the purge.
+    expect(lines.filter((l) => l.includes("purge")).some((l) => l.includes(FIXTURE))).toBe(false);
+    expect(versionsOf(job)).toEqual(before);
+    const owed = await owedOf(env, FIXTURE);
+    expect(owed).toHaveLength(1);
+    expect(JSON.parse(owed[0]?.details as string)).toMatchObject({ last_failure: "purge_timeout" });
+    seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+    const next = await sync(env);
+    expect([next.errored, next.datasets_purging]).toEqual([0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+  }, 90_000);
+
+  test(`a pass whose working budget (${PURGE_BUDGET_MS / 1000} s) is spent starts no new step (MUTATION: drop the budget check)`, async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    let now = Date.now();
+    seams.NEMAR_ORPHAN_SWEEP_CLOCK = () => now;
+    // The re-check is the first statement of a step's batch: the budget is spent while the first step runs.
+    const DB = wrapD1(
+      env.DB,
+      () => undefined,
+      (statements) => {
+        if (statements[0]?.sql === PURGE_STILL_OWED_SQL) now += PURGE_BUDGET_MS + 1;
+      },
+    );
+    standin.log.length = 0;
+    const r = await sync({ ...env, DB });
+    expect([r.errored, r.datasets_purging]).toEqual([0, 1]);
+    // The first step ran (a folder listing); no step started after it.
+    expect(standin.log.filter((q) => q.op === "ListObjectVersions")).toHaveLength(1);
+    expect(standin.log.filter((q) => q.op === "DeleteObjects")).toHaveLength(0);
+    expect(versionsOf(job).length).toBeGreaterThan(0);
+    seams.NEMAR_ORPHAN_SWEEP_CLOCK = undefined;
+    expect((await syncUntilPurged(env, 3)).at(-1)?.datasets_purging).toBe(0);
+    expect(versionsOf(job)).toEqual([]);
+  }, 90_000);
+
+  test("an id a dataset holds again is never purged, and its record waits for that dataset's own deletion (MUTATION: drop the live-dataset guard)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    const before = versionsOf(job);
+    // The fixture is made again under its id before any pass: the pass does not even take it up.
+    await dataset(env, FIXTURE);
+    standin.log.length = 0;
+    let rechecks = 0;
+    const DB = wrapD1(
+      env.DB,
+      () => undefined,
+      (statements) => {
+        if (statements[0]?.sql === PURGE_STILL_OWED_SQL) rechecks++;
+      },
+    );
+    const r = await sync({ ...env, DB });
+    // Not counted as owing while a dataset holds the id: a re-created id is not stuck in the count.
+    expect([r.errored, r.datasets_purging, r.objects_purged]).toEqual([0, 0, 0]);
+    expect(await owedOf(env, FIXTURE)).toHaveLength(1);
+    expect(rechecks).toBe(0);
+    expect(standin.log.filter((q) => q.op === "ListObjectVersions")).toEqual([]);
+    expect(versionsOf(job)).toEqual(before);
+    // Deleted again: the first incarnation's failed row still names the id, so a second record is written, and the
+    // purge reads both as one.
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    expect(await owedOf(env, FIXTURE)).toHaveLength(2);
+    const next = await syncUntilPurged(env, 3);
+    expect(next.at(-1)?.datasets_purging).toBe(0);
+    expect(versionsOf(job)).toEqual([]);
+    expect(await owedOf(env, FIXTURE)).toEqual([]);
+  }, 90_000);
+
+  test("a dataset made again during a pass is left at the next step, before anything of it is deleted (MUTATION: drop the per-step live-dataset re-check)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    const before = versionsOf(job);
+    let rechecks = 0;
+    const DB = wrapD1(
+      env.DB,
+      () => undefined,
+      async (statements) => {
+        // After the first step's folder listing, the id is taken again.
+        if (statements[0]?.sql === PURGE_STILL_OWED_SQL && ++rechecks === 2) {
+          await dataset(env, FIXTURE);
+        }
+      },
+    );
+    const r = await sync({ ...env, DB });
+    expect([r.errored, r.datasets_purging, r.objects_purged]).toEqual([0, 0, 0]);
+    expect(rechecks).toBe(2);
+    expect(versionsOf(job)).toEqual(before);
+  }, 90_000);
+
+  test("pages: a first page holding only the kept folder moves on, a later page's folder and records folder are purged, and a live neighbor's prefixes survive (MUTATION: stop at a truncated page)", async () => {
+    const env = envOf();
+    await dataset(env, FIXTURE);
+    const a = await runJob(env, { id: FIXTURE });
+    expect((await sync(env)).stored).toBe(1);
+    const rowA = (await rowOf(a.job))?.key as string;
+    await retention(env, rowA, "admin", "catalog");
+    await retention(env, rowA, "owner", "published");
+    // An orphan folder whose name sorts after A's in both buckets, written as S3 clients write.
+    const late = `nemar-floor_${a.job.recipeVersion}_v${a.job.version.replace(/^v/, "")}_zarr_job_${"f".repeat(24)}`;
+    await putKey(`${FIXTURE}/nemar-derivatives/${late}/x.json`);
+    await fx.harness.records.put(`derivative-records/${FIXTURE}/${late}/x.json`, "{}");
+    // A live neighbor's folder and records, under the next id.
+    const NEIGHBOR = "nm099997";
+    await dataset(env, NEIGHBOR);
+    await putKey(`${NEIGHBOR}/nemar-derivatives/${late}/x.json`);
+    await fx.harness.records.put(`derivative-records/${NEIGHBOR}/${late}/x.json`, "{}");
+    const publishedVersions = versionsOf(a.job);
+    const publishedRecords = await keysOf(fx.harness.records, recordsPrefix(a.job));
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    // One entry a page: the first page of each prefix is A's kept folder alone, and truncated.
+    seams.NEMAR_DERIVATIVE_PAGE_KEYS = 1;
+    const answers = await syncUntilPurged(env, 6);
+    expect(answers.at(-1)?.datasets_purging).toBe(0);
+    expect(answers.every((r) => r.errored === 0)).toBe(true);
+    expect(datasetVersions(FIXTURE)).toEqual(publishedVersions);
+    expect(await recordsOfDataset(FIXTURE)).toEqual(publishedRecords);
+    expect(standin.versionsOf(PUBLIC_BUCKET, `${NEIGHBOR}/nemar-derivatives/`)).toHaveLength(1);
+    expect(await recordsOfDataset(NEIGHBOR)).toEqual([
+      `derivative-records/${NEIGHBOR}/${late}/x.json`,
+    ]);
+  }, 120_000);
+
+  test("a folder page that is empty but truncated is not the end of the prefix: the next page is read and its folder purged (MUTATION: read it as done)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    // S3 answers the first folder listing with no entry and more to come (an HTTP response fixture of that case).
+    const realFetch = globalThis.fetch;
+    let pages = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(req.url);
+      if (
+        req.method === "GET" &&
+        url.searchParams.has("versions") &&
+        url.searchParams.has("delimiter")
+      ) {
+        if (++pages === 1) {
+          return new Response(
+            `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>${FIXTURE}/nemar-derivatives/!</NextKeyMarker></ListVersionsResult>`,
+            { status: 200, headers: { "Content-Type": "application/xml" } },
+          );
+        }
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    let r: Counts;
+    try {
+      r = await sync(env);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect([r.errored, r.datasets_purging]).toEqual([0, 0]);
+    expect(versionsOf(job)).toEqual([]);
+  }, 90_000);
+
+  test("a candidate scan that fails still counts what is owed, and is errored, never read as nothing owed (MUTATION: count only after the work)", async () => {
+    const env = envOf();
+    await fixtureWithOrphan(env);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    const DB = wrapD1(env.DB, (statement) => {
+      if (statement === PURGE_CANDIDATES_SQL) throw new Error("D1 unavailable");
+    });
+    const r = await sync({ ...env, DB });
+    expect([r.errored, r.datasets_purging, r.objects_purged]).toEqual([1, 1, 0]);
+  }, 90_000);
+
+  test(`a dataset with a relocation lease live, or run out less than ${ORPHAN_LEASE_HEADROOM_SECONDS} seconds ago, is not purged until it has run out (MUTATION: drop the lease guard)`, async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    const before = versionsOf(job);
+    const lease = (when: string) =>
+      sql(
+        env,
+        `UPDATE compute_derivatives SET relocating_until = datetime('now', '${when}') WHERE dataset_id = ?1`,
+        FIXTURE,
+      );
+    await lease(`-${ORPHAN_LEASE_HEADROOM_SECONDS - 30} seconds`);
+    const r = await sync(env);
+    expect([r.errored, r.datasets_purging, r.objects_purged]).toEqual([0, 1, 0]);
+    expect(versionsOf(job)).toEqual(before);
+    await lease(`-${ORPHAN_LEASE_HEADROOM_SECONDS + 30} seconds`);
+    expect((await syncUntilPurged(env, 3)).at(-1)?.datasets_purging).toBe(0);
+    expect(versionsOf(job)).toEqual([]);
+  }, 90_000);
+
+  test("a purge waits until the last address the dataset's stamps were handed has expired with the keying margin (MUTATION: drop the address wait)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    // An address handed out ten minutes ago is still live for fifty more.
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET product_signed_until = datetime('now', '+50 minutes') WHERE id = ?1",
+      job.stampId,
+    );
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    const owed = await owedOf(env, FIXTURE);
+    expect(JSON.parse(owed[0]?.details as string)).toMatchObject({ source: "deletion" });
+    expect(JSON.parse(owed[0]?.details as string).signed_until).not.toBeNull();
+    const before = versionsOf(job);
+    // The daily pass's own answer, and its one line: counts only.
+    const r = await syncDerivatives(env);
+    expect(r).toMatchObject({ datasets_purging: 1, objects_purged: 0 });
+    expect(derivativesLogLine(r, "daily")?.line).toContain("datasets_purging=1 objects_purged=0");
+    expect(versionsOf(job)).toEqual(before);
+    // The address and its margin pass.
+    await sql(
+      env,
+      `UPDATE audit_log SET details = json_set(details, '$.signed_until', datetime('now', '-${
+        DIRECT_KEYING_MARGIN_MINUTES + 1
+      } minutes')) WHERE action = ?1`,
+      PURGE_OWED_AUDIT_ACTION,
+    );
+    expect((await syncUntilPurged(env, 3)).at(-1)?.datasets_purging).toBe(0);
+    expect(versionsOf(job)).toEqual([]);
+  }, 90_000);
+});
+
+describe("the record a deletion writes (card D8)", () => {
+  test("a dataset with no signed stamp and no derivative row owes nothing; one whose pre-flight write fails is not deleted (MUTATION: swallow its failure)", async () => {
+    const env = envOf();
+    await dataset(env, FIXTURE);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    expect(await owedOf(env, FIXTURE)).toEqual([]);
+
+    const job = await fixtureWithOrphan(env);
+    const keys = await keysOf(pub(), publicPrefix(job));
+    const versions = versionsOf(job);
+    const DB = wrapD1(
+      env.DB,
+      () => undefined,
+      (statements) => {
+        if (statements[0]?.sql === PURGE_PREFLIGHT_SQL[0]) throw new Error("D1 unavailable");
+      },
+    );
+    await expect(deleteDatasetCascade(DB, { ...env, DB }, FIXTURE, {})).rejects.toThrow(
+      "the purge of its derivatives could not be recorded",
+    );
+    // Nothing was deleted: the dataset, its stamp and its folder stand.
+    const row = await env.DB.prepare("SELECT 1 AS found FROM datasets WHERE dataset_id = ?1")
+      .bind(FIXTURE)
+      .first<{ found: number }>();
+    expect(row?.found).toBe(1);
+    expect(await sweptAt(job)).toBeNull();
+    expect(keys.length).toBeGreaterThan(0);
+    expect(await keysOf(pub(), publicPrefix(job))).toEqual(keys);
+    expect(versionsOf(job)).toEqual(versions);
+    expect(await owedOf(env, FIXTURE)).toEqual([]);
+    // The pre-flight leaves nothing behind when it succeeds either.
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    const preflight = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?1")
+      .bind(PURGE_PREFLIGHT_AUDIT_ACTION)
+      .first<{ n: number }>();
+    expect(preflight?.n).toBe(0);
+    expect(await owedOf(env, FIXTURE)).toHaveLength(1);
+  }, 90_000);
+
+  test("the record is written in the D1 batch that removes the stamps: a batch that fails writes none, and the stamps stand (MUTATION: write the record before the batch)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    const DB = wrapD1(
+      env.DB,
+      () => undefined,
+      (statements) => {
+        if (statements.some((st) => st.sql === PURGE_OWE_SQL)) throw new Error("D1 unavailable");
+      },
+    );
+    const result = await deleteDatasetCascade(DB, { ...env, DB }, FIXTURE, {});
+    expect(result.steps.d1.success).toBe(false);
+    expect(await owedOf(env, FIXTURE)).toEqual([]);
+    const stamps = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM compute_pipeline_stamps WHERE dataset_id = ?1",
+    )
+      .bind(FIXTURE)
+      .first<{ n: number }>();
+    expect(stamps?.n).toBeGreaterThan(0);
+    expect(await sweptAt(job)).toBeNull();
+  }, 90_000);
+
+  test("an address raised while the repository and the objects were deleted is in the record, and the purge waits for it (interleaving A; MUTATION: write the record at step 0)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    // Step 2 reads the published rows: at that moment the stamp is handed an address that is live for an hour.
+    const DB = wrapD1(env.DB, async (statement) => {
+      if (statement === PUBLISHED_DERIVATIVES_SQL) {
+        await sql(
+          env,
+          "UPDATE compute_pipeline_stamps SET product_signed_until = datetime('now', '+1 hour') WHERE id = ?1",
+          job.stampId,
+        );
+      }
+    });
+    await deleteDatasetCascade(DB, { ...env, DB }, FIXTURE, {});
+    const owed = await owedOf(env, FIXTURE);
+    expect(owed).toHaveLength(1);
+    const live = await env.DB.prepare(
+      "SELECT json_extract(details, '$.signed_until') > datetime('now', '+50 minutes') AS live FROM audit_log WHERE id = ?1",
+    )
+      .bind(owed[0]?.id)
+      .first<{ live: number }>();
+    expect(live?.live).toBe(1);
+    const before = versionsOf(job);
+    const r = await sync(env);
+    expect([r.datasets_purging, r.objects_purged]).toEqual([1, 0]);
+    expect(versionsOf(job)).toEqual(before);
+  }, 90_000);
+
+  test("a dataset with nothing to purge at step 0 whose stamp is signed while steps 1 and 2 run still owes a purge (interleaving B; MUTATION: write the record at step 0)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    // No derivative row and no signed stamp as the deletion starts.
+    await sql(env, "DELETE FROM compute_derivatives WHERE stamp_id = ?1", job.stampId);
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET product_signed_until = NULL WHERE id = ?1",
+      job.stampId,
+    );
+    const DB = wrapD1(env.DB, async (statement) => {
+      if (statement === PUBLISHED_DERIVATIVES_SQL) {
+        await sql(
+          env,
+          `UPDATE compute_pipeline_stamps SET product_signed_until = datetime('now', '-${
+            DIRECT_KEYING_MARGIN_MINUTES + 1
+          } minutes') WHERE id = ?1`,
+          job.stampId,
+        );
+      }
+    });
+    await deleteDatasetCascade(DB, { ...env, DB }, FIXTURE, {});
+    expect(await owedOf(env, FIXTURE)).toHaveLength(1);
+    expect((await syncUntilPurged(env, 3)).at(-1)?.datasets_purging).toBe(0);
+    expect(versionsOf(job)).toEqual([]);
+  }, 90_000);
+
+  test("a dataset whose only trace is a signed stamp (an unkeyable product, no row) owes a purge, and its folder and runner file are purged (MUTATION: drop the stamp half of the record's rule)", async () => {
+    const env = envOf();
+    await dataset(env, FIXTURE);
+    seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+    const { job } = await runJob(env, {
+      id: FIXTURE,
+      recipeVersion: CHECKED_VERSION,
+      runnerFile: JSON.stringify({ host_cores: 8 }),
+      table: [
+        [STORES[0] as string, "succeeded", null],
+        [STORES[1] as string, "failed", "out_of_memory"],
+      ],
+    });
+    expect((await sync(env)).derivative_unkeyable).toEqual({ transient_failure: 1 });
+    expect(await rowOf(job)).toBeNull();
+    expect(await keysOf(fx.harness.records, recordsPrefix(job))).toHaveLength(1);
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    expect(await owedOf(env, FIXTURE)).toHaveLength(1);
+    expect((await syncUntilPurged(env, 3)).at(-1)?.datasets_purging).toBe(0);
+    expect(datasetVersions(FIXTURE)).toEqual([]);
+    expect(await recordsOfDataset(FIXTURE)).toEqual([]);
+  }, 90_000);
+
+  test("the backfill (migration 0203) records the deletions made before the purge existed: a derivative row's dataset, a deletion's audit row and a bulk delete's ids, never a live dataset, and never twice (MUTATION: drop the bulk delete ids)", async () => {
+    const env = envOf();
+    const job = await fixtureWithOrphan(env);
+    const live = await dataset(env);
+    // A deletion made before this card: the cascade ran, and no record was written.
+    await deleteDatasetCascade(env.DB, env, FIXTURE, {});
+    await sql(env, "DELETE FROM audit_log WHERE action = ?1", PURGE_OWED_AUDIT_ACTION);
+    // Another, older one whose only trace is the admin route's audit row (its id in the details).
+    await sql(
+      env,
+      "INSERT INTO audit_log (user_id, action, details) VALUES (NULL, 'dataset_deleted', ?1)",
+      JSON.stringify({ dataset_id: "nm099995" }),
+    );
+    // A live dataset's audit row (a deletion that failed) names it: it is not recorded.
+    await sql(
+      env,
+      "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (NULL, 'dataset_deleted', 'dataset', ?1, 'not json')",
+      live,
+    );
+    // A bulk delete (its ids in the details) of a dataset whose only trace was a signed stamp, gone with it.
+    await sql(
+      env,
+      "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (NULL, 'bulk_delete', 'dataset', ?1, ?2)",
+      `nm099994,${live}`,
+      JSON.stringify({ deleted: 1, failed: 1, ids: ["nm099994", live] }),
+    );
+    // A bulk delete row whose details are not JSON names nothing.
+    await sql(
+      env,
+      "INSERT INTO audit_log (user_id, action, details) VALUES (NULL, 'bulk_delete', 'not json')",
+    );
+    // An audit row with no id and details that are not JSON names nothing.
+    await sql(
+      env,
+      "INSERT INTO audit_log (user_id, action, details) VALUES (NULL, 'dataset_deleted', 'not json')",
+    );
+    // Migration 0203 is the statement, character for character, and it is what runs.
+    const migration = readFileSync(
+      join(import.meta.dir, "../src/db/migrations/0203_derivative_purge_backfill.sql"),
+      "utf-8",
+    )
+      .split("\n")
+      .filter((line) => !line.startsWith("--"))
+      .join("\n")
+      .trim()
+      .replace(/;$/, "");
+    expect(migration).toBe(PURGE_BACKFILL_SQL);
+    await sql(env, migration);
+    await sql(env, migration);
+    expect(await owedOf(env, FIXTURE)).toHaveLength(1);
+    expect(await owedOf(env, "nm099995")).toHaveLength(1);
+    expect(await owedOf(env, "nm099994")).toHaveLength(1);
+    expect(await owedOf(env, live)).toEqual([]);
+    const answers = await syncUntilPurged(env, 3);
+    expect(answers.at(-1)?.datasets_purging).toBe(0);
+    expect(versionsOf(job)).toEqual([]);
+  }, 90_000);
+});
+
+describe("the purge's bounds (card D8)", () => {
+  test("the purge is counted in the worst case of a pass with retention, and the daily pass with the sweep and the purge fits the invocation (MUTATION: raise a bound)", () => {
+    expect(purgeWorstCase(0)).toBe(0);
+    expect(purgeWorstCaseD1(0)).toBe(0);
+    expect([PURGE_DATASETS_PER_PASS, PURGE_STEPS_PER_DATASET]).toEqual([5, 30]);
+    expect(purgeWorstCase(PURGE_DATASETS_PER_PASS)).toBe(457);
+    expect(purgeWorstCaseD1(PURGE_DATASETS_PER_PASS)).toBe(157);
+    // The daily pass with the purge is pinned in the sweep's bounds test above; the tick never purges.
+    expect(derivativeTickWorstCase()).toBe(283);
+    // The sweep's S3 tail, then the purge's, inside half of a scheduled event's 15 minutes.
+    expect(
+      ORPHAN_SWEEP_BUDGET_MS +
+        2 * DERIVATIVE_REQUEST_TIMEOUT_MS +
+        PURGE_BUDGET_MS +
+        2 * DERIVATIVE_REQUEST_TIMEOUT_MS,
+    ).toBeLessThanOrEqual((15 * 60 * 1000) / 2);
+  });
 });

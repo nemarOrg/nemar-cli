@@ -83,6 +83,7 @@ A public bucket brings two constraints: some product files carry facts about the
    Five checks hold this: the eligibility predicate at dispatch; the predicate and, for those two tiers, the license carve-out again at the outputs request; the predicate again at the row's insert; the predicate and the license carve-out at every call of a relocation (decision 5); and the bucket policy's carve-outs, the dataset's added on every transition away from public.
    A private-tier or embargoed dataset is private, fails the predicate and is never dispatched.
    A dataset's deletion deletes its derivatives' objects, every version of them (decision 6), except the folders of `published` rows, and keeps the dataset's carve-out while such a row remains.
+   (Amended 2026-12-11, card D8, below: how the deletion reaches every version, and that a published row keeps its records too.)
 9. **References.**
    No product byte changes.
    Every reference inside a product is relative to its folder.
@@ -128,6 +129,22 @@ The first consequence above, that the results quota claim still counts a direct 
   A runner's claim may state `free_disk_bytes`, its disk for products: its capacity, not what is free after the jobs it already holds.
   Such a claim is handed a job only while that job's byte bound and the bounds of every job the runner holds (each claimed job that is not over, as cores and memory are held against its registration) fit in it; a claim without it is handed jobs as before.
 - **What this costs.** Direct products are no longer bounded in total by the policy: nothing but each job's bound, the daily dispatch cap and the owner's switch limits how much a run of the pipeline writes into the store.
+
+## Amendment 2026-12-11 (plan derivative-store-direct, card D8): how a dataset's deletion reaches every version
+
+Decision 8's last sentence, a dataset's deletion deletes its derivatives' objects, every version of them, except the folders of `published` rows, is carried out in three steps.
+
+- **The current objects are plain-deleted at the deletion.**
+  The deletion's delete of the dataset's objects (`deleteDatasetObjects`) still plain-deletes every current object under `{id}/nemar-derivatives/`, sparing the folders of `published` rows.
+  That makes the objects unreadable at once, before the deletion drops the dataset's carve-out (and before a `noderiv` or `unknown` dataset's derivative entry goes with its row), and the delete markers it leaves in the versioned bucket hide nothing from the purge below, which lists versions and delete markers alike.
+  The same deletion records, in the D1 batch that removes the dataset's stamps, that the dataset owes a purge: an audit row that keeps the latest expiry of an address its stamps were handed, so the purge waits until no upload under one can land.
+- **A bounded purge then deletes every version and delete marker by version id.**
+  The daily pass and a manual sync (never the storing tick), within their delete budget, the 60-second request bound of decision 6 and a working budget of their own, delete every version and delete marker under `{id}/nemar-derivatives/`, of every key in a folder or not, and every object under `derivative-records/{id}/` in the records bucket, and clear the record once both are empty.
+  A dataset whose id a dataset row holds again is never purged.
+- **Published folders keep their public objects and their private records.**
+  The public folder `{id}/nemar-derivatives/{folder}/` and the records folder `derivative-records/{id}/{folder}/` of each `published` row (a legacy row's would-be folder included) are never touched, so a published derivative stays readable and its full description stays readable to administrators.
+
+The rest of `{id}/` (`objects/`, `zarr/`, `qa/` and `version/`) is outside this amendment: its noncurrent versions stay behind the deletion's delete markers, as before this plan.
 
 ## Alternatives considered
 

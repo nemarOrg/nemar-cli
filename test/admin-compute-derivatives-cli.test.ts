@@ -29,6 +29,7 @@ import {
   buildPublicAccessPolicy,
   withExactDerivativeCarveOuts,
 } from "../backend/src/services/bucket-policy";
+import { PURGE_OWED_AUDIT_ACTION } from "../backend/src/services/compute-derivatives";
 import type { Bindings } from "../backend/src/types/bindings";
 import {
   COMPUTE_KEYS,
@@ -66,6 +67,8 @@ let workerEnv: Partial<Bindings> = {};
  * as that Worker sent it.
  */
 let workerBeforeOrphans = false;
+/** A Worker from before card D8: its sync answer carries neither purge count. */
+let workerBeforePurge = false;
 
 const server = Bun.serve({
   port: 0,
@@ -85,9 +88,19 @@ const server = Bun.serve({
         ...workerEnv,
       }),
     );
-    if (!workerBeforeOrphans || !url.pathname.endsWith("/derivatives/sync")) return res;
+    if (
+      !(workerBeforeOrphans || workerBeforePurge) ||
+      !url.pathname.endsWith("/derivatives/sync")
+    ) {
+      return res;
+    }
     const body = (await res.json()) as Record<string, unknown>;
-    for (const key of Object.keys(body)) if (key.startsWith("orphans_")) delete body[key];
+    for (const key of Object.keys(body)) {
+      if (workerBeforeOrphans && key.startsWith("orphans_")) delete body[key];
+      if (workerBeforePurge && (key === "datasets_purging" || key === "objects_purged")) {
+        delete body[key];
+      }
+    }
     return Response.json(body, { status: res.status });
   },
 });
@@ -157,6 +170,7 @@ beforeEach(async () => {
   seen = [];
   workerEnv = {};
   workerBeforeOrphans = false;
+  workerBeforePurge = false;
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-derivatives-cli-"));
 }, COMPUTE_RESET_BUDGET_MS);
 
@@ -513,6 +527,36 @@ describe("sync", () => {
     // The direct store's counts (card D2) are printed too, and the orphan sweep's (card D4).
     expect(r.stdout).toContain("direct: verified 0, awaiting addresses 0");
     expect(r.stdout).toContain("orphans: deleted 0, waiting 0, overdue 0, undecided 0");
+    // And the deleted-dataset purge's (card D8).
+    expect(r.stdout).toContain("purge: datasets owing 0, objects purged 0");
+  });
+
+  test("it prints how many deleted datasets owe a purge (card D8; MUTATION: drop the purge line)", async () => {
+    // A deleted dataset (no dataset row) whose record waits for an address that is still live: owed, not purged yet.
+    await fx
+      .env()
+      .DB.prepare(
+        `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+         VALUES (NULL, ?1, 'dataset', 'nm099995', json_object('signed_until', datetime('now', '+1 hour')))`,
+      )
+      .bind(PURGE_OWED_AUDIT_ACTION)
+      .run();
+    const r = await runCli("admin", ["sync"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("purge: datasets owing 1, objects purged 0");
+    const json = await runCli("admin", ["sync", "--json"]);
+    expect(JSON.parse(json.stdout)).toMatchObject({ datasets_purging: 1, objects_purged: 0 });
+  });
+
+  test("a Worker from before the purge sends neither count, and no purge line is printed (MUTATION: print the line whatever the answer)", async () => {
+    workerBeforePurge = true;
+    const r = await runCli("admin", ["sync"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("examined 0: created 0");
+    expect(r.stdout).not.toContain("purge:");
+    const json = await runCli("admin", ["sync", "--json"]);
+    const keys = Object.keys(JSON.parse(json.stdout));
+    expect(keys.includes("datasets_purging") || keys.includes("objects_purged")).toBe(false);
   });
 
   test("it prints how many orphaned folders wait and how many products are undecided (card D4; MUTATION: drop the orphans line)", async () => {
@@ -557,7 +601,7 @@ describe("sync", () => {
     const help = await runCli("admin", ["sync", "--help-all"]);
     expect(help.stdout.replace(/\s+/g, " ")).toContain("the whole backlog of decided folders");
     expect(help.stdout.replace(/\s+/g, " ")).toContain(
-      "Expiry, cleanup and the orphan sweep stay global.",
+      "Expiry, cleanup, the orphan sweep and the deleted-dataset purge stay global.",
     );
   });
 

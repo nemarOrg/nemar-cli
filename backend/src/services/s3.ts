@@ -2595,6 +2595,12 @@ export async function deleteObjects(
  * left. It is required, so no caller deletes a published folder by default. A `keep` entry that is not one of this dataset's
  * derivative folders is refused, so it can never spare anything else.
  *
+ * A delete here is plain, so in the versioned `nemar` bucket it leaves each object's versions behind a delete marker.
+ * Under `{id}/nemar-derivatives/` that is deliberate: the delete makes the current objects unreadable at once, before
+ * a deletion drops the dataset's carve-out, and the purge a deletion records (`purgeDeletedDatasets` in
+ * compute-derivatives.ts, card D8) then deletes every version and delete marker there by version id, of every key in
+ * a folder or not, sparing only the `keep` folders. The rest of `{id}/` keeps its noncurrent versions.
+ *
  * Validates the dataset ID before proceeding to prevent accidental deletion
  * of unrelated S3 paths.
  */
@@ -2966,19 +2972,163 @@ export async function listDerivativeVersions(
   return { versions, truncated: xml.includes("<IsTruncated>true</IsTruncated>") };
 }
 
+/** The most entries one page of a dataset's derivative prefix holds (S3's own cap). */
+export const DERIVATIVE_PAGE_MAX_KEYS = 1000;
+
 /**
- * Delete derivative object versions by version id (`DeleteObjects`, at most 1,000 a call), delete markers
- * included. Every key must be under one derivative folder; anything else is refused before anything is sent.
+ * The entries a page of a dataset's derivative prefix asks for: `DERIVATIVE_PAGE_MAX_KEYS`, or fewer when a test sets
+ * the global `NEMAR_DERIVATIVE_PAGE_KEYS` (a deployed Worker cannot set a global), so a test reaches a second page
+ * without writing a thousand folders.
  */
-export async function deleteDerivativeVersions(
+export function derivativePageKeys(): number {
+  const fewer = (globalThis as { NEMAR_DERIVATIVE_PAGE_KEYS?: unknown }).NEMAR_DERIVATIVE_PAGE_KEYS;
+  return typeof fewer === "number" &&
+    Number.isInteger(fewer) &&
+    fewer >= 1 &&
+    fewer < DERIVATIVE_PAGE_MAX_KEYS
+    ? fewer
+    : DERIVATIVE_PAGE_MAX_KEYS;
+}
+
+/** One page of a dataset's derivative prefix (`listDerivativeFolders`). */
+export interface DerivativeFolderPage {
+  /**
+   * Every folder of the page (`{dataset}/nemar-derivatives/{name}/`): a derivative folder `isDerivativePrefix`
+   * accepts, or a folder of any other name, which no derivative ever wrote and the purge deletes as well.
+   */
+  folders: string[];
+  /** The versions and delete markers of keys straight under the prefix, which are in no folder. */
+  versions: DerivativeVersion[];
+  truncated: boolean;
+  /** Where the next page starts (`key-marker`), when the page is truncated. */
+  nextKeyMarker: string | null;
+}
+
+/** `{dataset}/nemar-derivatives/`, for a valid dataset id; anything else throws. */
+function datasetDerivativeRoot(datasetId: string): string {
+  if (!isValidDatasetId(datasetId)) throw new Error("not a dataset id");
+  return `${datasetId}/${DERIVATIVE_SEGMENT}/`;
+}
+
+/** The versions and delete markers an S3 version listing names, each with its key and version id. */
+function versionsIn(xml: string, under: string): DerivativeVersion[] {
+  const versions: DerivativeVersion[] = [];
+  for (const m of xml.matchAll(/<(Version|DeleteMarker)>([\s\S]*?)<\/\1>/g)) {
+    const key = tagOf(m[2] as string, "Key");
+    const versionId = tagOf(m[2] as string, "VersionId");
+    if (key === null || versionId === null) {
+      throw new Error("a derivative version listing named an entry without a key or a version");
+    }
+    if (key.startsWith(under))
+      versions.push({ key, versionId, deleteMarker: m[1] === "DeleteMarker" });
+  }
+  return versions;
+}
+
+/**
+ * One page of everything under `{dataset}/nemar-derivatives/` that holds any version or delete marker
+ * (`ListObjectVersions` with the delimiter `/`, so a folder whose objects are all noncurrent or deleted is named too):
+ * its folders, and the versions of the keys straight under the prefix. At most `derivativePageKeys()` entries, from
+ * `keyMarker` (null: the first page). A folder the marker names is not named again, so a store that repeats a
+ * rolled-up folder on the next page cannot make one page read as another. A refusal throws.
+ */
+export async function listDerivativeFolders(
   options: PresignedUrlOptions,
+  datasetId: string,
+  keyMarker: string | null,
+): Promise<DerivativeFolderPage> {
+  const prefix = datasetDerivativeRoot(datasetId);
+  const params = new URLSearchParams({
+    versions: "",
+    prefix,
+    delimiter: "/",
+    "max-keys": String(derivativePageKeys()),
+  });
+  if (keyMarker !== null) params.set("key-marker", keyMarker);
+  const signed = await createS3Client(options).sign(
+    `${derivativeOrigin(options)}/?${params.toString()}`,
+    { method: "GET" },
+  );
+  const res = await fetchSignedNoStore(signed, derivativeRequestSignal());
+  const xml = await res.text();
+  if (!res.ok || !xml.includes("<ListVersionsResult")) {
+    throw new Error(`a derivative folder listing answered HTTP ${res.status}`);
+  }
+  const folders: string[] = [];
+  for (const m of xml.matchAll(/<CommonPrefixes>([\s\S]*?)<\/CommonPrefixes>/g)) {
+    const folder = tagOf(m[1] as string, "Prefix");
+    if (folder === null || folder === keyMarker || !folder.startsWith(prefix)) continue;
+    const name = folder.slice(prefix.length);
+    // Any name, the empty one too (`{id}/nemar-derivatives//`): a folder left out here would never be purged.
+    if (name.length >= 1 && name.indexOf("/") === name.length - 1) folders.push(folder);
+  }
+  const versions = versionsIn(xml, prefix).filter((v) => !v.key.slice(prefix.length).includes("/"));
+  const truncated = xml.includes("<IsTruncated>true</IsTruncated>");
+  const nextKeyMarker = truncated ? tagOf(xml, "NextKeyMarker") : null;
+  if (truncated && nextKeyMarker === null) {
+    throw new Error("a truncated derivative folder listing gave no key marker");
+  }
+  return { folders, versions, truncated, nextKeyMarker };
+}
+
+/**
+ * The versions and delete markers under `prefix`, any folder of `{dataset}/nemar-derivatives/` (a derivative folder or
+ * one of another name), at most `maxKeys` (1 to 1,000), from the first: the purge of a deleted dataset (card D8),
+ * which deletes what it lists and asks again. A prefix outside the dataset's derivative prefix throws.
+ */
+export async function listDatasetDerivativeVersions(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  prefix: string,
+  maxKeys: number,
+): Promise<{ versions: DerivativeVersion[]; truncated: boolean }> {
+  const root = datasetDerivativeRoot(datasetId);
+  if (!prefix.startsWith(root) || prefix.length <= root.length || !prefix.endsWith("/")) {
+    throw new Error("not a folder of the dataset's derivative prefix");
+  }
+  const limit = Math.max(1, Math.min(1000, Math.floor(maxKeys)));
+  const params = new URLSearchParams({ versions: "", prefix, "max-keys": String(limit) });
+  const signed = await createS3Client(options).sign(
+    `${derivativeOrigin(options)}/?${params.toString()}`,
+    { method: "GET" },
+  );
+  const res = await fetchSignedNoStore(signed, derivativeRequestSignal());
+  const xml = await res.text();
+  if (!res.ok || !xml.includes("<ListVersionsResult")) {
+    throw new Error(`a derivative version listing answered HTTP ${res.status}`);
+  }
+  return {
+    versions: versionsIn(xml, prefix),
+    truncated: xml.includes("<IsTruncated>true</IsTruncated>"),
+  };
+}
+
+/**
+ * Delete versions under `{dataset}/nemar-derivatives/` by version id (`DeleteObjects`, at most 1,000 a call), delete
+ * markers included, whatever folder they are in: the purge of a deleted dataset (card D8), which decides what it
+ * spares before it calls this. A key outside the dataset's derivative prefix is refused before anything is sent.
+ */
+export async function deleteDatasetDerivativeVersions(
+  options: PresignedUrlOptions,
+  datasetId: string,
   versions: readonly DerivativeVersion[],
 ): Promise<DeleteResult> {
+  const root = datasetDerivativeRoot(datasetId);
   if (versions.length === 0) return { deleted: 0, failed: [] };
   if (versions.length > 1000) throw new Error("at most 1,000 versions a call");
   for (const v of versions) {
-    if (derivativeKeyProblem(v.key) !== null) throw new Error("not a derivative file's key");
+    if (!v.key.startsWith(root) || v.key.length <= root.length) {
+      throw new Error("not a key of the dataset's derivative prefix");
+    }
   }
+  return deleteVersionsById(options, versions);
+}
+
+/** `DeleteObjects` by version id, for keys a caller has already checked. */
+async function deleteVersionsById(
+  options: PresignedUrlOptions,
+  versions: readonly DerivativeVersion[],
+): Promise<DeleteResult> {
   const objects = versions
     .map(
       (v) =>
@@ -3005,6 +3155,22 @@ export async function deleteDerivativeVersions(
     versions.map((v) => v.key),
     0,
   );
+}
+
+/**
+ * Delete derivative object versions by version id (`DeleteObjects`, at most 1,000 a call), delete markers
+ * included. Every key must be under one derivative folder; anything else is refused before anything is sent.
+ */
+export async function deleteDerivativeVersions(
+  options: PresignedUrlOptions,
+  versions: readonly DerivativeVersion[],
+): Promise<DeleteResult> {
+  if (versions.length === 0) return { deleted: 0, failed: [] };
+  if (versions.length > 1000) throw new Error("at most 1,000 versions a call");
+  for (const v of versions) {
+    if (derivativeKeyProblem(v.key) !== null) throw new Error("not a derivative file's key");
+  }
+  return deleteVersionsById(options, versions);
 }
 
 /**
