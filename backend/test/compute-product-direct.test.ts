@@ -1500,7 +1500,6 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
 describe("derivative signals in the store and the outputs route (card SIG1c; ADR 0176 decisions 8 and 11)", () => {
   const GIB = 1024 ** 3;
   const BZX = "sub-01/eeg/sub-01_task-rest_desc-nemarfloor_eeg.bzx";
-  const BZX_PATH = `product/${BZX}`;
   /** A small packed signal's bytes: the store never reads them, so their content is the test's. */
   const BZX_BYTES = new Uint8Array(Array.from({ length: 96 }, (_, i) => i));
 
@@ -1581,23 +1580,12 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
     expect([replay.status, replay.body.code]).toEqual([409, "bad_state"]);
   });
 
-  test("a 2 GiB .bzx is signed straight into S3 with its checksum, and the store verifies a .bzx by one HEAD, never read, outside the pass's read budget (MUTATION: hash it; count it)", async () => {
+  test("a .bzx over the pass's read budget is verified by one HEAD, never read, and does not count against the budget (MUTATION: hash it; count it; let it end a pass)", async () => {
+    // The S3 stand-in holds real bytes, so a .bzx of gigabytes cannot be uploaded here: the size is simulated through
+    // the budget, a 96-byte .bzx against a budget of one byte a pass. D2's test (o') covers a 2 GiB product file
+    // signed with its checksum at the outputs route.
     seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
     const env = envOf();
-    // The outputs route: 2 GiB declared, signed into the public bucket with the manifest's digest.
-    const big = await dispatchJob(env);
-    const bigFiles = await productOf(big, { extra: [[BZX, BZX_BYTES]] });
-    const reply = await outputs(big, bigFiles, {
-      launcherVersion: "2.0.0",
-      sizes: new Map([[BZX_PATH, 2 * GIB]]),
-    });
-    expect(reply.status).toBe(200);
-    const signal = (reply.body.uploads as Upload[]).find((u) => u.path.endsWith(".bzx")) as Upload;
-    expect(bucketOfUrl(signal.url)).toBe(PUBLIC_BUCKET);
-    expect(signal.headers).toEqual({
-      "x-amz-checksum-sha256": createHash("sha256").update(BZX_BYTES).digest("base64"),
-    });
-
     // The store, with a read budget of one byte a pass: each other file takes a pass of its own (test (d')), and a
     // .bzx (96 bytes, over the budget) never ends a pass nor fills one. The manifest is in path order: one .bzx
     // starts the first pass and the file after it still fits (it adds nothing to the bytes read), and one ends the
@@ -1675,7 +1663,7 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
     expect([plainReply.status, plainReply.body.code]).toEqual([413, "results_too_large"]);
   });
 
-  test("a direct job's product bytes are not in the quota claim, its launcher files are; a results-bucket job claims everything (MUTATION: claim the total)", async () => {
+  test("a direct job's product bytes are not in the quota claim, its launcher files are; a replay a pre-deploy Worker claimed in full is accepted; a results-bucket job claims everything (MUTATION: claim the total; accept only the new figure on a replay)", async () => {
     seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
     // A platform total of 1 GiB: a 45 GiB direct product still claims only its launcher's bytes.
     const env = envOf();
@@ -1692,6 +1680,22 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
     // A replay is the same claim, and only that.
     expect((await outputs(job, files, { launcherVersion: "2.0.0", sizes })).status).toBe(200);
     expect(await resultsBytes(env, job.jobId)).toBe(launcherBytes);
+    // Across the deploy: a Worker from before this change claimed the whole declaration, the product included. The
+    // same request replayed to this Worker is still the same request; any other claimed figure is not.
+    const total =
+      launcherBytes +
+      [...files].reduce((n, [path, bytes]) => n + (sizes.get(path) ?? bytes.length), 0);
+    await sql(env, "UPDATE compute_jobs SET results_bytes = ?1 WHERE id = ?2", total, job.jobId);
+    expect((await outputs(job, files, { launcherVersion: "2.0.0", sizes })).status).toBe(200);
+    expect(await resultsBytes(env, job.jobId)).toBe(total);
+    await sql(
+      env,
+      "UPDATE compute_jobs SET results_bytes = ?1 WHERE id = ?2",
+      total - 1,
+      job.jobId,
+    );
+    const other = await outputs(job, files, { launcherVersion: "2.0.0", sizes });
+    expect([other.status, other.body.code]).toEqual([409, "bad_state"]);
 
     // The switch off: the product goes to the results bucket, every byte is claimed, and 45 GiB passes the total.
     const off = envOf(OFF);
