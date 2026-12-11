@@ -94,7 +94,7 @@ const REFUSALS = {
   not_relocatable: {
     status: 409,
     error:
-      "That derivative cannot be relocated: only a stored canary or catalog derivative with no DOI, not taken down and not due, whose files are under d/<key>/, is; nothing was changed.",
+      "That derivative cannot be relocated: only a stored canary or catalog derivative with no DOI, not taken down and not due, whose files are under d/<key>/, is. The row was not changed, and anything an earlier call had written into its folder is deleted (deleted, done).",
   },
   not_eligible: {
     status: 409,
@@ -114,17 +114,17 @@ const REFUSALS = {
   runner_facts_public: {
     status: 409,
     error:
-      "A public file of that derivative holds a runner fact, so it was not relocated, and what this relocation had written was deleted.",
+      "A public file of that derivative holds a runner fact, so it was not relocated. What the relocation had written is deleted, at most 1,000 objects a call: done says whether any is left, and a takedown has the daily pass delete the rest.",
   },
   relocate_mismatch: {
     status: 409,
     error:
-      "A file of that derivative is not what its description says (missing, another size or another digest), or its description cannot be read, so the relocation stopped and the row was not changed.",
+      "A file of that derivative is not what its description says (missing, another size or another digest), or its description or record cannot be read, so the relocation stopped, the row was not changed, and what it had written is deleted (deleted, done).",
   },
   relocate_too_large: {
     status: 409,
     error:
-      "A file of that derivative is larger than one relocation call reads, so nothing more was relocated and the row was not changed.",
+      "A file of that derivative is larger than one relocation call reads, so nothing was relocated and the row was not changed.",
   },
   relocate_unavailable: {
     status: 503,
@@ -143,7 +143,7 @@ type DerivativeRefusal = keyof typeof REFUSALS;
 function refuseDerivative(
   c: Ctx,
   code: DerivativeRefusal,
-  extra: Record<string, string | string[]> = {},
+  extra: Record<string, string | string[] | number | boolean> = {},
 ) {
   const r = REFUSALS[code];
   return c.json({ error: r.error, code, ...extra }, r.status as ContentfulStatusCode);
@@ -305,12 +305,12 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
     try {
       const result = await relocateDerivative(c.env, { key, userId: c.get("user").id });
       if (!result.ok) {
-        // The terms of the predicate that block the dataset, as the compute routes name them.
-        return refuseDerivative(
-          c,
-          result.code,
-          result.blocked_by === undefined ? {} : { blocked_by: result.blocked_by },
-        );
+        // The terms of the predicate that block the dataset, and what the refusal deleted of the row's folder.
+        return refuseDerivative(c, result.code, {
+          ...(result.blocked_by === undefined ? {} : { blocked_by: result.blocked_by }),
+          ...(result.deleted === undefined ? {} : { deleted: result.deleted }),
+          ...(result.done === undefined ? {} : { done: result.done }),
+        });
       }
       const { row, ok: _ok, ...counts } = result;
       return c.json({ ok: true, ...counts, derivative: withLocation(row) });

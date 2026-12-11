@@ -1506,7 +1506,8 @@ type CleanRow = LocatedDerivative & { key: string; settled: number; failure: str
 /**
  * Delete one batch of a failed or expired row's objects and count the row down (at most three subrequests: the
  * listing, the delete and the count). `settled` as in {@link cleanRows}. The objects are those under the row's
- * location in the derivatives bucket; for a row stored direct (card D2 decision 9) they are every version and
+ * location in the derivatives bucket, and, for an expired row once those are gone, what a relocation may have
+ * written into its would-be folder (two more listings); for a row stored direct (card D2 decision 9) they are every version and
  * delete marker under its public folder (`deleteDirectSome`) and every object under its records prefix.
  */
 async function cleanRow(
@@ -1517,7 +1518,7 @@ async function cleanRow(
   counts: DerivativeSyncCounts,
 ): Promise<void> {
   try {
-    const { deleted, done } =
+    let { deleted, done } =
       row.location === null
         ? // A runner-fact failure keeps its records prefix (the runner file) for an administrator.
           await deleteDirectSome(stores, row, budget, row.failure !== "runner_facts_public")
@@ -1526,6 +1527,22 @@ async function cleanRow(
             row.location,
             budget,
           );
+    // An ended row still under d/{key}/ that was stored (expired, not failed) may have had a relocation under way
+    // (card D3): what it wrote into the would-be folder goes too, once d/{key}/ is empty.
+    if (row.location !== null && row.failure === null && done) {
+      try {
+        const folder = await clearWouldBeFolder(stores, row, budget);
+        deleted += folder.deleted;
+        done = folder.done;
+      } catch (err) {
+        // What d/{key}/ gave up is still counted; the row is listed again by a later pass.
+        console.error(
+          `[compute-derivatives] clean_folder_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
+        );
+        counts.errored++;
+        done = false;
+      }
+    }
     counts.deleted += deleted;
     if (!done) {
       await db
@@ -2586,11 +2603,12 @@ const liveOf = (alias: string, eligible: string): string =>
 
 /**
  * THE WHOLE PROMOTION HOLDS, as a condition every ancestor's statement carries, so the batch is all or nothing:
- * the child (`?2`) still stands where it was read (the class it is raised from, stored, not due, its dataset
- * live), and every ancestor (from `?3`) is stored, not due and live. Evaluated inside the batch's one
- * transaction: a row that moved after the read leaves every statement of the batch matching nothing.
+ * the child (`?2`) still stands where it was read (the class it is raised from, stored, not under d/{key}/, not
+ * due, its dataset live), and every ancestor (from `?3`) is stored, not under d/{key}/, not due and live. Evaluated
+ * inside the batch's one transaction: a row that moved after the read leaves every statement of the batch
+ * matching nothing. Exported, with {@link raiseAncestorSql}, so a test replays each term at statement level.
  */
-const promotionHoldsSql = (
+export const promotionHoldsSql = (
   count: number,
   to: "catalog" | "published",
   eligible: string,
@@ -2613,10 +2631,10 @@ const promotionHoldsSql = (
 
 /**
  * Raise an ancestor to `catalog` (from `canary`, or a `catalog` row's date cleared, so it is kept as long as
- * the child) or to `published` (from `canary` or `catalog`), only while the whole promotion holds. `?1` the
- * ancestor, `?2` the child, `?3` on every ancestor.
+ * the child) or to `published` (from `canary` or `catalog`), only while the whole promotion holds and the ancestor
+ * itself is not under d/{key}/. `?1` the ancestor, `?2` the child, `?3` on every ancestor.
  */
-const raiseAncestorSql = (
+export const raiseAncestorSql = (
   count: number,
   to: "catalog" | "published",
   eligible: string,
@@ -2971,11 +2989,12 @@ export const RELOCATE_FILES_PER_CALL = DERIVATIVE_MAX_OBJECTS;
 export const RELOCATE_BYTES_PER_CALL = DIRECT_HASH_BYTES_PER_PASS;
 
 /**
- * The most one file of a relocated row may be: it is read whole, hashed and written in one request. The legacy
- * rows a relocation may move are nemar-floor `1.0.0-b5` products, whose files are small tables and records; a
- * larger file is refused `relocate_too_large` and the row stays where it is.
+ * The most one file of a relocated row may be: it is read whole, hashed and written in one request, so a call
+ * holds at most this much of it at once (twice, with the request's own copy), well under a Worker's 128 MiB. The
+ * legacy rows a relocation may move are nemar-floor `1.0.0-b5` products, whose files are small tables and records;
+ * a row that lists a larger file is refused `relocate_too_large` before anything is written, and stays where it is.
  */
-export const RELOCATE_FILE_MAX_BYTES = DIRECT_CHECK_MAX_BYTES;
+export const RELOCATE_FILE_MAX_BYTES = 32 * 1024 * 1024;
 
 /** The public bucket's signing options, as `publicStoreOptions` gives them. */
 type PublicOptions = NonNullable<ReturnType<typeof publicStoreOptions>>;
@@ -3009,7 +3028,17 @@ export type RelocateResult =
       deleted: number;
       row: DerivativeRow;
     }
-  | { ok: false; code: RelocateRefusal; blocked_by?: string[] };
+  | {
+      ok: false;
+      code: RelocateRefusal;
+      blocked_by?: string[];
+      /**
+       * For a refusal of a row still under d/{key}/: how many objects of its would-be folder this call deleted,
+       * and whether none is left (at most `DERIVATIVE_DELETE_KEYS_PER_CALL` a call).
+       */
+      deleted?: number;
+      done?: boolean;
+    };
 
 /**
  * The one statement that switches a relocated row to its folder: `location` NULL, only while the key, its legacy
@@ -3021,13 +3050,14 @@ export const RELOCATE_SWITCH_SQL = `UPDATE compute_derivatives SET location = NU
    AND retention <> 'published' AND doi IS NULL AND taken_down_at IS NULL`;
 
 /**
- * Whether a relocation switched the row (`?1` the key): its audit row of the `switched` step, written in the same
- * batch as the switch and only if the switch changed the row. A row stored direct never has one, so a call on it
- * is refused `not_relocatable` and never reads as a finished relocation.
+ * Whether a relocation switched the row (`?1` the key, `?2` its job): its audit row of the `switched` step, written
+ * in the same batch as the switch and only if the switch changed the row, naming the job of the row's current life
+ * (a key a later stamp starts again has another job). A row stored direct never has one, so a call on it is refused
+ * `not_relocatable` and never reads as a finished relocation.
  */
 export const RELOCATE_SWITCHED_SQL = `SELECT 1 AS found FROM audit_log
  WHERE resource_type = 'compute_derivative' AND resource_id = ?1 AND action = '${DERIVATIVE_RELOCATE_AUDIT_ACTION}'
-   AND json_extract(details, '$.step') = 'switched' LIMIT 1`;
+   AND json_extract(details, '$.step') = 'switched' AND json_extract(details, '$.job_id') = ?2 LIMIT 1`;
 
 /** The row as a relocation reads it, and whether its date has passed. */
 const RELOCATE_ROW_SQL = `SELECT ${DERIVATIVE_COLUMNS},
@@ -3173,7 +3203,7 @@ const relocateAudit = (
   sql: string,
   userId: number,
   key: string,
-  details: Record<string, number | string>,
+  details: Record<string, number | string | boolean>,
 ): D1PreparedStatement =>
   db.prepare(sql).bind(
     ...auditLogParams({
@@ -3193,7 +3223,15 @@ const relocateAudit = (
  *
  * WHICH ROW. A `canary` or `catalog` row that is `stored`, has no DOI, was not taken down, is not due, and whose
  * `location` is its d/{key}/; any other row is refused `not_relocatable` (a row stored direct too, since only a
- * row a relocation switched has the `switched` audit row). Every call then runs {@link relocationGate}.
+ * row a relocation switched has the `switched` audit row of its job). Every call on a row still under d/{key}/
+ * then runs {@link relocationGate}.
+ *
+ * NO PUBLIC COPY IS STRANDED. A row still under d/{key}/ that a call refuses (its state, the gate, a mismatch, a
+ * runner fact, a file too large, or a row that moved before the switch) has its would-be folder deleted in that
+ * call, every version and then its records prefix, at most `DERIVATIVE_DELETE_KEYS_PER_CALL` objects, audited as
+ * the `refused` step with the word; a later refused call or the daily pass of an ended row (`cleanRow`) deletes
+ * what is left. A switched row's folder is never deleted here. A file over `RELOCATE_FILE_MAX_BYTES` is found from
+ * the description before anything is written.
  *
  * STEP 1, while `location` is set. The stored description (d/{key}/derivative.json) names every file with its
  * size and SHA-256, in order. Both target prefixes are listed (D1's refs with D6's `isPrivate`: a private file to
@@ -3203,8 +3241,8 @@ const relocateAudit = (
  * target with the right size and digest (a checksum HEAD in the public bucket, a hash in the records bucket) is
  * skipped; any other is read whole from d/{key}/ through the binding, its size and SHA-256 checked against the
  * description (`relocate_mismatch`, and no row changes), checked for a runner fact when its recipe version is
- * `checked` and it is a public `.json` or `.tsv` file (`runner_facts_public`: what this relocation wrote is
- * deleted, every version, and the row stays at d/), and written unchanged (lead ruling R4: nothing is redacted),
+ * `checked` and it is a public `.json` or `.tsv` file (`runner_facts_public`, and the row stays at d/), and written
+ * unchanged (lead ruling R4: nothing is redacted),
  * to the public folder with a signed `x-amz-checksum-sha256` or to the records bucket with its digest. An
  * `as_written` version (nemar-floor `1.0.0-b5`) is copied as it is, unchecked. When every file is at its target,
  * the full `derivative.json` goes to the records prefix and the public one to the folder (D2's `describe`: the
@@ -3212,7 +3250,8 @@ const relocateAudit = (
  * one guarded statement, with its audit row in the same batch.
  *
  * STEP 2, once switched. Each call lists d/{key}/ and deletes what is there, at most
- * `DERIVATIVE_DELETE_KEYS_PER_CALL` objects (`cleaning`), and answers `done` once nothing is left. Nothing in S3 is
+ * `DERIVATIVE_DELETE_KEYS_PER_CALL` objects (`cleaning`), and answers `done` once nothing is left. It runs before
+ * the gate: deleting the private duplicate is never blocked by a later change of the dataset. Nothing in S3 is
  * deleted but by version id (D2 decision 17), and only the folder of a refused relocation.
  *
  * Each call that took a step writes `compute.derivative.relocated`: the full key, the step and the counts. A log
@@ -3234,25 +3273,90 @@ export async function relocateDerivative(
   if (read === null) return refuseRelocate("derivative_not_found");
   const { due, ...row } = read;
   const legacy = legacyDerivativeLocation(row.key);
-  let switched = false;
   if (row.location === null) {
-    switched =
-      (await db.prepare(RELOCATE_SWITCHED_SQL).bind(row.key).first<{ found: number }>()) !== null;
-    if (!switched) return refuseRelocate("not_relocatable");
-  } else if (
-    row.location !== legacy ||
+    const switched = await db
+      .prepare(RELOCATE_SWITCHED_SQL)
+      .bind(row.key, row.job_id)
+      .first<{ found: number }>();
+    if (switched === null) return refuseRelocate("not_relocatable");
+    return cleanRelocated(stores, db, row, legacy, input.userId);
+  }
+  // A row whose location is not its own d/{key}/ is not one a relocation writes a folder for: nothing to delete.
+  if (row.location !== legacy) return refuseRelocate("not_relocatable");
+  if (
     row.state !== "stored" ||
     (row.retention !== "canary" && row.retention !== "catalog") ||
     row.doi !== null ||
     row.taken_down_at !== null ||
     due === 1
   ) {
-    return refuseRelocate("not_relocatable");
+    return abandonRelocation(stores, db, row, input.userId, refuseRelocate("not_relocatable"));
   }
   const gate = await relocationGate(env, options, row);
-  if (!gate.ok) return gate.result;
-  if (switched) return cleanRelocated(stores, db, row, legacy, input.userId);
-  return copyRelocated(stores, db, options, row, gate.rule, input.userId);
+  if (!gate.ok) return abandonRelocation(stores, db, row, input.userId, gate.result);
+  const result = await copyRelocated(stores, db, options, row, gate.rule, input.userId);
+  // A transient refusal leaves the copies for the next call; any other deletes them.
+  if (result.ok || result.code === "relocate_unavailable") return result;
+  return abandonRelocation(stores, db, row, input.userId, result);
+}
+
+/**
+ * A row still under d/{key}/ was refused: delete what a relocation may have written for it, every version of its
+ * would-be public folder and then its records prefix, at most `DERIVATIVE_DELETE_KEYS_PER_CALL` objects, so no
+ * public copy is left that no row names; audit it as the `refused` step (the word, the counts and the job, which
+ * `RELOCATE_SWITCHED_SQL` never matches); and answer the refusal with the counts. A row whose folder cannot be named
+ * (a version the folder grammar refuses) or a public store that is not configured has nothing to delete.
+ */
+async function abandonRelocation(
+  stores: Stores,
+  db: D1Database,
+  row: DerivativeRow,
+  userId: number,
+  refusal: RelocateResult,
+): Promise<RelocateResult> {
+  if (refusal.ok) return refusal;
+  const { deleted, done } = await clearWouldBeFolder(stores, row, {
+    left: DERIVATIVE_DELETE_KEYS_PER_CALL,
+  });
+  await relocateAudit(db, AUDIT_LOG_INSERT_SQL, userId, row.key, {
+    step: "refused",
+    code: refusal.code,
+    deleted,
+    done,
+    job_id: row.job_id,
+  }).run();
+  console.warn(
+    `[compute-derivatives] relocate_refused key=${row.key.slice(0, 12)} word=${refusal.code} deleted=${deleted} done=${done}`,
+  );
+  return { ...refusal, deleted, done };
+}
+
+/**
+ * Delete, within the budget, what a relocation may have written for a row that is still under d/{key}/: every
+ * version and delete marker of its would-be public folder, then the objects of its records prefix. Says whether
+ * none is left. Nothing to delete when the folder cannot be named or the public store is not configured (no
+ * relocation can have written there). A switched row is never passed here.
+ */
+async function clearWouldBeFolder(
+  stores: Stores,
+  row: LocatedDerivative,
+  budget: Budget,
+): Promise<{ deleted: number; done: boolean }> {
+  if (row.location === null) throw new Error("a switched row's folder is never cleared here");
+  if (publicStoreOptions(stores.env) === null) return { deleted: 0, done: true };
+  const folderRow: LocatedDerivative = { ...row, location: null };
+  try {
+    derivativePublicPrefixOf(folderRow);
+  } catch {
+    return { deleted: 0, done: true };
+  }
+  let deleted = 0;
+  for (;;) {
+    const batch = await deleteDirectSome(stores, folderRow, budget, true);
+    deleted += batch.deleted;
+    if (batch.done) return { deleted, done: true };
+    if (batch.deleted === 0) return { deleted, done: false };
+  }
 }
 
 /** Step 2: delete one batch of the old objects under d/{key}/; `done` once the listing is empty. */
@@ -3267,7 +3371,11 @@ async function cleanRelocated(
     left: DERIVATIVE_DELETE_KEYS_PER_CALL,
   });
   const step: RelocateStep = done ? "done" : "cleaning";
-  await relocateAudit(db, AUDIT_LOG_INSERT_SQL, userId, row.key, { step, deleted }).run();
+  await relocateAudit(db, AUDIT_LOG_INSERT_SQL, userId, row.key, {
+    step,
+    deleted,
+    job_id: row.job_id,
+  }).run();
   console.log(
     `[compute-derivatives] relocate key=${row.key.slice(0, 12)} step=${step} deleted=${deleted}`,
   );
@@ -3299,28 +3407,6 @@ async function atTargetWithDigest(
   return hashed.kind === "ok" && hashed.size === file.size && hashed.sha256 === file.sha256;
 }
 
-/**
- * A checked row's file held a runner fact: delete what the relocation wrote into its folder, every version, then
- * its records prefix, within one call's delete budget, and refuse. The row keeps its legacy location.
- */
-async function refuseRunnerFacts(
-  stores: Stores,
-  row: DerivativeRow,
-  folderRow: LocatedDerivative,
-): Promise<RelocateResult> {
-  const budget = { left: DERIVATIVE_DELETE_KEYS_PER_CALL };
-  let deleted = 0;
-  for (;;) {
-    const batch = await deleteDirectSome(stores, folderRow, budget, true);
-    deleted += batch.deleted;
-    if (batch.done || batch.deleted === 0) break;
-  }
-  console.warn(
-    `[compute-derivatives] relocate_refused key=${row.key.slice(0, 12)} word=runner_facts_public deleted=${deleted}`,
-  );
-  return refuseRelocate("runner_facts_public");
-}
-
 /** Step 1: copy the next files of the description to their targets, and switch the row once all are there. */
 async function copyRelocated(
   stores: Stores,
@@ -3345,6 +3431,10 @@ async function copyRelocated(
   if (described.kind !== "ok") return mismatch(`description_${described.kind}`);
   const files = describedFiles(new TextDecoder().decode(described.bytes), row);
   if (files === null) return mismatch("description_invalid");
+  // Every file must fit one read before any is written, so no call stops on one after copying the others.
+  if (files.some((f) => f.size > RELOCATE_FILE_MAX_BYTES)) {
+    return refuseRelocate("relocate_too_large");
+  }
 
   // The row as it will stand: its folder's refs, from its own columns (a version the folder grammar refuses throws).
   const folderRow: DerivativeRow = { ...row, location: null };
@@ -3387,7 +3477,6 @@ async function copyRelocated(
           continue;
         }
       }
-      if (file.size > RELOCATE_FILE_MAX_BYTES) return refuseRelocate("relocate_too_large");
       // A file over what is left of the call's read budget waits for a call of its own.
       if (bytes > 0 && bytes + file.size > RELOCATE_BYTES_PER_CALL) break;
       const source = await readStoreObject(
@@ -3412,7 +3501,7 @@ async function copyRelocated(
         isCheckedText(file.path) &&
         runnerFactProblems(file.path, source.bytes).length > 0
       ) {
-        return refuseRunnerFacts(stores, row, folderRow);
+        return refuseRelocate("runner_facts_public");
       }
       if (ref.store === "public") {
         const put = await putRelocatedObject(
@@ -3434,6 +3523,7 @@ async function copyRelocated(
   if (atTarget < targets.length) {
     await relocateAudit(db, AUDIT_LOG_INSERT_SQL, userId, row.key, {
       step: "copying",
+      job_id: row.job_id,
       files: targets.length,
       at_target: atTarget,
       copied,
@@ -3482,19 +3572,14 @@ async function copyRelocated(
       files: targets.length,
       copied,
       skipped,
+      job_id: row.job_id,
     }),
   ]);
   const now = await getDerivative(db, row.key);
   if (now === null) throw new Error("derivative_vanished_during_relocation");
   if ((switchedRow?.meta?.changes ?? 0) === 0 && now.location !== null) {
-    // The row moved under the copy (taken down, or no longer stored): it keeps its legacy location, and what this
-    // relocation wrote is not left public under a folder no row names.
-    const budget = { left: DERIVATIVE_DELETE_KEYS_PER_CALL };
-    for (;;) {
-      const batch = await deleteDirectSome(stores, folderRow, budget, true);
-      if (batch.done || batch.deleted === 0) break;
-    }
-    console.warn(`[compute-derivatives] relocate_refused key=${short} word=not_relocatable`);
+    // The row moved under the copy (taken down, or no longer stored): it keeps its legacy location, and the caller
+    // deletes what this relocation wrote, so it is not left public under a folder no row names.
     return refuseRelocate("not_relocatable");
   }
   console.log(

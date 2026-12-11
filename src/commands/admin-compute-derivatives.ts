@@ -270,12 +270,14 @@ file in place and the row moved), cleaning (some old objects deleted) or done (n
 
   --until-done  call again until the answer is done, at most ${RELOCATE_MAX_CALLS} calls
 
-Refused, with nothing changed: not_relocatable (only a stored canary or catalog derivative with no DOI, not
+Refused, with the row unchanged: not_relocatable (only a stored canary or catalog derivative with no DOI, not
 taken down, whose files are under d/<key>/), not_eligible (its dataset no longer passes the pipeline rule),
 license_carveout_missing (its dataset's license does not permit a public derivative and the bucket policy does
 not keep its folder private), runner_facts_unseparated (its recipe version is not listed for the public store),
-runner_facts_public (a public file holds a runner fact; what had been written is deleted), relocate_mismatch (a
-file is not what its description says), relocate_too_large, relocate_unavailable (try again).
+runner_facts_public (a public file holds a runner fact), relocate_mismatch (a file is not what its description
+says), relocate_too_large, relocate_unavailable (try again; nothing is deleted). Every other refusal of a
+derivative still under d/<key>/ deletes what earlier calls had written into its folder, at most 1,000 objects a
+call (the answer's deleted and done); a takedown has the daily pass delete the rest.
 
 Admin or owner. --json prints the Worker's answer as it is; with --until-done, a JSON array of every answer, in
 order.
