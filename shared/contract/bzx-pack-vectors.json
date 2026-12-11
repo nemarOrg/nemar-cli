@@ -1,6 +1,6 @@
 {
   "format": "nemar.bzx-pack-vectors.v1",
-  "note": "Test vectors for NEMAR's one packing rule of a biosig-zarr store as a .bzx (ADR 0176 decision 6). Each vector names a directory-form store in bzx-pack-fixtures/ (format nemar.bzx-pack-fixture.v1: each entry is a store-relative path and its bytes, as UTF-8 text or base64, listed out of packing order on purpose) with that file's SHA-256, and states the archive comment, every entry in packing order with its size, CRC-32 (an unsigned integer), local header offset and data offset (the local header offset plus 50 plus the UTF-8 length of the name), the central directory's offset and size, and the .bzx bytes' size and SHA-256. Every writer packs each fixture to exactly these bytes, whatever order it reads the entries in. Computed from the rule by the TypeScript packer and checked against an independent Python packer and Python's zipfile, not measured on any NEMAR data. nemar-process copies this file and its fixtures by digest. Never change a vector to make code pass: the maintainer decides whether the vector or the code is wrong, and a change to the rule is an ADR amendment first.",
+  "note": "Test vectors for NEMAR's one packing rule of a biosig-zarr store as a .bzx (ADR 0176 decision 6). Each vector names a directory-form store in bzx-pack-fixtures/ (format nemar.bzx-pack-fixture.v1: each entry is a store-relative path and exactly one of text, its bytes as UTF-8, or base64, its bytes in canonical padded base64; no path twice; entries listed out of packing order on purpose) with that file's SHA-256, and states the archive comment, every entry in packing order with its size, CRC-32 (an unsigned integer), local header offset and data offset (the local header offset plus 50 plus the UTF-8 length of the name), the central directory's offset and size, and the .bzx bytes' size and SHA-256. Every writer packs each fixture to exactly these bytes, whatever order it reads the entries in. The stores are small, so every offset and size in them fits 32 bits; header_vectors cover sizes and offsets above 4 GiB: each states one record's inputs (a local header, a central directory record, or the ZIP64 end record, its locator and the end record with the comment) and its bytes in hexadecimal. Computed from the rule by the TypeScript packer and checked against an independent Python packer and Python's zipfile, not measured on any NEMAR data. nemar-process copies this file and its fixtures by digest. Never change a vector to make code pass: the maintainer decides whether the vector or the code is wrong, and a change to the rule is an ADR amendment first.",
   "rule": "ADR 0176 decision 6",
   "media_type": "application/zip",
   "vectors": [
@@ -254,6 +254,83 @@
       "central_directory_size": 411,
       "bzx_size": 1618,
       "bzx_sha256": "a29b6ddede6263e5eeda5f6ff4d594cb74a46a326d2d9bc852a3c72473e2551e"
+    },
+    {
+      "name": "a root that writes format_version as 2.0, stated as 2 in the comment",
+      "fixture": "bzx-pack-fixtures/version-float.json",
+      "fixture_sha256": "c9b0942015f9a8f4930a387619c81ec8829538b64dbdca354869d1f98ddecf3e",
+      "comment": "{\"biosig-zarr\":{\"format\":\"biosigio-zarr\",\"format_version\":2}}",
+      "entries": [
+        {
+          "name": "zarr.json",
+          "size": 209,
+          "crc32": 2995396542,
+          "local_header_offset": 0,
+          "data_offset": 59
+        },
+        {
+          "name": "eeg_250hz/zarr.json",
+          "size": 109,
+          "crc32": 219636897,
+          "local_header_offset": 268,
+          "data_offset": 337
+        },
+        {
+          "name": "eeg_250hz/0/zarr.json",
+          "size": 542,
+          "crc32": 3493492272,
+          "local_header_offset": 446,
+          "data_offset": 517
+        },
+        {
+          "name": "eeg_250hz/0/c/0/0",
+          "size": 8,
+          "crc32": 2360601953,
+          "local_header_offset": 1059,
+          "data_offset": 1126
+        }
+      ],
+      "central_directory_offset": 1134,
+      "central_directory_size": 362,
+      "bzx_size": 1655,
+      "bzx_sha256": "356d5e0280eed539c83034d3acfab7ef81cce86f39af35e89aa6a0bfe3ecf58b"
+    }
+  ],
+  "header_vectors": [
+    {
+      "name": "a local header for an entry above 4 GiB",
+      "record": "local",
+      "path": "eeg_250hz/0/c/0/0",
+      "size": 4294967301,
+      "crc32": 3735928559,
+      "hex": "504b03042d000008000000002100efbeaddeffffffffffffffff110014006565675f323530687a2f302f632f302f300100100005000000010000000500000001000000"
+    },
+    {
+      "name": "a central record for an entry above 4 GiB at an offset above 4 GiB",
+      "record": "central",
+      "path": "eeg_250hz/0/c/0/0",
+      "size": 4294967301,
+      "crc32": 3735928559,
+      "offset": 8589934592,
+      "hex": "504b01022d002d000008000000002100efbeaddeffffffffffffffff11001c0000000000000000000000ffffffff6565675f323530687a2f302f632f302f3001001800050000000100000005000000010000000000000002000000"
+    },
+    {
+      "name": "a central record with a name beyond the Basic Multilingual Plane",
+      "record": "central",
+      "path": "𝛼/c/0",
+      "size": 4294967301,
+      "crc32": 1,
+      "offset": 12884901888,
+      "hex": "504b01022d002d00000800000000210001000000ffffffffffffffff08001c0000000000000000000000fffffffff09d9bbc2f632f3001001800050000000100000005000000010000000000000003000000"
+    },
+    {
+      "name": "the end records of a directory above 4 GiB",
+      "record": "end",
+      "count": 3,
+      "central_size": 219,
+      "central_offset": 21474836495,
+      "comment": "{\"biosig-zarr\":{\"format\":\"biosigio-zarr\",\"format_version\":2}}",
+      "hex": "504b06062c000000000000002d002d00000000000000000003000000000000000300000000000000db000000000000000f00000005000000504b060700000000ea0000000500000001000000504b050600000000ffffffffffffffffffffffff3d007b2262696f7369672d7a617272223a7b22666f726d6174223a2262696f736967696f2d7a617272222c22666f726d61745f76657273696f6e223a327d7d"
     }
   ]
 }
