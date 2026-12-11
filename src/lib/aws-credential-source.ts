@@ -18,25 +18,46 @@
 import { credentialValues, redactCredentials, runCommand } from "./git-annex/run-command.js";
 import type { S3Credentials } from "./git-annex/s3-remote.js";
 
+/** What a caller may ask of a refreshing source. */
+export interface CredentialRequest {
+  /**
+   * Fetch a new session even when the cached one is not near expiry: after a transfer failed,
+   * which an expired session is one cause of.
+   */
+  force?: boolean;
+}
+
+/** A function that returns the credentials valid now. */
+export type RefreshingCredentials = (request?: CredentialRequest) => Promise<S3Credentials>;
+
 /**
  * Credentials, or a function that returns the credentials valid now. A function is called each
  * time an S3-touching subprocess is about to start, so a refreshing provider can hand out a newer
  * session than the one the step began with.
  */
-export type S3CredentialSource = S3Credentials | (() => Promise<S3Credentials>);
+export type S3CredentialSource = S3Credentials | RefreshingCredentials;
 
 /** The credentials `source` gives at this moment; undefined when there is no source. */
 export async function resolveS3CredentialSource(
+  source: S3CredentialSource,
+  request?: CredentialRequest,
+): Promise<S3Credentials>;
+export async function resolveS3CredentialSource(
   source: S3CredentialSource | undefined,
+  request?: CredentialRequest,
+): Promise<S3Credentials | undefined>;
+export async function resolveS3CredentialSource(
+  source: S3CredentialSource | undefined,
+  request: CredentialRequest = {},
 ): Promise<S3Credentials | undefined> {
   if (source === undefined) return undefined;
-  return typeof source === "function" ? await source() : source;
+  return typeof source === "function" ? await source(request) : source;
 }
 
-/** True when `source` refreshes, so a caller should keep each subprocess short. */
+/** True when `source` refreshes: a caller may force a new session and retry a failed transfer. */
 export function isRefreshingCredentialSource(
   source: S3CredentialSource | undefined,
-): source is () => Promise<S3Credentials> {
+): source is RefreshingCredentials {
   return typeof source === "function";
 }
 
@@ -50,7 +71,10 @@ export const AWS_CLI_CREDENTIALS_COMMAND = [
 ] as const;
 
 /** Re-run the command once the cached session expires within this many milliseconds. */
-export const AWS_CLI_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+export const AWS_CLI_REFRESH_MARGIN_MS = 10 * 60 * 1000;
+
+/** How long one run of the command may take before it is killed and reported as failed. */
+export const AWS_CLI_CREDENTIALS_TIMEOUT_MS = 60_000;
 
 /** The environment variables that, when set, make the aws CLI export them instead of its login. */
 const AWS_ENV_CREDENTIAL_NAMES = [
@@ -133,15 +157,20 @@ export function credentialsNeedRefresh(expiresAt: number | null, now: number): b
 /**
  * A refreshing source backed by the aws CLI: the first call runs {@link AWS_CLI_CREDENTIALS_COMMAND},
  * and later calls return the cached result until it is within the refresh margin of its
- * Expiration, then run the command again. Concurrent calls share one run. The command runs with
- * `env` laid over this process's environment and without any `AWS_*` credential variable, so the
- * CLI answers from its own login session (and refreshes it) rather than echoing the environment.
- * A failing or unparsable run throws an error naming the command and `aws login`; no secret is
+ * Expiration, or the caller asks with `force`, then run the command again. Concurrent calls share
+ * one run. The command runs with `env` laid over this process's environment and without any
+ * `AWS_*` credential variable, so the CLI answers from its own login session (and refreshes it)
+ * rather than echoing the environment, and is killed after `timeoutMs` (default
+ * {@link AWS_CLI_CREDENTIALS_TIMEOUT_MS}).
+ *
+ * A run that fails while the cached session has not yet expired (inside the margin, or a forced
+ * refresh) returns the cached session with a warning: it still signs. Otherwise a failing,
+ * timed-out or unparsable run throws an error naming the command and `aws login`; no secret is
  * printed.
  */
 export function awsCliCredentialProvider(
-  options: { env?: Record<string, string | undefined> } = {},
-): () => Promise<S3Credentials> {
+  options: { env?: Record<string, string | undefined>; timeoutMs?: number } = {},
+): RefreshingCredentials {
   let cached: ExpiringS3Credentials | null = null;
   let inFlight: Promise<S3Credentials> | null = null;
   const env = Object.fromEntries(
@@ -153,6 +182,7 @@ export function awsCliCredentialProvider(
       env,
       unsetEnv: [...AWS_ENV_CREDENTIAL_NAMES],
       sensitiveOutput: true,
+      timeout: options.timeoutMs ?? AWS_CLI_CREDENTIALS_TIMEOUT_MS,
     }).catch((err: unknown) => {
       throw new Error(
         `Could not run \`${commandText()}\` (${err instanceof Error ? err.message : String(err)}); the aws CLI is needed when AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set. ${loginHint()}`,
@@ -172,8 +202,8 @@ export function awsCliCredentialProvider(
     return cached.credentials;
   }
 
-  return async () => {
-    if (cached && !credentialsNeedRefresh(cached.expiresAt, Date.now())) {
+  return async (request = {}) => {
+    if (!request.force && cached && !credentialsNeedRefresh(cached.expiresAt, Date.now())) {
       return cached.credentials;
     }
     if (!inFlight) {
@@ -181,7 +211,18 @@ export function awsCliCredentialProvider(
         inFlight = null;
       });
     }
-    return inFlight;
+    try {
+      return await inFlight;
+    } catch (err) {
+      const fallback = cached as ExpiringS3Credentials | null;
+      if (fallback && (fallback.expiresAt === null || fallback.expiresAt > Date.now())) {
+        console.warn(
+          `Warning: could not refresh the AWS session (${err instanceof Error ? err.message : String(err)}); using the cached one${fallback.expiresAt === null ? "" : `, which expires at ${new Date(fallback.expiresAt).toISOString()}`}.`,
+        );
+        return fallback.credentials;
+      }
+      throw err;
+    }
   };
 }
 

@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AWS_CLI_CREDENTIALS_TIMEOUT_MS,
   AWS_CLI_REFRESH_MARGIN_MS,
   awsCliCredentialProvider,
   credentialsNeedRefresh,
@@ -133,9 +134,10 @@ describe("awsCliCredentialProvider", () => {
     expect(aws.calls()).toBe(1);
   });
 
-  test("an Expiration within five minutes makes the next resolution run the CLI again", async () => {
+  test("an Expiration within ten minutes makes the next resolution run the CLI again", async () => {
     const aws = makeStandIn();
-    aws.answer(sessionExpiringIn(2 * 60 * 1000));
+    // Seven minutes: outside a five-minute margin, inside the ten-minute one.
+    aws.answer(sessionExpiringIn(7 * 60 * 1000));
     const provider = awsCliCredentialProvider({ env: aws.env });
     expect((await provider()).accessKeyId).toBe("ASIASTANDIN000000001");
     aws.answer(sessionExpiringIn(60 * 60 * 1000, "ASIASTANDIN000000002"));
@@ -144,6 +146,66 @@ describe("awsCliCredentialProvider", () => {
     // The refreshed session is far from expiry: cached again.
     await provider();
     expect(aws.calls()).toBe(2);
+  });
+
+  test("force runs the CLI again even when the cached session is far from expiry", async () => {
+    const aws = makeStandIn();
+    aws.answer(sessionExpiringIn(60 * 60 * 1000));
+    const provider = awsCliCredentialProvider({ env: aws.env });
+    await provider();
+    aws.answer(sessionExpiringIn(60 * 60 * 1000, "ASIASTANDIN000000002"));
+    expect((await provider({ force: true })).accessKeyId).toBe("ASIASTANDIN000000002");
+    expect(aws.calls()).toBe(2);
+  });
+
+  test("a failed refresh while the cached session is still valid returns the cached one", async () => {
+    const aws = makeStandIn();
+    // Inside the margin, so the next call refreshes, but not yet expired.
+    aws.answer(sessionExpiringIn(3 * 60 * 1000));
+    const provider = awsCliCredentialProvider({ env: aws.env });
+    expect((await provider()).accessKeyId).toBe("ASIASTANDIN000000001");
+    aws.fail("Error loading SSO Token: Token for login session has expired");
+    const warnings: string[] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => warnings.push(args.join(" "));
+    try {
+      expect((await provider()).accessKeyId).toBe("ASIASTANDIN000000001");
+      expect((await provider({ force: true })).accessKeyId).toBe("ASIASTANDIN000000001");
+    } finally {
+      console.warn = warn;
+    }
+    expect(aws.calls()).toBe(3);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain("could not refresh the AWS session");
+    expect(warnings[0]).toContain("Token for login session has expired");
+    expect(warnings.join("\n")).not.toContain(SECRET);
+    expect(warnings.join("\n")).not.toContain(TOKEN);
+  });
+
+  test("a failed refresh after the cached session expired throws", async () => {
+    const aws = makeStandIn();
+    aws.answer(sessionExpiringIn(-60 * 1000));
+    const provider = awsCliCredentialProvider({ env: aws.env });
+    await provider();
+    aws.fail("Error loading SSO Token: Token for login session has expired");
+    await expect(provider()).rejects.toThrow(/aws login/);
+  });
+
+  test("a CLI that does not answer in time is killed and reported", async () => {
+    const aws = makeStandIn();
+    // exec: the shell becomes sleep, so the kill reaches the process holding the pipes.
+    writeFileSync(join(aws.dir, "aws"), "#!/bin/sh\nexec sleep 10\n");
+    const provider = awsCliCredentialProvider({ env: aws.env, timeoutMs: 300 });
+    const started = Date.now();
+    const error = await provider().then(
+      () => null,
+      (err: unknown) => err as Error,
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(error?.message).toContain("aws configure export-credentials --format process");
+    expect(error?.message).toContain("timed out");
+    expect(AWS_CLI_CREDENTIALS_TIMEOUT_MS).toBe(60_000);
+    expect(error?.message).toContain("aws login");
   });
 
   test("an Expiration already past runs the CLI again", async () => {
@@ -241,7 +303,8 @@ describe("parseProcessCredentials and credentialsNeedRefresh", () => {
     }
   });
 
-  test("the refresh boundary is the five-minute margin", () => {
+  test("the refresh boundary is the ten-minute margin", () => {
+    expect(AWS_CLI_REFRESH_MARGIN_MS).toBe(10 * 60 * 1000);
     const now = 1_000_000_000;
     expect(credentialsNeedRefresh(null, now)).toBe(false);
     expect(credentialsNeedRefresh(now + AWS_CLI_REFRESH_MARGIN_MS + 1, now)).toBe(false);
