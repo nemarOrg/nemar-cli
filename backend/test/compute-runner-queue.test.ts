@@ -2945,7 +2945,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
       expect(answered).toEqual([]);
       // Once: the answer stops there, and does not claim the given-back job again for the other two slots.
       expect(logged.filter((l) => l.includes("claim_disk_staged_uncounted"))).toEqual([
-        `[compute-runner-queue] claim_disk_staged_uncounted job=${staged}`,
+        "[compute-runner-queue] claim_disk_staged_uncounted",
       ]);
       for (const id of [staged, after]) {
         const r = await row(id);

@@ -58,8 +58,7 @@
  * polls) and on the production 30-minute tick; it reads no switch, so turning runners off never strands a
  * claimed job. It is bounded (`RUNNER_SWEEP_BATCH` rows a call, shared by its steps) and logs one line of counts.
  *
- * Logs carry fixed words and counts only: no job id, token, address, specification or name. One exception names its
- * job: `claim_disk_staged_uncounted` (card NP4), a job an operator must look at before the claim statement changes.
+ * Logs carry fixed words and counts only: no job id, token, address, specification or name.
  */
 
 import {
@@ -489,7 +488,7 @@ export async function claimRunnerJobs(
       // nothing more is handed in this answer (card NP4, fail closed).
       if (disk !== null && built.launch.stagedBytes > 0) {
         await db.prepare(RELEASE_CLAIM_SQL).bind(job.id, leaseId).run();
-        console.error(`[compute-runner-queue] claim_disk_staged_uncounted job=${job.id}`);
+        console.error("[compute-runner-queue] claim_disk_staged_uncounted");
         break;
       }
       // Read before the launch's digest is written, so a read that throws leaves no launch recorded.
