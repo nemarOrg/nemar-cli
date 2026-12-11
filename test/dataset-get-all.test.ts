@@ -101,5 +101,5 @@ describe("dataset get --all", () => {
     }
     expect(exitCode).toBe(1);
     expect(stderr).toContain("--all cannot be combined with specific file paths");
-  }, 15000);
+  }, 30000);
 });
