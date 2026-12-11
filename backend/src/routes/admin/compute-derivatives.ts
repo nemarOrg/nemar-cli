@@ -126,10 +126,15 @@ const REFUSALS = {
     error:
       "A file of that derivative is larger than one relocation call reads, so nothing was relocated and the row was not changed.",
   },
+  relocate_busy: {
+    status: 409,
+    error:
+      "Another relocation call holds that derivative; try again in a few minutes (a crashed call's hold passes after five). Nothing was changed or deleted.",
+  },
   relocate_unavailable: {
     status: 503,
     error:
-      "A store or the bucket policy could not be reached, so the relocation took no step; try again.",
+      "A store or the bucket policy could not be reached, so the relocation took no step and deleted nothing: what earlier calls copied stays until the call is repeated or the row ends; try again.",
   },
   not_removable: {
     status: 409,

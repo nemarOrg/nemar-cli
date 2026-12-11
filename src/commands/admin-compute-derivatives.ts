@@ -53,6 +53,23 @@ const MAX_OBJECTS = 150;
  */
 export const RELOCATE_MAX_CALLS = 200;
 
+/** The pause before `--until-done` asks once more after a 503 (`relocate_unavailable`), in milliseconds. */
+export const RELOCATE_RETRY_PAUSE_MS = 2000;
+
+/**
+ * One relocation call; under `--until-done` a 503 (a store or the bucket policy could not be reached) is asked once
+ * more after a short pause, and a second one is the answer.
+ */
+async function relocateOnce(key: string, retry: boolean) {
+  try {
+    return await relocateComputeDerivative(key);
+  } catch (err) {
+    if (!retry || !(err instanceof ApiError) || err.statusCode !== 503) throw err;
+    await new Promise((resolve) => setTimeout(resolve, RELOCATE_RETRY_PAUSE_MS));
+    return relocateComputeDerivative(key);
+  }
+}
+
 const say = (line: string): void => console.log(line);
 
 /** A fixed word or a number from the Worker, made plain before it reaches a terminal. */
@@ -268,14 +285,19 @@ still under d/<key>/ is never promoted (legacy_location): relocate it first.
 Each call takes one bounded step and prints it: copying (some files copied, more to come), switched (every
 file in place and the row moved), cleaning (some old objects deleted) or done (nothing left under d/<key>/).
 
-  --until-done  call again until the answer is done, at most ${RELOCATE_MAX_CALLS} calls
+  --until-done  call again until the answer is done, at most ${RELOCATE_MAX_CALLS} calls; a call answered
+                relocate_unavailable is asked once more after a short pause
+
+Only one call works on a derivative at a time: another that arrives meanwhile is refused relocate_busy
+and changes nothing (a crashed call's hold passes after five minutes).
 
 Refused, with the row unchanged: not_relocatable (only a stored canary or catalog derivative with no DOI, not
 taken down, whose files are under d/<key>/), not_eligible (its dataset no longer passes the pipeline rule),
 license_carveout_missing (its dataset's license does not permit a public derivative and the bucket policy does
 not keep its folder private), runner_facts_unseparated (its recipe version is not listed for the public store),
 runner_facts_public (a public file holds a runner fact), relocate_mismatch (a file is not what its description
-says), relocate_too_large, relocate_unavailable (try again; nothing is deleted). Every other refusal of a
+says), relocate_too_large, relocate_busy, relocate_unavailable (try again; nothing is deleted, and what earlier
+calls copied stays until the call is repeated or the derivative ends). Every other refusal of a
 derivative still under d/<key>/ deletes what earlier calls had written into its folder, at most 1,000 objects a
 call (the answer's deleted and done); a takedown has the daily pass delete the rest.
 
@@ -599,7 +621,7 @@ derivativesCommand
     const answers: unknown[] = [];
     try {
       for (let call = 1; ; call++) {
-        const res = await relocateComputeDerivative(key);
+        const res = await relocateOnce(key, o.untilDone === true);
         answers.push(res);
         if (!json) say(relocateLine(res));
         if (o.untilDone !== true || res.step === "done") break;

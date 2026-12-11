@@ -3011,6 +3011,7 @@ export const RELOCATE_REFUSALS = [
   "relocate_mismatch",
   "relocate_too_large",
   "relocate_unavailable",
+  "relocate_busy",
 ] as const;
 
 export type RelocateRefusal = (typeof RELOCATE_REFUSALS)[number];
@@ -3040,14 +3041,45 @@ export type RelocateResult =
       done?: boolean;
     };
 
+/** How long a relocation call's lease on its row lasts (migration 0200): a crashed call's is taken over after it. */
+export const RELOCATE_LEASE_MINUTES = 5;
+
+/**
+ * Claim a row for one relocation call (migration 0200; review round 2 of card D3): only when no call holds it or
+ * the holder's lease has passed, in one statement, so two calls on one row never overlap. `?1` the key. Answers the
+ * lease the call now holds, or no row (the key is unknown, or another call holds it).
+ */
+export const RELOCATE_CLAIM_SQL = `UPDATE compute_derivatives
+   SET relocating_until = datetime('now', '+${RELOCATE_LEASE_MINUTES} minutes')
+ WHERE key = ?1 AND (relocating_until IS NULL OR relocating_until < datetime('now'))
+ RETURNING relocating_until AS lease`;
+
+/** Release a call's lease, only while it is still the value the call wrote. `?1` the key, `?2` the lease. */
+export const RELOCATE_RELEASE_SQL = `UPDATE compute_derivatives SET relocating_until = NULL
+ WHERE key = ?1 AND relocating_until = ?2`;
+
 /**
  * The one statement that switches a relocated row to its folder: `location` NULL, only while the key, its legacy
- * location and `stored` still hold, and the row is still neither published, nor carrying a DOI, nor taken down.
- * `?1` the key. A row that moved between the copy and this statement is matched by nothing, and keeps its files.
+ * location and `stored` still hold, the row is still neither published, nor carrying a DOI, nor taken down, and the
+ * call still holds the lease it wrote. `?1` the key, `?2` the lease. A row that moved between the copy and this
+ * statement, or a call whose lease was taken over, is matched by nothing, and the row keeps its files.
  */
 export const RELOCATE_SWITCH_SQL = `UPDATE compute_derivatives SET location = NULL
  WHERE key = ?1 AND location = ${legacyDerivativeLocationSql("?1")} AND state = 'stored'
-   AND retention <> 'published' AND doi IS NULL AND taken_down_at IS NULL`;
+   AND retention <> 'published' AND doi IS NULL AND taken_down_at IS NULL AND relocating_until = ?2`;
+
+/**
+ * What a call reads just before it deletes the folder it may have written (`?1` the key): the row's location, job
+ * and lease, and whether a relocation of that job switched it. The folder is deleted only while the call still holds
+ * its lease and no row names that folder (`mayClearFolder`).
+ */
+const RELOCATE_FOLDER_OWNER_SQL = `SELECT location, job_id, relocating_until,
+    EXISTS (SELECT 1 FROM audit_log a
+             WHERE a.resource_type = 'compute_derivative' AND a.resource_id = ?1
+               AND a.action = '${DERIVATIVE_RELOCATE_AUDIT_ACTION}'
+               AND json_extract(a.details, '$.step') = 'switched'
+               AND json_extract(a.details, '$.job_id') = ?2) AS switched
+  FROM compute_derivatives WHERE key = ?1`;
 
 /**
  * Whether a relocation switched the row (`?1` the key, `?2` its job): its audit row of the `switched` step, written
@@ -3221,6 +3253,12 @@ const relocateAudit = (
  * An administrator's; the route calls it once a request and `nemar admin compute derivatives relocate
  * --until-done` repeats it.
  *
+ * ONE CALL AT A TIME. Every call first claims the row's lease ({@link RELOCATE_CLAIM_SQL}, migration 0200): a call
+ * that finds another holding it answers `relocate_busy` and changes nothing; a crashed call's lease is taken over
+ * once it has passed (`RELOCATE_LEASE_MINUTES`). The row is read after the claim, the switch and every delete of the
+ * folder require the lease the call wrote, and the lease is released on every way out, so no refusal read before
+ * another call's switch can delete that call's live folder.
+ *
  * WHICH ROW. A `canary` or `catalog` row that is `stored`, has no DOI, was not taken down, is not due, and whose
  * `location` is its d/{key}/; any other row is refused `not_relocatable` (a row stored direct too, since only a
  * row a relocation switched has the `switched` audit row of its job). Every call on a row still under d/{key}/
@@ -3229,9 +3267,12 @@ const relocateAudit = (
  * NO PUBLIC COPY IS STRANDED. A row still under d/{key}/ that a call refuses (its state, the gate, a mismatch, a
  * runner fact, a file too large, or a row that moved before the switch) has its would-be folder deleted in that
  * call, every version and then its records prefix, at most `DERIVATIVE_DELETE_KEYS_PER_CALL` objects, audited as
- * the `refused` step with the word; a later refused call or the daily pass of an ended row (`cleanRow`) deletes
- * what is left. A switched row's folder is never deleted here. A file over `RELOCATE_FILE_MAX_BYTES` is found from
- * the description before anything is written.
+ * the `refused` step with the word (written before the delete); a later refused call or the daily pass of an ended
+ * row (`cleanRow`) deletes what is left. Just before it deletes, the call reads the row again and deletes nothing
+ * unless it still holds its lease and no row names that folder (the row in its folder with the same job, or a
+ * `switched` audit row of the job). A file over `RELOCATE_FILE_MAX_BYTES` is found from the description before
+ * anything is written. `relocate_unavailable` deletes nothing: the copies stay until the call is repeated, or until
+ * the row ends and the daily pass deletes them.
  *
  * STEP 1, while `location` is set. The stored description (d/{key}/derivative.json) names every file with its
  * size and SHA-256, in order. Both target prefixes are listed (D1's refs with D6's `isPrivate`: a private file to
@@ -3266,6 +3307,29 @@ export async function relocateDerivative(
   const options = publicStoreOptions(env);
   if (stores === null || options === null) return refuseRelocate("derivatives_unavailable");
   const db = env.DB;
+  const claim = await db.prepare(RELOCATE_CLAIM_SQL).bind(input.key).first<{ lease: string }>();
+  if (claim === null) {
+    const known = await db
+      .prepare("SELECT 1 AS found FROM compute_derivatives WHERE key = ?1")
+      .bind(input.key)
+      .first<{ found: number }>();
+    return refuseRelocate(known === null ? "derivative_not_found" : "relocate_busy");
+  }
+  try {
+    return await relocateHeld(env, stores, options, { ...input, lease: claim.lease });
+  } finally {
+    await db.prepare(RELOCATE_RELEASE_SQL).bind(input.key, claim.lease).run();
+  }
+}
+
+/** One relocation call on a row whose lease it holds (see {@link relocateDerivative}). */
+async function relocateHeld(
+  env: Bindings,
+  stores: Stores,
+  options: PublicOptions,
+  input: { key: string; userId: number; lease: string },
+): Promise<RelocateResult> {
+  const db = env.DB;
   const read = await db
     .prepare(RELOCATE_ROW_SQL)
     .bind(input.key)
@@ -3290,45 +3354,73 @@ export async function relocateDerivative(
     row.taken_down_at !== null ||
     due === 1
   ) {
-    return abandonRelocation(stores, db, row, input.userId, refuseRelocate("not_relocatable"));
+    return abandonRelocation(stores, db, row, input, refuseRelocate("not_relocatable"));
   }
   const gate = await relocationGate(env, options, row);
-  if (!gate.ok) return abandonRelocation(stores, db, row, input.userId, gate.result);
-  const result = await copyRelocated(stores, db, options, row, gate.rule, input.userId);
+  if (!gate.ok) {
+    // A policy that cannot be read now deletes nothing: the next call goes on.
+    if (gate.result.ok || gate.result.code === "relocate_unavailable") return gate.result;
+    return abandonRelocation(stores, db, row, input, gate.result);
+  }
+  const result = await copyRelocated(stores, db, options, row, gate.rule, input);
   // A transient refusal leaves the copies for the next call; any other deletes them.
   if (result.ok || result.code === "relocate_unavailable") return result;
-  return abandonRelocation(stores, db, row, input.userId, result);
+  return abandonRelocation(stores, db, row, input, result);
 }
 
 /**
- * A row still under d/{key}/ was refused: delete what a relocation may have written for it, every version of its
- * would-be public folder and then its records prefix, at most `DERIVATIVE_DELETE_KEYS_PER_CALL` objects, so no
- * public copy is left that no row names; audit it as the `refused` step (the word, the counts and the job, which
- * `RELOCATE_SWITCHED_SQL` never matches); and answer the refusal with the counts. A row whose folder cannot be named
- * (a version the folder grammar refuses) or a public store that is not configured has nothing to delete.
+ * A row still under d/{key}/ was refused: audit it first as the `refused` step (the word and the job, which
+ * `RELOCATE_SWITCHED_SQL` never matches), then delete what a relocation may have written for it, every version of
+ * its would-be public folder and then its records prefix, at most `DERIVATIVE_DELETE_KEYS_PER_CALL` objects, so no
+ * public copy is left that no row names; and answer the refusal with the counts. Each delete waits on
+ * {@link mayClearFolder}: a call that no longer holds its lease, or a folder a row names, deletes nothing (`done`
+ * false). A row whose folder cannot be named (a version the folder grammar refuses) or a public store that is not
+ * configured has nothing to delete.
  */
 async function abandonRelocation(
   stores: Stores,
   db: D1Database,
   row: DerivativeRow,
-  userId: number,
+  call: { userId: number; lease: string },
   refusal: RelocateResult,
 ): Promise<RelocateResult> {
   if (refusal.ok) return refusal;
-  const { deleted, done } = await clearWouldBeFolder(stores, row, {
-    left: DERIVATIVE_DELETE_KEYS_PER_CALL,
-  });
-  await relocateAudit(db, AUDIT_LOG_INSERT_SQL, userId, row.key, {
+  await relocateAudit(db, AUDIT_LOG_INSERT_SQL, call.userId, row.key, {
     step: "refused",
     code: refusal.code,
-    deleted,
-    done,
     job_id: row.job_id,
   }).run();
+  const { deleted, done } = await clearWouldBeFolder(
+    stores,
+    row,
+    { left: DERIVATIVE_DELETE_KEYS_PER_CALL },
+    () => mayClearFolder(db, row, call.lease),
+  );
   console.warn(
     `[compute-derivatives] relocate_refused key=${row.key.slice(0, 12)} word=${refusal.code} deleted=${deleted} done=${done}`,
   );
   return { ...refusal, deleted, done };
+}
+
+/**
+ * Whether a call may delete the would-be folder of `row` (named by the job the call read) now, read again just
+ * before the delete: the call still holds the lease it wrote, and no row names that folder (the row is not in its
+ * folder with the same job, and no relocation of that job switched it). A row whose job changed while it is still
+ * under d/{key}/, or that a later job stored direct, does not name the call's folder, so that folder is deleted.
+ */
+async function mayClearFolder(
+  db: D1Database,
+  row: Pick<DerivativeRow, "key" | "job_id">,
+  lease: string,
+): Promise<boolean> {
+  const now = await db.prepare(RELOCATE_FOLDER_OWNER_SQL).bind(row.key, row.job_id).first<{
+    location: string | null;
+    job_id: string;
+    relocating_until: string | null;
+    switched: number;
+  }>();
+  if (now === null || now.relocating_until !== lease || now.switched === 1) return false;
+  return !(now.location === null && now.job_id === row.job_id);
 }
 
 /**
@@ -3341,6 +3433,7 @@ async function clearWouldBeFolder(
   stores: Stores,
   row: LocatedDerivative,
   budget: Budget,
+  mayDelete: () => Promise<boolean> = async () => true,
 ): Promise<{ deleted: number; done: boolean }> {
   if (row.location === null) throw new Error("a switched row's folder is never cleared here");
   if (publicStoreOptions(stores.env) === null) return { deleted: 0, done: true };
@@ -3352,6 +3445,7 @@ async function clearWouldBeFolder(
   }
   let deleted = 0;
   for (;;) {
+    if (!(await mayDelete())) return { deleted, done: false };
     const batch = await deleteDirectSome(stores, folderRow, budget, true);
     deleted += batch.deleted;
     if (batch.done) return { deleted, done: true };
@@ -3414,7 +3508,7 @@ async function copyRelocated(
   options: PublicOptions,
   row: DerivativeRow,
   rule: DirectRule,
-  userId: number,
+  call: { userId: number; lease: string },
 ): Promise<RelocateResult> {
   const short = row.key.slice(0, 12);
   const legacy = row.location as string;
@@ -3521,7 +3615,7 @@ async function copyRelocated(
   }
   const atTarget = next < 0 ? targets.length : next;
   if (atTarget < targets.length) {
-    await relocateAudit(db, AUDIT_LOG_INSERT_SQL, userId, row.key, {
+    await relocateAudit(db, AUDIT_LOG_INSERT_SQL, call.userId, row.key, {
       step: "copying",
       job_id: row.job_id,
       files: targets.length,
@@ -3566,8 +3660,8 @@ async function copyRelocated(
     "application/json",
   );
   const [switchedRow] = await db.batch([
-    db.prepare(RELOCATE_SWITCH_SQL).bind(row.key),
-    relocateAudit(db, AUDIT_IF_PREVIOUS_CHANGED_SQL, userId, row.key, {
+    db.prepare(RELOCATE_SWITCH_SQL).bind(row.key, call.lease),
+    relocateAudit(db, AUDIT_IF_PREVIOUS_CHANGED_SQL, call.userId, row.key, {
       step: "switched",
       files: targets.length,
       copied,
@@ -3577,10 +3671,17 @@ async function copyRelocated(
   ]);
   const now = await getDerivative(db, row.key);
   if (now === null) throw new Error("derivative_vanished_during_relocation");
-  if ((switchedRow?.meta?.changes ?? 0) === 0 && now.location !== null) {
-    // The row moved under the copy (taken down, or no longer stored): it keeps its legacy location, and the caller
-    // deletes what this relocation wrote, so it is not left public under a folder no row names.
-    return refuseRelocate("not_relocatable");
+  if ((switchedRow?.meta?.changes ?? 0) === 0) {
+    // The switch matched nothing. Only a row in this very folder that a relocation of this job switched is one: any
+    // other (taken down, no longer stored, a key stored direct by another job meanwhile, a lease taken over) is
+    // refused, and the caller deletes what this relocation wrote if no row names its folder (`mayClearFolder`).
+    const ours = await db
+      .prepare(RELOCATE_SWITCHED_SQL)
+      .bind(row.key, row.job_id)
+      .first<{ found: number }>();
+    if (!(now.location === null && now.job_id === row.job_id && ours !== null)) {
+      return refuseRelocate("not_relocatable");
+    }
   }
   console.log(
     `[compute-derivatives] relocate key=${short} step=switched copied=${copied} skipped=${skipped}`,
