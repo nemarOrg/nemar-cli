@@ -3,8 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { screenLocalDataset } from "../src/lib/dataset-screen.ts";
-import { formatReport } from "../src/lib/identifier-screen-display.ts";
+import { renderLocalScreen, screenLocalDataset } from "../src/lib/dataset-screen.ts";
 
 function runGit(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf-8" }).trim();
@@ -47,7 +46,8 @@ describe("screen --committed in blobless partial clone", () => {
     runGit(base, ["clone", "--filter=blob:none", `file://${originDir}`, cloneDir]);
 
     const result = await screenLocalDataset(cloneDir, { committed: true });
-    const text = formatReport(result.report);
+    const rendered = renderLocalScreen(result);
+    const text = [...rendered.head, ...rendered.body].join("\n");
     expect(text).toContain("git fetch --refetch origin");
   }, 15000);
 });
