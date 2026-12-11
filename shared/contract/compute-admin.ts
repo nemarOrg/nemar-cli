@@ -1632,3 +1632,41 @@ export const DerivativeRelocateResponseSchema = z
   .passthrough();
 
 export type DerivativeRelocateResponse = z.infer<typeof DerivativeRelocateResponseSchema>;
+
+// `POST /admin/compute/derivatives/sync` (admin; portable compute card V1b, ADR 0123): one bounded pass of the
+// derivative store, answered as its counts. The counts of the direct store (card D2) and of the orphan sweep (card
+// D4: folders of direct products that never became a stored derivative, swept 7 days after their job ended) are
+// optional, so a released command reads a Worker from before them.
+
+/**
+ * The answer to a sync: what the pass did, counts only, never a key or a path. Open, so a count the Worker adds is
+ * kept; `derivative_unkeyable` maps a fixed word to how many stamps it skipped, and a value that is not a number is
+ * kept too (a reader prints the numbers).
+ */
+export const DerivativeSyncResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    examined: z.number(),
+    created: z.number(),
+    duplicate: z.number(),
+    derivative_unkeyable: z.record(z.string(), z.unknown()),
+    copied: z.number(),
+    stored: z.number(),
+    failed: z.number(),
+    expired: z.number(),
+    deleted: z.number(),
+    later: z.number(),
+    errored: z.number(),
+    /** The direct store's counts (card D2); absent from an older Worker. */
+    awaiting_addresses: z.number().optional(),
+    verified: z.number().optional(),
+    /** Orphaned folders swept this pass (card D4); absent from an older Worker. */
+    orphans_deleted: z.number().optional(),
+    /** Orphaned folders decided and not yet swept (card D4); absent from an older Worker. */
+    orphans_waiting: z.number().optional(),
+    /** Finished products ended 7 days ago that no sync has decided, never deleted (card D4). */
+    orphans_undecided: z.number().optional(),
+  })
+  .passthrough();
+
+export type DerivativeSyncResponse = z.infer<typeof DerivativeSyncResponseSchema>;
