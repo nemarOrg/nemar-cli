@@ -845,6 +845,39 @@ describe("a folder a row names, or a relocation holds, is never touched (card D4
   }, 60_000);
 });
 
+describe("a row the cleanup selects is the cleanup's (card D4)", () => {
+  test("an expired direct row with objects left is cleaned by cleanRow and never swept, and its stamp is marked only once the cleanup is done (MUTATION: drop the cleanup-row guard)", async () => {
+    const env = envOf();
+    const { job } = await runJob(env);
+    expect((await sync(env)).stored).toBe(1);
+    await endedDaysAgo(job, ORPHAN_DAYS + 1);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 minutes') WHERE stamp_id = ?1",
+      job.stampId,
+    );
+    const r = await sync(env);
+    expect(r.expired).toBe(1);
+    // The cleanup deleted the folder; the row still counts objects that may stand (a day must pass), so it is
+    // still the cleanup's: the sweep neither counts it swept nor marks its stamp.
+    expect(versionsOf(job)).toEqual([]);
+    expect((await rowOf(job))?.copied).toBeGreaterThan(0);
+    expect([r.errored, ...orphans(r)]).toEqual([0, 0, 1, 0]);
+    expect(await sweptAt(job)).toBeNull();
+    // A day later the cleanup counts the row down to 0, and the sweep, after it in the same pass, marks the empty
+    // folder swept.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET ended_at = datetime('now', '-2 days') WHERE stamp_id = ?1",
+      job.stampId,
+    );
+    const after = await sync(env);
+    expect((await rowOf(job))?.copied).toBe(0);
+    expect(orphans(after)).toEqual([1, 0, 0]);
+    expect(await sweptAt(job)).not.toBeNull();
+  }, 60_000);
+});
+
 describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
   test("an S3 request that times out leaves the folder for the next pass, counted waiting, not errored (MUTATION: drop the request bound)", async () => {
     const env = envOf();
