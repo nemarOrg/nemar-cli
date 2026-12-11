@@ -39,7 +39,11 @@ import { ApiError, errorDetail } from "./api/errors.js";
 import { requestPublication } from "./api/publish.js";
 
 import { LEDGER_REPO_PATH } from "../../scripts/scrub/ledger.js";
-import { type S3CredentialSource, importS3CredentialSource } from "./aws-credential-source.js";
+import {
+  type S3CredentialSource,
+  importS3CredentialSource,
+  resolveS3CredentialSource,
+} from "./aws-credential-source.js";
 import { fetchRecoveryReport } from "./content-recovery-report.js";
 import { cloneDataset, pushToGitHub } from "./git-annex/clone-push.js";
 import { configureGitHubRemote } from "./git-annex/github.js";
@@ -877,12 +881,7 @@ function readBidsDescription(datasetPath: string): Record<string, unknown> {
  * one taken at the start of the prepare.
  */
 async function s3EnvNow(source: S3CredentialSource): Promise<Record<string, string> | undefined> {
-  return awsCredentialEnv(await s3CredentialsNow(source));
-}
-
-/** {@link s3EnvNow}'s credentials themselves, for a call that takes them rather than an env. */
-async function s3CredentialsNow(source: S3CredentialSource): Promise<S3Credentials> {
-  return typeof source === "function" ? await source() : source;
+  return awsCredentialEnv(await resolveS3CredentialSource(source));
 }
 
 /**
@@ -1838,7 +1837,11 @@ async function prepareImportSteps(
     }
     if ("warn" in preflight) console.log(chalk.yellow(`  ${preflight.warn}`));
     const nemarS3 = nemarS3RemoteConfig(nemarId);
-    const s3Result = await configureS3Remote(datasetPath, nemarS3, await s3CredentialsNow(s3Creds));
+    const s3Result = await configureS3Remote(
+      datasetPath,
+      nemarS3,
+      await resolveS3CredentialSource(s3Creds),
+    );
     if (!s3Result.success) {
       s3Spinner.fail(`Failed to configure S3 remote: ${s3Result.error}`);
       process.exit(1);
@@ -2512,7 +2515,11 @@ export async function finalizeImport(
     // CI's exported keys, or else the aws CLI's login session, refreshed as it nears expiry (#3069).
     const s3Creds = importS3CredentialSource();
     const nemarS3 = nemarS3RemoteConfig(nemarId, options.s3TestEndpoint);
-    const s3Result = await configureS3Remote(datasetPath, nemarS3, await s3CredentialsNow(s3Creds));
+    const s3Result = await configureS3Remote(
+      datasetPath,
+      nemarS3,
+      await resolveS3CredentialSource(s3Creds),
+    );
     if (!s3Result.success) {
       console.error(chalk.red(`Failed to enable S3 remote: ${s3Result.error}`));
       process.exit(1);
