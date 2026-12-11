@@ -411,7 +411,10 @@ export function datasetAvailabilityParams(
  *  from. */
 const AVAILABILITY_REPORT_SWEEP_BASE_WHERE = `github_repo IS NOT NULL
      AND (is_sandbox = 0 OR is_sandbox IS NULL OR ${exemplarOrFragment("")})
-     AND json_extract(sweep_stamps, '$.availability_report_at') IS NULL
+     AND (
+       json_extract(sweep_stamps, '$.availability_report_at') IS NULL
+       OR datetime(updated_at) > datetime(json_extract(sweep_stamps, '$.availability_report_at'))
+     )
      AND ${datasetHasVersionSql("datasets")}`;
 
 /** Appended to the base predicate when `?missing-only=1` narrows candidacy to
