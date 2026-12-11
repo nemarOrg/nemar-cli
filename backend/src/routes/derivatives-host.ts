@@ -30,18 +30,20 @@
  * THE INDEX is always answered here, never redirected: `/` the datasets with a listed derivative, `/{dataset}/`
  * its folders, `/{dataset}/{folder}/` the files its public description lists, and `/k/{key}/...` a redirect to
  * the folder. A derivative is listed only when its dataset passes `QUALITY_DATASET_GATE_SQL` with a license tier
- * other than `noderiv` and `unknown`, and its row is `stored` with a null `location`; anything else answers as
- * absent. No listing reads S3's or R2's listing API: rows come from D1, files from the public description.
+ * other than `noderiv` and `unknown`, and its row is `stored` with a null `location` and not past its date (a
+ * takedown dates the row; the daily pass ends it later); anything else answers as absent. No listing reads S3's or R2's listing API: rows come from D1, files from the public description.
  *
- * NO D1 READ ON EVERY REQUEST (#2975). The gate's public answer is kept 60 seconds, the dataset's rows and each
- * folder's description 300 seconds, the `/` listing 60 seconds, a key's dataset 300 seconds; every entry but the
- * `/` listing carries the tag `nemar-dq-{dataset}`, which an unpublish, a withdrawal and a concealment purge
- * (`purgeQualityCache`). No refusal is kept, and no epoch is part of any key.
+ * NO D1 READ ON EVERY REQUEST (#2975). The gate's public answer is kept 60 seconds; the dataset's rows, each
+ * folder's description, each folder's license and attribution (for the listings), each file's size (for a ranged
+ * read) and a key's dataset 300 seconds; the `/` listing 60 seconds. Every entry but the `/` listing carries the
+ * tag `nemar-dq-{dataset}`, which an unpublish, a withdrawal and a concealment purge (`purgeQualityCache`). No
+ * refusal is kept, and no epoch is part of any key. A store that cannot be reached (a network failure included)
+ * answers `unavailable`, 503.
  *
  * CORS, the rate limit and the cache lifetimes are the Zarr host's: its origin list and headers
  * (`corsHeaders`), its per-address data-plane bucket on every proxied request, observe-only on a redirect.
- * Every answer written here carries `Content-Security-Policy: default-src 'none'; sandbox` and
- * `X-Content-Type-Options: nosniff`; a file's content type comes from the contract's fixed list; every name in
+ * Every answer written here (redirects, preflights and the limiter's 429 included) carries
+ * `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`; a file's content type comes from the contract's fixed list; every name in
  * an HTML index is escaped.
  */
 
@@ -60,6 +62,7 @@ import {
   DERIVATIVE_HOST_KEY_SEGMENT,
   DERIVATIVE_HOST_PROXY_MOUNT,
   DERIVATIVE_HOST_WORDS,
+  DERIVATIVE_KEY_REDIRECT_CACHE_CONTROL,
   DERIVATIVE_NOT_FOUND_CACHE_CONTROL,
   DERIVATIVE_PROXY_MAX_BYTES,
   DERIVATIVE_REDIRECT_CACHE_CONTROL,
@@ -242,6 +245,23 @@ class StoreUnavailable extends Error {
   }
 }
 
+/**
+ * A store call whose thrown error is not the store's own answer (`StoreReadError`, a 502) is a store that cannot be
+ * reached: a network failure on the way to the bucket throws a `TypeError` out of the signed fetch, and that is
+ * `unavailable` (503), never a generic 500.
+ */
+async function reachStore<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (err instanceof StoreReadError) throw err;
+    console.warn(
+      `[derivatives-host] store_unreachable error=${err instanceof Error ? err.name : typeof err}`,
+    );
+    throw new StoreUnavailable();
+  }
+}
+
 /** Whether the request's `Accept` prefers `text/html` to JSON (a tie, or no `Accept`, is JSON). */
 export function prefersHtml(accept: string | null): boolean {
   if (!accept) return false;
@@ -384,14 +404,15 @@ const entryUrl = (origin: string, ...parts: string[]): string =>
   `${origin}${ENTRY_PREFIX}/${parts.map(encodeURIComponent).join("/")}`;
 
 /**
- * A JSON value kept in the Worker's cache for `maxAge` seconds under `url`, tagged `tag` when given: the kept
- * one, or `produce()`'s, kept when `keep` says so. A cache that fails is logged and read through.
+ * A JSON value kept in the Worker's cache for `maxAge` seconds under `url`, tagged `tag` when given (or the tag
+ * `tag(value)` names): the kept one, or `produce()`'s, kept when `keep` says so. A cache that fails is logged and
+ * read through.
  */
 async function cachedJson<T>(
   cache: CacheLike | null,
   url: string,
   maxAge: number,
-  tag: string | null,
+  tag: string | null | ((value: T) => string | null),
   produce: () => Promise<T>,
   keep: (value: T) => boolean,
 ): Promise<T> {
@@ -411,7 +432,8 @@ async function cachedJson<T>(
       "Content-Type": "application/json",
       "Cache-Control": `public, max-age=${maxAge}`,
     };
-    if (tag !== null) headers["Cache-Tag"] = tag;
+    const tagged = typeof tag === "function" ? tag(value) : tag;
+    if (tagged !== null) headers["Cache-Tag"] = tagged;
     try {
       await cache.put(new Request(url), new Response(JSON.stringify(value), { headers }));
     } catch (err) {
@@ -431,8 +453,13 @@ export const DERIVATIVE_HOST_GATE_SQL = `SELECT 1 AS listed FROM datasets d
  WHERE d.dataset_id = ?1 AND ${QUALITY_DATASET_GATE_SQL}
    AND ${PRIVATE_DERIVATIVE_TIERS_SQL}`;
 
-/** A row that is listed once its dataset passes the gate: stored, stored direct. */
-const LISTED_ROW_SQL = "cd.state = 'stored' AND cd.location IS NULL";
+/**
+ * A row that is listed once its dataset passes the gate: stored, stored direct, and not past its date. A takedown
+ * (`TAKEDOWN_SQL`) only dates the row and the daily pass expires it later, so a dated row must stop being listed
+ * and served at once, not at that pass.
+ */
+const LISTED_ROW_SQL =
+  "cd.state = 'stored' AND cd.location IS NULL AND (cd.expires_at IS NULL OR cd.expires_at > datetime('now'))";
 
 /** The listed rows of a dataset (`?1`), newest first. The gate is checked apart. */
 export const DERIVATIVE_HOST_ROWS_SQL = `SELECT cd.key, cd.dataset_id, cd.version, cd.recipe, cd.recipe_version,
@@ -478,6 +505,42 @@ interface DescriptionFacts {
   files: { path: string; size: number; sha256: string }[];
   /** The description's own size, for a read of `derivative.json` itself. */
   size: number;
+}
+
+/** A listed folder's license and attribution, and whether its description could be read. */
+interface FolderSummary {
+  license: string | null;
+  attribution: string | null;
+  readable: boolean;
+}
+
+/** A listed folder whose public description is absent or unreadable: answered `store_error`. */
+class DescriptionUnreadable extends Error {
+  constructor() {
+    super("the folder's description cannot be read");
+    this.name = "DescriptionUnreadable";
+  }
+}
+
+/** How many descriptions a listing reads at once. */
+const LISTING_READS_AT_ONCE = 4;
+
+/** `work` over `items`, at most `limit` at a time, the answers in the items' order. */
+async function bounded<T, U>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<U>,
+): Promise<U[]> {
+  const out: U[] = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await work(items[i] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return out;
 }
 
 /** The most of a public `derivative.json` read (it lists at most a job's 25,000 outputs). */
@@ -604,7 +667,7 @@ class Reader {
       qualityCacheTag(row.dataset_id),
       async () => {
         const ref = derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, isPrivate);
-        const read = await readStoreObject(this.env, ref, DESCRIPTION_MAX_BYTES);
+        const read = await reachStore(() => readStoreObject(this.env, ref, DESCRIPTION_MAX_BYTES));
         if (read.kind === "later") throw new StoreUnavailable();
         const facts = read.kind === "ok" ? descriptionFacts(read.bytes) : null;
         if (facts === null) {
@@ -615,6 +678,47 @@ class Reader {
         return facts;
       },
       (facts) => facts !== null,
+    );
+  }
+
+  /**
+   * The size of one file a listed folder's description lists (or of the description itself), kept 300 seconds as a
+   * compact entry of its own, so a ranged read does not parse the whole description; null when it lists none.
+   */
+  fileSize(listed: ListedRow, path: string): Promise<number | null> {
+    const { row, folder } = listed;
+    return cachedJson<number | null>(
+      this.cache,
+      entryUrl(this.origin, "file-size", row.dataset_id, folder, ...path.split("/")),
+      DERIVATIVE_FOLDER_MAX_AGE,
+      qualityCacheTag(row.dataset_id),
+      async () => {
+        const facts = await this.description(listed);
+        if (facts === null) throw new DescriptionUnreadable();
+        if (path === DERIVATIVE_DESCRIPTION_FILE) return facts.size;
+        return facts.files.find((f) => f.path === path)?.size ?? null;
+      },
+      (size) => size !== null,
+    );
+  }
+
+  /** A listed folder's license and attribution, kept 300 seconds as a small entry for the listings. */
+  summary(listed: ListedRow): Promise<FolderSummary> {
+    const { row, folder } = listed;
+    return cachedJson<FolderSummary>(
+      this.cache,
+      entryUrl(this.origin, "summary", row.dataset_id, folder),
+      DERIVATIVE_FOLDER_MAX_AGE,
+      qualityCacheTag(row.dataset_id),
+      async () => {
+        const facts = await this.description(listed);
+        return {
+          license: facts?.license ?? null,
+          attribution: facts?.attribution ?? null,
+          readable: facts !== null,
+        };
+      },
+      (summary) => summary.readable,
     );
   }
 
@@ -636,13 +740,13 @@ class Reader {
     );
   }
 
-  /** The dataset of a listed row by its key, kept 300 seconds when there is one. */
+  /** The dataset of a listed row by its key, kept 300 seconds (tagged with that dataset) when there is one. */
   keyDataset(key: string): Promise<string | null> {
     return cachedJson<string | null>(
       this.cache,
       entryUrl(this.origin, "key", key),
       DERIVATIVE_FOLDER_MAX_AGE,
-      null,
+      (dataset) => (dataset === null ? null : qualityCacheTag(dataset)),
       async () =>
         (
           await this.env.DB.prepare(DERIVATIVE_HOST_KEY_SQL)
@@ -663,7 +767,7 @@ function linkBase(c: HostContext): string {
 function folderOf(
   base: string,
   listed: ListedRow,
-  facts: DescriptionFacts | null,
+  facts: { license: string | null; attribution: string | null } | null,
 ): DerivativeHostFolder {
   const { row, folder } = listed;
   return {
@@ -734,7 +838,7 @@ function rangeOf(header: string | null, size: number): StoreRange | "none" | "un
 function redirectTo(location: string, cacheControl: string): Response {
   return new Response(null, {
     status: 302,
-    headers: { Location: location, "Cache-Control": cacheControl, Vary: "Origin" },
+    headers: { ...HARDENING, Location: location, "Cache-Control": cacheControl, Vary: "Origin" },
   });
 }
 
@@ -768,13 +872,8 @@ async function serveFile(
   // The gate, then the row, then the file in the description, each kept in the Worker's cache.
   const listed = await reader.listed(dataset, folder);
   if (listed === null) return refuse("not_found", origin);
-  const facts = await reader.description(listed);
-  if (facts === null) return refuse("store_error", origin);
-  const size =
-    path === DERIVATIVE_DESCRIPTION_FILE
-      ? facts.size
-      : facts.files.find((f) => f.path === path)?.size;
-  if (size === undefined) return refuse("not_found", origin);
+  const size = await reader.fileSize(listed, path);
+  if (size === null) return refuse("not_found", origin);
   const ref = derivativeFileRef(listed.row, path, isPrivate);
 
   const headers = new Headers({ ...corsHeaders(origin), ...HARDENING });
@@ -784,7 +883,7 @@ async function serveFile(
   headers.set("Cache-Tag", qualityCacheTag(dataset));
 
   if (isHead) {
-    const head = await headStoreObject(c.env, ref);
+    const head = await reachStore(() => headStoreObject(c.env, ref));
     if (head.kind === "later") return refuse("unavailable", origin);
     if (head.kind === "absent") return refuse("not_found", origin);
     headers.set("Content-Length", String(head.size));
@@ -817,7 +916,9 @@ async function serveFile(
     }
   }
 
-  const read = await readStoreObject(c.env, ref, bound, range === "none" ? undefined : range);
+  const read = await reachStore(() =>
+    readStoreObject(c.env, ref, bound, range === "none" ? undefined : range),
+  );
   if (read.kind === "later") return refuse("unavailable", origin);
   if (read.kind === "absent") return refuse("not_found", origin);
   if (read.kind === "too_large") return redirect();
@@ -888,15 +989,15 @@ async function serve(c: HostContext, deps: DerivativesHostDeps): Promise<Respons
       asked.path === ""
         ? derivativeHostFolderPath(dataset, listed.folder)
         : derivativeHostFilePath(dataset, listed.folder, asked.path);
-    return redirectTo(`${base}${target}`, DERIVATIVE_NOT_FOUND_CACHE_CONTROL);
+    return redirectTo(`${base}${target}`, DERIVATIVE_KEY_REDIRECT_CACHE_CONTROL);
   }
 
   if (asked.kind === "dataset") {
     if (!(await reader.gate(asked.dataset))) return refuse("not_found", origin);
     const rows = await reader.rows(asked.dataset);
     if (rows.length === 0) return refuse("not_found", origin);
-    const folders = await Promise.all(
-      rows.map(async (listed) => folderOf(base, listed, await reader.description(listed))),
+    const folders = await bounded(rows, LISTING_READS_AT_ONCE, async (listed) =>
+      folderOf(base, listed, await reader.summary(listed)),
     );
     const answer: DerivativeHostDatasetAnswer = {
       format: DERIVATIVE_HOST_DATASET_FORMAT,
@@ -950,6 +1051,7 @@ export function createDerivativesHostRoutes(
   app.onError((err, c) => {
     const origin = c.req.header("origin") ?? null;
     if (err instanceof StoreUnavailable) return refuse("unavailable", origin);
+    if (err instanceof DescriptionUnreadable) return refuse("store_error", origin);
     if (err instanceof StoreReadError) {
       console.error(`[derivatives-host] store_error status=${err.status}`);
       return refuse("store_error", origin);
@@ -992,7 +1094,9 @@ export function createDerivativesHostRoutes(
       observeOnly ? { observeOnly: true } : undefined,
     );
     if (res && res.status === 429) {
-      for (const [name, value] of Object.entries(corsHeaders(origin))) res.headers.set(name, value);
+      for (const [name, value] of Object.entries({ ...corsHeaders(origin), ...HARDENING })) {
+        res.headers.set(name, value);
+      }
     }
     return res;
   });
@@ -1000,7 +1104,7 @@ export function createDerivativesHostRoutes(
   app.all("*", (c) => {
     const origin = c.req.header("origin") ?? null;
     const method = c.req.method;
-    if (method === "OPTIONS") return c.body(null, 204, corsHeaders(origin));
+    if (method === "OPTIONS") return c.body(null, 204, { ...corsHeaders(origin), ...HARDENING });
     if (method !== "GET" && method !== "HEAD") {
       return refuse("method_not_allowed", origin, { Allow: "GET, HEAD, OPTIONS" });
     }

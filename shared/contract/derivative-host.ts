@@ -23,8 +23,10 @@
  *
  * A derivative is LISTED when its dataset passes the dataset gate (active, public, not concealed, first
  * published, not withdrawn, not tombstoned) and its license tier is neither `noderiv` nor `unknown`, and the
- * row is `stored` with no `location` (stored direct, ADR 0175). Anything else answers as absent
- * (`not_found`), so an answer never says whether a dataset or a derivative exists.
+ * row is `stored` with no `location` (stored direct, ADR 0175) and not past its date (`expires_at`; a takedown
+ * dates the row at once). Anything else answers as absent (`not_found`), so an answer never says whether a
+ * dataset or a derivative exists. A change reaches the host's cached rows within `DERIVATIVE_FOLDER_MAX_AGE`
+ * (300 seconds), or at once where the dataset's cache tag is purged.
  *
  * Pure: it imports only the derivative contract (`./derivatives.js`), which is import-free.
  */
@@ -74,6 +76,9 @@ export const DERIVATIVE_PROXY_MAX_BYTES = 32 * 1024 * 1024;
 
 /** `Cache-Control` of a redirect to S3: the target of a path never changes. */
 export const DERIVATIVE_REDIRECT_CACHE_CONTROL = "public, max-age=3600";
+
+/** `Cache-Control` of a `/k/<key>/` redirect: the row it names can be taken down, so it is not kept long. */
+export const DERIVATIVE_KEY_REDIRECT_CACHE_CONTROL = "public, max-age=60";
 
 /** `Cache-Control` of a proxied file: a folder is written once and never reused (ADR 0175 decision 2). */
 export const DERIVATIVE_FILE_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=86400";

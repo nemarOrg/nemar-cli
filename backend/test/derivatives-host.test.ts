@@ -1,8 +1,8 @@
 /**
  * The public derivative host (`routes/derivatives-host.ts`, plan derivative-store-direct card D5, ADR 0178),
  * through the real Worker (`src/index.ts`'s default export, its host fork and its path mount), over a real
- * bun:sqlite D1 carrying every production migration, counted by a wrapper around that binding, and a real
- * in-memory Workers Cache.
+ * bun:sqlite D1 carrying every production migration, counted by a wrapper around that binding, and the
+ * in-memory Cache API implementation shared with the Zarr tests (`helpers/cache.ts`).
  *
  * The public bucket is a real `Bun.serve()` on loopback standing in for S3: it serves the objects a test puts
  * in it, with S3's `Range` semantics (206 and `Content-Range` for one range, 416 past the end), `HEAD`, and
@@ -19,9 +19,12 @@
  *    the same file of a private or `noderiv` dataset answers 404 though S3 holds it;
  *  - a `.bzx` from an allowlisted origin is proxied only for one range of at most 8 MiB, else redirected;
  *  - the index lists a canary and a catalog row with their members and omits a failed row, a row with a
- *    `location`, and the `noderiv`, `unknown`, private, anonymous and withdrawn datasets;
+ *    `location`, and the `noderiv`, `unknown`, private, anonymous, withdrawn, archived and tombstoned datasets;
+ *  - a taken-down row stops being listed and served once the rows' 300 seconds pass, not at the daily pass;
  *  - `/k/<key>/<path>` redirects to the folder's path for a listed row and answers 404 otherwise;
- *  - a second folder request within 300 seconds reads D1 no more; POST answers 405; HTML is escaped.
+ *  - a second folder request within 300 seconds reads D1 no more; a ranged read reads the file's size entry,
+ *    never the whole description; a listing reads at most 4 descriptions at once;
+ *  - a bucket that cannot be reached answers 503 `unavailable`; POST answers 405; HTML is escaped.
  */
 
 import type { Database } from "bun:sqlite";
@@ -31,12 +34,14 @@ import type { Server } from "bun";
 import {
   BZX_PROXY_MAX_RANGE_BYTES,
   DERIVATIVE_HOST_CSP,
+  DERIVATIVE_KEY_REDIRECT_CACHE_CONTROL,
   derivativeContentType,
 } from "../../shared/contract/derivative-host";
 import { derivativeFolder } from "../../shared/contract/derivatives";
 import worker from "../src/index";
 import { __selectBucket } from "../src/middleware/rateLimit";
 import { isDerivativeRedirect, parseDerivativeHostPath } from "../src/routes/derivatives-host";
+import { TAKEDOWN_SQL } from "../src/services/compute-derivatives";
 import type { Bindings } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
 import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
@@ -51,17 +56,25 @@ const PAGE = "https://nemar.org";
 const objects = new Map<string, Uint8Array>();
 const s3Log: { method: string; key: string; range: string | null }[] = [];
 let server: Server;
+const descriptionsInFlight = { now: 0, max: 0 };
 
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
       const [bucket, ...rest] = url.pathname.slice(1).split("/");
       const key = rest.map(decodeURIComponent).join("/");
       const range = req.headers.get("range");
       s3Log.push({ method: req.method, key, range });
+      if (key.endsWith("/derivative.json")) {
+        // A description takes a moment, so the reads a listing makes at once can be counted.
+        descriptionsInFlight.now += 1;
+        descriptionsInFlight.max = Math.max(descriptionsInFlight.max, descriptionsInFlight.now);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        descriptionsInFlight.now -= 1;
+      }
       const body = bucket === BUCKET ? objects.get(key) : undefined;
       if (body === undefined)
         return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
@@ -163,6 +176,7 @@ beforeEach(() => {
   objects.clear();
   s3Log.length = 0;
   statements.length = 0;
+  descriptionsInFlight.max = 0;
   cache = new InMemoryCache();
   cache.getNow = () => now;
   (globalThis as { caches?: unknown }).caches = { default: cache };
@@ -176,21 +190,30 @@ afterAll(() => {
 
 function seedDataset(
   id: string,
-  over: { visibility?: string; tier?: string; anonymous?: number; withdrawn?: boolean } = {},
+  over: {
+    visibility?: string;
+    tier?: string;
+    anonymous?: number;
+    withdrawn?: boolean;
+    status?: string;
+    ezidStatus?: string;
+  } = {},
 ): void {
   db.run(
     `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, is_sandbox, anonymous, modalities,
-                           first_published_at, license, license_tier, withdrawn_at)
-     VALUES (?, ?, -1, 'active', ?, 0, ?, 'eeg', ?, 'CC-BY-4.0', ?, ?)`,
+                           first_published_at, license, license_tier, withdrawn_at, ezid_status)
+     VALUES (?, ?, -1, ?, ?, 0, ?, 'eeg', ?, 'CC-BY-4.0', ?, ?, ?)`,
     [
       id,
       id,
+      over.status ?? "active",
       over.visibility ?? "public",
       over.anonymous ?? 0,
       // A concealed deposit is never first published (the schema refuses it).
       over.anonymous ? null : "2026-01-01 00:00:00",
       over.tier ?? "attribution",
       over.withdrawn ? "2026-06-01 00:00:00" : null,
+      over.ezidStatus ?? null,
     ],
   );
 }
@@ -533,6 +556,8 @@ describe("the gated index", () => {
       ["nm000913", { visibility: "private" }],
       ["nm000914", { anonymous: 1 }],
       ["nm000915", { withdrawn: true }],
+      ["nm000916", { status: "archived" }],
+      ["nm000917", { ezidStatus: "unavailable" }],
     ];
     for (const [id, over] of omitted) {
       seedDataset(id, over);
@@ -676,6 +701,13 @@ describe("by key, methods, buckets", () => {
       302,
       `/${DS}/${listed.folder}/`,
     ]);
+    expect(folderRes.headers.get("Cache-Control")).toBe(DERIVATIVE_KEY_REDIRECT_CACHE_CONTROL);
+    expect(folderRes.headers.get("Content-Security-Policy")).toBe(DERIVATIVE_HOST_CSP);
+    // The key's entry carries its dataset's tag, so the dataset's purge reaches it.
+    const keyEntry = await cache.match(
+      new Request(`https://${HOST}/__derivatives-host/v1/key/${listed.key}`),
+    );
+    expect(keyEntry?.headers.get("Cache-Tag")).toBe(`nemar-dq-${DS}`);
     const fileRes = await ask(`/derivativesproxy/k/${listed.key}/${TSV}`, {
       host: "api.nemar.org",
     });
@@ -707,6 +739,13 @@ describe("by key, methods, buckets", () => {
       204,
       PAGE,
     ]);
+    expect(preflight.headers.get("Content-Security-Policy")).toBe(DERIVATIVE_HOST_CSP);
+    expect(preflight.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    const redirect = await ask(`/${DS}/${folder}/${TSV}`);
+    expect([redirect.status, redirect.headers.get("Content-Security-Policy")]).toEqual([
+      302,
+      DERIVATIVE_HOST_CSP,
+    ]);
     expect(statements).toEqual([]);
   });
 
@@ -728,5 +767,92 @@ describe("by key, methods, buckets", () => {
     expect(derivativeContentType("a/b.TSV")).toBe("text/tab-separated-values; charset=utf-8");
     expect(derivativeContentType("a/b.html")).toBe("application/octet-stream");
     expect(derivativeContentType("a/.json")).toBe("application/octet-stream");
+  });
+});
+
+describe("review round 1", () => {
+  test("a taken-down row stops being listed and served once the rows' 300 seconds pass (MUTATION: drop the expires_at condition)", async () => {
+    seedDataset(DS);
+    const kept = await derivative(DS, { storedAt: "2026-12-01 10:00:00" });
+    const gone = await derivative(DS, { retention: "canary", storedAt: "2026-12-02 10:00:00" });
+    // Listed and served before the takedown, which warms every cache entry.
+    expect((await ask(`/${DS}/${gone.folder}/${TSV}`, { method: "HEAD" })).status).toBe(200);
+    expect((await ask(`/k/${gone.key}/`)).status).toBe(302);
+    const changed = db.query(TAKEDOWN_SQL).run(gone.key);
+    expect(changed.changes).toBe(1);
+    // Past the rows' 300 seconds, the dated row is gone everywhere, though the daily pass has not run.
+    now += 301_000;
+    expect((await ask(`/${DS}/${gone.folder}/`)).status).toBe(404);
+    expect((await ask(`/${DS}/${gone.folder}/${TSV}`, { method: "HEAD" })).status).toBe(404);
+    expect((await ask(`/k/${gone.key}/`)).status).toBe(404);
+    const listing = (await (await ask(`/${DS}/`)).json()) as { folders: { key: string }[] };
+    expect(listing.folders.map((f) => f.key)).toEqual([kept.key]);
+    // With no other row, the dataset itself is absent from the index.
+    db.query(TAKEDOWN_SQL).run(kept.key);
+    now += 301_000;
+    expect((await ask(`/${DS}/`)).status).toBe(404);
+    expect(((await (await ask("/")).json()) as { datasets: unknown[] }).datasets).toEqual([]);
+  });
+
+  test("a bucket that cannot be reached answers 503 unavailable, never 500 (MUTATION: let a network error through)", async () => {
+    seedDataset(DS);
+    const { folder } = await derivative(DS);
+    const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+    const unreachable = `http://127.0.0.1:${closed.port}/${BUCKET}`;
+    closed.stop(true);
+    const away = { S3_ENDPOINT_URL: unreachable };
+    for (const [path, method, headers] of [
+      [`/${DS}/${folder}/`, "GET", {}],
+      [`/${DS}/`, "GET", {}],
+      [`/${DS}/${folder}/${TSV}`, "HEAD", {}],
+      [`/${DS}/${folder}/${TSV}`, "GET", { Origin: PAGE, Range: "bytes=0-1" }],
+    ] as const) {
+      const res = await ask(path, { method, headers, env: away });
+      expect([path, method, res.status]).toEqual([path, method, 503]);
+      if (method === "GET") expect(await res.json()).toEqual({ error: "unavailable" });
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+    // A HEAD whose description is cached reaches the bucket alone, and that failure is 503 too.
+    expect((await ask(`/${DS}/${folder}/${TSV}`, { method: "HEAD" })).status).toBe(200);
+    expect((await ask(`/${DS}/${folder}/${TSV}`, { method: "HEAD", env: away })).status).toBe(503);
+  });
+
+  test("a ranged read reads the file's size entry, never the whole description (MUTATION: size from the description)", async () => {
+    seedDataset(DS);
+    const { folder } = await derivative(DS);
+    const asked: string[] = [];
+    const real = cache;
+    (globalThis as { caches?: unknown }).caches = {
+      default: {
+        match: (request: Request) => {
+          asked.push(new URL(request.url).pathname);
+          return real.match(request);
+        },
+        put: (request: Request, response: Response) => real.put(request, response),
+      },
+    };
+    const path = `/${DS}/${folder}/${TSV}`;
+    expect((await ask(path, { headers: { Origin: PAGE, Range: "bytes=0-1" } })).status).toBe(206);
+    asked.length = 0;
+    const again = await ask(path, { headers: { Origin: PAGE, Range: "bytes=3-4" } });
+    expect([again.status, await again.text()]).toEqual([206, "ow"]);
+    expect(asked.some((p) => p.includes("/description/"))).toBe(false);
+    expect(asked.some((p) => p.includes("/file-size/"))).toBe(true);
+  });
+
+  test("a listing reads at most 4 descriptions at once, and keeps a small summary per folder (MUTATION: Promise.all)", async () => {
+    seedDataset(DS);
+    for (let i = 0; i < 9; i++) await derivative(DS);
+    const res = await ask(`/${DS}/`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { folders: { license: string | null }[] };
+    expect(body.folders).toHaveLength(9);
+    expect(body.folders.every((f) => f.license === "CC-BY-4.0")).toBe(true);
+    expect(descriptionsInFlight.max).toBeGreaterThan(1);
+    expect(descriptionsInFlight.max).toBeLessThanOrEqual(4);
+    // The listing again within 300 seconds reads no description.
+    const before = s3Log.length;
+    expect((await ask(`/${DS}/`)).status).toBe(200);
+    expect(s3Log.length).toBe(before);
   });
 });
