@@ -38,7 +38,9 @@ import {
   DERIVATIVE_RELOCATE_AUDIT_ACTION,
   RELOCATE_FILES_PER_CALL,
   RELOCATE_FILE_MAX_BYTES,
+  RELOCATE_RELEASE_SQL,
   RELOCATE_SWITCH_SQL,
+  RELOCATE_WORK_BUDGET_MS,
   relocateDerivative,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
@@ -50,6 +52,7 @@ import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-
 import { FLOOR_TABLE_COLUMNS, seedEegDataset } from "./helpers/compute-pipeline-fixture";
 import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
 import { wrapD1 } from "./helpers/d1";
+import { logged } from "./helpers/logs";
 import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
 
@@ -67,6 +70,12 @@ const admin = makeComputeApp();
 const seams = globalThis as {
   NEMAR_COMPUTE_S3_URL?: string;
   NEMAR_SEPARATED_RECIPES?: unknown;
+  /** The clock a relocation call reads for its working budget (`relocateNow`). */
+  NEMAR_RELOCATE_CLOCK?: unknown;
+  /** A shorter bound on each request into a derivative folder (`derivativeRequestSignal`). */
+  NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown;
+  /** A shorter lease, for a call that starts near its lease's end (`leaseModifier`). */
+  NEMAR_RELOCATE_LEASE_SECONDS?: unknown;
   caches?: unknown;
 };
 const previous = { s3: seams.NEMAR_COMPUTE_S3_URL, caches: seams.caches };
@@ -140,12 +149,18 @@ beforeEach(async () => {
   standin.resetVersions();
   standin.setBucketPolicy(PUBLIC_BUCKET, null);
   seams.NEMAR_SEPARATED_RECIPES = undefined;
+  seams.NEMAR_RELOCATE_CLOCK = undefined;
+  seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+  seams.NEMAR_RELOCATE_LEASE_SECONDS = undefined;
   await seedComputeUsers(fx.harness.db);
 }, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   seams.NEMAR_COMPUTE_S3_URL = previous.s3;
   seams.NEMAR_SEPARATED_RECIPES = undefined;
+  seams.NEMAR_RELOCATE_CLOCK = undefined;
+  seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+  seams.NEMAR_RELOCATE_LEASE_SECONDS = undefined;
   seams.caches = previous.caches;
   standin?.stop();
   await fx?.dispose();
@@ -1036,5 +1051,204 @@ describe("one call at a time on a row (review round 2)", () => {
     expect(result).toMatchObject({ ok: false, code: "not_relocatable", done: true });
     expect(versionsUnder(d)).toEqual([]);
     expect(await keysUnder(fx.harness.records, d.recordsPrefix)).toEqual([]);
+  });
+});
+
+describe("a call that outlives its lease loses nothing (advisor ruling)", () => {
+  /** The rows of a legacy row's folder, as a stored row must hold them: every file and the public description. */
+  const whole = (d: Legacy) => d.files.size + 1;
+
+  test("a delete batch still in flight when the lease passes is abandoned, so the call that took over keeps its whole folder (MUTATION: drop the request bound)", async () => {
+    // The advisor's repro: A's fence passed and A listed the versions; its DeleteObjects is slow, its lease passes, B
+    // takes the row over and switches. A request into a folder is abandoned after its bound (shortened here).
+    seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = 1_000;
+    const d = await legacy({ recordings: 50 });
+    expect(d.files.size).toBe(152);
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "copying", copied: 150 });
+    const raw = d.env.DB;
+    let flipped = false;
+    // A reads the row as due (a refusal B will not see), and the date goes away again once A has audited it.
+    const DB = wrapD1(raw, async (statement) => {
+      if (!flipped && statement.startsWith("SELECT key, dataset_id")) {
+        await raw
+          .prepare(
+            "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 minutes') WHERE key = ?1",
+          )
+          .bind(d.key)
+          .run();
+        flipped = true;
+      } else if (flipped && statement.includes("INSERT INTO audit_log")) {
+        await raw
+          .prepare("UPDATE compute_derivatives SET expires_at = NULL WHERE key = ?1")
+          .bind(d.key)
+          .run();
+      }
+    });
+    const realFetch = globalThis.fetch;
+    let b: Answer | null = null;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (b === null && req.method === "POST" && req.url.includes("?delete")) {
+        globalThis.fetch = realFetch;
+        // The request is slow: it outlives its bound before it reaches S3.
+        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        await raw
+          .prepare(
+            "UPDATE compute_derivatives SET relocating_until = datetime('now', '-1 seconds') WHERE key = ?1",
+          )
+          .bind(d.key)
+          .run();
+        b = await relocate(d.env, d.key);
+      }
+      return realFetch(req);
+    }) as typeof fetch;
+    let failed: unknown = null;
+    try {
+      await relocateDerivative({ ...d.env, DB }, { key: d.key, userId: 1 });
+    } catch (err) {
+      failed = err;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(failed).not.toBeNull();
+    expect((b as Answer | null)?.body).toMatchObject({ step: "switched" });
+    expect(await rowOf(d.env, d.key)).toMatchObject({ location: null, state: "stored" });
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(whole(d));
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "done" });
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(whole(d));
+  });
+
+  test("a refusing call with under 90 seconds left on its lease deletes nothing (MUTATION: fence the delete on the lease value alone)", async () => {
+    const d = await legacy({ recordings: 50 });
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "copying", copied: 150 });
+    const raw = d.env.DB;
+    let flipped = false;
+    // A reads the row as due, and its lease (the value it wrote, unchanged) has less than the headroom left.
+    const DB = wrapD1(raw, async (statement) => {
+      if (!flipped && statement.startsWith("SELECT key, dataset_id")) {
+        await raw
+          .prepare(
+            "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 minutes') WHERE key = ?1",
+          )
+          .bind(d.key)
+          .run();
+        flipped = true;
+      }
+    });
+    seams.NEMAR_RELOCATE_LEASE_SECONDS = 60;
+    const a = await relocateDerivative({ ...d.env, DB }, { key: d.key, userId: 1 });
+    expect(a).toMatchObject({ ok: false, code: "not_relocatable", deleted: 0, done: false });
+    expect(versionsUnder(d)).toHaveLength(150);
+  });
+
+  test("a call too near its lease's end to switch answers relocate_busy, writes no description and keeps its copies (MUTATION: drop the check before the switch)", async () => {
+    const d = await legacy({ recordings: 2 });
+    // A lease of 60 seconds has less than the 90 of headroom left when the call reaches the switch.
+    seams.NEMAR_RELOCATE_LEASE_SECONDS = 60;
+    const a = await relocateDerivative(d.env, { key: d.key, userId: 1 });
+    seams.NEMAR_RELOCATE_LEASE_SECONDS = undefined;
+    expect(a).toMatchObject({ ok: false, code: "relocate_busy" });
+    expect(await rowOf(d.env, d.key)).toMatchObject({ location: `d/${d.key}/` });
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(d.files.size);
+    expect(await bytesOf(pub(), `${d.publicPrefix}derivative.json`)).toBeNull();
+    // Its own lease was released: the next call switches on the copies already there.
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "switched", copied: 0 });
+  });
+
+  test("the switch statement refuses a lease with under 90 seconds left (MUTATION: drop the headroom from RELOCATE_SWITCH_SQL)", async () => {
+    const d = await legacy({ recordings: 1 });
+    const near = await d.env.DB.prepare("SELECT datetime('now', '+30 seconds') AS lease").first<{
+      lease: string;
+    }>();
+    await sql(
+      d.env,
+      "UPDATE compute_derivatives SET relocating_until = ?1 WHERE key = ?2",
+      near?.lease,
+      d.key,
+    );
+    await d.env.DB.prepare(RELOCATE_SWITCH_SQL).bind(d.key, near?.lease).run();
+    expect(await rowOf(d.env, d.key)).toMatchObject({ location: `d/${d.key}/` });
+  });
+
+  test("a slow call's copies stop at its working budget: after a takeover's refusal no PUT of it starts, and the next refusal clears the rest (MUTATION: drop the budget)", async () => {
+    // The advisor's second repro: A is slow; while its first PUT is in flight its lease passes (so its budget, two
+    // minutes from its claim, is long spent), the dataset goes private, and B takes over and is refused.
+    const d = await legacy({ recordings: 2 });
+    const raw = d.env.DB;
+    const realFetch = globalThis.fetch;
+    let b: Answer | null = null;
+    let putsAfter = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const isPut = req.method === "PUT" && req.url.includes("nemar-derivatives");
+      if (isPut && b !== null) putsAfter++;
+      if (isPut && b === null) {
+        await raw
+          .prepare(
+            "UPDATE compute_derivatives SET relocating_until = datetime('now', '-1 seconds') WHERE key = ?1",
+          )
+          .bind(d.key)
+          .run();
+        await raw
+          .prepare("UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1")
+          .bind(d.dataset)
+          .run();
+        b = await relocate(d.env, d.key);
+        // As much time has passed for A as the lease's expiry took: its working budget is long spent.
+        seams.NEMAR_RELOCATE_CLOCK = () => Date.now() + 6 * 60_000;
+      }
+      return realFetch(req);
+    }) as typeof fetch;
+    let a: unknown;
+    try {
+      a = await relocateDerivative(d.env, { key: d.key, userId: 1 });
+    } finally {
+      globalThis.fetch = realFetch;
+      seams.NEMAR_RELOCATE_CLOCK = undefined;
+    }
+    expect((b as Answer | null)?.body).toMatchObject({ code: "not_eligible" });
+    expect(a).toMatchObject({ ok: true, step: "copying", copied: 1 });
+    expect(putsAfter).toBe(0);
+    // Only the one PUT that was in flight landed; the next refusal deletes it.
+    expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(1);
+    expect((await relocate(d.env, d.key)).body).toMatchObject({ code: "not_eligible", done: true });
+    expect(versionsUnder(d)).toEqual([]);
+  });
+
+  test("a call whose budget is spent starts no copy and answers copying (MUTATION: drop the budget)", async () => {
+    const d = await legacy({ recordings: 1 });
+    // The clock reads the claim's time once, then the budget's end and past it.
+    let reads = 0;
+    seams.NEMAR_RELOCATE_CLOCK = () =>
+      reads++ === 0 ? Date.now() : Date.now() + RELOCATE_WORK_BUDGET_MS + 1;
+    standin.log.length = 0;
+    const r = await relocateDerivative(d.env, { key: d.key, userId: 1 }).finally(() => {
+      seams.NEMAR_RELOCATE_CLOCK = undefined;
+    });
+    expect(r).toMatchObject({ ok: true, step: "copying", copied: 0 });
+    expect(standin.log.filter((x) => x.op === "PutObject")).toEqual([]);
+  });
+
+  test("a row taken down after its switch, before its cleaning, has d/{key}/ deleted by the next pass (MUTATION: leave d/{key}/ of a folder row)", async () => {
+    const d = await legacy({ recordings: 1 });
+    expect((await relocate(d.env, d.key)).body.step).toBe("switched");
+    expect(await keysUnder(derivatives(), `d/${d.key}/`)).toHaveLength(whole(d));
+    expect(await takedown(d.env, d.key)).toBe(200);
+    expect(await syncDerivatives(d.env)).toMatchObject({ expired: 1 });
+    expect(await keysUnder(derivatives(), `d/${d.key}/`)).toEqual([]);
+    expect(versionsUnder(d)).toEqual([]);
+  });
+
+  test("a release that fails is logged and the call's own answer stands (MUTATION: let the release throw)", async () => {
+    const d = await legacy({ recordings: 1 });
+    const DB = wrapD1(d.env.DB, (statement) => {
+      if (statement === RELOCATE_RELEASE_SQL) throw new Error("D1 went away");
+    });
+    let answer: unknown;
+    const lines = await logged(async () => {
+      answer = await relocateDerivative({ ...d.env, DB }, { key: d.key, userId: 1 });
+    });
+    expect(answer).toMatchObject({ ok: true, step: "switched" });
+    expect(lines.some((l) => l.includes("relocate_release_failed"))).toBe(true);
   });
 });
