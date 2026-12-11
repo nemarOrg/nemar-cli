@@ -228,6 +228,37 @@ describe("filters", () => {
     ).toEqual([]);
   });
 
+  test("DataCite companion InC/1.0 copyright notice is dropped beside a recognized license, kept alone", () => {
+    const companion = dataciteLicenses([
+      {
+        rightsIdentifier: "cc-by-4.0",
+        rightsIdentifierScheme: "SPDX",
+        rightsUri: "https://creativecommons.org/licenses/by/4.0/legalcode",
+      },
+      {
+        rights: "Copyright (C) 2026 The Authors.",
+        rightsUri: "http://rightsstatements.org/vocab/InC/1.0/",
+      },
+    ]);
+    expect(companion.values.map((v) => v.license)).toEqual(["cc-by"]);
+
+    // Alone, InC/1.0 is preserved as unrecognized ("other"), never treated as open.
+    const alone = dataciteLicenses([
+      {
+        rights: "Copyright (C) 2026 The Authors.",
+        rightsUri: "http://rightsstatements.org/vocab/InC/1.0/",
+      },
+    ]);
+    expect(alone.values.map((v) => v.license)).toEqual(["other"]);
+
+    // Restrictive ND license paired with InC/1.0 remains restrictive.
+    const ndWithInC = dataciteLicenses([
+      { rightsIdentifier: "cc-by-nd-4.0" },
+      { rightsUri: "https://rightsstatements.org/vocab/InC/1.0" },
+    ]);
+    expect(ndWithInC.values.map((v) => v.license)).toEqual(["cc-by-nd"]);
+  });
+
   test("Crossref keeps only vor or unspecified, never TDM or STM-ASF terms (real record)", () => {
     const rec = fixture("18-crossref-article.json") as { message: { license: unknown } };
     const { raws } = crossrefLicenses(rec.message.license);
