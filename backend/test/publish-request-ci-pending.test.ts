@@ -560,9 +560,10 @@ describe("the sweep checks the same minimums before it releases a request", () =
     expect(r.block_reason).toBe("min_requirements_failed");
     expect(reasonsOf(r).join(" ")).toContain("Dataset Name must be a descriptive title");
 
-    // And it is no longer a candidate: the depositor fixes the data and asks.
+    // #1656: min_requirements_failed remains a candidate so fixing the data unblocks it.
     const again = await sweepBlockedBidsValidationRequests(env());
-    expect(again.scanned).toBe(0);
+    expect(again.scanned).toBe(1);
+    expect(again.unblocked).toBe(0);
   });
 
   test("control: an unchanged, valid description is released and screened", async () => {
@@ -1344,5 +1345,39 @@ describe("rows the sweep looks at and leaves are queued behind the rest", () => 
       )
       .get("nm000531")?.age;
     expect(age).toBeGreaterThanOrEqual(2 * 3600 - 5);
+  });
+
+  test("unblocks a min_requirements_failed request once EthicsApprovals is added (#1656)", async () => {
+    seedDataset("nm000530");
+    runs = "success";
+    descriptionBody = NO_ETHICS_FIELD;
+    readmeMode = "missing";
+    expect((await requestPublication({ id: "nm000530" })).body.block_reason).toBe(
+      "min_requirements_failed",
+    );
+    descriptionBody = NAMED;
+    const result = await sweepBlockedBidsValidationRequests(env());
+    expect(result.scanned).toBe(1);
+    expect(result.unblocked).toBe(1);
+    const after = row("nm000530");
+    expect(after.status).toBe("requested");
+    expect(after.block_reason).toBeNull();
+  });
+
+  test("keeps a min_requirements_failed request blocked when minimums still fail (#1656)", async () => {
+    seedDataset("nm000530");
+    runs = "success";
+    descriptionBody = NO_ETHICS_FIELD;
+    readmeMode = "missing";
+    expect((await requestPublication({ id: "nm000530" })).body.block_reason).toBe(
+      "min_requirements_failed",
+    );
+    const result = await sweepBlockedBidsValidationRequests(env());
+    expect(result.scanned).toBe(1);
+    expect(result.reblocked).toBe(1);
+    expect(result.unblocked).toBe(0);
+    const after = row("nm000530");
+    expect(after.status).toBe("blocked");
+    expect(after.block_reason).toBe("min_requirements_failed");
   });
 });
