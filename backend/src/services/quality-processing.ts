@@ -46,6 +46,7 @@ import {
   recipeCheckpointMap,
   recipeRequiredOutputs,
 } from "../../../shared/compute-recipes.js";
+import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
 import bundle from "../../../shared/contract/neuroschema/dataset.bundle.json" with { type: "json" };
 import {
   QUALITY_PROCESSING_FORMAT,
@@ -56,7 +57,6 @@ import {
 import { SchemaSet, schemasReachableFrom } from "../../../shared/contract/schema-check.js";
 import { readIJson, sha256HexOfBytes } from "../../../shared/contract/view-digest.js";
 import {
-  NO_PRIVATE_FULL,
   type StoreEnv,
   type StoreRef,
   derivativeFileRef,
@@ -310,7 +310,7 @@ export async function serveRecordingProcessing(
   const table = derivativeFileRef(
     row,
     recipeRequiredOutputs(recipe).table.slice(RECIPE_PRODUCT_OUTPUT_PREFIX.length),
-    NO_PRIVATE_FULL,
+    isPrivate,
   );
   const scan = await scanRecordingRow(env, table, recording);
   if (scan.kind === "absent") return { ok: false, word: "quality_not_found", absent: true };
@@ -331,9 +331,13 @@ export async function serveRecordingProcessing(
   const location = productPath(recording, label(recipe.name), "signalJourney", "json");
   let link: ReturnType<typeof signalJourneyLink>;
   if (scan.row.status === "succeeded") {
+    // The private runner file (D6's `isPrivate`) is never read for a public answer (card D2). Defence in depth: it
+    // cannot fire today, because `location` is built above and always ends in `_signalJourney.json`; it keeps
+    // holding if that construction ever changes.
+    if (isPrivate(location)) return refused("record_unreadable", "record_private");
     const record = await readBounded(
       env,
-      derivativeFileRef(row, location, NO_PRIVATE_FULL),
+      derivativeFileRef(row, location, isPrivate),
       QUALITY_RECORD_MAX_BYTES,
     );
     if (record.kind === "missing") return refused("record_unreadable", "record_missing");

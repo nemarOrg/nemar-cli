@@ -4,7 +4,8 @@
  *
  *   GET  /admin/compute/derivatives?dataset=<id>        admin   a dataset's derivatives (or every one), newest first
  *   GET  /admin/compute/derivatives/:key                admin   one derivative: its row and its description
- *   POST /admin/compute/derivatives/sync                admin   run one bounded pass of the store, answer its counts
+ *   POST /admin/compute/derivatives/sync                admin   run one bounded pass of the store, answer its counts;
+ *                                                               `{"datasets": [...]}` keys and stores only those
  *   POST /admin/compute/derivatives/:key/retention      admin   `{"class": "catalog"}`; the OWNER for `{"class": "published"}`
  *   POST /admin/compute/derivatives/:key/takedown       OWNER   `{"category", "reference"?}`: date one row now, for good
  *
@@ -40,6 +41,7 @@ import {
   DERIVATIVE_LIST_MAX,
   DERIVATIVE_MAX_OBJECTS,
   DERIVATIVE_SYNC_AUDIT_ACTION,
+  DERIVATIVE_SYNC_DATASETS_MAX,
   derivativesBound,
   getDerivativeView,
   listDerivatives,
@@ -111,9 +113,20 @@ const takedownBody = z
   })
   .strict();
 
-/** The body of a sync: nothing, or how many objects it may copy or delete. */
+/**
+ * The body of a sync: nothing, or how many objects it may copy or delete, and the datasets it keys and stores
+ * (card D2 decision 12: 1 to 50 ids, each once; expiry and cleanup stay global).
+ */
 const syncBody = z
-  .object({ max_objects: z.number().int().min(1).max(DERIVATIVE_MAX_OBJECTS).optional() })
+  .object({
+    max_objects: z.number().int().min(1).max(DERIVATIVE_MAX_OBJECTS).optional(),
+    datasets: z
+      .array(z.string().regex(COMPUTE_DATASET_ID_RE))
+      .min(1)
+      .max(DERIVATIVE_SYNC_DATASETS_MAX)
+      .refine((ids) => new Set(ids).size === ids.length, { message: "each dataset once" })
+      .optional(),
+  })
   .strict();
 
 /** A row as an administrator reads it: its `location` is where its files are, whichever store holds them. */
@@ -167,7 +180,10 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
     const body = syncBody.safeParse(raw);
     if (!body.success) return invalidBody(c, issuesOf(body.error));
     try {
-      const result = await syncDerivatives(c.env, { maxObjects: body.data.max_objects });
+      const result = await syncDerivatives(c.env, {
+        maxObjects: body.data.max_objects,
+        ...(body.data.datasets === undefined ? {} : { datasets: body.data.datasets }),
+      });
       if (!result.available) return refuseDerivative(c, "derivatives_unavailable");
       const { available: _available, ...counts } = result;
       // Counts only: what a sync did, never a key or a path.

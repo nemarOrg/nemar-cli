@@ -664,11 +664,25 @@ export const DerivativeInputResponseSchema = z
   .passthrough();
 
 /**
+ * Semantic Versioning 2.0.0, the grammar of a runner's version (`RUNNER_SEMVER_RE` of `./compute-runner.ts`,
+ * which imports this file, so the pattern is written here once more rather than imported).
+ */
+export const LAUNCHER_VERSION_RE =
+  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+/** The longest `launcher_version` an outputs request states. */
+export const LAUNCHER_VERSION_MAX = 32;
+
+/**
  * `POST <api_base>/compute/jobs/<id>/outputs`: every output with its size and checksum, and the
- * sizes of the four launcher files, each named once.
+ * sizes of the four launcher files, each named once. `launcher_version`, optional, is the version of
+ * the process that will PUT the files (plan derivative-store-direct, card D2 decision 15): the Worker
+ * signs `x-amz-checksum-sha256` into the addresses only for a version at or above the release whose
+ * launcher sends that header, and a request that states none is offered none.
  */
 export const OutputsRequestSchema = z
   .object({
+    launcher_version: z.string().max(LAUNCHER_VERSION_MAX).regex(LAUNCHER_VERSION_RE).optional(),
     outputs: z
       .array(
         z
@@ -712,6 +726,12 @@ export const OutputsResponseSchema = z
               .regex(UPLOAD_PATH_RE)
               .refine((p) => !COMPUTE_DOT_SEGMENT_RE.test(p), { message: "no . or .. segments" }),
             url: urlSchema,
+            /**
+             * The headers the address signs, which the PUT must send exactly (card D2 decision 15):
+             * `x-amz-checksum-sha256` when the Worker offered a signed checksum. Optional: a Worker from
+             * before the member sends none, and an empty object means none.
+             */
+            headers: z.record(z.string()).optional(),
           })
           .passthrough(),
       )

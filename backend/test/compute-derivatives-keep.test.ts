@@ -722,6 +722,7 @@ describe("the owner takes one derivative down", () => {
         null,
         null,
         ended?.stamp_id,
+        0,
       )
       .run();
     expect(restore.meta?.changes ?? 0).toBe(0);
@@ -823,7 +824,7 @@ describe("the owner takes one derivative down", () => {
 
     expect(await takedown(row.key, "owner", env)).toMatchObject(OK);
     const copying = (
-      await env.DB.prepare(COPYING_ROWS_SQL).bind(10).all<{ key: string }>()
+      await env.DB.prepare(COPYING_ROWS_SQL).bind(10, null).all<{ key: string }>()
     ).results.map((r) => r.key);
     expect(copying).not.toContain(row.key);
     expect(await runComputeDerivativesCron(env)).toMatchObject({ expired: 1 });

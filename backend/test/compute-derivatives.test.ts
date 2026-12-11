@@ -777,9 +777,20 @@ describe("a finished Zarr job becomes a stored derivative", () => {
       job_id: made.jobId,
       process: { build: "nemar-process-test", image_tag: "test" },
     });
+    // The source's license and tier, and who made it (card D2 decision 11): this dataset states none.
     expect(description.SourceDatasets).toEqual([
-      { id: made.id, version: "v1.0.0", doi: `10.82901/nemar.${made.id}.v1.0.0` },
+      {
+        id: made.id,
+        version: "v1.0.0",
+        doi: `10.82901/nemar.${made.id}.v1.0.0`,
+        license: null,
+        license_tier: "unknown",
+      },
     ]);
+    expect(description.location).toBe(`d/${row.key}/`);
+    expect(description.Attribution).toBe(
+      `Dataset ${made.id}, ${made.id} version v1.0.0, DOI 10.82901/nemar.${made.id}.v1.0.0, licensed under an unknown license.`,
+    );
     expect(description.Profile).toBe("serving");
     expect(description.Description).toBe(SERVING_PROFILE_SENTENCE);
     expect(description.Citation).toBe(
@@ -1828,6 +1839,8 @@ describe("every keying check of the ADR, each failed alone", () => {
         "later",
         "restored",
         "stored",
+        "awaiting_addresses",
+        "verified",
       ].sort(),
     );
     expect(Object.keys(r.derivative_unkeyable).sort()).toEqual([
@@ -3089,6 +3102,7 @@ describe("a dataset that is no longer eligible after its job finished", () => {
           row.checkpoint_map,
           null,
           null,
+          0,
         )
         .run();
     expect((await insert("a".repeat(64))).meta.changes).toBe(0);
@@ -3794,7 +3808,7 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
 
   test(`the tick's bounds cost at most ${DERIVATIVE_TICK_SUBREQUEST_CEILING} subrequests and 100 D1 queries by its own count (MUTATION: raise a bound)`, () => {
     expect(derivativeTickWorstCase()).toBeLessThanOrEqual(DERIVATIVE_TICK_SUBREQUEST_CEILING);
-    expect(derivativeTickWorstCase()).toBe(280);
+    expect(derivativeTickWorstCase()).toBe(283);
     expect(derivativeTickWorstCaseD1()).toBeLessThanOrEqual(100);
     expect({
       stamps: DERIVATIVE_TICK_STAMPS,
@@ -4128,6 +4142,7 @@ describe("a key whose canary row failed or expired is stored again by a later ru
         null,
         null,
         first.stampId,
+        0,
       )
       .run();
     expect(restore.meta.changes).toBe(0);
@@ -4180,6 +4195,7 @@ describe("a key whose canary row failed or expired is stored again by a later ru
           null,
           null,
           heldBy,
+          0,
         )
         .run();
     const set = (text: string) =>
@@ -4228,6 +4244,7 @@ describe("a key whose canary row failed or expired is stored again by a later ru
           null,
           null,
           made.stampId,
+          0,
         )
         .run();
     // Copying: never.

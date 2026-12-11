@@ -103,6 +103,15 @@ export interface Bindings {
    * Set nowhere in `wrangler-sccn.toml` (`test/compute-derivatives-cron-switch-flag.test.ts`).
    */
   COMPUTE_DERIVATIVES_CRON?: string;
+  /**
+   * The owner's switch for the direct derivative store (ADR 0175 decision 1; plan derivative-store-direct, card
+   * D2). Exactly "1": a pipeline job whose recipe version, dataset and license allow it uploads its product
+   * straight into the public S3 bucket at `{dataset}/nemar-derivatives/{folder}/` (its runner file into the
+   * records bucket), and the store keys and verifies it there. Absent or anything but "1": every product goes to
+   * the results bucket and is copied as before. Set nowhere in `wrangler-sccn.toml`
+   * (`test/compute-product-direct-flag.test.ts`).
+   */
+  COMPUTE_PRODUCT_DIRECT?: string;
   /** Worker SECRETS, set by the owner: one R2 API token per environment (Object Read & Write on its
    *  buckets) and the account endpoint, which is never written in this repository. */
   COMPUTE_R2_ACCESS_KEY_ID?: string;

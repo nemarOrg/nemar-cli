@@ -18,24 +18,32 @@
  * The folder grammar and the two prefixes are the shared contract's (`derivativeFolder`,
  * `derivativePublicPrefix`, `derivativeRecordsPrefix`).
  *
- * TODAY NOTHING IS DIRECT. No caller passes a product location to `jobOutputRef`, and every derivative row has its
- * `location`: migration 0196 set it on every row, the store's insert writes it, and the migration's trigger
- * (`compute_derivatives_legacy_location`) writes it on any row inserted without one whose stamp's product was not
- * signed direct (`product_signed_until` NULL), which covers a row an older Worker makes during a deploy. So every ref
- * is `results` or `legacy` at the key each reader built before, and a row reads as stored direct only when its
- * stamp's product went direct. Whether a product file is one of the full private files is
- * `isPrivateFull`, a predicate the caller passes; until the redaction contract defines it, every caller passes
- * `NO_PRIVATE_FULL`.
+ * WHICH JOBS ARE DIRECT (card D2). A job's product goes direct when its outputs route decided so at its first
+ * accepted request (`compute-outputs.ts`, behind the owner's `COMPUTE_PRODUCT_DIRECT`), and the decision is written
+ * into the job's `declared.json` as `product_location` (the public prefix), `product_records` (the records prefix)
+ * and `product_rule` (D6's `directRule`). `readJobProduct` reads those once per job, and every reader of a job's
+ * outputs passes what it read to `jobOutputRef` (null: a results job). A row stored direct has a NULL `location`:
+ * the store's insert writes NULL only for a stamp whose `product_signed_until` is set, and migration 0196's trigger
+ * (`compute_derivatives_legacy_location`) writes `d/<key>/` on any row inserted without one whose stamp's product
+ * was not signed direct, which covers a row an older Worker makes during a deploy. Whether a product file is the
+ * private runner file is D6's `isPrivate` (`shared/contract/derivative-public-view.ts`), which every caller passes
+ * as `isPrivateFull`; `NO_PRIVATE_FULL` stays for a caller that knows no file is private.
  *
  * A STORE THAT CANNOT BE REACHED IS `later`. An R2 binding that is absent, or an S3 configuration that is
  * incomplete, reads as `later` (try again), never as a refusal or an absence. A store that answers with an error
  * throws, as an R2 binding throws: each caller already treats a throw as a transient fault.
  */
 
+import { createHash } from "node:crypto";
 import { RECIPE_PRODUCT_OUTPUT_PREFIX } from "../../../shared/compute-recipes.js";
 import { resultsLauncherKey, resultsOutputKey } from "../../../shared/contract/compute-launch.js";
 import { LAUNCHER_FILES } from "../../../shared/contract/compute.js";
+import { COMPUTE_JOB_ID_RE } from "../../../shared/contract/compute.js";
+import type { DirectRule } from "../../../shared/contract/derivative-public-view.js";
 import {
+  DERIVATIVE_FOLDER_RE,
+  DERIVATIVE_PUBLIC_PREFIX,
+  DERIVATIVE_RECORDS_PREFIX,
   type DerivativeLocationFields,
   derivativePublicPrefix,
   derivativeRecordsPrefix,
@@ -43,7 +51,12 @@ import {
 import type { Bindings } from "../types/bindings.js";
 import { DERIVATIVE_OBJECT_PREFIX } from "./compute-derivative-constants.js";
 import type { ComputeBucket } from "./compute-s3.js";
-import { fetchS3Object, s3OptionsFromEnv } from "./s3.js";
+import {
+  fetchS3Object,
+  headDerivativeChecksum,
+  listDerivativeObjects,
+  s3OptionsFromEnv,
+} from "./s3.js";
 
 /** The four stores an output or a derivative file can be in (see the header). */
 export type StoreName = "results" | "records" | "legacy" | "public";
@@ -79,25 +92,136 @@ export type IsPrivateFull = (path: string) => boolean;
 /** No product file is private: the predicate every caller passes until the redaction contract defines one. */
 export const NO_PRIVATE_FULL: IsPrivateFull = () => false;
 
+// --- The switch -----------------------------------------------------------------------------------------------
+
+/**
+ * The owner's switch of the direct store (card D2 decision 14; ADR 0175 decision 1): on only as the exact string
+ * `"1"`. It is in no table of `backend/wrangler-sccn.toml` (`compute-product-direct-flag.test.ts`).
+ */
+export function productDirectEnabled(env: Pick<Bindings, "COMPUTE_PRODUCT_DIRECT">): boolean {
+  const value: unknown = env.COMPUTE_PRODUCT_DIRECT;
+  return typeof value === "string" && value === "1";
+}
+
+// --- A job's product, as its declaration says ------------------------------------------------------------------
+
+/** The file the Worker keeps of what the launcher declared, under the job's prefix in the results bucket. */
+export const DECLARED_FILE_NAME = "declared.json";
+
+/** `jobs/{id}/declared.json`. A malformed job id throws. */
+export function declaredKey(jobId: string): string {
+  if (typeof jobId !== "string" || !COMPUTE_JOB_ID_RE.test(jobId)) {
+    throw new RangeError("not a job id");
+  }
+  return `jobs/${jobId}/${DECLARED_FILE_NAME}`;
+}
+
+/**
+ * Where a direct job's product goes, as its `declared.json` records it (card D2 decisions 1 and 3): the public
+ * prefix, the records prefix, and how the store treats it (`as_written` or `checked`).
+ */
+export interface JobProduct {
+  product_location: string;
+  product_records: string;
+  product_rule: DirectRule;
+}
+
+const PUBLIC_PREFIX_RE = new RegExp(`^([a-z]{2}[0-9]{6})/${DERIVATIVE_PUBLIC_PREFIX}/([^/]+)/$`);
+
+/**
+ * The folder two prefixes name together, when they are a well-formed pair: the public prefix
+ * `{dataset}/nemar-derivatives/{folder}/` and the records prefix `derivative-records/{dataset}/{folder}/` of ONE
+ * dataset and folder, the folder one `DERIVATIVE_FOLDER_RE` matches. Null otherwise.
+ */
+function productFolder(product: JobProduct): { dataset: string; folder: string } | null {
+  const m = PUBLIC_PREFIX_RE.exec(product.product_location);
+  if (m === null) return null;
+  const [, dataset, folder] = m as unknown as [string, string, string];
+  if (!DERIVATIVE_FOLDER_RE.test(folder)) return null;
+  if (product.product_records !== `${DERIVATIVE_RECORDS_PREFIX}/${dataset}/${folder}/`) return null;
+  return { dataset, folder };
+}
+
+/**
+ * The product members of a parsed `declared.json`: a `JobProduct` when it names one (well formed, a rule D6
+ * knows), null when it names none (a results job). A declaration that names a malformed one throws: it is the
+ * Worker's own file, so that is a fault, not a results job.
+ */
+export function jobProductOf(declared: unknown): JobProduct | null {
+  if (typeof declared !== "object" || declared === null || Array.isArray(declared)) {
+    throw new RangeError("the declaration is not an object");
+  }
+  const d = declared as Record<string, unknown>;
+  if (d.product_location === undefined && d.product_records === undefined) return null;
+  const product = {
+    product_location: d.product_location,
+    product_records: d.product_records,
+    product_rule: d.product_rule,
+  };
+  if (
+    typeof product.product_location !== "string" ||
+    typeof product.product_records !== "string" ||
+    (product.product_rule !== "as_written" && product.product_rule !== "checked") ||
+    productFolder(product as JobProduct) === null
+  ) {
+    throw new RangeError("the declaration names a malformed product");
+  }
+  return product as JobProduct;
+}
+
+/** The most of `declared.json` read to learn a job's product (the outputs body's own ceiling). */
+const DECLARED_READ_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * A job's product, read once from its `declared.json` in the results bucket (card D2 decision 22): the
+ * `JobProduct` of a direct job, or null for a job that uploaded to the results bucket or declared nothing yet.
+ * A results bucket that is not bound, a read that fails, and a malformed declaration throw: each caller already
+ * answers a throw as `later`.
+ */
+export async function readJobProduct(env: StoreEnv, jobId: string): Promise<JobProduct | null> {
+  const read = await readStoreObject(
+    env,
+    { store: "results", key: declaredKey(jobId) },
+    DECLARED_READ_MAX_BYTES,
+  );
+  if (read.kind === "later") throw new Error("the results store is not bound");
+  if (read.kind === "absent") return null;
+  if (read.kind === "too_large") throw new RangeError("the declaration is too large");
+  return jobProductOf(JSON.parse(new TextDecoder().decode(read.bytes)));
+}
+
 // --- Locations ------------------------------------------------------------------------------------------------
 
 /**
- * Where a job's declared output is. `product` is the derivative location of a job whose product goes direct, or
- * null for a job that uploaded to the results bucket. A null product, or an output outside `product/`, is in
- * `results` at `resultsOutputKey(job.id, outputPath)`; a direct job's `product/{p}` is in `records` under the
- * records prefix when `isPrivateFull(p)`, else in `public` under the public prefix. A product whose job is not
- * this job, an unsafe path, or a field outside the contract's rule throws.
+ * Where a job's declared output is. `product` is where a direct job's product goes, as the derivative location's
+ * fields or as its declaration's two prefixes (`readJobProduct`), or null for a job that uploaded to the results
+ * bucket. A null product, or an output outside `product/`, is in `results` at `resultsOutputKey(job.id,
+ * outputPath)`; a direct job's `product/{p}` is in `records` under the records prefix when `isPrivateFull(p)`,
+ * else in `public` under the public prefix. A product whose job is not this job (its folder does not end in the
+ * job's id), an unsafe path, or a field outside the contract's rule throws.
  */
 export function jobOutputRef(
   job: { id: string },
-  product: DerivativeLocationFields | null,
+  product: DerivativeLocationFields | JobProduct | null,
   outputPath: string,
   isPrivateFull: IsPrivateFull,
 ): StoreRef {
   const results: StoreRef = { store: "results", key: resultsOutputKey(job.id, outputPath) };
   if (product === null || !outputPath.startsWith(RECIPE_PRODUCT_OUTPUT_PREFIX)) return results;
+  const path = outputPath.slice(RECIPE_PRODUCT_OUTPUT_PREFIX.length);
+  if ("product_location" in product) {
+    const at = productFolder(product);
+    if (at === null) throw new RangeError("the product location is malformed");
+    if (!at.folder.endsWith(`_${job.id}`)) {
+      throw new RangeError("the product location is another job's");
+    }
+    resultsOutputKey(job.id, outputPath); // the path's own checks
+    return isPrivateFull(path)
+      ? { store: "records", key: `${product.product_records}${path}` }
+      : { store: "public", key: `${product.product_location}${path}` };
+  }
   if (product.job_id !== job.id) throw new RangeError("the product location is another job's");
-  return directRef(product, outputPath.slice(RECIPE_PRODUCT_OUTPUT_PREFIX.length), isPrivateFull);
+  return directRef(product, path, isPrivateFull);
 }
 
 /** A direct derivative's file `path` (relative to its folder): in `records` when it is a private full file, else `public`. */
@@ -395,4 +519,156 @@ export async function headStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
   const head = await bucket.head(ref.key);
   if (head === null) return { kind: "absent" };
   return { kind: "ok", size: head.size, etag: head.etag };
+}
+
+/** What a listing says of one object: its size, and the SHA-256 the store returned (R2 only), else null. */
+export interface StoreListed {
+  size: number;
+  sha256: string | null;
+}
+
+function hexOf(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) out += (bytes[i] as number).toString(16).padStart(2, "0");
+  return out;
+}
+
+/**
+ * Every object under `prefix` in one store, by full key (a listing is one subrequest per 1,000 objects): through
+ * the store's binding, or, for `public`, a signed `ListObjectsV2` of one derivative folder (a prefix that is not
+ * one throws). Null when the store cannot be reached (`later`).
+ */
+export async function listStoreObjects(
+  env: StoreEnv,
+  store: StoreName,
+  prefix: string,
+): Promise<Map<string, StoreListed> | null> {
+  const found = new Map<string, StoreListed>();
+  if (store === "public") {
+    const options = publicOptions(env);
+    if (options === null) return null;
+    for (const o of await listDerivativeObjects(options, prefix)) {
+      found.set(o.key, { size: o.size, sha256: null });
+    }
+    return found;
+  }
+  const bucket = storeBucket(env, store);
+  if (bucket === null) return null;
+  let cursor: string | undefined;
+  do {
+    const listed = await bucket.list({ prefix, cursor });
+    for (const object of listed.objects) {
+      const checksum = (object as { checksums?: { sha256?: ArrayBuffer } }).checksums?.sha256;
+      found.set(object.key, {
+        size: object.size,
+        sha256: checksum ? hexOf(new Uint8Array(checksum)) : null,
+      });
+    }
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+  return found;
+}
+
+/** The public bucket's options, or null when its configuration is incomplete (the direct store is then dark). */
+export function publicStoreOptions(env: StoreEnv) {
+  return publicOptions(env);
+}
+
+/**
+ * Where a row stored direct keeps a file of its folder in the records bucket, whatever `isPrivate` says of it: the
+ * full `derivative.json` (card D2 decision 7) is there, beside the runner file. A copied row throws.
+ */
+export function derivativeRecordsRef(row: LocatedDerivative, path: string): StoreRef {
+  if (row.location !== null) throw new RangeError("a copied row has no records prefix");
+  return { store: "records", key: `${derivativeRecordsPrefix(locationFieldsOf(row))}${path}` };
+}
+
+/** The public prefix of a row stored direct (`{dataset}/nemar-derivatives/{folder}/`). A copied row throws. */
+export function derivativePublicPrefixOf(row: LocatedDerivative): string {
+  if (row.location !== null) throw new RangeError("a copied row has no public prefix");
+  return derivativePublicPrefix(locationFieldsOf(row));
+}
+
+/** The records prefix of a row stored direct. A copied row throws. */
+export function derivativeRecordsPrefixOf(row: LocatedDerivative): string {
+  if (row.location !== null) throw new RangeError("a copied row has no records prefix");
+  return derivativeRecordsPrefix(locationFieldsOf(row));
+}
+
+/** One object's size and SHA-256 (lowercase hex), `absent`, or `later` when the store cannot be reached. */
+export type StoreHash =
+  | { kind: "ok"; size: number; sha256: string }
+  | { kind: "absent" }
+  | { kind: "later" };
+
+/** The bytes one ranged read of an R2 object takes when it is hashed. */
+export const HASH_CHUNK_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Read one object and hash it chunk by chunk (`node:crypto`'s `createHash`, card D2 decision 22): never more than a
+ * chunk in memory, whatever its size. For `public`, the body of a signed GET as it streams; for an R2 store, ranged
+ * reads of `HASH_CHUNK_BYTES` through its binding (a binding's body stream cannot be read under the local R2 the
+ * tests use, and a ranged read is the same bytes; the records bucket holds only a job's small runner file). A
+ * refusal other than an absence throws.
+ */
+export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<StoreHash> {
+  if (ref.store !== "public") {
+    const bucket = storeBucket(env, ref.store);
+    if (bucket === null) return { kind: "later" };
+    const head = await bucket.head(ref.key);
+    if (head === null) return { kind: "absent" };
+    const hash = createHash("sha256");
+    let size = 0;
+    for (let offset = 0; offset < head.size; offset += HASH_CHUNK_BYTES) {
+      const length = Math.min(HASH_CHUNK_BYTES, head.size - offset);
+      const part = await bucket.get(ref.key, { range: { offset, length } });
+      if (part === null) return { kind: "absent" };
+      const bytes = new Uint8Array(await part.arrayBuffer());
+      size += bytes.byteLength;
+      hash.update(bytes);
+    }
+    return { kind: "ok", size, sha256: hash.digest("hex") };
+  }
+  let body: ReadableStream<Uint8Array> | null;
+  {
+    const options = publicOptions(env);
+    if (options === null) return { kind: "later" };
+    const response = await fetchS3Object(options, ref.key, { method: "GET" });
+    if (response.status === 404) {
+      await release(() => response.body);
+      return { kind: "absent" };
+    }
+    if (!response.ok) {
+      await release(() => response.body);
+      throw new StoreReadError(response.status);
+    }
+    body = response.body;
+  }
+  const hash = createHash("sha256");
+  let size = 0;
+  if (body !== null) {
+    const reader = body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      hash.update(value);
+    }
+  }
+  return { kind: "ok", size, sha256: hash.digest("hex") };
+}
+
+/**
+ * A public object's size and the SHA-256 S3 verified at its upload (a HEAD in checksum mode, card D2 decision
+ * 15), null when it was uploaded without a checksum; `absent`; or `later`. Only a derivative file's key.
+ */
+export async function headPublicChecksum(
+  env: StoreEnv,
+  key: string,
+): Promise<
+  { kind: "ok"; size: number; sha256: string | null } | { kind: "absent" } | { kind: "later" }
+> {
+  const options = publicOptions(env);
+  if (options === null) return { kind: "later" };
+  return headDerivativeChecksum(options, key);
 }

@@ -5,7 +5,7 @@
  *   nemar admin compute derivatives list [--dataset <id>] [--limit <n>] [--json]
  *   nemar admin compute derivatives show <key> [--json]
  *   nemar admin compute derivatives promote <key> [--to catalog|published] [--json]
- *   nemar admin compute derivatives sync [--max-objects <n>] [--json]
+ *   nemar admin compute derivatives sync [--max-objects <n>] [--dataset <id>]... [--json]
  *   nemar admin compute derivatives takedown <key> --category <c> [--reference <ref>] [--yes] [--json]
  *
  * A finished pipeline job's product is copied, server side, into a private bucket under a key that names what
@@ -33,6 +33,9 @@ import { computeRefusalCode, takedownComputeDerivative } from "../lib/api/comput
 import { ApiError } from "../lib/api/errors.js";
 import { YES_DESCRIPTION, YES_OPTION, confirm } from "../lib/confirm.js";
 import { plain } from "../lib/terminal-text.js";
+
+/** The most datasets one sync may name: the Worker's `DERIVATIVE_SYNC_DATASETS_MAX`, which it enforces. */
+const SYNC_DATASETS_MAX = 50;
 
 /** The most objects one sync may be asked to copy: the Worker's `DERIVATIVE_MAX_OBJECTS`, which it enforces. */
 const MAX_OBJECTS = 150;
@@ -93,6 +96,9 @@ const SyncSchema = z
     deleted: z.number(),
     later: z.number(),
     errored: z.number(),
+    /** The direct store's counts (card D2); absent from an older Worker. */
+    awaiting_addresses: z.number().optional(),
+    verified: z.number().optional(),
   })
   .passthrough();
 
@@ -200,10 +206,13 @@ const SYNC_HELP = `
 Runs one bounded pass of the store: marks what is due expired and deletes its objects (a published derivative is
 never touched), decides the succeeded pipeline stamps that have no derivative (a stamp that fails a check of
 ADR 0123 is skipped and counted under its word), and copies at most --max-objects objects server side from
-the results bucket. The production cron runs the same pass once a day with 100; a development or staging Worker
-advances only through this command.
+the results bucket. A product a job uploaded straight into the public store is not copied: its files are
+checked by size and SHA-256 where they are, and a job whose upload addresses can still write is counted as
+awaiting addresses and keyed about 75 minutes after its last address was signed. The production cron runs the
+same pass once a day with 100; a development or staging Worker advances only through this command.
 
-  --max-objects <n>  objects copied at most (default 100, at most 150); deleting has a bound of its own
+  --max-objects <n>  objects copied or checked at most (default 100, at most 150); deleting has a bound of its own
+  --dataset <id>     key and store only this dataset; repeat for more (at most 50). Expiry and cleanup stay global.
 
 Admin or owner. --json prints the Worker's answer as it is.
 
@@ -381,12 +390,36 @@ derivativesCommand
   .command("sync")
   .description("Run one bounded pass of the store")
   .option("--max-objects <n>", "Objects copied at most (default 100, at most 150)")
+  .option(
+    "--dataset <id>",
+    "Key and store only this dataset (repeatable, at most 50)",
+    (value: string, previous: string[] = []) => [...previous, value],
+  )
   .option("--json", "Print the Worker's answer as JSON")
   .addHelpText("after", SYNC_HELP)
-  .action(async (o: { maxObjects?: string; json?: boolean }) => {
+  .action(async (o: { maxObjects?: string; dataset?: string[]; json?: boolean }) => {
     const json = o.json === true;
+    const body: { max_objects?: number; datasets?: string[] } = {};
+    if (o.dataset !== undefined) {
+      const bad = o.dataset.find((id) => !COMPUTE_DATASET_ID_RE.test(id));
+      if (bad !== undefined) {
+        failMessage(`"${plain(bad)}" is not a dataset id (like nm000104).`, {
+          json,
+          answered: true,
+        });
+        return;
+      }
+      const datasets = [...new Set(o.dataset)];
+      if (datasets.length > SYNC_DATASETS_MAX) {
+        failMessage(`--dataset names at most ${SYNC_DATASETS_MAX} datasets.`, {
+          json,
+          answered: true,
+        });
+        return;
+      }
+      body.datasets = datasets;
+    }
     if (!requireSignedIn()) return;
-    const body: { max_objects?: number } = {};
     if (o.maxObjects !== undefined) {
       const n = wholeNumber(o.maxObjects, "--max-objects", 1, MAX_OBJECTS, json);
       if (n === null) return;
@@ -403,6 +436,12 @@ derivativesCommand
           `copied ${res.copied}, stored ${res.stored}, failed ${res.failed}; ` +
           `expired ${res.expired}, deleted ${res.deleted}; later ${res.later}, errored ${res.errored}`,
       );
+      // A Worker from before the direct store sends neither count.
+      if (typeof res.awaiting_addresses === "number" || typeof res.verified === "number") {
+        say(
+          `  direct: verified ${res.verified ?? 0}, awaiting addresses ${res.awaiting_addresses ?? 0}`,
+        );
+      }
       for (const [w, n] of Object.entries(res.derivative_unkeyable)) {
         say(`  skipped ${n} as ${word(w)}`);
       }

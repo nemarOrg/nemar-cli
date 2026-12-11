@@ -45,6 +45,7 @@ import {
   type ComputeRunQualityResponse,
   type ComputeRunQualityState,
 } from "../../../shared/contract/compute-admin.js";
+import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
 import { isQualityRecordingPath } from "../../../shared/contract/quality-route.js";
 import type { Bindings } from "../types/bindings.js";
 import {
@@ -54,7 +55,6 @@ import {
 } from "./compute-derivatives.js";
 import {
   type LocatedDerivative,
-  NO_PRIVATE_FULL,
   derivativeFileRef,
   readStoreObject,
 } from "./compute-product-location.js";
@@ -210,7 +210,7 @@ async function succeededList(
     // and it checks the bytes read against the bound again (the object may change under the read).
     const read = await readStoreObject(
       env,
-      derivativeFileRef(derivative, storedTablePath(derivative.recipe), NO_PRIVATE_FULL),
+      derivativeFileRef(derivative, storedTablePath(derivative.recipe), isPrivate),
       TABLE_READ_MAX_BYTES,
     );
     if (read.kind === "later") return { kind: "store_unavailable" };
