@@ -668,7 +668,7 @@ export const INCOMPLETE_COPY: Record<IncompleteReason, Copy> = {
   "history-unread": reason(
     "The repository's history could not be read in full, so earlier versions of files were not checked.",
     "the repository's history",
-    READ_AGAIN,
+    "If this is a partial clone (--filter=blob:none), run 'git fetch --refetch origin' or clone without --filter, then screen again. Otherwise run the screen again; if it repeats, report it.",
     "history-unread",
   ),
   "submodule-unread": reason(
