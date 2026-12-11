@@ -620,8 +620,16 @@ export async function relocateComputeDerivative(key: string): Promise<Derivative
     { method: "POST", body: "{}" },
     true,
     DerivativeRelocateResponseSchema,
+    "json",
+    RELOCATE_REQUEST_TIMEOUT_MS,
   );
 }
+
+/**
+ * How long the command waits on one relocation call: above the Worker's working budget (two minutes from its claim)
+ * and the last request it may still have in flight (one more), so a call that hangs ends as a network failure.
+ */
+const RELOCATE_REQUEST_TIMEOUT_MS = 180_000;
 
 /**
  * The fixed word of a compute route's refusal (`rawBody.code`) and, for a refused dataset, the terms of

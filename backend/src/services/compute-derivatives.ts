@@ -181,6 +181,7 @@ import {
   createS3Client,
   deleteDerivativeVersions,
   derivativeKeyProblem,
+  derivativeRequestSignal,
   getBucketPolicy,
   listDerivativeVersions,
   putDerivativeObject,
@@ -1508,8 +1509,9 @@ type CleanRow = LocatedDerivative & { key: string; settled: number; failure: str
  * Delete one batch of a failed or expired row's objects and count the row down (at most three subrequests: the
  * listing, the delete and the count). `settled` as in {@link cleanRows}. The objects are those under the row's
  * location in the derivatives bucket, and, for an expired row once those are gone, what a relocation may have
- * written into its would-be folder (two more listings); for a row stored direct (card D2 decision 9) they are every version and
- * delete marker under its public folder (`deleteDirectSome`) and every object under its records prefix.
+ * written into its would-be folder (two more listings); for a row stored direct (card D2 decision 9) they are every
+ * version and delete marker under its public folder (`deleteDirectSome`) and every object under its records prefix,
+ * and, for an expired one, whatever a relocation left under d/{key}/ (one more listing).
  */
 async function cleanRow(
   stores: Stores,
@@ -1519,6 +1521,16 @@ async function cleanRow(
   counts: DerivativeSyncCounts,
 ): Promise<void> {
   try {
+    // A row in its folder that ended after it was stored (expired, not failed) may be a relocated row whose old
+    // objects under d/{key}/ were not all deleted yet (taken down between the switch and the cleaning, card D3):
+    // they go first, and the row is not done until they are.
+    let legacyDone = true;
+    let legacyDeleted = 0;
+    if (row.location === null && row.failure === null) {
+      const old = await deleteSome(stores.derivatives, legacyDerivativeLocation(row.key), budget);
+      legacyDeleted = old.deleted;
+      legacyDone = old.done;
+    }
     let { deleted, done } =
       row.location === null
         ? // A runner-fact failure keeps its records prefix (the runner file) for an administrator.
@@ -1528,6 +1540,8 @@ async function cleanRow(
             row.location,
             budget,
           );
+    deleted += legacyDeleted;
+    done = done && legacyDone;
     // An ended row still under d/{key}/ that was stored (expired, not failed) may have had a relocation under way
     // (card D3): what it wrote into the would-be folder goes too, once d/{key}/ is empty.
     if (row.location !== null && row.failure === null && done) {
@@ -3065,14 +3079,59 @@ export type RelocateResult =
 export const RELOCATE_LEASE_MINUTES = 5;
 
 /**
+ * The headroom every fence of a relocation call requires on its lease, in seconds: the switch, and the check before
+ * each delete batch, pass only while the lease the call wrote runs at least this much longer. With each request into
+ * the folder abandoned after `DERIVATIVE_REQUEST_TIMEOUT_MS` (60 seconds), whatever a fence lets start ends before
+ * the lease can pass and another call take the row over.
+ */
+export const RELOCATE_FENCE_HEADROOM_SECONDS = 90;
+
+/**
+ * The working budget of one relocation call, in milliseconds from its claim: no new file copy, description write or
+ * delete batch starts after it (the call answers `copying`, or `done` false). With the 60-second request bound, its
+ * last request ends at most 180 seconds after the claim, well inside the 300-second lease.
+ */
+export const RELOCATE_WORK_BUDGET_MS = 120_000;
+
+/** The clock a relocation call reads for its budget: `Date.now`, or a test's (the global `NEMAR_RELOCATE_CLOCK`). */
+function relocateNow(): number {
+  const clock = (globalThis as { NEMAR_RELOCATE_CLOCK?: unknown }).NEMAR_RELOCATE_CLOCK;
+  return typeof clock === "function" ? (clock as () => number)() : Date.now();
+}
+
+/** The SQL condition that a row's lease is the value `param` names and has the headroom of every fence left. */
+const LEASE_FENCE_SQL = (param: string): string =>
+  `relocating_until = ${param} AND relocating_until > datetime('now', '+${RELOCATE_FENCE_HEADROOM_SECONDS} seconds')`;
+
+/**
  * Claim a row for one relocation call (migration 0200; review round 2 of card D3): only when no call holds it or
- * the holder's lease has passed, in one statement, so two calls on one row never overlap. `?1` the key. Answers the
- * lease the call now holds, or no row (the key is unknown, or another call holds it).
+ * the holder's lease has passed, in one statement, so two calls on one row never overlap. `?1` the key, `?2` the
+ * lease's length as an SQLite modifier (`leaseModifier`). Answers the lease the call now holds, or no row (the key is
+ * unknown, or another call holds it).
  */
 export const RELOCATE_CLAIM_SQL = `UPDATE compute_derivatives
-   SET relocating_until = datetime('now', '+${RELOCATE_LEASE_MINUTES} minutes')
+   SET relocating_until = datetime('now', ?2)
  WHERE key = ?1 AND (relocating_until IS NULL OR relocating_until < datetime('now'))
  RETURNING relocating_until AS lease`;
+
+/**
+ * The lease's length as SQLite's modifier: `RELOCATE_LEASE_MINUTES`, or, for a test that plays a call near its
+ * lease's end, a shorter whole number of seconds from the global `NEMAR_RELOCATE_LEASE_SECONDS` (a deployed Worker
+ * cannot set a global). SQLite's clock alone dates and compares every lease.
+ */
+function leaseModifier(): string {
+  const shorter = (globalThis as { NEMAR_RELOCATE_LEASE_SECONDS?: unknown })
+    .NEMAR_RELOCATE_LEASE_SECONDS;
+  return typeof shorter === "number" &&
+    Number.isInteger(shorter) &&
+    shorter > 0 &&
+    shorter < RELOCATE_LEASE_MINUTES * 60
+    ? `+${shorter} seconds`
+    : `+${RELOCATE_LEASE_MINUTES} minutes`;
+}
+
+/** Whether a call still holds its lease with the fence's headroom left. `?1` the key, `?2` the lease. */
+const RELOCATE_LEASE_FENCED_SQL = `SELECT (${LEASE_FENCE_SQL("?2")}) AS fenced FROM compute_derivatives WHERE key = ?1`;
 
 /** Release a call's lease, only while it is still the value the call wrote. `?1` the key, `?2` the lease. */
 export const RELOCATE_RELEASE_SQL = `UPDATE compute_derivatives SET relocating_until = NULL
@@ -3081,19 +3140,21 @@ export const RELOCATE_RELEASE_SQL = `UPDATE compute_derivatives SET relocating_u
 /**
  * The one statement that switches a relocated row to its folder: `location` NULL, only while the key, its legacy
  * location and `stored` still hold, the row is still neither published, nor carrying a DOI, nor taken down, and the
- * call still holds the lease it wrote. `?1` the key, `?2` the lease. A row that moved between the copy and this
+ * call still holds the lease it wrote with `RELOCATE_FENCE_HEADROOM_SECONDS` left on it. `?1` the key, `?2` the
+ * lease. A row that moved between the copy and this
  * statement, or a call whose lease was taken over, is matched by nothing, and the row keeps its files.
  */
 export const RELOCATE_SWITCH_SQL = `UPDATE compute_derivatives SET location = NULL
  WHERE key = ?1 AND location = ${legacyDerivativeLocationSql("?1")} AND state = 'stored'
-   AND retention <> 'published' AND doi IS NULL AND taken_down_at IS NULL AND relocating_until = ?2`;
+   AND retention <> 'published' AND doi IS NULL AND taken_down_at IS NULL AND ${LEASE_FENCE_SQL("?2")}`;
 
 /**
- * What a call reads just before it deletes the folder it may have written (`?1` the key): the row's location, job
- * and lease, and whether a relocation of that job switched it. The folder is deleted only while the call still holds
- * its lease and no row names that folder (`mayClearFolder`).
+ * What a call reads just before it deletes the folder it may have written (`?1` the key, `?2` the job, `?3` the
+ * lease): the row's location and job, whether the call still holds its lease with the fence's headroom left, and
+ * whether a relocation of that job switched it. The folder is deleted only while the lease is held with that
+ * headroom and no row names that folder (`mayClearFolder`).
  */
-const RELOCATE_FOLDER_OWNER_SQL = `SELECT location, job_id, relocating_until,
+const RELOCATE_FOLDER_OWNER_SQL = `SELECT location, job_id, (${LEASE_FENCE_SQL("?3")}) AS fenced,
     EXISTS (SELECT 1 FROM audit_log a
              WHERE a.resource_type = 'compute_derivative' AND a.resource_id = ?1
                AND a.action = '${DERIVATIVE_RELOCATE_AUDIT_ACTION}'
@@ -3203,7 +3264,7 @@ async function putRelocatedObject(
       body,
     },
   );
-  const res = await fetch(signed);
+  const res = await fetch(new Request(signed, { signal: derivativeRequestSignal() }));
   const text = res.ok ? "" : await res.text().catch(() => "");
   await res.body?.cancel().catch(() => undefined);
   if (res.ok) return "ok";
@@ -3273,11 +3334,21 @@ const relocateAudit = (
  * An administrator's; the route calls it once a request and `nemar admin compute derivatives relocate
  * --until-done` repeats it.
  *
- * ONE CALL AT A TIME. Every call first claims the row's lease ({@link RELOCATE_CLAIM_SQL}, migration 0200): a call
- * that finds another holding it answers `relocate_busy` and changes nothing; a crashed call's lease is taken over
- * once it has passed (`RELOCATE_LEASE_MINUTES`). The row is read after the claim, the switch and every delete of the
- * folder require the lease the call wrote, and the lease is released on every way out, so no refusal read before
- * another call's switch can delete that call's live folder.
+ * ONE CALL AT A TIME. Every call first claims the row's lease ({@link RELOCATE_CLAIM_SQL}, migration 0200), five
+ * minutes from the claim: a call that finds another holding it answers `relocate_busy` and changes nothing; a
+ * crashed call's lease is taken over once it has passed. The row is read after the claim. What holds, and why a call
+ * that outlives its lease still loses nothing:
+ *  - the switch and every delete batch of the folder are fenced: each requires the lease the call wrote with at
+ *    least `RELOCATE_FENCE_HEADROOM_SECONDS` (90) left on it, read in the switch statement itself and again just
+ *    before each delete batch; a call too near its lease's end to switch writes nothing more, keeps its copies and
+ *    answers `relocate_busy`;
+ *  - every request into the folder (HEAD, listing, PUT, delete) is abandoned after 60 seconds
+ *    (`DERIVATIVE_REQUEST_TIMEOUT_MS`), so whatever a fence let start ends before the lease can pass;
+ *  - no new copy, description write or delete batch starts more than `RELOCATE_WORK_BUDGET_MS` (120 seconds) after
+ *    the claim, so a call's last request into the folder ends within three minutes of it, before its lease passes
+ *    and another call can take the row over;
+ *  - the lease is released on every way out (a release that fails is logged and the lease passes on its own).
+ * Reads of the R2 binding (the old objects and the records prefix) have no such bound; they write nothing public.
  *
  * WHICH ROW. A `canary` or `catalog` row that is `stored`, has no DOI, was not taken down, is not due, and whose
  * `location` is its d/{key}/; any other row is refused `not_relocatable` (a row stored direct too, since only a
@@ -3327,7 +3398,10 @@ export async function relocateDerivative(
   const options = publicStoreOptions(env);
   if (stores === null || options === null) return refuseRelocate("derivatives_unavailable");
   const db = env.DB;
-  const claim = await db.prepare(RELOCATE_CLAIM_SQL).bind(input.key).first<{ lease: string }>();
+  const claim = await db
+    .prepare(RELOCATE_CLAIM_SQL)
+    .bind(input.key, leaseModifier())
+    .first<{ lease: string }>();
   if (claim === null) {
     const known = await db
       .prepare("SELECT 1 AS found FROM compute_derivatives WHERE key = ?1")
@@ -3335,19 +3409,37 @@ export async function relocateDerivative(
       .first<{ found: number }>();
     return refuseRelocate(known === null ? "derivative_not_found" : "relocate_busy");
   }
+  const deadline = relocateNow() + RELOCATE_WORK_BUDGET_MS;
   try {
-    return await relocateHeld(env, stores, options, { ...input, lease: claim.lease });
+    return await relocateHeld(env, stores, options, { ...input, lease: claim.lease, deadline });
   } finally {
-    await db.prepare(RELOCATE_RELEASE_SQL).bind(input.key, claim.lease).run();
+    // A release that fails leaves the lease to pass on its own; the call's own answer stands.
+    try {
+      await db.prepare(RELOCATE_RELEASE_SQL).bind(input.key, claim.lease).run();
+    } catch (err) {
+      console.error(
+        `[compute-derivatives] relocate_release_failed key=${input.key.slice(0, 12)} error=${errorName(err)}`,
+      );
+    }
   }
 }
+
+/** A relocation call: who made it, the lease it holds, and when its working budget ends (`relocateNow()` time). */
+interface RelocateCall {
+  userId: number;
+  lease: string;
+  deadline: number;
+}
+
+/** Whether the call's working budget has ended: no new copy, write or delete batch starts after it. */
+const budgetSpent = (call: RelocateCall): boolean => relocateNow() > call.deadline;
 
 /** One relocation call on a row whose lease it holds (see {@link relocateDerivative}). */
 async function relocateHeld(
   env: Bindings,
   stores: Stores,
   options: PublicOptions,
-  input: { key: string; userId: number; lease: string },
+  input: { key: string } & RelocateCall,
 ): Promise<RelocateResult> {
   const db = env.DB;
   const read = await db
@@ -3383,8 +3475,11 @@ async function relocateHeld(
     return abandonRelocation(stores, db, row, input, gate.result);
   }
   const result = await copyRelocated(stores, db, options, row, gate.rule, input);
-  // A transient refusal leaves the copies for the next call; any other deletes them.
-  if (result.ok || result.code === "relocate_unavailable") return result;
+  // A transient refusal, or a lease too near its end to switch, leaves the copies for the next call; any other
+  // deletes them.
+  if (result.ok || result.code === "relocate_unavailable" || result.code === "relocate_busy") {
+    return result;
+  }
   return abandonRelocation(stores, db, row, input, result);
 }
 
@@ -3401,7 +3496,7 @@ async function abandonRelocation(
   stores: Stores,
   db: D1Database,
   row: DerivativeRow,
-  call: { userId: number; lease: string },
+  call: RelocateCall,
   refusal: RelocateResult,
 ): Promise<RelocateResult> {
   if (refusal.ok) return refusal;
@@ -3414,7 +3509,7 @@ async function abandonRelocation(
     stores,
     row,
     { left: DERIVATIVE_DELETE_KEYS_PER_CALL },
-    () => mayClearFolder(db, row, call.lease),
+    async () => !budgetSpent(call) && (await mayClearFolder(db, row, call.lease)),
   );
   console.warn(
     `[compute-derivatives] relocate_refused key=${row.key.slice(0, 12)} word=${refusal.code} deleted=${deleted} done=${done}`,
@@ -3424,7 +3519,8 @@ async function abandonRelocation(
 
 /**
  * Whether a call may delete the would-be folder of `row` (named by the job the call read) now, read again just
- * before the delete: the call still holds the lease it wrote, and no row names that folder (the row is not in its
+ * before the delete: the call still holds the lease it wrote with `RELOCATE_FENCE_HEADROOM_SECONDS` left on it, and
+ * no row names that folder (the row is not in its
  * folder with the same job, and no relocation of that job switched it). A row whose job changed while it is still
  * under d/{key}/, or that a later job stored direct, does not name the call's folder, so that folder is deleted.
  */
@@ -3433,13 +3529,13 @@ async function mayClearFolder(
   row: Pick<DerivativeRow, "key" | "job_id">,
   lease: string,
 ): Promise<boolean> {
-  const now = await db.prepare(RELOCATE_FOLDER_OWNER_SQL).bind(row.key, row.job_id).first<{
+  const now = await db.prepare(RELOCATE_FOLDER_OWNER_SQL).bind(row.key, row.job_id, lease).first<{
     location: string | null;
     job_id: string;
-    relocating_until: string | null;
+    fenced: number;
     switched: number;
   }>();
-  if (now === null || now.relocating_until !== lease || now.switched === 1) return false;
+  if (now === null || now.fenced !== 1 || now.switched === 1) return false;
   return !(now.location === null && now.job_id === row.job_id);
 }
 
@@ -3528,7 +3624,7 @@ async function copyRelocated(
   options: PublicOptions,
   row: DerivativeRow,
   rule: DirectRule,
-  call: { userId: number; lease: string },
+  call: RelocateCall,
 ): Promise<RelocateResult> {
   const short = row.key.slice(0, 12);
   const legacy = row.location as string;
@@ -3580,6 +3676,8 @@ async function copyRelocated(
     let handled = 0;
     let bytes = 0;
     for (; next < targets.length && handled < RELOCATE_FILES_PER_CALL; next++) {
+      // No new copy starts once the call's working budget has ended.
+      if (budgetSpent(call)) break;
       const target = targets[next] as (typeof targets)[number];
       const { file, ref } = target;
       if (listedAt(target)) {
@@ -3634,7 +3732,8 @@ async function copyRelocated(
     }
   }
   const atTarget = next < 0 ? targets.length : next;
-  if (atTarget < targets.length) {
+  // Every file in place but the budget spent: the descriptions and the switch wait for the next call.
+  if (atTarget < targets.length || budgetSpent(call)) {
     await relocateAudit(db, AUDIT_LOG_INSERT_SQL, call.userId, row.key, {
       step: "copying",
       job_id: row.job_id,
@@ -3658,7 +3757,14 @@ async function copyRelocated(
     };
   }
 
-  // Every file is at its target: both descriptions, then the guarded switch with its audit row.
+  // Every file is at its target: both descriptions, then the guarded switch with its audit row. A lease too near
+  // its end to switch with the fence's headroom writes nothing more and keeps the copies (`relocate_busy`); the
+  // switch statement carries the same fence.
+  const fenced = await db
+    .prepare(RELOCATE_LEASE_FENCED_SQL)
+    .bind(row.key, call.lease)
+    .first<{ fenced: number }>();
+  if (fenced?.fenced !== 1) return refuseRelocate("relocate_busy");
   const product: JobProduct = {
     product_location: publicPrefix,
     product_records: recordsPrefix,

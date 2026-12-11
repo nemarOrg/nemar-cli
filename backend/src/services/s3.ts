@@ -631,7 +631,7 @@ export async function listObjectSizesBounded(
  *
  * Exported for that test only.
  */
-export async function fetchSignedNoStore(signed: Request): Promise<Response> {
+export async function fetchSignedNoStore(signed: Request, signal?: AbortSignal): Promise<Response> {
   if (signed.method !== "GET" && signed.method !== "HEAD") {
     throw new Error(
       `fetchSignedNoStore sends only GET and HEAD, not ${signed.method}: the Cache-Control header no-store adds would be stored with an object`,
@@ -639,7 +639,10 @@ export async function fetchSignedNoStore(signed: Request): Promise<Response> {
   }
   // The workers-types entrypoint this backend compiles against predates the
   // `cache` field, so the init declares it.
-  const noStore: RequestInit & { cache: "no-store" } = { cache: "no-store" };
+  const noStore: RequestInit & { cache: "no-store" } = {
+    cache: "no-store",
+    ...(signal === undefined ? {} : { signal }),
+  };
   return fetch(new Request(signed, noStore));
 }
 
@@ -2807,6 +2810,26 @@ export async function presignDerivativePut(
   };
 }
 
+/**
+ * The most one request into a derivative folder may take (a HEAD, a listing, a delete or a PUT), in milliseconds:
+ * it is abandoned after this, so a call that checked its lease before it sent the request cannot have the request
+ * land long after (derivative-store-direct card D3, advisor ruling; a relocation's lease leaves 90 seconds of
+ * headroom at every check). A test may shorten it with the global `NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS` (a deployed
+ * Worker cannot set a global).
+ */
+export const DERIVATIVE_REQUEST_TIMEOUT_MS = 60_000;
+
+/** A fresh abort signal for one derivative-folder request. */
+export function derivativeRequestSignal(): AbortSignal {
+  const shorter = (globalThis as { NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown })
+    .NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS;
+  return AbortSignal.timeout(
+    typeof shorter === "number" && shorter > 0 && shorter < DERIVATIVE_REQUEST_TIMEOUT_MS
+      ? shorter
+      : DERIVATIVE_REQUEST_TIMEOUT_MS,
+  );
+}
+
 /** What a checksum-mode HEAD says of a derivative file. */
 export type DerivativeHead =
   | { kind: "ok"; size: number; sha256: string | null }
@@ -2838,7 +2861,7 @@ export async function headDerivativeChecksum(
     `${derivativeOrigin(options)}/${encodeDerivativeKey(key)}`,
     { method: "HEAD", headers: { "x-amz-checksum-mode": "ENABLED" } },
   );
-  const response = await fetchSignedNoStore(signed);
+  const response = await fetchSignedNoStore(signed, derivativeRequestSignal());
   await response.body?.cancel().catch(() => undefined);
   if (response.status === 404) return { kind: "absent" };
   if (!response.ok) throw new Error(`a derivative HEAD answered HTTP ${response.status}`);
@@ -2878,7 +2901,7 @@ export async function listDerivativeObjects(
     const signed = await aws.sign(`${derivativeOrigin(options)}/?${params.toString()}`, {
       method: "GET",
     });
-    const res = await fetchSignedNoStore(signed);
+    const res = await fetchSignedNoStore(signed, derivativeRequestSignal());
     const xml = await res.text();
     if (!res.ok || !xml.includes("<ListBucketResult")) {
       throw new Error(`a derivative listing answered HTTP ${res.status}`);
@@ -2924,7 +2947,7 @@ export async function listDerivativeVersions(
     `${derivativeOrigin(options)}/?${params.toString()}`,
     { method: "GET" },
   );
-  const res = await fetchSignedNoStore(signed);
+  const res = await fetchSignedNoStore(signed, derivativeRequestSignal());
   const xml = await res.text();
   if (!res.ok || !xml.includes("<ListVersionsResult")) {
     throw new Error(`a derivative version listing answered HTTP ${res.status}`);
@@ -2969,7 +2992,7 @@ export async function deleteDerivativeVersions(
     headers: { "Content-Type": "application/xml", "Content-MD5": await computeMd5Base64(bytes) },
     body,
   });
-  const res = await fetch(signed);
+  const res = await fetch(new Request(signed, { signal: derivativeRequestSignal() }));
   const xml = await res.text();
   if (!res.ok) {
     return {
@@ -2999,7 +3022,7 @@ export async function putDerivativeObject(
     `${derivativeOrigin(options)}/${encodeDerivativeKey(key)}`,
     { method: "PUT", headers: { "Content-Type": contentType }, body },
   );
-  const res = await fetch(signed);
+  const res = await fetch(new Request(signed, { signal: derivativeRequestSignal() }));
   await res.body?.cancel().catch(() => undefined);
   if (!res.ok) throw new Error(`a derivative PUT answered HTTP ${res.status}`);
 }
