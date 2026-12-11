@@ -501,6 +501,9 @@ export async function gitAnnexAdd(
     ...(options.backend ? [`--backend=${options.backend}`] : []),
     ...(options.annexJobs === undefined ? [] : [`-J${options.annexJobs}`]),
   ];
+  // Unset filter.annex.process so git falls back to filter.annex.clean (inode cache)
+  // instead of re-reading every newly added unlocked file on the next git command (#1704).
+  await runCommand(["git", "config", "--unset", "filter.annex.process"], { cwd: path });
   try {
     if (typeof targets === "string") {
       const { stderr, exitCode } = await runCommand(
