@@ -429,6 +429,11 @@ export const ComputeJobViewSchema = z
     tapis_synced_at: nullableString,
     outputs_completed: z.boolean(),
     results_verified: z.boolean(),
+    /**
+     * The bytes the job's outputs request claimed against the results quota: only what sits in the results bucket
+     * (the launcher's four files and every output uploaded there). A job whose product went straight into the
+     * derivative store shows its launcher's files and none of its product (ADR 0175, amendment of 2026-12-10).
+     */
     results_bytes: z.number().int().nullable(),
     records_copied: z.boolean(),
     /**
@@ -636,6 +641,12 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   daily_cap_reached: 409,
   create_failed: 502,
   run_failed: 500,
+  /**
+   * A recipe that writes derivative signals over a dataset whose serving index does not state every EEG store's
+   * channels and samples (card SIG1c; ADR 0176 decision 11): its job's byte bound cannot be sized, so nothing is
+   * dispatched and a `refused` stamp records the word.
+   */
+  index_unsized: 409,
 } as const;
 
 /** Every word a pipeline run can be refused with. */

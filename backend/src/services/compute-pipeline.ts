@@ -263,6 +263,7 @@ export type PipelineRefusal =
   | "daily_cap_reached"
   | "run_failed"
   | "create_failed"
+  | "index_unsized"
   // A pipeline job asks for no compute access (a service account, a platform pool).
   | Exclude<CreateJobRefusal, "no_compute_access">;
 
@@ -420,6 +421,25 @@ const STAMP_BY_ID_SQL = `SELECT ${STAMP_COLUMNS} FROM compute_pipeline_stamps WH
  */
 export const STAMP_SIGNAL_BYTES_SQL = `UPDATE compute_pipeline_stamps SET signal_bytes = ?2
  WHERE id = ?1 AND state = 'dispatched' AND job_id IS NULL`;
+
+/** The word of a signal recipe's run whose serving index does not size every EEG store (card SIG1c). */
+export const INDEX_UNSIZED_WORD = "index_unsized";
+
+/**
+ * What a run of `recipe` over `input` keeps for its signals (ADR 0176 decision 11): `none` for a recipe that writes
+ * none or another input, `sized` with the bytes, or `unsized` when the index does not size every store, which no
+ * run goes ahead with. The dispatch and the dry run read this one decision.
+ */
+export function signalSizing(
+  recipe: ComputeRecipe,
+  input: RecipeInput,
+  storeSizes: readonly FloorStoreSize[] | null,
+): { kind: "none" } | { kind: "sized"; bytes: number } | { kind: "unsized" } {
+  const writes = recipeWritesSignals(recipe);
+  if (!writes || input !== "zarr") return { kind: "none" };
+  const bytes = recipeSignalBytes(recipe, input, storeSizes, writes);
+  return bytes === null ? { kind: "unsized" } : { kind: "sized", bytes };
+}
 
 /**
  * Whether a recipe writes derivative signals: its entry's `signals`, or in a test also a name in the global
@@ -1212,23 +1232,29 @@ export async function dispatchPipelineJob(
 
   // A signal recipe's job on the Zarr input is bounded by the policy's `maxJobBytes` plus its dataset's EEG stores
   // as `int16` (ADR 0176 decision 11), read from the same index its memory was sized from (ADR 0163). The dataset's
-  // part is kept on the stamp BEFORE the job exists, so no runner can claim the job without its bound.
-  const writesSignals = recipeWritesSignals(recipe);
-  const signalBytes = recipeSignalBytes(recipe, recipeInput, resolved.storeSizes, writesSignals);
-  if (signalBytes !== null) {
+  // part is kept on the stamp BEFORE the job exists, so no runner can claim the job without its bound. An index that
+  // does not size every store cannot bound the job, so it is not dispatched: fails closed (`index_unsized`).
+  const sizing = signalSizing(recipe, recipeInput, resolved.storeSizes);
+  if (sizing.kind === "unsized") {
+    await finishStamp(db, stampId, "refused", INDEX_UNSIZED_WORD);
+    console.warn(`[compute-pipeline] index_unsized dataset=${datasetId} stamp=${stampId}`);
+    return fail(INDEX_UNSIZED_WORD, datasetId, { version: tag, stampId });
+  }
+  if (sizing.kind === "sized") {
+    let written = 0;
     try {
-      await db.prepare(STAMP_SIGNAL_BYTES_SQL).bind(stampId, signalBytes).run();
+      const wrote = await db.prepare(STAMP_SIGNAL_BYTES_SQL).bind(stampId, sizing.bytes).run();
+      written = wrote.meta?.changes ?? 0;
     } catch (err) {
-      await finishStamp(db, stampId, "failed", "create_failed");
       console.error(
         `[compute-pipeline] signal_bytes_unwritten stamp=${stampId} error=${err instanceof Error ? err.name : "unknown"}`,
       );
+    }
+    // Thrown, or no row written (the stamp ended or was linked in between): no job without its bound.
+    if (written < 1) {
+      await finishStamp(db, stampId, "failed", "create_failed");
       return fail("create_failed", datasetId, { version: tag, stampId });
     }
-  } else if (writesSignals && recipeInput === "zarr") {
-    // The index does not state every store's size: the job is held to the policy's bound alone, and a product over
-    // it is refused `results_too_large` at its outputs request.
-    console.warn(`[compute-pipeline] signal_bytes_unknown dataset=${datasetId} stamp=${stampId}`);
   }
 
   // The job, from the specification built above. The stamp is ended whatever happens next.
@@ -2004,6 +2030,10 @@ async function runnerDryRun(
     return blocked("live_attempt_exists");
   }
   if (room.live_left <= 0) return blocked("over_concurrency");
+  // A signal recipe over an index that does not size every store is refused by the run (card SIG1c).
+  if (signalSizing(recipe, base.input, resolved.storeSizes).kind === "unsized") {
+    return blocked(INDEX_UNSIZED_WORD);
+  }
   // The memory the job would be granted and held against a registration: the run's own figure (ADR 0163).
   const memory = recipeMemory(recipe, base.input, resolved.storeSizes);
   return {
