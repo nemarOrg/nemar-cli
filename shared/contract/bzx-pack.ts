@@ -591,7 +591,10 @@ export function packBzx(entries: readonly BzxEntry[]): Uint8Array {
  * `tail` is the file's last bytes, starting at byte `tailOffset` of a file of `fileLength` bytes; without
  * them, `tail` is the whole file.
  * A first read of the last `BZX_END_MAX_BYTES` bytes holds every end record; when the central directory
- * starts before the tail, a `BzxShortTailError` names the byte to read from.
+ * starts before the tail, a `BzxShortTailError` names the byte to read from, and any first read
+ * finishes in at most three.
+ * The directory's size is checked against its entry count before it is read, but it can still be large:
+ * a client caps its second read (the website proxy's bound is 8 MiB) and refuses a longer directory.
  * Every field the rule fixes is checked, and an archive outside the rule throws a `BzxError`:
  * `encrypted` for an encrypted entry (an encryption flag bit or method 99), `data_descriptor` for one
  * written with a data descriptor, `version` for a version other than `0x002D`, `field` for any other
@@ -644,12 +647,17 @@ export function readBzxDirectory(
     }
   }
   if (end === -1) {
-    if (tailOffset > lowest) throw new BzxShortTailError(lowest);
+    // Read again from where every end record fits, so the next read needs no third for them.
+    if (tailOffset > lowest)
+      throw new BzxShortTailError(Math.max(0, fileLength - BZX_END_MAX_BYTES));
     throw new BzxError("not_bzx", "no end of central directory record ends the file");
   }
   if (end < ZIP64_END_BYTES + ZIP64_LOCATOR_BYTES) {
     throw new BzxError("not_bzx", "no ZIP64 end records before the end record");
   }
+  // The ZIP64 end record and its locator lie just before the end record: ask for both at once.
+  const zip64End = end - ZIP64_LOCATOR_BYTES - ZIP64_END_BYTES;
+  index(zip64End, ZIP64_END_BYTES + ZIP64_LOCATOR_BYTES);
   if (
     u16(end + 4) !== 0 ||
     u16(end + 6) !== 0 ||
@@ -663,7 +671,6 @@ export function readBzxDirectory(
 
   const locator = end - ZIP64_LOCATOR_BYTES;
   if (u32(locator) !== SIG_ZIP64_LOCATOR) throw new BzxError("not_bzx", "no ZIP64 locator");
-  const zip64End = locator - ZIP64_END_BYTES;
   if (u32(locator + 4) !== 0 || u32(locator + 16) !== 1) {
     throw new BzxError("field", "the ZIP64 locator names more than one disk");
   }
@@ -690,6 +697,13 @@ export function readBzxDirectory(
     throw new BzxError("layout", "the central directory does not end at the ZIP64 end record");
   }
   if (count === 0) throw new BzxError("no_root", "the archive has no entry");
+  // A record is 75 to 74 + 65535 bytes (46 fixed, a name of 1 to 65535 bytes, the 28-byte field).
+  if (
+    centralSize < count * (CENTRAL_FIXED + 1 + CENTRAL_ZIP64_EXTRA) ||
+    centralSize > count * (CENTRAL_FIXED + MAX16 + CENTRAL_ZIP64_EXTRA)
+  ) {
+    throw new BzxError("layout", "the central directory's size does not fit its count");
+  }
 
   const entries: BzxDirectoryEntry[] = [];
   const names: Uint8Array[] = [];
