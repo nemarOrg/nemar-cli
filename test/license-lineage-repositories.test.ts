@@ -673,3 +673,64 @@ describe("an OSF project whose license is Other", () => {
     }
   });
 });
+
+describe("OSF child component DOIs (#2920)", () => {
+  test("ProjectComponent OSF DOI routes to OSF node resolver instead of source_is_publication", async () => {
+    const osfDoi = "10.17605/osf.io/aqrns";
+    standIn.override(`datacite /dois/${osfDoi}`, {
+      status: 200,
+      body: JSON.stringify({
+        data: {
+          attributes: {
+            types: { resourceType: "ProjectComponent", resourceTypeGeneral: "Text" },
+            titles: [{ title: "EEG Child Component" }],
+            creators: [{ name: "Test Author" }],
+            publisher: "OSF",
+            rightsList: [],
+          },
+        },
+      }),
+    });
+    standIn.override("osf /v2/nodes/aqrns/?embed=license", {
+      status: 200,
+      body: JSON.stringify({
+        data: {
+          id: "aqrns",
+          type: "nodes",
+          attributes: { title: "EEG Child Component" },
+          relationships: {
+            license: { data: { id: "563c1cf88c5e4a3877f9e96a", type: "licenses" } },
+          },
+          embeds: {
+            license: {
+              data: {
+                id: "563c1cf88c5e4a3877f9e96a",
+                type: "licenses",
+                attributes: {
+                  name: "CC-By Attribution 4.0 International",
+                  url: "https://creativecommons.org/licenses/by/4.0/legalcode",
+                },
+              },
+            },
+          },
+        },
+      }),
+    });
+    standIn.override("osf /v2/nodes/aqrns/children", {
+      status: 200,
+      body: JSON.stringify({ data: [], links: { next: null } }),
+    });
+    standIn.override("osf /v2/nodes/aqrns/files", {
+      status: 200,
+      body: JSON.stringify({ data: [] }),
+    });
+    const r = await run(inputs("CC-BY-4.0", [{ DOI: osfDoi }]));
+    expect(r.sources[0]).toMatchObject({
+      id: osfDoi,
+      resolver: "osf",
+      license: "cc-by",
+      status: "resolved",
+    });
+    expect(r.outcome).toBe("compatible_attribution");
+  });
+});
