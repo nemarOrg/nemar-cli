@@ -1,7 +1,8 @@
 /**
  * `nemar derivatives list`, `files` and `get`: read the public derivative store, signed in or not.
  *
- * The store answers JSON listings at `/<dataset>/` and `/<dataset>/<folder>/`, and a file at
+ * The store answers JSON listings at `/` (every dataset with derivatives; `list` with no dataset),
+ * `/<dataset>/` and `/<dataset>/<folder>/`, and a file at
  * `/<dataset>/<folder>/<path>` with a redirect to the public object; paths, shapes and words are
  * `shared/contract/derivative-host.ts`. The store is the one that goes with the API in use
  * (`derivativeStoreForApi`), or the one `--store` names. No API key or cookie is ever sent to it:
@@ -10,20 +11,32 @@
  * `get` writes each file under `<dir>/<folder>/`, at most four at once, first to a temporary name;
  * the bytes are counted and hashed as they arrive, and only a file whose size and SHA-256 match the
  * listing is renamed into place. A mismatch deletes the temporary file and fails the command. A file
- * already in place with the listed size and digest is skipped.
+ * already in place with the listed size and digest is skipped. The whole listing is checked before
+ * anything is written: a path that leaves the folder, names one file twice (by case or Unicode
+ * normalization) or is another file's directory refuses the listing.
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { open } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import chalk from "chalk";
 import { Command } from "commander";
 import { formatBytesCli } from "../../shared/bytes.js";
 import {
+  DERIVATIVE_HOST_DATASETS_FORMAT,
   DERIVATIVE_HOST_DATASET_FORMAT,
   DERIVATIVE_HOST_FOLDER_FORMAT,
   type DerivativeHostDatasetAnswer,
+  type DerivativeHostDatasetsAnswer,
   type DerivativeHostFile,
   type DerivativeHostFolder,
   type DerivativeHostFolderAnswer,
@@ -128,34 +141,56 @@ export function safeRelativePath(path: string): string[] | null {
   return segments;
 }
 
-/** A request with no credentials, a stall timeout, and redirects followed only over https. */
+interface StoreRequest {
+  response: Response;
+  /** Restart the stall timer: call it on every chunk that arrives. */
+  stall: () => void;
+  /** Whether the stall timer ended the request. */
+  stalled: () => boolean;
+  /** How long a request may go without data, in seconds, for a sentence. */
+  stallSeconds: number;
+  done: () => void;
+}
+
+/**
+ * A request with no credentials, a stall timeout, and redirects followed only over https. `accept` is
+ * the `Accept` header; `identity` asks for the bytes as stored, so the digest is of what is listed.
+ */
 async function storeFetch(
   store: string,
   path: string,
   accept: string,
-): Promise<{ response: Response; abort: AbortController; stall: () => void; done: () => void }> {
+  identity = false,
+): Promise<StoreRequest> {
   const abort = new AbortController();
   const stallMs = dataHostTimeoutMs(STALL_MS);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let stalled = false;
   const stall = () => {
     if (timer !== undefined) clearTimeout(timer);
-    timer = setTimeout(() => abort.abort(), stallMs);
+    timer = setTimeout(() => {
+      stalled = true;
+      abort.abort();
+    }, stallMs);
   };
   const done = () => {
     if (timer !== undefined) clearTimeout(timer);
   };
+  const request = { stall, stalled: () => stalled, stallSeconds: stallMs / 1000, done };
+  const headers: Record<string, string> = { Accept: accept };
+  if (identity) headers["Accept-Encoding"] = "identity";
   let url = new URL(path, store);
   try {
     for (let hop = 0; ; hop++) {
       stall();
       const response = await fetch(url, {
-        headers: { Accept: accept },
+        headers,
         redirect: "manual",
         credentials: "omit",
         signal: abort.signal,
       });
       if (response.status < 300 || response.status >= 400 || response.status === 304) {
-        return { response, abort, stall, done };
+        return { response, ...request };
       }
       const location = response.headers.get("location");
       await response.body?.cancel();
@@ -169,7 +204,7 @@ async function storeFetch(
       if (!isPermittedTransport(next, store) || next.username !== "" || next.password !== "") {
         throw new StoreFailure(
           "The derivative store redirected to an address that is not https.",
-          false,
+          true,
         );
       }
       url = next;
@@ -177,6 +212,13 @@ async function storeFetch(
   } catch (error) {
     done();
     if (error instanceof StoreFailure) throw error;
+    if (stalled) {
+      throw new StoreFailure(
+        `The derivative store at ${store} sent no answer for ${request.stallSeconds} s.`,
+        true,
+        "Check your network and try again.",
+      );
+    }
     throw new StoreFailure(
       `The derivative store at ${store} could not be reached (${describeError(error)}).`,
       false,
@@ -268,6 +310,24 @@ const unexpected = () =>
     "Update the CLI.",
   );
 
+async function readRoot(store: string): Promise<DerivativeHostDatasetsAnswer> {
+  const answer = await readJson<DerivativeHostDatasetsAnswer>(
+    store,
+    "/",
+    `The derivative store at ${store} lists no datasets.`,
+  );
+  if (
+    answer?.format !== DERIVATIVE_HOST_DATASETS_FORMAT ||
+    !Array.isArray(answer.datasets) ||
+    !answer.datasets.every(
+      (d) => typeof d?.dataset_id === "string" && typeof d.folders === "number",
+    )
+  ) {
+    throw unexpected();
+  }
+  return answer;
+}
+
 async function readDataset(store: string, dataset: string): Promise<DerivativeHostDatasetAnswer> {
   const answer = await readJson<DerivativeHostDatasetAnswer>(
     store,
@@ -337,8 +397,12 @@ function fail(error: unknown, json: boolean | undefined): void {
   failMessage(`The command failed (${describeError(error)}).`, { json, answered: false });
 }
 
-async function listAction(datasetArg: string, options: CommonOptions): Promise<void> {
+async function listAction(datasetArg: string | undefined, options: CommonOptions): Promise<void> {
   try {
+    if (datasetArg === undefined) {
+      await listRoot(resolveStore(options.store), options.json);
+      return;
+    }
     const dataset = checkDataset(datasetArg);
     const store = resolveStore(options.store);
     const answer = await readDataset(store, dataset);
@@ -354,6 +418,20 @@ async function listAction(datasetArg: string, options: CommonOptions): Promise<v
     }
   } catch (error) {
     fail(error, options.json);
+  }
+}
+
+/** `nemar derivatives list` with no dataset: every dataset the store lists. */
+async function listRoot(store: string, json: boolean | undefined): Promise<void> {
+  const answer = await readRoot(store);
+  if (json) {
+    console.log(JSON.stringify({ store, ...answer }, null, 2));
+    return;
+  }
+  const n = answer.datasets.length;
+  console.log(`${n} dataset${n === 1 ? "" : "s"} with public derivatives at ${store}`);
+  for (const d of answer.datasets) {
+    console.log(`  ${plain(d.dataset_id)}  ${d.folders} folder${d.folders === 1 ? "" : "s"}`);
   }
 }
 
@@ -395,10 +473,16 @@ interface ListedFile {
   sha256: string;
 }
 
+/** Why a file was not kept: the store's answer, bytes that do not match the listing, or this machine. */
+type FailureKind = "store" | "mismatch" | "local";
+
 type FileOutcome =
   | (ListedFile & { status: "downloaded" })
   | (ListedFile & { status: "skipped" })
-  | (ListedFile & { status: "failed"; reason: string });
+  | (ListedFile & { status: "failed"; failure: FailureKind; reason: string });
+
+/** The infix of a file's temporary name while it downloads. */
+const PART_INFIX = ".nemar-part-";
 
 /** The SHA-256 of a file on disk. */
 async function sha256OfFile(path: string): Promise<string> {
@@ -415,6 +499,14 @@ async function alreadyHere(path: string, file: DerivativeHostFile): Promise<bool
   return (await sha256OfFile(path)) === file.sha256;
 }
 
+/** Delete the temporary files an earlier, interrupted run left beside `target`. */
+function removeParts(target: string): void {
+  const prefix = `${basename(target)}${PART_INFIX}`;
+  for (const name of readdirSync(dirname(target))) {
+    if (name.startsWith(prefix)) rmSync(join(dirname(target), name), { force: true });
+  }
+}
+
 /** Download one listed file to `target`, through a temporary name, checked before it is renamed. */
 async function downloadOne(
   store: string,
@@ -424,56 +516,88 @@ async function downloadOne(
   target: string,
 ): Promise<FileOutcome> {
   const base = { path: file.path, size: file.size, sha256: file.sha256 };
-  if (await alreadyHere(target, file)) return { ...base, status: "skipped" };
-  mkdirSync(dirname(target), { recursive: true });
-  const temp = `${target}.nemar-part-${randomBytes(6).toString("hex")}`;
-  let request: Awaited<ReturnType<typeof storeFetch>>;
+  const failed = (failure: FailureKind, reason: string): FileOutcome => ({
+    ...base,
+    status: "failed",
+    failure,
+    reason,
+  });
   try {
-    request = await storeFetch(store, derivativeHostFilePath(dataset, folder, file.path), "*/*");
+    if (await alreadyHere(target, file)) return { ...base, status: "skipped" };
+    mkdirSync(dirname(target), { recursive: true });
+    removeParts(target);
   } catch (error) {
-    return { ...base, status: "failed", reason: error instanceof Error ? error.message : "error" };
+    return failed("local", `cannot write here (${describeError(error)})`);
   }
-  const { response, abort, stall, done } = request;
+  let request: StoreRequest;
+  try {
+    request = await storeFetch(
+      store,
+      derivativeHostFilePath(dataset, folder, file.path),
+      "*/*",
+      true,
+    );
+  } catch (error) {
+    return failed("store", error instanceof Error ? error.message : "the store could not be read");
+  }
+  const { response, stall, stalled, stallSeconds, done } = request;
+  const temp = `${target}${PART_INFIX}${randomBytes(6).toString("hex")}`;
+  // Whether the step that failed wrote to this machine or read from the network.
+  let writing = false;
   try {
     if (!response.ok || response.body === null) {
-      const failure = await refusal(response, "the store does not serve it");
-      return { ...base, status: "failed", reason: failure.message };
+      return failed("store", (await refusal(response, "the store does not serve it")).message);
+    }
+    const encoding = response.headers.get("content-encoding");
+    if (encoding !== null && encoding.trim().toLowerCase() !== "identity") {
+      return failed(
+        "store",
+        `the store sent the file encoded (${plain(encoding)}), so its digest cannot be checked`,
+      );
     }
     const hash = createHash("sha256");
     let received = 0;
+    let tooLong = false;
+    writing = true;
     const handle = await open(temp, "w");
     try {
+      writing = false;
       for await (const chunk of response.body) {
         stall();
         received += chunk.byteLength;
         if (received > file.size) {
-          abort.abort();
+          tooLong = true;
           break;
         }
         hash.update(chunk);
+        writing = true;
         await handle.write(chunk);
+        writing = false;
       }
     } finally {
       await handle.close();
     }
-    const digest = hash.digest("hex");
-    if (received !== file.size || digest !== file.sha256) {
+    if (tooLong || received !== file.size) {
       rmSync(temp, { force: true });
-      return {
-        ...base,
-        status: "failed",
-        reason:
-          received !== file.size
-            ? `size mismatch: the listing says ${file.size} bytes, more or fewer arrived`
-            : "SHA-256 mismatch: the bytes are not the listed file",
-      };
+      return failed(
+        "mismatch",
+        `size mismatch: the listing says ${file.size} bytes, ${tooLong ? "more" : `${received}`} arrived`,
+      );
     }
+    if (hash.digest("hex") !== file.sha256) {
+      rmSync(temp, { force: true });
+      return failed("mismatch", "SHA-256 mismatch: the bytes are not the listed file");
+    }
+    writing = true;
     renameSync(temp, target);
     return { ...base, status: "downloaded" };
   } catch (error) {
     rmSync(temp, { force: true });
-    return { ...base, status: "failed", reason: `download failed (${describeError(error)})` };
+    if (writing) return failed("local", `cannot write here (${describeError(error)})`);
+    if (stalled()) return failed("store", `no data for ${stallSeconds} s; run again to resume`);
+    return failed("store", `the download was interrupted (${describeError(error)})`);
   } finally {
+    await response.body?.cancel().catch(() => {});
     done();
   }
 }
@@ -496,6 +620,49 @@ async function pooled<T, R>(
   return results;
 }
 
+/**
+ * Where each listed file goes under `root`, or a failure when the listing could write anywhere else
+ * or write one place twice: a path that leaves the folder, two paths that are the same file on a
+ * case-insensitive or normalizing file system, and a path that is also another path's directory.
+ */
+export function planTargets(
+  files: DerivativeHostFile[],
+  root: string,
+): { file: DerivativeHostFile; target: string }[] {
+  const refuse = (what: string, path: string) =>
+    new StoreFailure(
+      `The listing names ${what} (${JSON.stringify(plain(path))}); nothing was written.`,
+      false,
+    );
+  const planned: { file: DerivativeHostFile; target: string }[] = [];
+  const fileKeys = new Map<string, string>();
+  const dirKeys = new Map<string, string>();
+  for (const file of files) {
+    const segments = safeRelativePath(file.path);
+    const target = segments === null ? null : join(root, ...segments);
+    if (segments === null || target === null || !target.startsWith(root + sep)) {
+      throw refuse("a file outside the folder", file.path);
+    }
+    const keys = segments.map((s) => s.normalize("NFC").toLowerCase());
+    const key = keys.join("/");
+    if (fileKeys.has(key)) throw refuse("the same file twice", file.path);
+    fileKeys.set(key, file.path);
+    for (let i = 1; i < keys.length; i++) dirKeys.set(keys.slice(0, i).join("/"), file.path);
+    planned.push({ file, target });
+  }
+  for (const [key, path] of fileKeys) {
+    if (dirKeys.has(key)) throw refuse("a file that is also a directory", path);
+  }
+  return planned;
+}
+
+/** A failure when `dir` exists and is not a directory. */
+function checkDirectory(dir: string): void {
+  if (existsSync(dir) && !statSync(dir).isDirectory()) {
+    throw new StoreFailure(`${dir} is not a directory.`, true);
+  }
+}
+
 async function getAction(
   datasetArg: string,
   folderArg: string,
@@ -505,31 +672,23 @@ async function getAction(
     const dataset = checkDataset(datasetArg);
     const folder = checkFolder(folderArg);
     const store = resolveStore(options.store);
+    const to = resolve(options.to ?? ".");
+    const root = join(to, folder);
+    checkDirectory(to);
+    checkDirectory(root);
     const answer = await readFolder(store, dataset, folder);
-    let files = answer.files;
+    // The whole listing is checked, so a hostile listing is refused whichever file is asked for.
+    let planned = planTargets(answer.files, root);
     if (options.file !== undefined) {
       const wanted = options.file.replace(/^\/+/, "");
-      files = files.filter((f) => f.path === wanted);
-      if (files.length === 0) {
+      planned = planned.filter(({ file }) => file.path === wanted);
+      if (planned.length === 0) {
         throw new StoreFailure(
           `${dataset}/${folder} has no file ${JSON.stringify(plain(options.file))}.`,
           true,
           `See its files with \`nemar derivatives files ${dataset} ${folder}\`.`,
         );
       }
-    }
-    const root = resolve(options.to ?? ".", folder);
-    const planned: { file: DerivativeHostFile; target: string }[] = [];
-    for (const file of files) {
-      const segments = safeRelativePath(file.path);
-      const target = segments === null ? null : join(root, ...segments);
-      if (target === null || !target.startsWith(root + sep)) {
-        throw new StoreFailure(
-          `The listing names a file outside the folder (${JSON.stringify(plain(file.path))}); nothing was written.`,
-          false,
-        );
-      }
-      planned.push({ file, target });
     }
     const outcomes = await pooled(planned, PARALLEL_DOWNLOADS, async ({ file, target }) => {
       const outcome = await downloadOne(store, dataset, folder, file, target);
@@ -555,10 +714,12 @@ async function getAction(
       );
     }
     if (failed.length > 0) {
+      const n = failed.length;
       throw new StoreFailure(
-        `${failed.length} file${failed.length === 1 ? "" : "s"} did not match the listing and ${failed.length === 1 ? "was" : "were"} not kept.`,
-        false,
-        "Run the command again; a file that fails again may be damaged in the store.",
+        `${n} file${n === 1 ? " was" : "s were"} not downloaded; see the reasons above.`,
+        // A store answer or a mismatch is an answer; only an unexpected local error may be a bug.
+        failed.every((o) => o.failure !== "local"),
+        "Run the command again to resume; files already in place are skipped.",
       );
     }
   } catch (error) {
@@ -576,8 +737,10 @@ export const derivativesCommand = new Command("derivatives").description(
 
 derivativesCommand
   .command("list")
-  .description("List a dataset's public derivative folders")
-  .argument("<dataset>", "Dataset id (like nm000108)")
+  .description(
+    "List a dataset's public derivative folders, or with no dataset every dataset that has some",
+  )
+  .argument("[dataset]", "Dataset id (like nm000108)")
   .option("--json", "Print the store's listing as JSON")
   .option(STORE_OPTION, STORE_DESCRIPTION)
   .action(listAction);
@@ -608,6 +771,7 @@ then renamed into place; a file that does not match is deleted and the command f
 A file already in place with the listed digest is skipped, so a second run resumes.
 
 Examples:
+  $ nemar derivatives list
   $ nemar derivatives list nm000108
   $ nemar derivatives files nm000108 <folder>
   $ nemar derivatives get nm000108 <folder> --to ./derivatives`,
