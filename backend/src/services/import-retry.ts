@@ -383,6 +383,32 @@ export const FAST_FIRST_RETRY_QUERY = `
    ORDER BY COALESCE(completed_at, updated_at) ASC
    LIMIT ?2`;
 
+export interface ProbeOpenNeuroS3Options {
+  /** Base URL for OpenNeuro S3 (defaults to https://s3.amazonaws.com/openneuro.org). */
+  baseUrl?: string;
+}
+
+/**
+ * Probe whether an OpenNeuro dataset's public S3 prefix has restored HTTP 200 access
+ * by sending a HEAD request for `dataset_description.json`.
+ */
+export async function probeOpenNeuroUpstreamS3(
+  sourceId: string,
+  opts?: ProbeOpenNeuroS3Options,
+): Promise<boolean> {
+  if (!/^ds\d+$/.test(sourceId)) return false;
+  const base = (opts?.baseUrl ?? "https://s3.amazonaws.com/openneuro.org").replace(/\/+$/, "");
+  try {
+    const res = await fetch(`${base}/${sourceId}/dataset_description.json`, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Slow re-verify cadence for already-blocklisted rows. */
 export const BLOCKLIST_RECHECK_QUERY = `
   SELECT dataset_id, source_id, recovery_attempts, first_incomplete_at, last_error
@@ -1296,6 +1322,18 @@ export async function sweepImportRetries(env: Bindings): Promise<void> {
     }
     if (judged.complete) {
       await recoverRow(env.DB, row.dataset_id);
+      blocklistRecovered++;
+      continue;
+    }
+    const isUpstream403 =
+      row.last_error != null &&
+      (row.last_error.includes("upstream_403") || row.last_error.includes(UPSTREAM_REFUSAL_PHRASE));
+    if (isUpstream403 && row.source_id && (await probeOpenNeuroUpstreamS3(row.source_id))) {
+      await env.DB.prepare(
+        "UPDATE import_jobs SET blocklisted = 0, status = 'failed', next_retry_at = NULL, updated_at = datetime('now') WHERE dataset_id = ?",
+      )
+        .bind(row.dataset_id)
+        .run();
       blocklistRecovered++;
       continue;
     }
