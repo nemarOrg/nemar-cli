@@ -2909,26 +2909,53 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
       expect(Object.keys(before[0] as object)).not.toContain("disk_bytes");
     });
 
-    test("a disk claim never hands a job whose recorded launch stages bytes: its claim goes back uncounted, it is logged, and nothing more is handed in that answer; a claim without the disk is handed it as before (MUTATION: drop the check, count the give-back, or go on to the next job)", async () => {
-      const staged = await dispatch(env, await indexed(thirtyGibIndex()));
-      const after = await dispatch(env, await indexed(thirtyGibIndex()));
-      await age(staged, "created_at", "-2 minutes");
-      await age(after, "created_at", "-1 minutes");
-      // The day a runner job's recorded specification stages input: the record names a dataset, which the launch
-      // stages up to its selection cap. The row's digest is the record's, as the dispatch writes it.
-      const key = recordKey(staged, "spec.json");
+    /**
+     * The day a runner job's recorded specification stages input: the record names a dataset, which the launch
+     * stages up to its selection cap. The row's digest is the record's, as the dispatch writes it.
+     */
+    async function stageInput(jobId: string): Promise<void> {
+      const key = recordKey(jobId, "spec.json");
       const recorded = JSON.parse(
         await ((await fx.harness.records.get(key)) as R2ObjectBody).text(),
       ) as { datasets: unknown[] };
       const datasetId = (
         (await env.DB.prepare("SELECT dataset_id FROM compute_pipeline_stamps WHERE job_id = ?1")
-          .bind(staged)
+          .bind(jobId)
           .first()) as { dataset_id: string }
       ).dataset_id;
       recorded.datasets = [{ id: datasetId, version: "v1.0.0" }];
       const text = JSON.stringify(recorded);
       await fx.harness.records.put(key, text);
-      await sql("UPDATE compute_jobs SET spec_digest = ?1 WHERE id = ?2", await sha(text), staged);
+      await sql("UPDATE compute_jobs SET spec_digest = ?1 WHERE id = ?2", await sha(text), jobId);
+    }
+
+    test("a job handed before a staged one in the same answer is still answered, and the staged one is given back uncounted (MUTATION: drop the jobs already handed)", async () => {
+      const ordinary = await dispatch(env, await indexed(thirtyGibIndex()));
+      const staged = await dispatch(env, await indexed(thirtyGibIndex()));
+      await age(ordinary, "created_at", "-3 minutes");
+      await age(staged, "created_at", "-2 minutes");
+      await stageInput(staged);
+      const spy = spyOn(console, "error").mockImplementation(() => {});
+      let answered: Claimed[];
+      try {
+        answered = RunnerClaimResponseSchema.parse(
+          (await claim(await runner(), 3, { free_disk_bytes: 100 * GIB })).body,
+        ).jobs as unknown as Claimed[];
+      } finally {
+        spy.mockRestore();
+      }
+      expect(answered.map((j) => [j.id, j.disk_bytes])).toEqual([[ordinary, 20 * GIB]]);
+      const back = await row(staged);
+      expect([back.runner_claimed_at, back.lease_id, back.claim_attempts]).toEqual([null, null, 0]);
+      expect((await row(ordinary)).lease_id).toBe(answered[0]?.lease_id);
+    });
+
+    test("a disk claim never hands a job whose recorded launch stages bytes: its claim goes back uncounted, it is logged, and nothing more is handed in that answer; a claim without the disk is handed it as before (MUTATION: drop the check, count the give-back, or go on to the next job)", async () => {
+      const staged = await dispatch(env, await indexed(thirtyGibIndex()));
+      const after = await dispatch(env, await indexed(thirtyGibIndex()));
+      await age(staged, "created_at", "-2 minutes");
+      await age(after, "created_at", "-1 minutes");
+      await stageInput(staged);
 
       const logged: string[] = [];
       const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {

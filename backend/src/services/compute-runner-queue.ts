@@ -35,7 +35,9 @@
  * index, derivative input or dataset; a test fails the day one stages bytes, and the statement must then count them.
  * Until it does, a claim that states its disk FAILS CLOSED on such a job: the claim is given back uncounted
  * (`claim_disk_staged_uncounted`) and no further job is handed in that answer, since the statement admitted it on a
- * need it could not see.
+ * need it could not see. A staged job at the head of the queue is then claimed and given back on every poll that
+ * states its disk, blocking the jobs behind it for such runners; no runner job can reach this today, and the guard
+ * test holds that.
  *
  * LEASES. A claim's lease lasts `RUNNER_LEASE_SECONDS` on D1's clock; a heartbeat renews it. An unstarted
  * expired lease RELEASES the claim (the count stays counted: at the third the job fails `runner_lost`
