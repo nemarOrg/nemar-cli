@@ -116,6 +116,38 @@ describe("importS3CredentialSource", () => {
     );
   });
 
+  test("in CI, missing keys are refused and the aws CLI never runs", () => {
+    for (const ci of [{ CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+      const aws = makeStandIn();
+      aws.answer(sessionExpiringIn(60 * 60 * 1000));
+      expect(() => importS3CredentialSource({ ...aws.env, ...ci })).toThrow(
+        /AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set in environment for S3 operations/,
+      );
+      expect(aws.calls()).toBe(0);
+    }
+  });
+
+  test("in CI, keys in the environment are used as before", async () => {
+    const source = importS3CredentialSource({
+      CI: "true",
+      AWS_ACCESS_KEY_ID: "AKIACI00000000000001",
+      AWS_SECRET_ACCESS_KEY: "ci-secret",
+    });
+    expect(await resolveS3CredentialSource(source)).toEqual({
+      accessKeyId: "AKIACI00000000000001",
+      secretAccessKey: "ci-secret",
+      sessionToken: undefined,
+    });
+  });
+
+  test("CI set to false is not CI: the aws CLI is asked", async () => {
+    const aws = makeStandIn();
+    aws.answer(sessionExpiringIn(60 * 60 * 1000));
+    const source = importS3CredentialSource({ ...aws.env, CI: "false" });
+    await resolveS3CredentialSource(source);
+    expect(aws.calls()).toBe(1);
+  });
+
   test("one key without the other is refused", () => {
     expect(() => importS3CredentialSource({ AWS_ACCESS_KEY_ID: "AKIAONLY" })).toThrow(
       /Only one of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY/,

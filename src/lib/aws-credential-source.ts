@@ -226,11 +226,20 @@ export function awsCliCredentialProvider(
   };
 }
 
+/** True when `env` says it is a CI run (`CI` or `GITHUB_ACTIONS` set, and not "false" or "0"). */
+function isCiEnvironment(env: Record<string, string | undefined>): boolean {
+  return [env.CI, env.GITHUB_ACTIONS].some(
+    (v) => v !== undefined && v !== "" && v !== "false" && v !== "0",
+  );
+}
+
 /**
  * The credential source an operator-run import uses, from `env` (default this process's):
  * both `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` set means those, with `AWS_SESSION_TOKEN`
- * when present, exactly as before (CI); both absent means {@link awsCliCredentialProvider}; one
- * without the other is a misconfiguration and throws.
+ * when present, exactly as before (CI); both absent means {@link awsCliCredentialProvider} on an
+ * operator's machine, and an error in CI (`CI` or `GITHUB_ACTIONS` set), where missing secrets must
+ * not fall through to whatever the runner's aws CLI finds; one without the other is a
+ * misconfiguration and throws.
  */
 export function importS3CredentialSource(
   env: Record<string, string | undefined> = process.env,
@@ -243,6 +252,11 @@ export function importS3CredentialSource(
   if (accessKeyId || secretAccessKey) {
     throw new Error(
       "Only one of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY is set in the environment; set both, or neither to use the aws CLI's login session (`aws login`).",
+    );
+  }
+  if (isCiEnvironment(env)) {
+    throw new Error(
+      "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set in environment for S3 operations (this is a CI run, so the aws CLI login fallback is not used)",
     );
   }
   return awsCliCredentialProvider({ env });
