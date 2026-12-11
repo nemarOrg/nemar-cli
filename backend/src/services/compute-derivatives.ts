@@ -3075,7 +3075,7 @@ export type RelocateResult =
       done?: boolean;
     };
 
-/** How long a relocation call's lease on its row lasts (migration 0200): a crashed call's is taken over after it. */
+/** How long a relocation call's lease on its row lasts (migration 0202): a crashed call's is taken over after it. */
 export const RELOCATE_LEASE_MINUTES = 5;
 
 /**
@@ -3104,7 +3104,7 @@ const LEASE_FENCE_SQL = (param: string): string =>
   `relocating_until = ${param} AND relocating_until > datetime('now', '+${RELOCATE_FENCE_HEADROOM_SECONDS} seconds')`;
 
 /**
- * Claim a row for one relocation call (migration 0200; review round 2 of card D3): only when no call holds it or
+ * Claim a row for one relocation call (migration 0202; review round 2 of card D3): only when no call holds it or
  * the holder's lease has passed, in one statement, so two calls on one row never overlap. `?1` the key, `?2` the
  * lease's length as an SQLite modifier (`leaseModifier`). Answers the lease the call now holds, or no row (the key is
  * unknown, or another call holds it).
@@ -3334,7 +3334,7 @@ const relocateAudit = (
  * An administrator's; the route calls it once a request and `nemar admin compute derivatives relocate
  * --until-done` repeats it.
  *
- * ONE CALL AT A TIME. Every call first claims the row's lease ({@link RELOCATE_CLAIM_SQL}, migration 0200), five
+ * ONE CALL AT A TIME. Every call first claims the row's lease ({@link RELOCATE_CLAIM_SQL}, migration 0202), five
  * minutes from the claim: a call that finds another holding it answers `relocate_busy` and changes nothing; a
  * crashed call's lease is taken over once it has passed. The row is read after the claim. What holds, and why a call
  * that outlives its lease still loses nothing:

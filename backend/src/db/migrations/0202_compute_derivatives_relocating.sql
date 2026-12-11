@@ -11,7 +11,7 @@
 -- The CHECK keeps the value a full `YYYY-MM-DD HH:MM:SS` time, so a lease compares as SQLite's own clock does.
 -- Nothing else reads the column; no index (one row is claimed by its key).
 --
--- Not 0198 (left unused by card D2) and not 0201 (an open pull request's).
+-- Numbered above 0201, the highest on dev when it landed (0198 and 0200 are left unused).
 
 ALTER TABLE compute_derivatives ADD COLUMN relocating_until TEXT
   CONSTRAINT compute_derivatives_relocating_until CHECK (
