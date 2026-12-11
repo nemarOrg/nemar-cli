@@ -245,33 +245,31 @@ describe("npm package includes scripts/withdrawn-datasets.json (PR #1223 review)
 });
 
 describe("nemar admin dataset withdraw resolves its default file from source (PR #1223 review)", () => {
-  // The list holds 11 entries and `--all` targets the 5 still down: an entry for a
-  // dataset that was recovered and reinstated stays as the record of a withdrawal
-  // that should not have happened (#1396), and re-targeting it would tombstone
-  // content we proved is there. The assertion is on the TARGETS, which is the
-  // number that matters, plus one id from each half.
-  test("`bun run src/index.ts admin dataset withdraw --all --json` loads the real list and targets only what is still down", async () => {
+  // The list holds 11 entries, all reinstated since #2869 (2026-12-11): an entry
+  // stays as the record of a withdrawal, and re-targeting it would tombstone a
+  // dataset that is listed on purpose (ADR 0164). So `--all` targets nothing, and
+  // the proof that the real file loaded is the refusal of an id by its entry:
+  // "was reinstated (upstream_403)" can only come from on008092's line in it.
+  test("`bun run src/index.ts admin dataset withdraw` loads the real list and targets nothing reinstated", async () => {
     const configDir = mkdtempSync(join(tmpdir(), "nemar-withdraw-src-"));
     seedAuthenticatedConfig(configDir);
     const stub = startWithdrawStub();
     try {
-      const result = await run(
+      const env = { NEMAR_CONFIG_DIR: configDir, TEST_API_URL: stub.url };
+      const all = await run(
         ["bun", "run", CLI_ENTRY, "admin", "dataset", "withdraw", "--all", "--json"],
-        {
-          NEMAR_CONFIG_DIR: configDir,
-          TEST_API_URL: stub.url,
-        },
+        env,
       );
-      expect(result.exitCode).toBe(0);
-      const parsed = JSON.parse(result.stdout);
-      expect(Array.isArray(parsed)).toBe(true);
-      expect(parsed.length).toBe(5);
-      // Every target reached the network step -- proof the file loaded,
-      // not just that the command exited 0.
-      expect(stub.withdrawRequests.length).toBe(5);
-      expect(stub.withdrawRequests).toContain("on008014");
-      // The guard: a reinstated dataset must never be a withdraw target.
-      expect(stub.withdrawRequests).not.toContain("on004148");
+      expect(all.exitCode).toBe(0);
+      expect(JSON.parse(all.stdout)).toEqual([]);
+      const one = await run(
+        ["bun", "run", CLI_ENTRY, "admin", "dataset", "withdraw", "on008092", "--json"],
+        env,
+      );
+      expect(one.exitCode).not.toBe(0);
+      expect(one.stdout + one.stderr).toContain("on008092 was reinstated (upstream_403)");
+      // The guard: a reinstated dataset must never reach the network step.
+      expect(stub.withdrawRequests).toEqual([]);
     } finally {
       stub.stop();
       rmSync(configDir, { recursive: true, force: true });
@@ -298,17 +296,16 @@ describe("nemar admin dataset withdraw resolves its default file from a publishe
     const stub = startWithdrawStub();
     try {
       const result = await run(
-        ["bun", DIST_ENTRY, "admin", "dataset", "withdraw", "--all", "--json"],
+        ["bun", DIST_ENTRY, "admin", "dataset", "withdraw", "on008092", "--json"],
         {
           NEMAR_CONFIG_DIR: configDir,
           TEST_API_URL: stub.url,
         },
       );
-      expect(result.exitCode).toBe(0);
-      const parsed = JSON.parse(result.stdout);
-      expect(Array.isArray(parsed)).toBe(true);
-      expect(parsed.length).toBe(5);
-      expect(stub.withdrawRequests.length).toBe(5);
+      // Refused by its entry, so the bundle found and parsed the real file.
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("on008092 was reinstated (upstream_403)");
+      expect(stub.withdrawRequests).toEqual([]);
     } finally {
       stub.stop();
       rmSync(configDir, { recursive: true, force: true });
