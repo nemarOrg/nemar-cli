@@ -33,6 +33,9 @@
  * frozen), so the claim statement cannot read a held job's: it counts each job's byte bound alone. That is the whole
  * need while a runner job stages nothing, and every runner job today is a Zarr job, which names no bundle, serving
  * index, derivative input or dataset; a test fails the day one stages bytes, and the statement must then count them.
+ * Until it does, a claim that states its disk FAILS CLOSED on such a job: the claim is given back uncounted
+ * (`claim_disk_staged_uncounted`) and no further job is handed in that answer, since the statement admitted it on a
+ * need it could not see.
  *
  * LEASES. A claim's lease lasts `RUNNER_LEASE_SECONDS` on D1's clock; a heartbeat renews it. An unstarted
  * expired lease RELEASES the claim (the count stays counted: at the third the job fails `runner_lost`
@@ -55,7 +58,8 @@
  * polls) and on the production 30-minute tick; it reads no switch, so turning runners off never strands a
  * claimed job. It is bounded (`RUNNER_SWEEP_BATCH` rows a call, shared by its steps) and logs one line of counts.
  *
- * Logs carry fixed words and counts only: no job id, token, address, specification or name.
+ * Logs carry fixed words and counts only: no job id, token, address, specification or name. One exception names its
+ * job: `claim_disk_staged_uncounted` (card NP4), a job an operator must look at before the claim statement changes.
  */
 
 import {
@@ -479,6 +483,14 @@ export async function claimRunnerJobs(
         console.error("[compute-runner-queue] launch_unbuildable");
         await endRunnerJob(env, job, { kind: "launch_unbuildable" });
         continue;
+      }
+      // A launch that stages bytes on the runner's disk, for a claim that states its disk: the statement admitted it
+      // on its bound alone and counts no staged bytes for the jobs held, so the job is given back uncounted and
+      // nothing more is handed in this answer (card NP4, fail closed).
+      if (disk !== null && built.launch.stagedBytes > 0) {
+        await db.prepare(RELEASE_CLAIM_SQL).bind(job.id, leaseId).run();
+        console.error(`[compute-runner-queue] claim_disk_staged_uncounted job=${job.id}`);
+        break;
       }
       // Read before the launch's digest is written, so a read that throws leaves no launch recorded.
       const diskBytes =

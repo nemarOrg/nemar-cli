@@ -28,7 +28,7 @@
  *      row that DM-05's revoke left.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -2883,7 +2883,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
   });
 
   describe("each job's disk need counts what its launch stages, and the answer states it (card NP4)", () => {
-    test("a Zarr runner job's answer states disk_bytes equal to its bound: 50 GiB for a signal job, 20 GiB for one without; a claim without the disk states none (MUTATION: drop disk_bytes, or add the staged bytes twice)", async () => {
+    test("a Zarr runner job's answer states disk_bytes equal to its bound: 50 GiB for a signal job, 20 GiB for one without; a claim without the disk states none (MUTATION: drop disk_bytes)", async () => {
       const signal = await dispatchSignals(await indexed(thirtyGibIndex()));
       const plain = await dispatch(env, await indexed(thirtyGibIndex()));
       await age(signal, "created_at", "-2 minutes");
@@ -2907,6 +2907,58 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
       const before = RunnerClaimResponseSchema.parse((await claim(await runner(), 1)).body).jobs;
       expect(before).toHaveLength(1);
       expect(Object.keys(before[0] as object)).not.toContain("disk_bytes");
+    });
+
+    test("a disk claim never hands a job whose recorded launch stages bytes: its claim goes back uncounted, it is logged, and nothing more is handed in that answer; a claim without the disk is handed it as before (MUTATION: drop the check, count the give-back, or go on to the next job)", async () => {
+      const staged = await dispatch(env, await indexed(thirtyGibIndex()));
+      const after = await dispatch(env, await indexed(thirtyGibIndex()));
+      await age(staged, "created_at", "-2 minutes");
+      await age(after, "created_at", "-1 minutes");
+      // The day a runner job's recorded specification stages input: the record names a dataset, which the launch
+      // stages up to its selection cap. The row's digest is the record's, as the dispatch writes it.
+      const key = recordKey(staged, "spec.json");
+      const recorded = JSON.parse(
+        await ((await fx.harness.records.get(key)) as R2ObjectBody).text(),
+      ) as { datasets: unknown[] };
+      const datasetId = (
+        (await env.DB.prepare("SELECT dataset_id FROM compute_pipeline_stamps WHERE job_id = ?1")
+          .bind(staged)
+          .first()) as { dataset_id: string }
+      ).dataset_id;
+      recorded.datasets = [{ id: datasetId, version: "v1.0.0" }];
+      const text = JSON.stringify(recorded);
+      await fx.harness.records.put(key, text);
+      await sql("UPDATE compute_jobs SET spec_digest = ?1 WHERE id = ?2", await sha(text), staged);
+
+      const logged: string[] = [];
+      const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+        logged.push(args.map(String).join(" "));
+      });
+      let answered: Claimed[];
+      try {
+        answered = RunnerClaimResponseSchema.parse(
+          (await claim(await runner(), 3, { free_disk_bytes: 100 * GIB })).body,
+        ).jobs as unknown as Claimed[];
+      } finally {
+        spy.mockRestore();
+      }
+      expect(answered).toEqual([]);
+      // Once: the answer stops there, and does not claim the given-back job again for the other two slots.
+      expect(logged.filter((l) => l.includes("claim_disk_staged_uncounted"))).toEqual([
+        `[compute-runner-queue] claim_disk_staged_uncounted job=${staged}`,
+      ]);
+      for (const id of [staged, after]) {
+        const r = await row(id);
+        expect([id, r.runner_claimed_at, r.lease_id, r.claim_attempts]).toEqual([
+          id,
+          null,
+          null,
+          0,
+        ]);
+      }
+      // A claim that states no disk is handed jobs as before.
+      const plain = RunnerClaimResponseSchema.parse((await claim(await runner(), 1)).body).jobs;
+      expect(plain.map((j) => j.id)).toEqual([staged]);
     });
 
     test("the pure computation: a 40 GiB bound and a spec staging a 15 GiB derivative input and a 0-byte serving index need 55 GiB; a bundle and a dataset selection count too (MUTATION: leave out any member)", () => {
