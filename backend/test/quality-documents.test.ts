@@ -29,7 +29,7 @@ import {
   compileNeuroschemaValidator,
   formatAjvErrors,
 } from "../../test/contract/neuroschema-validator";
-import { promoteDerivative } from "../src/services/compute-derivatives";
+import { promoteDerivative as promoteRow } from "../src/services/compute-derivatives";
 import {
   readPipelineExtensions,
   reconcilePipelineProgress,
@@ -100,6 +100,38 @@ let seq = 0;
 const DOCUMENT = "desc-nemarica_dataquality.json";
 const DATASET_RECORD = "desc-nemarica_signalJourney.json";
 const TABLE = "desc-nemarica_recordings.tsv";
+
+/**
+ * The admin route's promotion (`promoteDerivative`) of rows still under `d/{key}/`, as production holds them and as
+ * `seedDerivative` writes them. Since card D3 such a row is never promoted (`legacy_location`); what these cases pin
+ * is the quality summary a promotion shows, not where the files are, and nemar-ica's are never relocated. So every
+ * row under `d/{key}/` is given its folder's layout (`location` NULL, with SQL the table accepts) for the promotion
+ * and its legacy location back after it, as a row promoted before the guard keeps it.
+ */
+async function promoteDerivative(
+  e: Bindings,
+  input: Parameters<typeof promoteRow>[1],
+): ReturnType<typeof promoteRow> {
+  const legacy = (
+    await e.DB.prepare("SELECT key FROM compute_derivatives WHERE location IS NOT NULL").all<{
+      key: string;
+    }>()
+  ).results.map((r) => r.key);
+  await e.DB.prepare(
+    "UPDATE compute_derivatives SET location = NULL WHERE location IS NOT NULL",
+  ).run();
+  try {
+    return await promoteRow(e, input);
+  } finally {
+    for (const key of legacy) {
+      await e.DB.prepare(
+        "UPDATE compute_derivatives SET location = 'd/' || key || '/' WHERE key = ?1",
+      )
+        .bind(key)
+        .run();
+    }
+  }
+}
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);

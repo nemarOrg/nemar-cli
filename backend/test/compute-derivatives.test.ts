@@ -35,6 +35,7 @@ import {
   SERVING_PROFILE_SENTENCE,
   derivativeKey,
   derivativeKeyText,
+  derivativePublicPrefix,
   inputDigest,
   inputDigestV2,
   inputDigestV3,
@@ -49,6 +50,7 @@ import {
   DERIVATIVE_TICK_SUBREQUEST_CEILING,
   INSERT_DERIVATIVE_SQL,
   PROMOTE_CATALOG_SQL,
+  PROMOTE_PUBLISHED_SQL,
   RESTORE_KEY_SQL,
   SKIP_STAMP_SQL,
   STORE_ROW_DATED_SQL,
@@ -120,6 +122,11 @@ import { retryInfrastructure } from "./helpers/neurobagel-harness";
 // --- The world -------------------------------------------------------------------------------------------------
 
 const DERIVATIVES_BUCKET = "nemar-compute-derivatives";
+/**
+ * The public bucket (versioned, as `nemar` is), where a relocation (card D3) moves a stored row's files: a row
+ * whose files are still under `d/{key}/` is never promoted, so every promotion here is of a relocated row.
+ */
+const PUBLIC_BUCKET = "nemar-dev";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const SOURCE = "fedcba9876543210fedcba9876543210fedcba98";
 const READER = "eegprep-lean@0.3.1+89abcdef0123456789abcdef0123456789abcdef";
@@ -130,6 +137,7 @@ const ADMIN = { kind: "admin", userId: 1 } as const;
 
 let fx: LifecycleFixture;
 let derivatives: R2Bucket;
+let publicBucket: R2Bucket;
 let standin: ComputeS3Standin;
 let github: GithubCompareStandin;
 const handle = makeComputeApp();
@@ -196,6 +204,7 @@ async function emptyBucket(bucket: R2Bucket): Promise<void> {
 const emptyDerivatives = async (): Promise<void> => {
   await emptyBucket(derivatives);
   await emptyBucket(elsewhere);
+  await emptyBucket(publicBucket);
 };
 
 // The derivatives buckets' own instance, replaced before a test when an abandoned one took workerd down.
@@ -208,14 +217,16 @@ const derivativesHost = keepMiniflareForFile({
             modules: true,
             script: "export default { fetch() { return new Response('ok') } }",
             compatibilityDate: "2024-12-01",
-            r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_ELSEWHERE"],
+            r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_ELSEWHERE", "PUBLIC"],
           }),
         async (mf) => {
           const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
           const other = (await mf.getR2Bucket("COMPUTE_ELSEWHERE")) as unknown as R2Bucket;
+          const pub = (await mf.getR2Bucket("PUBLIC")) as unknown as R2Bucket;
           await bucket.list({ limit: 1 });
           await other.list({ limit: 1 });
-          return { bucket, other };
+          await pub.list({ limit: 1 });
+          return { bucket, other, pub };
         },
       ),
     ),
@@ -228,6 +239,8 @@ const standinBuckets: Record<string, R2Bucket> = {};
 function useLiveBuckets(): void {
   derivatives = derivativesHost.current.bucket;
   elsewhere = derivativesHost.current.other;
+  publicBucket = derivativesHost.current.pub;
+  standinBuckets[PUBLIC_BUCKET] = publicBucket;
   standinBuckets[HARNESS_BUCKETS.records] = fx.harness.records;
   standinBuckets[HARNESS_BUCKETS.results] = fx.harness.results;
   standinBuckets[DERIVATIVES_BUCKET] = lossyBucket(derivatives);
@@ -245,6 +258,7 @@ beforeAll(async () => {
     accessKeyId: fx.harness.standin.accessKeyId,
     secretAccessKey: fx.harness.standin.secretAccessKey,
     buckets: standinBuckets,
+    versioned: [PUBLIC_BUCKET],
   });
   seams.NEMAR_COMPUTE_S3_URL = standin.url;
 }, 120_000);
@@ -256,6 +270,7 @@ beforeEach(async () => {
   await emptyDerivatives();
   standin.log.length = 0;
   standin.clearFailures();
+  standin.resetVersions();
   resetLossy();
   await seedComputeUsers(fx.harness.db);
 }, COMPUTE_RESET_BUDGET_MS);
@@ -269,13 +284,21 @@ afterAll(async () => {
   await fx?.dispose();
 }, 30_000);
 
-/** Development: compute runs there; the store is bound unless a case says it is not. */
+/**
+ * Development: compute runs there; the store is bound unless a case says it is not, and the public bucket is
+ * configured through its test endpoint (a relocation writes there, and a relocated row's cleanup deletes there).
+ */
 const envOf = (over: Partial<Bindings> = {}): Bindings =>
   fx.env({
     ENVIRONMENT: "development",
     COMPUTE_RUNNERS_ENABLED: "1",
     COMPUTE_DERIVATIVES: derivatives,
     COMPUTE_DERIVATIVES_BUCKET_NAME: DERIVATIVES_BUCKET,
+    S3_BUCKET: PUBLIC_BUCKET,
+    AWS_REGION: "auto",
+    AWS_ACCESS_KEY_ID: standin.accessKeyId,
+    AWS_SECRET_ACCESS_KEY: standin.secretAccessKey,
+    S3_ENDPOINT_URL: `${standin.url}/${PUBLIC_BUCKET}`,
     ...over,
   });
 
@@ -589,6 +612,10 @@ interface Der {
   key: string;
   dataset_id: string;
   version: string;
+  recipe: string;
+  recipe_version: string;
+  input: string;
+  location: string | null;
   state: string;
   retention: string;
   failure: string | null;
@@ -701,6 +728,41 @@ async function call(
 
 const retention = (key: string, who: ComputeWho, klass: unknown, env?: Bindings) =>
   call("POST", `/compute/derivatives/${key}/retention`, who, { class: klass }, env);
+
+/**
+ * Relocate a stored row through the real admin route until it is done (card D3): its files move from `d/{key}/`
+ * into its folder of the public bucket, and its old objects are deleted. Its dataset is given an open license
+ * first, as a relocation without a carve-out requires (ADR 0175 decision 8). The row as it then stands.
+ */
+async function relocated(key: string, env: Bindings = envOf()): Promise<Der> {
+  await sql(
+    env,
+    `UPDATE datasets SET license_tier = 'attribution'
+      WHERE dataset_id = (SELECT dataset_id FROM compute_derivatives WHERE key = ?1)`,
+    key,
+  );
+  for (let call_ = 0; call_ < 10; call_++) {
+    const r = await call("POST", `/compute/derivatives/${key}/relocate`, "admin", {}, env);
+    expect([r.status, r.body.code]).toEqual([200, undefined]);
+    if (r.body.step === "done") return one(env, `key = '${key}'`);
+  }
+  throw new Error("the relocation did not finish");
+}
+
+/** The keys of a relocated row's public folder. */
+const publicKeysUnder = async (row: Der): Promise<string[]> => {
+  const listed = await publicBucket.list({
+    prefix: derivativePublicPrefix({
+      dataset: row.dataset_id,
+      recipe: row.recipe,
+      recipe_version: row.recipe_version,
+      version: row.version,
+      input: row.input,
+      job_id: row.job_id,
+    }),
+  });
+  return listed.objects.map((o) => o.key).sort();
+};
 
 // --- A first derivative -------------------------------------------------------------------------------------------
 
@@ -1053,6 +1115,9 @@ describe("retention", () => {
     const rowB = await one(env, `stamp_id = ${b.stampId}`);
     expect(rowB.version).toBe("v1.1.0");
     expect(rowB.state).toBe("stored");
+    // Only a relocated row is promoted (card D3).
+    const relocatedA = await relocated(a.row.key);
+    await relocated(rowB.key);
 
     const promotedA = await retention(a.row.key, "admin", "catalog");
     expect(promotedA.status).toBe(200);
@@ -1093,7 +1158,8 @@ describe("retention", () => {
 
     // A promoted row cannot be promoted to the same class again, and a copying row cannot be promoted.
     expect((await retention(rowB.key, "admin", "catalog")).status).toBe(409);
-    // Superseded A expires 30 days after, and then only its objects go.
+    // Superseded A expires 30 days after, and then only its objects go, from its folder.
+    expect(await publicKeysUnder(relocatedA)).toHaveLength(6);
     await sql(
       env,
       "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
@@ -1101,6 +1167,7 @@ describe("retention", () => {
     );
     expect(await syncAll(env)).toMatchObject({ expired: 1 });
     expect(await keysUnder(a.row.key)).toEqual([]);
+    expect(await publicKeysUnder(relocatedA)).toEqual([]);
     expect((await one(env, `key = '${rowB.key}'`)).state).toBe("stored");
   });
 
@@ -1111,6 +1178,8 @@ describe("retention", () => {
     const b = await zarrJob({ id: a.made.id });
     await syncAll(env);
     const rowB = await one(env, `stamp_id = ${b.stampId}`);
+    await relocated(a.row.key);
+    await relocated(rowB.key);
     expect((await retention(a.row.key, "admin", "catalog")).status).toBe(200);
     expect((await retention(rowB.key, "admin", "catalog")).status).toBe(200);
     // A is now superseded and B is the catalog row. Replay A's promotion at the statement level, as a racing
@@ -1141,6 +1210,7 @@ describe("retention", () => {
   test("an administrator's published request is refused and the owner's is accepted (MUTATION: remove the owner-only check)", async () => {
     const env = envOf();
     const { row } = await stored();
+    await relocated(row.key);
     expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
 
     const refused = await retention(row.key, "admin", "published");
@@ -1168,19 +1238,20 @@ describe("retention", () => {
   test("a published row past any date is untouched by every sync (MUTATION: remove the published guard from the expiry)", async () => {
     const env = envOf();
     const { row } = await stored();
-    await retention(row.key, "admin", "catalog");
-    await retention(row.key, "owner", "published");
+    const moved = await relocated(row.key);
+    expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
+    expect((await retention(row.key, "owner", "published")).status).toBe(200);
     // The code never gives a published row a date, but a database can: the guard is what holds.
     await sql(
       env,
       "UPDATE compute_derivatives SET expires_at = datetime('now', '-10 years'), stored_at = datetime('now', '-11 years') WHERE key = ?1",
       row.key,
     );
-    const before = await keysUnder(row.key);
+    const before = await publicKeysUnder(moved);
     const result = await syncAll(env);
     expect(result).toMatchObject({ expired: 0, deleted: 0 });
     expect(await one(env)).toMatchObject({ state: "stored", retention: "published" });
-    expect(await keysUnder(row.key)).toEqual(before);
+    expect(await publicKeysUnder(moved)).toEqual(before);
     expect(before).toHaveLength(6);
   });
 
@@ -1194,10 +1265,12 @@ describe("retention", () => {
     await syncAll(env);
     const rowB = await one(env, `stamp_id = ${b.stampId}`);
     const rowC = await one(env, `stamp_id = ${c.stampId}`);
-    // A stays canary, B is catalog, C is published.
-    await retention(rowB.key, "admin", "catalog");
-    await retention(rowC.key, "admin", "catalog");
-    await retention(rowC.key, "owner", "published");
+    // A stays canary under d/{key}/; B is catalog and C published, each relocated first (card D3).
+    const movedB = await relocated(rowB.key);
+    const movedC = await relocated(rowC.key);
+    expect((await retention(rowB.key, "admin", "catalog")).status).toBe(200);
+    expect((await retention(rowC.key, "admin", "catalog")).status).toBe(200);
+    expect((await retention(rowC.key, "owner", "published")).status).toBe(200);
     // The earlier catalog row B was superseded by C's promotion; it is catalog still.
     const result = await deleteDatasetCascade(
       env.DB,
@@ -1229,8 +1302,8 @@ describe("retention", () => {
     const sync = await syncAll(env);
     expect(sync).toMatchObject({ expired: 2 });
     expect(await keysUnder(a.row.key)).toEqual([]);
-    expect(await keysUnder(rowB.key)).toEqual([]);
-    expect(await keysUnder(rowC.key)).toHaveLength(6);
+    expect(await publicKeysUnder(movedB)).toEqual([]);
+    expect(await publicKeysUnder(movedC)).toHaveLength(6);
     expect((await one(env, `key = '${rowC.key}'`)).state).toBe("stored");
   });
 
@@ -2037,11 +2110,12 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
     const env = envOf();
     const whole = await zarrJob({ stores: IN_SCOPE, rows: rowsOf(IN_SCOPE), unreadRows: [] });
     await syncAll(env);
-    const wholeRow = await one(env);
+    const wholeRow = await relocated((await one(env)).key);
     expect((await retention(wholeRow.key, "admin", "catalog")).status).toBe(200);
     await partial({ id: whole.id, rerun: true });
     await syncAll(env);
-    const partialRow = (await all(env)).find((r) => r.key !== wholeRow.key) as Der;
+    const partialKey = ((await all(env)).find((r) => r.key !== wholeRow.key) as Der).key;
+    const partialRow = await relocated(partialKey);
     expect(partialRow.unread_stores).toBe(1);
 
     const refused = await retention(partialRow.key, "admin", "catalog");
@@ -2073,10 +2147,12 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
     const env = envOf();
     const whole = await zarrJob({ stores: IN_SCOPE, rows: rowsOf(IN_SCOPE), unreadRows: [] });
     await syncAll(env);
-    const wholeRow = await one(env);
+    const wholeRow = await relocated((await one(env)).key);
     await partial({ id: whole.id, rerun: true });
     await syncAll(env);
-    const partialRow = (await all(env)).find((r) => r.key !== wholeRow.key) as Der;
+    const partialRow = await relocated(
+      ((await all(env)).find((r) => r.key !== wholeRow.key) as Der).key,
+    );
     // Meanwhile (after a pre-read that found no whole catalog row), the whole row is promoted.
     await sql(env, PROMOTE_CATALOG_SQL, wholeRow.key);
     const batch = (guard: boolean) => [
@@ -2106,7 +2182,7 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
     const env = envOf();
     await partial();
     await syncAll(env);
-    const row = await one(env);
+    const row = await relocated((await one(env)).key);
     expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
   });
 
@@ -2485,7 +2561,8 @@ describe("a derivative that is going is never kept by a promotion", () => {
     const env = envOf();
     const a = await storedOne();
     const b = await storedOne();
-    // B is a catalog row, A a canary; the dataset of A is deleted, which dates A to now.
+    // B is a catalog row (relocated first, card D3), A a canary; the dataset of A is deleted, which dates A to now.
+    const movedB = await relocated(b.row.key);
     expect((await retention(b.row.key, "admin", "catalog")).status).toBe(200);
     await deleteDatasetCascade(env.DB, { ...env, ENVIRONMENT: "production" }, a.made.id, {
       skipS3: true,
@@ -2504,6 +2581,7 @@ describe("a derivative that is going is never kept by a promotion", () => {
     expect(await syncAll(env)).toMatchObject({ expired: 2 });
     expect(await keysUnder(a.row.key)).toEqual([]);
     expect(await keysUnder(b.row.key)).toEqual([]);
+    expect(await publicKeysUnder(movedB)).toEqual([]);
   });
 
   test("a dataset row that is gone alone is enough to refuse a promotion", async () => {
@@ -2536,8 +2614,10 @@ describe("a derivative that is going is never kept by a promotion", () => {
     const b = await zarrJob({ id: a.made.id });
     await syncAll(env);
     const rowB = await one(env, `stamp_id = ${b.stampId}`);
-    await retention(a.row.key, "admin", "catalog");
-    await retention(rowB.key, "admin", "catalog");
+    await relocated(a.row.key);
+    await relocated(rowB.key);
+    expect((await retention(a.row.key, "admin", "catalog")).status).toBe(200);
+    expect((await retention(rowB.key, "admin", "catalog")).status).toBe(200);
     // A is superseded by B and has 30 days left: the owner may still publish it.
     expect((await one(env, `key = '${a.row.key}'`)).expires_at).not.toBeNull();
     await sql(
@@ -2882,9 +2962,9 @@ describe("the database holds what the code cannot undo", () => {
     const env = envOf();
     await zarrJob();
     await syncAll(env);
-    const row = await one(env);
-    await retention(row.key, "admin", "catalog");
-    await retention(row.key, "owner", "published");
+    const row = await relocated((await one(env)).key);
+    expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
+    expect((await retention(row.key, "owner", "published")).status).toBe(200);
     const message = async (statement: string): Promise<string> => {
       try {
         await sql(env, statement, row.key);
@@ -2914,7 +2994,7 @@ describe("the database holds what the code cannot undo", () => {
       ),
     ).toBe("");
     expect(await one(env)).toMatchObject({ retention: "published", state: "stored", doi: null });
-    expect(await keysUnder(row.key)).toHaveLength(6);
+    expect(await publicKeysUnder(row)).toHaveLength(6);
   });
 
   test("a row that is not published can still be deleted by an owner's SQL (the guard is for what cannot be undone)", async () => {
@@ -3115,7 +3195,7 @@ describe("a dataset that is no longer eligible after its job finished", () => {
     const env = envOf();
     const made = await zarrJob();
     await syncAll(env);
-    const row = await one(env);
+    const row = await relocated((await one(env)).key);
     await unpublish(made.id);
     expect((await retention(row.key, "admin", "catalog")).status).toBe(409);
     expect(await one(env)).toMatchObject({ retention: "canary" });
@@ -4156,7 +4236,7 @@ describe("a key whose canary row failed or expired is stored again by a later ru
     const env = envOf();
     const first = await zarrJob();
     await syncAll(env);
-    const row = await one(env);
+    const row = await relocated((await one(env)).key);
     expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
     await sql(
       env,
@@ -4267,8 +4347,12 @@ describe("a key whose canary row failed or expired is stored again by a later ru
 // --- ADR 0148: the parent a derivative names -----------------------------------------------------------------------------
 
 describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
-  /** Stored rows whose stamps name each one's predecessor as its parent: [grandparent, parent, child]. */
-  async function chain(length: number): Promise<Der[]> {
+  /**
+   * Stored rows whose stamps name each one's predecessor as its parent: [grandparent, parent, child]. Each is
+   * relocated into its folder (card D3), as a row must be before it is promoted, unless `legacy` keeps them all
+   * under `d/{key}/`.
+   */
+  async function chain(length: number, legacy = false): Promise<Der[]> {
     const env = envOf();
     const rows: Der[] = [];
     for (let i = 0; i < length; i++) {
@@ -4282,7 +4366,8 @@ describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
         );
       }
       await syncAll(env);
-      rows.push(await one(env, `stamp_id = ${made.stampId}`));
+      const row = await one(env, `stamp_id = ${made.stampId}`);
+      rows.push(legacy ? row : await relocated(row.key));
     }
     return rows;
   }
@@ -4531,7 +4616,7 @@ describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
     await newerVersion(f1.dataset_id, "1.1.0");
     const f2Made = await zarrJob({ id: f1.dataset_id });
     await syncAll(env);
-    const f2 = await one(env, `stamp_id = ${f2Made.stampId}`);
+    const f2 = await relocated((await one(env, `stamp_id = ${f2Made.stampId}`)).key);
     // A newer child of C1's dataset, made from F2.
     await newerVersion(c1.dataset_id, "1.1.0");
     const c2Made = await zarrJob({ id: c1.dataset_id });
@@ -4542,7 +4627,7 @@ describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
       c2Made.stampId,
     );
     await syncAll(env);
-    const c2 = await one(env, `stamp_id = ${c2Made.stampId}`);
+    const c2 = await relocated((await one(env, `stamp_id = ${c2Made.stampId}`)).key);
     expect(c2.parent_key).toBe(f2.key);
     // Promoting C2 raises F2, supersedes C1, and only then F1, which no kept row names any more.
     const r = await retention(c2.key, "admin", "catalog");
@@ -4564,13 +4649,57 @@ describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
     await newerVersion(f1.dataset_id, "1.1.0");
     const f2Made = await zarrJob({ id: f1.dataset_id });
     await syncAll(env);
-    const f2 = await one(env, `stamp_id = ${f2Made.stampId}`);
+    const f2 = await relocated((await one(env, `stamp_id = ${f2Made.stampId}`)).key);
     expect((await retention(f2.key, "admin", "catalog")).status).toBe(200);
     expect(await rowOf(f1.key)).toMatchObject({
       retention: "catalog",
       superseded_at: null,
       expires_at: null,
     });
+  });
+
+  test("a row under d/{key}/ is never promoted: refused legacy_location, and every promotion statement carries the condition (card D3; MUTATION: drop the guard or its SQL term)", async () => {
+    const env = envOf();
+    const [only] = (await chain(1, true)) as [Der];
+    expect(only.location).toBe(`d/${only.key}/`);
+    const refused = await retention(only.key, "admin", "catalog");
+    expect(refused).toMatchObject({ status: 409, body: { code: "legacy_location" } });
+    expect(await rowOf(only.key)).toMatchObject({
+      retention: "canary",
+      location: `d/${only.key}/`,
+    });
+    // The statements alone refuse it too, whatever a caller read before: the row is not changed.
+    await sql(env, PROMOTE_CATALOG_SQL, only.key);
+    expect((await rowOf(only.key)).retention).toBe("canary");
+    await sql(env, "UPDATE compute_derivatives SET retention = 'catalog' WHERE key = ?1", only.key);
+    await sql(env, PROMOTE_PUBLISHED_SQL, only.key);
+    expect((await rowOf(only.key)).retention).toBe("catalog");
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'compute.derivative.promoted'",
+      ).first<{ n: number }>(),
+    ).toEqual({ n: 0 });
+    // Relocated, the same row is raised.
+    await relocated(only.key);
+    expect((await retention(only.key, "owner", "published")).status).toBe(200);
+  });
+
+  test("a parent still under d/{key}/ refuses its relocated child with parent_legacy_location, and nothing is raised (MUTATION: drop the ancestor's check)", async () => {
+    const [parent, child] = (await chain(2, true)) as [Der, Der];
+    await relocated(child.key);
+    const r = await retention(child.key, "admin", "catalog");
+    expect(r).toMatchObject({
+      status: 409,
+      body: {
+        code: "parent_not_promotable",
+        reason: "parent_legacy_location",
+        parent_key: parent.key,
+      },
+    });
+    expect((await rowOf(child.key)).retention).toBe("canary");
+    expect((await rowOf(parent.key)).retention).toBe("canary");
+    await relocated(parent.key);
+    expect((await retention(child.key, "admin", "catalog")).body.parents).toEqual([parent.key]);
   });
 
   test("a row with no parent is promoted as before, naming none", async () => {

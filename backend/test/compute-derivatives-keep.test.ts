@@ -333,16 +333,42 @@ async function storeIn(env: Bindings, stampId: number): Promise<Der> {
   return row;
 }
 
+/**
+ * A promotion through the real route. Since card D3 a row whose files are under `d/{key}/` is never promoted
+ * (`legacy_location`); the rows here are such rows, as production holds them, and what these cases pin is their
+ * dates, not where their files are. So every row still under `d/{key}/` is given its folder's layout (`location`
+ * NULL, with SQL the table accepts) for the promotion and its legacy location back after it: a catalog row under
+ * `d/{key}/`, as one promoted before the guard is, and its objects stay where the copy put them.
+ */
 async function promote(key: string, who: ComputeWho, klass: string, env: Bindings) {
-  const res = await handle(
-    new Request(`http://api.test/admin/compute/derivatives/${key}/retention`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${COMPUTE_KEYS[who]}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ class: klass }),
-    }),
-    env,
-  );
-  return res.status;
+  const legacy = (
+    await env.DB.prepare("SELECT key FROM compute_derivatives WHERE location IS NOT NULL").all<{
+      key: string;
+    }>()
+  ).results.map((r) => r.key);
+  await sql(env, "UPDATE compute_derivatives SET location = NULL WHERE location IS NOT NULL");
+  try {
+    const res = await handle(
+      new Request(`http://api.test/admin/compute/derivatives/${key}/retention`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${COMPUTE_KEYS[who]}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ class: klass }),
+      }),
+      env,
+    );
+    return res.status;
+  } finally {
+    for (const k of legacy) {
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET location = 'd/' || key || '/' WHERE key = ?1",
+        k,
+      );
+    }
+  }
 }
 
 /** The owner's takedown, through the real route: its status and its answer. */
