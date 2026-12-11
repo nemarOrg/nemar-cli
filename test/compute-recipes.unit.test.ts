@@ -53,6 +53,14 @@ import {
   stampInputFields,
 } from "../shared/compute-recipes";
 import {
+  SIGNAL_FILE_SUFFIX,
+  SIGNAL_SAMPLE_BYTES,
+  isSignalFile,
+  jobByteBound,
+  recipeSignalBytes,
+  signalStoreBytes,
+} from "../shared/compute-recipes";
+import {
   COMPUTE_MAX_OUTPUT_FILES,
   JobSpecSchema,
   LAUNCHER_OUTPUTS_DIR,
@@ -1162,6 +1170,62 @@ describe("a retired recipe version keeps its checkpoint map (nemar-cli #2864)", 
       expect([name, b4]).not.toEqual([name, null]);
       // b4 declared the map the current version declares.
       expect(b4).toEqual(recipe.checkpoints);
+    }
+  });
+});
+
+describe("derivative signals (ADR 0176; card SIG1c)", () => {
+  const GIB = 1024 ** 3;
+  /** Three stores of 64 channels whose `int16` level 0 sums to exactly 30 GiB: 3 * 64 * 83,886,080 * 2 bytes. */
+  const THIRTY_GIB = Array.from({ length: 3 }, () => ({ channels: 64, samples: 83_886_080 }));
+
+  test("a signal is a .bzx, one int16 sample is 2 bytes", () => {
+    expect([SIGNAL_FILE_SUFFIX, SIGNAL_SAMPLE_BYTES]).toEqual([".bzx", 2]);
+    expect(isSignalFile("product/sub-01/eeg/sub-01_task-rest_desc-nemarfloor_eeg.bzx")).toBe(true);
+    for (const other of ["product/sub-01_qc.json", "product/a.bzx.json", "product/a.BZX"]) {
+      expect([other, isSignalFile(other)]).toEqual([other, false]);
+    }
+  });
+
+  test("the EEG stores' int16 level-0 bytes are the sum of channels * samples * 2 (MUTATION: drop the 2; size by the largest store)", () => {
+    expect(signalStoreBytes(THIRTY_GIB)).toBe(30 * GIB);
+    expect(
+      signalStoreBytes([
+        { channels: 32, samples: 1000 },
+        { channels: 2, samples: 10 },
+      ]),
+    ).toBe(64_040);
+    expect(signalStoreBytes([])).toBe(0);
+  });
+
+  test("a store whose size is unknown, no list, or a sum past a safe integer bounds nothing (MUTATION: sum the known stores)", () => {
+    expect(signalStoreBytes([{ channels: 64, samples: 100 }, null])).toBeNull();
+    expect(signalStoreBytes(null)).toBeNull();
+    expect(signalStoreBytes(undefined)).toBeNull();
+    expect(signalStoreBytes([{ channels: 2 ** 26, samples: 2 ** 27 }])).toBeNull();
+  });
+
+  test("only a recipe that writes signals, on the Zarr input, adds them (MUTATION: any input; any recipe)", () => {
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    expect(recipeSignalBytes({ signals: true }, "zarr", THIRTY_GIB)).toBe(30 * GIB);
+    expect(recipeSignalBytes({ signals: true }, "bids", THIRTY_GIB)).toBeNull();
+    expect(recipeSignalBytes({}, "zarr", THIRTY_GIB)).toBeNull();
+    expect(recipeSignalBytes({ signals: true }, "zarr", [null])).toBeNull();
+    // The backend's test seam stands for the entry's own flag.
+    expect(recipeSignalBytes(floor, "zarr", THIRTY_GIB, true)).toBe(30 * GIB);
+  });
+
+  test("a job's bound is the policy's maxJobBytes plus its signal bytes: 20 GiB and 30 GiB are 50 GiB (MUTATION: the larger of the two)", () => {
+    expect(jobByteBound(20 * GIB, 30 * GIB)).toBe(50 * GIB);
+    expect(jobByteBound(20 * GIB, null)).toBe(20 * GIB);
+    expect(jobByteBound(20 * GIB, 0)).toBe(20 * GIB);
+  });
+
+  test("no 1.0.0-b5 entry declares signals, and nemar-ica never does (ADR 0176 decisions 1 and 2; B6 declares the floor's)", () => {
+    for (const recipe of COMPUTE_RECIPES) {
+      if (recipe.version === "1.0.0-b5" || recipe.name === "nemar-ica") {
+        expect([recipe.name, recipe.signals === true]).toEqual([recipe.name, false]);
+      }
     }
   });
 });
