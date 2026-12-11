@@ -2788,22 +2788,23 @@ Examples:
     const totalCount = response.total_count ?? response.count;
 
     if (options.json) {
-      console.log(
-        JSON.stringify(
-          {
-            datasets,
-            total_count: totalCount,
-            limit,
-            offset,
-            fallback: response.fallback,
-            warning: response.warning,
-            excluded_unknown: response.excluded_unknown,
-            excluded_unknown_by_facet: response.excluded_unknown_by_facet,
-          },
-          null,
-          2,
-        ),
-      );
+      const payload = `${JSON.stringify(
+        {
+          datasets,
+          total_count: totalCount,
+          limit,
+          offset,
+          fallback: response.fallback,
+          warning: response.warning,
+          excluded_unknown: response.excluded_unknown,
+          excluded_unknown_by_facet: response.excluded_unknown_by_facet,
+        },
+        null,
+        2,
+      )}\n`;
+      if (!process.stdout.write(payload)) {
+        await new Promise<void>((resolve) => process.stdout.once("drain", resolve));
+      }
       // Epic #1144 phase 5b (#1149), D3: fire-and-forget, after output is
       // rendered, never awaited -- this list call just proved the API is
       // reachable, so refreshing the completion cache costs one extra
