@@ -2103,7 +2103,7 @@ export function isPaperRecord(resourceTypeGeneral: string | null, type: string |
  * ({@link resolveOsf}), never from DataCite's rights alone.
  */
 export function isOsfProject(doi: string, resourceType: unknown): boolean {
-  return resourceType === "Project" && OSF_DOI.test(doi);
+  return (resourceType === "Project" || resourceType === "ProjectComponent") && OSF_DOI.test(doi);
 }
 
 /** A figshare collection DOI (`10.6084/m9.figshare.c.6979581.v1`) and its collection id. */
