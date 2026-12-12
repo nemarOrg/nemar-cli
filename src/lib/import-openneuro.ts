@@ -2693,8 +2693,9 @@ export async function finalizeImport(
     process.exit(1);
   }
   // Step 10: Request publication (ADR 0156). Finalize never approves a mirror: the server
-  // publishes it when its data is verified (reported below), BIDS validation is green and the
-  // identifier screen is clear or acknowledged.
+  // publishes it when its data is verified (reported below) and the identifier screen is clear or
+  // acknowledged. A mirror skips NEMAR's own BIDS validation (ADR 0179): its result never holds
+  // the request.
   //
   // Idempotency (#985, epic #967 recover): finalize also runs as the last
   // leg of the recover workflow, which re-runs prepare -> copy -> finalize
