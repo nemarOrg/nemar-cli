@@ -1,9 +1,10 @@
 # ADR 0179: An OpenNeuro mirror skips NEMAR's BIDS validation
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-11
+**Accepted:** 2026-12-11
 **Owner:** Seyed Yahya Shirazi
-**Supersedes:** ADR 0156 in part (the release sweep's CI re-check, and `ci_check` applied to a mirror's approval)
+**Supersedes:** ADR 0156 in part (the release sweep's CI re-check, and `ci_check` applied to a mirror's approval); refines #431's finalize wait for mirrors
 
 Epic #2713.
 Supersedes the part of ADR 0156 in which the release sweep "re-checks a mirror request blocked while BIDS validation was pending (green releases it to the screen, red holds it as `bids_validation_failed`)", and its consequence "`--trust-upstream`'s skipped CI check no longer reaches an approval: the executor's run applies `ci_check` as any approval does".
@@ -28,6 +29,9 @@ NEMAR's own validation result (failed, pending, in progress, never run) and a re
   So the requests already blocked heal on the first tick after the deploy, with no manual step.
 - The approval's `ci_check` completes for a mirror without reading the run or deploying a workflow.
   It is the rule, not an administrator's skip: no `publication_ci_check_skipped` row is written.
+- Finalize does not wait on or poll a mirror's validation run (`finalizeWaitsForBidsValidation`, `decideFinalizeCiGate` in `src/lib/import-openneuro.ts`), and no poll outcome aborts a mirror import, with or without `--trust-upstream`.
+  It still aborts when the CI workflows could not be deployed: they carry the enrichment and archive generation too, and a deploy fault is not a validation result.
+  Any other import id keeps the bounded wait and the `--trust-upstream` matrix of #431.
 
 Unchanged: the identifier screen, the import job's data check (ADR 0156, ADR 0164), the submission gate an anonymous request meets, and every other gate.
 Depositor (`nm`) datasets and exemplars are gated on BIDS validation as before.
@@ -38,7 +42,8 @@ Depositor (`nm`) datasets and exemplars are gated on BIDS validation as before.
 - A mirror whose snapshot NEMAR's validator would reject is published all the same; the validator's version differing from OpenNeuro's is no longer a cause a person must clear.
 - `bids-pending` and `bids-failed` stay in the held-cause vocabulary: a mirror carries one only until the next release-sweep tick.
 - The release sweep's tally loses `failed` (`ciFailed` in its log line); a mirror is never re-blocked.
-- Not changed here: finalize's bounded wait for a validation run to register (`decideSkipCiCheck` in `src/lib/import-openneuro.ts`) still aborts an import whose polls all fail, before the request; and an upstream re-pull's pull request keeps its BIDS hold (ADR 0111), since it is not a publication request.
+- A mirror's finalize no longer spends up to 120 seconds waiting for a validation run to register; `decideSkipCiCheck` is renamed `decideFinalizeCiGate` and loses its unread `skipCiCheck` field.
+- Not changed here: an upstream re-pull's pull request keeps its BIDS hold (ADR 0111), since it is not a publication request; that area is the owner's.
 
 ## Alternatives considered
 
@@ -48,6 +53,6 @@ Depositor (`nm`) datasets and exemplars are gated on BIDS validation as before.
 
 ## Receipts
 
-- `backend/src/services/mirror-bids-validation.ts`, `backend/src/routes/datasets/publication.ts`, `backend/src/services/publication-sweep.ts`, `backend/src/services/import-release.ts` (`releaseBidsBlockedMirrors`), `backend/src/services/publication-orchestrator.ts` (`stepCiCheck`).
-- Tests: `backend/test/publish-request-ci-pending.test.ts`, `backend/test/import-release.test.ts`, `backend/test/import-auto-ack.test.ts`.
+- `backend/src/services/mirror-bids-validation.ts`, `backend/src/routes/datasets/publication.ts`, `backend/src/services/publication-sweep.ts`, `backend/src/services/import-release.ts` (`releaseBidsBlockedMirrors`), `backend/src/services/publication-orchestrator.ts` (`stepCiCheck`), `src/lib/import-openneuro.ts` (`decideFinalizeCiGate`).
+- Tests: `backend/test/publish-request-ci-pending.test.ts`, `backend/test/import-release.test.ts`, `backend/test/import-auto-ack.test.ts`, `test/import-openneuro.test.ts`, `test/import-finalize-release.test.ts`.
 - ADR 0156 (superseded in part), ADR 0164 (what a mirror is), ADR 0157 (held causes).
