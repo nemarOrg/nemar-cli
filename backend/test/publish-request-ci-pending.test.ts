@@ -889,6 +889,22 @@ describe("the bodies the CLI tests are answered with are the route's", () => {
     expect(body.identifier_screen).toEqual(statusBody().identifier_screen);
   });
 
+  test("publish status auto-advances blocked -> requested once BIDS validation passes (#2947)", async () => {
+    runs = "none";
+    await requestPublication();
+    runs = "success";
+    const res = await app.request(
+      `/datasets/${DATASET}/publish/status`,
+      { headers: { Authorization: `Bearer ${OWNER_KEY}` } },
+      env(),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.status).toBe("requested");
+    expect(body.block_reason ?? null).toBeNull();
+    expect(row().status).toBe("requested");
+  });
+
   test("a request that is already open: error, status and message", async () => {
     runs = "success";
     await withFakeResend(async () => {
