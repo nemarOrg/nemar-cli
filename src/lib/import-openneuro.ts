@@ -24,7 +24,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
 import ora from "ora";
-import type { ContentRecoveryReport, MissingKeySet } from "../../shared/content-recovery-report.js";
+import {
+  type ContentRecoveryReport,
+  type MissingKeySet,
+  isOpenNeuroMirrorId,
+} from "../../shared/content-recovery-report.js";
 import {
   isOpenNeuroTag,
   normalizeUpstreamTag,
@@ -138,11 +142,12 @@ interface ImportOptions {
   workDir?: string;
   skipData?: boolean;
   /**
-   * If the bounded workflow-run poll times out without seeing a registered
-   * BIDS validation run, fall back to skip_ci_check=true at publication time.
-   * Off by default: missing validation should fail the import. The OpenNeuro
+   * For an id that is not an OpenNeuro mirror: if the bounded workflow-run poll
+   * times out without seeing a registered BIDS validation run, go on to the
+   * publication request instead of aborting. Off by default. The OpenNeuro
    * onboarding workflow opts in because OpenNeuro pre-validates BIDS upstream
-   * (see nemarOrg/nemar-cli#431).
+   * (see nemarOrg/nemar-cli#431). An `on` mirror is never polled, so the flag
+   * changes nothing for it (ADR 0179).
    */
   trustUpstream?: boolean;
   /**
@@ -185,16 +190,16 @@ export const FINALIZE_ENRICHMENT_TIMEOUT_MS = 5 * 60_000;
 /**
  * Outcome of `waitForBidsValidationRun`. Distinguishes three states an
  * operator (and the `--trust-upstream` fallback) must reason about:
- *   - found: a workflow_run registered before the deadline. ci_check at
- *     approval time will evaluate it normally; skipCiCheck must be false.
+ *   - found: a workflow_run registered before the deadline.
  *   - timeout: every poll succeeded but no run ever registered. This is
  *     the case `--trust-upstream` is designed to bypass — the deployed
  *     workflow files never produced a run within the budget, likely a
  *     webhook-delivery edge case on a freshly populated repo.
  *   - error: every poll attempt threw (auth, 5xx, network). We never
  *     actually checked validation state, so `--trust-upstream` must NOT
- *     silently approve under this condition — that would reintroduce the
+ *     silently go on under this condition — that would reintroduce the
  *     trust-assumption pathology #431 is meant to remove.
+ * An OpenNeuro mirror (`on` id) is never polled (ADR 0179).
  */
 export type PollOutcome =
   | { kind: "found" }
@@ -245,47 +250,64 @@ export async function waitForBidsValidationRun(
 }
 
 /**
- * Pure decision over the (CI deployed, poll outcome, --trust-upstream)
- * matrix. Centralised so it is unit-testable and so the rules stay legible
- * after this function has been re-read in the next post-mortem.
- *
- * Hard rule: if `addCi()` failed we never proceed to publication, regardless
- * of `--trust-upstream`. The flag bypasses validation lookup, not the
- * presence of validation, enrichment, and archive workflows themselves
- * (reviewer note for nemarOrg/nemar-cli#451).
- *
- * Hard rule: if every poll attempt threw we treat the bounded wait as a hard
- * error even under `--trust-upstream` — we never actually observed validation
- * state, which is the same trust hole #431 was meant to close.
+ * Does finalize wait on this import's BIDS validation run? Never for an OpenNeuro mirror (an `on`
+ * id): a mirror skips NEMAR's own BIDS validation (ADR 0179), because OpenNeuro validated the
+ * snapshot upstream, so its run is neither polled nor a reason to abort. Any other id keeps the
+ * bounded wait and the `--trust-upstream` matrix of #431.
  */
-export function decideSkipCiCheck(args: {
+export function finalizeWaitsForBidsValidation(nemarId: string): boolean {
+  return !isOpenNeuroMirrorId(nemarId);
+}
+
+/**
+ * Pure decision over the (dataset, CI deployed, poll outcome, --trust-upstream)
+ * matrix: does finalize abort before requesting publication? Centralised so it
+ * is unit-testable and so the rules stay legible after this function has been
+ * re-read in the next post-mortem.
+ *
+ * Hard rule: if `addCi()` failed we never proceed to publication, mirror or
+ * not, regardless of `--trust-upstream` (reviewer note for
+ * nemarOrg/nemar-cli#451). The repository needs the three shims
+ * `deployWorkflows` writes whatever their validation result: once published,
+ * its branch ruleset requires the `Run BIDS Validation` and `version-check`
+ * checks that `bids-validation.yml` and `version-check.yml` dispatch, and
+ * every change goes through a pull request (ADR 0001), so without them no
+ * pull request can merge; an upstream re-pull's merge (ADR 0111) reads the
+ * same two checks; and `pr-merge.yml` dispatches the release on a merge. For
+ * a mirror, the request route and the approval's `ci_check` no longer deploy
+ * missing workflows (ADR 0179), so this is the one deploy whose failure stops
+ * a mirror.
+ *
+ * An OpenNeuro mirror goes on whatever its validation run did or did not do
+ * (ADR 0179); its poll is never made, and one passed in is ignored.
+ *
+ * For any other id: if every poll attempt threw we treat the bounded wait as a
+ * hard error even under `--trust-upstream` — we never actually observed
+ * validation state, which is the same trust hole #431 was meant to close.
+ */
+export function decideFinalizeCiGate(args: {
+  nemarId: string;
   ciDeployed: boolean;
   poll: PollOutcome | null;
   trustUpstream: boolean;
-}): { skipCiCheck: boolean; abortReason?: string } {
+}): { abortReason?: string } {
   if (!args.ciDeployed) {
     return {
-      skipCiCheck: false,
       abortReason:
-        "CI workflows did not deploy. Aborting before approval: --trust-upstream bypasses validation lookup, not workflow deployment. Re-run after fixing the deploy failure, or run `nemar admin dataset ci add <id>` manually before approving.",
+        "CI workflows did not deploy. Aborting before the publication request: --trust-upstream bypasses validation lookup, not workflow deployment. Re-run after fixing the deploy failure, or run `nemar admin dataset ci add <id>` manually before requesting publication.",
     };
   }
+  if (!finalizeWaitsForBidsValidation(args.nemarId)) return {};
   const poll = args.poll;
-  if (poll === null || poll.kind === "found") {
-    return { skipCiCheck: false };
-  }
+  if (poll === null || poll.kind === "found") return {};
   if (poll.kind === "error") {
     const msg = poll.lastError instanceof Error ? poll.lastError.message : String(poll.lastError);
     return {
-      skipCiCheck: false,
       abortReason: `Every BIDS validation poll attempt failed (last error: ${msg}). Refusing to bypass under --trust-upstream because validation state was never actually observed. Investigate API/auth health and re-run.`,
     };
   }
-  if (args.trustUpstream) {
-    return { skipCiCheck: true };
-  }
+  if (args.trustUpstream) return {};
   return {
-    skipCiCheck: false,
     abortReason:
       "BIDS validation run did not register within the bounded poll window. Re-run with --trust-upstream to bypass (OpenNeuro datasets are pre-validated upstream), or investigate why the deployed CI did not trigger.",
   };
@@ -2642,16 +2664,14 @@ export async function finalizeImport(
   }
 
   // Step 8: Deploy CI workflows now that remote main exists.
-  // addCi failure is fatal: --trust-upstream bypasses validation lookup,
-  // not the deployment of validation/enrichment/archive workflows. Missing
-  // workflows mean no future safety net (reviewer note for #451).
+  // addCi failure is fatal (reviewer note for #451): the repository needs the
+  // BIDS validation, version check and pull-request merge shims whatever their
+  // validation result; see decideFinalizeCiGate for why.
   let ciDeployedSuccessfully = false;
   const ciSpinner = ora("Deploying CI workflows...").start();
   try {
     await addCi(nemarId);
-    ciSpinner.succeed(
-      "CI workflows deployed (BIDS validation, LLM enrichment, archive generation)",
-    );
+    ciSpinner.succeed("CI workflows deployed (BIDS validation, version check, pull-request merge)");
     ciDeployedSuccessfully = true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2664,11 +2684,12 @@ export async function finalizeImport(
   }
 
   // Step 9: Bounded wait for the BIDS validation workflow run to register
-  // (replaces unconditional skip_ci_check=true; see #431). Only run when CI
-  // actually deployed; the decision matrix is centralised in decideSkipCiCheck
-  // so the post-mortem reading is legible.
+  // (#431), for an id that is not an OpenNeuro mirror. A mirror skips NEMAR's
+  // own BIDS validation (ADR 0179): its run is not polled and never aborts the
+  // import. Only run when CI actually deployed; the decision matrix is
+  // centralised in decideFinalizeCiGate so the post-mortem reading is legible.
   let poll: PollOutcome | null = null;
-  if (ciDeployedSuccessfully) {
+  if (ciDeployedSuccessfully && finalizeWaitsForBidsValidation(nemarId)) {
     const waitSpinner = ora("Waiting for BIDS validation run to register...").start();
     poll = await waitForBidsValidationRun(nemarId, waitSpinner);
     if (poll.kind === "found") {
@@ -2682,8 +2703,15 @@ export async function finalizeImport(
       const msg = poll.lastError instanceof Error ? poll.lastError.message : String(poll.lastError);
       waitSpinner.fail(`All BIDS validation polls failed (last error: ${msg})`);
     }
+  } else if (ciDeployedSuccessfully) {
+    console.log(
+      chalk.dim(
+        "  OpenNeuro mirror: BIDS validation is not waited on (validated upstream, ADR 0179)",
+      ),
+    );
   }
-  const decision = decideSkipCiCheck({
+  const decision = decideFinalizeCiGate({
+    nemarId,
     ciDeployed: ciDeployedSuccessfully,
     poll,
     trustUpstream: options.trustUpstream ?? false,
@@ -2693,8 +2721,9 @@ export async function finalizeImport(
     process.exit(1);
   }
   // Step 10: Request publication (ADR 0156). Finalize never approves a mirror: the server
-  // publishes it when its data is verified (reported below), BIDS validation is green and the
-  // identifier screen is clear or acknowledged.
+  // publishes it when its data is verified (reported below) and the identifier screen is clear or
+  // acknowledged. A mirror skips NEMAR's own BIDS validation (ADR 0179): its result never holds
+  // the request.
   //
   // Idempotency (#985, epic #967 recover): finalize also runs as the last
   // leg of the recover workflow, which re-runs prepare -> copy -> finalize
