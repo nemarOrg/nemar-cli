@@ -1070,7 +1070,7 @@ const workerHandlers = recordHandlerFailures({
     // ADR 0156: held OpenNeuro mirror imports, on their own invocation (production's
     // "15,45 * * * *", HELD_IMPORT_SWEEP_CRON), off the auto-import tick so the sweep's releases
     // (up to RELEASE_SWEEP_LIMIT, each with an automatic acknowledgment's reads), BIDS releases
-    // (CI_RECHECK_LIMIT) and re-dispatches (REDISPATCH_SWEEP_LIMIT) do not share the tick's
+    // (BIDS_RELEASE_LIMIT) and re-dispatches (REDISPATCH_SWEEP_LIMIT) do not share the tick's
     // subrequest and D1 allowances. It releases a mirror request blocked on BIDS validation (a
     // mirror skips it, ADR 0179), publishes held imports whose gates are now clear through the approve-dispatch path,
     // and re-dispatches a server run whose lease lapsed on an error. It returns here, before the
@@ -1083,9 +1083,9 @@ const workerHandlers = recordHandlerFailures({
         ctx.waitUntil(
           beat("import-release-sweep", () => sweepHeldImports(env))
             .then((r) => {
-              const line = `[import-release-sweep] ciChecked=${r.ci.checked} ciUnblocked=${r.ci.unblocked} tried=${r.tried} released=${r.released} redispatched=${r.redispatched} errors=${r.errors + r.ci.errors}`;
-              if (r.errors + r.ci.errors > 0) console.error(line);
-              else if (r.released + r.redispatched + r.ci.unblocked > 0) {
+              const line = `[import-release-sweep] bidsChecked=${r.bids.checked} bidsReleased=${r.bids.unblocked} tried=${r.tried} released=${r.released} redispatched=${r.redispatched} errors=${r.errors + r.bids.errors}`;
+              if (r.errors + r.bids.errors > 0) console.error(line);
+              else if (r.released + r.redispatched + r.bids.unblocked > 0) {
                 console.log(line);
               }
             })

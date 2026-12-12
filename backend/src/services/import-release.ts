@@ -111,7 +111,7 @@ export const AUTO_ACK_RETRY_HOURS = 6;
 /** Lapsed, errored server runs the sweep re-dispatches, at most. */
 export const REDISPATCH_SWEEP_LIMIT = 10;
 /** Mirror requests blocked on BIDS validation the sweep releases, at most (ADR 0179). */
-export const CI_RECHECK_LIMIT = 20;
+export const BIDS_RELEASE_LIMIT = 20;
 /** GitHub's comparison lists at most this many files: a list this long may not be all of them. */
 const COMPARE_FILES_MAX = 300;
 /** More commits than NEMAR's own writes make after an import is not NEMAR's own writes. */
@@ -784,7 +784,7 @@ const AS_READ_SQL =
  *
  * Rotated as the release half is, by `auto_release_tried_at` (the sweep's last try of the request,
  * migration 0181), stamped on every request it reads whatever the outcome: a request left blocked
- * goes to the back, so {@link CI_RECHECK_LIMIT} requests that stay blocked never starve the ones
+ * goes to the back, so {@link BIDS_RELEASE_LIMIT} requests that stay blocked never starve the ones
  * behind them. Never tried comes first. A request released to `requested` has the stamp cleared,
  * so the release half takes it first.
  */
@@ -807,7 +807,7 @@ export async function releaseBidsBlockedMirrors(
                    pr.updated_at ASC
           LIMIT ?`,
       )
-      .bind(CI_RECHECK_LIMIT)
+      .bind(BIDS_RELEASE_LIMIT)
       .all<BidsBlockedCandidate>()
   ).results.filter((r) => MIRROR_ID_RE.test(r.dataset_id));
   if (rows.length === 0) return tally;
@@ -889,7 +889,7 @@ export async function releaseBidsBlockedMirrors(
 
 export interface HeldImportSweepResult {
   skipped: boolean;
-  ci: { checked: number; unblocked: number; errors: number };
+  bids: { checked: number; unblocked: number; errors: number };
   tried: number;
   released: number;
   redispatched: number;
@@ -907,7 +907,7 @@ export interface HeldImportSweepResult {
 export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepResult> {
   const result: HeldImportSweepResult = {
     skipped: false,
-    ci: { checked: 0, unblocked: 0, errors: 0 },
+    bids: { checked: 0, unblocked: 0, errors: 0 },
     tried: 0,
     released: 0,
     redispatched: 0,
@@ -918,7 +918,7 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
     return result;
   }
   try {
-    result.ci = await releaseBidsBlockedMirrors(env);
+    result.bids = await releaseBidsBlockedMirrors(env);
   } catch (err) {
     result.errors++;
     console.error(`[import-release] BIDS release failed: ${errorMessage(err)}`);

@@ -37,7 +37,7 @@ import { signIdentifierScreenCallbackToken } from "../src/services/github";
 import { sweepIdentifierScreens } from "../src/services/identifier-screen";
 import { OPENNEURO_UPSTREAM_MARKER } from "../src/services/import-recovery";
 import {
-  CI_RECHECK_LIMIT,
+  BIDS_RELEASE_LIMIT,
   IMPORTER_HOLD_PREFIX,
   RELEASE_AUDIT_ACTION,
   RELEASE_SWEEP_LIMIT,
@@ -932,7 +932,7 @@ describe("BIDS validation: an OpenNeuro mirror skips it (ADR 0179)", () => {
   test("the release sweep runs it first: a blocked mirror is back to requested after one tick", async () => {
     const id = seed({ status: "blocked", blockReason: "bids_validation_failed", screen: null });
     const result = await sweepHeldImports(env());
-    expect(result.ci).toEqual({ checked: 1, unblocked: 1, errors: 0 });
+    expect(result.bids).toEqual({ checked: 1, unblocked: 1, errors: 0 });
     expect(request(id).status).toBe("requested");
   });
 
@@ -987,7 +987,7 @@ describe("the BIDS release rotates", () => {
   test("21 blocked mirror requests: the 21st is released on the next run", async () => {
     // Oldest `updated_at` first: the 21st is the newest, outside the first run's window.
     const ids: string[] = [];
-    for (let n = 1; n <= CI_RECHECK_LIMIT + 1; n++) {
+    for (let n = 1; n <= BIDS_RELEASE_LIMIT + 1; n++) {
       const ds = `on0006${String(n).padStart(2, "0")}`;
       seed({
         dataset: ds,
@@ -1003,7 +1003,7 @@ describe("the BIDS release rotates", () => {
     }
     const last = ids.at(-1) as string;
     const first = await releaseBidsBlockedMirrors(env());
-    expect(first).toMatchObject({ checked: CI_RECHECK_LIMIT, unblocked: CI_RECHECK_LIMIT });
+    expect(first).toMatchObject({ checked: BIDS_RELEASE_LIMIT, unblocked: BIDS_RELEASE_LIMIT });
     const statusOf = (ds: string) =>
       (
         db.query("SELECT status FROM publication_requests WHERE dataset_id = ?").get(ds) as {

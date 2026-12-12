@@ -71,7 +71,7 @@
  * job starts, so it shares neither allowance with the jobs above. Its jobs, in the order it runs them:
  *
  *   job                                    stated D1 bound, and where it comes from
- *   BIDS release (`releaseBidsBlockedMirrors`) unstated (at most `CI_RECHECK_LIMIT` = 20 rows)
+ *   BIDS release (`releaseBidsBlockedMirrors`) unstated (at most `BIDS_RELEASE_LIMIT` = 20 rows)
  *   held releases                          unstated (at most `RELEASE_SWEEP_LIMIT` = 20 rows: a stamp and a
  *                                          release each, with an automatic acknowledgment for a screen that
  *                                          awaits one)
