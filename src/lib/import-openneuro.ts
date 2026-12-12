@@ -266,10 +266,17 @@ export function finalizeWaitsForBidsValidation(nemarId: string): boolean {
  * re-read in the next post-mortem.
  *
  * Hard rule: if `addCi()` failed we never proceed to publication, mirror or
- * not, regardless of `--trust-upstream`. The deployed workflows are more than
- * validation (LLM enrichment, archive generation), and their absence is a
- * deployment fault, not a validation result (reviewer note for
- * nemarOrg/nemar-cli#451).
+ * not, regardless of `--trust-upstream` (reviewer note for
+ * nemarOrg/nemar-cli#451). The repository needs the three shims
+ * `deployWorkflows` writes whatever their validation result: once published,
+ * its branch ruleset requires the `Run BIDS Validation` and `version-check`
+ * checks that `bids-validation.yml` and `version-check.yml` dispatch, and
+ * every change goes through a pull request (ADR 0001), so without them no
+ * pull request can merge; an upstream re-pull's merge (ADR 0111) reads the
+ * same two checks; and `pr-merge.yml` dispatches the release on a merge. For
+ * a mirror, the request route and the approval's `ci_check` no longer deploy
+ * missing workflows (ADR 0179), so this is the one deploy whose failure stops
+ * a mirror.
  *
  * An OpenNeuro mirror goes on whatever its validation run did or did not do
  * (ADR 0179); its poll is never made, and one passed in is ignored.
@@ -2657,16 +2664,14 @@ export async function finalizeImport(
   }
 
   // Step 8: Deploy CI workflows now that remote main exists.
-  // addCi failure is fatal: --trust-upstream bypasses validation lookup,
-  // not the deployment of validation/enrichment/archive workflows. Missing
-  // workflows mean no future safety net (reviewer note for #451).
+  // addCi failure is fatal (reviewer note for #451): the repository needs the
+  // BIDS validation, version check and pull-request merge shims whatever their
+  // validation result; see decideFinalizeCiGate for why.
   let ciDeployedSuccessfully = false;
   const ciSpinner = ora("Deploying CI workflows...").start();
   try {
     await addCi(nemarId);
-    ciSpinner.succeed(
-      "CI workflows deployed (BIDS validation, LLM enrichment, archive generation)",
-    );
+    ciSpinner.succeed("CI workflows deployed (BIDS validation, version check, pull-request merge)");
     ciDeployedSuccessfully = true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

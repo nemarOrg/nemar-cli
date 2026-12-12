@@ -6,8 +6,8 @@
  * `bids-validation.yml` run (failed, pending, in progress, never run) and a readiness check that
  * could not run at all never block a mirror's publication request, never re-block it in a sweep,
  * and are not applied as the approval's `ci_check`. An infrastructure failure (the GitHub Actions
- * billing block of 2026-12-12 stopped every run in the private dataset repositories) must not
- * strand a mirror.
+ * billing block observed on 2026-12-11 Pacific time, 2026-12-12 UTC, stopped every run in the
+ * private dataset repositories) must not strand a mirror.
  *
  * Only that gate. The identifier screen, the import job's data check (ADR 0156, ADR 0164), the
  * submission gate an anonymous request still meets, and every other gate stand. Depositor (`nm`)

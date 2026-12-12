@@ -14,7 +14,7 @@ The rest of ADR 0156 (finalize's recorded tree check, the release through the ap
 
 Every gate between a mirror's import and its publication ran NEMAR's own `bids-validation.yml` in the mirror's repository: the publication request blocked on a run that failed, had not run or was running, and on a readiness check that could not run at all; the daily sweep and the release sweep re-blocked a red run as `bids_validation_failed`; the approval's `ci_check` refused a red run.
 OpenNeuro validated the snapshot upstream before NEMAR mirrored it, so the run adds no evidence about a mirror's data, and its failures are NEMAR's own.
-The GitHub Actions billing block of 2026-12-12 stopped validation runs in the private dataset repositories, and four mirror requests (on004582, on004770, on009152, on006234) sat blocked on a BIDS reason with nothing a person could fix.
+The GitHub Actions billing block observed on 2026-12-11 Pacific time (2026-12-12 UTC) stopped validation runs in the private dataset repositories, and four mirror requests (on004582, on004770, on009152, on006234) sat blocked on a BIDS reason with nothing a person could fix.
 
 ## Decision
 
@@ -29,8 +29,12 @@ NEMAR's own validation result (failed, pending, in progress, never run) and a re
   So the requests already blocked heal on the first tick after the deploy, with no manual step.
 - The approval's `ci_check` completes for a mirror without reading the run or deploying a workflow.
   It is the rule, not an administrator's skip: no `publication_ci_check_skipped` row is written.
+- So the request route and `ci_check` no longer deploy a mirror's missing workflows, as they still do for every other dataset.
+  Finalize is the only step whose deploy failure stops a mirror; the approval's published-repository step (`ensureRepoToSpec`, ADR 0001) still deploys missing workflows, non-fatally, and leaves the branch ruleset off when they are missing.
 - Finalize does not wait on or poll a mirror's validation run (`finalizeWaitsForBidsValidation`, `decideFinalizeCiGate` in `src/lib/import-openneuro.ts`), and no poll outcome aborts a mirror import, with or without `--trust-upstream`.
-  It still aborts when the CI workflows could not be deployed: they carry the enrichment and archive generation too, and a deploy fault is not a validation result.
+  It still aborts when the CI workflows could not be deployed, because the dataset repository needs them whatever their validation result.
+  `deployWorkflows` writes three shims: `bids-validation.yml` and `version-check.yml` dispatch the central checks that the NEMAR App posts as `Run BIDS Validation` and `version-check`, and `pr-merge.yml` dispatches the release when a pull request merges.
+  Once a mirror is published, its branch ruleset requires those two checks and every change to `main` goes through a pull request (ADR 0001), so without the shims no pull request into it can merge; and an upstream re-pull's merge (ADR 0111) reads the same two checks at the pull request's head and holds as `bids-pending` until they report.
   Any other import id keeps the bounded wait and the `--trust-upstream` matrix of #431.
 
 Unchanged: the identifier screen, the import job's data check (ADR 0156, ADR 0164), the submission gate an anonymous request meets, and every other gate.
@@ -41,7 +45,7 @@ Depositor (`nm`) datasets and exemplars are gated on BIDS validation as before.
 - An infrastructure failure in GitHub Actions (billing, an outage, a token) cannot strand a mirror; a mirror's only BIDS evidence is OpenNeuro's.
 - A mirror whose snapshot NEMAR's validator would reject is published all the same; the validator's version differing from OpenNeuro's is no longer a cause a person must clear.
 - `bids-pending` and `bids-failed` stay in the held-cause vocabulary: a mirror carries one only until the next release-sweep tick.
-- The release sweep's tally loses `failed` (`ciFailed` in its log line); a mirror is never re-blocked.
+- The release sweep's BIDS half is a release, named as one: `releaseBidsBlockedMirrors`, `BIDS_RELEASE_LIMIT`, the result's `bids` tally (no `failed`) and the log keys `bidsChecked=` and `bidsReleased=` (were `ciChecked=`, `ciUnblocked=` and `ciFailed=`); a mirror is never re-blocked.
 - A mirror's finalize no longer spends up to 120 seconds waiting for a validation run to register; `decideSkipCiCheck` is renamed `decideFinalizeCiGate` and loses its unread `skipCiCheck` field.
 - Not changed here: an upstream re-pull's pull request keeps its BIDS hold (ADR 0111), since it is not a publication request; that area is the owner's.
 
