@@ -71,7 +71,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1 |  |  |  | 3h | card (owner Q1 answer applied) |
 | M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
 | M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
-| M4 | [#3071 scrub-unverified names files](cards/M4.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
+| M4 | [#3071 unverifiable mirror FIF: publish with unchecked attestation](cards/M4.md) |  | hard |  |  | outline | M2 |  |  |  | 6h | lead rewrites design (ADR 0159 amendment for mirrors) |
 | M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  |  | todo | D2 |  |  |  | 4h | card |
 | M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
 | M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
@@ -114,9 +114,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
 | Q1 | - | #3098: a mirror published with a red BIDS check gets no branch ruleset. Which ruleset should it get? | Ruleset without the BIDS check (Recommended) / Full ruleset whatever the check shows | none | 2026-12-14T17:00 | answered | Full ruleset whatever the check shows; the BIDS exemption covers the import only, later changes must pass BIDS (owner, 2026-12-12) (owner, 2026-12-12T16:24-08:00) |
-| Q2 | - | Upstream re-pull of a mirror whose upstream is still not BIDS-compliant: is it the import (exempt) or a later change (must pass BIDS)? | Exempt, like the import (Recommended) / Must pass BIDS | none | 2026-12-16T17:00 | open |  |
-| Q3 | - | #3071: a refused FIF file in a mirror: per-key admin attestation, or leave it out of the mirror and record the gap? | Leave out, record the gap (Recommended) / Per-key attestation | none | 2026-12-16T17:00 | open |  |
-| Q4 | - | Post the drafted replies on contributor PRs #3074-#3096? | Post them (Recommended) / Show me first / Do not post | none | 2026-12-14T17:00 | open |  |
+| Q2 | - | Upstream re-pull of a mirror whose upstream is still not BIDS-compliant: is it the import (exempt) or a later change (must pass BIDS)? | Exempt, like the import (Recommended) / Must pass BIDS | none | 2026-12-16T17:00 | answered | Exempt, like the import; App bypass carries the re-pull merge (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
+| Q3 | - | #3071: a refused FIF file in a mirror: per-key admin attestation, or leave it out of the mirror and record the gap? | Leave out, record the gap (Recommended) / Per-key attestation | none | 2026-12-16T17:00 | answered | Publish with an attestation that it is not checked or scrubbed; need to check almost every file (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
+| Q4 | - | Post the drafted replies on contributor PRs #3074-#3096? | Post them (Recommended) / Show me first / Do not post | none | 2026-12-14T17:00 | answered | Post them; EEGDash PRs #3083-#3086 get a hold note pending X1 (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
 
 ## Proposals
 

@@ -65,7 +65,7 @@ Then the epic merges into `dev` after a seam review and the full CI, and the rel
 | M1 | #3098 mirror ruleset with a red BIDS check | nemar-cli | implement | D1 | backend/src/services/publication-orchestrator.ts, ensureRepoToSpec |
 | M2 | #3094 finalize blames prepare for keys upstream never published | nemar-cli | hard | | import finalize, content-recovery |
 | M3 | #3079 identifier screen: lowercase run-together names | nemar-cli | hard | | shared identifier rules, EEGLAB reader |
-| M4 | #3071 scrub-unverified names files, operator path | nemar-cli | implement | | import prepare refusal, import status |
+| M4 | #3071 unverifiable mirror FIF: publish with an unchecked attestation | nemar-cli | hard | M2 | import prepare refusal, import status |
 | M5 | #3069 scrub bound input on onboard-openneuro | nemar-cli + .github | implement | D2 | onboard-openneuro.yml, import CLI |
 | M6 | #3068 held queue: mirror license is upstream's | nemar-cli | implement | | import held listing, license lineage |
 | M7 | #3067 quarantine recovery re-checks not_found_dataset | nemar-cli | hard | | backend/src/services/auto-import.ts, openneuro-discovery.ts |
@@ -114,9 +114,9 @@ Slots run the steps; shared files serialize through Depends on; no named waves.
 ## Questions
 
 - Q1 (#3098): answered 2026-12-12 (see Owner decisions).
-- Q2: an upstream re-pull of a mirror whose upstream is still not BIDS-compliant: is it the import (exempt) or a later change (must pass BIDS)?
-- Q3 (#3071, card M4): a refused FIF file in a mirror: (a) a per-key attestation by an administrator, or (b) leave the file out of the mirror and record the gap. M4 builds only the naming of refused files.
-- Q4: post the drafted replies on the contributor PRs (#3074 to #3096)?
+- Q2: answered 2026-12-12: an upstream re-pull is the import, exempt from BIDS; the NEMAR App's ruleset bypass carries it (M1 adds a guard).
+- Q3 (#3071, card M4): answered 2026-12-12: "We publish with the attestation that it is not checked or scrubbed; we need to be able to check almost every file." M4 becomes an outline the lead rewrites (amends ADR 0159 for mirrors); a coverage issue measures unchecked files by reason.
+- Q4: answered 2026-12-12: post the replies. #3083 to #3086 get a hold note, not a closure, until the owner decides the EEGDash direction after brief X1.
 
 ## Checkpoints
 
