@@ -242,6 +242,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * Bounded by {@link WAIT_UNTIL_CEILING_MS}: the delay plus every attempt's timeout and the backoff
  * (10 s + 3 x 5 s + 0.75 s = 25.75 s) must finish inside it, or a hung purge API would have the
  * deferred work cancelled before its failure is logged or recorded.
+ *
+ * That bound holds only for a purge made before the response. The import-state callback
+ * (`routes/callbacks/import-state.ts`) runs `runImportRecovery` inside a `waitUntil` it already
+ * opened, so a rollback's purge there starts after the response and can be cut off at the ceiling
+ * (ADR 0173 names this exception).
  */
 export const GATE_REPURGE_DELAY_MS = 10_000;
 
