@@ -91,7 +91,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 5h | card; reviewer checks the relaxed job-level if guard |
 | P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
 | P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | done |  | np#189 | r1 code+errors+tests: converged; docstring + tallies added (60928da) | 2026-12-12T23:15 | 3h | merged np dev cdf0e86; np#27 #39 #157 closed with evidence |
-| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T23:15 | 5h | card: real signal-handling bug |
+| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  |  | review |  | np#190 |  | 2026-12-12T23:15 | 5h | review after budget reset |
 | P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
 | GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1,M4b |  |  |  | 1d | seam review + full CI; owner approves merge |
 | REL | Release PR dev to main (0.10.75) |  | lead |  |  | todo | GATE |  |  |  | 2d | release review; owner merges |
