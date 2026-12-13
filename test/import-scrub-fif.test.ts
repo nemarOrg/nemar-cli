@@ -32,6 +32,7 @@ import { isDeterministicScrubRefusal } from "../backend/src/services/import-fail
 import { isDead, locationLogs } from "../scripts/scrub/git/git-lib";
 import { readLedger } from "../scripts/scrub/ledger";
 import { bufferSource } from "../shared/identifier-readers";
+import { PROVENANCE_PATH } from "../shared/privacy-correction-text";
 import { FIF_READER, readFif } from "../shared/readers/fif";
 import { applyPatchRanges, planFifPatch } from "../shared/scrub/fif-patch";
 import { screenLocalDataset } from "../src/lib/dataset-screen";
@@ -201,7 +202,12 @@ async function cloneForImport(upstream: string): Promise<{ clone: string; store:
   return { clone, store };
 }
 
-async function prepare(clone: string, fifReadTimeMs?: number, reimport = false) {
+async function prepare(
+  clone: string,
+  fifReadTimeMs?: number,
+  reimport = false,
+  unannexedData: Array<{ path: string; size: number }> = [],
+) {
   const { urlMap } = await getAnnexWhereisAll(clone);
   return prepareImportedTreeForCopy({
     datasetPath: clone,
@@ -210,7 +216,7 @@ async function prepare(clone: string, fifReadTimeMs?: number, reimport = false) 
     remoteName: "nemar-s3",
     keyUrlMap: urlMap,
     upstreamItems: buildManifestItems(urlMap, NEMAR_ID).items,
-    unannexedData: [],
+    unannexedData,
     reimport,
     skipData: false,
     reader: httpUpstreamReader({ baseUrl, retryDelayMs: 1 }),
@@ -502,28 +508,115 @@ async function refusal(
   return err as ImportScrubRefused;
 }
 
-describe("the import refuses every FIF it cannot scrub, and says why", () => {
-  test("a read that stops short refuses, with or without a name found, and parks", async () => {
+describe("the import attests only eligible unchecked FIFs", () => {
+  test("unchecked paths retain their bytes and keys, with a public count and a private list", async () => {
+    const corrupt = builtFif([], false);
+    const many = Array.from({ length: 20_001 }, () => tagOf(998, 3, new Uint8Array(0)));
+    const paths = [
+      "sub-01/meg/sub-01_task-a_meg.fif",
+      "sub-01/meg/sub-01_task-b_meg.fif",
+      "sub-02/meg/sub-02_task-missed_meg.fif",
+    ];
+    const upstream = await buildUpstream([
+      DESCRIPTION,
+      { path: PROVENANCE_PATH, bytes: text('{"files":[]}\n') },
+      { path: paths[0], bytes: corrupt },
+      { path: paths[1], bytes: corrupt },
+      { path: paths[2], bytes: builtFif(many) },
+      { path: HELD, bytes: corrupt },
+    ]);
+    const { clone, store } = await cloneForImport(upstream);
+    const keys = await listAnnexedKeys(clone);
+    expect(keys.size).toBe(3);
+    const result = await prepare(clone, undefined, false, [{ path: HELD, size: corrupt.length }]);
+    expect(result.scrub.unchecked).toEqual([
+      { path: paths[0], key: keys.get(paths[0]) ?? null, word: "fif-corrupt" },
+      { path: paths[1], key: keys.get(paths[1]) ?? null, word: "fif-corrupt" },
+      { path: paths[2], key: keys.get(paths[2]) ?? null, word: "fif-person-field-unread" },
+      { path: HELD, key: null, word: "fif-corrupt" },
+    ]);
+    expect(result.scrub.counts.fif_unchecked).toBe(4);
+    expect(result.manifest.items.map(({ key }) => key).sort()).toEqual(
+      [...new Set(keys.values())].sort(),
+    );
+    expect(await listAnnexedKeys(clone)).toEqual(keys);
+    expect(readFileSync(join(clone, HELD))).toEqual(Buffer.from(corrupt));
+    expect(readdirSync(store).filter((n) => !n.startsWith("."))).toEqual([]);
+    const ledger = readLedger(join(clone, ".nemar/corrections.jsonl"));
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({
+      action: "import-scrubbed",
+      verification: "none",
+      counts: {
+        fif_unchecked: 4,
+        fif_unchecked_fif_corrupt: 3,
+        fif_unchecked_fif_person_field_unread: 1,
+      },
+    });
+    const note =
+      "4 FIF recordings are published as OpenNeuro holds them: NEMAR could not read them to check or scrub identifiers (`fif-corrupt` x 3, `fif-person-field-unread` x 1).";
+    const commit = (
+      await run(["git", "log", "-1", "--format=%H", "--", ".nemar/corrections.jsonl"], clone)
+    ).trim();
+    const written = await run(
+      ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", commit],
+      clone,
+    );
+    expect(written).toContain("README.md");
+    expect(readFileSync(join(clone, "README.md"), "utf8")).toContain(note);
+    expect(JSON.parse(readFileSync(join(clone, PROVENANCE_PATH), "utf8")).import_unchecked).toBe(
+      note,
+    );
+    for (const path of written.trim().split("\n")) {
+      const content = readFileSync(join(clone, path), "utf8");
+      for (const privateValue of [...paths, HELD, ...keys.values()])
+        expect(content).not.toContain(privateValue);
+    }
+
+    const { clone: repull } = await cloneForImport(upstream);
+    const { urlMap } = await getAnnexWhereisAll(repull);
+    await expect(
+      scrubImportedTree({
+        datasetPath: repull,
+        nemarId: NEMAR_ID,
+        bucket: "nemar",
+        remoteName: "nemar-s3",
+        keyUrlMap: new Map(),
+        unannexedData: [],
+        reimport: false,
+        skipData: false,
+        reader: httpUpstreamReader({ baseUrl, retryDelayMs: 1 }),
+        scope: new Set(paths),
+        sourceOf: (key) => ({
+          kind: "url",
+          url: `${baseUrl}/${new URL(urlMap.get(key) as string).pathname.slice(1)}`,
+        }),
+        ledgerAction: "repull-scrubbed",
+      }),
+    ).rejects.toThrow(/scrub-unverified.*fif-corrupt x1/);
+  }, 120_000);
+
+  test("a read that found a name before stopping short still refuses and parks", async () => {
     const name = tagOf(403, 10, latin("Marlow"));
     const err = await refusal([
       { path: "sub-01/meg/sub-01_task-a_meg.fif", bytes: builtFif([name], false) },
       { path: "sub-02/meg/sub-02_task-a_meg.fif", bytes: builtFif([], false) },
     ]);
     expect(err.code).toBe("scrub-unverified");
-    expect(err.message).toContain("2 FIF recording(s)");
-    expect(err.message).toContain("fif-corrupt x2");
+    expect(err.message).toContain("1 FIF recording(s)");
+    expect(err.message).toContain("fif-corrupt x1");
     // A retry repeats it: the import parks rather than re-dispatching.
     expect(isDeterministicScrubRefusal(err.message)).toBe(true);
   }, 120_000);
 
-  test("a structural bound (20,001 tags before the measurement info closes) refuses and parks", async () => {
-    const many = Array.from({ length: 20_001 }, () => tagOf(998, 3, new Uint8Array(0)));
+  test("one corrupt key that has an identifier under only one subject label still disagrees", async () => {
+    const bytes = builtFif([tagOf(403, 10, latin("Marlow"))], false);
     const err = await refusal([
-      { path: "sub-01/meg/sub-01_task-a_meg.fif", bytes: builtFif(many) },
+      { path: "sub-01/meg/sub-01_task-a_meg.fif", bytes },
+      { path: "sub-Marlow/meg/sub-Marlow_task-b_meg.fif", bytes },
     ]);
     expect(err.code).toBe("scrub-unverified");
-    expect(err.message).toContain("fif-person-field-unread x1");
-    expect(isDeterministicScrubRefusal(err.message)).toBe(true);
+    expect(err.message).toContain("fif-labels-disagree x1");
   }, 120_000);
 
   test("a birthday that is no Julian day refuses, by its word", async () => {

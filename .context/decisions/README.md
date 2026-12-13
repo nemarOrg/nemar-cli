@@ -342,6 +342,8 @@ invisible one — which is why it is checked rather than trusted.
 - [ADR 0180](0180-a-quarantined-import-that-discovery-lists-is-retried-whatever-the-scans-exactness.md) - A quarantined import that discovery lists is retried whatever the scan's exactness
 - [ADR 0181](0181-an-openneuro-mirrors-license-is-its-upstreams.md) - An OpenNeuro mirror's license is its upstream's (proposed, owner decision of 2026-12-11, #3068, supersedes part of ADR 0157): automatic acknowledgment reads the upstream license from the mirror's own pinned entry, then a version pinned to the screened commit, then the recorded OpenNeuro snapshots for the source ID newest first, an older one when a newer one is not found. The discovery record supplies a license lookup without lineage credit. The identifier screen is unchanged.
 
+- [ADR 0182](0182-a-mirrors-unreadable-fif-recording-is-imported-with-an-attestation.md) - A mirror's FIF recording the scrub cannot read is imported unchecked, with an attestation
+
 ## Backfill note (2026-07-31)
 
 ADRs 0001-0021 were written retroactively from decisions that had accumulated across
