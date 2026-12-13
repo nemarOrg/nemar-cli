@@ -168,7 +168,7 @@ describe("recordings are read through the registry", () => {
       brainvision: "1",
       nirx: "1",
       snirf: "test-1",
-      eeglab: "1",
+      eeglab: "2",
       "homer-nirs": "1",
       mat: "1",
       zip: "1",
@@ -317,6 +317,9 @@ describe("recordings are read through the registry", () => {
     expect(report.scan?.companion_name_mismatch).toBe(1);
     const lines = describeScreen("clean", report).lines;
     const copy = NOTE_COPY["companion-name-mismatch"];
+    expect(copy.statement).toContain("A missing signal companion is reported separately");
+    expect(copy.read).toContain("signal file references (such as .fdt) in EEGLAB .set files");
+    expect(copy.remedy).toContain("EEGLAB .set file's signal reference");
     const at = lines.indexOf(`Note (x1): ${copy.statement}`);
     expect(at).toBeGreaterThanOrEqual(0);
     expect(lines[at + 1]).toBe(`What to do: ${copy.remedy}`);
