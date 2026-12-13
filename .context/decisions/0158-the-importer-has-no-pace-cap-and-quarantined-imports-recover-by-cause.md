@@ -5,7 +5,7 @@
 **Owner:** Seyed Yahya Shirazi
 **Supersedes:** nothing; changes the dispatch-lost mechanism ADR 0053 describes
 
-Partially superseded by [ADR 0183](0183-a-quarantined-import-that-discovery-lists-is-retried-whatever-the-scans-exactness.md):
+Partially superseded by [ADR 0180](0180-a-quarantined-import-that-discovery-lists-is-retried-whatever-the-scans-exactness.md):
 decision 6 now uses evidence about the individual dataset to settle `not_found_dataset`.
 
 Epic #2713, issue #2716.

@@ -1,4 +1,4 @@
-# ADR 0183: A quarantined import that discovery lists is retried whatever the scan's exactness
+# ADR 0180: A quarantined import that discovery lists is retried whatever the scan's exactness
 
 **Status:** proposed
 **Date:** 2026-12-12
