@@ -147,6 +147,11 @@ export interface TenantSweepResult {
   settledFinal: number;
   /** Settlement candidates left for another pass when the D1 budget stopped it (week mode). */
   settleDeferred: number;
+  /**
+   * `"budget"` when the D1 budget stopped the settle pass (week mode), including a stop before its setup
+   * reads, which settles and defers nothing: a skipped settlement day that needs a person.
+   */
+  settleStopped: "budget" | null;
   /** ACCESS reports in `failed`, by their fixed word (week mode). */
   accessFailed: Record<string, number>;
   /**
@@ -192,6 +197,7 @@ const emptyResult = (mode: TenantSweepMode): TenantSweepResult => ({
   gaveUp: 0,
   settledFinal: 0,
   settleDeferred: 0,
+  settleStopped: null,
   tenantLive: null,
   occupied: null,
   ceiling: null,
@@ -782,6 +788,7 @@ export async function sweepTenantJobs(
         const pass = await settleObservedRows(env, { d1Budget: OBSERVER_SETTLE_DAILY_D1_SHARE });
         r.settledFinal = pass.settled;
         r.settleDeferred = pass.deferred;
+        r.settleStopped = pass.stopped;
       } catch (err) {
         r.errors.push("observed_failed");
         r.errorClass = errorClassName(err);
@@ -802,7 +809,8 @@ export async function sweepTenantJobs(
 
 /**
  * The sweep's one log line. Null when it found nothing to say; error level when anything failed, a
- * listing was cut off, a job waits for the next run, or an ACCESS report needs a person. Counts and
+ * listing was cut off, a job waits for the next run, the D1 budget stopped the settle pass, or an
+ * ACCESS report needs a person. Counts and
  * fixed words only: no owner, uuid, job id or message.
  */
 export function tenantLogLine(
@@ -819,7 +827,12 @@ export function tenantLogLine(
   // A cut listing needs a person in a `week` pass (a job of the week may be missing) and, in a `live` pass,
   // only when a live job could be hiding past the cut.
   const cutMatters = r.truncated && (r.mode === "week" || r.liveMayHide);
-  const needsPerson = r.errors.length > 0 || cutMatters || r.deferred > 0 || accessFailed > 0;
+  const needsPerson =
+    r.errors.length > 0 ||
+    cutMatters ||
+    r.deferred > 0 ||
+    accessFailed > 0 ||
+    r.settleStopped === "budget";
   const acted =
     r.indexed +
     r.raced +
@@ -862,6 +875,7 @@ export function tenantLogLine(
     ...(r.mode === "week"
       ? [`settled_final=${r.settledFinal}`, `settle_deferred=${r.settleDeferred}`]
       : []),
+    ...(r.settleStopped === "budget" ? ["settle_stopped=budget"] : []),
     ...Object.entries(r.accessFailed).map(([word, count]) => `access_${word}=${count}`),
     `errors=${r.errors.length > 0 ? [...new Set(r.errors)].join(",") : "none"}`,
     ...(r.errorClass === null ? [] : [`class=${r.errorClass}`]),

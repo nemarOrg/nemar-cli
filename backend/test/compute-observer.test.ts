@@ -922,6 +922,7 @@ describe("the mapping from the document to the rows", () => {
     }
     const all = lines.join("\n");
     expect(all).toContain("[compute-observer] ingested mode=daily");
+    expect(all).toMatch(/\[compute-observer\] ingested .* deferred=0 stopped=none/);
     for (const secret of ["Bearer", "5001", "prj001", "shared"]) expect(all).not.toContain(secret);
   });
 });

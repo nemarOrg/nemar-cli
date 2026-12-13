@@ -61,7 +61,7 @@
  * D1_QUERIES_PER_INVOCATION (1,000), with 13 of the 17 jobs unstated. The 800 is a subrequest figure and so
  * an upper bound on that job's D1 share, not its D1 count, and statements sent in one batch count as one
  * query. So the sum says only that the stated bounds do not, on their own, show the tick inside the D1
- * allowance. The observer's settle pass runs in the observer POST and on the daily tick through the
+ * allowance (#2776). The observer's settle pass runs in the observer POST and on the daily tick through the
  * tenant sweep's "week" mode. It counts D1 binding calls, includes earlier invocation work in its
  * admission check, and gets a 300-query share on the daily tick. The daily pipeline dispatch estimates
  * D1 queries and subrequests separately in `services/compute-pipeline-dispatch.ts`.

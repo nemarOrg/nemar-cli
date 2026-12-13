@@ -17,6 +17,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { countD1, guardD1Rpc } from "../src/lib/d1-guard";
+import { D1_QUERIES_PER_INVOCATION } from "../src/lib/invocation-budget";
 import { sendAccessReport } from "../src/services/access-attributes";
 import { runComputeAdvanceCron, sweepComputeCancellations } from "../src/services/compute-advance";
 import { settleProvisional } from "../src/services/compute-ledger";
@@ -26,6 +27,7 @@ import {
   requestComputeCancel,
   submitComputeJob,
 } from "../src/services/compute-lifecycle";
+import { OBSERVER_D1_RESERVE } from "../src/services/compute-observer";
 import {
   TENANT_NEW_PER_RUN,
   sweepTenantJobs,
@@ -717,6 +719,28 @@ describe("the daily pass", () => {
     expect(value && tenantLogLine(value)?.line).toContain("settled_final=93 settle_deferred=8");
     expect(calls).toBeLessThanOrEqual(300);
   }, 30_000);
+
+  test("a settle pass stopped before its setup reads says so and needs a person", async () => {
+    // The invocation has already spent its whole D1 allowance less the settle pass's reserve, so the pass
+    // stops at its setup check: nothing settled and nothing deferred, which alone reads as a quiet day.
+    const { value } = await countD1(() =>
+      guardD1Rpc(env(), async (guarded) => {
+        for (let i = 0; i < D1_QUERIES_PER_INVOCATION - OBSERVER_D1_RESERVE; i++) {
+          await guarded.DB.prepare("SELECT 1").first();
+        }
+        return sweepTenantJobs(guarded, "week");
+      }),
+    );
+    expect(value).toMatchObject({
+      settledFinal: 0,
+      settleDeferred: 0,
+      settleStopped: "budget",
+      errors: [],
+    });
+    const line = value && tenantLogLine(value);
+    expect(line?.level).toBe("error");
+    expect(line?.line).toContain("settle_stopped=budget");
+  }, 60_000);
 
   test("looks at the last seven days, ended jobs included; the live pass looks only at what has not ended", async () => {
     const recent = await foreign({

@@ -42,7 +42,7 @@
  * one; up to 9 when it also looks a job up by its key, rewrites its tuple and writes a hold), so 250 to
  * 450. One dispatch is about 25 (the dataset and version reads, the claim, the job's batch and records, the
  * submit), and the tick dispatches at most 10, so 250, whatever the owner's daily cap says; the queue and
- * cap reads add about 10. The sync then reconciles live progress: at most 10 ended runs at about 4
+ * cap reads add about 10. The sync then reconciles live progress (ADR 0134): at most 10 ended runs at about 4
  * reads and one batch each, and at most 10 pending `stored` rows at about 3 each, with the candidate and
  * pending reads, so about 80 more. The bound is therefore about 590 in the usual case and 790 at the worst,
  * counting every D1 and R2 binding call as a subrequest (Cloudflare's limits page says D1 and R2 calls are
@@ -57,8 +57,8 @@
  * add about 11. Progress adds about 42 (a D1 read and one batch for each of 10 ended and 10 pending
  * rows, plus two list queries). That is about 373 to 423 for the linked paths or 673 at the high end
  * of this estimate, before the additional tries below or D1 retries. These count against the shared
- * D1_QUERIES_PER_INVOCATION allowance. The pilot of twenty datasets takes two days. Raising the bound
- * needs a measurement first.
+ * D1_QUERIES_PER_INVOCATION allowance. The cap is a ceiling and not a rate, and the pilot of twenty
+ * datasets takes two days. Raising the bound needs a measurement first.
  *
  * GITHUB (ADR 0143). Every run of the archive reads the commit of its version's tag before its claim: one
  * request, two for a tag without its leading `v`. A run over the queue may try `PIPELINE_RUN_EXTRA_TRIES` (10)

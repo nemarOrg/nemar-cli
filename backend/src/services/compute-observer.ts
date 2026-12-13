@@ -299,6 +299,10 @@ export interface IngestResult {
   settled: number;
   mismatched: number;
   unmatched: number;
+  /** Settlement candidates left for the next pass by the D1 budget (log only, not on the wire). */
+  deferred: number;
+  /** `"budget"` when the D1 budget stopped the settle pass (log only, not on the wire). */
+  stopped: "budget" | null;
   /** The rows are stored but the settlement failed; the daily sweep settles them. */
   settlementFailed?: true;
 }
@@ -405,6 +409,8 @@ export async function ingestObserverPost(
     settled: settled.settled,
     mismatched: settled.mismatched,
     unmatched: unmatched?.n ?? 0,
+    deferred: settled.deferred,
+    stopped: settled.stopped,
     ...(settlementFailed ? { settlementFailed: true } : {}),
   };
 }
