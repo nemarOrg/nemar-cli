@@ -998,6 +998,17 @@ export function registerFleetRoutes(admin: AdminRouter): void {
       return c.json({ error: "Invalid repository format" }, 500);
     }
 
+    // Gated like `ci add` and `ci sync`: a central repository has no shims to probe, and a probe
+    // of its emptied workflow directory would report every template missing.
+    if (centralCheckDispatchOn(c.env, repoName)) {
+      return c.json({
+        dataset_id: datasetId,
+        valid: [],
+        missing: [],
+        errors: [],
+        skipped: "central_check_dispatch",
+      });
+    }
     const result = await validateDeployedWorkflows(repoName, await getDatasetsToken(c.env));
     return c.json({
       dataset_id: datasetId,
