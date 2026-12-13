@@ -613,7 +613,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
     expect(row(id).held_cause).toBe("license-unknown");
     expect(row(id).held_detail).toBe(
-      "no snapshot tag: SourceDatasets names none, no version records one, and no OpenNeuro snapshot is recorded",
+      "no OpenNeuro snapshot is recorded; SourceDatasets names none, no version records one",
     );
     expect(row(id).identifier_screen_ack_at).toBeNull();
     expect(dispatches).toEqual([]);
@@ -625,10 +625,89 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
     expect(row(id)).toMatchObject({
       held_cause: "license-unknown",
-      held_detail: expect.stringContaining("and no OpenNeuro snapshot is recorded"),
+      held_detail:
+        "no recorded OpenNeuro snapshot has a usable tag; SourceDatasets names none, no version records one",
       identifier_screen_ack_at: null,
     });
     expect(registries.requests).toEqual([]);
+  });
+
+  test("a newer snapshot with a non-source tag gives way to an older usable one", async () => {
+    seedSnapshot();
+    seedSnapshot("2.1.0-rc1", "2026-12-02T00:00:00Z");
+    const id = seed({ description: DESCRIPTION_NO_SOURCE });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(id).identifier_screen_ack_reason).toContain(`same recordings as ${UPSTREAM} (`);
+  });
+
+  test("a snapshot no registry holds gives way to the next older one", async () => {
+    seedSnapshot();
+    seedSnapshot("2.1.0", "2026-12-02T00:00:00Z");
+    registries.override("openneuro.ds003645.v2.1.0", { status: 404 });
+    const id = seed({ description: DESCRIPTION_NO_SOURCE });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(id).identifier_screen_ack_reason).toContain(`same recordings as ${UPSTREAM} (`);
+    const audit = db
+      .query<{ details: string }, []>(
+        "SELECT details FROM audit_log WHERE action = 'identifier_screen_acknowledged'",
+      )
+      .get();
+    expect(JSON.parse(audit?.details ?? "null")).toMatchObject({
+      upstream: UPSTREAM,
+      upstream_basis: "openneuro-snapshot",
+    });
+  });
+
+  test("when no recorded snapshot resolves, the hold is final license-unknown", async () => {
+    seedSnapshot();
+    seedSnapshot("2.1.0", "2026-12-02T00:00:00Z");
+    registries.override("openneuro.ds003645.v2.1.0", { status: 404 });
+    registries.override("openneuro.ds003645.v2.0.2", { status: 404 });
+    const id = seed({ description: DESCRIPTION_NO_SOURCE });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "license-unknown",
+      held_detail:
+        "no recorded OpenNeuro snapshot resolves; SourceDatasets names none, no version records one",
+      identifier_screen_ack_at: null,
+    });
+    expect((await sweepHeldImports(env())).tried).toBe(0);
+  });
+
+  test("a snapshot whose registry did not answer is asked again, never the older one", async () => {
+    seedSnapshot();
+    seedSnapshot("2.1.0", "2026-12-02T00:00:00Z");
+    registries.override("openneuro.ds003645.v2.1.0", { status: 503 });
+    const id = seed({ description: DESCRIPTION_NO_SOURCE });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "license-unknown",
+      held_detail: "retry: a registry did not answer",
+      identifier_screen_ack_at: null,
+    });
+    expect(registries.requests.some((r) => r.includes("openneuro.ds003645.v2.0.2"))).toBe(false);
+  });
+
+  test("a mirror held before the recorded snapshots were read is evaluated again by the sweep", async () => {
+    seedSnapshot();
+    const id = seed({ description: DESCRIPTION_NO_SOURCE });
+    // The final detail the server stamped before it read the recorded OpenNeuro snapshots, after
+    // the screen it holds: nothing else would take the request again.
+    db.run(
+      `UPDATE publication_requests SET held_cause = 'license-unknown',
+              held_detail = 'no snapshot tag: SourceDatasets names none, no version records one',
+              held_at = datetime('now'), held_since = datetime('now'),
+              auto_release_tried_at = datetime('now')
+        WHERE id = ?`,
+      [id],
+    );
+    const result = await sweepHeldImports(env());
+    expect(result).toMatchObject({ tried: 1, released: 1 });
+    expect(row(id)).toMatchObject({
+      held_cause: "unread-format",
+      identifier_screen_ack_automated: 1,
+    });
+    expect(approvals()).toHaveLength(1);
   });
 
   test("a re-pull whose description names no tag: a version of another commit is not its snapshot", async () => {
@@ -638,7 +717,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
     expect(row(id).held_cause).toBe("license-unknown");
     expect(row(id).held_detail).toBe(
-      "no snapshot tag: SourceDatasets names none, and version v1.0.0 is not the screened commit, and no OpenNeuro snapshot is recorded",
+      "no OpenNeuro snapshot is recorded; SourceDatasets names none, and version v1.0.0 is not the screened commit",
     );
     expect(row(id).identifier_screen_ack_at).toBeNull();
   });
@@ -650,7 +729,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(id)).toMatchObject({
       held_cause: "license-unknown",
       held_detail:
-        "no snapshot tag: SourceDatasets names none, and version tag v1.0.0 does not exist, and no OpenNeuro snapshot is recorded",
+        "no OpenNeuro snapshot is recorded; SourceDatasets names none, and version tag v1.0.0 does not exist",
     });
     seedSnapshot();
     refCommits.set("v1.0.0", "422");
