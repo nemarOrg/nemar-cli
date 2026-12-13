@@ -92,7 +92,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
 | P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | done |  | np#189 | r1 code+errors+tests: converged; docstring + tallies added (60928da) | 2026-12-12T23:15 | 3h | merged np dev cdf0e86; np#27 #39 #157 closed with evidence |
 | P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  |  | done |  | np#190 | r1 converged; env comment (b316471); np#191 filed | 2026-12-12T23:15 | 5h | merged np dev; np#120 closed |
-| P7 | docs#178, website#657 derivative store pages |  | reviewer |  | claude-worker | review | P1 | docs#178 web#657 |  |  | 4h | review running |
+| P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | blocked | P1 | docs#178 web#657 | r1: all fixed (web 0be7963, docs e6f220b) | 2026-12-13T00:02-08:00 | 4h | merge gated on D5P (prod derivatives host route, owner word) and D4; propose moving P7 to 0.10.76 |
 | GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1,M4b |  |  |  | 1d | seam review + full CI; owner approves merge |
 | REL | Release PR dev to main (0.10.75) |  | lead |  |  | todo | GATE |  |  |  | 2d | release review; owner merges |
 | POST | Close milestone issues; carry-overs #2776 #2869 PEV |  | lead |  |  | todo | REL |  |  |  | 7d |  |
@@ -129,6 +129,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Time | Proposal | Why | State |
 |---|---|---|---|---|
 | P1 | 2026-12-12T18:13-08:00 | 0.10.76 card: stale zarr conversion sweep (record start, treat silent conversion as retryable failure) from Z2 | nm000411 stuck pending after a converting callback; no sweep catches it | open |
+| P2 | 2026-12-13T00:07-08:00 | Move P7 (docs#178, website#657) to 0.10.76 unless D5P lands in 0.10.75 | both PRs describe derivatives.nemar.org, which has no production route until D5P; docs also waits on D4 | open |
 
 ## Agents
 
