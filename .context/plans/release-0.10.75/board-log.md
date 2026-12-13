@@ -25,6 +25,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:11-08:00 | Lead: M4 rewritten (import half: unread-and-nothing-found FIF copied unchecked, public counts attestation, admin list in D1; known identifiers still refuse); M4b added (mirror auto-ack covers attested FIF by count, no other reader short) | lead |  |
 | 2026-12-12T18:14-08:00 | Lead: ADR numbers not pre-assigned; next free at PR open (index test forbids gaps). M6 takes 0180 now | lead |  |
 | 2026-12-12T18:19-08:00 | Lead: preamble gains 'never run Wrangler/cfman or a D1 migration replay, even locally' after M3 and M7 started local replays | lead |  |
+| 2026-12-12T18:22-08:00 | Lead: advisor M4/M4b edits 1-9 all applied (unchecked = corrupt\|person-field-unread with no tags; read-failed refused; first imports only; record before push via guarded UPDATE; attestation in README; ack covers fif partial<=total, failed 0, others clean) | lead |  |
 
 ## Log
 

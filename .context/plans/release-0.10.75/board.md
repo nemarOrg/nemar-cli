@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 17 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 19 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -66,15 +66,15 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 | H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  | claude-worker | review |  | 3035 |  | 2026-12-12T18:25 | 1d | retarget #3035 to epic, own review, merge; staging purge check before REL |
 | H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | todo | H1 |  |  |  | 3h | card |
-| Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
+| Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T20:00 | 6h | card |
 | Z2 | #2292 nm000411 diagnosis |  | lead |  |  | done |  |  |  |  | 4h | diagnosed on #2292: stuck converting, no stale sweep; fix card proposed for 0.10.76; driver log is owner-side |
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
 | M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  | codex | active |  |  |  | 2026-12-12T19:30 | 1d | card |
 | M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  | codex | active |  | 3111 |  | 2026-12-12T18:20 | 1.5d | r2 version test + EEGLAB copy; review after |
 | M4 | [#3071 mirror unread FIF imported unchecked, attested](cards/M4.md) |  | hard |  |  | todo | M2,H1 |  |  |  | 1.5d | card |
 | M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  | codex | active |  | 3108 |  | 2026-12-12T18:20 | 6h | r2 fix round running |
-| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  | codex | review |  | 3109 |  | 2026-12-12T18:20 | 5h | r2 renumbered 0180, ready; review queued for a Claude slot |
-| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  | codex | review |  | 3110 |  | 2026-12-12T18:20 | 1d | r2 ADR number; review queued for a Claude slot |
+| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  | claude-worker | review |  | 3109 |  | 2026-12-12T18:20 | 5h | r2 renumbered 0180, ready; review queued for a Claude slot |
+| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | review |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | r1 fix round queued (M7-r3.txt) for next Codex slot |
 | M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | todo | M6 |  |  |  | 3h | card |
 | S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | todo | M3 |  |  |  | 5h | card |
 | S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | todo |  |  |  |  | 1h | card |
@@ -104,7 +104,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | O6 | Delete old webhook token backup on Hallu |  | lead |  |  | owner |  |  |  |  |  | owner |
 | O7 | Review and send OpenNeuro message draft |  | lead |  |  | owner |  |  |  |  |  | owner |
 | A1 | ADR 0139 amendment: InC/1.0, OSF ProjectComponent |  | lead |  | claude-opus | done |  | 3107 | r1 comments 6 fixed (lead narrowed InC to non-waiver licenses) |  | 2h | merged 6a68c13 |
-| K1 | contributor PR #3074 (#2952) |  | reviewer |  | claude-worker | review |  | 3074 |  | 2026-12-12T19:05 | 1d | r1 no Critical/Important; 1 test asked of contributor 2026-12-12; carry if none by 12-14 |
+| K1 | contributor PR #3074 (#2952) |  | reviewer |  |  | blocked |  | 3074 |  | 2026-12-12T19:05 | 1d | r1 no Critical/Important; 1 test asked of contributor 2026-12-12; carry if none by 12-14 |
 | K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | todo | A1 | 3096 |  |  | 1d | retarget to epic, review, merge |
 | K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | todo | K2 |  |  |  | 1d | retarget, review, request format fix, merge |
 | X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | owner |  |  |  |  | 1d | brief written: x1-eegdash-backend-brief.md; owner reads and decides |
@@ -141,7 +141,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rv-A1 | reviewer | claude-opus | Opus medium | A1 | 18:40 | done |
 | fx-H1-r1 | implementer | claude-worker | Opus high | H1 | 18:55 | running |
 | rv-K1 | reviewer | claude-worker | Opus medium | K1 | 19:05 | done |
-| adv-M4 | advisor | claude-opus | Opus xhigh | M4 | 19:05 | running |
+| adv-M4 | advisor | claude-opus | Opus xhigh | M4 | 19:05 | done |
 | cx-M2-01a26d2e-169a | implementer | codex | gpt-6.2-sol high | M2 | 19:30 | running |
 | rv-M5 | reviewer | claude-worker | Opus medium | M5 | 19:30 | done |
-| rv-M7 | reviewer | claude-worker | Opus medium | M7 | 19:45 | running |
+| rv-M7 | reviewer | claude-worker | Opus medium | M7 | 19:45 | done |
+| rv-M6 | reviewer | claude-worker | Opus medium | M6 | 20:00 | running |

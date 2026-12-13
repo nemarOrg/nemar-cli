@@ -51,3 +51,8 @@ Verified on the epic head (`a66e0fc81`):
 
 ## Report
 Per the preamble.
+
+## Amendments (advisor review, 2026-12-12; these override the text above)
+1. **Design 2, what it covers**, replacing the bullets: every reason listed is credited, `person-field-unread`, or `corrupt`; the `fif` tally has `failed == 0` and `1 <= partial <= total`; every other reader's `partial + failed == 0`, even when a re-readable reason is listed (the re-reading branch, `upstream-ack.ts` ~577-580, would otherwise let any reader fall short); `encrypted` and every other reason stay uncovered. `total` counts paths (M4's unit).
+2. **Acceptance adds:** a `corrupt` case (the on004330 class; today `screen_incomplete`) that is acknowledged; a `fif` tally with `failed: 1`, which stays held.
+3. **Held cause.** An accepted mirror is released, so `screenCause` (`import-auto-ack.ts` ~336-354) is not changed; a mirror the rule does not accept keeps `person_field_unread` or `screen_incomplete` as today. Say so in the ADR amendment.
