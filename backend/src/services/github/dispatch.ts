@@ -536,7 +536,11 @@ export function buildPrMergeDispatch(datasetId: string, prNumber: string): Centr
   };
 }
 
-/** Return only the HTTP status. GitHub error bodies can echo untrusted payload fields. */
+/**
+ * Return only the HTTP status. GitHub error bodies can echo untrusted payload fields.
+ * Sent while a webhook delivery waits, so a nearly spent quota throws at once and a failing
+ * endpoint is tried twice: either lands in the delivery's recorded errors instead of a sleep.
+ */
 export async function sendCentralCheck(
   dispatch: CentralCheckDispatch,
   pat: string,
@@ -548,6 +552,7 @@ export async function sendCentralCheck(
       headers: { ...ghHeaders(pat), "Content-Type": "application/json" },
       body: JSON.stringify(dispatch),
     },
+    { kind: "interactive", maxAttempts: 2 },
   );
   return response.status;
 }

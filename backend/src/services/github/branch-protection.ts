@@ -479,6 +479,7 @@ type CheckRunAtRef =
   | { kind: "fetch_error"; detail: string };
 
 interface GitHubCheckRun {
+  id?: number;
   name: string;
   app?: { id?: number };
   status: string;
@@ -487,7 +488,27 @@ interface GitHubCheckRun {
   started_at?: string | null;
 }
 
-/** The App's latest check on this ref. A depositor's same-named check cannot supply the verdict. */
+/**
+ * Order two of the App's check runs on one commit: is `run` newer than `latest`? A run that has
+ * not started (`started_at: null`, a queued re-validation) is newer than every started one, and
+ * equal starts fall back to the check run id, which GitHub assigns in increasing order.
+ */
+function isNewerCheckRun(run: GitHubCheckRun, latest: GitHubCheckRun): boolean {
+  const runStart = run.started_at ?? null;
+  const latestStart = latest.started_at ?? null;
+  if (runStart !== latestStart) {
+    if (runStart === null) return true;
+    if (latestStart === null) return false;
+    return runStart > latestStart;
+  }
+  return (run.id ?? 0) > (latest.id ?? 0);
+}
+
+/**
+ * The App's latest check on this ref. A depositor's same-named check cannot supply the verdict.
+ * Read on webhook and publish-request paths, so a nearly spent quota throws at once and a failing
+ * read is tried twice: either becomes `fetch_error`, never a sleep of up to a minute.
+ */
 export async function readCheckRunAtRef(
   repo: string,
   ref: string,
@@ -498,14 +519,14 @@ export async function readCheckRunAtRef(
     const response = await githubFetchWithRetry(
       `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/commits/${encodeURIComponent(ref)}/check-runs?check_name=${encodeURIComponent(name)}`,
       { headers: ghHeaders(pat) },
-      { retryOn404: true },
+      { retryOn404: true, kind: "interactive", maxAttempts: 2 },
     );
     if (!response.ok) return { kind: "fetch_error", detail: `HTTP ${response.status}` };
     const { check_runs: runs } = (await response.json()) as { check_runs: GitHubCheckRun[] };
     let latest: GitHubCheckRun | undefined;
     for (const run of runs) {
       if (run.app?.id !== NEMAR_APP_ID || run.name !== name) continue;
-      if (!latest || (run.started_at ?? "") > (latest.started_at ?? "")) latest = run;
+      if (!latest || isNewerCheckRun(run, latest)) latest = run;
     }
     if (!latest) return { kind: "absent" };
     const url = latest.html_url ?? null;
@@ -1004,6 +1025,9 @@ export async function ensureRepoToSpec(
   const steps: RepoSpecResult["steps"] = {};
   const isPublic = opts.visibility === "public";
   const bidsCheck = deriveContexts(repo)[0];
+  // Actions are disabled for every production-owned repository under central dispatch: `nm`,
+  // `on` and the production sandbox band `xx000001`-`xx089999` alike. Only dev-owned repositories
+  // are skipped, because the dev Worker never dispatches and their shims still run.
   const disableActions = !opts.installShims && !isDevOwnedDatasetId(repo);
   if (!opts.installShims) {
     steps.workflows = { status: "skipped", detail: "central_check_dispatch" };
