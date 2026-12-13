@@ -22,6 +22,7 @@ A dataset going from public to private is rare (an unpublish, a withdrawal, a de
 **Only a public gate answer is cached.**
 `loadPublicGate` (`backend/src/services/public-gate.ts`) keeps a public answer in the Workers Cache API (`caches.default`, the seam the data plane's other edge caches use) under one synthetic key per dataset, `https://<DATA_HOSTNAME>/__nemar-internal/public-gate/v1/<dataset_id>`, for `PUBLIC_GATE_TTL_SECONDS` (7 days).
 The origin is the data host from `DATA_HOSTNAME`, never the request's, so a request to data.nemar.org and one to the api host's `/data` mount share one entry and one URL purges it; `__nemar-internal` fails the data routes' dataset-id check, so no request is ever answered with the entry's body.
+A Worker with no `DATA_HOSTNAME` caches nothing and reads D1 on every request, and its purge is a skip (`no-edge-cache`): it never falls back to the production host.
 A private, missing or invalid answer is never cached and reads D1 on every request.
 The entry holds only the dataset id and the word `public`.
 The archive columns the dataset root shows can change without a visibility change, so they are not cached: the root keeps its own uncached read, and an archive write needs no purge.
