@@ -1,6 +1,6 @@
 /**
- * The relocation of a stored legacy derivative (plan derivative-store-direct, card D3; ADR 0175 decision 5): a row
- * whose files were copied to `d/{key}/` in the private R2 derivative bucket is moved, one bounded step a call,
+ * The relocation of a stored legacy derivative, from the ADR “A pipeline product is uploaded once,
+ * straight into a public store beside its dataset's Zarr copy”: a row whose files were copied to `d/{key}/` in the private R2 derivative bucket is moved, one bounded step a call,
  * into its own job's folder of the public S3 bucket (`{dataset}/nemar-derivatives/{folder}/`), every file copied
  * as it is and checked against the digest its stored description names, both descriptions written, the row
  * switched in one guarded statement, and the old objects deleted.
@@ -63,6 +63,9 @@ const DERIVATIVES_BUCKET = "nemar-compute-derivatives";
 const FLOOR_B5 = "1.0.0-b5";
 /** A floor version a case lists as `checked` (the global `NEMAR_SEPARATED_RECIPES`). */
 const CHECKED_VERSION = "1.0.0-b7";
+
+const ORIGINAL_FETCH = globalThis.fetch;
+let generation = 0;
 
 let fx: LifecycleFixture;
 let standin: ComputeS3Standin;
@@ -139,6 +142,8 @@ beforeAll(async () => {
 }, 120_000);
 
 beforeEach(async () => {
+  generation++;
+  globalThis.fetch = ORIGINAL_FETCH;
   await fx.reset();
   useLiveBuckets();
   await emptyBucket(derivatives());
@@ -156,6 +161,8 @@ beforeEach(async () => {
 }, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
+  generation++;
+  globalThis.fetch = ORIGINAL_FETCH;
   seams.NEMAR_COMPUTE_S3_URL = previous.s3;
   seams.NEMAR_SEPARATED_RECIPES = undefined;
   seams.NEMAR_RELOCATE_CLOCK = undefined;
@@ -1058,10 +1065,10 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
   /** The rows of a legacy row's folder, as a stored row must hold them: every file and the public description. */
   const whole = (d: Legacy) => d.files.size + 1;
 
+  // On 2026-12-12, 20 isolated runs with 14 CPU burners peaked at 17,974.18 ms.
   test("a delete batch still in flight when the lease passes is abandoned, so the call that took over keeps its whole folder (MUTATION: drop the request bound)", async () => {
     // The advisor's repro: A's fence passed and A listed the versions; its DeleteObjects is slow, its lease passes, B
     // takes the row over and switches. A request into a folder is abandoned after its bound (shortened here).
-    seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = 1_000;
     const d = await legacy({ recordings: 50 });
     expect(d.files.size).toBe(152);
     expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "copying", copied: 150 });
@@ -1084,23 +1091,38 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
           .run();
       }
     });
-    const realFetch = globalThis.fetch;
+    const installedIn = generation;
     let b: Answer | null = null;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (generation !== installedIn) return ORIGINAL_FETCH(input, init);
       const req = input instanceof Request ? input : new Request(input, init);
+      if (req.method === "GET" && new URL(req.url).searchParams.has("versions")) {
+        // The listing already has its signal. Shorten the bound for the delete that follows.
+        seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = 250;
+      }
       if (b === null && req.method === "POST" && req.url.includes("?delete")) {
-        globalThis.fetch = realFetch;
-        // The request is slow: it outlives its bound before it reaches S3.
-        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        globalThis.fetch = ORIGINAL_FETCH;
+        // The delete already carries its bound. B's requests use the normal bound.
+        seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+        // The guard lets an unbounded request reach S3 in the mutation check.
+        const settled = AbortSignal.any([req.signal, AbortSignal.timeout(10_000)]);
+        if (!settled.aborted) {
+          await new Promise<void>((resolve) =>
+            settled.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        }
+        if (generation !== installedIn) throw new Error("Delete interceptor outlived its test");
         await raw
           .prepare(
             "UPDATE compute_derivatives SET relocating_until = datetime('now', '-1 seconds') WHERE key = ?1",
           )
           .bind(d.key)
           .run();
+        if (generation !== installedIn) throw new Error("Delete interceptor outlived its test");
         b = await relocate(d.env, d.key);
+        if (generation !== installedIn) throw new Error("Delete interceptor outlived its test");
       }
-      return realFetch(req);
+      return ORIGINAL_FETCH(req);
     }) as typeof fetch;
     let failed: unknown = null;
     try {
@@ -1108,15 +1130,18 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
     } catch (err) {
       failed = err;
     } finally {
-      globalThis.fetch = realFetch;
+      if (generation === installedIn) {
+        globalThis.fetch = ORIGINAL_FETCH;
+        seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+      }
     }
-    expect(failed).not.toBeNull();
     expect((b as Answer | null)?.body).toMatchObject({ step: "switched" });
     expect(await rowOf(d.env, d.key)).toMatchObject({ location: null, state: "stored" });
     expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(whole(d));
+    expect(failed).toMatchObject({ name: "TimeoutError" });
     expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "done" });
     expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(whole(d));
-  });
+  }, 54_000);
 
   test("a refusing call with under 90 seconds left on its lease deletes nothing (MUTATION: fence the delete on the lease value alone)", async () => {
     const d = await legacy({ recordings: 50 });
@@ -1175,10 +1200,11 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
     // minutes from its claim, is long spent), the dataset goes private, and B takes over and is refused.
     const d = await legacy({ recordings: 2 });
     const raw = d.env.DB;
-    const realFetch = globalThis.fetch;
+    const installedIn = generation;
     let b: Answer | null = null;
     let putsAfter = 0;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (generation !== installedIn) return ORIGINAL_FETCH(input, init);
       const req = input instanceof Request ? input : new Request(input, init);
       const isPut = req.method === "PUT" && req.url.includes("nemar-derivatives");
       if (isPut && b !== null) putsAfter++;
@@ -1189,22 +1215,27 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
           )
           .bind(d.key)
           .run();
+        if (generation !== installedIn) throw new Error("Copy interceptor outlived its test");
         await raw
           .prepare("UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1")
           .bind(d.dataset)
           .run();
+        if (generation !== installedIn) throw new Error("Copy interceptor outlived its test");
         b = await relocate(d.env, d.key);
+        if (generation !== installedIn) throw new Error("Copy interceptor outlived its test");
         // As much time has passed for A as the lease's expiry took: its working budget is long spent.
         seams.NEMAR_RELOCATE_CLOCK = () => Date.now() + 6 * 60_000;
       }
-      return realFetch(req);
+      return ORIGINAL_FETCH(req);
     }) as typeof fetch;
     let a: unknown;
     try {
       a = await relocateDerivative(d.env, { key: d.key, userId: 1 });
     } finally {
-      globalThis.fetch = realFetch;
-      seams.NEMAR_RELOCATE_CLOCK = undefined;
+      if (generation === installedIn) {
+        globalThis.fetch = ORIGINAL_FETCH;
+        seams.NEMAR_RELOCATE_CLOCK = undefined;
+      }
     }
     expect((b as Answer | null)?.body).toMatchObject({ code: "not_eligible" });
     expect(a).toMatchObject({ ok: true, step: "copying", copied: 1 });
