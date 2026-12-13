@@ -252,9 +252,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * from D1 just before the flip can still write its entry after the first purge landed; a second
  * purge this much later removes that entry too (review of #3035, ADR 0173).
  *
- * Bounded by {@link WAIT_UNTIL_CEILING_MS}: the delay plus every attempt's timeout and the backoff
- * (10 s + 3 x 5 s + 0.75 s = 25.75 s) must finish inside it, or a hung purge API would have the
- * deferred work cancelled before its failure is logged or recorded.
+ * Bounded by {@link WAIT_UNTIL_CEILING_MS}: the delay, the local delete's stall
+ * ({@link GATE_CACHE_STALL_MS}), every attempt's timeout and the backoff
+ * (10 s + 1 s + 3 x 5 s + 0.75 s = 26.75 s) must finish inside it, or a hung purge API would have
+ * the deferred work cancelled before its failure is logged or recorded.
  *
  * That bound holds only for a purge made before the response. The import-state callback
  * (`routes/callbacks/import-state.ts`) runs `runImportRecovery` inside a `waitUntil` it already

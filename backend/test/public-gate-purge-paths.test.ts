@@ -22,6 +22,7 @@ import { adminRoutes } from "../src/routes/admin";
 import { PURGE_TIMEOUT_MS } from "../src/services/cloudflare";
 import { deleteDatasetCascade } from "../src/services/deletion";
 import {
+  GATE_CACHE_STALL_MS,
   GATE_PURGE_ATTEMPTS,
   GATE_PURGE_BACKOFF_MS,
   GATE_REPURGE_DELAY_MS,
@@ -442,14 +443,19 @@ describe("the local delete is a belt, never the purge (ADR 0173)", () => {
 });
 
 describe("the delayed second purge fits inside waitUntil (review of #3035)", () => {
-  test("delay + every attempt's timeout + the backoff ends before the ~30 s ceiling", () => {
+  test("delay + the local delete's stall + every attempt's timeout + the backoff ends before the ~30 s ceiling", () => {
     // The backoff doubles between attempts: 250 ms, 500 ms, ... (attempts - 1 waits).
     let backoff = 0;
     for (let attempt = 1; attempt < GATE_PURGE_ATTEMPTS; attempt++) {
       backoff += GATE_PURGE_BACKOFF_MS * 2 ** (attempt - 1);
     }
-    const worst = GATE_REPURGE_DELAY_MS + GATE_PURGE_ATTEMPTS * PURGE_TIMEOUT_MS + backoff;
-    expect(worst).toBe(25_750);
+    // The local delete runs once before the second purge and may stall up to GATE_CACHE_STALL_MS.
+    const worst =
+      GATE_REPURGE_DELAY_MS +
+      GATE_CACHE_STALL_MS +
+      GATE_PURGE_ATTEMPTS * PURGE_TIMEOUT_MS +
+      backoff;
+    expect(worst).toBe(26_750);
     expect(worst).toBeLessThan(WAIT_UNTIL_CEILING_MS);
     expect(WAIT_UNTIL_CEILING_MS).toBe(30_000);
   });
