@@ -158,7 +158,7 @@ describe("POST /admin/datasets/:id/purge-gate", () => {
     ]);
   });
 
-  test("a refused purge is retried, then answered 502 with the reason, and the key stays", async () => {
+  test("a refused purge is retried, then answered 502 with the reason, though this data center's copy is gone", async () => {
     const key = await warm();
     purgeStatus = 500;
     let r = { status: 0, reason: null as string | null, body: {} as Json };
@@ -174,7 +174,8 @@ describe("POST /admin/datasets/:id/purge-gate", () => {
       key,
     });
     expect(purgeBodies).toHaveLength(GATE_PURGE_ATTEMPTS);
-    expect(cache.store.has(key)).toBe(true);
+    // The local delete reached only this data center; the 502 stands for the others (ADR 0173).
+    expect(cache.store.has(key)).toBe(false);
     // The helper does not record it: the 502 is recorded once by the entry point (below).
     expect(points).toEqual([]);
   });

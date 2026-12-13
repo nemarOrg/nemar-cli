@@ -935,8 +935,10 @@ describe("the data plane's cached public answer is purged by the unpublish (ADR 
     ]);
     expect(points[0].doubles).toEqual([500, 0]);
 
-    // The lost purge is exactly what the TTL backstops: the warm entry still serves.
-    expect(await headFile()).toBe(200);
+    // The local delete took this data center's copy, and still the 207 stands: the other data
+    // centers' copies are what the TTL backstops (ADR 0173).
+    expect(cache.store.has(gateKey())).toBe(false);
+    expect(await headFile()).toBe(404);
   });
 
   /**

@@ -27,6 +27,7 @@ import {
   GATE_REPURGE_DELAY_MS,
   WAIT_UNTIL_CEILING_MS,
   publicGateKey,
+  purgePublicGate,
 } from "../src/services/public-gate";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { DrainingCache } from "./helpers/cache";
@@ -52,6 +53,8 @@ let s3: ReturnType<typeof Bun.serve>;
 let s3Reachable = false;
 const purgeBodies: Array<{ files?: string[] }> = [];
 let purgeStatus = 200;
+/** False: the stand-in accepts a purge (200, success) and leaves the cache as it was. */
+let purgeApplies = true;
 const realFetch = globalThis.fetch;
 const refused: string[] = [];
 
@@ -82,7 +85,9 @@ beforeAll(() => {
     async fetch(req) {
       const body = (await req.json()) as { files?: string[] };
       purgeBodies.push(body);
-      if (purgeStatus === 200) for (const url of body.files ?? []) cache.store.delete(url);
+      if (purgeStatus === 200 && purgeApplies) {
+        for (const url of body.files ?? []) cache.store.delete(url);
+      }
       return Response.json({ success: purgeStatus === 200 }, { status: purgeStatus });
     },
   });
@@ -150,6 +155,7 @@ beforeEach(async () => {
   (globalThis as { caches?: unknown }).caches = { default: cache };
   purgeBodies.length = 0;
   purgeStatus = 200;
+  purgeApplies = true;
   refused.length = 0;
   s3Reachable = false;
 });
@@ -224,7 +230,10 @@ describe("the cascade delete purges the gate", () => {
       expect(first.deleted).toBe(false);
     });
     expect(db.query("SELECT 1 FROM datasets WHERE dataset_id = ?").get(PUBLIC_ID)).toBeNull();
-    expect(cache.store.has(key)).toBe(true);
+    // This data center's copy went with the local delete; the others keep theirs until a purge by
+    // URL lands, which is what the retry is for. Put it back as one of them would still hold it.
+    expect(cache.store.has(key)).toBe(false);
+    await warm(PUBLIC_ID);
 
     purgeStatus = 200;
     purgeBodies.length = 0;
@@ -336,6 +345,50 @@ describe("the E2E fixture reset purges the gate", () => {
     expect(r.body.steps.github_recreated).toBe(true);
     expect(r.body.steps.d1_cleaned).toBe(true);
     expect(r.body.steps.gate_purge).toMatchObject({ status: "failed" });
+  });
+});
+
+describe("the local delete is a belt, never the purge (ADR 0173)", () => {
+  test("a purge Cloudflare accepts without reaching the entry still leaves this data center without it (MUTATION: drop the local delete)", async () => {
+    const key = await warm(PUBLIC_ID);
+    purgeApplies = false;
+    const outcome = await purgePublicGate(env(), PUBLIC_ID, "operator", { record: false });
+    expect(outcome).toEqual({ status: "purged", attempts: 1 });
+    expect(gatePurges()).toEqual([{ files: [key] }]);
+    expect(cache.store.has(key)).toBe(false);
+  });
+
+  test("a refused purge is reported failed although the local delete removed the entry", async () => {
+    const key = await warm(PUBLIC_ID);
+    purgeStatus = 500;
+    let outcome: Awaited<ReturnType<typeof purgePublicGate>> | undefined;
+    await logged(async () => {
+      outcome = await purgePublicGate(env(), PUBLIC_ID, "operator", { record: false });
+    });
+    expect(cache.store.has(key)).toBe(false);
+    expect(outcome).toMatchObject({ status: "failed", attempts: GATE_PURGE_ATTEMPTS, key });
+  });
+
+  test("a local delete that throws is logged, and the purge by URL still decides the outcome", async () => {
+    class RefusingDelete extends DrainingCache {
+      override async delete(): Promise<boolean> {
+        throw new Error("this data center refused the delete");
+      }
+    }
+    const refusing = new RefusingDelete();
+    (globalThis as { caches?: unknown }).caches = { default: refusing };
+    cache = refusing;
+    const key = await warm(PUBLIC_ID);
+    let outcome: Awaited<ReturnType<typeof purgePublicGate>> | undefined;
+    const lines = await logged(async () => {
+      outcome = await purgePublicGate(env(), PUBLIC_ID, "operator", { record: false });
+    });
+    expect(outcome).toEqual({ status: "purged", attempts: 1 });
+    expect(
+      lines.some((l) => l === `[gate] local_delete_failed dataset=${PUBLIC_ID} cause=operator`),
+    ).toBe(true);
+    // The purge by URL (the stand-in) is what removed it here.
+    expect(cache.store.has(key)).toBe(false);
   });
 });
 

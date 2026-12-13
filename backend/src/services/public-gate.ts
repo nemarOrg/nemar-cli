@@ -45,7 +45,7 @@ export const GATE_PURGE_BACKOFF_MS = 250;
 /** The one statement the gate runs on a miss. */
 export const PUBLIC_GATE_SQL = "SELECT visibility FROM datasets WHERE dataset_id = ?";
 
-type GateCache = Pick<Cache, "match" | "put">;
+type GateCache = Pick<Cache, "match" | "put"> & Partial<Pick<Cache, "delete">>;
 
 /**
  * The Workers Cache API where there is one. `bun test` has none unless a test installs one on
@@ -319,6 +319,26 @@ async function attemptPurge(
   return outcome;
 }
 
+/**
+ * Delete the gate key from this data center's cache as well: a belt for the purge by URL, whose reach
+ * to a `cache.put` entry has not yet been seen on staging (ADR 0173). Never fatal, and never what
+ * decides the outcome: only Cloudflare's purge reports `purged`, because this reaches one data
+ * center. A delete that throws, rejects or stalls is logged with a fixed word.
+ */
+async function deleteHere(key: string, datasetId: string, cause: GatePurgeCause): Promise<void> {
+  const cache = gateCache();
+  if (typeof cache?.delete !== "function") return;
+  let removal: Promise<boolean>;
+  try {
+    removal = cache.delete(new Request(key, { method: "GET" })).then(() => true);
+  } catch {
+    removal = Promise.resolve(false);
+  }
+  if (!(await bounded(removal, false))) {
+    console.error(`[gate] local_delete_failed dataset=${datasetId} cause=${cause}`);
+  }
+}
+
 /** The fixed log line and, unless the caller records it itself, the one error point of a failure. */
 function reportFailure(
   env: Bindings,
@@ -354,6 +374,9 @@ function reportFailure(
  * A failure is written to the error record here, unless `opts.record` is false: the operator's
  * re-purge route answers a failure with a 502 that the entry point records itself, once.
  *
+ * The key is also deleted from this data center's own cache first (`deleteHere`), a belt that is
+ * logged on failure and never counted as a purge.
+ *
  * After a successful purge, the same key is purged again {@link GATE_REPURGE_DELAY_MS} later, handed
  * to `opts.defer` (the request's `waitUntil`); a failure of that second purge is logged and always
  * recorded. Without `opts.defer` there is no execution context to outlive the response, and the
@@ -368,6 +391,7 @@ export async function purgePublicGate(
   const key = publicGateKey(env, datasetId);
   // Without `DATA_HOSTNAME` this Worker never stored a gate answer, and has no host of its own to purge.
   if (key === null) return { status: "skipped", reason: "no-edge-cache" };
+  await deleteHere(key, datasetId, cause);
   let outcome: GatePurgeOutcome;
   if (!env.CLOUDFLARE_CACHE_PURGE_TOKEN || !env.CLOUDFLARE_ZONE_ID) {
     outcome = gateCache()
@@ -390,6 +414,7 @@ export async function purgePublicGate(
       opts.defer(
         (async () => {
           await repurgeWait();
+          await deleteHere(key, datasetId, cause);
           const second = await attemptPurge(env, datasetId, key);
           if (second.status === "failed") reportFailure(env, second, cause, "second", true);
         })(),
