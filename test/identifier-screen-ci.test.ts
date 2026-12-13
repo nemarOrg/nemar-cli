@@ -357,6 +357,10 @@ class S3StandIn {
     return this.counts.max;
   }
 
+  get inflight(): number {
+    return this.counts.inflight;
+  }
+
   get url(): string {
     return `http://127.0.0.1:${this.server.port}/generation-${this.generation}`;
   }
@@ -1107,6 +1111,43 @@ describe("EDF+ and BDF+ annotation readers", () => {
       "bytes=256-767",
       "bytes=768-959",
     ]);
+  });
+
+  test("a read held across a reset leaves the next generation's in-flight count alone", async () => {
+    fresh();
+    const data = recording("P01 F X X");
+    const oldRepo = new Repo();
+    const oldKey = oldRepo.annexed(`${path}.edf`, data, s3);
+    const oldHold = s3.holdRecordingReads();
+    const oldPresign = createPresigner(inProcessConfig(oldRepo));
+    if (!oldPresign) throw new Error("Expected a local S3 presigner");
+    const oldRead = readHead(oldPresign(oldKey), 256);
+    expect(await oldHold.waitFor(1)).toBe(true);
+    expect(s3.inflight).toBe(1);
+
+    fresh();
+    const repo = new Repo();
+    const keys = [1, 2].map((n) =>
+      repo.annexed(`sub-0${n}/eeg/sub-0${n}_task-rest_eeg.edf`, data, s3),
+    );
+    const hold = s3.holdRecordingReads();
+    const presign = createPresigner(inProcessConfig(repo));
+    if (!presign) throw new Error("Expected a local S3 presigner");
+    const reads = keys.map((key) => readHead(presign(key), 256));
+    expect(await hold.waitFor(2)).toBe(true);
+    expect(s3.maxInflight).toBe(2);
+    expect(s3.inflight).toBe(2);
+
+    // The old generation's read finishes while this generation's two are still held.
+    oldHold.release();
+    expect((await oldRead).length).toBe(256);
+    expect(s3.inflight).toBe(2);
+    expect(s3.maxInflight).toBe(2);
+
+    hold.release();
+    for (const bytes of await Promise.all(reads)) expect(bytes.length).toBe(256);
+    expect(s3.inflight).toBe(0);
+    expect(s3.maxInflight).toBe(2);
   });
 
   test("the byte plan charges bridged gaps and stops at the last whole record", async () => {
