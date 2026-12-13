@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 80 | 73 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 80 | 77 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -79,10 +79,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  | codex | active | M3 |  |  | 2026-12-12T20:01 | 5h | card |
 | S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | done |  | 3115 | r1 code+tests: converged, 1 note filed #3123 | 2026-12-12T20:20 | 1h | merged |
 | S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  |  | done |  | 3117 | r1 2 imp+1 sugg fixed; r2 delta converged | 2026-12-12T20:50 | 4h | merged |
-| F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  | claude-worker | active | M3 | 3124 | r1 code+tests: 2 imp + 1 sugg accepted | 2026-12-12T23:45 | 4h | r1 fix round on Claude |
-| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  | codex | active |  | 3119 |  | 2026-12-12T21:00 | 3h | r2 soak rerun alone |
+| F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  |  | done | M3 | 3124 | r1 code+tests: 2 imp + 1 sugg fixed (abac24f) | 2026-12-12T23:45 | 4h | merged |
+| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  | claude-worker | review |  | 3119 |  | 2026-12-12T21:00 | 3h | soak: 12/20 then Miniflare ERR_ASSERTION in setup (separate cause, issue filed); timeout class fixed; review running |
 | F3 | [#3032 scrub verify budget flake](cards/F3.md) |  | implement |  |  | done |  | 3118 | r1 code+tests: 2 imp + 1 sugg fixed (8450ac2); shard check on #3099 | 2026-12-12T21:00 | 6h | merged |
-| F4 | [#3066 derivative-relocate lease flake](cards/F4.md) |  | implement |  |  | review |  | 3122 |  | 2026-12-12T21:35 | 3h | gates unmet under F3 load; rerun gates alone after F3, then review |
+| F4 | [#3066 derivative-relocate lease flake](cards/F4.md) |  | implement |  | codex | active |  | 3122 |  | 2026-12-12T21:35 | 3h | r2 gate rerun alone |
 | C1 | [#2775 observer settle pass under 1,000 D1](cards/C1.md) |  | hard |  |  | done |  | 3120 | r1 code+errors+tests: 1 imp + 1 sugg fixed (09bee06), no r2 (small) | 2026-12-12T21:40 | 1d | merged |
 | C2 | [#3038 compute_jobs column guard](cards/C2.md) |  | implement |  |  | done |  |  |  |  | 2h | closed by verification: guard on dev (#3045 FROZEN=83), stamp merge in 0197 (ADR 0177) |
 | C3 | #3038 compute schema changes |  | hard |  |  | dropped | C2 |  |  |  | 1d | moved to 0.10.76 (#3038 part 2, drop merged tables) |
@@ -90,7 +90,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P2 | nemar-process #178 eegprep pin |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review after P1 merges; squash |
 | P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 5h | card; reviewer checks the relaxed job-level if guard |
 | P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
-| P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  | claude-worker | review |  | np#189 |  | 2026-12-12T23:15 | 3h | review r1 running |
+| P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  | claude-worker | active |  | np#189 | r1 code+errors+tests: converged; docstring + missing acceptance tallies being added | 2026-12-12T23:15 | 3h | tallies in PR body; merge to np dev; then close #27 #39 #157 with evidence |
 | P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T23:15 | 5h | card: real signal-handling bug |
 | P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
 | GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1,M4b |  |  |  | 1d | seam review + full CI; owner approves merge |

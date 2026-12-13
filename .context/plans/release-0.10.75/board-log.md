@@ -37,6 +37,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:34-08:00 | Lead: synthetic load in soaks capped at 2x cores; F3 allowed to 20:15; new Codex dispatches held while it loads | lead |  |
 | 2026-12-12T19:51-08:00 | Lead: M4 scope adds the copy-phase failed-key log and prepare path log (counts only publicly; detail under --local or the admin record) and NEMAR_WEBHOOK_TOKEN on the Prepare step, with a paired .github PR merged first | lead |  |
 | 2026-12-12T20:04-08:00 | Lead: production sandbox band xx000001-xx089999 is treated like nm under central dispatch (dispatch + Actions off); only dev-owned repos skipped; D3 sweep follows the same rule | lead |  |
+| 2026-12-12T20:05-08:00 | Lead: in a public prepare run, Prepare prints no raw upstream/tool text; one redaction helper emits class words and counts; detail only under --local; last_error gets class words only | lead |  |
+| 2026-12-12T20:07-08:00 | Lead: F2 accepted on the timeout cause; the Miniflare migration-replay assertion is a separate flake filed for 0.10.76 | lead |  |
 
 ## Log
 
@@ -78,3 +80,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:00-08:00 | F3 #3118 merged |
 | 2026-12-12T20:01-08:00 | F3 merged; D1 #3127 delivered (switch ships 0), review panel started; S1 dispatched |
 | 2026-12-12T20:05-08:00 | H2 #3126 merged |
+| 2026-12-12T20:07-08:00 | F1 #3124 merged; F2 soak result recorded, review running |
