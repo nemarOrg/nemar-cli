@@ -351,6 +351,36 @@ describe("the route: the gate, then the bytes", () => {
     expect(seen.filter((r) => r.path === objectPath).map((r) => r.method)).toEqual(["HEAD"]);
   });
 
+  test("HEAD and GET agree on an oversized git file: 410, no-store, HEAD bodiless", async () => {
+    const db = freshDb();
+    seed(db, "nm000862", "public");
+    reset({
+      [manifestKey]: () =>
+        new Response(recordingManifest("1.0.0", BROKER_CEILING + 1, `git:${BLOB_SHA}`)),
+    });
+
+    const url = `/nm000862/${VERSION}/${LARGE_PATH}`;
+    const head = await app().request(url, { method: "HEAD" }, env(db));
+    const get = await app().request(url, {}, env(db));
+
+    const shape = (res: Response) => ({
+      status: res.status,
+      cacheControl: res.headers.get("Cache-Control"),
+      contentType: res.headers.get("Content-Type"),
+      contentLength: res.headers.get("Content-Length"),
+    });
+    expect(shape(head)).toEqual({
+      status: 410,
+      cacheControl: "no-store",
+      contentType: "application/json",
+      contentLength: null,
+    });
+    expect({ ...shape(get), contentLength: null }).toEqual(shape(head));
+    expect(await head.text()).toBe("");
+    expect(await get.json()).toMatchObject({ reason: "too_large_in_git" });
+    expect(seen.filter((r) => r.path !== manifestKey)).toHaveLength(0);
+  });
+
   test("a git file exactly at 32 MiB reaches the raw host", async () => {
     const db = freshDb();
     seed(db, "nm000862", "public");

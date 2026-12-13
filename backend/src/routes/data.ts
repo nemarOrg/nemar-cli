@@ -1524,6 +1524,19 @@ async function fileOrIndexHandler(
   // agreement contract is exactly what #1403 was careful about the first
   // time.
   if (isHead) {
+    if (result.kind === "file" && isTooLargeInGit(result.file)) {
+      // Same answer GET gives (minus the body), so HEAD never promises bytes
+      // GET refuses.
+      return tooLargeInGit(
+        {
+          datasetId: dataset.dataset_id,
+          version: resolved.version,
+          bidsPath: result.path,
+          size: result.file.size,
+        },
+        true,
+      );
+    }
     if (result.kind === "file") {
       const headers = new Headers(fileResponseHeaders(result.file, createdIso, true));
       // HEAD remains metadata-only; annex availability is checked only by GET.
