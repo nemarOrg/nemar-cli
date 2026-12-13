@@ -326,7 +326,7 @@ describe.skipIf(!awsInstalled)("finalizeImport and a mirror's gap after content 
     ...(origin ? { origin } : {}),
   });
 
-  async function finalize(fx: Fixture, items: ImportManifestItem[]) {
+  async function finalize(fx: Fixture, items: ImportManifestItem[], path = process.env.PATH ?? "") {
     const manifest: ImportManifest = {
       openneuroId: fx.source,
       nemarId: fx.id,
@@ -347,7 +347,7 @@ describe.skipIf(!awsInstalled)("finalizeImport and a mirror's gap after content 
     );
     const child = Bun.spawn(["bun", "run", script], {
       env: {
-        PATH: process.env.PATH ?? "",
+        PATH: path,
         TMPDIR: root.root,
         ...childEnv,
         FINALIZE_WORKDIR: mkdtempSync(join(root.root, "finalize-work-")),
@@ -555,6 +555,34 @@ describe.skipIf(!awsInstalled)("finalizeImport and a mirror's gap after content 
     );
     expect(await annexHead(fx)).toBe(before);
     expect(job(fx.id).data_verified_commit).toBeNull();
+  }, 240_000);
+
+  test("a location log finalize cannot read refuses before anything is verified or registered", async () => {
+    const fx = await mirror("on099988", ["first"], true);
+    const before = await annexHead(fx);
+    // git-annex itself, except that the location-log read fails as a broken git-annex branch would.
+    const realAnnex = which("git-annex");
+    if (!realAnnex) throw new Error("git-annex is not on PATH");
+    const bin = join(root.root, "failing-location-log-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "git-annex"),
+      `#!/bin/sh\nif [ "$1" = find ]; then for a in "$@"; do if [ "$a" = --in ]; then echo "git-annex: location log unreadable" >&2; exit 1; fi; done; fi\nexec ${JSON.stringify(realAnnex)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const run = await finalize(
+      fx,
+      [item(fx, fx.first), item(fx, fx.second, "local")],
+      `${bin}:${process.env.PATH ?? ""}`,
+    );
+    await expectRefused(
+      fx,
+      run,
+      before,
+      "Could not read the NEMAR location log of the finalize clone: refusing to verify the items the manifest claims as NEMAR's without it",
+    );
+    expect(run.all).not.toContain("location log unreadable");
+    expect(run.all).not.toContain("objects missing or wrong size");
   }, 240_000);
 
   test("a mirror with no data present registers at 0% and is marked as holding no data", async () => {

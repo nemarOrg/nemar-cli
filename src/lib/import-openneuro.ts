@@ -88,7 +88,7 @@ import {
   OPENNEURO_UPSTREAM_MOVED_MARKER,
   UPSTREAM_REFUSAL_PHRASE,
 } from "./import-markers.js";
-import { annexCopyUpload, listImportedKeysAtRemote } from "./import-normalize.js";
+import { annexCopyUpload, carryOverLines, locationLogFor } from "./import-normalize.js";
 import {
   type PublicationDecision,
   describePublicationDecision,
@@ -112,7 +112,7 @@ import {
   selectShardCopyItems,
   writeManifestToS3,
 } from "./s3-server-copy.js";
-import { listAnnexedPaths, listTrackedPaths } from "./upload/transfer.js";
+import { listAnnexedPaths, listImportedKeysAtRemote, listTrackedPaths } from "./upload/transfer.js";
 
 const OPENNEURO_ORG = "OpenNeuroDatasets";
 const S3_BUCKET = "nemar";
@@ -1941,6 +1941,7 @@ async function prepareImportSteps(
         `${unannexedData.length} file(s) need moving into the annex but no S3 credentials were resolved for ${nemarId}. Refusing to continue: the upload would be attempted with whatever credentials git-annex had cached.`,
       );
     }
+    const nemarLocationLog = locationLogFor(originAnnex.state);
     const prepared = await prepareImportedTreeForCopy({
       datasetPath,
       nemarId,
@@ -1951,7 +1952,7 @@ async function prepareImportSteps(
       unannexedData,
       // Set by step 4c only when it really reset onto origin/main.
       reimport: isReimportOntoExistingMain,
-      nemarLocationLog: originAnnex.state === "merged" ? "read" : "unavailable",
+      nemarLocationLog,
       skipData: options.skipData ?? false,
       maxBytes: options.normalizeMaxBytes,
       reader: httpUpstreamReader(),
@@ -2015,19 +2016,9 @@ async function prepareImportSteps(
     }
     if (normalized.locationLogWarning) {
       console.log(chalk.yellow(`  ${normalized.locationLogWarning}`));
-    } else if (normalized.carriedOver.length > 0) {
-      console.log(
-        chalk.dim(
-          `  Carried ${normalized.carriedOver.length} key(s) NEMAR already holds into the manifest so finalize verifies them`,
-        ),
-      );
     }
-    if (normalized.unsourced.length > 0) {
-      console.log(
-        chalk.dim(
-          `  ${normalized.unsourced.length} key(s) in this tree have no upstream URL and no NEMAR copy: left out of the copy manifest; finalize's tree check decides them (an OpenNeuro mirror passes only with a recorded content recovery)`,
-        ),
-      );
+    for (const line of carryOverLines(normalized, nemarLocationLog)) {
+      console.log(chalk.dim(`  ${line}`));
     }
     if (cut.droppedNotInTree > 0 || cut.droppedDead > 0) {
       console.log(
@@ -2564,13 +2555,22 @@ export async function finalizeImport(
     const localRegistration = manifest.items.some(isLocallyUploaded)
       ? await cloneForRegistration()
       : undefined;
-    const heldByNemar = localRegistration
-      ? await listImportedKeysAtRemote(datasetPath, localRegistration.nemarUuid)
-      : undefined;
 
     // Verify all data landed at its correct size by re-listing the destination
     // against the manifest. A zero-length or truncated object counts as missing.
     const verifySpinner = ora("Verifying copied data...").start();
+    let heldByNemar: Set<string> | undefined;
+    if (localRegistration) {
+      try {
+        heldByNemar = await listImportedKeysAtRemote(datasetPath, localRegistration.nemarUuid);
+      } catch {
+        // A fixed line: git-annex's message can name a path, and this log is public.
+        verifySpinner.fail(
+          "Could not read the NEMAR location log of the finalize clone: refusing to verify the items the manifest claims as NEMAR's without it",
+        );
+        process.exit(1);
+      }
+    }
     const existing = await listExistingObjects(S3_BUCKET, `${nemarId}/objects/`, S3_REGION);
     const verified = verifyManifestObjects(manifest.items, existing, heldByNemar);
     // The dataset's recorded content-recovery report (ADR 0164), read only when something is

@@ -30,14 +30,14 @@ import { type S3CredentialSource, isRefreshingCredentialSource } from "./aws-cre
 import { configureLargefiles, gitAnnexAdd, unstageTrackedPaths } from "./git-annex/init.js";
 import { buildLargefilesExpression } from "./git-annex/policy.js";
 import { runCommand } from "./git-annex/run-command.js";
-import type { S3Credentials } from "./git-annex/s3-remote.js";
+import type { OriginAnnexState, S3Credentials } from "./git-annex/s3-remote.js";
 import {
   copyPathsToAnnexRemote,
   getAnnexKeysForPaths,
   listAnnexedKeys,
 } from "./git-annex/transfer.js";
 import type { ImportManifestItem } from "./s3-server-copy.js";
-import { listAnnexedPaths } from "./upload/transfer.js";
+import { listAnnexedPaths, listImportedKeysAtRemote } from "./upload/transfer.js";
 
 /** A file that was moved from plain git into the annex, with the key now holding it. */
 export interface NormalizedFile {
@@ -499,26 +499,40 @@ export function annexCopyUpload(options: {
   };
 }
 
-/** Read the remote's location log for the current tree, without contacting the remote. */
-export async function listImportedKeysAtRemote(
-  datasetPath: string,
-  remote: string,
-): Promise<Set<string>> {
-  // Ask for keys directly: matching path output to listAnnexedKeys would lose paths
-  // containing a newline, which its line-oriented format cannot represent.
-  const { stdout, stderr, exitCode } = await runCommand(
-    ["git", "annex", "find", "--in", remote, "--format=${key}\\000"],
-    { cwd: datasetPath },
-  );
-  if (exitCode !== 0) {
-    throw new Error(
-      `Could not read the NEMAR location log: ${stderr.trim() || `exit ${exitCode}`}`,
-    );
-  }
-  return new Set(stdout.split("\0").filter(Boolean));
+export type NemarLocationLog = "read" | "unavailable";
+
+/**
+ * Whether a re-import may read NEMAR's location log, from what prepare's step 4b got from origin's
+ * git-annex branch. Only a merged branch says which keys NEMAR holds: an absent one says nothing,
+ * and a failed merge leaves the clone's branch unreliable, so reading it then would leave out keys
+ * NEMAR uploaded and let finalize pass without them.
+ */
+export function locationLogFor(state: OriginAnnexState): NemarLocationLog {
+  return state === "merged" ? "read" : "unavailable";
 }
 
-export type NemarLocationLog = "read" | "unavailable";
+/**
+ * Prepare's public lines about the carry-over, after {@link NormalizeImportResult.locationLogWarning}:
+ * counts and fixed words only, because the log is public and a path can be the identifier.
+ */
+export function carryOverLines(
+  result: Pick<NormalizeImportResult, "carriedOver" | "unsourced">,
+  locationLog: NemarLocationLog,
+): string[] {
+  const lines: string[] = [];
+  if (result.carriedOver.length > 0) {
+    const held = locationLog === "read" ? "NEMAR already holds" : "already in this tree";
+    lines.push(
+      `Carried ${result.carriedOver.length} key(s) ${held} into the manifest so finalize verifies them`,
+    );
+  }
+  if (result.unsourced.length > 0) {
+    lines.push(
+      `${result.unsourced.length} key(s) in this tree have no upstream URL and no NEMAR copy: left out of the copy manifest; finalize's tree check decides them (an OpenNeuro mirror passes only with a recorded content recovery)`,
+    );
+  }
+  return lines;
+}
 
 /** What {@link normalizeImportedTree} did, for the caller to report and to manifest. */
 export interface NormalizeImportResult {
@@ -532,7 +546,7 @@ export interface NormalizeImportResult {
   carriedOver: ImportManifestItem[];
   /** Distinct, sorted keys with neither an upstream URL nor a NEMAR location claim. */
   unsourced: string[];
-  /** Public prepare warning when origin's location log was unavailable. */
+  /** Public prepare warning when origin's location log was unavailable and some key was carried unchecked. */
   locationLogWarning: string | null;
   /** Manifest entries to append: the newly uploaded keys plus the carried-over ones. */
   items: ImportManifestItem[];
@@ -609,7 +623,7 @@ export async function normalizeImportedTree(args: {
       readLocationLog && candidates.length > 0
         ? await listImportedKeysAtRemote(args.datasetPath, args.remoteName)
         : null;
-    if (!readLocationLog) {
+    if (!readLocationLog && candidates.length > 0) {
       locationLogWarning =
         "Warning: the NEMAR location log was not read. Carrying all unaccounted keys into the manifest so finalize refuses any missing object.";
     }
