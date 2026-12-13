@@ -109,3 +109,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-13T00:07-08:00 | proposal P2 opened: Move P7 (docs#178, website#657) to 0.10.76 unless D5P lands in 0.10.75 |
 | 2026-12-13T00:07-08:00 | P7 fixes pushed; blocked on D5P/D4 |
 | 2026-12-13T00:09-08:00 | Q9: P2 pin vs floor_engine_differs (every old-pin floor refused under new pin); detail in P2 report |
+| 2026-12-13T01:09-08:00 | P2b report in: np#178 head 2003287, Linux released replay green (run 49088110291), review r1 dispatched |
+| 2026-12-13T01:09-08:00 | D1 #3127 squash-merged into epic (6b157d2); keeps ADR 0182, M4 renumbers to 0183 |
+| 2026-12-13T01:10-08:00 | Dispatched M1, D3, D2 (Codex medium) and P4 soak (Codex high) after D1 merge |
