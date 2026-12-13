@@ -71,7 +71,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
 | M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  |  | done |  | 3114 | r1 code+errors+tests: 1 imp+4 sugg fixed, 1 filed #3116; r2 delta converged, 1 sugg being fixed | 2026-12-12T19:30 | 1d | merged |
 | M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  |  | done |  | 3111 | r1 code+tests+errors: 2 imp+5 sugg fixed; r2 delta converged, 2 sugg + a flake being fixed | 2026-12-12T18:20 | 1.5d | merged; S1 and F1 unblocked |
-| M4 | [#3071 mirror unread FIF imported unchecked, attested](cards/M4.md) |  | hard |  | claude-worker | review | M2,H1 | 3130 |  | 2026-12-12T19:49 | 1.5d | review panel running (2) |
+| M4 | [#3071 mirror unread FIF imported unchecked, attested](cards/M4.md) |  | hard |  | claude-worker | review | M2,H1 | 3130 |  | 2026-12-12T19:49 | 1.5d | tests/comments review in: 5 imp + 5 sugg accepted; scope note rejected (lead widened scope); waiting code/errors reviewer; ADR 0182 collides with D1 (second to merge renumbers) |
 | M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  |  | done |  | 3108 | r1 code+errors+tests: 1 imp+3 sugg fixed; r2 delta: 1 imp (test) being fixed | 2026-12-12T18:20 | 6h | merged .github#180 307161c, #3108 ed74ea6; epic merged into M3 Z1 S2 S3 |
 | M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | done |  | 3109 | r1 code+errors+tests+comments: 1 imp+4 sugg fixed, 1 rejected; r2 delta converged, 2 sugg being fixed | 2026-12-12T18:20 | 5h | merged |
 | M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | done |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | merged df10f05 |
@@ -86,12 +86,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C1 | [#2775 observer settle pass under 1,000 D1](cards/C1.md) |  | hard |  |  | done |  | 3120 | r1 code+errors+tests: 1 imp + 1 sugg fixed (09bee06), no r2 (small) | 2026-12-12T21:40 | 1d | merged |
 | C2 | [#3038 compute_jobs column guard](cards/C2.md) |  | implement |  |  | done |  |  |  |  | 2h | closed by verification: guard on dev (#3045 FROZEN=83), stamp merge in 0197 (ADR 0177) |
 | C3 | #3038 compute schema changes |  | hard |  |  | dropped | C2 |  |  |  | 1d | moved to 0.10.76 (#3038 part 2, drop merged tables) |
-| P1 | nemar-process #188 (with #182, #186) |  | reviewer |  |  | todo |  |  |  |  | 1d | own review, then squash merge to nemar-process dev |
+| P1 | nemar-process #188 (with #182, #186) |  | reviewer |  | claude-opus | review |  | np#188 |  |  | 1d | own review running |
 | P2 | nemar-process #178 eegprep pin |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review after P1 merges; squash |
 | P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 5h | card; reviewer checks the relaxed job-level if guard |
 | P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
 | P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | done |  | np#189 | r1 code+errors+tests: converged; docstring + tallies added (60928da) | 2026-12-12T23:15 | 3h | merged np dev cdf0e86; np#27 #39 #157 closed with evidence |
-| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  | claude-opus | review |  | np#190 |  | 2026-12-12T23:15 | 5h | review running |
+| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  | claude-worker | active |  | np#190 | r1 code+errors+tests: converged; env comment being added; finalize window filed np#191 | 2026-12-12T23:15 | 5h | merge to np dev on green |
 | P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
 | GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1,M4b |  |  |  | 1d | seam review + full CI; owner approves merge |
 | REL | Release PR dev to main (0.10.75) |  | lead |  |  | todo | GATE |  |  |  | 2d | release review; owner merges |

@@ -92,3 +92,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:58-08:00 | P5 np#189 merged to dev; np#27 #39 #157 closed |
 | 2026-12-12T20:59-08:00 | P6 np#190 delivered (4 mutations caught) |
 | 2026-12-12T21:36-08:00 | Owner raised limit to 120; reviews/fixes free. Dispatched F4 rerun, D1 and S1 fixes, M4 panel, P6 review |
+| 2026-12-12T21:39-08:00 | M4 r1 tests/comments: 5 imp + 5 sugg |
+| 2026-12-12T21:39-08:00 | P6 review converged (np#191 filed); P1 review started |
