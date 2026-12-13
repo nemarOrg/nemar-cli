@@ -381,6 +381,23 @@ describe("the route: the gate, then the bytes", () => {
     expect(seen.filter((r) => r.path !== manifestKey)).toHaveLength(0);
   });
 
+  test("a private dataset's oversized git file 404s; the gate runs before the size refusal", async () => {
+    const db = freshDb();
+    seed(db, "nm000862", "private");
+    reset({
+      [manifestKey]: () =>
+        new Response(recordingManifest("1.0.0", BROKER_CEILING + 1, `git:${BLOB_SHA}`)),
+    });
+
+    const url = `/nm000862/${VERSION}/${LARGE_PATH}`;
+    const get = await app().request(url, {}, env(db));
+    const head = await app().request(url, { method: "HEAD" }, env(db));
+
+    expect({ get: get.status, head: head.status }).toEqual({ get: 404, head: 404 });
+    expect(await get.text()).not.toContain("too_large_in_git");
+    expect(seen).toHaveLength(0);
+  });
+
   test("a git file exactly at 32 MiB reaches the raw host", async () => {
     const db = freshDb();
     seed(db, "nm000862", "public");
