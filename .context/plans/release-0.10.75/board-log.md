@@ -24,6 +24,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:10-08:00 | Lead: InC/1.0 dropped only beside a license granted by the holder; kept beside cc0/pddl (lineage other, admin decides). K3 review asks #3081 to exclude cc0 and pddl; first of K2/K3 to merge bumps RESOLVER_VERSION to license-lineage/8 | lead |  |
 | 2026-12-12T18:11-08:00 | Lead: M4 rewritten (import half: unread-and-nothing-found FIF copied unchecked, public counts attestation, admin list in D1; known identifiers still refuse); M4b added (mirror auto-ack covers attested FIF by count, no other reader short) | lead |  |
 | 2026-12-12T18:14-08:00 | Lead: ADR numbers not pre-assigned; next free at PR open (index test forbids gaps). M6 takes 0180 now | lead |  |
+| 2026-12-12T18:19-08:00 | Lead: preamble gains 'never run Wrangler/cfman or a D1 migration replay, even locally' after M3 and M7 started local replays | lead |  |
 
 ## Log
 
@@ -37,3 +38,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:13-08:00 | proposal P1 opened: 0.10.76 card: stale zarr conversion sweep (record start, treat silent conversion as retryable failure) from Z2 |
 | 2026-12-12T18:13-08:00 | tick 1 end: Codex M3 M5 M6 M7 running; H1 fix round, K1 review, M4 advisor running; Z2 diagnosed |
 | 2026-12-12T18:15-08:00 | M5 delivered #3108 + .github#180, review started; M6 #3109 r2 renumber; M2 dispatched; K1 test asked of contributor |
+| 2026-12-12T18:15-08:00 | M7 delivered #3110 (156 backend tests pass); r2 ADR renumber dispatched |
+| 2026-12-12T18:17-08:00 | M5 r1 review: 0 critical, 4 accepted, fix round queued; M7 review started |
