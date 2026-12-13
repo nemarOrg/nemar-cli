@@ -40,6 +40,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:05-08:00 | Lead: in a public prepare run, Prepare prints no raw upstream/tool text; one redaction helper emits class words and counts; detail only under --local; last_error gets class words only | lead |  |
 | 2026-12-12T20:07-08:00 | Lead: F2 accepted on the timeout cause; the Miniflare migration-replay assertion is a separate flake filed for 0.10.76 | lead |  |
 | 2026-12-12T20:22-08:00 | Lead: nm099999 keeps its shim exemption under central mode (standing E2E fixture); a cancelled or timed_out central check is redispatched by the sweep with the per-request backoff | lead |  |
+| 2026-12-12T20:25-08:00 | Lead: nemarDatasets/.github#181 (M4 workflow) merges at release after the Worker deploy and CLI publish, never with the epic, because it is live on merge | lead |  |
 
 ## Log
 
@@ -85,3 +86,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:13-08:00 | F4 gate blocked by host load; S1 #3129 delivered, review running; budget 79/80, last slot reserved for D1 r2 |
 | 2026-12-12T20:15-08:00 | S1 review: fix queued for budget reset; P5 tallies complete, merging |
 | 2026-12-12T20:19-08:00 | F2 #3119 merged (soak 20/20) |
+| 2026-12-12T20:25-08:00 | M4 delivered #3130 + .github#181 (27 mutations); review after reset |
