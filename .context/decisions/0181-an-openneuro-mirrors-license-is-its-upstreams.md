@@ -20,6 +20,7 @@ For automatic acknowledgment, the server chooses the DOI `10.18112/openneuro.<ds
 3. The snapshots for the mirror's source ID in `openneuro_snapshot_times`, newest first by creation time with unknown creation times last, then by first-seen time, skipping any tag that does not satisfy `isSourceTag`.
    When no registry holds the newest usable snapshot's DOI (`not_found`), the next older usable snapshot is read.
    A registry that did not answer (`fetch_failed`) is retried, never a reason to fall back.
+   One evaluation reads at most five usable snapshots, since each re-reads the repository and the registries within the release sweep's subrequest budget; past them the hold says the first five did not resolve.
 
 With no usable tag from these sources, or when no usable recorded snapshot resolves, the hold remains `license-unknown`, with a detail that says which:
 no snapshot recorded, no recorded snapshot with a usable tag, or no recorded snapshot that resolves.

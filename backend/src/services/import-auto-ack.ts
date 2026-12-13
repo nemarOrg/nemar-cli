@@ -583,6 +583,13 @@ type UpstreamDoi =
   | { kind: "none"; detail: string }
   | { kind: "retry"; detail: string };
 
+/**
+ * The recorded snapshots one evaluation reads at most: each candidate re-reads the repository and
+ * registries, and the release sweep evaluates up to RELEASE_SWEEP_LIMIT rows per tick within the
+ * Worker's subrequest budget.
+ */
+const MAX_SNAPSHOT_CANDIDATES = 5;
+
 const snapshotDoi = (sourceId: string, tag: string) => `10.18112/openneuro.${sourceId}.v${tag}`;
 
 /**
@@ -833,7 +840,7 @@ export async function evaluateMirrorAck(
   // again later, never a verdict about the license (ADR 0053). A pinned tag is read alone.
   let doi: string | null = null;
   let read: Awaited<ReturnType<typeof readDatasetLineage>> = { ok: false };
-  for (const candidate of upstream.dois) {
+  for (const candidate of upstream.dois.slice(0, MAX_SNAPSHOT_CANDIDATES)) {
     read = await readDatasetLineage(env, {
       datasetId,
       repo,
@@ -856,7 +863,10 @@ export async function evaluateMirrorAck(
     return {
       kind: "held",
       cause: "license-unknown",
-      detail: `no recorded OpenNeuro snapshot resolves; ${upstream.unpinned}`,
+      detail:
+        upstream.dois.length > MAX_SNAPSHOT_CANDIDATES
+          ? `the first ${MAX_SNAPSHOT_CANDIDATES} recorded OpenNeuro snapshots do not resolve; ${upstream.unpinned}`
+          : `no recorded OpenNeuro snapshot resolves; ${upstream.unpinned}`,
     };
   }
   const lineage = lineageEligibility(read.result, credited);

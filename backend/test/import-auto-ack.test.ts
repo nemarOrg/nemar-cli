@@ -674,6 +674,47 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect((await sweepHeldImports(env())).tried).toBe(0);
   });
 
+  test("at most five recorded snapshots are read; past them the hold says so", async () => {
+    const tags = ["3.0.0", "3.0.1", "3.0.2", "3.0.3", "3.0.4", "3.0.5"];
+    tags.forEach((tag, i) => {
+      seedSnapshot(tag, `2026-12-0${9 - i}T00:00:00Z`);
+      registries.override(`openneuro.ds003645.v${tag}`, { status: 404 });
+    });
+    const id = seed({ description: DESCRIPTION_NO_SOURCE });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "license-unknown",
+      held_detail:
+        "the first 5 recorded OpenNeuro snapshots do not resolve; SourceDatasets names none, no version records one",
+      identifier_screen_ack_at: null,
+    });
+    // The oldest, sixth snapshot is never asked for.
+    expect(registries.requests.some((r) => r.includes("openneuro.ds003645.v3.0.4"))).toBe(true);
+    expect(registries.requests.some((r) => r.includes("openneuro.ds003645.v3.0.5"))).toBe(false);
+  });
+
+  test.each([
+    ["own-entry", DESCRIPTION_WITH_SOURCE, undefined],
+    ["version", DESCRIPTION_NO_SOURCE, "2.0.2"],
+  ])(
+    "a pinned tag (%s) no registry holds is held on its lineage, never as an unresolved recorded snapshot",
+    async (_basis, description, versionTag) => {
+      // A newer recorded snapshot would resolve: a pinned tag never gives way to it.
+      seedSnapshot("2.1.0", "2026-12-02T00:00:00Z");
+      registries.override("openneuro.ds003645.v2.0.2", { status: 404 });
+      const id = seed({ description, versionTag });
+      expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe(
+        "acknowledgment-needed",
+      );
+      expect(row(id)).toMatchObject({
+        held_cause: "license-unknown",
+        held_detail: "lineage_outcome",
+        identifier_screen_ack_at: null,
+      });
+      expect(registries.requests.some((q) => q.includes("openneuro.ds003645.v2.1.0"))).toBe(false);
+    },
+  );
+
   test("a snapshot whose registry did not answer is asked again, never the older one", async () => {
     seedSnapshot();
     seedSnapshot("2.1.0", "2026-12-02T00:00:00Z");
