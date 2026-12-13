@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 80 | 77 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 80 | 79 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -76,13 +76,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | done |  | 3109 | r1 code+errors+tests+comments: 1 imp+4 sugg fixed, 1 rejected; r2 delta converged, 2 sugg being fixed | 2026-12-12T18:20 | 5h | merged |
 | M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | done |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | merged df10f05 |
 | M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | done | M6 | 3121 | r1 4 lenses converged; 2 sugg fixed (02384b3) | 2026-12-12T22:40 | 3h | merged |
-| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  | codex | active | M3 |  |  | 2026-12-12T20:01 | 5h | card |
+| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  | claude-worker | review | M3 | 3129 |  | 2026-12-12T20:01 | 5h | review r1 running |
 | S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | done |  | 3115 | r1 code+tests: converged, 1 note filed #3123 | 2026-12-12T20:20 | 1h | merged |
 | S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  |  | done |  | 3117 | r1 2 imp+1 sugg fixed; r2 delta converged | 2026-12-12T20:50 | 4h | merged |
 | F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  |  | done | M3 | 3124 | r1 code+tests: 2 imp + 1 sugg fixed (abac24f) | 2026-12-12T23:45 | 4h | merged |
-| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  | claude-worker | review |  | 3119 |  | 2026-12-12T21:00 | 3h | soak: 12/20 then Miniflare ERR_ASSERTION in setup (separate cause, issue filed); timeout class fixed; review running |
+| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  | claude-worker | active |  | 3119 | r1 code+tests: 1 imp accepted (prefills out of bodies) | 2026-12-12T21:00 | 3h | r1 fix + unloaded 20-run soak; #3128 failures recorded, not blocking |
 | F3 | [#3032 scrub verify budget flake](cards/F3.md) |  | implement |  |  | done |  | 3118 | r1 code+tests: 2 imp + 1 sugg fixed (8450ac2); shard check on #3099 | 2026-12-12T21:00 | 6h | merged |
-| F4 | [#3066 derivative-relocate lease flake](cards/F4.md) |  | implement |  | codex | active |  | 3122 |  | 2026-12-12T21:35 | 3h | r2 gate rerun alone |
+| F4 | [#3066 derivative-relocate lease flake](cards/F4.md) |  | implement |  |  | blocked |  | 3122 |  | 2026-12-12T21:35 | 3h | gate failed again at load ~430 from other agents (no synthetic); rerun when host is quiet (tomorrow AM) |
 | C1 | [#2775 observer settle pass under 1,000 D1](cards/C1.md) |  | hard |  |  | done |  | 3120 | r1 code+errors+tests: 1 imp + 1 sugg fixed (09bee06), no r2 (small) | 2026-12-12T21:40 | 1d | merged |
 | C2 | [#3038 compute_jobs column guard](cards/C2.md) |  | implement |  |  | done |  |  |  |  | 2h | closed by verification: guard on dev (#3045 FROZEN=83), stamp merge in 0197 (ADR 0177) |
 | C3 | #3038 compute schema changes |  | hard |  |  | dropped | C2 |  |  |  | 1d | moved to 0.10.76 (#3038 part 2, drop merged tables) |

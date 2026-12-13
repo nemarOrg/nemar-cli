@@ -81,3 +81,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:01-08:00 | F3 merged; D1 #3127 delivered (switch ships 0), review panel started; S1 dispatched |
 | 2026-12-12T20:05-08:00 | H2 #3126 merged |
 | 2026-12-12T20:07-08:00 | F1 #3124 merged; F2 soak result recorded, review running |
+| 2026-12-12T20:13-08:00 | F4 gate blocked by host load; S1 #3129 delivered, review running; budget 79/80, last slot reserved for D1 r2 |
