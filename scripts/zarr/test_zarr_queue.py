@@ -32,7 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import find_source_drift  # type: ignore[import-not-found]
-from zarr_queue import (  # type: ignore[import-not-found]  # noqa: E402
+from zarr_queue import (  # type: ignore[import-not-found]
     DEFAULT_ENGINE_REQUEUE_LIMIT,
     PENDING_BACKOFF_SECONDS,
     PENDING_MAX_ROUNDS,
@@ -2056,7 +2056,7 @@ class _CannedHTTPServer:
         server = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's API
+            def do_GET(self):
                 server.requests.append(self.path)
                 scripted = server.routes.get(self.path.split("?")[0])
                 if not scripted:
