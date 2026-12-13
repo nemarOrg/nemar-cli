@@ -32,6 +32,9 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:02-08:00 | Lead: a PATH wrapper that only makes git-annex exit non-zero is accepted failure injection on an error path (no business logic replaced) | lead |  |
 | 2026-12-12T19:05-08:00 | Lead: flake soaks under synthetic load run one at a time; F2's soak reruns after F3 ends, with no other soak running | lead |  |
 | 2026-12-12T19:18-08:00 | Lead: tag purge (quality views) also requires success true in the purge response, same rule as purge by URL | lead |  |
+| 2026-12-12T19:26-08:00 | Lead: zarr drift requeues capped at 10 per pass; owner may run find_source_drift.py on Hallu before deploy to see the count | lead |  |
+| 2026-12-12T19:30-08:00 | Owner: Agents today limit raised to 80 for 2026-12-12 only (resets to 60 tomorrow) | owner |  |
+| 2026-12-12T19:34-08:00 | Lead: synthetic load in soaks capped at 2x cores; F3 allowed to 20:15; new Codex dispatches held while it loads | lead |  |
 
 ## Log
 
@@ -61,3 +64,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:17-08:00 | M2 #3114 merged; M4 waits only on H1 |
 | 2026-12-12T19:21-08:00 | M3 #3111 merged; worktrees now created --no-track (an epic-tracking upstream refused a push) |
 | 2026-12-12T19:24-08:00 | S2 #3115 merged; #3123 filed |
+| 2026-12-12T19:27-08:00 | Correction: Started times written 2026-12-12 21:00-23:55 were ahead of the clock; real time at this entry is 19:27 PST |
+| 2026-12-12T19:38-08:00 | F1 #3124 delivered; Codex dispatch held while host load ~1000 (F3 soak) |
+| 2026-12-12T19:41-08:00 | H1 #3035 merged; D1, H2, M4 unblocked (M1 waits on D1) |
