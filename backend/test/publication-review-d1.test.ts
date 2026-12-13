@@ -189,40 +189,51 @@ describe("the review's statements on D1", () => {
     expect(dispatches).toHaveLength(1);
   });
 
-  test("the repository's allowance is ranked from attempts after the insert", async () => {
-    dispatches = [];
-    // Five calls on this dataset by another account: the dataset's allowance, not the account's.
-    await spend(d1, REPOSITORY_REVIEW_CAP, 2, 1000, DATASET);
-    const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
-    expect(out).toMatchObject({ started: false, reason: "repository_limit" });
-    expect((await reviews(d1)).find((r) => r.request_id === 1)).toMatchObject({
-      state: "declined",
-      detail: "repository_limit",
-      nonce: null,
+  // The prefills below are fixtures, not the statements under test: each runs in a hook with the
+  // seeding's budget, so a test body times only its own start.
+  describe("with this dataset's allowance spent by another account", () => {
+    beforeEach(async () => {
+      // Five calls on this dataset by another account: the dataset's allowance, not the account's.
+      await spend(d1, REPOSITORY_REVIEW_CAP, 2, 1000, DATASET);
+    }, SEED_BUDGET_MS);
+
+    test("the repository's allowance is ranked from attempts after the insert", async () => {
+      dispatches = [];
+      const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
+      expect(out).toMatchObject({ started: false, reason: "repository_limit" });
+      expect((await reviews(d1)).find((r) => r.request_id === 1)).toMatchObject({
+        state: "declined",
+        detail: "repository_limit",
+        nonce: null,
+      });
+      expect(dispatches).toHaveLength(0);
     });
-    expect(dispatches).toHaveLength(0);
+
+    test("the repository's window is seven days, read on the row's created_at, on D1", async () => {
+      dispatches = [];
+      // A minute past the window: the calls no longer count, and the start goes.
+      await d1
+        .prepare(
+          "UPDATE publication_reviews SET created_at = datetime('now', '-7 days', '-1 minute') WHERE dataset_id = ?",
+        )
+        .bind(DATASET)
+        .run();
+      const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
+      expect(out).toMatchObject({ started: true, reason: "dispatched" });
+    });
   });
 
-  test("the depositor's calls on another dataset do not hold this one, on D1", async () => {
-    dispatches = [];
-    await spend(d1, REPOSITORY_REVIEW_CAP * 2, 1);
-    const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
-    expect(out).toMatchObject({ started: true, reason: "dispatched" });
-    expect(dispatches).toHaveLength(1);
-  });
+  describe("with the depositor's calls spent on another dataset", () => {
+    beforeEach(async () => {
+      await spend(d1, REPOSITORY_REVIEW_CAP * 2, 1);
+    }, SEED_BUDGET_MS);
 
-  test("the repository's window is seven days, read on the row's created_at, on D1", async () => {
-    dispatches = [];
-    await spend(d1, REPOSITORY_REVIEW_CAP, 2, 1000, DATASET);
-    // A minute past the window: the calls no longer count, and the start goes.
-    await d1
-      .prepare(
-        "UPDATE publication_reviews SET created_at = datetime('now', '-7 days', '-1 minute') WHERE dataset_id = ?",
-      )
-      .bind(DATASET)
-      .run();
-    const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
-    expect(out).toMatchObject({ started: true, reason: "dispatched" });
+    test("the depositor's calls on another dataset do not hold this one, on D1", async () => {
+      dispatches = [];
+      const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
+      expect(out).toMatchObject({ started: true, reason: "dispatched" });
+      expect(dispatches).toHaveLength(1);
+    });
   });
 
   test("a row declined depositor_limit before the change survives on D1 and is not started again", async () => {
@@ -243,42 +254,52 @@ describe("the review's statements on D1", () => {
     expect(dispatches).toHaveLength(0);
   });
 
-  test("the platform's allowance is ranked the same way, and an administrator is held by it alone", async () => {
-    dispatches = [];
-    await spend(d1, PLATFORM_DAILY_CAP, 2);
-    const screen = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
-    expect(screen).toMatchObject({ started: false, reason: "platform_limit" });
-    const row = (await reviews(d1)).find((r) => r.request_id === 1) as Row;
-    expect(row).toMatchObject({ state: "declined", detail: "platform_limit" });
+  describe("with the platform's daily calls spent", () => {
+    beforeEach(async () => {
+      await spend(d1, PLATFORM_DAILY_CAP, 2);
+    }, SEED_BUDGET_MS);
 
-    // The platform's pool is still full: an administrator's start is held by it too.
-    const asAdmin = await startPublicationReview(env(d1), {
-      requestId: 1,
-      datasetId: DATASET,
-      adminUserId: 2,
+    test("the platform's allowance is ranked the same way, and an administrator is held by it alone", async () => {
+      dispatches = [];
+      const screen = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
+      expect(screen).toMatchObject({ started: false, reason: "platform_limit" });
+      const row = (await reviews(d1)).find((r) => r.request_id === 1) as Row;
+      expect(row).toMatchObject({ state: "declined", detail: "platform_limit" });
+
+      // The platform's pool is still full: an administrator's start is held by it too.
+      const asAdmin = await startPublicationReview(env(d1), {
+        requestId: 1,
+        datasetId: DATASET,
+        adminUserId: 2,
+      });
+      expect(asAdmin).toMatchObject({ started: false, reason: "platform_limit", reviewId: row.id });
+      expect(dispatches).toHaveLength(0);
     });
-    expect(asAdmin).toMatchObject({ started: false, reason: "platform_limit", reviewId: row.id });
-    expect(dispatches).toHaveLength(0);
   });
 
-  test("an administrator's start restarts a declined row past the repository's allowance", async () => {
-    dispatches = [];
-    await spend(d1, REPOSITORY_REVIEW_CAP, 1, 1000, DATASET);
-    await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
-    const declined = (await reviews(d1)).find((r) => r.request_id === 1) as Row;
-    const out = await startPublicationReview(env(d1), {
-      requestId: 1,
-      datasetId: DATASET,
-      adminUserId: 2,
+  describe("with this dataset's allowance spent by the depositor", () => {
+    beforeEach(async () => {
+      await spend(d1, REPOSITORY_REVIEW_CAP, 1, 1000, DATASET);
+    }, SEED_BUDGET_MS);
+
+    test("an administrator's start restarts a declined row past the repository's allowance", async () => {
+      dispatches = [];
+      await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
+      const declined = (await reviews(d1)).find((r) => r.request_id === 1) as Row;
+      const out = await startPublicationReview(env(d1), {
+        requestId: 1,
+        datasetId: DATASET,
+        adminUserId: 2,
+      });
+      expect(out).toEqual({ started: true, reason: "redispatched", reviewId: declined.id });
+      expect((await reviews(d1)).find((r) => r.request_id === 1)).toMatchObject({
+        state: "dispatched",
+        detail: null,
+        started_by: 2,
+        attempts: 1,
+      });
+      expect(dispatches).toHaveLength(1);
     });
-    expect(out).toEqual({ started: true, reason: "redispatched", reviewId: declined.id });
-    expect((await reviews(d1)).find((r) => r.request_id === 1)).toMatchObject({
-      state: "dispatched",
-      detail: null,
-      started_by: 2,
-      attempts: 1,
-    });
-    expect(dispatches).toHaveLength(1);
   });
 
   test("a restart the platform declines leaves the call it already spent counted, on D1", async () => {
