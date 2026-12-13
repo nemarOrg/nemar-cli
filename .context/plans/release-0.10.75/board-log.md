@@ -32,3 +32,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T16:30-08:00 | Posted replies on contributor PRs #3074-#3096 (owner Q4); closed #3088 #3089; milestoned 0.10.75 (#3074 #3081 #3096) and 0.10.76 (rest); filed #3100-#3104 robustness follow-ups |
 | 2026-12-12T18:05-08:00 | dispatched M3 M5 M6 M7 on Codex (model and effort confirmed from rollouts) |
 | 2026-12-12T18:06-08:00 | H1: #3035 retargeted to epic, own review r1 panel of 2 started; K1: #3074 retargeted to epic, review waits for a slot; X1 page published for owner |
+| 2026-12-12T18:12-08:00 | A1 #3107 merged into epic (6a68c13); K2 #3096 retargeted to epic |
+| 2026-12-12T18:13-08:00 | proposal P1 opened: 0.10.76 card: stale zarr conversion sweep (record start, treat silent conversion as retryable failure) from Z2 |
+| 2026-12-12T18:13-08:00 | tick 1 end: Codex M3 M5 M6 M7 running; H1 fix round, K1 review, M4 advisor running; Z2 diagnosed |

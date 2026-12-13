@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-12T18:03-08:00 |
-| Next tick | 2026-12-12T18:33-08:00 |
+| Last tick | 2026-12-12T18:13-08:00 |
+| Next tick | 2026-12-12T18:43-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-12T16:03-08:00 |
 
@@ -49,9 +49,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 8 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 10 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
-| Advisor consults | 4 | 0 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -67,7 +67,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  | claude-worker | review |  | 3035 |  | 2026-12-12T18:25 | 1d | retarget #3035 to epic, own review, merge; staging purge check before REL |
 | H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | todo | H1 |  |  |  | 3h | card |
 | Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
-| Z2 | #2292 nm000411 diagnosis |  | lead |  |  | todo |  |  |  |  | 4h | lead read; fix card only if cause is code |
+| Z2 | #2292 nm000411 diagnosis |  | lead |  |  | done |  |  |  |  | 4h | diagnosed on #2292: stuck converting, no stale sweep; fix card proposed for 0.10.76; driver log is owner-side |
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
 | M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
 | M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  | codex | active |  |  |  | 2026-12-12T18:20 | 1.5d | card |
@@ -103,9 +103,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | O5 | #1545 confirm biosigio on host, requeue nm000110, run collapsed-store sweep |  | lead |  |  | owner |  |  |  |  |  | owner |
 | O6 | Delete old webhook token backup on Hallu |  | lead |  |  | owner |  |  |  |  |  | owner |
 | O7 | Review and send OpenNeuro message draft |  | lead |  |  | owner |  |  |  |  |  | owner |
-| A1 | ADR 0139 amendment: InC/1.0, OSF ProjectComponent |  | lead |  | claude-opus | review |  | 3107 | r1 comments 6 fixed (lead narrowed InC to non-waiver licenses) |  | 2h | lead writes on epic |
-| K1 | contributor PR #3074 (#2952) |  | reviewer |  |  | todo |  |  |  |  | 1d | retarget to epic, review, request fixes, merge |
-| K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | todo | A1 |  |  |  | 1d | retarget to epic, review, merge |
+| A1 | ADR 0139 amendment: InC/1.0, OSF ProjectComponent |  | lead |  | claude-opus | done |  | 3107 | r1 comments 6 fixed (lead narrowed InC to non-waiver licenses) |  | 2h | merged 6a68c13 |
+| K1 | contributor PR #3074 (#2952) |  | reviewer |  | claude-worker | review |  | 3074 |  | 2026-12-12T19:05 | 1d | retarget to epic, review, request fixes, merge |
+| K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | todo | A1 | 3096 |  |  | 1d | retarget to epic, review, merge |
 | K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | todo | K2 |  |  |  | 1d | retarget, review, request format fix, merge |
 | X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | owner |  |  |  |  | 1d | brief written: x1-eegdash-backend-brief.md; owner reads and decides |
 | D3 | [#3073 shim sweep: shims only, one commit per repo](cards/D3.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
@@ -126,6 +126,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Time | Proposal | Why | State |
 |---|---|---|---|---|
+| P1 | 2026-12-12T18:13-08:00 | 0.10.76 card: stale zarr conversion sweep (record start, treat silent conversion as retryable failure) from Z2 | nm000411 stuck pending after a converting callback; no sweep catches it | open |
 
 ## Agents
 
@@ -139,3 +140,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rv-H1-tests-comments | reviewer | claude-worker | Opus medium | H1 | 18:25 | done |
 | rv-A1 | reviewer | claude-opus | Opus medium | A1 | 18:40 | done |
 | fx-H1-r1 | implementer | claude-worker | Opus high | H1 | 18:55 | running |
+| rv-K1 | reviewer | claude-worker | Opus medium | K1 | 19:05 | running |
+| adv-M4 | advisor | claude-opus | Opus xhigh | M4 | 19:05 | running |
