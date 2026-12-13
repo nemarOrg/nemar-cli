@@ -8,15 +8,19 @@ import {
 } from "./github/dispatch";
 import { ORG_NAME } from "./github/shared";
 
+/**
+ * Whether this repository's checks run centrally ("Dataset repositories run no Actions jobs; the
+ * App webhook dispatches every check"). The switch reads only the exact string "1", and the answer
+ * is always for one named repository. Every production-owned repository is central: `nm`, `on`
+ * and the production sandbox band `xx000001`-`xx089999` alike. Only dev-owned repositories, which
+ * the dev Worker serves and never dispatches for, and the standing end-to-end fixture `nm099999`,
+ * which both catalogs share, keep their shims.
+ */
 export function centralCheckDispatchOn(
   env: Pick<Bindings, "CENTRAL_CHECK_DISPATCH">,
-  repo?: string,
+  repo: string,
 ): boolean {
-  // The standing end-to-end fixture is shared by both catalogs and keeps its shims.
-  return (
-    env.CENTRAL_CHECK_DISPATCH === "1" &&
-    (repo === undefined || (repo !== "nm099999" && !isDevOwnedDatasetId(repo)))
-  );
+  return env.CENTRAL_CHECK_DISPATCH === "1" && repo !== "nm099999" && !isDevOwnedDatasetId(repo);
 }
 
 interface CheckEventPayload {
