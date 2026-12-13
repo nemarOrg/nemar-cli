@@ -39,6 +39,7 @@ import {
 import { RESET_SCREEN_COLUMNS_SQL, startScreenAndNotify } from "./identifier-screen.js";
 import { bidsValidationGatesPublication } from "./mirror-bids-validation.js";
 import { type GateReadBudget, checkSubmissionGate } from "./submission-gate.js";
+import { BIDS_REDISPATCH_PATH } from "./sweep-stamps.js";
 
 /**
  * Requests one sweep may unblock, and therefore screen (epic #1610 phase 4).
@@ -93,25 +94,86 @@ export function evaluateBlockedBidsValidation(args: {
   return { kind: "keep" };
 }
 
+/** At most one central BIDS redispatch per publication request in this window. */
+export const BIDS_REDISPATCH_BACKOFF_MS = 60 * 60 * 1000;
+
+/**
+ * Redispatch the central BIDS validation for a request whose check is absent at main's head
+ * (GitHub never retries a lost App delivery). Backed off per request through
+ * {@link BIDS_REDISPATCH_PATH}, stamped on every attempt, so a central workflow that is broken,
+ * whether its dispatch throws or it never posts a check, is not redispatched on every sweep.
+ */
+async function redispatchCentralBids(
+  db: D1Database,
+  row: Candidate,
+  repoName: string,
+  head: string,
+  pat: string,
+): Promise<"sent" | "failed" | "backed_off"> {
+  const last = await db
+    .prepare(
+      `SELECT json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}.request_id') AS request_id,
+              json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}.at') AS at
+         FROM datasets WHERE dataset_id = ?`,
+    )
+    .bind(row.dataset_id)
+    .first<{ request_id: number | null; at: string | null }>();
+  const lastAt = last?.at ? Date.parse(last.at) : Number.NaN;
+  if (last?.request_id === row.id && Date.now() - lastAt < BIDS_REDISPATCH_BACKOFF_MS) {
+    return "backed_off";
+  }
+  let outcome: "sent" | "failed" = "sent";
+  try {
+    await triggerBidsValidation(repoName, head, pat);
+  } catch (err) {
+    outcome = "failed";
+    console.error(
+      `[publish-sweep] BIDS redispatch failed for ${row.dataset_id} at ${head} (request ${row.id}): ${errMsg(err)}`,
+    );
+  }
+  try {
+    await db
+      .prepare(
+        `UPDATE datasets
+            SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), '${BIDS_REDISPATCH_PATH}',
+                                        json_object('request_id', ?, 'at', ?))
+          WHERE dataset_id = ?`,
+      )
+      .bind(row.id, new Date().toISOString(), row.dataset_id)
+      .run();
+  } catch (err) {
+    console.error(
+      `[publish-sweep] could not stamp the BIDS redispatch for ${row.dataset_id} (request ${row.id}): ${errMsg(err)}`,
+    );
+  }
+  return outcome;
+}
+
 /** The latest run of the repository's BIDS validation, decided by {@link evaluateBlockedBidsValidation}. */
 async function readBlockedBidsAction(
   env: Bindings,
+  row: Candidate,
   repoName: string,
   pat: string,
-): Promise<BlockedBidsAction> {
+): Promise<{ action: BlockedBidsAction; redispatchFailed: boolean }> {
   let latest: { conclusion: string | null } | undefined;
+  let redispatchFailed = false;
   if (centralCheckDispatchOn(env, repoName)) {
     const head = await getMainBranchSha(repoName, "main", pat);
     latest = await readCentralBidsRun(repoName, pat, head);
     // Recover a missed App delivery on the same commit that was checked.
-    if (!latest) await triggerBidsValidation(repoName, head, pat);
+    if (!latest) {
+      redispatchFailed =
+        (await redispatchCentralBids(env.DB, row, repoName, head, pat)) === "failed";
+    }
   } else {
     latest = (await getWorkflowRuns(repoName, "bids-validation.yml", pat))[0];
   }
-  return evaluateBlockedBidsValidation({
+  const action = evaluateBlockedBidsValidation({
     hasRuns: latest !== undefined,
     latestConclusion: latest?.conclusion ?? null,
   });
+  return { action, redispatchFailed };
 }
 
 /** A blocked request as the candidate query returns it. */
@@ -333,9 +395,13 @@ export async function sweepBlockedBidsValidationRequests(
       // An OpenNeuro mirror skips BIDS validation (ADR 0179): its run is not read, and a request
       // blocked on any validation reason, failed included, is released through the same gate and
       // screen as a green one. A mirror is never re-blocked here.
-      action = bidsValidationGatesPublication(row)
-        ? await readBlockedBidsAction(env, repoName, pat)
-        : { kind: "unblock" };
+      if (bidsValidationGatesPublication(row)) {
+        const read = await readBlockedBidsAction(env, row, repoName, pat);
+        action = read.action;
+        if (read.redispatchFailed) result.errors++;
+      } else {
+        action = { kind: "unblock" };
+      }
     } catch (err) {
       result.errors++;
       console.error(`[publish-sweep] CI lookup failed for ${row.dataset_id}: ${errMsg(err)}`);
