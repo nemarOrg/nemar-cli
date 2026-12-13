@@ -4082,15 +4082,19 @@ addApplyOption(
 // ============================================================================
 
 /**
- * The `--field` arguments of one `gh workflow run onboard-openneuro.yml`. `openneuro_tag` only when
- * a tag is given: a workflow older than the tag pin has no such input and GitHub answers 422 for an
- * unknown one, so a dispatch without `--tag` keeps its old shape. Exported for the test.
+ * The `--field` arguments of one `gh workflow run onboard-openneuro.yml`.
+ * Omit optional fields unless requested, since older workflows reject unknown inputs.
  */
-export function openNeuroDispatchFields(chunk: string[], tag?: string): string[] {
+export function openNeuroDispatchFields(
+  chunk: string[],
+  tag?: string,
+  normalizeMaxGb?: string,
+): string[] {
   return [
     "--field",
     `openneuro_ids=${chunk.join(",")}`,
     ...(tag !== undefined ? ["--field", `openneuro_tag=${tag}`] : []),
+    ...(normalizeMaxGb !== undefined ? ["--field", `normalize_max_gb=${normalizeMaxGb}`] : []),
   ];
 }
 
@@ -4110,6 +4114,22 @@ export function importTagOptionError(
   }
   if (ids.length !== 1) return "--tag applies to a single dataset ID";
   if (phase !== undefined && phase !== "prepare") return "--tag is only valid with --phase prepare";
+  return null;
+}
+
+/** Workflow dispatch has a tighter disk budget than an in-process import. */
+export function importBoundOptionError(
+  normalizeMaxGb: string | undefined,
+  ids: string[],
+  local: boolean | undefined,
+  phase: string | undefined,
+): string | null {
+  if (normalizeMaxGb === undefined || local || phase !== undefined) return null;
+  if (!/^[1-9][0-9]?$/.test(normalizeMaxGb) || Number(normalizeMaxGb) > 40) {
+    return "When dispatching, --normalize-max-gb must be an integer from 1 to 40 GiB";
+  }
+  if (ids.length !== 1)
+    return "When dispatching, --normalize-max-gb applies to a single dataset ID";
   return null;
 }
 
@@ -4170,6 +4190,7 @@ export async function dispatchOpenNeuroImportWorkflow(
   dsIds: string[],
   tag?: string,
   opts: { force?: boolean; overLimitAdvice?: string } = {},
+  normalizeMaxGb?: string,
 ): Promise<OpenNeuroDispatchResult> {
   const { runCommand } = await import("../lib/git-annex/run-command.js");
   const { recordDispatchLease } = await import("../lib/api/admin.js");
@@ -4245,13 +4266,18 @@ export async function dispatchOpenNeuroImportWorkflow(
       "onboard-openneuro.yml",
       "--repo",
       "nemarDatasets/.github",
-      ...openNeuroDispatchFields(run, tag),
+      ...openNeuroDispatchFields(run, tag, normalizeMaxGb),
     ]);
     if (result.exitCode !== 0) {
       const rest = [...runs.slice(i + 1).flat(), ...notSent];
+      const stderr = result.stderr.trim();
+      const missingBound =
+        normalizeMaxGb !== undefined && /\bHTTP 422\b/i.test(stderr)
+          ? "the org copy of onboard-openneuro.yml has no normalize_max_gb input yet. "
+          : "";
       return {
         ok: false,
-        error: `${run.join(",")} (run ${i + 1} of ${runs.length}): ${result.stderr.trim()}${rest.length > 0 ? `; not sent: ${rest.join(",")}` : ""}`,
+        error: `${run.join(",")} (run ${i + 1} of ${runs.length}): ${missingBound}${stderr}${rest.length > 0 ? `; not sent: ${rest.join(",")}` : ""}`,
       };
     }
     sent.push(...run);
@@ -4470,7 +4496,7 @@ const importOpenneuroCommand = new Command("openneuro")
   )
   .option(
     "--normalize-max-gb <n>",
-    "Raise the ceiling on how much data the prepare phase will move from this host (default 5 GiB): data git holds, and recordings the identifier scrub downloads to rewrite their headers. The import aborts rather than silently spending hours on it (ADR 0060, ADR 0089). Recordings whose only change would be their acquisition date are downloaded only if they all fit, and otherwise keep the date (ADR 0091).",
+    "Set the prepare phase data ceiling (default 5 GiB) for data held in git and recordings downloaded for the identifier scrub. When dispatching, the bound is sent to the workflow (1 to 40 GiB, one dataset). The org copy of onboard-openneuro.yml must accept normalize_max_gb (GitHub answers 422 otherwise). Recordings that only need an acquisition date rewrite keep their date unless they all fit.",
   )
   .option(
     "--tag <tag>",
@@ -4520,6 +4546,17 @@ const importOpenneuroCommand = new Command("openneuro")
 
       if ((options.dir || options.skipData) && !options.local && !options.phase) {
         console.error(chalk.red("--dir and --skip-data require --local or --phase"));
+        process.exit(1);
+      }
+
+      const boundError = importBoundOptionError(
+        options.normalizeMaxGb,
+        ids,
+        options.local,
+        options.phase,
+      );
+      if (boundError !== null) {
+        console.error(chalk.red(boundError));
         process.exit(1);
       }
 
@@ -4618,10 +4655,15 @@ const importOpenneuroCommand = new Command("openneuro")
         ),
       );
 
-      const dispatch = await dispatchOpenNeuroImportWorkflow(ids, options.tag, {
-        force: options.force,
-        overLimitAdvice: "send fewer, or pass --force to send them all past the queue's headroom",
-      });
+      const dispatch = await dispatchOpenNeuroImportWorkflow(
+        ids,
+        options.tag,
+        {
+          force: options.force,
+          overLimitAdvice: "send fewer, or pass --force to send them all past the queue's headroom",
+        },
+        options.normalizeMaxGb,
+      );
       if (!dispatch.ok) {
         console.error(chalk.red(`Failed to dispatch workflow: ${dispatch.error}`));
         console.error(
