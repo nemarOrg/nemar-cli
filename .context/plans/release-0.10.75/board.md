@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 80 | 71 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 80 | 73 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -62,10 +62,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  | claude-opus | review | H1 | 3127 |  | 2026-12-12T19:42 | 2d | review panel: code+errors running; tests+comments next slot |
+| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  | claude-opus | active | H1 | 3127 | r1 code+errors: 4 imp + 4 sugg accepted; tests+comments lens folded into r2 | 2026-12-12T19:42 | 2d | r1 fix round on Claude (Opus high); r2 full panel after |
 | D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 | H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  |  | done |  | 3035 | r1 12 fixed + 12b; r2 delta converged, 2 sugg fixed | 2026-12-12T18:25 | 1d | merged; staging purge check is a REL gate (lead) |
-| H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  | claude-worker | active | H1 | 3126 | r1 code+errors+tests: converged, 3 sugg being fixed | 2026-12-12T19:46 | 3h | r1 fixes on Claude; merge after (small) |
+| H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | done | H1 | 3126 | r1 code+errors+tests: converged, 3 sugg fixed (bc8b989) | 2026-12-12T19:46 | 3h | merged |
 | Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  |  | done |  | 3113 | r1 2 imp+4 sugg fixed; r2 converged, 2 sugg fixed | 2026-12-12T20:00 | 6h | merged; owner may run find_source_drift.py before Hallu deploy |
 | Z2 | #2292 nm000411 diagnosis |  | lead |  |  | done |  |  |  |  | 4h | diagnosed on #2292: stuck converting, no stale sweep; fix card proposed for 0.10.76; driver log is owner-side |
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
@@ -90,7 +90,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P2 | nemar-process #178 eegprep pin |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review after P1 merges; squash |
 | P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 5h | card; reviewer checks the relaxed job-level if guard |
 | P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
-| P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | review |  | np#189 |  | 2026-12-12T23:15 | 3h | review queued; local CPU assertion fails on clean dev too (macOS) |
+| P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  | claude-worker | review |  | np#189 |  | 2026-12-12T23:15 | 3h | review r1 running |
 | P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T23:15 | 5h | card: real signal-handling bug |
 | P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
 | GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1,M4b |  |  |  | 1d | seam review + full CI; owner approves merge |

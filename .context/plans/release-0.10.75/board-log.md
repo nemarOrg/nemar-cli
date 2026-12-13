@@ -36,6 +36,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:30-08:00 | Owner: Agents today limit raised to 80 for 2026-12-12 only (resets to 60 tomorrow) | owner |  |
 | 2026-12-12T19:34-08:00 | Lead: synthetic load in soaks capped at 2x cores; F3 allowed to 20:15; new Codex dispatches held while it loads | lead |  |
 | 2026-12-12T19:51-08:00 | Lead: M4 scope adds the copy-phase failed-key log and prepare path log (counts only publicly; detail under --local or the admin record) and NEMAR_WEBHOOK_TOKEN on the Prepare step, with a paired .github PR merged first | lead |  |
+| 2026-12-12T20:04-08:00 | Lead: production sandbox band xx000001-xx089999 is treated like nm under central dispatch (dispatch + Actions off); only dev-owned repos skipped; D3 sweep follows the same rule | lead |  |
 
 ## Log
 
@@ -76,3 +77,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:52-08:00 | M4 stopped at public-log condition; lead widened scope, r2 dispatched; F3 review: fix round; shard rebalance item on #3099 |
 | 2026-12-12T20:00-08:00 | F3 #3118 merged |
 | 2026-12-12T20:01-08:00 | F3 merged; D1 #3127 delivered (switch ships 0), review panel started; S1 dispatched |
+| 2026-12-12T20:05-08:00 | H2 #3126 merged |
