@@ -1,4 +1,4 @@
-# ADR 0180: An OpenNeuro mirror's license is its upstream's
+# ADR 0181: An OpenNeuro mirror's license is its upstream's
 
 **Status:** proposed
 **Date:** 2026-12-11
