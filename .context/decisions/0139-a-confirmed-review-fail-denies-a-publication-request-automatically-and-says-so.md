@@ -454,3 +454,15 @@ The owner rules that it no longer does by default: NEMAR denies it when the 24-h
 
 Production's `PUBLICATION_AUTO_DENY_DAILY_CAP` is 400 (it was 100 from 2026-11-28), within `AUTO_DENY_MAX_DAILY_CAP` (1,000), so the Opus re-review of the queue is decided in one night; a request over it still waits as `capped` and is resumed when the window has room.
 The owner changes it in a reviewed change that edits `backend/test/auto-deny-switch-flag.test.ts`, as before.
+
+## Amendment 2026-12-12 (owner, 0.10.75): a rights statement beside a license, and an OSF component
+
+Resolver `license-lineage/8`; both changes ship under it, so a lineage cached under `license-lineage/7` is resolved again.
+
+- **`InC/1.0` beside a recognized license is a statement, not a license.**
+  Zenodo exports its free-text `Copyright` field to DataCite as a second `rightsList` entry whose `rightsUri` is `http://rightsstatements.org/vocab/InC/1.0/` ("In Copyright"), beside the record's SPDX license (`10.5281/zenodo.22911602`: `cc-by-4.0` and "Copyright (C) 2026 The Authors.").
+  Every Creative Commons work is in copyright; the notice names the holder and grants nothing, so it is dropped when the same record declares a recognized license, and the lineage is judged on that license alone.
+  It never makes a restrictive license less restrictive: an `-ND` or `-NC` license beside it is judged as it was.
+  Alone, `InC/1.0` stays an unrecognized declaration, never read as open, so the outcome stays one that needs evidence or an administrator.
+- **An OSF component resolves like an OSF project.**
+  An OSF DOI (`10.17605/osf.io/<node>`) whose DataCite resourceType is `ProjectComponent` is a child node that holds data, as a `Project` is; it is read from OSF's API by the same rule (the node's license and each direct child's, the tree not walked), never classed `source_is_publication`.
