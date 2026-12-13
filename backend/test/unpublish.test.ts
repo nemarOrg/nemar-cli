@@ -1023,6 +1023,23 @@ describe("the data plane's cached public answer is purged by the unpublish (ADR 
     ]);
   });
 
+  test("a withdrawal whose purge succeeded answers 200, purges the key by URL, and the next request is refused", async () => {
+    seedPublished();
+    expect(await headFile()).toBe(200);
+    const r = await call(`/admin/datasets/${ID}/withdraw`, ADMIN_KEY, "POST", {
+      reason: "broken",
+      dry_run: false,
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.visibility).toEqual({ status: "ok" });
+    expect(r.body.gate_purge_error).toBeUndefined();
+    expect(r.body.dois.every((d: Json) => d.status === "ok")).toBe(true);
+    expect(row()?.visibility).toBe("private");
+    expect(purgeBodies.filter((b) => "files" in (b as object))).toEqual([{ files: [gateKey()] }]);
+    expect(await headFile()).toBe(404);
+    expect(points).toEqual([]);
+  });
+
   test("a withdrawal whose purge failed answers 207 with gate_purge_error, and still tombstones the DOIs", async () => {
     seedPublished();
     expect(await headFile()).toBe(200);
