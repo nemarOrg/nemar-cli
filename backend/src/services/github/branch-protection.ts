@@ -18,6 +18,7 @@ import {
 } from "../../../../shared/dataset-checks.js";
 import { NEMAR_APP_ID } from "../../../../shared/nemar-app.js";
 import { PR_REVIEW_CHECK_NAME } from "../../../../shared/pr-review.js";
+import { isDevOwnedDatasetId } from "../datasetId";
 import { HttpError } from "../retry";
 import {
   type ApprovedWriter,
@@ -469,6 +470,64 @@ export async function checkRunGreenOnDefaultHead(
   }
   const green = isRequiredCheckGreen(required, checkRuns, statuses);
   return { green, reason: green ? "green" : "red" };
+}
+
+type CheckRunAtRef =
+  | { kind: "absent" }
+  | { kind: "in_progress"; url: string | null }
+  | { kind: "completed"; conclusion: string | null; url: string | null }
+  | { kind: "fetch_error"; detail: string };
+
+interface GitHubCheckRun {
+  name: string;
+  app?: { id?: number };
+  status: string;
+  conclusion: string | null;
+  html_url?: string;
+  started_at?: string | null;
+}
+
+/** The App's latest check on this ref. A depositor's same-named check cannot supply the verdict. */
+export async function readCheckRunAtRef(
+  repo: string,
+  ref: string,
+  name: string,
+  pat: string,
+): Promise<CheckRunAtRef> {
+  try {
+    const response = await githubFetchWithRetry(
+      `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/commits/${encodeURIComponent(ref)}/check-runs?check_name=${encodeURIComponent(name)}`,
+      { headers: ghHeaders(pat) },
+      { retryOn404: true },
+    );
+    if (!response.ok) return { kind: "fetch_error", detail: `HTTP ${response.status}` };
+    const { check_runs: runs } = (await response.json()) as { check_runs: GitHubCheckRun[] };
+    let latest: GitHubCheckRun | undefined;
+    for (const run of runs) {
+      if (run.app?.id !== NEMAR_APP_ID || run.name !== name) continue;
+      if (!latest || (run.started_at ?? "") > (latest.started_at ?? "")) latest = run;
+    }
+    if (!latest) return { kind: "absent" };
+    const url = latest.html_url ?? null;
+    return latest.status === "completed"
+      ? { kind: "completed", conclusion: latest.conclusion, url }
+      : { kind: "in_progress", url };
+  } catch (err) {
+    return { kind: "fetch_error", detail: errText(err) };
+  }
+}
+
+/** Map the central BIDS check into the fields shared with the old workflow-run readers. */
+export async function readCentralBidsRun(repo: string, pat: string, ref = "main") {
+  const result = await readCheckRunAtRef(repo, ref, BIDS_CHECK_NAME, pat);
+  if (result.kind === "fetch_error")
+    throw new Error(`Central BIDS check lookup failed: ${result.detail}`);
+  if (result.kind === "absent") return undefined;
+  return {
+    status: result.kind,
+    conclusion: result.kind === "completed" ? result.conclusion : null,
+    html_url: result.url,
+  };
 }
 
 // ===========================================================================
@@ -927,6 +986,7 @@ export async function ensureRepoToSpec(
   pat: string,
   opts: {
     visibility: "public" | "private";
+    installShims: boolean;
     collaborators?: {
       ownerLogin: string | null;
       approvedWriters: ApprovedWriter[];
@@ -944,6 +1004,10 @@ export async function ensureRepoToSpec(
   const steps: RepoSpecResult["steps"] = {};
   const isPublic = opts.visibility === "public";
   const bidsCheck = deriveContexts(repo)[0];
+  const disableActions = !opts.installShims && !isDevOwnedDatasetId(repo);
+  if (!opts.installShims) {
+    steps.workflows = { status: "skipped", detail: "central_check_dispatch" };
+  }
 
   // 1. Capture the default branch. The steps that only need a branch to look at (the BIDS check
   // on its head) fall back to "main" when the read fails. The review step does not: it is given
@@ -978,6 +1042,7 @@ export async function ensureRepoToSpec(
       status: "ok",
       detail: `${opts.visibility}, default=${knownBranch ?? "unknown"}`,
     };
+    if (disableActions) steps.actions = { status: "ok", detail: "would disable" };
     if (isPublic) {
       const g = await checkRunGreenOnDefaultHead(repo, defaultBranch, bidsCheck, pat);
       steps.branch_ruleset = g.green
@@ -1044,20 +1109,39 @@ export async function ensureRepoToSpec(
 
   // 3. Workflows must be deployed before protection can require their checks.
   let workflowsOk = true;
-  try {
-    const wr = await ensureWorkflowsDeployed(repo, "main", pat);
-    if (wr.errors.length > 0) {
+  if (opts.installShims) {
+    try {
+      const wr = await ensureWorkflowsDeployed(repo, "main", pat);
+      if (wr.errors.length > 0) {
+        workflowsOk = false;
+        steps.workflows = { status: "failed", detail: wr.errors.join("; ") };
+      } else {
+        steps.workflows = {
+          status: "ok",
+          detail: `deployed ${wr.deployed.length}, present ${wr.alreadyPresent.length}`,
+        };
+      }
+    } catch (e) {
       workflowsOk = false;
-      steps.workflows = { status: "failed", detail: wr.errors.join("; ") };
-    } else {
-      steps.workflows = {
-        status: "ok",
-        detail: `deployed ${wr.deployed.length}, present ${wr.alreadyPresent.length}`,
-      };
+      steps.workflows = { status: "failed", detail: errText(e) };
     }
-  } catch (e) {
-    workflowsOk = false;
-    steps.workflows = { status: "failed", detail: errText(e) };
+  }
+  if (disableActions) {
+    try {
+      const response = await githubFetchWithRetry(
+        `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/actions/permissions`,
+        {
+          method: "PUT",
+          headers: { ...ghHeaders(pat), "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: false }),
+        },
+      );
+      steps.actions = response.ok
+        ? { status: "ok", detail: "disabled" }
+        : { status: "failed", detail: `HTTP ${response.status}` };
+    } catch (err) {
+      steps.actions = { status: "failed", detail: errText(err) };
+    }
   }
 
   // 4. Auto-merge (so green PRs land without manual button-press).

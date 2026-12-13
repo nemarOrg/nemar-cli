@@ -1315,7 +1315,10 @@
     "backend/test/public-gate-write-paths.test.ts": 71,
     "backend/test/purge-gate-route.test.ts": 2660,
     "backend/test/zarr-ready-purge.test.ts": 260,
-    "test/admin-purge-gate-cli.test.ts": 2400
+    "test/admin-purge-gate-cli.test.ts": 2400,
+    "backend/test/central-check-dispatch.unit.test.ts": 27,
+    "backend/test/central-check-dispatch-flag.test.ts": 21,
+    "backend/test/webhook-github-central-checks.test.ts": 576
   },
   "version": 1
 }

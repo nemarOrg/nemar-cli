@@ -10,9 +10,9 @@
  * the defense-in-depth re-evaluation the issue asks for: it re-reads the latest
  * BIDS validation run for each blocked request and transitions it.
  *
- * It reuses the exact readiness evaluation from the publish-request path
- * (`getWorkflowRuns(..., "bids-validation.yml")` -> latest run conclusion), so
- * the cron and the interactive path can never disagree. A request that CI would
+ * The sweep and the publish-request path use the same source for the verdict:
+ * the workflow run, or the App's check run on main when central dispatch is on.
+ * A request that CI would
  * release is also put through the submission minimums and the anonymity blind
  * check (`checkSubmissionGate`, the function the request route calls), because
  * a request made while CI was still running is nearly always released HERE and
@@ -26,10 +26,16 @@
 
 import { CI_PENDING_BLOCK_REASONS } from "../../../shared/contract/publication.js";
 import type { Bindings } from "../types/bindings.js";
+import { centralCheckDispatchOn } from "./central-check-dispatch.js";
 import { DEV_OWNED_FIXTURE_IDS } from "./datasetId.js";
 import { isNonProductionEnv } from "./environment.js";
 import { getDatasetsToken } from "./github-auth.js";
-import { getWorkflowRuns } from "./github.js";
+import {
+  getMainBranchSha,
+  getWorkflowRuns,
+  readCentralBidsRun,
+  triggerBidsValidation,
+} from "./github.js";
 import { RESET_SCREEN_COLUMNS_SQL, startScreenAndNotify } from "./identifier-screen.js";
 import { bidsValidationGatesPublication } from "./mirror-bids-validation.js";
 import { type GateReadBudget, checkSubmissionGate } from "./submission-gate.js";
@@ -88,11 +94,23 @@ export function evaluateBlockedBidsValidation(args: {
 }
 
 /** The latest run of the repository's BIDS validation, decided by {@link evaluateBlockedBidsValidation}. */
-async function readBlockedBidsAction(repoName: string, pat: string): Promise<BlockedBidsAction> {
-  const runs = await getWorkflowRuns(repoName, "bids-validation.yml", pat);
+async function readBlockedBidsAction(
+  env: Bindings,
+  repoName: string,
+  pat: string,
+): Promise<BlockedBidsAction> {
+  let latest: { conclusion: string | null } | undefined;
+  if (centralCheckDispatchOn(env, repoName)) {
+    const head = await getMainBranchSha(repoName, "main", pat);
+    latest = await readCentralBidsRun(repoName, pat, head);
+    // Recover a missed App delivery on the same commit that was checked.
+    if (!latest) await triggerBidsValidation(repoName, head, pat);
+  } else {
+    latest = (await getWorkflowRuns(repoName, "bids-validation.yml", pat))[0];
+  }
   return evaluateBlockedBidsValidation({
-    hasRuns: runs.length > 0,
-    latestConclusion: runs[0]?.conclusion ?? null,
+    hasRuns: latest !== undefined,
+    latestConclusion: latest?.conclusion ?? null,
   });
 }
 
@@ -316,7 +334,7 @@ export async function sweepBlockedBidsValidationRequests(
       // blocked on any validation reason, failed included, is released through the same gate and
       // screen as a green one. A mirror is never re-blocked here.
       action = bidsValidationGatesPublication(row)
-        ? await readBlockedBidsAction(repoName, pat)
+        ? await readBlockedBidsAction(env, repoName, pat)
         : { kind: "unblock" };
     } catch (err) {
       result.errors++;
