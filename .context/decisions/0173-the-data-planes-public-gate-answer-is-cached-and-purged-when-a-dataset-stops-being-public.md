@@ -25,7 +25,7 @@ The origin is the data host from `DATA_HOSTNAME`, never the request's, so a requ
 A private, missing or invalid answer is never cached and reads D1 on every request.
 The entry holds only the dataset id and the word `public`.
 The archive columns the dataset root shows can change without a visibility change, so they are not cached: the root keeps its own uncached read, and an archive write needs no purge.
-Every other data-plane route uses the cached gate.
+Every other data.nemar.org route uses the cached gate, except the quality views (`routes/quality.ts`), whose queries gate on the row in the same SQL (`GATED_FROM`) and read no gate entry; the zarr host (`routes/zarr-data.ts`) keeps its own uncached read.
 
 **Every transition away from public purges that dataset's key by URL**, through `purgeCacheUrls` (Cloudflare's purge by URL, global within seconds), after the D1 write.
 The writes are pinned by `backend/test/public-gate-write-paths.test.ts`, which scans `backend/src` and fails on a new one until it is classified:
