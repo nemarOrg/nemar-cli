@@ -101,3 +101,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T21:44-08:00 | P1 review: fix round; K3 retargeted + asked |
 | 2026-12-12T22:23-08:00 | P6 np#190 merged to dev; np#120 closed |
 | 2026-12-12T22:31-08:00 | P1 np#188 blocked by code-owner rule; asked owner (Q8) |
+| 2026-12-12T23:59-08:00 | Owner merged np#188; #182 #186 closed as carried; P3 dispatched; P2 and P7 reviews started |
