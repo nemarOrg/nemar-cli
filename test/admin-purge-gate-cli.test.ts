@@ -72,7 +72,11 @@ describe("nemar admin dataset doctor purge-gate", () => {
   beforeEach(async () => {
     h.reset();
     await h.admin("gatecliadmin", ADMIN_KEY);
-    h.setEnv({ CLOUDFLARE_CACHE_PURGE_TOKEN: "test-purge-token", CLOUDFLARE_ZONE_ID: "zone123" });
+    h.setEnv({
+      DATA_HOSTNAME: "data.nemar.org",
+      CLOUDFLARE_CACHE_PURGE_TOKEN: "test-purge-token",
+      CLOUDFLARE_ZONE_ID: "zone123",
+    });
     purgeBodies.length = 0;
     purgeStatus = 200;
     // The backend's delayed second purge (ADR 0173) runs at once here, inside the request's waitUntil.
