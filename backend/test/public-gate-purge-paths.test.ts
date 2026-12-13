@@ -57,6 +57,8 @@ let purgeStatus = 200;
 let onRepoDelete: (() => void) | null = null;
 /** False: the stand-in accepts a purge (200, success) and leaves the cache as it was. */
 let purgeApplies = true;
+/** Set: the stand-in answers every purge 200 with exactly this body, and removes nothing. */
+let purgeRawBody: string | null = null;
 const realFetch = globalThis.fetch;
 const refused: string[] = [];
 
@@ -88,6 +90,9 @@ beforeAll(() => {
     async fetch(req) {
       const body = (await req.json()) as { files?: string[] };
       purgeBodies.push(body);
+      if (purgeRawBody !== null) {
+        return new Response(purgeRawBody, { headers: { "Content-Type": "application/json" } });
+      }
       if (purgeStatus === 200 && purgeApplies) {
         for (const url of body.files ?? []) cache.store.delete(url);
       }
@@ -159,6 +164,7 @@ beforeEach(async () => {
   purgeBodies.length = 0;
   purgeStatus = 200;
   purgeApplies = true;
+  purgeRawBody = null;
   onRepoDelete = null;
   refused.length = 0;
   s3Reachable = false;
@@ -364,6 +370,30 @@ describe("the E2E fixture reset purges the gate", () => {
     expect(r.body.steps.github_recreated).toBe(true);
     expect(r.body.steps.d1_cleaned).toBe(true);
     expect(r.body.steps.gate_purge).toMatchObject({ status: "failed" });
+  });
+});
+
+describe("a 2xx purge counts only with success: true", () => {
+  test.each([
+    ["200 with success: false", JSON.stringify({ success: false, errors: [{ code: 1 }] })],
+    ["200 with a body that is not JSON", "<html>gateway</html>"],
+    ["200 with no success field", JSON.stringify({ result: { id: "x" } })],
+  ])("%s is a failed purge, every attempt (MUTATION: count any 2xx)", async (_name, body) => {
+    const key = await warm(PUBLIC_ID);
+    purgeRawBody = body;
+    let outcome: Awaited<ReturnType<typeof purgePublicGate>> | undefined;
+    await logged(async () => {
+      outcome = await purgePublicGate(env(), PUBLIC_ID, "operator", { record: false });
+    });
+    expect(outcome).toMatchObject({ status: "failed", attempts: GATE_PURGE_ATTEMPTS, key });
+    expect(gatePurges()).toHaveLength(GATE_PURGE_ATTEMPTS);
+  });
+
+  test("200 with success: true is a purge", async () => {
+    await warm(PUBLIC_ID);
+    purgeRawBody = JSON.stringify({ success: true, result: { id: "x" } });
+    const outcome = await purgePublicGate(env(), PUBLIC_ID, "operator", { record: false });
+    expect(outcome).toEqual({ status: "purged", attempts: 1 });
   });
 });
 

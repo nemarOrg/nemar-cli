@@ -110,6 +110,21 @@ async function postPurge(
         allOk = false;
         lastError = `HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`;
         console.error(`[cloudflare] purge_cache batch failed: ${lastError}`);
+      } else if (kind === "files") {
+        // A purge by URL counts only when Cloudflare says so: a 2xx whose body is not JSON with
+        // `success: true` is a failure, never an accepted purge (the gate's purge rests on it).
+        const text = await res.text();
+        let success: unknown;
+        try {
+          success = (JSON.parse(text) as { success?: unknown } | null)?.success;
+        } catch {
+          success = undefined;
+        }
+        if (success !== true) {
+          allOk = false;
+          lastError = `HTTP ${res.status} without success: ${text.slice(0, 300)}`;
+          console.error(`[cloudflare] purge_cache batch failed: ${lastError}`);
+        }
       }
     } catch (err) {
       allOk = false;
