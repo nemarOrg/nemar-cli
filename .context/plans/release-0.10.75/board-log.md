@@ -29,6 +29,9 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:24-08:00 | Lead: when Codex slots are full, implement work (cards and fix rounds) runs on claude-worker at Opus medium per the board's Slots | lead |  |
 | 2026-12-12T18:28-08:00 | Lead: M3 detector: shared-digest words excluded, cap per subject; token lowercased and joined across _/-; month/day names excluded; copy deviation accepted | lead |  |
 | 2026-12-12T18:31-08:00 | Lead: S3 daily check evaluates at now; list and weekly report at stored pull time within the freshness window | lead |  |
+| 2026-12-12T19:02-08:00 | Lead: a PATH wrapper that only makes git-annex exit non-zero is accepted failure injection on an error path (no business logic replaced) | lead |  |
+| 2026-12-12T19:05-08:00 | Lead: flake soaks under synthetic load run one at a time; F2's soak reruns after F3 ends, with no other soak running | lead |  |
+| 2026-12-12T19:18-08:00 | Lead: tag purge (quality views) also requires success true in the purge response, same rule as purge by URL | lead |  |
 
 ## Log
 
@@ -53,3 +56,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:33-08:00 | M6 r1 fixes pushed decfa58; r2 delta review started |
 | 2026-12-12T18:47-08:00 | M6 #3109 merged (ADR 0181); M8 now unblocked |
 | 2026-12-12T18:55-08:00 | M5 merged (.github#180 then #3108); epic merged into idle card branches; busy ones merge on next round |
+| 2026-12-12T19:05-08:00 | F2 #3119 delivered; soak invalid (concurrent F3 load); C1 #3120 delivered; M8 dispatched |
+| 2026-12-12T19:14-08:00 | M8 #3121 and F4 #3122 delivered (F4 gates unmet under load); P5 P6 dispatched; P4 soak waits for F3 |
+| 2026-12-12T19:17-08:00 | M2 #3114 merged; M4 waits only on H1 |
+| 2026-12-12T19:21-08:00 | M3 #3111 merged; worktrees now created --no-track (an epic-tracking upstream refused a push) |
+| 2026-12-12T19:24-08:00 | S2 #3115 merged; #3123 filed |
