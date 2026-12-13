@@ -938,8 +938,13 @@ describe("the data plane's cached public answer is purged by the unpublish (ADR 
     expect(await headFile()).toBe(200);
   });
 
-  /** The unpublish route with an execution context, so its delayed second purge can be awaited. */
-  async function unpublishWithContext(): Promise<{ status: number; body: Json }> {
+  /**
+   * The unpublish route with an execution context, so its delayed second purge can be awaited.
+   * `between` runs after the response and before the deferred work is awaited.
+   */
+  async function unpublishWithContext(
+    between?: () => Promise<void>,
+  ): Promise<{ status: number; body: Json }> {
     const deferred: Promise<unknown>[] = [];
     const ctx = {
       waitUntil(work: Promise<unknown>) {
@@ -962,6 +967,7 @@ describe("the data plane's cached public answer is purged by the unpublish (ADR 
       ctx,
     );
     const body = (await res.json()) as Json;
+    if (between) await between();
     await Promise.all(deferred);
     return { status: res.status, body };
   }
@@ -979,32 +985,20 @@ describe("the data plane's cached public answer is purged by the unpublish (ADR 
         }),
       );
     };
-    const deferred: Promise<unknown>[] = [];
-    const ctx = {
-      waitUntil(work: Promise<unknown>) {
-        deferred.push(work);
-      },
-      passThroughOnException() {},
-    } as unknown as ExecutionContext;
-    __setGateRepurgeDelayForTests(50);
-    const res = await app.request(
-      `/admin/datasets/${ID}/unpublish`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${ADMIN_KEY}`,
-          "Content-Type": "application/json",
-          "X-CLI-Version": "99.0.0",
-        },
-        body: JSON.stringify({ reason: "authors asked", dry_run: false }),
-      },
-      env(),
-      ctx,
+    // The second purge waits for this promise, released only once the entry is back: the order is
+    // fixed, not left to a timer.
+    let release: () => void = () => {};
+    __setGateRepurgeDelayForTests(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
     );
-    expect(res.status).toBe(200);
-    await reStore();
-    expect(await headFile()).toBe(200);
-    await Promise.all(deferred);
+    const r = await unpublishWithContext(async () => {
+      await reStore();
+      expect(await headFile()).toBe(200);
+      release();
+    });
+    expect(r.status).toBe(200);
     const gatePurges = purgeBodies.filter((b) => "files" in (b as object));
     expect(gatePurges).toEqual([{ files: [gateKey()] }, { files: [gateKey()] }]);
     expect(await headFile()).toBe(404);

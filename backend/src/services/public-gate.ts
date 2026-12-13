@@ -251,11 +251,17 @@ export const GATE_REPURGE_DELAY_MS = 10_000;
  */
 export const WAIT_UNTIL_CEILING_MS = 30_000;
 
-let repurgeDelayMs = GATE_REPURGE_DELAY_MS;
+const defaultRepurgeWait = () => sleep(GATE_REPURGE_DELAY_MS);
+let repurgeWait: () => Promise<unknown> = defaultRepurgeWait;
 
-/** Replaces the second purge's delay (a test's, so none waits 10 s), or restores it with no argument. */
-export function __setGateRepurgeDelayForTests(ms?: number): void {
-  repurgeDelayMs = ms ?? GATE_REPURGE_DELAY_MS;
+/**
+ * Replaces the second purge's wait (a test's, so none waits 10 s): a number of milliseconds, or a
+ * promise the second purge waits for, so a test fixes what happens before it. No argument restores it.
+ */
+export function __setGateRepurgeDelayForTests(wait?: number | Promise<unknown>): void {
+  if (wait === undefined) repurgeWait = defaultRepurgeWait;
+  else if (typeof wait === "number") repurgeWait = () => sleep(wait);
+  else repurgeWait = () => wait;
 }
 
 /**
@@ -363,7 +369,7 @@ export async function purgePublicGate(
     if (opts.defer) {
       opts.defer(
         (async () => {
-          await sleep(repurgeDelayMs);
+          await repurgeWait();
           const second = await attemptPurge(env, datasetId, key);
           if (second.status === "failed") reportFailure(env, second, cause, "second", true);
         })(),
