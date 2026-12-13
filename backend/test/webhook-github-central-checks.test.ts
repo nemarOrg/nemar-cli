@@ -4,6 +4,10 @@ import type { Server } from "bun";
 import { Hono } from "hono";
 import validatorPin from "../../validator-version.json" with { type: "json" };
 import { registerGithubWebhookRoutes } from "../src/routes/webhooks/github";
+import {
+  __resetRateLimitStateForTests,
+  __seedRateLimitStateForTests,
+} from "../src/services/github/transport";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 
@@ -47,18 +51,22 @@ const requests: Array<{ method: string; path: string; body: unknown }> = [];
 const github = globalThis as { NEMAR_GITHUB_API_URL?: string };
 let server: Server;
 let dispatchStatus = 204;
+// A status for one event type only, where it differs from `dispatchStatus`.
+let statusFor: Record<string, number> = {};
+// Set once the central BIDS dispatch arrives: the PAT then stops resolving.
+let centralDispatchSeen = false;
 
 beforeAll(() => {
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
-      requests.push({
-        method: req.method,
-        path: new URL(req.url).pathname,
-        body: await req.json(),
+      const body = (await req.json()) as { event_type?: string };
+      requests.push({ method: req.method, path: new URL(req.url).pathname, body });
+      if (body.event_type === "run-bids-validation") centralDispatchSeen = true;
+      return new Response(null, {
+        status: statusFor[body.event_type ?? ""] ?? dispatchStatus,
       });
-      return new Response(null, { status: dispatchStatus });
     },
   });
   github.NEMAR_GITHUB_API_URL = server.url.origin;
@@ -72,6 +80,9 @@ afterAll(() => {
 beforeEach(() => {
   requests.length = 0;
   dispatchStatus = 204;
+  statusFor = {};
+  centralDispatchSeen = false;
+  __resetRateLimitStateForTests();
 });
 
 async function deliver(
@@ -80,6 +91,7 @@ async function deliver(
   flag: string | undefined,
   environment: Bindings["ENVIRONMENT"] = "production",
   breakReview = false,
+  pat: "always" | "until_central_dispatch" | "never" = "always",
 ) {
   const app = new Hono<{ Bindings: Bindings }>();
   registerGithubWebhookRoutes(app);
@@ -98,17 +110,26 @@ async function deliver(
         },
         body,
       },
-      {
-        DB: realD1(db),
-        ENVIRONMENT: environment,
-        GITHUB_WEBHOOK_SECRET: SECRET,
-        GITHUB_ADMIN_PAT: "ghp_test_central_dispatch",
-        CENTRAL_CHECK_DISPATCH: flag,
-        PR_REVIEW_ENABLED: "1",
-        PRESCREEN_CALLBACK_SECRET: "central-check-review-test",
-      } as Bindings,
+      Object.defineProperty(
+        {
+          DB: realD1(db),
+          ENVIRONMENT: environment,
+          GITHUB_WEBHOOK_SECRET: SECRET,
+          CENTRAL_CHECK_DISPATCH: flag,
+          PR_REVIEW_ENABLED: "1",
+          PRESCREEN_CALLBACK_SECRET: "central-check-review-test",
+        },
+        "GITHUB_ADMIN_PAT",
+        {
+          enumerable: true,
+          get: () =>
+            pat === "always" || (pat === "until_central_dispatch" && !centralDispatchSeen)
+              ? "ghp_test_central_dispatch"
+              : undefined,
+        },
+      ) as Bindings,
     );
-    return { status: response.status, body: await response.json() };
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   } finally {
     db.close();
   }
@@ -221,4 +242,104 @@ test("a dispatch refusal fails the PR delivery after review and keeps the push d
   expect(push.body).toMatchObject({
     central_checks: { sent: [], errors: { "run-bids-validation": "HTTP 422" } },
   });
+});
+
+const metadataPush = { ...dataPush, commits: [{ modified: ["dataset_description.json"] }] };
+
+test("after a refused central dispatch, enrichment reuses its token instead of minting again", async () => {
+  statusFor = { "run-bids-validation": 422 };
+  const result = await deliver(
+    "push",
+    metadataPush,
+    "1",
+    "production",
+    false,
+    "until_central_dispatch",
+  );
+  expect(result.status).toBe(200);
+  expect(result.body).toMatchObject({
+    dispatched: true,
+    runs: { enrichment: { dataset_id: DATASET, ref: "main" } },
+    central_checks: { sent: [], errors: { "run-bids-validation": "HTTP 422" } },
+  });
+  expect(requests.map((r) => (r.body as { event_type: string }).event_type)).toEqual([
+    "run-bids-validation",
+    "run-enrichment",
+  ]);
+});
+
+test("with no token at all, the enrichment that was due is recorded as token_unavailable", async () => {
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+  let result: Awaited<ReturnType<typeof deliver>>;
+  try {
+    result = await deliver("push", metadataPush, "1", "production", false, "never");
+  } finally {
+    console.error = original;
+  }
+  expect(result.status).toBe(200);
+  expect(result.body).toMatchObject({
+    dispatched: false,
+    errors: { enrichment: "token_unavailable" },
+    central_checks: { sent: [], errors: { "run-bids-validation": "token_unavailable" } },
+  });
+  expect(result.body.errors).not.toHaveProperty("version_doi");
+  expect(
+    logged.some((line) => line.includes("enrichment not dispatched") && line.includes(DATASET)),
+  ).toBe(true);
+  expect(requests).toEqual([]);
+});
+
+test(
+  "a nearly spent quota fails the central dispatch at once instead of sleeping",
+  async () => {
+    __seedRateLimitStateForTests({
+      resource: "core",
+      remaining: 0,
+      resetEpoch: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const result = await deliver("push", dataPush, "1");
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      central_checks: { sent: [], errors: { "run-bids-validation": "request_failed" } },
+    });
+    expect(requests).toEqual([]);
+  },
+  { timeout: 5_000 },
+);
+
+test("a failing dispatch endpoint is tried twice, then recorded", async () => {
+  dispatchStatus = 502;
+  const result = await deliver("push", dataPush, "1");
+  expect(result.status).toBe(200);
+  expect(result.body).toMatchObject({
+    central_checks: { sent: [], errors: { "run-bids-validation": "HTTP 502" } },
+  });
+  expect(requests).toEqual([
+    posted("run-bids-validation", bidsPayload),
+    posted("run-bids-validation", bidsPayload),
+  ]);
+});
+
+test("the production sandbox band dispatches like nm; the dev sandbox band does not", async () => {
+  const sandbox = "xx000123";
+  const result = await deliver(
+    "push",
+    { ...dataPush, repository: { ...repository, name: sandbox } },
+    "1",
+  );
+  expect(result.status).toBe(200);
+  expect(result.body).toMatchObject({ central_checks: { sent: ["run-bids-validation"] } });
+  expect(requests).toEqual([
+    posted("run-bids-validation", { ...bidsPayload, dataset_id: sandbox }),
+  ]);
+  requests.length = 0;
+  const devSandbox = await deliver(
+    "push",
+    { ...dataPush, repository: { ...repository, name: "xx090123" } },
+    "1",
+  );
+  expect(devSandbox.body).toMatchObject({ reason: "dev_range_repo" });
+  expect(requests).toEqual([]);
 });

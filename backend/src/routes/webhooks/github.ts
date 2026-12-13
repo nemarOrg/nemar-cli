@@ -113,15 +113,19 @@ interface CentralCheckDelivery {
   errors?: Record<string, string>;
 }
 
+/**
+ * Send the central checks for one delivery. The token it minted is handed back (never put in the
+ * response) so the push path's own dispatches reuse it instead of minting a second one.
+ */
 async function dispatchCentralChecks(
   env: Bindings,
   eventType: string,
   payload: PushEventPayload,
   deliveryId: string,
-): Promise<CentralCheckDelivery> {
+): Promise<{ delivery: CentralCheckDelivery; pat?: string }> {
   const { dispatches, reason } = centralChecksFor(eventType, payload);
   const result: CentralCheckDelivery = { sent: [] };
-  if (dispatches.length === 0) return { ...result, reason };
+  if (dispatches.length === 0) return { delivery: { ...result, reason } };
 
   const recordError = (event: string, message: string) => {
     console.error(
@@ -135,7 +139,7 @@ async function dispatchCentralChecks(
     pat = await getDatasetsToken(env);
   } catch {
     for (const dispatch of dispatches) recordError(dispatch.event_type, "token_unavailable");
-    return result;
+    return { delivery: result };
   }
   for (const dispatch of dispatches) {
     try {
@@ -146,7 +150,7 @@ async function dispatchCentralChecks(
       recordError(dispatch.event_type, "request_failed");
     }
   }
-  return result;
+  return { delivery: result, pat };
 }
 
 /** Decide whether a push event should fan out to the enrichment workflow.
@@ -627,10 +631,14 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
       return c.json({ ok: true, dispatched: false, reason: "prod_range_repo_on_dev_worker" });
     }
 
-    const centralChecks =
-      !isNonProductionEnv(c.env) && centralCheckDispatchOn(c.env, payload.repository?.name)
+    const centralRepo = payload.repository?.name;
+    const centralRun =
+      !isNonProductionEnv(c.env) &&
+      typeof centralRepo === "string" &&
+      centralCheckDispatchOn(c.env, centralRepo)
         ? await dispatchCentralChecks(c.env, eventType, payload, deliveryId)
         : undefined;
+    const centralChecks = centralRun?.delivery;
     const central = centralChecks ? { central_checks: centralChecks } : {};
     const centralDispatched = (centralChecks?.sent.length ?? 0) > 0;
 
@@ -807,11 +815,21 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
       });
     }
 
+    // Reuse the token the central dispatch minted. When it has none because its own mint failed,
+    // a second failing mint is recorded against every dispatch that was due, never dropped.
     let pat: string;
     try {
-      pat = await getDatasetsToken(c.env);
+      pat = centralRun?.pat ?? (await getDatasetsToken(c.env));
     } catch (err) {
       if (!centralChecks?.errors) throw err;
+      const due = [
+        ...(enrichmentDecision.dispatch ? (["enrichment"] as const) : []),
+        ...(versionDoiDecision.dispatch && !anonymousDeposit ? (["version_doi"] as const) : []),
+      ];
+      for (const name of due) errors[name] = "token_unavailable";
+      console.error(
+        `[github-webhook] ${due.join(" and ")} not dispatched for ${payload.repository?.name} delivery=${deliveryId}: token_unavailable`,
+      );
       return c.json({
         ok: true,
         dispatched: centralDispatched,
