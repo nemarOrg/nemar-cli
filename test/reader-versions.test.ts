@@ -1,7 +1,10 @@
 /**
  * CI TIER: unit-pure. Reads tracked local fixtures and scans their bytes offline.
  *
- * The guard can only see behavior exercised by the committed fixtures.
+ * The guard covers the projected scan results on committed fixtures.
+ * It ignores raw values, name digest contents and resolution, finding order,
+ * fields outside the projection (such as unscreened), and dataset-level behavior
+ * such as recognizing a constant name across subjects.
  */
 
 import { beforeAll, test } from "bun:test";
@@ -27,6 +30,9 @@ for (const { id } of READERS) {
     if (!actual?.files.length) throw new Error(`reader ${id}: fixture corpus is empty`);
     const expected = golden[id];
     if (!expected) throw new Error(`reader ${id}: missing golden entry; ${REGENERATE}`);
+    if (JSON.stringify(actual.files) !== JSON.stringify(expected.files)) {
+      throw new Error(`reader ${id}: corpus changed; ${REGENERATE}`);
+    }
     if (actual.version !== expected.version) {
       throw new Error(`reader ${id}: version changed; ${REGENERATE}`);
     }

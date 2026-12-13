@@ -8,6 +8,7 @@ import {
   limitsFor,
   readerFor,
 } from "../../shared/identifier-readers";
+import { nameDigests } from "../../shared/identifier-scan";
 
 const DEFAULT_FIXTURES = join(import.meta.dir, "../../test/fixtures");
 export const GOLDEN_PATH = join(DEFAULT_FIXTURES, "reader-findings.json");
@@ -23,7 +24,7 @@ function trackedPaths(fixtures: string): string[] {
   if (!git) throw new Error("git is required to list tracked reader fixtures");
   const result = Bun.spawnSync([git, "ls-files", "-z", "--", "."], {
     cwd: fixtures,
-    env: {},
+    env: { PATH: process.env.PATH, HOME: process.env.HOME },
   });
   if (result.exitCode !== 0) {
     throw new Error(`cannot list tracked reader fixtures: ${result.stderr.toString().trim()}`);
@@ -47,12 +48,13 @@ export async function readerFindingsGolden(
         path,
         limits,
       );
-      const sortedFindings = findings.map(({ kind, severity, field, shape, count }) => ({
-        kind,
-        severity,
-        field,
-        shape,
-        count,
+      const sortedFindings = findings.map((f) => ({
+        kind: f.kind,
+        severity: f.severity,
+        field: f.field,
+        shape: f.shape,
+        count: f.count,
+        named: nameDigests.has(f),
       }));
       sortedFindings.sort((a, b) => {
         const left = JSON.stringify(a);
