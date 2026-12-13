@@ -108,6 +108,23 @@ describe("nemar admin dataset doctor purge-gate", () => {
     expect(purgeBodies.length).toBeGreaterThan(1);
   });
 
+  test("without DATA_HOSTNAME nothing is cached: a skip, printed without a key (MUTATION: print the key)", async () => {
+    h.setEnv({
+      DATA_HOSTNAME: undefined,
+      CLOUDFLARE_CACHE_PURGE_TOKEN: "test-purge-token",
+      CLOUDFLARE_ZONE_ID: "zone123",
+    });
+    const r = await h.cli(["admin", "dataset", "doctor", "purge-gate", ID]);
+    expect(r.exitCode).toBe(0);
+    const lines = output(r)
+      .split("\n")
+      .map((l) => l.trim());
+    expect(lines.some((l) => l.endsWith("Nothing to purge (no-edge-cache)"))).toBe(true);
+    expect(output(r)).not.toContain("null");
+    expect(output(r)).not.toContain("__nemar-internal");
+    expect(purgeBodies).toEqual([]);
+  });
+
   test("a mistyped id exits 1 before anything is sent", async () => {
     const r = await h.cli(["admin", "dataset", "doctor", "purge-gate", "nm12"]);
     expect(r.exitCode).toBe(1);
