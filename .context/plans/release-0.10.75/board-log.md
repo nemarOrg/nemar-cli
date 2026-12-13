@@ -68,3 +68,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:38-08:00 | F1 #3124 delivered; Codex dispatch held while host load ~1000 (F3 soak) |
 | 2026-12-12T19:41-08:00 | H1 #3035 merged; D1, H2, M4 unblocked (M1 waits on D1) |
 | 2026-12-12T19:44-08:00 | C1 #3120 merged |
+| 2026-12-12T19:46-08:00 | S3 #3117 and Z1 #3113 merged |
+| 2026-12-12T19:46-08:00 | Z1 S3 merged; H2 dispatched; M8 last fixes; F1 review; P5 np#189 delivered (CI green except recipes pending) |
