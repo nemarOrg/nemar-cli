@@ -35,11 +35,13 @@ import {
 } from "../../test/helpers/pending-cli";
 import { adminRoutes } from "../src/routes/admin";
 import { datasetRoutes } from "../src/routes/datasets";
+import { readCheckRunAtRef } from "../src/services/github/branch-protection";
 import {
   __resetRateLimitStateForTests,
   __seedRateLimitStateForTests,
 } from "../src/services/github/transport";
 import {
+  BIDS_REDISPATCH_BACKOFF_MS,
   MAX_GATE_READS_PER_SWEEP,
   sweepBlockedBidsValidationRequests,
 } from "../src/services/publication-sweep";
@@ -67,7 +69,17 @@ const NO_ETHICS_FIELD = descriptionJson(NAME, ["Ada Lovelace"], []);
 const NO_ETHICS_BLINDED = descriptionJson(NAME, ["Anonymous"], []);
 const README_WITH_ETHICS = "# README\n\nThis study had institutional review board approval.\n";
 
-type Runs = "none" | "running" | "success" | "failure";
+type Runs =
+  | "none"
+  | "running"
+  | "queued"
+  | "success"
+  | "failure"
+  | "cancelled"
+  | "timed_out"
+  | "neutral"
+  | "skipped"
+  | "stale";
 type ReadmeMode = "text" | "empty" | "forbidden" | "missing";
 
 let server: Server;
@@ -95,6 +107,8 @@ let dispatches = 0;
 let runReads: string[] = [];
 let centralRuns: Runs = "none";
 let centralRunsStatus = 200;
+let checkRunReads = 0;
+let dispatchStatus = 204;
 let githubReads: string[] = [];
 let dispatchBodies: unknown[] = [];
 
@@ -112,20 +126,23 @@ beforeAll(() => {
       if (req.method === "POST" && p === "/repos/nemarDatasets/.github/dispatches") {
         dispatches++;
         dispatchBodies.push(await req.json());
-        return new Response(null, { status: 204 });
+        return new Response(null, { status: dispatchStatus });
       }
       if (/\/commits\/[^/]+\/check-runs$/.test(p)) {
         if (url.searchParams.get("check_name") !== BIDS_CHECK_NAME) {
           return new Response(null, { status: 422 });
         }
+        checkRunReads++;
         if (centralRunsStatus !== 200) return new Response(null, { status: centralRunsStatus });
         const run = (appId: number, state: Exclude<Runs, "none">, day: string) => ({
+          id: Number(day),
           name: BIDS_CHECK_NAME,
           app: { id: appId },
-          status: state === "running" ? "in_progress" : "completed",
-          conclusion: state === "running" ? null : state,
+          status: state === "running" ? "in_progress" : state === "queued" ? "queued" : "completed",
+          conclusion: state === "running" || state === "queued" ? null : state,
           html_url: `https://example.org/checks/${day}`,
-          started_at: `2026-12-${day}T01:00:00Z`,
+          // A queued re-validation has not started yet.
+          started_at: state === "queued" ? null : `2026-12-${day}T01:00:00Z`,
         });
         // A more recent same-named foreign check must never supply the verdict.
         const check_runs = [run(999, "success", "12")];
@@ -220,6 +237,8 @@ afterEach(() => {
   runReads = [];
   centralRuns = "none";
   centralRunsStatus = 200;
+  checkRunReads = 0;
+  dispatchStatus = 204;
   githubReads = [];
   dispatchBodies = [];
 });
@@ -1601,9 +1620,9 @@ describe("central BIDS validation on main", () => {
     }
   });
 
-  test("ci add and sync skip shims, while revalidate dispatches the current head", async () => {
+  test("ci add, validate and sync skip shims, while revalidate dispatches the current head", async () => {
     db.run("UPDATE users SET role = 'admin' WHERE id = ?", [ownerId]);
-    for (const endpoint of ["ci", "ci/sync", "revalidate"]) {
+    for (const endpoint of ["ci", "ci/validate", "ci/sync", "revalidate"]) {
       const result = await app.request(
         `/admin/datasets/${DATASET}/${endpoint}`,
         { method: "POST", headers: { Authorization: `Bearer ${OWNER_KEY}` } },
@@ -1615,7 +1634,9 @@ describe("central BIDS validation on main", () => {
           ? { triggered_by: "dispatch", head_sha: MAIN_SHA }
           : endpoint === "ci"
             ? { deployed: [], workflows_deployed: [], skipped: "central_check_dispatch" }
-            : { skipped: "central_check_dispatch", committed: false },
+            : endpoint === "ci/validate"
+              ? { valid: [], missing: [], errors: [], skipped: "central_check_dispatch" }
+              : { skipped: "central_check_dispatch", committed: false },
       );
     }
     expect(observedShim()).toBe(false);
@@ -1669,5 +1690,178 @@ describe("central BIDS validation on main", () => {
     expect(await result.json()).toMatchObject({ step: "ci_check" });
     expect(githubReads).toContain(`/repos/nemarDatasets/${DATASET}/commits/main/check-runs`);
     expect(observedShim()).toBe(false);
+  });
+});
+
+describe("central mode accepts only a completed success at main's head", () => {
+  const central = () => env({ CENTRAL_CHECK_DISPATCH: "1" });
+  const approve = (bindings: Bindings) =>
+    app.request(
+      `/admin/publish/${DATASET}/approve`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${OWNER_KEY}`, "Content-Type": "application/json" },
+        body: "{}",
+      },
+      bindings,
+    );
+  const bidsDispatches = () =>
+    dispatchBodies.filter(
+      (body) => (body as { event_type?: string }).event_type === "run-bids-validation",
+    );
+
+  test.each(["cancelled", "timed_out", "neutral", "skipped", "stale"] as const)(
+    "a %s central check leaves the publish request pending",
+    async (state) => {
+      centralRuns = state;
+      const result = await requestPublication({ bindings: central() });
+      expect(result.status).toBe(422);
+      expect(result.body.block_reason).toBe("bids_validation_pending");
+      expect(row().block_reason).toBe("bids_validation_pending");
+    },
+  );
+
+  test("with the switch at 0 a cancelled workflow run still does not block, as before", async () => {
+    runs = "cancelled";
+    centralRuns = "cancelled";
+    await withFakeResend(async () => {
+      const result = await requestPublication({ bindings: env({ CENTRAL_CHECK_DISPATCH: "0" }) });
+      expect(result.status).toBeLessThan(300);
+    });
+    expect(row().block_reason).toBeNull();
+    expect(runReads).toEqual([DATASET]);
+    expect(checkRunReads).toBe(0);
+  });
+
+  test("a queued re-validation at the same head wins over an older success", async () => {
+    centralRuns = "queued";
+    const result = await requestPublication({ bindings: central() });
+    expect(result.status).toBe(422);
+    expect(result.body.block_reason).toBe("bids_validation_in_progress");
+  });
+
+  test.each(["cancelled", "none", "running", "stale"] as const)(
+    "approval stops at ci_check when the central check is %s",
+    async (state) => {
+      centralRuns = "success";
+      await withFakeResend(async () => {
+        expect((await requestPublication({ bindings: central() })).status).toBe(200);
+      });
+      markScreen(db, row().id, DATASET, { head: MAIN_SHA });
+      db.run("UPDATE users SET role = 'admin' WHERE id = ?", [ownerId]);
+      centralRuns = state;
+      // If the old path is taken, fail safely at the CI step instead of running publication.
+      runsStatus = 422;
+      const result = await approve(central());
+      expect(result.status).toBe(422);
+      expect(await result.json()).toMatchObject({
+        step: "ci_check",
+        error: expect.stringContaining("has not passed"),
+      });
+    },
+  );
+
+  test("with the switch at 0 approval passes ci_check on a cancelled workflow run, as before", async () => {
+    runs = "success";
+    await withFakeResend(async () => {
+      expect((await requestPublication()).status).toBe(200);
+    });
+    markScreen(db, row().id, DATASET, { head: MAIN_SHA });
+    db.run("UPDATE users SET role = 'admin' WHERE id = ?", [ownerId]);
+    runs = "cancelled";
+    runReads = [];
+    const result = await approve(env({ CENTRAL_CHECK_DISPATCH: "0" }));
+    const body = (await result.json()) as { step?: string };
+    // Past ci_check, the run stops at the S3 step: the bindings carry no S3 credentials, so the
+    // client refuses before any request.
+    expect(body.step).toBe("s3_public_read");
+    expect(runReads).toEqual([DATASET]);
+    expect(checkRunReads).toBe(0);
+  });
+
+  test("the sweep redispatches an absent check at most once an hour per request", async () => {
+    expect((await requestPublication({ bindings: central() })).body.block_reason).toBe(
+      "bids_validation_pending",
+    );
+    for (let i = 0; i < 2; i++) {
+      await withFakeResend(async () => {
+        expect(await sweepBlockedBidsValidationRequests(central())).toMatchObject({ errors: 0 });
+      });
+    }
+    expect(bidsDispatches()).toHaveLength(1);
+
+    // An hour later it is sent again.
+    const past = new Date(Date.now() - BIDS_REDISPATCH_BACKOFF_MS - 60_000).toISOString();
+    db.run(
+      "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.bids_redispatch.at', ?) WHERE dataset_id = ?",
+      [past, DATASET],
+    );
+    await withFakeResend(async () => {
+      await sweepBlockedBidsValidationRequests(central());
+    });
+    expect(bidsDispatches()).toHaveLength(2);
+
+    // A stamp left by another request does not hold this one back.
+    db.run(
+      "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.bids_redispatch.request_id', -1) WHERE dataset_id = ?",
+      [DATASET],
+    );
+    await withFakeResend(async () => {
+      await sweepBlockedBidsValidationRequests(central());
+    });
+    expect(bidsDispatches()).toHaveLength(3);
+  });
+
+  test("a throwing redispatch is logged with the dataset and head, counted, and backed off", async () => {
+    expect((await requestPublication({ bindings: central() })).body.block_reason).toBe(
+      "bids_validation_pending",
+    );
+    dispatchStatus = 500;
+    const logged: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+    try {
+      await withFakeResend(async () => {
+        expect(await sweepBlockedBidsValidationRequests(central())).toMatchObject({
+          scanned: 1,
+          errors: 1,
+        });
+        expect(await sweepBlockedBidsValidationRequests(central())).toMatchObject({
+          scanned: 1,
+          errors: 0,
+        });
+      });
+    } finally {
+      console.error = original;
+    }
+    expect(dispatches).toBe(1);
+    expect(
+      logged
+        .filter((line) => line.includes("BIDS redispatch failed"))
+        .map((line) => [line.includes(DATASET), line.includes(MAIN_SHA)]),
+    ).toEqual([[true, true]]);
+    expect(row()).toMatchObject({ status: "blocked", block_reason: "bids_validation_pending" });
+  });
+
+  test(
+    "a nearly spent quota fails the central check read at once",
+    async () => {
+      __seedRateLimitStateForTests({
+        resource: "core",
+        remaining: 0,
+        resetEpoch: Math.floor(Date.now() / 1000) + 3600,
+      });
+      const result = await readCheckRunAtRef(DATASET, "main", BIDS_CHECK_NAME, "ghp_test");
+      expect(result.kind).toBe("fetch_error");
+      expect(checkRunReads).toBe(0);
+    },
+    { timeout: 5_000 },
+  );
+
+  test("a failing central check read is tried twice", async () => {
+    centralRunsStatus = 503;
+    const result = await readCheckRunAtRef(DATASET, "main", BIDS_CHECK_NAME, "ghp_test");
+    expect(result).toEqual({ kind: "fetch_error", detail: "HTTP 503" });
+    expect(checkRunReads).toBe(2);
   });
 });

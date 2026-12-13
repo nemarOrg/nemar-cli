@@ -646,6 +646,23 @@ test("central repo enforcement skips shims, disables Actions and still applies t
     expect(fixture.steps.actions).toBeUndefined();
     expect(actions).toEqual([{ repo: "nm000201", body: { enabled: false } }]);
 
+    // The production sandbox band is production-owned and treated like nm; the dev sandbox band
+    // is dev-owned and keeps its Actions.
+    const sandbox = await ensureRepoToSpec("xx000123", "test-token", {
+      visibility: "private",
+      installShims: false,
+    });
+    expect(sandbox.steps.actions).toEqual({ status: "ok", detail: "disabled" });
+    const devSandbox = await ensureRepoToSpec("xx090123", "test-token", {
+      visibility: "private",
+      installShims: false,
+    });
+    expect(devSandbox.steps.actions).toBeUndefined();
+    expect(actions).toEqual([
+      { repo: "nm000201", body: { enabled: false } },
+      { repo: "xx000123", body: { enabled: false } },
+    ]);
+
     standIn.reset();
     const shimmed = await ensureRepoToSpec("nm000201", "test-token", {
       visibility: "private",
@@ -656,7 +673,7 @@ test("central repo enforcement skips shims, disables Actions and still applies t
     expect(standIn.calls.some((call) => call.path.endsWith("/contents/.github/workflows"))).toBe(
       true,
     );
-    expect(actions).toHaveLength(1);
+    expect(actions).toHaveLength(2);
   } finally {
     github.NEMAR_GITHUB_API_URL = undefined;
     server.stop(true);
