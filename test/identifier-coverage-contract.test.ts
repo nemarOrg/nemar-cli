@@ -954,16 +954,31 @@ describe("seam review: the builder's own failure paths", () => {
         return { findings: [], coverage: "complete", needs: [`${path.split("/").pop()}.FDT`] };
       },
     };
-    const startedAt = performance.now();
-    const { report } = await scan(files, [...READERS.filter((r) => r.id !== "eeglab"), naming], {
-      fileConcurrency: 16,
+    // Count the lowercasings rather than time the scan: a wall-clock bound failed on a loaded
+    // machine with a linear build, while the count is the same on every run. The real method
+    // still runs; the wrapper only counts its calls.
+    const lowerCase = Object.getOwnPropertyDescriptor(String.prototype, "toLowerCase");
+    let lowered = 0;
+    Object.defineProperty(String.prototype, "toLowerCase", {
+      ...lowerCase,
+      value(this: string) {
+        lowered++;
+        return (lowerCase?.value as () => string).call(this);
+      },
     });
-    const elapsed = performance.now() - startedAt;
+    let report: Awaited<ReturnType<typeof scan>>["report"];
+    try {
+      ({ report } = await scan(files, [...READERS.filter((r) => r.id !== "eeglab"), naming], {
+        fileConcurrency: 16,
+      }));
+    } finally {
+      Object.defineProperty(String.prototype, "toLowerCase", lowerCase as PropertyDescriptor);
+    }
     expect(report.scan?.companion_missing).toBe(N);
     expect(report.scan?.read_by_format?.eeglab?.partial).toBe(N);
-    // Measured at about 100 ms with one lowercased set per dataset (and about 1,240 ms with one
-    // per file, the quadratic build this replaces); 5x the linear time is the bound.
-    expect(elapsed).toBeLessThan(500);
+    // One lowercased set per dataset is a few calls per file; one set per file, the quadratic
+    // build this replaces, is N calls per file (36 million here).
+    expect(lowered).toBeLessThan(20 * N);
   });
 });
 
