@@ -28,6 +28,9 @@ import {
 export const D1_TICK_STATEMENT_THRESHOLD = 800;
 
 const JOB_ID = "heartbeat-check";
+const checkEntry = HEARTBEAT_REGISTRY.find(({ id }) => id === JOB_ID);
+if (!checkEntry) throw new Error("Missing heartbeat-check registry entry");
+const PULL_FRESHNESS_MS = (checkEntry.everyMinutes + checkEntry.graceMinutes) * 60_000;
 const TRACKING_REPO = "nemarDatasets/.github";
 const TRACKING_LABEL = "scheduled-late";
 const TRACKING_TITLE = "Scheduled jobs late or failing";
@@ -53,20 +56,28 @@ const UPDATE_WORKFLOW = `UPDATE job_heartbeats SET
 // Include every stored trigger, including "unknown", while using the (cron, started_at) index.
 export const TICK_INDEX_PREFIX = "cron IN (SELECT DISTINCT cron FROM scheduled_tick_runs)";
 
-type EvaluationRow = Pick<JobHeartbeatRow, "first_seen_at" | "last_ok_at" | "last_outcome">;
+type EvaluationRow = Pick<
+  JobHeartbeatRow,
+  "first_seen_at" | "last_ok_at" | "last_outcome" | "updated_at"
+>;
 type JobStatus = "on_time" | "late" | "failing" | "unreadable" | "not_wired";
 
-/** An unavailable pull is passed independently of any historical row. */
+/** Readers use a fresh pull. The tracking issue always uses the daily check's clock. */
 export function evaluateJob(
   entry: HeartbeatEntry,
   row: EvaluationRow | null,
   now: Date,
-  unreadable = false,
+  { unreadable = false, clock = "pull" }: { unreadable?: boolean; clock?: "pull" | "current" } = {},
 ): JobStatus {
   if (!entry.wired) return "not_wired";
   if (unreadable || row === null) return "unreadable";
   const anchor = Date.parse(`${(row.last_ok_at ?? row.first_seen_at).replace(" ", "T")}Z`);
-  if (now.getTime() - anchor > (entry.everyMinutes + entry.graceMinutes) * 60_000) {
+  let evaluatedAt = now.getTime();
+  if (clock === "pull" && entry.source === "github") {
+    const pulledAt = Date.parse(`${row.updated_at.replace(" ", "T")}Z`);
+    if (evaluatedAt - pulledAt <= PULL_FRESHNESS_MS) evaluatedAt = pulledAt;
+  }
+  if (evaluatedAt - anchor > (entry.everyMinutes + entry.graceMinutes) * 60_000) {
     return "late";
   }
   return row.last_outcome && row.last_outcome !== "ok" ? "failing" : "on_time";
@@ -550,7 +561,14 @@ export async function runHeartbeatCheckCron(
   const byId = new Map(rows.map((row) => [row.job_id, row]));
   const jobs = registry.map((entry) => {
     const row = byId.get(entry.id) ?? null;
-    return { entry, row, status: evaluateJob(entry, row, now, unreadableIds.has(entry.id)) };
+    return {
+      entry,
+      row,
+      status: evaluateJob(entry, row, now, {
+        unreadable: unreadableIds.has(entry.id),
+        clock: "current",
+      }),
+    };
   });
   const { results: ticks } = await db
     .prepare(
