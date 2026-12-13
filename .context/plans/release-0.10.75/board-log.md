@@ -26,6 +26,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:14-08:00 | Lead: ADR numbers not pre-assigned; next free at PR open (index test forbids gaps). M6 takes 0180 now | lead |  |
 | 2026-12-12T18:19-08:00 | Lead: preamble gains 'never run Wrangler/cfman or a D1 migration replay, even locally' after M3 and M7 started local replays | lead |  |
 | 2026-12-12T18:22-08:00 | Lead: advisor M4/M4b edits 1-9 all applied (unchecked = corrupt\|person-field-unread with no tags; read-failed refused; first imports only; record before push via guarded UPDATE; attestation in README; ack covers fif partial<=total, failed 0, others clean) | lead |  |
+| 2026-12-12T18:24-08:00 | Lead: when Codex slots are full, implement work (cards and fix rounds) runs on claude-worker at Opus medium per the board's Slots | lead |  |
 
 ## Log
 
@@ -41,3 +42,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:15-08:00 | M5 delivered #3108 + .github#180, review started; M6 #3109 r2 renumber; M2 dispatched; K1 test asked of contributor |
 | 2026-12-12T18:15-08:00 | M7 delivered #3110 (156 backend tests pass); r2 ADR renumber dispatched |
 | 2026-12-12T18:17-08:00 | M5 r1 review: 0 critical, 4 accepted, fix round queued; M7 review started |
+| 2026-12-12T18:24-08:00 | M6 r1 review in; fix queued. Queue for Codex: M7-r3, M6-r3 |
+| 2026-12-12T18:24-08:00 | M6 fix on Claude; M7 fix on Codex; M3 ready, review started |

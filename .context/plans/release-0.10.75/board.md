@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 19 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 22 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -70,11 +70,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Z2 | #2292 nm000411 diagnosis |  | lead |  |  | done |  |  |  |  | 4h | diagnosed on #2292: stuck converting, no stale sweep; fix card proposed for 0.10.76; driver log is owner-side |
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
 | M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  | codex | active |  |  |  | 2026-12-12T19:30 | 1d | card |
-| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  | codex | active |  | 3111 |  | 2026-12-12T18:20 | 1.5d | r2 version test + EEGLAB copy; review after |
+| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  | claude-opus | review |  | 3111 |  | 2026-12-12T18:20 | 1.5d | r2 done; review r1 running |
 | M4 | [#3071 mirror unread FIF imported unchecked, attested](cards/M4.md) |  | hard |  |  | todo | M2,H1 |  |  |  | 1.5d | card |
 | M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  | codex | active |  | 3108 |  | 2026-12-12T18:20 | 6h | r2 fix round running |
-| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  | claude-worker | review |  | 3109 |  | 2026-12-12T18:20 | 5h | r2 renumbered 0180, ready; review queued for a Claude slot |
-| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | review |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | r1 fix round queued (M7-r3.txt) for next Codex slot |
+| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  | claude-worker | active |  | 3109 | r1 code+errors+tests+comments: 1 imp + 4 sugg accepted, 1 rejected (ADR number, superseded ruling) | 2026-12-12T18:20 | 5h | r1 fix round on Claude |
+| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  | codex | active |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | r1 fix round on Codex |
 | M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | todo | M6 |  |  |  | 3h | card |
 | S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | todo | M3 |  |  |  | 5h | card |
 | S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | todo |  |  |  |  | 1h | card |
@@ -145,4 +145,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | cx-M2-01a26d2e-169a | implementer | codex | gpt-6.2-sol high | M2 | 19:30 | running |
 | rv-M5 | reviewer | claude-worker | Opus medium | M5 | 19:30 | done |
 | rv-M7 | reviewer | claude-worker | Opus medium | M7 | 19:45 | done |
-| rv-M6 | reviewer | claude-worker | Opus medium | M6 | 20:00 | running |
+| rv-M6 | reviewer | claude-worker | Opus medium | M6 | 20:00 | done |
