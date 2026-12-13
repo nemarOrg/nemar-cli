@@ -43,6 +43,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:25-08:00 | Lead: nemarDatasets/.github#181 (M4 workflow) merges at release after the Worker deploy and CLI publish, never with the epic, because it is live on merge | lead |  |
 | 2026-12-12T21:35-08:00 | Owner: Agents today limit 120 (2026-12-12); standing rule: PR reviews and review-fix rounds do not count toward the agent limit | owner |  |
 | 2026-12-12T21:41-08:00 | Lead: an unchecked git-held FIF is annexed unchanged (never left a git blob, ADR 0060); copy 403 recovery keys on a fixed class word; record post guarded on the running attempt | lead |  |
+| 2026-12-13T00:11-08:00 | Owner Q9: engine tolerance now. Lead design (card P2b): declared FLOOR_ENGINE_EQUIVALENTS entry for the 172b4d48 engine under the new pin; per-recording replay stays the guard; both engines in lineage; proof by released replay on Linux CI; ADR 0002 in nemar-process | owner |  |
 
 ## Log
 
@@ -107,3 +108,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-13T00:02-08:00 | P7 review: fixes running; merges gated on D5P and D4 |
 | 2026-12-13T00:07-08:00 | proposal P2 opened: Move P7 (docs#178, website#657) to 0.10.76 unless D5P lands in 0.10.75 |
 | 2026-12-13T00:07-08:00 | P7 fixes pushed; blocked on D5P/D4 |
+| 2026-12-13T00:09-08:00 | Q9: P2 pin vs floor_engine_differs (every old-pin floor refused under new pin); detail in P2 report |
