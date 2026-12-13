@@ -1,0 +1,129 @@
+# 0.10.75 (epic #3099)
+
+<!--
+manager-loop board: state only, history goes to the -log file beside it, specs to the plan and cards.
+Write through the helper (manager_board.py set, tick, ask, propose, spend) and run `check` after any hand edit.
+The owner owns Parity, Slots, and Budget limits: the manager proposes changes there, never makes them.
+These are the defaults; the owner's approval of the plan accepts them.
+Step states: outline (not dispatchable), todo, active, review, blocked, owner (waits on the owner), done, dropped.
+In Steps and Questions, the first column holds each row's identifier (ID); in Steps, PR holds the pull request (PR) number.
+-->
+
+## Now
+
+| Key | Value |
+|---|---|
+| Plan | .context/plans/release-0.10.75/plan.md |
+| Repo | nemarOrg/nemar-cli |
+| Integration branch | feature/epic-0.10.75 |
+| Manager id | mba-claude-opus |
+| State | paused |
+| Cadence | 30m with workers running, 60m waiting on people |
+| Last tick | - |
+| Next tick | - |
+| Stop when | every step done, or all remaining work waits on the owner |
+| Created | 2026-12-12T16:03-08:00 |
+
+## Parity
+
+| Tier | Claude | Codex | Antigravity | Copilot | Notes |
+|---|---|---|---|---|---|
+| simple | Haiku max | gpt-6-luna max | gemini-4-hydrogen medium | fastest coding model | brute-force, fully specified cards |
+| implement | Opus medium | gpt-6.2-sol medium | gemini-4-hydrogen high | balanced coding model | straightforward cards from a detailed plan, including computer use |
+| hard | Opus high | gpt-6.2-sol high | gemini-4-neon high | strong reasoning model | protocol, concurrency, security, contract work |
+| manager | Opus medium | gpt-6.2-sol medium | gemini-4-neon medium | strong reasoning model | the mechanical tick: dispatch, verify, review, merge |
+| lead | Opus xhigh | gpt-6.2-sol xhigh | gemini-4-neon xhigh | strongest model | planning, design, first-level advice |
+| frontier | Fable xhigh | gpt-6.2-astra xhigh | gemini-4-carbon high | frontier model the owner names | only when the owner asks, for long-horizon planning, or a frontier trigger the plan lists |
+| reviewer | Opus medium | gpt-6.2-sol medium | gemini-4-neon medium | strong reasoning model | a different model family from the implementer when possible |
+
+## Slots
+
+| Slot | Platform | Tiers | Max | Can | Notes |
+|---|---|---|---|---|---|
+| claude-worker | Claude | simple, implement, hard | 2 | gui, browser | Claude implementer only for computer use or when Codex is unavailable; reviewers run here |
+| claude-opus | Claude | lead | 1 | gui, browser | |
+| codex | Codex | simple, implement, hard, lead | 4 |  | owner routing 2026-12-07: implementers run here by default |
+| antigravity | Antigravity | simple, implement, hard, reviewer | 0 | | owner opens this slot; headless `agy -p` runs per platforms.md "Antigravity worker"; never computer use or visible runs |
+
+## Budget
+
+| Item | Limit | Used | Resets | Notes |
+|---|---|---|---|---|
+| Agents today | 60 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
+| Advisor consults | 4 | 0 | never | lead tier; frontier only when the owner or the plan says |
+
+## Waves
+
+| Wave | Goal | Agents | State | Exit gate |
+|---|---|---|---|---|
+
+## Steps
+
+| ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
+| D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 4h | card |
+| H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  |  | todo |  |  |  |  | 1d | retarget #3035 to epic, own review, merge; staging purge check before REL |
+| H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | todo | H1 |  |  |  | 3h | card |
+| Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
+| Z2 | #2292 nm000411 diagnosis |  | lead |  |  | todo |  |  |  |  | 4h | lead read; fix card only if cause is code |
+| M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1 |  |  |  | 3h | card (owner Q1 answer applied) |
+| M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
+| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
+| M4 | [#3071 scrub-unverified names files](cards/M4.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
+| M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  |  | todo | D2 |  |  |  | 4h | card |
+| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
+| M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | todo |  |  |  |  | 2h | card |
+| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | todo | M3 |  |  |  | 2h | card |
+| S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | todo |  |  |  |  | 1h | card |
+| S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  |  | todo |  |  |  |  | 3h | card |
+| F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  |  | todo | M3 |  |  |  | 3h | card |
+| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  |  | todo |  |  |  |  | 3h | card |
+| F3 | [#3032 scrub verify budget flake](cards/F3.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| F4 | [#3066 derivative-relocate lease flake](cards/F4.md) |  | implement |  |  | todo |  |  |  |  | 3h | card |
+| C1 | [#2775 observer settle pass under 1,000 D1](cards/C1.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
+| C2 | [#3038 compute_jobs column guard](cards/C2.md) |  | implement |  |  | done |  |  |  |  | 2h | closed by verification: guard on dev (#3045 FROZEN=83), stamp merge in 0197 (ADR 0177) |
+| C3 | #3038 compute schema changes |  | hard |  |  | dropped | C2 |  |  |  | 1d | moved to 0.10.76 (#3038 part 2, drop merged tables) |
+| P1 | nemar-process #188 (with #182, #186) |  | reviewer |  |  | todo |  |  |  |  | 1d | own review, then squash merge to nemar-process dev |
+| P2 | nemar-process #178 eegprep pin |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review after P1 merges; squash |
+| P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 4h | card |
+| P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
+| P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
+| GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1 |  |  |  | 1d | seam review + full CI; owner approves merge |
+| REL | Release PR dev to main (0.10.75) |  | lead |  |  | todo | GATE |  |  |  | 2d | release review; owner merges |
+| POST | Close milestone issues; carry-overs #2776 #2869 PEV |  | lead |  |  | todo | REL |  |  |  | 7d |  |
+| O1 | Set nemarDatasets Actions budget (stopgap), rerun the 5 blocked validations of #3073 |  | lead |  |  | done |  |  |  |  |  | budget raised by owner 2026-12-12; 5 dispatches rerun, central validations running |
+| O2 | After release + CENTRAL_CHECK_DISPATCH on: approve shim-removal sweep (dry run first) |  | lead |  |  | owner |  |  |  |  |  | owner |
+| O3 | #1379 owner-signed Hallu self-deploy once on the node |  | lead |  |  | owner |  |  |  |  |  | owner |
+| O4 | #1122 remaining Hallu cutover follow-ons |  | lead |  |  | owner |  |  |  |  |  | owner |
+| O5 | #1545 confirm biosigio on host, requeue nm000110, run collapsed-store sweep |  | lead |  |  | owner |  |  |  |  |  | owner |
+| O6 | Delete old webhook token backup on Hallu |  | lead |  |  | owner |  |  |  |  |  | owner |
+| O7 | Review and send OpenNeuro message draft |  | lead |  |  | owner |  |  |  |  |  | owner |
+| A1 | ADR 0139 amendment: InC/1.0, OSF ProjectComponent |  | lead |  |  | todo |  |  |  |  | 2h | lead writes on epic |
+| K1 | contributor PR #3074 (#2952) |  | reviewer |  |  | todo |  |  |  |  | 1d | retarget to epic, review, request fixes, merge |
+| K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | todo | A1 |  |  |  | 1d | retarget to epic, review, merge |
+| K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | todo | K2 |  |  |  | 1d | retarget, review, request format fix, merge |
+| X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | todo |  |  |  |  | 1d | lead writes; owner decides later |
+
+## Questions
+
+| ID | Step | Question | Options | Default | Needed by | State | Answer |
+|---|---|---|---|---|---|---|---|
+| Q1 | - | #3098: a mirror published with a red BIDS check gets no branch ruleset. Which ruleset should it get? | Ruleset without the BIDS check (Recommended) / Full ruleset whatever the check shows | none | 2026-12-14T17:00 | answered | Full ruleset whatever the check shows; the BIDS exemption covers the import only, later changes must pass BIDS (owner, 2026-12-12) (owner, 2026-12-12T16:24-08:00) |
+| Q2 | - | Upstream re-pull of a mirror whose upstream is still not BIDS-compliant: is it the import (exempt) or a later change (must pass BIDS)? | Exempt, like the import (Recommended) / Must pass BIDS | none | 2026-12-16T17:00 | open |  |
+| Q3 | - | #3071: a refused FIF file in a mirror: per-key admin attestation, or leave it out of the mirror and record the gap? | Leave out, record the gap (Recommended) / Per-key attestation | none | 2026-12-16T17:00 | open |  |
+| Q4 | - | Post the drafted replies on contributor PRs #3074-#3096? | Post them (Recommended) / Show me first / Do not post | none | 2026-12-14T17:00 | open |  |
+
+## Proposals
+
+| ID | Time | Proposal | Why | State |
+|---|---|---|---|---|
+
+## Agents
+
+| Agent | Role | Slot | Model | Step | Started | State |
+|---|---|---|---|---|---|---|
