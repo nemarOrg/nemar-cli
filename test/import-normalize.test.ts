@@ -39,6 +39,7 @@ import { dirname, join } from "node:path";
 import { configureLargefiles, gitAnnexAdd } from "../src/lib/git-annex/init";
 import { buildLargefilesExpression } from "../src/lib/git-annex/policy";
 import { runCommand } from "../src/lib/git-annex/run-command";
+import { fetchOriginAnnexBranch } from "../src/lib/git-annex/s3-remote";
 import { getAnnexKeysForPaths, listAnnexedKeys } from "../src/lib/git-annex/transfer";
 import {
   annexCopyUpload,
@@ -634,6 +635,63 @@ describe("normalizeImportedTree", () => {
     expect(reimport.carriedOver.every((it) => it.origin === "local")).toBe(true);
     // The upstream key is NOT carried over: the copy phase can fetch that one.
     expect(reimport.carriedOver.map((it) => it.key)).not.toContain(upstreamKey);
+  }, 180_000);
+
+  test("a re-import carries only remote-held keys when the location log was merged", async () => {
+    // LARGE_MOTION is annexed upstream but has no copy URL and is never copied to nemar-s3.
+    const unsourced = (await listAnnexedKeys(repoDir)).get(LARGE_MOTION);
+    if (!unsourced) throw new Error("The upstream fixture has no annex key for LARGE_MOTION");
+    const upstreamBase = await run(["git", "rev-parse", "HEAD"], repoDir);
+    const remotes = mkdtempSync(join(tmpdir(), "nemar-reimport-"));
+    scratch.push(remotes);
+    const upstream = join(remotes, "upstream.git");
+    const origin = join(remotes, "nemar.git");
+    await run(["git", "clone", "--bare", repoDir, upstream], remotes);
+    const first = await normalizeImportedTree(
+      treeArgs({ unannexedData: await findUnannexedData(repoDir) }),
+    );
+    const normalizedKeys = first.items.map((item) => item.key).sort();
+    expect(normalizedKeys).toHaveLength(2);
+
+    // A path can contain a newline. The NEMAR claim is for the key, including after a rename.
+    await run(["git", "mv", SMALL_MOTION, SMALL_MOTION.replace("walk", "walk\nlong")], repoDir);
+    await run(["git", "commit", "-qm", "rename held recording"], repoDir);
+    await run(["git", "clone", "--bare", repoDir, origin], remotes);
+
+    const retry = join(remotes, "retry");
+    await run(["git", "clone", "--no-local", upstream, retry], remotes);
+    expect((await run(["git", "rev-parse", "HEAD"], retry)).trim()).toBe(upstreamBase.trim());
+    await run(["git", "config", "user.email", "test@nemar.test"], retry);
+    await run(["git", "config", "user.name", "NEMAR Test"], retry);
+    await run(["git", "annex", "init", "-q", "retry"], retry);
+    await run(["git", "remote", "set-url", "origin", origin], retry);
+    expect((await fetchOriginAnnexBranch(retry)).state).toBe("merged");
+    await run(["git", "fetch", "origin", "main"], retry);
+    await run(["git", "reset", "--hard", "origin/main"], retry);
+
+    const retryArgs = treeArgs({ datasetPath: retry, carryOverUnaccountedKeys: true });
+    const fallback = await normalizeImportedTree({ ...retryArgs, nemarLocationLog: "unavailable" });
+    expect(fallback.carriedOver.map((item) => item.key).sort()).toEqual(
+      [...normalizedKeys, unsourced].sort(),
+    );
+    expect(fallback.unsourced).toEqual([]);
+    expect(fallback.locationLogWarning).toBe(
+      "Warning: the NEMAR location log was not read. Carrying all unaccounted keys into the manifest so finalize refuses any missing object.",
+    );
+
+    const classified = await normalizeImportedTree({ ...retryArgs, nemarLocationLog: "read" });
+    expect(classified.carriedOver.map((item) => item.key).sort()).toEqual(normalizedKeys);
+    expect(classified.carriedOver.every((item) => item.origin === "local")).toBe(true);
+    expect(classified.unsourced).toEqual([unsourced]);
+    expect(classified.locationLogWarning).toBeNull();
+
+    await expect(
+      normalizeImportedTree({
+        ...retryArgs,
+        nemarLocationLog: "read",
+        remoteName: "unknown-store",
+      }),
+    ).rejects.toThrow("Could not read the NEMAR location log");
   }, 180_000);
 
   test("a first import carries nothing over, whatever the tree already holds", async () => {
