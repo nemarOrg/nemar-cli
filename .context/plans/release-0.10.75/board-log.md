@@ -67,3 +67,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:27-08:00 | Correction: Started times written 2026-12-12 21:00-23:55 were ahead of the clock; real time at this entry is 19:27 PST |
 | 2026-12-12T19:38-08:00 | F1 #3124 delivered; Codex dispatch held while host load ~1000 (F3 soak) |
 | 2026-12-12T19:41-08:00 | H1 #3035 merged; D1, H2, M4 unblocked (M1 waits on D1) |
+| 2026-12-12T19:44-08:00 | C1 #3120 merged |
