@@ -307,19 +307,66 @@ const uriEncode = (s: string) =>
 const hmac = (key: string | Uint8Array, data: string) =>
   createHmac("sha256", key).update(data).digest();
 
+/** A batch of requests that have arrived but cannot respond until the test releases them. */
+class RecordingReadHold {
+  private count = 0;
+  private closed = false;
+  private releaseGate = Promise.withResolvers<void>();
+  private change = Promise.withResolvers<void>();
+
+  arrive(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    this.count++;
+    this.change.resolve();
+    this.change = Promise.withResolvers<void>();
+    return this.releaseGate.promise;
+  }
+
+  async waitFor(count: number): Promise<boolean> {
+    while (!this.closed && this.count < count) await this.change.promise;
+    return !this.closed;
+  }
+
+  release(): number {
+    const count = this.count;
+    this.count = 0;
+    this.releaseGate.resolve();
+    this.releaseGate = Promise.withResolvers<void>();
+    return count;
+  }
+
+  close(): void {
+    this.closed = true;
+    this.releaseGate.resolve();
+    this.change.resolve();
+  }
+}
+
 class S3StandIn {
   readonly objects = new Map<string, S3Object>();
   readonly requests: { key: string; range: string | null; signed: boolean; expires: number }[] = [];
   readonly signatures = new Set<string>();
-  maxInflight = 0;
-  private inflight = 0;
-  private readonly hits = new Map<string, number>();
+  private generation = 0;
+  private counts = { inflight: 0, max: 0 };
+  private hits = new Map<string, number>();
+  private heldReads?: RecordingReadHold;
   private readonly server: ReturnType<typeof Bun.serve>;
-  readonly url: string;
+
+  get maxInflight(): number {
+    return this.counts.max;
+  }
+
+  get url(): string {
+    return `http://127.0.0.1:${this.server.port}/generation-${this.generation}`;
+  }
+
+  holdRecordingReads(): RecordingReadHold {
+    this.heldReads = new RecordingReadHold();
+    return this.heldReads;
+  }
 
   constructor(private secret = SECRET_KEY) {
     this.server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => this.handle(req) });
-    this.url = `http://127.0.0.1:${this.server.port}`;
   }
 
   stop(): void {
@@ -330,8 +377,10 @@ class S3StandIn {
     this.objects.clear();
     this.requests.length = 0;
     this.signatures.clear();
-    this.hits.clear();
-    this.maxInflight = 0;
+    this.hits = new Map();
+    this.generation++;
+    this.counts = { inflight: 0, max: 0 };
+    this.heldReads = undefined;
   }
 
   /** SigV4 query authentication, checked the way S3 checks it. */
@@ -378,7 +427,12 @@ class S3StandIn {
 
   private async handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
+    const [, generation, , ...keyParts] = url.pathname.split("/");
+    // A previous screen can arrive after reset, even with the same annex key.
+    if (generation !== `generation-${this.generation}`) {
+      return new Response("NoSuchKey", { status: 404 });
+    }
+    const key = decodeURIComponent(keyParts.join("/"));
     const signed = this.verify(req, url);
     this.requests.push({
       key,
@@ -391,12 +445,15 @@ class S3StandIn {
     if (!signed) return new Response("SignatureDoesNotMatch", { status: 403 });
     const object = this.objects.get(key);
     if (!object) return new Response("NoSuchKey", { status: 404 });
-    this.inflight++;
-    this.maxInflight = Math.max(this.maxInflight, this.inflight);
+    // Capture the generation's state before an await lets reset start the next test.
+    const { counts, hits, heldReads } = this;
+    counts.inflight++;
+    counts.max = Math.max(counts.max, counts.inflight);
     try {
+      if (heldReads) await heldReads.arrive();
       if (object.delayMs) await Bun.sleep(object.delayMs);
-      const seen = (this.hits.get(key) ?? 0) + 1;
-      this.hits.set(key, seen);
+      const seen = (hits.get(key) ?? 0) + 1;
+      hits.set(key, seen);
       if (object.failFirst && seen <= object.failFirst.n) {
         return new Response("", { status: object.failFirst.status });
       }
@@ -413,7 +470,7 @@ class S3StandIn {
         },
       });
     } finally {
-      this.inflight--;
+      counts.inflight--;
     }
   }
 }
@@ -2073,8 +2130,18 @@ describe("the screen: concurrency", () => {
         );
       }
       repo.commit("twelve");
-      for (const object of s3.objects.values()) object.delayMs = 60;
-      const scan = scanOf(await runScript(repo, { args: ["--concurrency", "3"] }));
+      const held = s3.holdRecordingReads();
+      const run = runScript(repo, { args: ["--concurrency", "3"] }).finally(() => held.close());
+      // This fixture needs one range read per file. The final batch can contain fewer than
+      // three if an overrun made an earlier batch larger.
+      let remaining = s3.objects.size;
+      await held.waitFor(2);
+      while (await held.waitFor(Math.max(1, Math.min(remaining, 3)))) {
+        // Give a fourth read a chance to arrive while all three responses are still held.
+        if (remaining >= 3) await Bun.sleep(500);
+        remaining -= held.release();
+      }
+      const scan = scanOf(await run);
       expect(scan.files?.header_read).toBe(12);
       expect(s3.maxInflight).toBeLessThanOrEqual(3);
       expect(s3.maxInflight).toBeGreaterThan(1);
