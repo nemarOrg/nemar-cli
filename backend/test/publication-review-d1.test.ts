@@ -12,9 +12,8 @@
  * `publication_requests.requested_by` to `users`, which bun:sqlite does not.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
-import { Miniflare } from "miniflare";
 import { parseScreenReport } from "../../shared/identifier-screen-report";
 import {
   PLATFORM_DAILY_CAP,
@@ -31,8 +30,7 @@ import {
 } from "../src/services/publication-review";
 import type { Bindings } from "../src/types/bindings";
 import { SCREENED_HEAD } from "./helpers/identifier-screen";
-import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
+import { applyMigrations, d1PoolForFile, migrationFiles } from "./helpers/miniflare-d1";
 import {
   evidenceFor,
   goodPublicationReport,
@@ -44,31 +42,23 @@ const DATASET = "nm000490";
 const OTHER_HEAD = "d".repeat(40);
 
 /**
- * One instance with 24 databases, each test seeding the next one. A test abandoned at its timeout takes
- * workerd with it; the helper replaces the instance before the next test, whose database starts empty.
+ * On 2026-12-12, with one yes process per core and a 1-minute load average of 53.37–152.79,
+ * getting a database, applying the migrations and seeding it took at most 4,985.21 ms over five
+ * runs of the file. The hook budget is four times that maximum, rounded up to a multiple of 5 s.
  */
-const kept = keepMiniflareForFile({
-  start: () =>
-    startMiniflare(
-      () =>
-        new Miniflare({
-          modules: true,
-          script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-          compatibilityDate: "2024-12-01",
-          d1Databases: Object.fromEntries(
-            Array.from({ length: 24 }, (_, i) => [`DB${i + 1}`, `DB${i + 1}`]),
-          ),
-        }),
-    ),
-  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB24")),
-});
+const SEED_BUDGET_MS = 20_000;
+
+const pool = d1PoolForFile(24);
+let d1: D1Database;
+beforeEach(async () => {
+  d1 = await seededD1();
+}, SEED_BUDGET_MS);
+
 let server: Server;
 let dispatches: Record<string, unknown>[] = [];
-let counter = 0;
 
 async function seededD1(): Promise<D1Database> {
-  counter += 1;
-  const d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await pool.next()) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   await d1
     .prepare(
@@ -179,7 +169,6 @@ afterAll(async () => {
 describe("the review's statements on D1", () => {
   test("a start inserts once, ranks, dispatches; a second start of the commit finds the row", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     expect(out).toMatchObject({ started: true, reason: "dispatched" });
     const [row] = await reviews(d1);
@@ -202,7 +191,6 @@ describe("the review's statements on D1", () => {
 
   test("the repository's allowance is ranked from attempts after the insert", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     // Five calls on this dataset by another account: the dataset's allowance, not the account's.
     await spend(d1, REPOSITORY_REVIEW_CAP, 2, 1000, DATASET);
     const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
@@ -217,7 +205,6 @@ describe("the review's statements on D1", () => {
 
   test("the depositor's calls on another dataset do not hold this one, on D1", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     await spend(d1, REPOSITORY_REVIEW_CAP * 2, 1);
     const out = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     expect(out).toMatchObject({ started: true, reason: "dispatched" });
@@ -226,7 +213,6 @@ describe("the review's statements on D1", () => {
 
   test("the repository's window is seven days, read on the row's created_at, on D1", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     await spend(d1, REPOSITORY_REVIEW_CAP, 2, 1000, DATASET);
     // A minute past the window: the calls no longer count, and the start goes.
     await d1
@@ -241,7 +227,6 @@ describe("the review's statements on D1", () => {
 
   test("a row declined depositor_limit before the change survives on D1 and is not started again", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     await d1
       .prepare(
         `INSERT INTO publication_reviews (request_id, dataset_id, head_sha, anonymous, requested_by,
@@ -260,7 +245,6 @@ describe("the review's statements on D1", () => {
 
   test("the platform's allowance is ranked the same way, and an administrator is held by it alone", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     await spend(d1, PLATFORM_DAILY_CAP, 2);
     const screen = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     expect(screen).toMatchObject({ started: false, reason: "platform_limit" });
@@ -279,7 +263,6 @@ describe("the review's statements on D1", () => {
 
   test("an administrator's start restarts a declined row past the repository's allowance", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     await spend(d1, REPOSITORY_REVIEW_CAP, 1, 1000, DATASET);
     await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const declined = (await reviews(d1)).find((r) => r.request_id === 1) as Row;
@@ -300,7 +283,6 @@ describe("the review's statements on D1", () => {
 
   test("a restart the platform declines leaves the call it already spent counted, on D1", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
@@ -338,7 +320,6 @@ describe("the review's statements on D1", () => {
 
   test("the claim is one conditional write bound to the screened commit and the request", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
@@ -348,7 +329,6 @@ describe("the review's statements on D1", () => {
   });
 
   test("a screen that moved to another commit refuses the claim, and records stale_head", async () => {
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
@@ -368,7 +348,6 @@ describe("the review's statements on D1", () => {
   });
 
   test("a request no longer waiting for its decision refuses the claim", async () => {
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
@@ -377,7 +356,6 @@ describe("the review's statements on D1", () => {
   });
 
   test("a result is stored once, and a failed minimum moves the request back to blocked", async () => {
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
@@ -420,7 +398,6 @@ describe("the review's statements on D1", () => {
     // The re-block runs ahead of the write of the result in the same batch. A trigger that aborts
     // it makes D1 itself prove the unit: nothing is stored, the nonce is not spent, and the retry
     // (the trigger gone) lands the result and the block together.
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
@@ -467,7 +444,6 @@ describe("the review's statements on D1", () => {
   test("a fault after the re-block takes the re-block back with it on D1", async () => {
     // The re-block runs first in the batch and the write of the result after it. A trigger that
     // aborts the write of the result makes D1 prove the transaction: the re-block is undone too.
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
@@ -498,7 +474,6 @@ describe("the review's statements on D1", () => {
   });
 
   test("the watchdog ages a row, keeps its nonce, and a late report lands and re-arms the mail", async () => {
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
@@ -526,58 +501,62 @@ describe("the review's statements on D1", () => {
     expect((await reviews(d1))[0]).toMatchObject({ state: "reported", verdict: "pass" });
   });
 
-  test("a report past the deadline re-arms the mail on a row no watchdog has marked, and one inside it does not", async () => {
-    const d1 = await seededD1();
-    const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
-    const id = started.reviewId as number;
-    const nonce = await nonceOf(d1, id);
-    // A report comes only from a run that took its claim.
-    expect(await claimPublicationReview(env(d1), id, DATASET, nonce)).toBe("claimed");
-    const stamp = (await request(d1)).identifier_screen_emailed_at;
-    expect(stamp).not.toBeNull();
+  describe("with a separate review inside the deadline", () => {
+    let spare: D1Database;
+    beforeEach(async () => {
+      spare = await seededD1();
+    }, SEED_BUDGET_MS);
 
-    // Inside the deadline: nothing is re-armed and the sent mail stands.
-    await withFakeResend(async (calls) => {
-      const spare = await seededD1();
-      const spareStart = await startPublicationReview(env(spare), {
-        requestId: 1,
-        datasetId: DATASET,
-      });
-      const spareId = spareStart.reviewId as number;
-      const spareNonce = await nonceOf(spare, spareId);
-      expect(await claimPublicationReview(env(spare), spareId, DATASET, spareNonce)).toBe(
-        "claimed",
-      );
-      await storePublicationReviewResult(env(spare), spareId, DATASET, spareNonce, {
-        kind: "reported",
-        report: parsePublicationReviewReport(goodPublicationReport()),
-      });
-      expect(sendsTo(calls, "d1admin@example.org")).toHaveLength(0);
-      expect((await request(spare)).identifier_screen_emailed_at).not.toBeNull();
-    });
+    test("a report past the deadline re-arms the mail on a row no watchdog has marked, and one inside it does not", async () => {
+      const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
+      const id = started.reviewId as number;
+      const nonce = await nonceOf(d1, id);
+      // A report comes only from a run that took its claim.
+      expect(await claimPublicationReview(env(d1), id, DATASET, nonce)).toBe("claimed");
+      const stamp = (await request(d1)).identifier_screen_emailed_at;
+      expect(stamp).not.toBeNull();
 
-    // Past the deadline and still `dispatched`: the mail went at the deadline and said the review
-    // did not report, so the report re-arms it.
-    await d1
-      .prepare(
-        "UPDATE publication_reviews SET created_at = datetime('now', '-45 minutes') WHERE id = ?",
-      )
-      .bind(id)
-      .run();
-    expect((await reviews(d1))[0]).toMatchObject({ state: "dispatched" });
-    await withFakeResend(async (calls) => {
-      const late = await storePublicationReviewResult(env(d1), id, DATASET, nonce, {
-        kind: "reported",
-        report: parsePublicationReviewReport(goodPublicationReport()),
+      // Inside the deadline: nothing is re-armed and the sent mail stands.
+      await withFakeResend(async (calls) => {
+        const spareStart = await startPublicationReview(env(spare), {
+          requestId: 1,
+          datasetId: DATASET,
+        });
+        const spareId = spareStart.reviewId as number;
+        const spareNonce = await nonceOf(spare, spareId);
+        expect(await claimPublicationReview(env(spare), spareId, DATASET, spareNonce)).toBe(
+          "claimed",
+        );
+        await storePublicationReviewResult(env(spare), spareId, DATASET, spareNonce, {
+          kind: "reported",
+          report: parsePublicationReviewReport(goodPublicationReport()),
+        });
+        expect(sendsTo(calls, "d1admin@example.org")).toHaveLength(0);
+        expect((await request(spare)).identifier_screen_emailed_at).not.toBeNull();
       });
-      expect(late).toEqual({ stored: true, state: "reported" });
-      expect(sendsTo(calls, "d1admin@example.org")).toHaveLength(1);
+
+      // Past the deadline and still `dispatched`: the mail went at the deadline and said the review
+      // did not report, so the report re-arms it.
+      await d1
+        .prepare(
+          "UPDATE publication_reviews SET created_at = datetime('now', '-45 minutes') WHERE id = ?",
+        )
+        .bind(id)
+        .run();
+      expect((await reviews(d1))[0]).toMatchObject({ state: "dispatched" });
+      await withFakeResend(async (calls) => {
+        const late = await storePublicationReviewResult(env(d1), id, DATASET, nonce, {
+          kind: "reported",
+          report: parsePublicationReviewReport(goodPublicationReport()),
+        });
+        expect(late).toEqual({ stored: true, state: "reported" });
+        expect(sendsTo(calls, "d1admin@example.org")).toHaveLength(1);
+      });
     });
   });
 
   test("a restart of an errored row takes a new nonce and a second call on D1", async () => {
     dispatches = [];
-    const d1 = await seededD1();
     const started = await startPublicationReview(env(d1), { requestId: 1, datasetId: DATASET });
     const id = started.reviewId as number;
     const first = await nonceOf(d1, id);
