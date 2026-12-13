@@ -56,20 +56,20 @@ Then the epic merges into `dev` after a seam review and the full CI, and the rel
 
 | ID | Issue | Repo | Tier | Depends on | Hot files |
 |---|---|---|---|---|---|
-| D1 | #3073 webhook dispatches the central checks | nemar-cli | hard | | backend/src/routes/webhooks/github.ts, backend/src/services/github.ts, wrangler-sccn.toml [vars], ADR |
+| D1 | #3073 webhook dispatches the central checks | nemar-cli | hard | H1 | backend/src/routes/webhooks/github.ts, backend/src/services/github.ts, wrangler-sccn.toml [vars], ADR |
 | D2 | #3073 central side: concurrency groups, staging cleanup | nemarDatasets/.github | implement | D1 | .github/workflows/run-pr-merge.yml, sync scripts |
 | H1 | #2975 data-plane gate cache (PR #3035) | nemar-cli | review only | | data route |
 | H2 | #3049 410 too_large_in_git | nemar-cli | implement | H1 | data route |
 | Z1 | #1803 requeue on source-commit drift | nemar-cli | implement | | scripts/zarr/zarr_queue.py |
 | Z2 | #2292 nm000411 diagnosis | nemar-cli | lead | | none (read) |
-| M1 | #3098 mirror ruleset with a red BIDS check | nemar-cli | implement | D1 | backend/src/services/publication-orchestrator.ts, ensureRepoToSpec |
+| M1 | #3098 mirror ruleset with a red BIDS check | nemar-cli | implement | D1, H1 | backend/src/services/publication-orchestrator.ts, ensureRepoToSpec |
 | M2 | #3094 finalize blames prepare for keys upstream never published | nemar-cli | hard | | import finalize, content-recovery |
 | M3 | #3079 identifier screen: lowercase run-together names | nemar-cli | hard | | shared identifier rules, EEGLAB reader |
-| M4 | #3071 unverifiable mirror FIF: publish with an unchecked attestation | nemar-cli | hard | M2 | import prepare refusal, import status |
-| M5 | #3069 scrub bound input on onboard-openneuro | nemar-cli + .github | implement | D2 | onboard-openneuro.yml, import CLI |
+| M4 | #3071 unverifiable mirror FIF: publish with an unchecked attestation | nemar-cli | hard | M2, H1 | import prepare refusal, import status |
+| M5 | #3069 scrub bound input on onboard-openneuro | nemar-cli + .github | implement | | onboard-openneuro.yml, import CLI |
 | M6 | #3068 held queue: mirror license is upstream's | nemar-cli | implement | | import held listing, license lineage |
 | M7 | #3067 quarantine recovery re-checks not_found_dataset | nemar-cli | hard | | backend/src/services/auto-import.ts, openneuro-discovery.ts |
-| M8 | #3029 annotations-budget refusal copy | nemar-cli | implement | | shared/upstream-ack.ts |
+| M8 | #3029 annotations-budget refusal copy | nemar-cli | implement | M6 | shared/upstream-ack.ts |
 | S1 | #3030 reader version bumps | nemar-cli | implement | M3 | shared/readers/* version lines |
 | S2 | #3031 content-recovery error to stderr | nemar-cli | implement | | src/commands/admin.ts |
 | S3 | #3048 heartbeats late between daily pulls | nemar-cli | implement | | backend/src/services/heartbeat-check.ts |
@@ -78,7 +78,7 @@ Then the epic merges into `dev` after a seam review and the full CI, and the rel
 | F3 | #3032 scrub verify 240 s budget flake | nemar-cli | implement | | test/scrub/s3/* |
 | F4 | #3066 derivative-relocate lease flake | nemar-cli | implement | | backend/test/compute-derivative-relocate.test.ts |
 | C1 | #2775 observer settle pass under 1,000 D1 queries | nemar-cli | hard | | compute observer, compute-tenant-sweep.ts |
-| C2 | #3038 compute_jobs column guard (rest outline) | nemar-cli | implement | | backend/test only |
+| C2 | #3038 compute_jobs column guard: closed by verification | nemar-cli | done | | backend/test only |
 | C3 | #3038 part 2, drop merged tables (0.10.76) | nemar-cli | dropped | | |
 | P1 | nemar-process #188 (with #182, #186) review and merge | nemar-process | review only | | |
 | P2 | nemar-process #178 eegprep pin | nemar-process | review only | P1 | |
@@ -99,6 +99,8 @@ Then the epic merges into `dev` after a seam review and the full CI, and the rel
 Carry-overs from the 0.10.74 board, owned by the lead under POST: #2776 (three clear daily ticks), #2869 (PR #3065 review and merge), the website events follow-ups (nemar-observability#130, nemar-umami#9).
 
 Slots run the steps; shared files serialize through Depends on; no named waves.
+ADR numbers are pre-assigned: 0180 D1, 0181 M1, 0182 M6, 0183 M7 (the ADR 0139 amendment A1 and ADR 0159's amendment by M4 edit existing ADRs).
+Appends to `test/unit-pure-timings.json` from several cards conflict at the file's end; the manager resolves them at merge.
 
 ## Owner steps
 

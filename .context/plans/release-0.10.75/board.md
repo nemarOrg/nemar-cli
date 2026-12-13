@@ -62,26 +62,26 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
-| D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 4h | card |
+| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  |  | todo | H1 |  |  |  | 2d | card |
+| D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 | H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  |  | todo |  |  |  |  | 1d | retarget #3035 to epic, own review, merge; staging purge check before REL |
 | H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | todo | H1 |  |  |  | 3h | card |
 | Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
 | Z2 | #2292 nm000411 diagnosis |  | lead |  |  | todo |  |  |  |  | 4h | lead read; fix card only if cause is code |
-| M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1 |  |  |  | 3h | card (owner Q1 answer applied) |
+| M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
 | M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
-| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
-| M4 | [#3071 unverifiable mirror FIF: publish with unchecked attestation](cards/M4.md) |  | hard |  |  | outline | M2 |  |  |  | 6h | lead rewrites design (ADR 0159 amendment for mirrors) |
-| M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  |  | todo | D2 |  |  |  | 4h | card |
-| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  |  | todo |  |  |  |  | 1.5d | card |
+| M4 | [#3071 unverifiable mirror FIF: publish with unchecked attestation](cards/M4.md) |  | hard |  |  | outline | M2,H1 |  |  |  | 1d | lead rewrites design (ADR 0159 amendment for mirrors) |
+| M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
+| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | todo |  |  |  |  | 5h | card |
 | M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
-| M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | todo |  |  |  |  | 2h | card |
-| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | todo | M3 |  |  |  | 2h | card |
+| M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | todo | M6 |  |  |  | 3h | card |
+| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | todo | M3 |  |  |  | 5h | card |
 | S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | todo |  |  |  |  | 1h | card |
-| S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  |  | todo |  |  |  |  | 3h | card |
-| F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  |  | todo | M3 |  |  |  | 3h | card |
+| S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  |  | todo | M3 |  |  |  | 4h | card |
 | F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  |  | todo |  |  |  |  | 3h | card |
-| F3 | [#3032 scrub verify budget flake](cards/F3.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| F3 | [#3032 scrub verify budget flake](cards/F3.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
 | F4 | [#3066 derivative-relocate lease flake](cards/F4.md) |  | implement |  |  | todo |  |  |  |  | 3h | card |
 | C1 | [#2775 observer settle pass under 1,000 D1](cards/C1.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
 | C2 | [#3038 compute_jobs column guard](cards/C2.md) |  | implement |  |  | done |  |  |  |  | 2h | closed by verification: guard on dev (#3045 FROZEN=83), stamp merge in 0197 (ADR 0177) |
