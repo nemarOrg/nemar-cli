@@ -98,3 +98,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T21:40-08:00 | P6 fix pushed; K2 review started |
 | 2026-12-12T21:40-08:00 | S1 #3129 merged |
 | 2026-12-12T21:41-08:00 | K2 review: changes asked of contributor; M4 r1 fix round dispatched |
+| 2026-12-12T21:44-08:00 | P1 review: fix round; K3 retargeted + asked |

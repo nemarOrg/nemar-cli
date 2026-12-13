@@ -86,7 +86,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C1 | [#2775 observer settle pass under 1,000 D1](cards/C1.md) |  | hard |  |  | done |  | 3120 | r1 code+errors+tests: 1 imp + 1 sugg fixed (09bee06), no r2 (small) | 2026-12-12T21:40 | 1d | merged |
 | C2 | [#3038 compute_jobs column guard](cards/C2.md) |  | implement |  |  | done |  |  |  |  | 2h | closed by verification: guard on dev (#3045 FROZEN=83), stamp merge in 0197 (ADR 0177) |
 | C3 | #3038 compute schema changes |  | hard |  |  | dropped | C2 |  |  |  | 1d | moved to 0.10.76 (#3038 part 2, drop merged tables) |
-| P1 | nemar-process #188 (with #182, #186) |  | reviewer |  | claude-opus | review |  | np#188 |  |  | 1d | own review running |
+| P1 | nemar-process #188 (with #182, #186) |  | reviewer |  | claude-opus | active |  | np#188 | r1: 2 imp + 3 sugg accepted | 2026-12-12T21:44-08:00 | 1d | fix round; then squash to np dev; close #182 #186 as carried (fix #182 body) |
 | P2 | nemar-process #178 eegprep pin |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review after P1 merges; squash |
 | P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 5h | card; reviewer checks the relaxed job-level if guard |
 | P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
@@ -106,7 +106,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A1 | ADR 0139 amendment: InC/1.0, OSF ProjectComponent |  | lead |  | claude-opus | done |  | 3107 | r1 comments 6 fixed (lead narrowed InC to non-waiver licenses) |  | 2h | merged 6a68c13 |
 | K1 | contributor PR #3074 (#2952) |  | reviewer |  |  | blocked |  | 3074 |  | 2026-12-12T19:05 | 1d | r1 no Critical/Important; 1 test asked of contributor 2026-12-12; carry if none by 12-14 |
 | K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | blocked | A1 | 3096 | r1 code+tests: 2 imp + 3 sugg; asked of contributor 2026-12-12 |  | 1d | contributor fix by 12-14, else carry on a branch keeping his commits |
-| K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | todo | K2 |  |  |  | 1d | retarget, review, request format fix, merge |
+| K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | blocked | K2 | 3081 | r1: 1 crit (cc0/pddl) + 3 imp + 1 sugg; asked of contributor; retargeted to epic |  | 1d | contributor fix by 12-14, else carry; merges after K2 |
 | X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | owner |  |  |  |  | 1d | brief written: x1-eegdash-backend-brief.md; owner reads and decides |
 | D3 | [#3073 shim sweep: shims only, one commit per repo](cards/D3.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 | M4b | [#3071 mirror ack accepts attested unchecked FIF](cards/M4b.md) |  | hard |  |  | todo | M4 |  |  |  | 1d | card |
