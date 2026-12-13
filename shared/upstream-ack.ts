@@ -563,8 +563,9 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: Credi
     }
     // "The server acknowledges a mirror's unread formats and names every held cause":
     // the annotation budget is fixed, so the unread annotations need a manual check.
-    if (listed.includes("annotations-budget"))
+    if (listed.includes("annotations-budget")) {
       return { eligible: false, reason: "annotations_budget" };
+    }
     const passes = (r: string) => ACK_CREDITED_INCOMPLETE.has(r) || f.rereadable?.has(r) === true;
     if (listed.length === 0 || !listed.every(passes)) {
       return { eligible: false, reason: "screen_incomplete" };
