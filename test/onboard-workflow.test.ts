@@ -306,6 +306,59 @@ describe("onboard-openneuro prepare inputs", () => {
     }
   });
 
+  test("the disk guard measures both candidate directories and uses the one with more space", () => {
+    const step = doc.jobs.prepare.steps.find((s) => s.id === "prepare-disk");
+    const dir = mkdtempSync(join(tmpdir(), "prepare-mounts-"));
+    try {
+      const root = join(dir, "root");
+      const mnt = join(dir, "mnt");
+      const log = join(dir, "prepare.log");
+      mkdirSync(root);
+      mkdirSync(mnt);
+      // Redirect the runner paths into scratch space. Skip only sudo mktemp and sudo chown,
+      // using the selected directory itself instead of creating a child on its filesystem.
+      const body = (step?.run ?? "")
+        .replaceAll("/mnt", '"$TEST_MNT"')
+        .replaceAll("mount=/\n", 'mount="$TEST_ROOT"\n')
+        .replace("free_bytes /)", 'free_bytes "$TEST_ROOT")')
+        .replace(/^dir=\$\(sudo mktemp .+\)$/m, 'dir="$mount"')
+        .replace(/^sudo chown .+\n/m, "")
+        .replace('"/tmp/prepare-${DATASET_ID}.log"', '"$LOG"');
+      expect(body).not.toContain("sudo");
+      // Actions uses GNU df. On macOS coreutils installs the same command under gdf.
+      const gnuDf = process.platform === "darwin" ? "shopt -s expand_aliases\nalias df=gdf\n" : "";
+      // Force the refusal path to report the selected filesystem regardless of local free space.
+      const bound = 1_000_000;
+      const run = Bun.spawnSync(["bash", "-eux", "-o", "pipefail", "-c", gnuDf + body], {
+        env: {
+          PATH: process.env.PATH ?? "",
+          TEST_ROOT: root,
+          TEST_MNT: mnt,
+          LOG: log,
+          NORMALIZE_MAX_GB: String(bound),
+          GITHUB_OUTPUT: join(dir, "github-output"),
+        },
+      });
+      const trace = run.stderr.toString();
+      const probes = trace.split("\n").filter((line) => line.includes("df -B1 --output=avail "));
+      expect(probes).toHaveLength(3);
+      expect(probes[0]).toContain(mnt);
+      expect(probes[1]).toContain(root);
+      const comparison = trace.match(/\(\(\s*(\d+)\s*[<>=]+\s*(\d+)\s*\)\)/);
+      expect(comparison).not.toBeNull();
+      const selected = Number(comparison?.[1]) > Number(comparison?.[2]) ? mnt : root;
+      expect(probes[2]).toContain(selected);
+      const available = trace.match(/^\+ available=(\d+)$/m)?.[1];
+      expect(available).toBeDefined();
+      expect(run.exitCode).toBe(1);
+      expect(run.stdout.toString()).toContain(
+        `${available} free bytes are available on ${selected}.`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("one dataset with a scrub bound gets 240 minutes, without it 60", async () => {
     const bounded = await runParse("ds009152", "", "20");
     expect(bounded.code).toBe(0);

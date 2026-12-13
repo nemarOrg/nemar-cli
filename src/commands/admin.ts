@@ -4144,6 +4144,8 @@ export const PER_DATASET_CONCURRENCY_GROUP =
 /** The org's onboard workflow, read on `main` (ADR 0158). */
 const ORG_WORKFLOW_CONTENTS =
   "repos/nemarDatasets/.github/contents/.github/workflows/onboard-openneuro.yml?ref=main";
+const MISSING_NORMALIZE_BOUND_INPUT =
+  "the org copy of onboard-openneuro.yml has no normalize_max_gb input yet";
 
 /** More queued runs than this is a rate signal for the server, and the CLI's ceiling per call. */
 export const ONBOARD_QUEUE_LIMIT = 40;
@@ -4202,6 +4204,18 @@ export async function dispatchOpenNeuroImportWorkflow(
     "Accept: application/vnd.github.raw+json",
     ORG_WORKFLOW_CONTENTS,
   ]);
+  if (normalizeMaxGb !== undefined) {
+    if (workflow.exitCode !== 0) {
+      return {
+        ok: false,
+        error: `could not verify the normalize_max_gb input in the org copy of onboard-openneuro.yml: ${workflow.stderr.trim() || workflow.stdout.trim()}`,
+      };
+    }
+    // The input declaration has no inline value, unlike the parse job's output of the same name.
+    if (!/^ {6}normalize_max_gb:[ \t]*(?:#.*)?$/m.test(workflow.stdout)) {
+      return { ok: false, error: MISSING_NORMALIZE_BOUND_INPUT };
+    }
+  }
   const perDataset =
     workflow.exitCode === 0 &&
     workflow.stdout.split("\n").some((l) => l.trim() === `group: ${PER_DATASET_CONCURRENCY_GROUP}`);
@@ -4272,8 +4286,10 @@ export async function dispatchOpenNeuroImportWorkflow(
       const rest = [...runs.slice(i + 1).flat(), ...notSent];
       const stderr = result.stderr.trim();
       const missingBound =
-        normalizeMaxGb !== undefined && /\bHTTP 422\b/i.test(stderr)
-          ? "the org copy of onboard-openneuro.yml has no normalize_max_gb input yet. "
+        normalizeMaxGb !== undefined &&
+        /\bHTTP 422\b/i.test(stderr) &&
+        /Unexpected inputs/.test(stderr)
+          ? `${MISSING_NORMALIZE_BOUND_INPUT}. `
           : "";
       return {
         ok: false,
@@ -4496,7 +4512,7 @@ const importOpenneuroCommand = new Command("openneuro")
   )
   .option(
     "--normalize-max-gb <n>",
-    "Set the prepare phase data ceiling (default 5 GiB) for data held in git and recordings downloaded for the identifier scrub. When dispatching, the bound is sent to the workflow (1 to 40 GiB, one dataset). The org copy of onboard-openneuro.yml must accept normalize_max_gb (GitHub answers 422 otherwise). Recordings that only need an acquisition date rewrite keep their date unless they all fit.",
+    "Set the prepare phase data ceiling (default 5 GiB) for data held in git and recordings downloaded for the identifier scrub. When dispatching, the bound is sent to the workflow (1 to 40 GiB, one dataset). The org copy of onboard-openneuro.yml must accept normalize_max_gb. Recordings that only need an acquisition date rewrite keep their date unless they all fit.",
   )
   .option(
     "--tag <tag>",
