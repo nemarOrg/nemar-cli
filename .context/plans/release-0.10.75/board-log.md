@@ -28,6 +28,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:22-08:00 | Lead: advisor M4/M4b edits 1-9 all applied (unchecked = corrupt\|person-field-unread with no tags; read-failed refused; first imports only; record before push via guarded UPDATE; attestation in README; ack covers fif partial<=total, failed 0, others clean) | lead |  |
 | 2026-12-12T18:24-08:00 | Lead: when Codex slots are full, implement work (cards and fix rounds) runs on claude-worker at Opus medium per the board's Slots | lead |  |
 | 2026-12-12T18:28-08:00 | Lead: M3 detector: shared-digest words excluded, cap per subject; token lowercased and joined across _/-; month/day names excluded; copy deviation accepted | lead |  |
+| 2026-12-12T18:31-08:00 | Lead: S3 daily check evaluates at now; list and weekly report at stored pull time within the freshness window | lead |  |
 
 ## Log
 
@@ -49,3 +50,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:27-08:00 | Z1 delivered #3113 with ruff gate failing; sent back. #2292 addendum: best-effort terminal callback |
 | 2026-12-12T18:28-08:00 | M7 #3110 merged (df10f05); M3 r1 review: fix round dispatched; M6 told to take ADR 0181 |
 | 2026-12-12T18:31-08:00 | Z1 ruff: base had 9 errors, branch 4, no CI ruff on scripts/zarr: accepted, review queued; S2 #3115 delivered, review queued; F2 F3 dispatched |
+| 2026-12-12T18:33-08:00 | M6 r1 fixes pushed decfa58; r2 delta review started |
+| 2026-12-12T18:47-08:00 | M6 #3109 merged (ADR 0181); M8 now unblocked |
+| 2026-12-12T18:55-08:00 | M5 merged (.github#180 then #3108); epic merged into idle card branches; busy ones merge on next round |
