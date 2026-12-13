@@ -463,7 +463,7 @@ A stored review verdict changes only when the request is reviewed again.
 
 - **`InC/1.0` beside a license that rests on copyright is a statement, not a license.**
   Zenodo exports its free-text `Copyright` field to DataCite as a second `rightsList` entry whose `rightsUri` is `http://rightsstatements.org/vocab/InC/1.0/` ("In Copyright"), beside the record's SPDX license (`10.5281/zenodo.22911602`: `cc-by-4.0` and "Copyright (C) 2026 The Authors.").
-  A Creative Commons license other than CC0, and an Open Data Commons license other than PDDL, is granted by the copyright holder, so the notice names the holder and grants nothing; beside such a license it is dropped, and the license is judged exactly as it would be alone (an `-ND` or `-NC` license stays as restrictive as it is; the notice never makes it more permissive).
+  Every recognized license other than a waiver or dedication (`cc0`, `pddl`) is granted by the copyright holder (CC BY and its variants, ODC-By, ODbL, a permissive attribution license), so the notice names the holder and grants nothing; beside such a license it is dropped, and the license is judged exactly as it would be alone (an `-ND` or `-NC` license stays as restrictive as it is; the notice never makes it more permissive).
   Beside a waiver or dedication (`cc0`, `pddl`) it is kept: a record that both waives copyright and asserts it contradicts itself, and the lineage stays `other`, for an administrator, since nothing is guessed (amendment of 2026-11-28).
   Alone, `InC/1.0` reads as `other`, never as open.
 - **An OSF component resolves like an OSF project**, narrowing the 2026-11-27 rule that every other `Text` record stays a publication.
