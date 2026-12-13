@@ -88,10 +88,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C3 | #3038 compute schema changes |  | hard |  |  | dropped | C2 |  |  |  | 1d | moved to 0.10.76 (#3038 part 2, drop merged tables) |
 | P1 | nemar-process #188 (with #182, #186) |  | reviewer |  |  | todo |  |  |  |  | 1d | own review, then squash merge to nemar-process dev |
 | P2 | nemar-process #178 eegprep pin |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review after P1 merges; squash |
-| P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 4h | card |
-| P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
-| P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
-| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 5h | card; reviewer checks the relaxed job-level if guard |
+| P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
+| P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | todo |  |  |  |  | 3h | card: #27 #39 close on evidence (np#61); fix #157 |
+| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  |  | todo |  |  |  |  | 5h | card: real signal-handling bug |
 | P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
 | GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1 |  |  |  | 1d | seam review + full CI; owner approves merge |
 | REL | Release PR dev to main (0.10.75) |  | lead |  |  | todo | GATE |  |  |  | 2d | release review; owner merges |
@@ -107,7 +107,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | K1 | contributor PR #3074 (#2952) |  | reviewer |  |  | todo |  |  |  |  | 1d | retarget to epic, review, request fixes, merge |
 | K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | todo | A1 |  |  |  | 1d | retarget to epic, review, merge |
 | K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | todo | K2 |  |  |  | 1d | retarget, review, request format fix, merge |
-| X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | todo |  |  |  |  | 1d | lead writes; owner decides later |
+| X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | owner |  |  |  |  | 1d | brief written: x1-eegdash-backend-brief.md; owner reads and decides |
 | D3 | [#3073 shim sweep: shims only, one commit per repo](cards/D3.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 
 ## Questions
@@ -118,8 +118,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q2 | - | Upstream re-pull of a mirror whose upstream is still not BIDS-compliant: is it the import (exempt) or a later change (must pass BIDS)? | Exempt, like the import (Recommended) / Must pass BIDS | none | 2026-12-16T17:00 | answered | Exempt, like the import; App bypass carries the re-pull merge (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
 | Q3 | - | #3071: a refused FIF file in a mirror: per-key admin attestation, or leave it out of the mirror and record the gap? | Leave out, record the gap (Recommended) / Per-key attestation | none | 2026-12-16T17:00 | answered | Publish with an attestation that it is not checked or scrubbed; need to check almost every file (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
 | Q4 | - | Post the drafted replies on contributor PRs #3074-#3096? | Post them (Recommended) / Show me first / Do not post | none | 2026-12-14T17:00 | answered | Post them; EEGDash PRs #3083-#3086 get a hold note pending X1 (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
-| Q5 | - | With CENTRAL_CHECK_DISPATCH on, the publication BIDS gate reads the validator verdict (today: only that the dispatch ran). Depositor datasets with BIDS errors stay blocked. Accept? | Accept the stricter gate (Recommended) / Keep today's effect / Own switch | none | 2026-12-16T17:00 | open |  |
-| Q6 | - | At the shim sweep, also disable Actions in each dataset repo? | Disable Actions (Recommended) / Remove only the shims | none | 2026-12-16T17:00 | open |  |
+| Q5 | - | With CENTRAL_CHECK_DISPATCH on, the publication BIDS gate reads the validator verdict (today: only that the dispatch ran). Depositor datasets with BIDS errors stay blocked. Accept? | Accept the stricter gate (Recommended) / Keep today's effect / Own switch | none | 2026-12-16T17:00 | answered | Accept the stricter gate; lead lists red depositor checks before the flip (owner, 2026-12-12) (owner, 2026-12-12T16:41-08:00) |
+| Q6 | - | At the shim sweep, also disable Actions in each dataset repo? | Disable Actions (Recommended) / Remove only the shims | none | 2026-12-16T17:00 | answered | Disable Actions in dataset repos at the sweep and while the switch is on (owner, 2026-12-12) (owner, 2026-12-12T16:41-08:00) |
 
 ## Proposals
 
