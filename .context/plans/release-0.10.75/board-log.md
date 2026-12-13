@@ -23,6 +23,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:09-08:00 | Lead: H1 r1 12 findings all accepted; purge-by-URL unverified -> add caches.default.delete belt, staging purge check stays a REL gate, TTL to minutes if it fails; fix round on claude-worker Opus high since Codex slots full and H1 is on the critical path | lead |  |
 | 2026-12-12T18:10-08:00 | Lead: InC/1.0 dropped only beside a license granted by the holder; kept beside cc0/pddl (lineage other, admin decides). K3 review asks #3081 to exclude cc0 and pddl; first of K2/K3 to merge bumps RESOLVER_VERSION to license-lineage/8 | lead |  |
 | 2026-12-12T18:11-08:00 | Lead: M4 rewritten (import half: unread-and-nothing-found FIF copied unchecked, public counts attestation, admin list in D1; known identifiers still refuse); M4b added (mirror auto-ack covers attested FIF by count, no other reader short) | lead |  |
+| 2026-12-12T18:14-08:00 | Lead: ADR numbers not pre-assigned; next free at PR open (index test forbids gaps). M6 takes 0180 now | lead |  |
 
 ## Log
 
@@ -35,3 +36,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:12-08:00 | A1 #3107 merged into epic (6a68c13); K2 #3096 retargeted to epic |
 | 2026-12-12T18:13-08:00 | proposal P1 opened: 0.10.76 card: stale zarr conversion sweep (record start, treat silent conversion as retryable failure) from Z2 |
 | 2026-12-12T18:13-08:00 | tick 1 end: Codex M3 M5 M6 M7 running; H1 fix round, K1 review, M4 advisor running; Z2 diagnosed |
+| 2026-12-12T18:15-08:00 | M5 delivered #3108 + .github#180, review started; M6 #3109 r2 renumber; M2 dispatched; K1 test asked of contributor |

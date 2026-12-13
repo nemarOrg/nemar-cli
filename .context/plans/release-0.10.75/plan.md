@@ -119,7 +119,7 @@ Then the epic merges into `dev` after a seam review and the full CI, and the rel
 Carry-overs from the 0.10.74 board, owned by the lead under POST: #2776 (three clear daily ticks), #2869 (PR #3065 review and merge), the website events follow-ups (nemar-observability#130, nemar-umami#9).
 
 Slots run the steps; shared files serialize through Depends on; no named waves.
-ADR numbers are pre-assigned: 0180 D1, 0181 M1, 0182 M6, 0183 M7 (the ADR 0139 amendment A1 and ADR 0159's amendment by M4 edit existing ADRs).
+ADR numbers are not pre-assigned (lead ruling of 2026-12-12, superseding the earlier list): each new ADR takes the next free number on the epic when its PR opens and renumbers if another lands first; `test/adr-index.unit.test.ts` forbids gaps. Existing ADRs edited in place (ADR 0139 by A1, ADR 0159 and ADR 0157 parts by M4's new ADR) keep theirs.
 Appends to `test/unit-pure-timings.json` from several cards conflict at the file's end; the manager resolves them at merge.
 
 ## Owner steps
