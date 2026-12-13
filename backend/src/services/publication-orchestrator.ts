@@ -609,6 +609,23 @@ async function stepCiCheck(c: ApproveStepContext): Promise<RespondOutcome | unde
             422,
           );
         }
+        // The central check passes only as a completed success at main's head, the table the
+        // publish request and the blocked sweep apply. Absent, running, cancelled, timed out,
+        // neutral, skipped or stale is not a verdict yet.
+        if (central && latest?.conclusion !== "success") {
+          const state = latest ? (latest.conclusion ?? latest.status) : "absent";
+          await updateProgress("ci_check", `BIDS validation has not passed (${state})`);
+          return c.json(
+            {
+              error: `CI check failed: BIDS validation has not passed on main (${state})`,
+              dataset_id: datasetId,
+              step: "ci_check",
+              steps_completed: completed,
+              step_results: stepResults,
+            },
+            422,
+          );
+        }
 
         await updateProgress("ci_check");
       } catch (err) {

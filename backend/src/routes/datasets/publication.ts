@@ -504,6 +504,12 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
         } else if (latest.conclusion === null) {
           blocked = true;
           blockReason = "bids_validation_in_progress";
+        } else if (central && latest.conclusion !== "success") {
+          // The central check releases a request only on a completed success at main's head, the
+          // table the blocked sweep applies (`evaluateBlockedBidsValidation`): cancelled, timed
+          // out, neutral, skipped or stale wait for a later run.
+          blocked = true;
+          blockReason = "bids_validation_pending";
         }
       } catch (err) {
         // CI infrastructure failure (GitHub API outage, PAT expired, auth
