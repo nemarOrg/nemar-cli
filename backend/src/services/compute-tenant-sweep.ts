@@ -106,6 +106,8 @@ export const TENANT_NEW_PER_RUN = 25;
 export const TENANT_FOLLOW_ROWS = 10;
 /** The window of the daily sweep. */
 export const TENANT_WEEK_DAYS = 7;
+/** The observer settle pass's share of the daily tick's D1 queries. */
+const OBSERVER_SETTLE_DAILY_D1_SHARE = 300;
 /** A followed row whose Tapis record stays unreadable this long is closed, flagged, with nothing charged. */
 export const TENANT_GIVE_UP_DAYS = 7;
 
@@ -143,6 +145,8 @@ export interface TenantSweepResult {
   gaveUp: number;
   /** Expanse figures that settled a job finally (week mode). */
   settledFinal: number;
+  /** Settlement candidates left for another pass when the D1 budget stopped it (week mode). */
+  settleDeferred: number;
   /** ACCESS reports in `failed`, by their fixed word (week mode). */
   accessFailed: Record<string, number>;
   /**
@@ -187,6 +191,7 @@ const emptyResult = (mode: TenantSweepMode): TenantSweepResult => ({
   finished: 0,
   gaveUp: 0,
   settledFinal: 0,
+  settleDeferred: 0,
   tenantLive: null,
   occupied: null,
   ceiling: null,
@@ -774,7 +779,9 @@ export async function sweepTenantJobs(
 
     if (mode === "week") {
       try {
-        r.settledFinal = (await settleObservedRows(env)).settled;
+        const pass = await settleObservedRows(env, { d1Budget: OBSERVER_SETTLE_DAILY_D1_SHARE });
+        r.settledFinal = pass.settled;
+        r.settleDeferred = pass.deferred;
       } catch (err) {
         r.errors.push("observed_failed");
         r.errorClass = errorClassName(err);
@@ -821,6 +828,7 @@ export function tenantLogLine(
     r.finished +
     r.gaveUp +
     r.settledFinal +
+    r.settleDeferred +
     r.awaitingReport;
   // More live jobs in the tenant than the owner's ceiling: something NEMAR did not admit holds slots (a job
   // that skipped the reservation, a duplicate, a hand-run job), or the owner lowered the ceiling below what
@@ -851,7 +859,9 @@ export function tenantLogLine(
             ? []
             : [`occupied=${r.occupied}/${r.ceiling}`]),
         ]),
-    ...(r.mode === "week" ? [`settled_final=${r.settledFinal}`] : []),
+    ...(r.mode === "week"
+      ? [`settled_final=${r.settledFinal}`, `settle_deferred=${r.settleDeferred}`]
+      : []),
     ...Object.entries(r.accessFailed).map(([word, count]) => `access_${word}=${count}`),
     `errors=${r.errors.length > 0 ? [...new Set(r.errors)].join(",") : "none"}`,
     ...(r.errorClass === null ? [] : [`class=${r.errorClass}`]),

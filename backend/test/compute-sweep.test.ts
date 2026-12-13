@@ -16,8 +16,10 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { countD1, guardD1Rpc } from "../src/lib/d1-guard";
 import { sendAccessReport } from "../src/services/access-attributes";
 import { runComputeAdvanceCron, sweepComputeCancellations } from "../src/services/compute-advance";
+import { settleProvisional } from "../src/services/compute-ledger";
 import {
   advanceComputeJob,
   recordOrphan,
@@ -687,6 +689,35 @@ describe("the tenant ceiling in the live pass (issue #2121, phase P2)", () => {
 });
 
 describe("the daily pass", () => {
+  test("reports final settlement rows deferred by the daily share", async () => {
+    const workerEnv = env();
+    const db = workerEnv.DB;
+    // 101 ordinary final settlements would exceed the share even at three calls per row.
+    for (let i = 0; i < 101; i++) {
+      const { job } = await makeJob(fx, { env: workerEnv });
+      const charged = await settleProvisional(db, { jobId: job.id, chargeMilli: 2000 });
+      expect(charged).toMatchObject({ ok: true, chargedMilli: 2000 });
+      const slurm = String(250000 + i);
+      await db.batch([
+        db
+          .prepare(`UPDATE compute_jobs SET state = 'finished', ended_at = datetime('now'),
+          settled_provisional_at = datetime('now'), slurm_job_id = ?1, charged_milli = 2000 WHERE id = ?2`)
+          .bind(slurm, job.id),
+        db
+          .prepare(`INSERT INTO compute_sacct_rows (slurm_job_id, run_id, partition, state,
+          elapsed_seconds, alloc_nodes, alloc_cpus, alloc_gpus, alloc_mem_mb, charged_milli)
+          VALUES (?1, '11111111-2222-3333-4444-555555555555', 'shared', 'COMPLETED', 1800, 1, 4, 0, 8000, 2200)`)
+          .bind(slurm),
+      ]);
+    }
+    const { value, calls } = await countD1(() =>
+      guardD1Rpc(workerEnv, (guarded) => sweepTenantJobs(guarded, "week")),
+    );
+    expect(value).toMatchObject({ settledFinal: 93, settleDeferred: 8, deferred: 0, errors: [] });
+    expect(value && tenantLogLine(value)?.line).toContain("settled_final=93 settle_deferred=8");
+    expect(calls).toBeLessThanOrEqual(300);
+  }, 30_000);
+
   test("looks at the last seven days, ended jobs included; the live pass looks only at what has not ended", async () => {
     const recent = await foreign({
       startedMsAgo: 3 * 24 * 60 * MINUTE,
