@@ -169,22 +169,31 @@ describe("verify", () => {
   );
 
   lane(
-    "corruption in the first window after the header and in the final window is also caught",
+    "corruption in the first window after the header is caught",
+    async ({ standin, dir }) => {
+      const first = sampleRanges(c.bytes.length)[0] as [number, number];
+      expect(first[0]).toBe(256);
+      standin.corruptByte(BUCKET, newKeyPath(c), newVersion(dir, c), first[0]);
+      const r = await run(standin, verifyArgs(dir));
+      expect(r.exitCode, `offset ${first[0]}: ${r.all}`).toBe(1);
+      expect(r.stdout).toContain("range-mismatch=1");
+      expect(r.stdout).toContain("verified.json NOT written");
+      expect(has(dir, "verified.json")).toBe(false);
+    },
+    SLOW,
+  );
+
+  lane(
+    "corruption in the final window is caught",
     async ({ standin, dir }) => {
       const windows = sampleRanges(c.bytes.length);
-      const first = windows[0] as [number, number];
       const final = windows[windows.length - 1] as [number, number];
-      expect(first[0]).toBe(256);
-      for (const offset of [first[0], final[1]]) {
-        standin.corruptByte(BUCKET, newKeyPath(c), newVersion(dir, c), offset);
-        const r = await run(standin, verifyArgs(dir));
-        expect(r.exitCode, `offset ${offset}: ${r.all}`).toBe(1);
-        expect(r.stdout).toContain("range-mismatch=1");
-        // XOR twice restores the byte.
-        standin.corruptByte(BUCKET, newKeyPath(c), newVersion(dir, c), offset);
-      }
-      const ok = await run(standin, verifyArgs(dir));
-      expect(ok.exitCode, ok.all).toBe(0);
+      standin.corruptByte(BUCKET, newKeyPath(c), newVersion(dir, c), final[1]);
+      const r = await run(standin, verifyArgs(dir));
+      expect(r.exitCode, `offset ${final[1]}: ${r.all}`).toBe(1);
+      expect(r.stdout).toContain("range-mismatch=1");
+      expect(r.stdout).toContain("verified.json NOT written");
+      expect(has(dir, "verified.json")).toBe(false);
     },
     SLOW,
   );
