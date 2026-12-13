@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-12T21:36-08:00 |
-| Next tick | 2026-12-12T22:06-08:00 |
+| Last tick | 2026-12-13T00:01-08:00 |
+| Next tick | 2026-12-13T00:31-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-12T16:03-08:00 |
 
@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 120 | 81 | daily | implementers and advisors spawned; PR reviews and review-fix rounds do not count (owner standing rule 2026-12-12) |
+| Agents today | 120 | 0 | daily | implementers and advisors spawned; PR reviews and review-fix rounds do not count (owner standing rule 2026-12-12) |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -87,7 +87,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C2 | [#3038 compute_jobs column guard](cards/C2.md) |  | implement |  |  | done |  |  |  |  | 2h | closed by verification: guard on dev (#3045 FROZEN=83), stamp merge in 0197 (ADR 0177) |
 | C3 | #3038 compute schema changes |  | hard |  |  | dropped | C2 |  |  |  | 1d | moved to 0.10.76 (#3038 part 2, drop merged tables) |
 | P1 | nemar-process #188 (with #182, #186) |  | reviewer |  |  | done |  | np#188 | r1: 2 imp + 3 sugg accepted | 2026-12-12T21:44-08:00 | 1d | owner merged np#188 (68b7bb5); #182 #186 closed as carried |
-| P2 | nemar-process #178 eegprep pin |  | reviewer |  | claude-worker | review | P1 | np#178 |  |  | 4h | own review running |
+| P2 | nemar-process #178 eegprep pin |  | reviewer |  | claude-worker | active | P1 | np#178 | r1: 2 crit (conflicts, static CI) + 1 imp (docs) | 2026-12-13T00:01-08:00 | 4h | fix round (merge dev, regen lock/fixtures/smoke); hold read as met after #188 |
 | P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  | codex | active | P1 |  |  | 2026-12-12T23:59 | 5h | card; reviewer checks the relaxed job-level if guard |
 | P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
 | P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | done |  | np#189 | r1 code+errors+tests: converged; docstring + tallies added (60928da) | 2026-12-12T23:15 | 3h | merged np dev cdf0e86; np#27 #39 #157 closed with evidence |
