@@ -506,8 +506,9 @@ function isNewerCheckRun(run: GitHubCheckRun, latest: GitHubCheckRun): boolean {
 
 /**
  * The App's latest check on this ref. A depositor's same-named check cannot supply the verdict.
- * Read on webhook and publish-request paths, so a nearly spent quota throws at once and a failing
- * read is tried twice: either becomes `fetch_error`, never a sleep of up to a minute.
+ * Used by the publish request, the approval's `ci_check` step, both dataset and admin CI status
+ * routes, and the scheduled blocked-request sweep. A nearly spent quota throws at once and a
+ * failing read is tried twice: either becomes `fetch_error`, never a sleep of up to a minute.
  */
 export async function readCheckRunAtRef(
   repo: string,

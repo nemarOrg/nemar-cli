@@ -35,12 +35,13 @@ It accepts only the NEMAR App's check runs and selects the newest:
 a run that has not started (a queued re-validation) is newer than any started one, and equal starts go to the higher check run id.
 Only a completed run with conclusion `success` releases a publication request or passes the approval's CI step;
 absent, queued, in progress, cancelled, timed out, neutral, skipped and stale all keep it blocked, as the blocked-request sweep's table does.
-The blocked-request sweep can redispatch validation at the same head if the check is absent,
-at most once an hour per publication request, whether the dispatch failed or the central run never posted a check.
+The blocked-request sweep can redispatch validation at the same head if the check is absent, cancelled or timed out.
+It records each attempt and redispatches at most once an hour per publication request.
 OpenNeuro mirrors continue to skip the publication BIDS gate under [An OpenNeuro mirror skips NEMAR's BIDS validation](0179-an-openneuro-mirror-skips-nemars-bids-validation.md).
 
 `nm000103`, `nm000105`, `nm000106` and `nm000107` receive the same dispatches and publication reads as other production dataset repositories.
-Those four run the dispatch shim and the NEMAR App posts `Run BIDS Validation` there.
+Those four keep running the dispatch shim until the switch is on, and the NEMAR App posts `Run BIDS Validation` there.
+With the switch on, reconciliation disables Actions in all four repositories.
 The published ruleset requirements and the four repositories' classic protection are unchanged by this decision.
 Reconciliation stops installing shims and disables Actions on repositories under the central policy.
 
@@ -49,7 +50,8 @@ Reconciliation stops installing shims and disables Actions on repositories under
 1. Merge the Worker and central workflow changes, then ship the release with the switch off.
 2. The lead runs the read below and reports red and unreadable checks to the owner.
 3. The owner sets the production switch in a reviewed PR that changes its flag test.
-4. The owner sweeps old shims using `scripts/strip-per-repo-workflow.ts`, leaving the dev-owned repositories and shared fixture in place.
+4. Immediately after the switch reaches production, the owner sweeps old shims using `scripts/strip-per-repo-workflow.ts`, leaving the dev-owned repositories and shared fixture in place.
+   Between the switch and the sweep, an eligible event in a repository with its shims and Actions still enabled dispatches twice, once from the shim and once from the webhook.
 
 Once shims are removed or Actions are disabled, switching off central dispatch alone cannot restore validation.
 Rollback is three steps, in this order:

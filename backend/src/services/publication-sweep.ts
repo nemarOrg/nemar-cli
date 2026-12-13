@@ -98,8 +98,8 @@ export function evaluateBlockedBidsValidation(args: {
 export const BIDS_REDISPATCH_BACKOFF_MS = 60 * 60 * 1000;
 
 /**
- * Redispatch the central BIDS validation for a request whose check is absent at main's head
- * (GitHub never retries a lost App delivery). Backed off per request through
+ * Redispatch central BIDS validation when the check at main's head is absent, cancelled or timed out.
+ * GitHub never retries a lost App delivery. Backed off per request through
  * {@link BIDS_REDISPATCH_PATH}, stamped on every attempt, so a central workflow that is broken,
  * whether its dispatch throws or it never posts a check, is not redispatched on every sweep.
  */
@@ -161,8 +161,8 @@ async function readBlockedBidsAction(
   if (centralCheckDispatchOn(env, repoName)) {
     const head = await getMainBranchSha(repoName, "main", pat);
     latest = await readCentralBidsRun(repoName, pat, head);
-    // Recover a missed App delivery on the same commit that was checked.
-    if (!latest) {
+    // Recover a missed delivery or interrupted validation on the same commit that was checked.
+    if (!latest || latest.conclusion === "cancelled" || latest.conclusion === "timed_out") {
       redispatchFailed =
         (await redispatchCentralBids(env.DB, row, repoName, head, pat)) === "failed";
     }

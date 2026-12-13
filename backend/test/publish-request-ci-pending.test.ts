@@ -106,6 +106,7 @@ let dispatches = 0;
 // Every repository whose BIDS validation runs were asked for, in order.
 let runReads: string[] = [];
 let centralRuns: Runs = "none";
+let appCheckRuns: ReturnType<typeof checkRun>[] | undefined;
 let centralRunsStatus = 200;
 let checkRunReads = 0;
 let dispatchStatus = 204;
@@ -115,6 +116,19 @@ let dispatchBodies: unknown[] = [];
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 let ownerId: number;
+
+function checkRun(appId: number, state: Exclude<Runs, "none">, day: string) {
+  return {
+    id: Number(day),
+    name: BIDS_CHECK_NAME,
+    app: { id: appId },
+    status: state === "running" ? "in_progress" : state === "queued" ? "queued" : "completed",
+    conclusion: state === "running" || state === "queued" ? null : state,
+    html_url: `https://example.org/checks/${day}`,
+    // A queued re-validation has not started yet.
+    started_at: state === "queued" ? null : `2026-12-${day}T01:00:00Z`,
+  };
+}
 
 beforeAll(() => {
   server = Bun.serve({
@@ -134,22 +148,13 @@ beforeAll(() => {
         }
         checkRunReads++;
         if (centralRunsStatus !== 200) return new Response(null, { status: centralRunsStatus });
-        const run = (appId: number, state: Exclude<Runs, "none">, day: string) => ({
-          id: Number(day),
-          name: BIDS_CHECK_NAME,
-          app: { id: appId },
-          status: state === "running" ? "in_progress" : state === "queued" ? "queued" : "completed",
-          conclusion: state === "running" || state === "queued" ? null : state,
-          html_url: `https://example.org/checks/${day}`,
-          // A queued re-validation has not started yet.
-          started_at: state === "queued" ? null : `2026-12-${day}T01:00:00Z`,
-        });
         // A more recent same-named foreign check must never supply the verdict.
-        const check_runs = [run(999, "success", "12")];
-        if (centralRuns !== "none") {
-          check_runs.push(run(NEMAR_APP_ID, "success", "01"), run(NEMAR_APP_ID, centralRuns, "11"));
-        }
-        return Response.json({ check_runs });
+        const appRuns =
+          appCheckRuns ??
+          (centralRuns === "none"
+            ? []
+            : [checkRun(NEMAR_APP_ID, "success", "01"), checkRun(NEMAR_APP_ID, centralRuns, "11")]);
+        return Response.json({ check_runs: [checkRun(999, "success", "12"), ...appRuns] });
       }
       if (p.endsWith("/git/ref/heads/main")) return Response.json({ object: { sha: MAIN_SHA } });
       if (p.endsWith(`/nemarDatasets/${DATASET}`)) {
@@ -236,6 +241,7 @@ afterEach(() => {
   dispatches = 0;
   runReads = [];
   centralRuns = "none";
+  appCheckRuns = undefined;
   centralRunsStatus = 200;
   checkRunReads = 0;
   dispatchStatus = 204;
@@ -1556,9 +1562,51 @@ describe("central BIDS validation on main", () => {
   });
 
   test.each([
+    [
+      "a later start",
+      checkRun(NEMAR_APP_ID, "failure", "11"),
+      {
+        ...checkRun(NEMAR_APP_ID, "success", "01"),
+        id: 20,
+      },
+      "failure",
+    ],
+    [
+      "equal starts",
+      checkRun(NEMAR_APP_ID, "failure", "11"),
+      {
+        ...checkRun(NEMAR_APP_ID, "success", "01"),
+        started_at: "2026-12-11T01:00:00Z",
+      },
+      "failure",
+    ],
+    [
+      "two queued runs",
+      checkRun(NEMAR_APP_ID, "queued", "11"),
+      checkRun(NEMAR_APP_ID, "queued", "01"),
+      "in_progress",
+    ],
+  ] as const)(
+    "CI status picks the newer App run listed first with %s",
+    async (_, newer, older, status) => {
+      appCheckRuns = [newer, older];
+      const result = await app.request(
+        `/datasets/${DATASET}/ci/status`,
+        { headers: { Authorization: `Bearer ${OWNER_KEY}` } },
+        central(),
+      );
+      expect(result.status).toBe(200);
+      expect(await result.json()).toMatchObject({
+        bids_validation: { present: true, status, url: newer.html_url },
+      });
+    },
+  );
+
+  test.each([
     ["failure", "blocked", "bids_validation_failed", 0, 1],
     ["none", "blocked", "bids_validation_pending", 0, 0],
     ["running", "blocked", "bids_validation_pending", 0, 0],
+    ["neutral", "blocked", "bids_validation_pending", 0, 0],
     ["success", "requested", null, 1, 0],
   ] as const)(
     "sweep applies %s to a request blocked on CI",
@@ -1779,38 +1827,47 @@ describe("central mode accepts only a completed success at main's head", () => {
     expect(checkRunReads).toBe(0);
   });
 
-  test("the sweep redispatches an absent check at most once an hour per request", async () => {
-    expect((await requestPublication({ bindings: central() })).body.block_reason).toBe(
-      "bids_validation_pending",
-    );
-    for (let i = 0; i < 2; i++) {
+  test.each(["none", "cancelled", "timed_out"] as const)(
+    "the sweep redispatches a check in state %s at most once an hour per request",
+    async (state) => {
+      expect((await requestPublication({ bindings: central() })).body.block_reason).toBe(
+        "bids_validation_pending",
+      );
+      centralRuns = state;
+      for (let i = 0; i < 2; i++) {
+        await withFakeResend(async () => {
+          expect(await sweepBlockedBidsValidationRequests(central())).toMatchObject({ errors: 0 });
+        });
+      }
+      expect(bidsDispatches()).toEqual([
+        expect.objectContaining({
+          client_payload: expect.objectContaining({ dataset_id: DATASET, head_sha: MAIN_SHA }),
+        }),
+      ]);
+      expect(row()).toMatchObject({ status: "blocked", block_reason: "bids_validation_pending" });
+
+      // An hour later it is sent again.
+      const past = new Date(Date.now() - BIDS_REDISPATCH_BACKOFF_MS - 60_000).toISOString();
+      db.run(
+        "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.bids_redispatch.at', ?) WHERE dataset_id = ?",
+        [past, DATASET],
+      );
       await withFakeResend(async () => {
-        expect(await sweepBlockedBidsValidationRequests(central())).toMatchObject({ errors: 0 });
+        await sweepBlockedBidsValidationRequests(central());
       });
-    }
-    expect(bidsDispatches()).toHaveLength(1);
+      expect(bidsDispatches()).toHaveLength(2);
 
-    // An hour later it is sent again.
-    const past = new Date(Date.now() - BIDS_REDISPATCH_BACKOFF_MS - 60_000).toISOString();
-    db.run(
-      "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.bids_redispatch.at', ?) WHERE dataset_id = ?",
-      [past, DATASET],
-    );
-    await withFakeResend(async () => {
-      await sweepBlockedBidsValidationRequests(central());
-    });
-    expect(bidsDispatches()).toHaveLength(2);
-
-    // A stamp left by another request does not hold this one back.
-    db.run(
-      "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.bids_redispatch.request_id', -1) WHERE dataset_id = ?",
-      [DATASET],
-    );
-    await withFakeResend(async () => {
-      await sweepBlockedBidsValidationRequests(central());
-    });
-    expect(bidsDispatches()).toHaveLength(3);
-  });
+      // A stamp left by another request does not hold this one back.
+      db.run(
+        "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.bids_redispatch.request_id', -1) WHERE dataset_id = ?",
+        [DATASET],
+      );
+      await withFakeResend(async () => {
+        await sweepBlockedBidsValidationRequests(central());
+      });
+      expect(bidsDispatches()).toHaveLength(3);
+    },
+  );
 
   test("a throwing redispatch is logged with the dataset and head, counted, and backed off", async () => {
     expect((await requestPublication({ bindings: central() })).body.block_reason).toBe(
