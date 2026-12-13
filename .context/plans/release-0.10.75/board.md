@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 22 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 28 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -66,22 +66,22 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 | H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  | claude-worker | review |  | 3035 |  | 2026-12-12T18:25 | 1d | retarget #3035 to epic, own review, merge; staging purge check before REL |
 | H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | todo | H1 |  |  |  | 3h | card |
-| Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T20:00 | 6h | card |
+| Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  |  | review |  | 3113 |  | 2026-12-12T20:00 | 6h | ruff fixed; review queued for a Claude slot |
 | Z2 | #2292 nm000411 diagnosis |  | lead |  |  | done |  |  |  |  | 4h | diagnosed on #2292: stuck converting, no stale sweep; fix card proposed for 0.10.76; driver log is owner-side |
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
-| M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  | codex | active |  |  |  | 2026-12-12T19:30 | 1d | card |
-| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  | claude-opus | review |  | 3111 |  | 2026-12-12T18:20 | 1.5d | r2 done; review r1 running |
+| M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  | claude-opus | review |  | 3114 |  | 2026-12-12T19:30 | 1d | review r1 running |
+| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  | codex | active |  | 3111 | r1 code+tests+errors: 2 imp + 5 sugg accepted (lead widened token, narrowed cap) | 2026-12-12T18:20 | 1.5d | r1 fix round (high); r2 delta review after |
 | M4 | [#3071 mirror unread FIF imported unchecked, attested](cards/M4.md) |  | hard |  |  | todo | M2,H1 |  |  |  | 1.5d | card |
-| M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  | codex | active |  | 3108 |  | 2026-12-12T18:20 | 6h | r2 fix round running |
+| M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  |  | review |  | 3108 | r1 code+errors+tests: 1 imp + 3 sugg fixed | 2026-12-12T18:20 | 6h | r2 delta review queued (fix commits only); then merge .github#180 then #3108 |
 | M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  | claude-worker | active |  | 3109 | r1 code+errors+tests+comments: 1 imp + 4 sugg accepted, 1 rejected (ADR number, superseded ruling) | 2026-12-12T18:20 | 5h | r1 fix round on Claude |
-| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  | codex | active |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | r1 fix round on Codex |
+| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | done |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | merged df10f05 |
 | M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | todo | M6 |  |  |  | 3h | card |
 | S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | todo | M3 |  |  |  | 5h | card |
-| S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | todo |  |  |  |  | 1h | card |
-| S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
+| S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | review |  | 3115 |  | 2026-12-12T20:20 | 1h | review queued |
+| S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T20:50 | 4h | card |
 | F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  |  | todo | M3 |  |  |  | 4h | card |
-| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  |  | todo |  |  |  |  | 3h | card |
-| F3 | [#3032 scrub verify budget flake](cards/F3.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
+| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T21:00 | 3h | card |
+| F3 | [#3032 scrub verify budget flake](cards/F3.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T21:00 | 6h | card |
 | F4 | [#3066 derivative-relocate lease flake](cards/F4.md) |  | implement |  |  | todo |  |  |  |  | 3h | card |
 | C1 | [#2775 observer settle pass under 1,000 D1](cards/C1.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
 | C2 | [#3038 compute_jobs column guard](cards/C2.md) |  | implement |  |  | done |  |  |  |  | 2h | closed by verification: guard on dev (#3045 FROZEN=83), stamp merge in 0197 (ADR 0177) |
@@ -146,3 +146,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rv-M5 | reviewer | claude-worker | Opus medium | M5 | 19:30 | done |
 | rv-M7 | reviewer | claude-worker | Opus medium | M7 | 19:45 | done |
 | rv-M6 | reviewer | claude-worker | Opus medium | M6 | 20:00 | done |
+| rv-M2 | reviewer | claude-opus | Opus medium | M2 | 20:45 | running |

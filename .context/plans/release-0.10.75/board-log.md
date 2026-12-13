@@ -27,6 +27,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:19-08:00 | Lead: preamble gains 'never run Wrangler/cfman or a D1 migration replay, even locally' after M3 and M7 started local replays | lead |  |
 | 2026-12-12T18:22-08:00 | Lead: advisor M4/M4b edits 1-9 all applied (unchecked = corrupt\|person-field-unread with no tags; read-failed refused; first imports only; record before push via guarded UPDATE; attestation in README; ack covers fif partial<=total, failed 0, others clean) | lead |  |
 | 2026-12-12T18:24-08:00 | Lead: when Codex slots are full, implement work (cards and fix rounds) runs on claude-worker at Opus medium per the board's Slots | lead |  |
+| 2026-12-12T18:28-08:00 | Lead: M3 detector: shared-digest words excluded, cap per subject; token lowercased and joined across _/-; month/day names excluded; copy deviation accepted | lead |  |
 
 ## Log
 
@@ -44,3 +45,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T18:17-08:00 | M5 r1 review: 0 critical, 4 accepted, fix round queued; M7 review started |
 | 2026-12-12T18:24-08:00 | M6 r1 review in; fix queued. Queue for Codex: M7-r3, M6-r3 |
 | 2026-12-12T18:24-08:00 | M6 fix on Claude; M7 fix on Codex; M3 ready, review started |
+| 2026-12-12T18:25-08:00 | M5 r1 fixes pushed (f54d0b4); S2 dispatched on Codex |
+| 2026-12-12T18:27-08:00 | Z1 delivered #3113 with ruff gate failing; sent back. #2292 addendum: best-effort terminal callback |
+| 2026-12-12T18:28-08:00 | M7 #3110 merged (df10f05); M3 r1 review: fix round dispatched; M6 told to take ADR 0181 |
+| 2026-12-12T18:31-08:00 | Z1 ruff: base had 9 errors, branch 4, no CI ruff on scripts/zarr: accepted, review queued; S2 #3115 delivered, review queued; F2 F3 dispatched |
