@@ -821,7 +821,8 @@ export type GatePurgeOutcome =
 /** Mirrors backend/src/routes/admin/purge-gate.ts's PurgeGateResult. */
 export interface PurgeGateResponse {
   dataset_id: string;
-  key: string;
+  /** Null when the Worker has no `DATA_HOSTNAME`, so caches nothing. */
+  key: string | null;
   gate_purge: GatePurgeOutcome;
 }
 

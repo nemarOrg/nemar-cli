@@ -25,10 +25,10 @@ import {
 } from "../../services/public-gate";
 import type { AdminRouter } from "./shared";
 
-/** What the route answers: the key it purged and the helper's outcome, unchanged. */
+/** What the route answers: the key it purged (null without `DATA_HOSTNAME`) and the helper's outcome. */
 export interface PurgeGateResult {
   dataset_id: string;
-  key: string;
+  key: string | null;
   gate_purge: GatePurgeOutcome;
 }
 

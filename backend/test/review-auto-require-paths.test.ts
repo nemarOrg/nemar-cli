@@ -226,6 +226,7 @@ function env(): Bindings {
   return {
     DB: realD1(db),
     ENVIRONMENT: "production",
+    DATA_HOSTNAME: "data.nemar.org",
     GITHUB_ADMIN_PAT: PAT,
     // The App this Worker posts the review check as, which is the one the ruleset requires it
     // from, with the key and installation it signs in with.

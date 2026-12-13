@@ -7,9 +7,15 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import backend from "../src/index";
-import { countD1 } from "../src/lib/d1-guard";
+import { countD1, guardD1Env } from "../src/lib/d1-guard";
 import type { VersionManifest } from "../src/services/manifest";
-import { LATEST_ALIAS_TTL_SECONDS, publicGateKey } from "../src/services/public-gate";
+import {
+  LATEST_ALIAS_TTL_SECONDS,
+  loadPublicGate,
+  publicGateKey,
+  purgePublicGate,
+  resolveVersionCached,
+} from "../src/services/public-gate";
 import type { Bindings } from "../src/types/bindings";
 import { DrainingCache } from "./helpers/cache";
 import { miniflareD1ForFile } from "./helpers/miniflare-d1";
@@ -228,3 +234,26 @@ async function setVisibility(visibility: "public" | "private"): Promise<void> {
     .bind(visibility, DATASET)
     .run();
 }
+
+test("without DATA_HOSTNAME nothing is cached: every gate reads D1, and no key falls back to the production host (MUTATION: fall back to data.nemar.org)", async () => {
+  // The entry point's own guard, so the statements are counted as a request's are.
+  const env = guardD1Env({ ...dataEnv(), DATA_HOSTNAME: undefined } as Bindings);
+  expect(publicGateKey(env, DATASET)).toBeNull();
+  for (let i = 0; i < 3; i++) {
+    const { value, statements } = await countD1(() => loadPublicGate(env, DATASET));
+    expect(value).toEqual({ dataset_id: DATASET });
+    expect(statements).toBe(1);
+  }
+  const latest = await countD1(() => resolveVersionCached(env, DATASET, "latest"));
+  expect(latest.value).toEqual({ ok: true, version: VERSION });
+  expect((await countD1(() => resolveVersionCached(env, DATASET, "latest"))).statements).toBe(1);
+  expect([...cache.store.keys()]).toEqual([]);
+  // Nothing was stored, so there is nothing of this Worker's to purge, and no host to purge it on.
+  expect(
+    await purgePublicGate(
+      { ...env, CLOUDFLARE_CACHE_PURGE_TOKEN: "t", CLOUDFLARE_ZONE_ID: "z" } as Bindings,
+      DATASET,
+      "operator",
+    ),
+  ).toEqual({ status: "skipped", reason: "no-edge-cache" });
+});

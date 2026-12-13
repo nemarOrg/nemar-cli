@@ -188,6 +188,7 @@ function env(): Bindings {
   return {
     DB: realD1(db),
     ENVIRONMENT: "production",
+    DATA_HOSTNAME: "data.nemar.org",
     GITHUB_ADMIN_PAT: PAT,
     ...REVIEW_APP_BINDINGS,
     S3_BUCKET: BUCKET,

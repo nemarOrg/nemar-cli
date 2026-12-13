@@ -162,6 +162,7 @@ function env(): Bindings {
   return {
     DB: realD1(db),
     ENVIRONMENT: "production",
+    DATA_HOSTNAME: "data.nemar.org",
     GITHUB_ADMIN_PAT: "ghp_gate_paths_test",
     S3_BUCKET: "nemar-gate-paths-test",
     AWS_REGION: "us-east-2",

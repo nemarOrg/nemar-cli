@@ -59,22 +59,34 @@ function gateCache(): GateCache | null {
 /**
  * The data host's origin. Fixed from `DATA_HOSTNAME`, never from the request, so a request to
  * data.nemar.org and one to the api host's `/data` mount share one entry, and one URL purges it.
+ * Null when `DATA_HOSTNAME` is unset: such a Worker caches nothing and reads D1 on every request,
+ * rather than writing under, or purging, another environment's host.
  */
-function gateOrigin(env: Pick<Bindings, "DATA_HOSTNAME">): string {
-  return `https://${(env.DATA_HOSTNAME || "data.nemar.org").toLowerCase()}`;
+function gateOrigin(env: Pick<Bindings, "DATA_HOSTNAME">): string | null {
+  const host = env.DATA_HOSTNAME?.trim().toLowerCase();
+  return host ? `https://${host}` : null;
 }
 
 /**
- * The dataset's gate key. `__nemar-internal` fails the data routes' dataset-id check with a 404, so no
- * request can be answered with the cached body; it is read only through `cache.match`.
+ * The dataset's gate key, or null without `DATA_HOSTNAME`. `__nemar-internal` fails the data routes'
+ * dataset-id check with a 404, so no request can be answered with the cached body; it is read only
+ * through `cache.match`.
  */
-export function publicGateKey(env: Pick<Bindings, "DATA_HOSTNAME">, datasetId: string): string {
-  return `${gateOrigin(env)}/__nemar-internal/public-gate/v1/${encodeURIComponent(datasetId)}`;
+export function publicGateKey(
+  env: Pick<Bindings, "DATA_HOSTNAME">,
+  datasetId: string,
+): string | null {
+  const origin = gateOrigin(env);
+  return origin && `${origin}/__nemar-internal/public-gate/v1/${encodeURIComponent(datasetId)}`;
 }
 
-/** The dataset's `latest` alias key, on the same unserved path. */
-export function latestAliasKey(env: Pick<Bindings, "DATA_HOSTNAME">, datasetId: string): string {
-  return `${gateOrigin(env)}/__nemar-internal/latest-alias/v1/${encodeURIComponent(datasetId)}`;
+/** The dataset's `latest` alias key, on the same unserved path, or null without `DATA_HOSTNAME`. */
+export function latestAliasKey(
+  env: Pick<Bindings, "DATA_HOSTNAME">,
+  datasetId: string,
+): string | null {
+  const origin = gateOrigin(env);
+  return origin && `${origin}/__nemar-internal/latest-alias/v1/${encodeURIComponent(datasetId)}`;
 }
 
 /** What the gate answers for a public dataset: its id, and nothing the gate did not decide. */
@@ -169,9 +181,9 @@ export async function loadPublicGate(
   defer?: GateDefer,
 ): Promise<PublicGate | null> {
   if (!isValidDatasetId(datasetId)) return null;
-  const cache = gateCache();
   const key = publicGateKey(env, datasetId);
-  if (cache) {
+  const cache = key === null ? null : gateCache();
+  if (cache && key) {
     const hit = await matchJson(cache, key);
     if (hit && hit.dataset_id === datasetId && hit.visibility === "public") {
       return { dataset_id: datasetId };
@@ -179,7 +191,7 @@ export async function loadPublicGate(
   }
   const row = await env.DB.prepare(PUBLIC_GATE_SQL).bind(datasetId).first<{ visibility: string }>();
   if (!row || row.visibility !== "public") return null;
-  if (cache) {
+  if (cache && key) {
     await putJson(
       cache,
       key,
@@ -203,16 +215,16 @@ export async function resolveVersionCached(
   defer?: GateDefer,
 ): Promise<ResolvedVersion> {
   if (versionParam !== "latest") return resolveVersion(env.DB, datasetId, versionParam);
-  const cache = gateCache();
   const key = latestAliasKey(env, datasetId);
-  if (cache) {
+  const cache = key === null ? null : gateCache();
+  if (cache && key) {
     const hit = await matchJson(cache, key);
     if (hit && typeof hit.version === "string" && VERSION_TAG_RE.test(hit.version)) {
       return { ok: true, version: hit.version };
     }
   }
   const resolved = await resolveVersion(env.DB, datasetId, "latest");
-  if (resolved.ok && cache) {
+  if (resolved.ok && cache && key) {
     await putJson(cache, key, { version: resolved.version }, LATEST_ALIAS_TTL_SECONDS, defer);
   }
   return resolved;
@@ -225,8 +237,9 @@ export type GatePurgeOutcome =
   /** Cloudflare accepted the purge of the dataset's gate key. */
   | { status: "purged"; attempts: number }
   /**
-   * Nothing could hold the key: this Worker has no Cache API (`bun test`, a workers.dev preview), or the
-   * dataset was not public before the write, so no public answer was ever stored for it.
+   * Nothing could hold the key: this Worker has no Cache API (`bun test`, a workers.dev preview) or no
+   * `DATA_HOSTNAME`, so it caches nothing, or the dataset was not public before the write, so no public
+   * answer was ever stored for it.
    */
   | { status: "skipped"; reason: "no-edge-cache" | "not-public" }
   /** Every attempt failed, or the purge is not configured where a cache exists. Recorded and logged. */
@@ -353,6 +366,8 @@ export async function purgePublicGate(
   opts: { record?: boolean; defer?: GateDefer } = {},
 ): Promise<GatePurgeOutcome> {
   const key = publicGateKey(env, datasetId);
+  // Without `DATA_HOSTNAME` this Worker never stored a gate answer, and has no host of its own to purge.
+  if (key === null) return { status: "skipped", reason: "no-edge-cache" };
   let outcome: GatePurgeOutcome;
   if (!env.CLOUDFLARE_CACHE_PURGE_TOKEN || !env.CLOUDFLARE_ZONE_ID) {
     outcome = gateCache()

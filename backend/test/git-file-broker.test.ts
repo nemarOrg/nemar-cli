@@ -275,6 +275,7 @@ describe("the route: the gate, then the bytes", () => {
     return {
       DB: realD1(db),
       ENVIRONMENT: "test",
+      DATA_HOSTNAME: "data.nemar.org",
       GITHUB_RAW_BASE: base,
       S3_ENDPOINT_URL: base,
       S3_BUCKET: "nemar",

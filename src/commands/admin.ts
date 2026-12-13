@@ -8845,7 +8845,7 @@ a public one only pays one catalog read on its next request. Exits 1 when the pu
     if (outcome.status === "purged") {
       spinner?.succeed(`Purged ${result.key}`);
     } else if (outcome.status === "skipped") {
-      spinner?.info(`Nothing to purge (${outcome.reason}): ${result.key}`);
+      spinner?.info(`Nothing to purge (${outcome.reason})${result.key ? `: ${result.key}` : ""}`);
     } else {
       // A 502 is thrown above; a failed outcome in a 2xx would be a Worker bug, and still a failure.
       spinner?.fail(`The gate purge failed: ${outcome.error}`);

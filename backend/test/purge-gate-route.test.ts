@@ -88,6 +88,7 @@ function env(over: Partial<Bindings> = {}): Bindings {
   return {
     DB: realD1(db),
     ENVIRONMENT: "test",
+    DATA_HOSTNAME: "data.nemar.org",
     CLOUDFLARE_CACHE_PURGE_TOKEN: "test-purge-token",
     CLOUDFLARE_ZONE_ID: "zone123",
     ANALYTICS_ERRORS: {

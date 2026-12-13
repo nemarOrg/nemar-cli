@@ -183,6 +183,7 @@ function env(): Bindings {
     DB: realD1(db),
     ENVIRONMENT: "test",
     DATA_BASE_URL: ORIGIN,
+    DATA_HOSTNAME: "data.nemar.org",
     S3_ENDPOINT_URL: s3.url,
     S3_BUCKET: "nemar",
     AWS_REGION: "us-east-2",
