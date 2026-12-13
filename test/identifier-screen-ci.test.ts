@@ -17,6 +17,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1929,24 +1930,86 @@ function gitArgvShim(): { dir: string; log: string } {
 /**
  * The argument list of every process on the machine, sampled while `during` runs. Async on
  * purpose: the stand-ins live on this event loop, so a blocking `ps` would stall the run.
+ * A `ps` that fails (a sandbox can refuse it with EPERM) stops the sampling, and its error is
+ * thrown only after `during` has settled, so the run it samples is never abandoned midway.
  */
 async function sampleProcessArgv<T>(during: () => Promise<T>): Promise<{ value: T; argv: string }> {
   let running = true;
+  let failure: { error: unknown } | undefined;
   const samples: string[] = [];
   const poller = (async () => {
     while (running) {
-      const proc = Bun.spawn(["ps", "axww", "-o", "args="], { stdout: "pipe", stderr: "ignore" });
-      samples.push(await new Response(proc.stdout).text());
+      // The current environment, so the PATH that resolves `ps` is the one in force now.
+      const proc = Bun.spawn(["ps", "axww", "-o", "args="], {
+        env: { ...process.env },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      // An empty sample would make "never on any argv" pass without looking.
+      if (code !== 0) throw new Error(`ps exited ${code}: ${err.trim()}`);
+      samples.push(out);
       await Bun.sleep(25);
     }
-  })();
+  })().catch((error: unknown) => {
+    failure = { error };
+  });
+  let value: T;
   try {
-    return { value: await during(), argv: samples.join("\n") };
+    value = await during();
   } finally {
     running = false;
     await poller;
   }
+  if (failure) throw failure.error;
+  return { value, argv: samples.join("\n") };
 }
+
+describe("process sampling", () => {
+  test("a failing ps is reported only after the sampled run has settled", async () => {
+    const dir = tempDir("ps-shim");
+    const calls = join(dir, "calls.log");
+    writeFileSync(
+      join(dir, "ps"),
+      `#!/bin/sh\necho x >> "${calls}"\necho "ps: Operation not permitted" >&2\nexit 1\n`,
+    );
+    chmodSync(join(dir, "ps"), 0o755);
+    const savedPath = process.env.PATH;
+    const gate = Promise.withResolvers<string>();
+    let settled = false;
+    let outcome: unknown;
+    process.env.PATH = `${dir}:${savedPath}`;
+    const sampled = sampleProcessArgv(() => gate.promise)
+      .then(
+        (result) => {
+          outcome = result;
+        },
+        (error: unknown) => {
+          outcome = error;
+        },
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      for (let i = 0; i < 400 && !existsSync(calls); i++) await Bun.sleep(10);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    expect(existsSync(calls)).toBe(true);
+    // The failed ps has had time to surface, yet the sampler waits for the run it samples.
+    await Bun.sleep(100);
+    expect(settled).toBe(false);
+    gate.resolve("done");
+    await sampled;
+    expect(outcome).toBeInstanceOf(Error);
+    expect(String(outcome)).toContain("ps exited 1: ps: Operation not permitted");
+  });
+});
 
 class GitHttpServer {
   authenticated = 0;
