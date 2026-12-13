@@ -93,11 +93,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
 | P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  |  | todo |  |  |  |  | 4h | card |
 | P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
-| GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1 |  |  |  | 1d | seam review + full CI; owner approves merge |
+| GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1 |  |  |  | 1d | seam review + full CI; owner approves merge |
 | REL | Release PR dev to main (0.10.75) |  | lead |  |  | todo | GATE |  |  |  | 2d | release review; owner merges |
 | POST | Close milestone issues; carry-overs #2776 #2869 PEV |  | lead |  |  | todo | REL |  |  |  | 7d |  |
 | O1 | Set nemarDatasets Actions budget (stopgap), rerun the 5 blocked validations of #3073 |  | lead |  |  | done |  |  |  |  |  | budget raised by owner 2026-12-12; 5 dispatches rerun, central validations running |
-| O2 | After release + CENTRAL_CHECK_DISPATCH on: approve shim-removal sweep (dry run first) |  | lead |  |  | owner |  |  |  |  |  | owner |
+| O2 | Approve D3 sweep after the App delivery log shows a production push and a PR answered central_checks.sent |  | lead |  |  | owner |  |  |  |  |  | owner |
 | O3 | #1379 owner-signed Hallu self-deploy once on the node |  | lead |  |  | owner |  |  |  |  |  | owner |
 | O4 | #1122 remaining Hallu cutover follow-ons |  | lead |  |  | owner |  |  |  |  |  | owner |
 | O5 | #1545 confirm biosigio on host, requeue nm000110, run collapsed-store sweep |  | lead |  |  | owner |  |  |  |  |  | owner |
@@ -108,6 +108,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | todo | A1 |  |  |  | 1d | retarget to epic, review, merge |
 | K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | todo | K2 |  |  |  | 1d | retarget, review, request format fix, merge |
 | X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | todo |  |  |  |  | 1d | lead writes; owner decides later |
+| D3 | [#3073 shim sweep: shims only, one commit per repo](cards/D3.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 
 ## Questions
 
@@ -117,6 +118,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q2 | - | Upstream re-pull of a mirror whose upstream is still not BIDS-compliant: is it the import (exempt) or a later change (must pass BIDS)? | Exempt, like the import (Recommended) / Must pass BIDS | none | 2026-12-16T17:00 | answered | Exempt, like the import; App bypass carries the re-pull merge (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
 | Q3 | - | #3071: a refused FIF file in a mirror: per-key admin attestation, or leave it out of the mirror and record the gap? | Leave out, record the gap (Recommended) / Per-key attestation | none | 2026-12-16T17:00 | answered | Publish with an attestation that it is not checked or scrubbed; need to check almost every file (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
 | Q4 | - | Post the drafted replies on contributor PRs #3074-#3096? | Post them (Recommended) / Show me first / Do not post | none | 2026-12-14T17:00 | answered | Post them; EEGDash PRs #3083-#3086 get a hold note pending X1 (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
+| Q5 | - | With CENTRAL_CHECK_DISPATCH on, the publication BIDS gate reads the validator verdict (today: only that the dispatch ran). Depositor datasets with BIDS errors stay blocked. Accept? | Accept the stricter gate (Recommended) / Keep today's effect / Own switch | none | 2026-12-16T17:00 | open |  |
+| Q6 | - | At the shim sweep, also disable Actions in each dataset repo? | Disable Actions (Recommended) / Remove only the shims | none | 2026-12-16T17:00 | open |  |
 
 ## Proposals
 
