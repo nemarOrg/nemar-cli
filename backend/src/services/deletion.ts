@@ -164,12 +164,10 @@ export async function deleteDatasetCascade(
   // remove the dataset from the upstream nemar.org catalog.
   // ownerRow is null when the dataset doesn't exist: optional-chaining lets it
   // fall through to the cascade, which no-ops correctly on a missing row.
-  // Visibility is read here too: a row that was public may have a cached public gate answer, which
-  // is purged once the row is gone (ADR 0173).
   const ownerRow = await db
-    .prepare("SELECT owner_user_id, visibility FROM datasets WHERE dataset_id = ?")
+    .prepare("SELECT owner_user_id FROM datasets WHERE dataset_id = ?")
     .bind(datasetId)
-    .first<{ owner_user_id: number; visibility: string }>();
+    .first<{ owner_user_id: number }>();
   if (ownerRow?.owner_user_id === SYSTEM_USER_ID) {
     throw new Error(
       `Refusing to delete system catalog dataset "${datasetId}" (owner=nemar-system); it is managed by the nemar.org catalog sync.`,
@@ -274,6 +272,9 @@ export async function deleteDatasetCascade(
 
   // Step 3: Delete D1 records (batched for atomicity)
   let publishedDerivativesHeld = 0;
+  // The visibility of the row the batch's DELETE removed, or null when it removed none: the purge in
+  // step 3b is decided from this, not from the read above, which a write between the two can outdate.
+  let removedVisibility: string | null = null;
   try {
     // The count of kept derivatives is read from the batch by the statement that asked for it, never by a
     // position that the next statement added to the batch would move.
@@ -281,6 +282,9 @@ export async function deleteDatasetCascade(
       .prepare(
         "SELECT COUNT(*) AS n FROM compute_derivatives WHERE dataset_id = ? AND retention = 'published'",
       )
+      .bind(datasetId);
+    const removedRow = db
+      .prepare("DELETE FROM datasets WHERE dataset_id = ? RETURNING visibility")
       .bind(datasetId);
     const statements = [
       db.prepare("DELETE FROM dataset_versions WHERE dataset_id = ?").bind(datasetId),
@@ -348,13 +352,19 @@ export async function deleteDatasetCascade(
         )
         .bind(datasetId),
       heldDerivatives,
-      db.prepare("DELETE FROM datasets WHERE dataset_id = ?").bind(datasetId),
+      removedRow,
     ];
     const batchResults = await db.batch(statements);
 
     steps.d1.versionsDeleted = batchResults[0].meta.changes ?? 0;
     steps.d1.pubRequestsDeleted = batchResults[1].meta.changes ?? 0;
     steps.d1.s3PermsDeleted = batchResults[3].meta.changes ?? 0;
+    removedVisibility =
+      (
+        batchResults[statements.indexOf(removedRow)]?.results?.[0] as
+          | { visibility?: string }
+          | undefined
+      )?.visibility ?? null;
     publishedDerivativesHeld = Number(
       (
         batchResults[statements.indexOf(heldDerivatives)]?.results?.[0] as
@@ -370,12 +380,13 @@ export async function deleteDatasetCascade(
 
   // Step 3b: the row is gone, so drop the data plane's cached public answer for it (ADR 0173). A
   // failed purge is retried and recorded inside, and the deletion is not reported as complete.
-  // Skipped only for a row this call read and saw was not public: a row that was ALREADY absent
-  // may be a retry of a deletion whose purge failed (an import rollback, review of #3035), so it
-  // is purged again rather than reported clean.
+  // Skipped only when the batch's DELETE removed a row that was not public, as the row stood when it
+  // was removed (RETURNING), so a row made public after the read above is still purged. A row that
+  // was ALREADY absent may be a retry of a deletion whose purge failed (an import rollback, review
+  // of #3035), so it is purged again rather than reported clean.
   if (steps.d1.success) {
     steps.gatePurge =
-      ownerRow && ownerRow.visibility !== "public"
+      removedVisibility !== null && removedVisibility !== "public"
         ? { status: "skipped", reason: "not-public" }
         : await purgePublicGate(env, datasetId, "delete", { defer: options.defer });
     const purgeError = gatePurgeError(steps.gatePurge);

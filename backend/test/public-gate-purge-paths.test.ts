@@ -53,6 +53,8 @@ let s3: ReturnType<typeof Bun.serve>;
 let s3Reachable = false;
 const purgeBodies: Array<{ files?: string[] }> = [];
 let purgeStatus = 200;
+/** Run when the GitHub stand-in takes a repository delete: a write that lands mid-deletion. */
+let onRepoDelete: (() => void) | null = null;
 /** False: the stand-in accepts a purge (200, success) and leaves the cache as it was. */
 let purgeApplies = true;
 const realFetch = globalThis.fetch;
@@ -65,6 +67,7 @@ beforeAll(() => {
     fetch(req) {
       const path = new URL(req.url).pathname;
       if (req.method === "DELETE" && /^\/repos\/nemarDatasets\/[^/]+$/.test(path)) {
+        onRepoDelete?.();
         return new Response(null, { status: 204 });
       }
       if (req.method === "POST" && path === "/orgs/nemarDatasets/repos") {
@@ -156,6 +159,7 @@ beforeEach(async () => {
   purgeBodies.length = 0;
   purgeStatus = 200;
   purgeApplies = true;
+  onRepoDelete = null;
   refused.length = 0;
   s3Reachable = false;
 });
@@ -244,7 +248,22 @@ describe("the cascade delete purges the gate", () => {
     expect(cache.store.has(key)).toBe(false);
   });
 
-  test("a row read as private is not purged", async () => {
+  test("a row made public after the read is purged: the decision is the deleted row's (MUTATION: decide from the read)", async () => {
+    // The cascade reads the row (private), then deletes the repository; the dataset is made public
+    // in between, and a data-plane request stores its public answer, before the D1 batch runs.
+    const key = await warm(PRIVATE_ID);
+    onRepoDelete = () => {
+      db.run("UPDATE datasets SET visibility = 'public' WHERE dataset_id = ?", [PRIVATE_ID]);
+    };
+    const result = await deleteDatasetCascade(realD1(db), env(), PRIVATE_ID, { skipS3: true });
+    expect(result.steps.d1.success).toBe(true);
+    expect(result.steps.gatePurge).toEqual({ status: "purged", attempts: 1 });
+    expect(result.deleted).toBe(true);
+    expect(gatePurges()).toEqual([{ files: [key] }]);
+    expect(cache.store.has(key)).toBe(false);
+  });
+
+  test("a row deleted while private is not purged", async () => {
     const result = await deleteDatasetCascade(realD1(db), env(), PRIVATE_ID, { skipS3: true });
     expect(result.steps.gatePurge).toEqual({ status: "skipped", reason: "not-public" });
     expect(result.deleted).toBe(true);
