@@ -1053,9 +1053,10 @@ async function streamGitTrackedFile(args: {
   // NOT immutable, and not a year. The content at this URL is immutable --
   // it is version-pinned and content-addressed -- but the AUTHORIZATION is
   // not: `applyDatasetVisibility` can take a dataset private, and it purges
-  // only the dataset's gate key (ADR 0173), never its file URLs (per-URL
-  // purge caps at 30 URLs and prefix purge is Enterprise-only,
-  // services/cloudflare.ts). A year-long `immutable` would
+  // only the dataset's gate key (ADR 0173), never its file URLs (a purge by
+  // URL names every URL, up to 100 per request on the Free plan and sent 30
+  // at a time by services/cloudflare.ts, and prefix purge is
+  // Enterprise-only). A year-long `immutable` would
   // leave every shared cache serving a withdrawn dataset's participants and
   // sidecars to other readers, with no recovery and no revalidation. The
   // redirect this replaces bounded that at 300s; so does this.
