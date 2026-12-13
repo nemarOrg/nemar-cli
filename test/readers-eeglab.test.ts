@@ -690,6 +690,41 @@ describe("subject-specific EEGLAB labels", () => {
     expect((await screen(taskLabels)).findings).toEqual([]);
   });
 
+  test.each([
+    ["processing words", ["eeg_filtered", "eeg_epochs", "eeg_cleaned", "eeg_icaclean"]],
+    ["rest conditions", ["rest_eyesopen", "rest_eyesclosed", "rest_baseline", "rest_postnap"]],
+    ["task names", ["task_oddball", "task_nback", "task_flanker", "task_stroop"]],
+  ])("does not join a processing prefix to the next word (%s)", async (_form, varied) => {
+    const sets = varied.map((label, i) => labelledSet(label, subject(i)));
+    expect((await screen(sets)).findings).toEqual([]);
+  });
+
+  test("joins two name runs across subjects", async () => {
+    const names = ["anna_kowalski", "brim_hollowen", "zent-rovaskel", "tarv_elquist"];
+    const sets = names.map((label, i) =>
+      labelledSet(label, subject(i), { comments: "", history: "" }),
+    );
+    const joined = names.map((name) => name.replace(/[_-]/u, ""));
+    await expectSetnames((await screen(sets)).findings, joined);
+  });
+
+  test.each([
+    ["underscore", (token: string, i: number) => `s0${i + 1}_${token}`],
+    ["hyphen", (token: string, i: number) => `sub0${i + 1}-${token}`],
+  ] as const)("skips a subject code joined with %s", async (_form, format) => {
+    const sets = tokens.map((token, i) =>
+      labelledSet(format(token, i), subject(i), { comments: "", history: "" }),
+    );
+    await expectSetnames((await screen(sets)).findings, tokens);
+  });
+
+  test("ignores a subject code followed only by processing words", async () => {
+    for (const label of ["subj01_preproc", "sub-01_task-rest_eeg"]) {
+      const sets = tokens.map((_, i) => labelledSet(label.replace("01", `0${i + 1}`), subject(i)));
+      expect((await screen(sets)).findings).toEqual([]);
+    }
+  });
+
   test("requires three BIDS subjects and drops candidates without a subject", async () => {
     const two = tokens.slice(0, 2).map((token, i) => labelledSet(token, subject(i)));
     const noSubject = labelledSet(tokens[2] as string, "derivatives");

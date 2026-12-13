@@ -58,6 +58,7 @@ import {
   textOf,
   walkMatForReader,
 } from "./mat-generic";
+import { BIDS_ENTITY_KEYS } from "./mef3";
 import { readSubjectId } from "./snirf";
 import { pairByName, splitPath, stem } from "./text-header";
 
@@ -145,6 +146,12 @@ const ENGLISH_CALENDAR_WORDS: ReadonlySet<string> = new Set([
   "sat",
   "sun",
 ]);
+
+// Short words that open a processing label (`rest_eyesopen`, `task_oddball`, `eeg_filtered`).
+// A letter run that is one of these, a BIDS entity key or an EEGLAB word is no half of a
+// name, so the two runs are not joined. Keep this list small: each word here is one a
+// participant's name can no longer start with.
+const LABEL_PREFIXES: ReadonlySet<string> = new Set(["eeg", "meg", "ieeg", "rest", "task"]);
 
 /** Candidate status stays in memory alongside the digest, outside the serialized finding. */
 export const eeglabLabelCandidates = new WeakSet<Finding>();
@@ -274,16 +281,30 @@ function* historyLabels(line: string): Iterable<string> {
   }
 }
 
+/** The leading letter run, joined with a second one (`anna_kowalski`) when both may be name parts. */
+function joinedRuns(text: string, entities: ReadonlySet<string>): string | undefined {
+  const runs = /^(\p{L}+)(?:[_-](\p{L}+))?/u.exec(text);
+  if (!runs) return undefined;
+  const first = runs[1] as string;
+  const second = runs[2];
+  const nameRun = (run: string) =>
+    !EEGLAB_LABEL_WORDS.has(run) &&
+    !BIDS_ENTITY_KEYS.has(run) &&
+    !LABEL_PREFIXES.has(run) &&
+    !entities.has(run);
+  return second !== undefined && nameRun(first) && nameRun(second) ? first + second : first;
+}
+
 function labelCandidate(
   label: string,
   field: "setname" | "comments" | "history",
   entities: ReadonlySet<string>,
 ): Finding | null {
   const text = label.trim().toLowerCase();
-  const code = /^(?:\p{L}+[-_]?)?\p{N}+\p{L}*\s+/u.exec(text);
+  const code = /^(?:\p{L}+[-_]?)?\p{N}+\p{L}*[\s_-]+/u.exec(text);
   const token = code
     ? /\p{L}{5,}/u.exec(text.slice(code[0].length))?.[0]
-    : /^\p{L}+(?:[_-]\p{L}+)?/u.exec(text)?.[0].replace(/[_-]/u, "");
+    : joinedRuns(text, entities);
   if (
     !token ||
     !/^\p{Ll}{5,}$/u.test(token) ||
