@@ -39,6 +39,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:04-08:00 | Lead: production sandbox band xx000001-xx089999 is treated like nm under central dispatch (dispatch + Actions off); only dev-owned repos skipped; D3 sweep follows the same rule | lead |  |
 | 2026-12-12T20:05-08:00 | Lead: in a public prepare run, Prepare prints no raw upstream/tool text; one redaction helper emits class words and counts; detail only under --local; last_error gets class words only | lead |  |
 | 2026-12-12T20:07-08:00 | Lead: F2 accepted on the timeout cause; the Miniflare migration-replay assertion is a separate flake filed for 0.10.76 | lead |  |
+| 2026-12-12T20:22-08:00 | Lead: nm099999 keeps its shim exemption under central mode (standing E2E fixture); a cancelled or timed_out central check is redispatched by the sweep with the per-request backoff | lead |  |
 
 ## Log
 
@@ -82,3 +83,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:05-08:00 | H2 #3126 merged |
 | 2026-12-12T20:07-08:00 | F1 #3124 merged; F2 soak result recorded, review running |
 | 2026-12-12T20:13-08:00 | F4 gate blocked by host load; S1 #3129 delivered, review running; budget 79/80, last slot reserved for D1 r2 |
+| 2026-12-12T20:15-08:00 | S1 review: fix queued for budget reset; P5 tallies complete, merging |
+| 2026-12-12T20:19-08:00 | F2 #3119 merged (soak 20/20) |

@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 80 | 79 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 80 | 80 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -62,7 +62,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  | claude-opus | active | H1 | 3127 | r1 code+errors: 4 imp + 4 sugg accepted; tests+comments lens folded into r2 | 2026-12-12T19:42 | 2d | r1 fix round on Claude (Opus high); r2 full panel after |
+| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  | claude-opus | review | H1 | 3127 | r1 code+errors: 4 imp + 4 sugg + xx ruling fixed (0662022); r2 delta + tests/comments running | 2026-12-12T19:42 | 2d | r2; then small fix (redispatch cancelled/timed_out) after budget reset |
 | D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 | H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  |  | done |  | 3035 | r1 12 fixed + 12b; r2 delta converged, 2 sugg fixed | 2026-12-12T18:25 | 1d | merged; staging purge check is a REL gate (lead) |
 | H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | done | H1 | 3126 | r1 code+errors+tests: converged, 3 sugg fixed (bc8b989) | 2026-12-12T19:46 | 3h | merged |
@@ -76,11 +76,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | done |  | 3109 | r1 code+errors+tests+comments: 1 imp+4 sugg fixed, 1 rejected; r2 delta converged, 2 sugg being fixed | 2026-12-12T18:20 | 5h | merged |
 | M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | done |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | merged df10f05 |
 | M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | done | M6 | 3121 | r1 4 lenses converged; 2 sugg fixed (02384b3) | 2026-12-12T22:40 | 3h | merged |
-| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  | claude-worker | review | M3 | 3129 |  | 2026-12-12T20:01 | 5h | review r1 running |
+| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | active | M3 | 3129 | r1 code+tests: 1 imp + 2 sugg accepted | 2026-12-12T20:01 | 5h | fix round (S1-r2.txt) queued for the budget reset at midnight |
 | S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | done |  | 3115 | r1 code+tests: converged, 1 note filed #3123 | 2026-12-12T20:20 | 1h | merged |
 | S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  |  | done |  | 3117 | r1 2 imp+1 sugg fixed; r2 delta converged | 2026-12-12T20:50 | 4h | merged |
 | F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  |  | done | M3 | 3124 | r1 code+tests: 2 imp + 1 sugg fixed (abac24f) | 2026-12-12T23:45 | 4h | merged |
-| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  | claude-worker | active |  | 3119 | r1 code+tests: 1 imp accepted (prefills out of bodies) | 2026-12-12T21:00 | 3h | r1 fix + unloaded 20-run soak; #3128 failures recorded, not blocking |
+| F2 | [#3019 publication-review D1 timeout flake](cards/F2.md) |  | implement |  |  | done |  | 3119 | r1 code+tests: 1 imp fixed (98217ae); soak 20/20 at load up to 552 | 2026-12-12T21:00 | 3h | merged |
 | F3 | [#3032 scrub verify budget flake](cards/F3.md) |  | implement |  |  | done |  | 3118 | r1 code+tests: 2 imp + 1 sugg fixed (8450ac2); shard check on #3099 | 2026-12-12T21:00 | 6h | merged |
 | F4 | [#3066 derivative-relocate lease flake](cards/F4.md) |  | implement |  |  | blocked |  | 3122 |  | 2026-12-12T21:35 | 3h | gate failed again at load ~430 from other agents (no synthetic); rerun when host is quiet (tomorrow AM) |
 | C1 | [#2775 observer settle pass under 1,000 D1](cards/C1.md) |  | hard |  |  | done |  | 3120 | r1 code+errors+tests: 1 imp + 1 sugg fixed (09bee06), no r2 (small) | 2026-12-12T21:40 | 1d | merged |
