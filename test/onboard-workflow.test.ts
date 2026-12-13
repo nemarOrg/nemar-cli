@@ -16,6 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
+import { PREPARE_STOPPED_WORDS } from "../src/lib/import-openneuro";
+import { IMPORT_SCRUB_REFUSALS } from "../src/lib/import-scrub";
 
 const wf = parse(
   readFileSync(
@@ -227,6 +229,24 @@ describe("onboard-openneuro prepare inputs", () => {
 
   test("Prepare import can authenticate its scrub attestation", () => {
     expect(prepareStep.env?.NEMAR_WEBHOOK_TOKEN).toBe("${{ secrets.NEMAR_WEBHOOK_TOKEN }}");
+  });
+
+  test("the Prepare reporter accepts exactly the closed CLI failure words and its runner classes", () => {
+    const reporter = doc.jobs.prepare.steps.find((s) => s.name === "Report prepare failure")?.run;
+    expect(reporter).toBeDefined();
+    const classCase = /case "\$class" in\n([\s\S]*?)\n\s*esac/.exec(reporter ?? "")?.[1] ?? "";
+    const fixed = [...classCase.matchAll(/^\s*([a-z|\-]+)\) msg="\$class" ;;/gm)].flatMap(
+      ([, words]) => words.split("|"),
+    );
+    expect(fixed.sort()).toEqual(
+      [
+        ...PREPARE_STOPPED_WORDS,
+        "prepare-cli-help-unavailable",
+        "prepare-disk-insufficient",
+      ].sort(),
+    );
+    const reasonCase = /case "\$reason" in\n\s*([a-z|\-]+)\)/.exec(classCase)?.[1] ?? "";
+    expect(reasonCase.split("|").sort()).toEqual([...IMPORT_SCRUB_REFUSALS].sort());
   });
 
   test("only a manual workflow input can raise the scrub bound", () => {

@@ -21,6 +21,7 @@
 
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -55,6 +56,7 @@ let graphql: ReturnType<typeof Bun.serve>;
 let restoreGitIdentity: () => void;
 const handle = makeRepullFullApp();
 let scrubCallback: ((req: Request) => Promise<Response>) | undefined;
+let versionLookupUnavailable = false;
 
 /** The dataset's release state as the version list reads it: one version row, or none. */
 function setReleased(released: boolean): void {
@@ -96,10 +98,17 @@ beforeAll(async () => {
   } as Bindings;
   backend = Bun.serve({
     port: 0,
-    fetch: (req) =>
-      new URL(req.url).pathname === "/webhooks/import-state" && scrubCallback
-        ? scrubCallback(req)
-        : handle(req, env),
+    fetch: (req) => {
+      const path = new URL(req.url).pathname;
+      if (path === `/datasets/${NEMAR_ID}/versions` && versionLookupUnavailable) {
+        return Response.json(
+          { error: "release lookup timed out: private/recording.fif" },
+          { status: 503 },
+        );
+      }
+      if (path === "/webhooks/import-state" && scrubCallback) return scrubCallback(req);
+      return handle(req, env);
+    },
   });
   graphql = Bun.serve({
     port: 0,
@@ -318,6 +327,20 @@ describe("prepareImport at a tag against a dataset that already exists", () => {
     expect(sourceSnapshotOf(desc, DS).source_version).toBe("1.0.0");
   }, 120_000);
 
+  test("the same-version reset refuses with a fixed class when release state is unavailable", async () => {
+    const { root, bare, tip } = await world(RECORDED_1_0_0);
+    versionLookupUnavailable = true;
+    try {
+      const result = await prepare(root, "1.0.0");
+      expect(result.code, result.log).toBe(1);
+      expect(result.lastFailure).toBe("release-state-unavailable");
+      expect(result.log).not.toContain("private/recording.fif");
+      expect(await git(bare, "rev-parse", "main")).toBe(tip);
+    } finally {
+      versionLookupUnavailable = false;
+    }
+  }, 60_000);
+
   test("origin records no tag: the hard reset records none either, and says the guard is inert", async () => {
     setReleased(true);
     const { root, bare } = await world(undefined);
@@ -533,6 +556,9 @@ describe("prepareImport's data path and OpenNeuro's s3-PUBLIC (#2675)", () => {
       const upstream = join(root, "openneuro", `${DS}.git`);
       const s3 = startS3Standin({ region: "us-east-2" });
       const bytes = Buffer.alloc(4096);
+      const heldBytes = Buffer.from(bytes);
+      heldBytes[heldBytes.length - 1] = 1;
+      const heldKey = `SHA256E-s${heldBytes.length}--${createHash("sha256").update(heldBytes).digest("hex")}.fif`;
       const upstreamFiles = Bun.serve({
         port: 0,
         fetch: (req) => {
@@ -545,8 +571,11 @@ describe("prepareImport's data path and OpenNeuro's s3-PUBLIC (#2675)", () => {
         },
       });
       try {
+        const readme = local ? "Readme.md" : "readme";
+        await git(upstream, "mv", "README", "README-temp");
+        await git(upstream, "mv", "README-temp", readme);
         mkdirSync(join(upstream, "sub-01/meg"), { recursive: true });
-        writeFileSync(join(upstream, HELD_FIF), bytes);
+        writeFileSync(join(upstream, HELD_FIF), heldBytes);
         writeFileSync(join(upstream, ANNEXED_FIF), bytes);
         await git(upstream, "-c", "annex.largefiles=nothing", "add", HELD_FIF);
         await git(upstream, "annex", "add", ANNEXED_FIF);
@@ -593,28 +622,34 @@ describe("prepareImport's data path and OpenNeuro's s3-PUBLIC (#2675)", () => {
               status: "preparing",
               scrub_unchecked: [
                 { path: ANNEXED_FIF, key, word: "fif-corrupt" },
-                { path: HELD_FIF, key: null, word: "fif-corrupt" },
+                { path: HELD_FIF, key: heldKey, word: "fif-corrupt" },
               ],
               scrub_unchecked_total: 2,
             },
           });
         }
         expect(result.err).toContain("unannexed-data x1");
-        for (const privateValue of [ANNEXED_FIF, HELD_FIF, key, rawError]) {
+        for (const privateValue of [ANNEXED_FIF, HELD_FIF, key, heldKey, rawError]) {
           expect(result.out).not.toContain(privateValue);
           if (!local) expect(result.err).not.toContain(privateValue);
         }
         if (local) {
           expect(result.err).toContain(`${HELD_FIF} (${bytes.length} bytes)`);
           expect(result.err).toContain(`${ANNEXED_FIF}  ${key}  fif-corrupt`);
-          expect(result.err).toContain(`${HELD_FIF}  -  fif-corrupt`);
+          expect(result.err).toContain(`${HELD_FIF}  ${heldKey}  fif-corrupt`);
         }
         if (response === "recorded") {
           expect(result.log).toContain(
             `2 recording(s) were imported unchecked; administrators: nemar admin import status ${NEMAR_ID}`,
           );
-          expect(await git(bare, "show", "main:README.md")).toContain(
+          const publishedReadme = await git(bare, "show", "main:README.md");
+          expect(publishedReadme).toStartWith("README at 1.0.0");
+          expect(publishedReadme).toContain(
             "2 FIF recordings are published as OpenNeuro holds them",
+          );
+          expect(await git(bare, "show", `main:${HELD_FIF}`)).toContain(heldKey);
+          expect(s3.current("nemar", `${NEMAR_ID}/objects/${heldKey}`)?.data).toEqual(
+            new Uint8Array(heldBytes),
           );
         } else {
           expect(result.lastFailure).toContain("scrub-unrecorded");

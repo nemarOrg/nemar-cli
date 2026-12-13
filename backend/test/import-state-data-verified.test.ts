@@ -145,7 +145,9 @@ test("the unchecked attestation is private, moves no status and clears on re-dis
     }
 
     await db
-      .prepare("UPDATE import_jobs SET status = 'failed' WHERE dataset_id = 'on000123'")
+      .prepare(
+        "UPDATE import_jobs SET status = 'failed', attempt_started_at = NULL WHERE dataset_id = 'on000123'",
+      )
       .run();
     expect((await post()).status).toBe(409);
     expect((await request("/admin/imports/on000123/retry", "POST")).status).toBe(200);

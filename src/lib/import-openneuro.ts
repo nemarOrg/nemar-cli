@@ -41,6 +41,7 @@ import {
 } from "../../shared/openneuro-tag.js";
 import { isOwnSourceEntry, sourceSnapshotOf } from "../../shared/source-snapshot.js";
 import { decideReadme, readmeProvenanceStub } from "../../shared/standard-edits/readme.js";
+import { COPY_OBJECT_REFUSED } from "../../shared/upstream-refusal.js";
 import { addCi, importDataset, reindexDataset } from "./api/admin.js";
 import { getApiUrl } from "./api/client.js";
 import { getDataset, getUserCiStatus, hasReleasedVersion } from "./api/datasets.js";
@@ -1428,10 +1429,36 @@ function prepareDiagnostic(
   process.stderr.write(`${options.failure ? "✖ prepare-failure: " : ""}${word}${count}\n`);
 }
 
-/** Fixed classes for failures that originate in Prepare's tools. */
+/** Fixed classes that Prepare can send to the workflow reporter. */
+export const PREPARE_STOPPED_WORDS = [
+  "annex-sources-missing",
+  "annex-uuid-unavailable",
+  "dataset-create-failed",
+  "git-annex-failed",
+  "git-annex-push-failed",
+  "git-auth-invalid",
+  "git-branch-protection",
+  "git-branch-rename-failed",
+  "git-clone-failed",
+  "git-divergence",
+  "git-push-failed",
+  "git-remote-failed",
+  "github-rate-limit",
+  "metadata-commit-failed",
+  "metadata-normalize-failed",
+  "metadata-seed-failed",
+  "metadata-stage-failed",
+  "prepare-failed",
+  "prepare-timeout",
+  "reimport-base-failed",
+  "release-state-unavailable",
+  "unannexed-data-scan-failed",
+] as const;
+type PrepareStoppedWord = (typeof PREPARE_STOPPED_WORDS)[number];
+
 class PrepareStopped extends Error {
   constructor(
-    readonly word: string,
+    readonly word: PrepareStoppedWord,
     readonly detail?: unknown,
   ) {
     super(word);
@@ -1445,6 +1472,9 @@ function prepareFailureWord(error: unknown): string {
       : `${IMPORT_SCRUB_MARKER} refused: ${error.code}`;
   }
   if (error instanceof ImportRefused) return error.marker;
+  if (error instanceof PrepareStopped && error.word === "release-state-unavailable") {
+    return error.word;
+  }
   const detail = error instanceof PrepareStopped ? error.detail : error;
   const message = detail instanceof Error ? detail.message : String(detail);
   if (/^\[openneuro-upstream-inaccessible\]/.test(message)) return OPENNEURO_UPSTREAM_MARKER;
@@ -1945,7 +1975,18 @@ async function prepareImportSteps(
   // After step 4c: a re-import's `reset --hard origin/main` would otherwise throw
   // the rewrite away. Before step 6: its pathspec-less commit would otherwise
   // absorb these changes into the metadata commit.
+  // The tree reset onto origin/main can still be part of its first import. Require a successful
+  // release-state lookup before allowing the unchecked FIF attestation on that tree.
+  let retryingFirstImport = false;
+  if (isReimportOntoExistingMain) {
+    try {
+      retryingFirstImport = !(await hasReleasedVersion(nemarId));
+    } catch (err) {
+      throw new PrepareStopped("release-state-unavailable", err);
+    }
+  }
   let privacy: ImportPrivacyRecord | undefined;
+  let attestationReadmeToRename: string | undefined;
   const policySpinner = ora("Applying the identifier scrub and NEMAR annex policy...").start();
   try {
     // The step 5 gate fires on exactly this condition and exits if the remote
@@ -1969,7 +2010,7 @@ async function prepareImportSteps(
       unannexedData,
       // Set by step 4c only when it really reset onto origin/main.
       reimport: isReimportOntoExistingMain,
-      retryingFirstImport: isReimportOntoExistingMain && !(await hasReleasedVersion(nemarId)),
+      retryingFirstImport,
       openNeuroDoi,
       nemarLocationLog,
       skipData: options.skipData ?? false,
@@ -1983,6 +2024,7 @@ async function prepareImportSteps(
     }
     items = cut.items;
     privacy = prepared.privacy;
+    attestationReadmeToRename = scrub.attestationReadmeToRename;
 
     // Counts and fixed words only: this log is public, and a path can be the identifier.
     const c = scrub.counts;
@@ -2066,13 +2108,21 @@ async function prepareImportSteps(
     throw new PrepareStopped("git-annex-failed", err);
   }
 
-  // Step 6: Seed .nemar/metadata.json and normalize the README extension so
-  // GitHub renders it (#642). Content is never modified.
+  // Step 6: Seed .nemar/metadata.json and normalize the README extension for GitHub. The scrub
+  // already committed any FIF attestation to the README that publication will use.
   const metaSpinner = ora("Seeding metadata...").start();
   let readmeOutcome: ReadmeOutcome;
   let recordedEntry: Awaited<ReturnType<typeof appendSourceDatasetEntry>> | null = null;
   try {
     seedMetadata(datasetPath, nemarId, openneuroId, bidsDesc, openNeuroDoi);
+    if (attestationReadmeToRename !== undefined) {
+      // A case-only git mv stages both spellings for this pathspec-less commit, including on
+      // filesystems where a pathspec commit cannot distinguish those spellings on disk.
+      const result = await runCommand(["git", "mv", "--", attestationReadmeToRename, "README.md"], {
+        cwd: datasetPath,
+      });
+      if (result.exitCode !== 0) throw new Error(result.stderr.trim());
+    }
     readmeOutcome = ensureReadmeMd(datasetPath, openneuroId, openNeuroDoi);
     // The upstream snapshot this tree is, recorded where the guard and the version-DOI mint read
     // it (ADR 0111 decision 10). Only when the tree IS the pinned tag's: a first import or a
@@ -2175,10 +2225,9 @@ async function prepareImportSteps(
  * reporter forwards it, the Worker classifies `upstream_inaccessible` and quarantines (retryable)
  * instead of rolling back, and the phrase keeps the job out of the fast first retry. One failure
  * of any other kind (a destination `AccessDenied`, a 5xx, a size mismatch) is ours or transient,
- * so the shard gets the plain line, with the count of refused objects as information only and
- * {@link MIXED_SHARD_PHRASE} in the summary, ahead of the per-object lines: only the first five
- * failed objects are printed and the reporter cuts at 600 characters, so the Worker's text rule
- * could otherwise see nothing but refused objects.
+ * so the shard gets the plain line with {@link MIXED_SHARD_PHRASE} and a count of refusals.
+ * The diagnostics carry the fixed refusal class for an all-refused shard. Per-object errors
+ * can contain private paths or keys and are shown only on local stderr.
  */
 export function formatCopyFailureMessage(
   tag: string,
@@ -2261,7 +2310,10 @@ export async function copyShard(
     const detail = options.local
       ? result.failed.map(({ key, error }) => `${key}: ${error}`).join("\n")
       : undefined;
-    prepareDiagnostic(options.local, "copy-object-failed", detail, { count: result.failed.length });
+    const word = result.failed.every(({ upstreamDenied }) => upstreamDenied)
+      ? COPY_OBJECT_REFUSED
+      : "copy-object-failed";
+    prepareDiagnostic(options.local, word, detail, { count: result.failed.length });
     console.error(chalk.red("Re-run this shard to resume (already-copied objects are skipped)."));
     process.exit(1);
   }

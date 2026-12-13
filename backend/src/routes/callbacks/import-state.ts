@@ -199,12 +199,13 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
       try {
         const result = await c.env.DB.prepare(
           `UPDATE import_jobs SET scrub_unchecked = ?, scrub_unchecked_total = ?
-           WHERE dataset_id = ? AND source = 'openneuro' AND status = 'preparing'`,
+           WHERE dataset_id = ? AND source = 'openneuro'
+             AND status IN ('preparing', 'failed', 'incomplete') AND attempt_started_at IS NOT NULL`,
         )
           .bind(JSON.stringify(body.scrub_unchecked), body.scrub_unchecked_total, body.dataset_id)
           .run();
         if (result.meta.changes === 0) {
-          return c.json({ error: "No OpenNeuro import is preparing for this dataset" }, 409);
+          return c.json({ error: "No running OpenNeuro import attempt for this dataset" }, 409);
         }
         return c.json({ scrub_unchecked_recorded: true });
       } catch {

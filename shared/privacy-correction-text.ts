@@ -5,7 +5,7 @@
  * Shared by the two writers: ADR 0085's git plan (`scripts/scrub/plan/build-git-plan.ts`), which
  * corrects every commit of a published dataset, and the importer's prepare step (ADR 0089), which
  * scrubs a tree before its first push. One spelling, so a dataset corrected by either says the same
- * thing. The import attestation adds counts and fixed reason words.
+ * thing. Fixed words, a date, and for the import attestation counts and reason words; never a file name or value.
  */
 
 /**

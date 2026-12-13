@@ -26,7 +26,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MIXED_SHARD_PHRASE, isUpstreamObjectRefusal } from "../../shared/upstream-refusal";
-import { classifyImportFailure } from "../src/services/import-failure-cause";
+import {
+  classifyImportFailure,
+  isDeterministicScrubRefusal,
+} from "../src/services/import-failure-cause";
 import { classifyQuarantineCause, classifyRecovery } from "../src/services/import-recovery";
 import {
   FAST_FIRST_RETRY_QUERY,
@@ -92,13 +95,32 @@ describe("what the workflow captures is what the classifier can read", () => {
       message: "Failed to push: hint: Updates were rejected because the tip has diverging commits",
       cause: "git_divergence",
     },
+    { label: "fixed git auth failure", message: "git-auth-invalid", cause: "auth_invalid" },
+    {
+      label: "fixed branch protection failure",
+      message: "git-branch-protection",
+      cause: "branch_protection",
+    },
+    { label: "fixed git divergence", message: "git-divergence", cause: "git_divergence" },
+    { label: "fixed GitHub rate limit", message: "github-rate-limit", cause: "rate_limit" },
+    { label: "fixed Prepare timeout", message: "prepare-timeout", cause: "timeout" },
   ];
 
   for (const c of REAL_INCIDENT_CASES) {
     test(`${c.label} classifies as ${c.cause}`, () => {
       expect(classifyImportFailure({ stage: "prepare", lastError: c.message }).cause).toBe(c.cause);
+      expect(
+        classifyImportFailure({ stage: "prepare", lastError: `prepare-failure: ${c.message}` })
+          .cause,
+      ).toBe(c.cause);
     });
   }
+
+  test("a failed attestation post is retryable", () => {
+    expect(isDeterministicScrubRefusal("[nemar-identifier-scrub] refused: scrub-unrecorded")).toBe(
+      false,
+    );
+  });
 
   test("the fixed upstream marker the workflow forwards still matches", () => {
     const sent = "[openneuro-upstream-inaccessible]";
@@ -430,6 +452,9 @@ describe("the reporters survive a log with no failure marker", () => {
     expect(msg.startsWith("[openneuro-upstream-inaccessible] [copy 0/1] 1 of 1 files failed")).toBe(
       true,
     );
+    expect(msg).toContain("copy-object-refused x1");
+    expect(msg).not.toContain("SHA256E-s100--a.snirf");
+    expect(msg).not.toContain("sub-01/nirs/a.snirf");
     expect(classifyImportFailure({ stage: "copy", lastError: msg }).cause).toBe(
       "upstream_inaccessible",
     );

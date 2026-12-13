@@ -221,7 +221,7 @@ export function classifyImportFailure(args: {
   stage: string;
   lastError: string | null | undefined;
 }): ClassifiedImportFailure {
-  const message = args.lastError?.trim();
+  const message = args.lastError?.trim().replace(/^prepare-failure:\s*/i, "");
   if (!message) return UNKNOWN;
   for (const rule of RULES) {
     if (rule.match.test(message)) {

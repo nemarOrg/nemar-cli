@@ -21,7 +21,7 @@
  *   (`shared/scrub/fif-patch.ts`, the rule ADR 0085's plan uses for FIF), proven by
  *   `proveFifPatch`, and through the same key replacement; the FIF reader reads upstream by ranged
  *   reads, as far as the screen does. "A mirror's FIF recording the scrub cannot read is imported
- *   unchecked, with an attestation" allows a first import to retain a recording judged
+ *   unchecked, with an attestation" allows a first import, including retries before release, to retain a recording judged
  *   `fif-corrupt` or `fif-person-field-unread` when no identifying tag was found. Other incomplete
  *   reads and identifiers that cannot be replaced in place (`fif-gzip`, `fif-birthday-not-julian`,
  *   `fif-tag-overlap`, `fif-range-covers-tag-header`), a reader fault (`fif-read-failed`), and one
@@ -50,15 +50,16 @@
  * Images and documents are counted and left for the identifier screen, which holds them for a person;
  * nothing here removes a file.
  *
- * **It fails closed.** Anything it cannot read, verify or move refuses with
- * {@link ImportScrubRefused}, before the caller pushes. The caller must record any unchecked FIFs
- * with the server before pushing or staging the copy manifest.
+ * **It fails closed.** A recording it cannot read, verify or move refuses with
+ * {@link ImportScrubRefused} before the caller pushes. A first import can attest the eligible
+ * unread FIFs above and retain their upstream bytes.
  *
  * **It prints nothing, and nothing it writes or throws names a path, a key or a value.** The import
  * runs in `nemarDatasets/.github`, whose Actions logs are public, and a path can be the identifier:
  * refusals, the ledger line and the commit message carry counts and fixed words, and any other error
  * is converted to a refusal that names only its class (`scrub-failed`, `upload-failed`). The result
- * holds keys and paths for the caller's own use; the caller prints only its counts.
+ * holds unchecked paths and keys. The caller posts them to the Worker before pushing or staging
+ * the copy manifest and prints them only under `--local`.
  */
 
 import { createHash } from "node:crypto";
@@ -113,7 +114,11 @@ import {
   planFifPatch,
   proveFifPatch,
 } from "../../shared/scrub/fif-patch.js";
-import { PUBLISH_README_ORDER, readmeProvenanceStub } from "../../shared/standard-edits/readme.js";
+import {
+  PUBLISH_README_ORDER,
+  decideReadme,
+  readmeProvenanceStub,
+} from "../../shared/standard-edits/readme.js";
 import { fileRangeSource, writePatchRanges } from "./file-ranges.js";
 import { chunkAddTargets } from "./git-annex/init.js";
 import { runCommand } from "./git-annex/run-command.js";
@@ -640,11 +645,13 @@ export interface ImportScrubResult {
   counts: ImportScrubCounts;
   /** Private details, one entry per unchecked path, sorted by path. */
   unchecked: ReadonlyArray<ScrubUncheckedRecording>;
+  /** Attested upstream README whose spelling Prepare needs to normalize for publication. */
+  attestationReadmeToRename?: string;
   /** Manifest entries for the scrubbed recordings: new keys, already uploaded (`origin: "local"`). */
   items: ImportManifestItem[];
   /** Upstream keys the scrub replaced. None may reach the copy. */
   replacedKeys: Set<string>;
-  /** Paths handled by the scrub, including unchecked git-held files left in place. */
+  /** Paths the scrub already annexed or staged after patching. */
   handledPaths: Set<string>;
   /**
    * True when content git tracks was changed by a forward fix (a JSON value, a recording git held),
@@ -1610,7 +1617,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   // 4. Annex the patched recordings as SHA256E and upload them, with the location-log proof.
   const items: ImportManifestItem[] = [];
   const replacedKeys = new Set<string>();
-  const handledPaths = new Set(unchecked.filter(({ key }) => key === null).map(({ path }) => path));
+  const handledPaths = new Set<string>();
   const toStage: string[] = [];
   const gitHeldPaths = patchedGitHeld.map((f) => f.path);
   const annexTargets: Array<{ path: string; size: number }> = [
@@ -1814,23 +1821,33 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     }
   }
 
+  let attestationReadmeToRename: string | undefined;
   const uncheckedWords = new Map<string, number>();
   for (const { word } of unchecked) uncheckedWords.set(word, (uncheckedWords.get(word) ?? 0) + 1);
   if (counts.fif_unchecked > 0) {
     const note = uncheckedFifNote(uncheckedWords);
-    // Use the README publication will keep. With only a nonstandard variant, create the canonical
-    // README and leave the upstream file in place.
-    const readme = PUBLISH_README_ORDER.find(
+    // Prefer the README publication already recognizes. For other spellings, annotate the
+    // upstream file and let Prepare's metadata commit carry the rename for publication.
+    let readme: string | undefined = PUBLISH_README_ORDER.find(
       (path) => tracked.includes(path) && isRegularFile(join(datasetPath, path)),
     );
+    if (!readme) {
+      if (tracked.includes("README.md")) {
+        throw new ImportScrubRefused(
+          "scrub-unverified",
+          "the attestation README is not a regular file",
+        );
+      }
+      const decision = decideReadme(
+        tracked.filter((path) => !path.includes("/") && isRegularFile(join(datasetPath, path))),
+      );
+      if (decision.kind !== "created") {
+        readme = decision.kind === "renamed" ? decision.from : decision.path;
+        attestationReadmeToRename = readme;
+      }
+    }
     const path = readme ?? "README.md";
     const absolute = join(datasetPath, path);
-    if (!readme && tracked.includes(path)) {
-      throw new ImportScrubRefused(
-        "scrub-unverified",
-        "the attestation README is not a regular file",
-      );
-    }
     const content = readme
       ? readFileSync(absolute, "utf8")
       : readmeProvenanceStub(`ds${input.nemarId.slice(2)}`, input.openNeuroDoi ?? null);
@@ -1923,6 +1940,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   return {
     counts,
     unchecked,
+    attestationReadmeToRename,
     items,
     replacedKeys,
     handledPaths,
@@ -2002,9 +2020,8 @@ async function restrictToTree(
  * Refuse unless every recording a copy would bring from upstream had its header read by this run:
  * an item of `items` that is not a local upload and whose key `tree` (path -> key, as
  * `listAnnexedKeys` lists it) names at a recording path must be in `headerReadKeys`. The closing
- * check counts a judged key, including a refused or unchecked one, as read for this purpose. The
- * check is shared with {@link prepareImportedTreeForCopy} so an upstream re-pull, which copies by
- * key too, closes its scrub with the same rule.
+ * check counts a judged key, including a refused or unchecked one, as read for this purpose.
+ * Exported so an upstream re-pull, which copies by key too, closes its scrub with the same rule.
  */
 export function assertCopiedRecordingsRead(
   items: readonly ImportManifestItem[],
@@ -2107,8 +2124,12 @@ export async function prepareImportedTreeForCopy(args: {
     throw new ImportScrubRefused("scrub-failed", describeError(err));
   }
   assertCopiedRecordingsRead(manifest.items, tree, scrub.headerReadKeys);
+  const unchecked = scrub.unchecked.map((recording) => ({
+    ...recording,
+    key: recording.key ?? tree.get(recording.path) ?? null,
+  }));
   return {
-    scrub,
+    scrub: { ...scrub, unchecked },
     normalized,
     manifest,
     privacy: { version: 1, historyHoldsOriginals: scrub.historyHoldsOriginals },
