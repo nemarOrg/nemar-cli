@@ -1178,6 +1178,8 @@ def claim_drift_batch(
     One short `BEGIN IMMEDIATE` transaction selects the batch and stamps each
     row's `drift_checked_at` with the claim time, so a reconcile running
     concurrently in another slot orders these rows last and checks others.
+    A crash after the claim leaves those rows at the back of the order until
+    the rest of the eligible set has been checked.
     Returns the claim time and the claimed rows with their prior stamps.
     """
     conn.execute("BEGIN IMMEDIATE")
@@ -1215,6 +1217,7 @@ def drift_requeue_pass(
             "drift_unreachable",
             "drift_repeat",
             "drift_unchecked",
+            "drift_errors",
             "drift_deferred",
         ),
         0,
@@ -1256,7 +1259,10 @@ def drift_requeue_pass(
             # One repository that breaks the classifier must not end the pass or
             # hold the head of the order: it is stamped `unchecked` like any other
             # check without a verdict. The class only; a message can carry paths.
+            # `drift_errors` counts these apart from `drift_unchecked`, so a
+            # classifier bug reads differently from a network outage.
             print(f"drift-check {dataset_id} failed: {type(exc).__name__}", file=sys.stderr)
+            counts["drift_errors"] += 1
             head, drift_class = None, "unchecked"
 
         wants_requeue = drift_class in ("recording_changed", "source_unreachable")

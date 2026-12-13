@@ -3389,7 +3389,7 @@ class DriftRequeueTest(_DriftRepoTestCase):
             refs.write(head.encode() + b" refs/tags/\xff/refs/heads/main\n")
         out = self.run_reconcile(rows)
         self.assertIn("drift_checked=3 drift_requeued=2", out)
-        self.assertIn("drift_unchecked=1", out)
+        self.assertIn("drift_unchecked=1 drift_errors=1", out)
         self.assertIn(f"drift-check {broken} failed: UnicodeDecodeError", self.last_stderr)
         self.assertNotIn(str(self.repos), self.last_stderr)
         row = self.job(broken)
