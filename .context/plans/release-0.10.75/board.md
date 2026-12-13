@@ -71,12 +71,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
 | M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  |  | done |  | 3114 | r1 code+errors+tests: 1 imp+4 sugg fixed, 1 filed #3116; r2 delta converged, 1 sugg being fixed | 2026-12-12T19:30 | 1d | merged |
 | M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  |  | done |  | 3111 | r1 code+tests+errors: 2 imp+5 sugg fixed; r2 delta converged, 2 sugg + a flake being fixed | 2026-12-12T18:20 | 1.5d | merged; S1 and F1 unblocked |
-| M4 | [#3071 mirror unread FIF imported unchecked, attested](cards/M4.md) |  | hard |  | claude-worker | review | M2,H1 | 3130 |  | 2026-12-12T19:49 | 1.5d | tests/comments review in: 5 imp + 5 sugg accepted; scope note rejected (lead widened scope); waiting code/errors reviewer; ADR 0182 collides with D1 (second to merge renumbers) |
+| M4 | [#3071 mirror unread FIF imported unchecked, attested](cards/M4.md) |  | hard |  | codex | active | M2,H1 | 3130 | r1 panel: code 3 imp + 3 sugg + ADR collision; tests 5 imp + 5 sugg; all accepted | 2026-12-12T19:49 | 1.5d | r1 fix round (Codex high); r2 delta after |
 | M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  |  | done |  | 3108 | r1 code+errors+tests: 1 imp+3 sugg fixed; r2 delta: 1 imp (test) being fixed | 2026-12-12T18:20 | 6h | merged .github#180 307161c, #3108 ed74ea6; epic merged into M3 Z1 S2 S3 |
 | M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | done |  | 3109 | r1 code+errors+tests+comments: 1 imp+4 sugg fixed, 1 rejected; r2 delta converged, 2 sugg being fixed | 2026-12-12T18:20 | 5h | merged |
 | M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | done |  | 3110 | r1 code+errors+tests: 0 crit/imp, 2 sugg accepted | 2026-12-12T18:20 | 1d | merged df10f05 |
 | M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | done | M6 | 3121 | r1 4 lenses converged; 2 sugg fixed (02384b3) | 2026-12-12T22:40 | 3h | merged |
-| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  | codex | active | M3 | 3129 | r1 code+tests: 1 imp + 2 sugg accepted | 2026-12-12T20:01 | 5h | r1 fix round running |
+| S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | done | M3 | 3129 | r1 code+tests: 1 imp + 2 sugg fixed (11f48f7); zip bumped too | 2026-12-12T20:01 | 5h | merged |
 | S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | done |  | 3115 | r1 code+tests: converged, 1 note filed #3123 | 2026-12-12T20:20 | 1h | merged |
 | S3 | [#3048 heartbeats late between pulls](cards/S3.md) |  | implement |  |  | done |  | 3117 | r1 2 imp+1 sugg fixed; r2 delta converged | 2026-12-12T20:50 | 4h | merged |
 | F1 | [#3007 identifier-screen concurrency flake](cards/F1.md) |  | implement |  |  | done | M3 | 3124 | r1 code+tests: 2 imp + 1 sugg fixed (abac24f) | 2026-12-12T23:45 | 4h | merged |
@@ -91,7 +91,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P3 | [np#187 recipes job duration](cards/P3.md) |  | implement |  |  | todo | P1 |  |  |  | 5h | card; reviewer checks the relaxed job-level if guard |
 | P4 | [np#31 #168 Docker OOM exit 13](cards/P4.md) |  | hard |  |  | todo |  |  |  |  | 3h | verification only: 300-run soak, then close np#31 #168 (fixed by np#173) |
 | P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | done |  | np#189 | r1 code+errors+tests: converged; docstring + tallies added (60928da) | 2026-12-12T23:15 | 3h | merged np dev cdf0e86; np#27 #39 #157 closed with evidence |
-| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  | claude-worker | active |  | np#190 | r1 code+errors+tests: converged; env comment being added; finalize window filed np#191 | 2026-12-12T23:15 | 5h | merge to np dev on green |
+| P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  |  | review |  | np#190 | r1 code+errors+tests: converged; env comment being added; finalize window filed np#191 | 2026-12-12T23:15 | 5h | fix pushed b316471; merge to np dev on green CI |
 | P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
 | GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1,M4b |  |  |  | 1d | seam review + full CI; owner approves merge |
 | REL | Release PR dev to main (0.10.75) |  | lead |  |  | todo | GATE |  |  |  | 2d | release review; owner merges |
@@ -105,7 +105,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | O7 | Review and send OpenNeuro message draft |  | lead |  |  | owner |  |  |  |  |  | owner |
 | A1 | ADR 0139 amendment: InC/1.0, OSF ProjectComponent |  | lead |  | claude-opus | done |  | 3107 | r1 comments 6 fixed (lead narrowed InC to non-waiver licenses) |  | 2h | merged 6a68c13 |
 | K1 | contributor PR #3074 (#2952) |  | reviewer |  |  | blocked |  | 3074 |  | 2026-12-12T19:05 | 1d | r1 no Critical/Important; 1 test asked of contributor 2026-12-12; carry if none by 12-14 |
-| K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | todo | A1 | 3096 |  |  | 1d | retarget to epic, review, merge |
+| K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | blocked | A1 | 3096 | r1 code+tests: 2 imp + 3 sugg; asked of contributor 2026-12-12 |  | 1d | contributor fix by 12-14, else carry on a branch keeping his commits |
 | K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | todo | K2 |  |  |  | 1d | retarget, review, request format fix, merge |
 | X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | owner |  |  |  |  | 1d | brief written: x1-eegdash-backend-brief.md; owner reads and decides |
 | D3 | [#3073 shim sweep: shims only, one commit per repo](cards/D3.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |

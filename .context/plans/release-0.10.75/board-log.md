@@ -42,6 +42,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:22-08:00 | Lead: nm099999 keeps its shim exemption under central mode (standing E2E fixture); a cancelled or timed_out central check is redispatched by the sweep with the per-request backoff | lead |  |
 | 2026-12-12T20:25-08:00 | Lead: nemarDatasets/.github#181 (M4 workflow) merges at release after the Worker deploy and CLI publish, never with the epic, because it is live on merge | lead |  |
 | 2026-12-12T21:35-08:00 | Owner: Agents today limit 120 (2026-12-12); standing rule: PR reviews and review-fix rounds do not count toward the agent limit | owner |  |
+| 2026-12-12T21:41-08:00 | Lead: an unchecked git-held FIF is annexed unchanged (never left a git blob, ADR 0060); copy 403 recovery keys on a fixed class word; record post guarded on the running attempt | lead |  |
 
 ## Log
 
@@ -94,3 +95,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T21:36-08:00 | Owner raised limit to 120; reviews/fixes free. Dispatched F4 rerun, D1 and S1 fixes, M4 panel, P6 review |
 | 2026-12-12T21:39-08:00 | M4 r1 tests/comments: 5 imp + 5 sugg |
 | 2026-12-12T21:39-08:00 | P6 review converged (np#191 filed); P1 review started |
+| 2026-12-12T21:40-08:00 | P6 fix pushed; K2 review started |
+| 2026-12-12T21:40-08:00 | S1 #3129 merged |
+| 2026-12-12T21:41-08:00 | K2 review: changes asked of contributor; M4 r1 fix round dispatched |
