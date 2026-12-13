@@ -105,6 +105,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Collection
 from datetime import UTC, datetime
 
 SCHEMA = """
@@ -233,6 +234,11 @@ ZARR_ENGINE_VERSION = "3"
 # stamp or a rolled-back driver could leave behind.
 DEFAULT_ENGINE_REQUEUE_LIMIT = 25
 DEFAULT_DRIFT_CHECKS_PER_RUN = 40
+# The most source-drift requeues one reconcile makes. The first passes after a
+# deploy meet every dataset that drifted while no pass ran, and could otherwise
+# requeue all of them at once; a drifted row past the cap is left unstamped, at
+# the front of the order, for the next pass.
+DRIFT_REQUEUES_PER_PASS = 10
 
 # --- pending-retry policy (nemarOrg/nemar-cli#1197) --------------------------
 # A conversion that leaves recordings unconverted for an INFRA reason (a crashed
@@ -1164,12 +1170,53 @@ def requeue(
     return rows
 
 
+def claim_drift_batch(
+    conn: sqlite3.Connection, eligible: Collection[str], limit: int
+) -> tuple[int, list[sqlite3.Row]]:
+    """Claim the oldest-checked eligible `done` rows before any Git work.
+
+    One short `BEGIN IMMEDIATE` transaction selects the batch and stamps each
+    row's `drift_checked_at` with the claim time, so a reconcile running
+    concurrently in another slot orders these rows last and checks others.
+    Returns the claim time and the claimed rows with their prior stamps.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = conn.execute(
+            "SELECT dataset_id, drift_checked_at, drift_source, drift_head, drift_class,"
+            " updated_at FROM jobs WHERE status='done' ORDER BY drift_checked_at, dataset_id"
+        ).fetchall()
+        batch = [row for row in rows if row["dataset_id"] in eligible][:limit]
+        claimed_at = _now()
+        conn.executemany(
+            "UPDATE jobs SET drift_checked_at=? WHERE dataset_id=?",
+            [(claimed_at, row["dataset_id"]) for row in batch],
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return claimed_at, batch
+
+
 def drift_requeue_pass(
-    conn: sqlite3.Connection, catalog_rows: list[dict], *, limit: int, git_base: str
+    conn: sqlite3.Connection,
+    catalog_rows: list[dict],
+    *,
+    limit: int,
+    git_base: str,
+    accept_exemplars: bool = False,
 ) -> dict:
     """Check the oldest eligible ready copies after ordinary reconciliation."""
     counts = dict.fromkeys(
-        ("drift_checked", "drift_requeued", "drift_unreachable", "drift_repeat", "drift_unchecked"),
+        (
+            "drift_checked",
+            "drift_requeued",
+            "drift_unreachable",
+            "drift_repeat",
+            "drift_unchecked",
+            "drift_deferred",
+        ),
         0,
     )
     if limit <= 0:
@@ -1184,53 +1231,79 @@ def drift_requeue_pass(
         for row in catalog_rows
         if isinstance(row.get("dataset_id"), str)
         and row["dataset_id"] != "nm099999"
-        and dataset_id_admitted(row["dataset_id"], accept_exemplars=True)
+        and dataset_id_admitted(row["dataset_id"], accept_exemplars)
         and row.get("zarr_status") == "ready"
         and is_commit_sha(row.get("zarr_source_commit"))
     }
     # Reconcile has already moved rows it requeued out of `done`.
-    rows = conn.execute(
-        "SELECT dataset_id, drift_source, drift_head, drift_class, updated_at"
-        " FROM jobs WHERE status='done' ORDER BY drift_checked_at, dataset_id"
-    ).fetchall()
-    eligible = [row for row in rows if row["dataset_id"] in sources]
-    for row in eligible[:limit]:
+    claimed_at, batch = claim_drift_batch(conn, sources, limit)
+    for row in batch:
         dataset_id = row["dataset_id"]
         source = sources[dataset_id]
         head, drift_class = None, None
-        if row["drift_source"] == source and row["drift_class"] not in (None, "unchecked"):
-            try:
-                head = ls_remote_main(f"{git_base.rstrip('/')}/{dataset_id}")
-            except GitError:
-                pass
-            if head is not None and head == row["drift_head"]:
-                drift_class = row["drift_class"]
-        if drift_class is None:
-            verdict = classify_dataset(dataset_id, source, "ready", git_base)
-            head, drift_class = verdict["head_commit"], verdict["class"]
+        try:
+            if row["drift_source"] == source and row["drift_class"] not in (None, "unchecked"):
+                try:
+                    head = ls_remote_main(f"{git_base.rstrip('/')}/{dataset_id}")
+                except GitError:
+                    pass
+                if head is not None and head == row["drift_head"]:
+                    drift_class = row["drift_class"]
+            if drift_class is None:
+                verdict = classify_dataset(dataset_id, source, "ready", git_base)
+                head, drift_class = verdict["head_commit"], verdict["class"]
+        except Exception as exc:  # noqa: BLE001 -- any classifier failure is no verdict
+            # One repository that breaks the classifier must not end the pass or
+            # hold the head of the order: it is stamped `unchecked` like any other
+            # check without a verdict. The class only; a message can carry paths.
+            print(f"drift-check {dataset_id} failed: {type(exc).__name__}", file=sys.stderr)
+            head, drift_class = None, "unchecked"
+
+        wants_requeue = drift_class in ("recording_changed", "source_unreachable")
+        # Keep the check, source stamp and reset atomic without locking during Git I/O.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            current = conn.execute(
+                "SELECT drift_requeued_source FROM jobs"
+                " WHERE dataset_id=? AND status='done' AND updated_at=?",
+                (dataset_id, row["updated_at"]),
+            ).fetchone()
+            if current is None:
+                # The row moved on during the check; its claim stamp stays.
+                conn.rollback()
+                continue
+            requeue_now = wants_requeue and current["drift_requeued_source"] != source
+            if requeue_now and counts["drift_requeued"] >= DRIFT_REQUEUES_PER_PASS:
+                conn.execute(
+                    "UPDATE jobs SET drift_checked_at=? WHERE dataset_id=? AND drift_checked_at=?",
+                    (row["drift_checked_at"], dataset_id, claimed_at),
+                )
+                conn.commit()
+                counts["drift_deferred"] += 1
+                continue
+            conn.execute(
+                "UPDATE jobs SET drift_checked_at=?, drift_source=?, drift_head=?, drift_class=?"
+                " WHERE dataset_id=?",
+                (_now(), source, head, drift_class, dataset_id),
+            )
+            if requeue_now:
+                conn.execute(
+                    f"UPDATE jobs SET {_REQUEUE_RESET}, drift_requeued_source=? WHERE dataset_id=?",
+                    (_now(), source, dataset_id),
+                )
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
         counts["drift_checked"] += 1
         counts["drift_unreachable"] += drift_class == "source_unreachable"
         counts["drift_unchecked"] += drift_class == "unchecked"
-        # Keep the check, source stamp and reset atomic without locking during Git I/O.
-        with conn:
-            current = conn.execute(
-                "UPDATE jobs SET drift_checked_at=?, drift_source=?, drift_head=?, drift_class=?"
-                " WHERE dataset_id=? AND status='done' AND updated_at=?"
-                " RETURNING drift_requeued_source",
-                (_now(), source, head, drift_class, dataset_id, row["updated_at"]),
-            ).fetchone()
-            if current is None or drift_class not in ("recording_changed", "source_unreachable"):
-                continue
-            if current["drift_requeued_source"] == source:
-                counts["drift_repeat"] += 1
-                continue
-            conn.execute(
-                f"UPDATE jobs SET {_REQUEUE_RESET}, drift_requeued_source=? WHERE dataset_id=?",
-                (_now(), source, dataset_id),
-            )
-        counts["drift_requeued"] += 1
-        print(f"drift-requeue {dataset_id} class={drift_class} source={source} head={head}")
+        if wants_requeue and not requeue_now:
+            counts["drift_repeat"] += 1
+        if requeue_now:
+            counts["drift_requeued"] += 1
+            print(f"drift-requeue {dataset_id} class={drift_class} source={source} head={head}")
     return counts
 
 
@@ -2081,7 +2154,11 @@ def main() -> int:
             biosigio_version=args.biosigio_version,
         )
         drift = drift_requeue_pass(
-            conn, catalog_rows, limit=args.drift_checks, git_base=args.git_base
+            conn,
+            catalog_rows,
+            limit=args.drift_checks,
+            git_base=args.git_base,
+            accept_exemplars=args.accept_exemplars,
         )
         rejected_note = f"rejected={res['rejected']}"
         if res["rejected_sample"]:
