@@ -25,7 +25,7 @@ import {
   readerFor,
 } from "../shared/identifier-readers";
 import { coverageFields, readRecordings } from "../shared/identifier-report-builder";
-import { DIRECT_KINDS, type Finding } from "../shared/identifier-scan";
+import { DIRECT_KINDS, type Finding, nameDigests, nameFinding } from "../shared/identifier-scan";
 import { KIND_COPY } from "../shared/identifier-screen-copy";
 import type { MatEntry } from "../shared/mat-meta";
 import {
@@ -568,6 +568,19 @@ describe("subject-specific EEGLAB labels", () => {
 
   const subject = (n: number) => `sub-0${n + 1}`;
 
+  async function expectSetnames(findings: Finding[], labels: readonly string[]) {
+    const kind = "eeglab-setname-name";
+    const field = "eeglab.setname";
+    expect(findings).toEqual(
+      labels.map(() => expect.objectContaining({ kind, field, severity: "review" })),
+    );
+    const digests = await Promise.all(findings.map((finding) => nameDigests.get(finding)));
+    const expectedDigests = await Promise.all(
+      labels.map((label) => nameDigests.get(nameFinding(kind, "review", field, label))),
+    );
+    expect(digests.sort()).toEqual(expectedDigests.sort());
+  }
+
   test("finds all three fields on four sets and pairs two renamed companions", async () => {
     // A shared study label is mixed in with the subject-specific labels in the same field.
     // The fold must distinguish them even when both came from one line.
@@ -615,6 +628,50 @@ describe("subject-specific EEGLAB labels", () => {
     );
   });
 
+  test.each([
+    ["initial uppercase", (token: string) => token.charAt(0).toUpperCase() + token.slice(1)],
+    [
+      "mixed case",
+      (token: string) => token.slice(0, 6) + token.charAt(6).toUpperCase() + token.slice(7),
+    ],
+    ["underscore", (token: string) => `${token.slice(0, 4)}_${token.slice(4)}`],
+    ["hyphen", (token: string) => `${token.slice(0, 4)}-${token.slice(4)}`],
+    ["leading code", (token: string, i: number) => `s0${i + 1} ${i === 0 ? "" : "eeg "}${token}`],
+  ] as const)("normalizes a setname with %s", async (_form, format) => {
+    const sets = tokens.map((token, i) =>
+      labelledSet(format(token, i), subject(i), { comments: "", history: "" }),
+    );
+    await expectSetnames((await screen(sets)).findings, tokens);
+  });
+
+  test("reads the quoted parent label written by pop_epoch", async () => {
+    const sets = tokens.map((token, i) =>
+      labelledSet("continuous", subject(i), {
+        comments: `Parent dataset "${token} -N": ----------`,
+        history: "",
+      }),
+    );
+    expect((await screen(sets)).findings).toEqual(
+      tokens.map(() =>
+        expect.objectContaining({
+          kind: "eeglab-setname-name",
+          field: "eeglab.comments",
+          severity: "review",
+        }),
+      ),
+    );
+  });
+
+  test.each([
+    ["month", ["January", "February", "September", "October"]],
+    ["weekday", ["Monday", "Tuesday", "Friday", "Saturday"]],
+    ["abbreviated month", ["Jan", "Feb", "Sep", "Oct"]],
+    ["abbreviated weekday", ["Mon", "Tue", "Fri", "Sat"]],
+  ])("ignores distinct %s names across subjects", async (_form, calendar) => {
+    const sets = calendar.map((word, i) => labelledSet(word, subject(i)));
+    expect((await screen(sets)).findings).toEqual([]);
+  });
+
   test("ignores a shared study word, processing words and BIDS entities", async () => {
     const controls = [
       tokens.map(() => "auditorystudy"),
@@ -642,11 +699,31 @@ describe("subject-specific EEGLAB labels", () => {
     expect((await screen([...three, noSubject])).findings).toHaveLength(9);
   });
 
-  test("suppresses the rule when a subject has more than two distinct candidates", async () => {
-    const sets = tokens.map((token, i) => labelledSet(token, subject(i)));
-    const other = labelledSet("kevrastollen", subject(0), { file: "first" });
-    const third = labelledSet("voxelbrindle", subject(0), { file: "second" });
-    expect((await screen([...sets, other])).findings).toHaveLength(15);
-    expect((await screen([...sets, other, third])).findings).toEqual([]);
+  const setsWithStudyWords = () =>
+    tokens.map((token, i) =>
+      labelledSet(token, subject(i), {
+        comments: "Parent dataset: auditorystudy",
+        history: "EEG.setname='visionstudy';",
+      }),
+    );
+
+  test("discards two shared study words before applying the per-subject cap", async () => {
+    await expectSetnames((await screen(setsWithStudyWords())).findings, tokens);
+  });
+
+  test("drops only the subject with more than two distinct candidates", async () => {
+    const sets = setsWithStudyWords();
+    const other = labelledSet("kevrastollen", subject(0), {
+      file: "first",
+      comments: "",
+      history: "",
+    });
+    const third = labelledSet("voxelbrindle", subject(0), {
+      file: "second",
+      comments: "",
+      history: "",
+    });
+    await expectSetnames((await screen([...sets, other])).findings, [...tokens, "kevrastollen"]);
+    await expectSetnames((await screen([...sets, other, third])).findings, tokens.slice(1));
   });
 });

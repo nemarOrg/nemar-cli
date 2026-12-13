@@ -17,13 +17,17 @@
  *   `chaninfo.filename`, `splinefile`, `dipfit.hdmfile`, `etc.original_mff`, ...): not scanned
  *   (the free-text rules, `scanMatText`, skip them). They record
  *   where the researcher kept the file and name no participant.
- * - `history` and `setname`: person names ({@link personNameIn}), never paths. On a line
- *   with no such name, also consider a label's leading word of at least five lowercase letters,
- *   excluding neutral words, EEGLAB processing labels and the file's BIDS entity values. Labels
- *   come from `setname`, `Parent dataset:` lines in `comments`, and `EEG.setname` assignments
- *   or `pop_editset`'s `setname` arguments in `history`. The dataset keeps these review findings
- *   only when each label belongs to one BIDS subject, at least three subjects qualify and no
- *   subject has more than two distinct candidates. One or two subjects cannot trigger this rule.
+ * - `history` and `setname`: person names ({@link personNameIn}), never paths. On a line with no
+ *   such name, lowercase the label and consider its leading letter run, joining two runs across
+ *   `_` or `-`. After a leading code, take the first run of at least five letters. Candidates
+ *   need at least five letters and exclude neutral words, EEGLAB processing labels, English
+ *   calendar words and the file's BIDS entity values. Labels come from `setname`, `Parent dataset:`
+ *   or `Parent dataset "<setname>":` lines in `comments`, and `EEG.setname` assignments or
+ *   `pop_editset`'s `setname` arguments in `history`. The dataset fold discards labels shared by
+ *   multiple BIDS subjects, drops a subject's labels if it has more than two distinct candidates,
+ *   and keeps review findings only when at least three subjects still qualify. A `.set` inside a
+ *   ZIP uses the archive's path in this fold. A root ZIP without a BIDS subject in its name
+ *   loses its label candidates even when its member paths name subjects.
  * - The event tables (`event`, `urevent`, `epoch`): `type` gets the person-name rule only, as
  *   `eeglab-event-name` (review), and numeric and code-like types never fire; every other column
  *   is not scanned, as BIDS `events.tsv` is not (lead ruling P1').
@@ -99,6 +103,47 @@ const EEGLAB_LABEL_WORDS: ReadonlySet<string> = new Set([
   "preproc",
   "preprocessed",
   "raw",
+]);
+
+// Dates in labels can vary by subject without naming a participant.
+const ENGLISH_CALENDAR_WORDS: ReadonlySet<string> = new Set([
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+  "jan",
+  "feb",
+  "mar",
+  "apr",
+  "jun",
+  "jul",
+  "aug",
+  "sep",
+  "oct",
+  "nov",
+  "dec",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday",
+  "mon",
+  "tue",
+  "wed",
+  "thu",
+  "fri",
+  "sat",
+  "sun",
 ]);
 
 /** Candidate status stays in memory alongside the digest, outside the serialized finding. */
@@ -234,12 +279,17 @@ function labelCandidate(
   field: "setname" | "comments" | "history",
   entities: ReadonlySet<string>,
 ): Finding | null {
-  const token = /^\p{L}+/u.exec(label.trim())?.[0];
+  const text = label.trim().toLowerCase();
+  const code = /^(?:\p{L}+[-_]?)?\p{N}+\p{L}*\s+/u.exec(text);
+  const token = code
+    ? /\p{L}{5,}/u.exec(text.slice(code[0].length))?.[0]
+    : /^\p{L}+(?:[_-]\p{L}+)?/u.exec(text)?.[0].replace(/[_-]/u, "");
   if (
     !token ||
     !/^\p{Ll}{5,}$/u.test(token) ||
     !isNameLike(token) ||
     EEGLAB_LABEL_WORDS.has(token) ||
+    ENGLISH_CALENDAR_WORDS.has(token) ||
     entities.has(token)
   ) {
     return null;
@@ -261,14 +311,17 @@ function scanLabelField(
   let firstSetnameLine = true;
   for (const line of linesOf(entry)) {
     if (line.trim() === "") continue;
-    const parent = field === "comments" ? /^\s*Parent dataset:\s*(.*)$/i.exec(line) : null;
-    if (field === "comments" && !parent) continue;
+    // `pop_epoch` also wraps the parent name in quotes before the colon.
+    const parent =
+      field === "comments" ? /^\s*Parent dataset(?:\s+"([^"]*)":|:\s*(.*)$)/i.exec(line) : null;
+    const parentLabel = parent?.[1] ?? parent?.[2];
+    if (field === "comments" && parentLabel === undefined) continue;
     const hit = personNameIn(line);
     firstName ??= hit;
     const skip = hit !== null || (field === "setname" && !firstSetnameLine);
     firstSetnameLine = false;
     if (skip) continue;
-    const labels = field === "history" ? historyLabels(line) : (parent?.slice(1) ?? [line]);
+    const labels = field === "history" ? historyLabels(line) : [parentLabel ?? line];
     for (const label of labels) {
       const finding = labelCandidate(label, field, entities);
       if (finding) out.push(finding);

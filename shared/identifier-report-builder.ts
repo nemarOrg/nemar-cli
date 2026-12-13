@@ -151,12 +151,15 @@ async function constantNames(
   return replacements;
 }
 
-/** Keep EEGLAB label findings only when the digests distinguish subjects across the dataset. */
+/**
+ * Discard label digests shared by multiple BIDS subjects before counting each subject's candidates.
+ * Drop subjects with more than two distinct digests, then keep findings only if at least three
+ * subjects still qualify.
+ */
 async function subjectSpecificEeglabLabels(
   paths: ReadonlyMap<Finding, string>,
 ): Promise<Set<Finding>> {
   const byDigest = new Map<string, { subjects: Set<string>; findings: Finding[] }>();
-  const bySubject = new Map<string, Set<string>>();
   for (const [finding, path] of paths) {
     const subject = bidsSubjectLabel(path);
     const digest = await nameDigests.get(finding);
@@ -169,24 +172,18 @@ async function subjectSpecificEeglabLabels(
     }
     group.subjects.add(subject);
     group.findings.push(finding);
-
-    let digests = bySubject.get(subject);
-    if (!digests) {
-      digests = new Set();
-      bySubject.set(subject, digests);
-    }
-    digests.add(digest);
-    if (digests.size > 2) return new Set();
   }
 
-  const qualifyingSubjects = new Set<string>();
-  const kept = new Set<Finding>();
+  const bySubject = new Map<string, Finding[][]>();
   for (const { subjects, findings } of byDigest.values()) {
-    if (subjects.size !== 1) continue;
-    for (const subject of subjects) qualifyingSubjects.add(subject);
-    for (const finding of findings) kept.add(finding);
+    const [subject] = subjects;
+    if (subjects.size !== 1 || subject === undefined) continue;
+    const groups = bySubject.get(subject) ?? [];
+    groups.push(findings);
+    bySubject.set(subject, groups);
   }
-  return qualifyingSubjects.size >= 3 ? kept : new Set();
+  const qualifying = [...bySubject.values()].filter((groups) => groups.length <= 2);
+  return qualifying.length >= 3 ? new Set(qualifying.flat(2)) : new Set();
 }
 
 /** What {@link readRecordings} needs to know about one entry. */
