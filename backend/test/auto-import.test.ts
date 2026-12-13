@@ -300,6 +300,8 @@ const standIn = {
   uncounted: 0,
   fieldErrorPath: null as Array<string | number> | null,
   unusableSnapshots: [] as string[],
+  outOfScopeId: null as string | null,
+  unresolvedEdges: [] as (null | { node: Record<string, never> })[],
   /** The org copy of the workflow: the per-dataset group, the old one, or no file. */
   orgWorkflow: "per-dataset" as "per-dataset" | "old" | "missing",
   orgReads: 0,
@@ -321,6 +323,8 @@ function resetStandIn(listed: string[]): void {
   standIn.uncounted = 0;
   standIn.fieldErrorPath = null;
   standIn.unusableSnapshots = [];
+  standIn.outOfScopeId = null;
+  standIn.unresolvedEdges = [];
   standIn.orgWorkflow = "per-dataset";
   standIn.orgReads = 0;
   standIn.queuedAnswer = null;
@@ -362,6 +366,21 @@ beforeAll(() => {
         if (standIn.openNeuroStatus !== 200) {
           return new Response("busy", { status: standIn.openNeuroStatus });
         }
+        const edges = [
+          ...standIn.unresolvedEdges,
+          ...standIn.listed.map((id) => ({
+            node: {
+              id,
+              latestSnapshot: standIn.unusableSnapshots.includes(id)
+                ? null
+                : {
+                    tag: "1.0.0",
+                    created: id === standIn.outOfScopeId ? null : "2026-12-01T00:00:00.000Z",
+                    summary: { modalities: [id === standIn.outOfScopeId ? "MRI" : "EEG"] },
+                  },
+            },
+          })),
+        ];
         return Response.json({
           errors: standIn.fieldErrorPath
             ? [{ message: "Not Found", path: standIn.fieldErrorPath }]
@@ -369,22 +388,11 @@ beforeAll(() => {
           data: {
             datasets: {
               pageInfo: {
-                count: standIn.listed.length + standIn.uncounted,
+                count: edges.length + standIn.uncounted,
                 hasNextPage: false,
                 endCursor: null,
               },
-              edges: standIn.listed.map((id) => ({
-                node: {
-                  id,
-                  latestSnapshot: standIn.unusableSnapshots.includes(id)
-                    ? null
-                    : {
-                        tag: "1.0.0",
-                        created: "2026-12-01T00:00:00.000Z",
-                        summary: { modalities: ["EEG"] },
-                      },
-                },
-              })),
+              edges,
             },
           },
         });
@@ -899,6 +907,7 @@ describe("autoImportTick recovers not_found_dataset from completed scans", () =>
       label: "a field error on its own node defers the note",
       brokenId: "ds000010",
       pathIndex: 1,
+      errorOnCreated: true,
       note: false,
     },
     {
@@ -913,14 +922,16 @@ describe("autoImportTick recovers not_found_dataset from completed scans", () =>
       pathIndex: undefined,
       note: false,
     },
-  ])("$label", async ({ brokenId, pathIndex, note }) => {
+  ])("$label", async ({ brokenId, pathIndex, errorOnCreated, note }) => {
     resetStandIn(["ds000009", brokenId]);
-    standIn.unusableSnapshots = [brokenId];
+    if (errorOnCreated) standIn.outOfScopeId = brokenId;
+    else standIn.unusableSnapshots = [brokenId];
     if (pathIndex !== undefined) {
       standIn.fieldErrorPath =
         pathIndex === null
           ? ["datasets", "pageInfo", "count"]
           : ["datasets", "edges", pathIndex, "node", "latestSnapshot"];
+      if (errorOnCreated) standIn.fieldErrorPath.push("created");
     }
     const db = quarantinedPair();
     await autoImportTick(tickEnv(db), { openNeuroFetch, now });
@@ -938,6 +949,21 @@ describe("autoImportTick recovers not_found_dataset from completed scans", () =>
       { resource_id: "on000009", decision: "toRetry" },
       ...(note ? [{ resource_id: "on000010", decision: "notFoundUpstream" }] : []),
     ]);
+  });
+
+  test.each([
+    { label: "a null edge", edge: null },
+    { label: "a node without an id", edge: { node: {} } },
+  ])("$label defers the note without a GraphQL error", async ({ edge }) => {
+    resetStandIn(["ds000009"]);
+    standIn.unresolvedEdges = [edge];
+    const db = quarantinedPair();
+    await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(jobs(db)).toEqual([
+      { dataset_id: "on000009", status: "failed", last_error: reason },
+      { dataset_id: "on000010", status: "quarantined", last_error: reason },
+    ]);
+    expect(decisions(db)).toEqual([{ resource_id: "on000009", decision: "toRetry" }]);
   });
 
   test("a truncated scan makes no quarantine decision", async () => {

@@ -67,6 +67,7 @@ interface DatasetsPage {
   datasets: DiscoveredDataset[];
   /** Dataset ids by raw edge index, including holes for edges without a resolved id. */
   nodeIds: (string | undefined)[];
+  unresolvedEdges: number;
   unsettledIds: string[];
   hasNextPage: boolean;
   endCursor: string | null;
@@ -92,9 +93,13 @@ export function parseDatasetsPage(json: unknown): DatasetsPage {
   const datasets: DiscoveredDataset[] = [];
   const nodeIds: (string | undefined)[] = [];
   const unsettledIds: string[] = [];
+  let unresolvedEdges = 0;
   for (const [index, edge] of edges.entries()) {
     const node = isRecord(edge) ? edge.node : undefined;
-    if (!isRecord(node) || typeof node.id !== "string") continue;
+    if (!isRecord(node) || typeof node.id !== "string") {
+      unresolvedEdges++;
+      continue;
+    }
     nodeIds[index] = node.id;
     const snapshot = isRecord(node.latestSnapshot) ? node.latestSnapshot : undefined;
     const summary = snapshot && isRecord(snapshot.summary) ? snapshot.summary : undefined;
@@ -114,6 +119,7 @@ export function parseDatasetsPage(json: unknown): DatasetsPage {
   return {
     datasets,
     nodeIds,
+    unresolvedEdges,
     unsettledIds,
     hasNextPage: pageInfo.hasNextPage === true,
     endCursor: typeof pageInfo.endCursor === "string" ? pageInfo.endCursor : null,
@@ -264,8 +270,17 @@ export async function discoverOpenNeuroDatasets(opts?: {
         `OpenNeuro GraphQL returned no usable data.datasets on page ${page}: ${detail}`,
       );
     }
-    const { datasets, nodeIds, unsettledIds, hasNextPage, endCursor, count, edgeCount } =
-      parseDatasetsPage(json);
+    const {
+      datasets,
+      nodeIds,
+      unresolvedEdges,
+      unsettledIds,
+      hasNextPage,
+      endCursor,
+      count,
+      edgeCount,
+    } = parseDatasetsPage(json);
+    unresolvedErrors += unresolvedEdges;
     for (const id of unsettledIds) unsettled.add(id);
     if (errors) {
       errorPages++;

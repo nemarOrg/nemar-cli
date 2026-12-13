@@ -128,6 +128,7 @@ describe("parseDatasetsPage", () => {
       endCursor: null,
       count: null,
       edgeCount: 0,
+      unresolvedEdges: 0,
     });
     expect(parseDatasetsPage({ errors: [{ message: "boom" }] })).toEqual({
       datasets: [],
@@ -137,6 +138,7 @@ describe("parseDatasetsPage", () => {
       endCursor: null,
       count: null,
       edgeCount: 0,
+      unresolvedEdges: 0,
     });
   });
 });
@@ -530,7 +532,7 @@ describe("discovery records snapshot times", () => {
       scanned_total: 24,
       error_pages: 2,
       error_count: 3,
-      unresolved_errors: 1,
+      unresolved_errors: 2,
       unsettled_ids: [
         "ds000001",
         "ds000002",
