@@ -137,7 +137,7 @@ test.each([
   expect(statements).toBe(expected);
 });
 
-test("a warm public gate serves a file GET with D1 unable to answer it", async () => {
+test("a warm public gate serves a file GET without reading the row it flipped private", async () => {
   expect((await getData()).value.status).toBe(302);
   // The row now says private and nothing purged the gate: the cached public answer still serves,
   // which proves the request never read the row (ADR 0173; the purge is what ends this).
