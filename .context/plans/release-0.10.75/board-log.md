@@ -87,3 +87,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T20:15-08:00 | S1 review: fix queued for budget reset; P5 tallies complete, merging |
 | 2026-12-12T20:19-08:00 | F2 #3119 merged (soak 20/20) |
 | 2026-12-12T20:25-08:00 | M4 delivered #3130 + .github#181 (27 mutations); review after reset |
+| 2026-12-12T20:26-08:00 | D1 r2 review: fix queued for reset |

@@ -62,7 +62,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  | claude-opus | review | H1 | 3127 | r1 code+errors: 4 imp + 4 sugg + xx ruling fixed (0662022); r2 delta + tests/comments running | 2026-12-12T19:42 | 2d | r2; then small fix (redispatch cancelled/timed_out) after budget reset |
+| D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  |  | active | H1 | 3127 | r1 4 imp+4 sugg+xx fixed; r2: 2 imp (tests) + 3 sugg accepted | 2026-12-12T19:42 | 2d | final fix round (D1-r3.txt) after budget reset; then merge on green (no r3) |
 | D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
 | H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  |  | done |  | 3035 | r1 12 fixed + 12b; r2 delta converged, 2 sugg fixed | 2026-12-12T18:25 | 1d | merged; staging purge check is a REL gate (lead) |
 | H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | done | H1 | 3126 | r1 code+errors+tests: converged, 3 sugg fixed (bc8b989) | 2026-12-12T19:46 | 3h | merged |
