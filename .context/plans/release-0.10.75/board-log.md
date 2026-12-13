@@ -35,6 +35,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:26-08:00 | Lead: zarr drift requeues capped at 10 per pass; owner may run find_source_drift.py on Hallu before deploy to see the count | lead |  |
 | 2026-12-12T19:30-08:00 | Owner: Agents today limit raised to 80 for 2026-12-12 only (resets to 60 tomorrow) | owner |  |
 | 2026-12-12T19:34-08:00 | Lead: synthetic load in soaks capped at 2x cores; F3 allowed to 20:15; new Codex dispatches held while it loads | lead |  |
+| 2026-12-12T19:51-08:00 | Lead: M4 scope adds the copy-phase failed-key log and prepare path log (counts only publicly; detail under --local or the admin record) and NEMAR_WEBHOOK_TOKEN on the Prepare step, with a paired .github PR merged first | lead |  |
 
 ## Log
 
@@ -70,3 +71,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:44-08:00 | C1 #3120 merged |
 | 2026-12-12T19:46-08:00 | S3 #3117 and Z1 #3113 merged |
 | 2026-12-12T19:46-08:00 | Z1 S3 merged; H2 dispatched; M8 last fixes; F1 review; P5 np#189 delivered (CI green except recipes pending) |
+| 2026-12-12T19:50-08:00 | M8 #3121 merged |
+| 2026-12-12T19:50-08:00 | M8 merged; F1 fix round; F3 review |
+| 2026-12-12T19:52-08:00 | M4 stopped at public-log condition; lead widened scope, r2 dispatched; F3 review: fix round; shard rebalance item on #3099 |
