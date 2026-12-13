@@ -22,10 +22,10 @@
  *     history holds a file the server cannot name). Nothing is assumed about a file nobody listed.
  *   - The lineage gains the mirror's own snapshot: `10.18112/openneuro.<ds>.v<tag>`, from the
  *     dataset's `source_id` and the tag its own `SourceDatasets` entry names at the screened
- *     commit, or else the recorded upstream tag of the version whose git tag is that commit, resolved
- *     by the existing OpenNeuro resolver as origin `mirror` (a license lookup, never a credit). The
- *     source the reason names must be that snapshot; any other answer, or none, is
- *     `license-unknown`, never acknowledged.
+ *     commit, the recorded upstream tag of the version whose git tag is that commit, or the newest
+ *     recorded OpenNeuro snapshot. The existing OpenNeuro resolver reads the DOI with origin
+ *     `mirror`, which supplies a license lookup only. The reason must name that snapshot or the
+ *     mirror is held as `license-unknown`.
  *   - The recorder is the import's administrator account (the request's `requested_by`, the account
  *     the release attributes a clear release to), checked as an active administrator here and in
  *     the record's own guard.
@@ -61,7 +61,7 @@ import {
   type ScreenState,
   screenGate,
 } from "../../../shared/identifier-screen-report.js";
-import { sourceSnapshotOf } from "../../../shared/source-snapshot.js";
+import { isSourceTag, sourceSnapshotOf } from "../../../shared/source-snapshot.js";
 import { UPSTREAM_ACK_EXCLUSIONS } from "../../../shared/upstream-ack-excluded.js";
 import {
   ACK_CREDITED_KINDS,
@@ -558,18 +558,16 @@ async function commitOfRef(
   return /^[0-9a-f]{40}$/.test(sha) ? { kind: "ok", sha } : { kind: "failed" };
 }
 
-/** The mirror's own snapshot DOI, or why there is none. */
+/** The OpenNeuro snapshot DOI used for the license lookup, or why it could not be selected. */
 type UpstreamDoi =
-  | { kind: "ok"; doi: string }
+  | { kind: "ok"; doi: string; basis: "own-entry" | "version" | "openneuro-snapshot" }
   | { kind: "none"; detail: string }
   | { kind: "retry"; detail: string };
 
 /**
- * The DOI of the snapshot a mirror was imported from: the tag its own `SourceDatasets` entry names
- * at the screened commit (the import writes it, ADR 0111, and it describes the bytes this commit
- * holds), else the recorded upstream tag (`dataset_versions.source_version`) of its latest version,
- * but only when that version's git tag is the screened commit: a version of other content says
- * nothing about this one.
+ * Prefer the tag in `SourceDatasets` at the screened commit, then the recorded `source_version`
+ * of the latest version if its git tag resolves to the screened commit. Without either pin,
+ * use the newest recorded snapshot as described in “An OpenNeuro mirror's license is its upstream's”.
  */
 async function mirrorUpstreamDoi(
   env: Bindings,
@@ -587,7 +585,35 @@ async function mirrorUpstreamDoi(
     desc = null;
   }
   const own = sourceSnapshotOf(desc, sourceId).source_version;
-  if (own !== null) return { kind: "ok", doi: `10.18112/openneuro.${sourceId}.v${own}` };
+  if (own !== null) {
+    return { kind: "ok", doi: `10.18112/openneuro.${sourceId}.v${own}`, basis: "own-entry" };
+  }
+  const version = await versionUpstreamDoi(env, datasetId, sourceId, head, token);
+  if (version.kind !== "none") return version;
+
+  const snapshot = await env.DB.prepare(
+    `SELECT tag FROM openneuro_snapshot_times WHERE source_id = ?
+      ORDER BY created_at IS NULL, created_at DESC, first_seen_at DESC LIMIT 1`,
+  )
+    .bind(sourceId)
+    .first<{ tag: string }>();
+  if (isSourceTag(snapshot?.tag)) {
+    return {
+      kind: "ok",
+      doi: `10.18112/openneuro.${sourceId}.v${snapshot.tag}`,
+      basis: "openneuro-snapshot",
+    };
+  }
+  return { kind: "none", detail: `${version.detail}, and no OpenNeuro snapshot is recorded` };
+}
+
+async function versionUpstreamDoi(
+  env: Bindings,
+  datasetId: string,
+  sourceId: string,
+  head: string,
+  token: string,
+): Promise<UpstreamDoi> {
   const version = await env.DB.prepare(
     `SELECT version, source_version FROM dataset_versions
       WHERE dataset_id = ? AND source_version IS NOT NULL
@@ -623,7 +649,11 @@ async function mirrorUpstreamDoi(
       detail: `no snapshot tag: SourceDatasets names none, and version ${tag} is not the screened commit`,
     };
   }
-  return { kind: "ok", doi: `10.18112/openneuro.${sourceId}.v${version.source_version}` };
+  return {
+    kind: "ok",
+    doi: `10.18112/openneuro.${sourceId}.v${version.source_version}`,
+    basis: "version",
+  };
 }
 
 // ============================================================================
@@ -815,6 +845,7 @@ export async function evaluateMirrorAck(
     automated: true,
     policy: `${UPSTREAM_ACK_DOCS_URL}#${UPSTREAM_ACK_ANCHOR}`,
     upstream: upstream.doi,
+    upstream_basis: upstream.basis,
     lineage: read.result,
     request_id: row.id,
     screen_state: row.identifier_screen_status,
