@@ -835,6 +835,45 @@ export function isGitTrackedFile(file: ManifestFile): boolean {
   return file.key.startsWith("git:");
 }
 
+/** The data API page a `too_large_in_git` refusal points the client at. */
+const DATA_API_DOCS_URL = "https://docs.nemar.org/platform/data-api/";
+
+/** Is this a git-held entry above the broker ceiling (answered 410)? */
+function isTooLargeInGit(file: ManifestFile): boolean {
+  return isGitTrackedFile(file) && file.size > MAX_BROKERED_FILE_BYTES;
+}
+
+/**
+ * The permanent refusal for a git-held file above the broker ceiling: 410,
+ * never cached (the visibility gate ran first, and an edge-cached 410 would
+ * outlive a private flip). GET and HEAD share status and headers; HEAD has no
+ * body.
+ */
+function tooLargeInGit(
+  where: { datasetId: string; version: string; bidsPath: string; size: number },
+  head: boolean,
+): Response {
+  const { datasetId, version, bidsPath, size } = where;
+  console.warn(
+    `[data] too_large_in_git dataset=${datasetId} version=${version} path=${bidsPath} size=${size}`,
+  );
+  const body = head
+    ? null
+    : JSON.stringify({
+        error:
+          "This version keeps the file in git above the size the data host serves; a later version may annex it (ADR 0031).",
+        reason: "too_large_in_git",
+        dataset_id: datasetId,
+        version,
+        path: bidsPath,
+        docs: DATA_API_DOCS_URL,
+      });
+  return new Response(body, {
+    status: 410,
+    headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
+  });
+}
+
 /**
  * Serve a git-tracked file's bytes from the data plane itself.
  *
@@ -1103,21 +1142,8 @@ async function serveGitTrackedFile(args: {
   timing: FileTiming;
 }): Promise<Response> {
   const { env, request, datasetId, version, bidsPath, file, createdIso, defer, timing } = args;
-  if (file.size > MAX_BROKERED_FILE_BYTES) {
-    console.warn(
-      `[data] too_large_in_git dataset=${datasetId} version=${version} path=${bidsPath} size=${file.size}`,
-    );
-    return new Response(
-      JSON.stringify({
-        error:
-          "This version keeps the file in git above the size the data host serves; a later version may annex it (ADR 0031).",
-        reason: "too_large_in_git",
-        dataset_id: datasetId,
-        version,
-        path: bidsPath,
-      }),
-      { status: 410, headers: { "Cache-Control": "no-store", "Content-Type": "application/json" } },
-    );
+  if (isTooLargeInGit(file)) {
+    return tooLargeInGit({ datasetId, version, bidsPath, size: file.size }, false);
   }
 
   const cache = edgeCache();

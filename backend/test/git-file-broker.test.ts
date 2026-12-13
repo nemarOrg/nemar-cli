@@ -934,6 +934,7 @@ describe("the route: the gate, then the bytes", () => {
         dataset_id: "nm000862",
         version: VERSION,
         path: LARGE_PATH,
+        docs: "https://docs.nemar.org/platform/data-api/",
       });
     });
 
