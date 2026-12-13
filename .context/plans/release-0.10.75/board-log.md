@@ -74,3 +74,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T19:50-08:00 | M8 #3121 merged |
 | 2026-12-12T19:50-08:00 | M8 merged; F1 fix round; F3 review |
 | 2026-12-12T19:52-08:00 | M4 stopped at public-log condition; lead widened scope, r2 dispatched; F3 review: fix round; shard rebalance item on #3099 |
+| 2026-12-12T20:00-08:00 | F3 #3118 merged |
+| 2026-12-12T20:01-08:00 | F3 merged; D1 #3127 delivered (switch ships 0), review panel started; S1 dispatched |
