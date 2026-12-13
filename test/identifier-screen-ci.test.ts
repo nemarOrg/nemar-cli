@@ -2239,7 +2239,12 @@ describe("the screen: concurrency", () => {
       // This fixture needs one range read per file. The final batch can contain fewer than
       // three if an overrun made an earlier batch larger.
       let remaining = s3.objects.size;
-      await held.waitFor(2);
+      // A serialized limiter never holds a second read: stop holding after a bound, so the
+      // "more than one" assertion below reports it instead of the test timing out. The bound
+      // stays under Bun.serve's 10 s idle timeout, which would drop the held read first.
+      await held.waitFor(1);
+      const second = await Promise.race([held.waitFor(2), Bun.sleep(5_000).then(() => false)]);
+      if (!second) held.close();
       while (await held.waitFor(Math.max(1, Math.min(remaining, 3)))) {
         // Give a fourth read a chance to arrive while all three responses are still held.
         if (remaining >= 3) await Bun.sleep(500);
