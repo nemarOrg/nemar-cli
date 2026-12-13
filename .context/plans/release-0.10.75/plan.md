@@ -3,6 +3,26 @@
 Milestone 0.10.75 carries the follow-ons of the Zarr truth wave (#2754) and the OpenNeuro 24-hour epic (#2713), the data-host cache (#2975), the end of Actions minutes in private dataset repositories (#3073), and the compute work in nemar-cli and nemar-process.
 It ships as one release at the end of the milestone; it carries #3072 and #3097, already on `dev`.
 
+## 0. How the manager uses this plan
+
+Start prompt (Claude Code: prefix with `/loop ` and give no interval):
+
+```text
+You are the manager of nemar-cli 0.10.75 (epic #3099).
+Run one tick of the runbook at /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/plan-0.10.75/.context/plans/release-0.10.75/runbook.md, exactly as written, using the project:manager-loop skill.
+The state is the board beside it: /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/plan-0.10.75/.context/plans/release-0.10.75/board.md.
+Your manager id is mba-claude-opus, the same on every tick.
+Do not write product code.
+Do not change the plan, a card, a gate, the parity, or a budget limit.
+When the runbook says to stop or to ask, or does not cover what you see, record it on the board, ask the owner with a structured question, and stop that thread of work.
+```
+
+The tick, events and tools are in `runbook.md`.
+Precedence: the owner's later instructions override this plan; AGENTS.md overrides the plan.
+Merge authority: see "Merge authority" below and in the runbook.
+No question class takes a default at its deadline.
+Routing: no frontier trigger; the frontier tier only when the owner asks.
+
 ## Routing (owner, 2026-12-07 and 2026-12-12)
 
 Implementers run on Codex: `gpt-6.2-sol`, medium effort for `implement` cards and high for `hard` cards.
