@@ -15,7 +15,9 @@ The public `nemarDatasets/.github` repository can run the central workflows with
 The NEMAR App webhook sends the checks below to `nemarDatasets/.github` as `repository_dispatch` events.
 It verifies the delivery and applies the Worker ownership fences first.
 The owner's `CENTRAL_CHECK_DISPATCH` switch ships as `"0"` in production and enables central dispatch only for the exact string `"1"`.
-Dev-owned repositories and the shared `nm099999` fixture keep their shims.
+Every production-owned repository is under the central policy: `nm`, `on`, and the production sandbox band `xx000001`-`xx089999`, which production allocates and serves like `nm`.
+For all of them the webhook dispatches the checks and reconciliation disables Actions.
+Only dev-owned repositories (the dev sandbox band `xx090001`-`xx099999` and the declared dev-owned fixtures), whose deliveries production never answers, and the shared `nm099999` fixture keep their shims.
 
 | Event | Dispatch | Payload fields |
 | --- | --- | --- |
@@ -29,8 +31,12 @@ An unmerged close sends nothing.
 The staging cleanup job ends with the shims because there are no writers to the old per-PR staging prefixes.
 
 Publication reads the validator's `Run BIDS Validation` check run on the current `main` head, which replaces the shim's dispatch result.
-It accepts only the NEMAR App's check runs and selects the most recent start.
-The blocked-request sweep can redispatch validation at the same head if the check is absent.
+It accepts only the NEMAR App's check runs and selects the newest:
+a run that has not started (a queued re-validation) is newer than any started one, and equal starts go to the higher check run id.
+Only a completed run with conclusion `success` releases a publication request or passes the approval's CI step;
+absent, queued, in progress, cancelled, timed out, neutral, skipped and stale all keep it blocked, as the blocked-request sweep's table does.
+The blocked-request sweep can redispatch validation at the same head if the check is absent,
+at most once an hour per publication request, whether the dispatch failed or the central run never posted a check.
 OpenNeuro mirrors continue to skip the publication BIDS gate under [An OpenNeuro mirror skips NEMAR's BIDS validation](0179-an-openneuro-mirror-skips-nemars-bids-validation.md).
 
 `nm000103`, `nm000105`, `nm000106` and `nm000107` receive the same dispatches and publication reads as other production dataset repositories.
@@ -46,7 +52,23 @@ Reconciliation stops installing shims and disables Actions on repositories under
 4. The owner sweeps old shims using `scripts/strip-per-repo-workflow.ts`, leaving the dev-owned repositories and shared fixture in place.
 
 Once shims are removed or Actions are disabled, switching off central dispatch alone cannot restore validation.
-Rollback requires permission to run Actions on those repositories and `ci/sync` to redeploy their shims after switching off.
+Rollback is three steps, in this order:
+
+1. The owner sets the switch back to `"0"` in a reviewed PR and the release deploys it, so reconciliation stops disabling Actions.
+2. An owner of the `nemarDatasets` organization re-enables Actions on every dataset repository:
+
+   ```bash
+   gh repo list nemarDatasets --limit 10000 --json name --jq '.[].name' \
+     | grep -E '^(nm|on|xx)[0-9]{6}$' \
+     | while IFS= read -r repo; do
+         gh api --method PUT "repos/nemarDatasets/$repo/actions/permissions" -F enabled=true \
+           || printf 'failed %s\n' "$repo" >&2
+       done
+   ```
+
+   `-F` sends `enabled` as a JSON boolean; a repository that prints `failed` is retried by hand.
+   Repositories that never had Actions disabled (the dev-owned ones) are unchanged by the call.
+3. `ci/sync` redeploys the shims on each repository whose shims the sweep removed.
 
 ## Lead's read before enabling the switch
 
@@ -86,7 +108,7 @@ jq -c '.[]' candidates.json | while IFS= read -r row; do
   jq -c --argjson row "$row" '
     [.[].check_runs[]
      | select(.app.id == 3679074 and .name == "Run BIDS Validation")]
-    | sort_by(.started_at // "")
+    | sort_by([(.started_at // "9999"), .id])
     | last
     | select(.status == "completed" and .conclusion == "failure")
     | $row + {check_url: .html_url}
