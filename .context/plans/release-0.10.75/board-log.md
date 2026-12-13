@@ -18,6 +18,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-12T16:24-08:00 | Plan approved as written | owner |  |
 | 2026-12-12T16:24-08:00 | Q1: full ruleset whatever the check; BIDS exemption is for the import only | owner |  |
 | 2026-12-12T16:24-08:00 | #3074 #3081 #3096 into 0.10.75 with ADR 0139 amendment; EEGDash backend decided later after a brief | owner |  |
+| 2026-12-12T18:03-08:00 | Owner: this session is both lead and manager; judgment calls recorded with decide | owner |  |
+| 2026-12-12T18:07-08:00 | Lead: K2/K3 ship under resolver license-lineage/8 (cache keyed on version); K2 review asks for the bump | lead |  |
+| 2026-12-12T18:09-08:00 | Lead: H1 r1 12 findings all accepted; purge-by-URL unverified -> add caches.default.delete belt, staging purge check stays a REL gate, TTL to minutes if it fails; fix round on claude-worker Opus high since Codex slots full and H1 is on the critical path | lead |  |
+| 2026-12-12T18:10-08:00 | Lead: InC/1.0 dropped only beside a license granted by the holder; kept beside cc0/pddl (lineage other, admin decides). K3 review asks #3081 to exclude cc0 and pddl; first of K2/K3 to merge bumps RESOLVER_VERSION to license-lineage/8 | lead |  |
+| 2026-12-12T18:11-08:00 | Lead: M4 rewritten (import half: unread-and-nothing-found FIF copied unchecked, public counts attestation, admin list in D1; known identifiers still refuse); M4b added (mirror auto-ack covers attested FIF by count, no other reader short) | lead |  |
 
 ## Log
 
@@ -25,3 +30,5 @@ The manager reads the newest rows through `status`, never the whole file.
 |---|---|
 | 2026-12-12T16:10-08:00 | O1 done: owner raised Actions+Packages budgets; reran nm001442 nm000994 nm001130 nm001287 nm000610 dispatches, central run-bids-validation started |
 | 2026-12-12T16:30-08:00 | Posted replies on contributor PRs #3074-#3096 (owner Q4); closed #3088 #3089; milestoned 0.10.75 (#3074 #3081 #3096) and 0.10.76 (rest); filed #3100-#3104 robustness follow-ups |
+| 2026-12-12T18:05-08:00 | dispatched M3 M5 M6 M7 on Codex (model and effort confirmed from rollouts) |
+| 2026-12-12T18:06-08:00 | H1: #3035 retargeted to epic, own review r1 panel of 2 started; K1: #3074 retargeted to epic, review waits for a slot; X1 page published for owner |

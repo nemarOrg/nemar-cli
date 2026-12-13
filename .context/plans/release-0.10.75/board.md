@@ -17,10 +17,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/epic-0.10.75 |
 | Manager id | mba-claude-opus |
-| State | paused |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | - |
-| Next tick | - |
+| Last tick | 2026-12-12T18:03-08:00 |
+| Next tick | 2026-12-12T18:33-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-12T16:03-08:00 |
 
@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 8 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 4 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -64,17 +64,17 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | D1 | [#3073 webhook dispatches central checks](cards/D1.md) |  | hard |  |  | todo | H1 |  |  |  | 2d | card |
 | D2 | [#3073 central concurrency groups, staging cleanup](cards/D2.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
-| H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  |  | todo |  |  |  |  | 1d | retarget #3035 to epic, own review, merge; staging purge check before REL |
+| H1 | #2975 data-plane gate cache, PR #3035 |  | reviewer |  | claude-worker | review |  | 3035 |  | 2026-12-12T18:25 | 1d | retarget #3035 to epic, own review, merge; staging purge check before REL |
 | H2 | [#3049 410 too_large_in_git](cards/H2.md) |  | implement |  |  | todo | H1 |  |  |  | 3h | card |
 | Z1 | [#1803 requeue on source-commit drift](cards/Z1.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
 | Z2 | #2292 nm000411 diagnosis |  | lead |  |  | todo |  |  |  |  | 4h | lead read; fix card only if cause is code |
 | M1 | [#3098 mirror ruleset with red BIDS check](cards/M1.md) |  | implement |  |  | todo | D1,H1 |  |  |  | 1d | card (owner Q1 answer applied) |
 | M2 | [#3094 finalize blame for unpublished upstream keys](cards/M2.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
-| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  |  | todo |  |  |  |  | 1.5d | card |
-| M4 | [#3071 unverifiable mirror FIF: publish with unchecked attestation](cards/M4.md) |  | hard |  |  | outline | M2,H1 |  |  |  | 1d | lead rewrites design (ADR 0159 amendment for mirrors) |
-| M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  |  | todo |  |  |  |  | 6h | card |
-| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  |  | todo |  |  |  |  | 5h | card |
-| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  |  | todo |  |  |  |  | 1d | card |
+| M3 | [#3079 lowercase run-together names](cards/M3.md) |  | hard |  | codex | active |  |  |  | 2026-12-12T18:20 | 1.5d | card |
+| M4 | [#3071 mirror unread FIF imported unchecked, attested](cards/M4.md) |  | hard |  |  | todo | M2,H1 |  |  |  | 1.5d | card |
+| M5 | [#3069 scrub bound input](cards/M5.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T18:20 | 6h | card |
+| M6 | [#3068 mirror license is upstream's](cards/M6.md) |  | implement |  | codex | active |  |  |  | 2026-12-12T18:20 | 5h | card |
+| M7 | [#3067 quarantine recheck not_found_dataset](cards/M7.md) |  | hard |  | codex | active |  |  |  | 2026-12-12T18:20 | 1d | card |
 | M8 | [#3029 annotations-budget refusal copy](cards/M8.md) |  | implement |  |  | todo | M6 |  |  |  | 3h | card |
 | S1 | [#3030 reader version bumps](cards/S1.md) |  | implement |  |  | todo | M3 |  |  |  | 5h | card |
 | S2 | [#3031 content-recovery error to stderr](cards/S2.md) |  | implement |  |  | todo |  |  |  |  | 1h | card |
@@ -93,7 +93,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P5 | [np#27 #39 #157 pid-file races](cards/P5.md) |  | implement |  |  | todo |  |  |  |  | 3h | card: #27 #39 close on evidence (np#61); fix #157 |
 | P6 | [np#120 floor SIGTERM timeout](cards/P6.md) |  | implement |  |  | todo |  |  |  |  | 5h | card: real signal-handling bug |
 | P7 | docs#178, website#657 derivative store pages |  | reviewer |  |  | todo | P1 |  |  |  | 4h | review each; merge after P1 |
-| GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1 |  |  |  | 1d | seam review + full CI; owner approves merge |
+| GATE | Seam review, epic to dev |  | lead |  |  | todo | D1,D3,H1,H2,Z1,M1,M2,M3,M4,M5,M6,M7,M8,S1,S2,S3,F1,F2,F3,F4,C1,K1,K2,K3,A1,M4b |  |  |  | 1d | seam review + full CI; owner approves merge |
 | REL | Release PR dev to main (0.10.75) |  | lead |  |  | todo | GATE |  |  |  | 2d | release review; owner merges |
 | POST | Close milestone issues; carry-overs #2776 #2869 PEV |  | lead |  |  | todo | REL |  |  |  | 7d |  |
 | O1 | Set nemarDatasets Actions budget (stopgap), rerun the 5 blocked validations of #3073 |  | lead |  |  | done |  |  |  |  |  | budget raised by owner 2026-12-12; 5 dispatches rerun, central validations running |
@@ -103,23 +103,24 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | O5 | #1545 confirm biosigio on host, requeue nm000110, run collapsed-store sweep |  | lead |  |  | owner |  |  |  |  |  | owner |
 | O6 | Delete old webhook token backup on Hallu |  | lead |  |  | owner |  |  |  |  |  | owner |
 | O7 | Review and send OpenNeuro message draft |  | lead |  |  | owner |  |  |  |  |  | owner |
-| A1 | ADR 0139 amendment: InC/1.0, OSF ProjectComponent |  | lead |  |  | todo |  |  |  |  | 2h | lead writes on epic |
+| A1 | ADR 0139 amendment: InC/1.0, OSF ProjectComponent |  | lead |  | claude-opus | review |  | 3107 | r1 comments 6 fixed (lead narrowed InC to non-waiver licenses) |  | 2h | lead writes on epic |
 | K1 | contributor PR #3074 (#2952) |  | reviewer |  |  | todo |  |  |  |  | 1d | retarget to epic, review, request fixes, merge |
 | K2 | contributor PR #3096 (#2920) |  | reviewer |  |  | todo | A1 |  |  |  | 1d | retarget to epic, review, merge |
 | K3 | contributor PR #3081 (#3060) |  | reviewer |  |  | todo | K2 |  |  |  | 1d | retarget, review, request format fix, merge |
 | X1 | Brief: NEMAR as EEGDash query backend, cost and changes |  | lead |  |  | owner |  |  |  |  | 1d | brief written: x1-eegdash-backend-brief.md; owner reads and decides |
 | D3 | [#3073 shim sweep: shims only, one commit per repo](cards/D3.md) |  | implement |  |  | todo | D1 |  |  |  | 5h | card |
+| M4b | [#3071 mirror ack accepts attested unchecked FIF](cards/M4b.md) |  | hard |  |  | todo | M4 |  |  |  | 1d | card |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| Q1 | - | #3098: a mirror published with a red BIDS check gets no branch ruleset. Which ruleset should it get? | Ruleset without the BIDS check (Recommended) / Full ruleset whatever the check shows | none | 2026-12-14T17:00 | answered | Full ruleset whatever the check shows; the BIDS exemption covers the import only, later changes must pass BIDS (owner, 2026-12-12) (owner, 2026-12-12T16:24-08:00) |
-| Q2 | - | Upstream re-pull of a mirror whose upstream is still not BIDS-compliant: is it the import (exempt) or a later change (must pass BIDS)? | Exempt, like the import (Recommended) / Must pass BIDS | none | 2026-12-16T17:00 | answered | Exempt, like the import; App bypass carries the re-pull merge (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
-| Q3 | - | #3071: a refused FIF file in a mirror: per-key admin attestation, or leave it out of the mirror and record the gap? | Leave out, record the gap (Recommended) / Per-key attestation | none | 2026-12-16T17:00 | answered | Publish with an attestation that it is not checked or scrubbed; need to check almost every file (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
-| Q4 | - | Post the drafted replies on contributor PRs #3074-#3096? | Post them (Recommended) / Show me first / Do not post | none | 2026-12-14T17:00 | answered | Post them; EEGDash PRs #3083-#3086 get a hold note pending X1 (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
-| Q5 | - | With CENTRAL_CHECK_DISPATCH on, the publication BIDS gate reads the validator verdict (today: only that the dispatch ran). Depositor datasets with BIDS errors stay blocked. Accept? | Accept the stricter gate (Recommended) / Keep today's effect / Own switch | none | 2026-12-16T17:00 | answered | Accept the stricter gate; lead lists red depositor checks before the flip (owner, 2026-12-12) (owner, 2026-12-12T16:41-08:00) |
-| Q6 | - | At the shim sweep, also disable Actions in each dataset repo? | Disable Actions (Recommended) / Remove only the shims | none | 2026-12-16T17:00 | answered | Disable Actions in dataset repos at the sweep and while the switch is on (owner, 2026-12-12) (owner, 2026-12-12T16:41-08:00) |
+| Q1 | - | #3098: a mirror published with a red BIDS check gets no branch ruleset. Which ruleset should it get? | Ruleset without the BIDS check (Recommended) / Full ruleset whatever the check shows | none | 2026-12-14T17:00 | closed | Full ruleset whatever the check shows; the BIDS exemption covers the import only, later changes must pass BIDS (owner, 2026-12-12) (owner, 2026-12-12T16:24-08:00) |
+| Q2 | - | Upstream re-pull of a mirror whose upstream is still not BIDS-compliant: is it the import (exempt) or a later change (must pass BIDS)? | Exempt, like the import (Recommended) / Must pass BIDS | none | 2026-12-16T17:00 | closed | Exempt, like the import; App bypass carries the re-pull merge (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
+| Q3 | - | #3071: a refused FIF file in a mirror: per-key admin attestation, or leave it out of the mirror and record the gap? | Leave out, record the gap (Recommended) / Per-key attestation | none | 2026-12-16T17:00 | closed | Publish with an attestation that it is not checked or scrubbed; need to check almost every file (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
+| Q4 | - | Post the drafted replies on contributor PRs #3074-#3096? | Post them (Recommended) / Show me first / Do not post | none | 2026-12-14T17:00 | closed | Post them; EEGDash PRs #3083-#3086 get a hold note pending X1 (owner, 2026-12-12) (owner, 2026-12-12T16:28-08:00) |
+| Q5 | - | With CENTRAL_CHECK_DISPATCH on, the publication BIDS gate reads the validator verdict (today: only that the dispatch ran). Depositor datasets with BIDS errors stay blocked. Accept? | Accept the stricter gate (Recommended) / Keep today's effect / Own switch | none | 2026-12-16T17:00 | closed | Accept the stricter gate; lead lists red depositor checks before the flip (owner, 2026-12-12) (owner, 2026-12-12T16:41-08:00) |
+| Q6 | - | At the shim sweep, also disable Actions in each dataset repo? | Disable Actions (Recommended) / Remove only the shims | none | 2026-12-16T17:00 | closed | Disable Actions in dataset repos at the sweep and while the switch is on (owner, 2026-12-12) (owner, 2026-12-12T16:41-08:00) |
 
 ## Proposals
 
@@ -130,3 +131,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
+| cx-M3-01a26d25-6ac7 | implementer | codex | gpt-6.2-sol high | M3 | 18:20 | running |
+| cx-M5-01a26d25-6af8 | implementer | codex | gpt-6.2-sol medium | M5 | 18:20 | running |
+| cx-M6-01a26d25-6b9a | implementer | codex | gpt-6.2-sol medium | M6 | 18:20 | running |
+| cx-M7-01a26d25-6be9 | implementer | codex | gpt-6.2-sol high | M7 | 18:20 | running |
+| rv-H1-code-errors | reviewer | claude-worker | Opus medium | H1 | 18:25 | done |
+| rv-H1-tests-comments | reviewer | claude-worker | Opus medium | H1 | 18:25 | done |
+| rv-A1 | reviewer | claude-opus | Opus medium | A1 | 18:40 | done |
+| fx-H1-r1 | implementer | claude-worker | Opus high | H1 | 18:55 | running |
