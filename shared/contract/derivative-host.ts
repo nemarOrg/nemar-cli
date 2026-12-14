@@ -1,6 +1,7 @@
 /**
- * The public derivative host's paths, words, bounds and answer shapes (plan derivative-store-direct, card
- * D5; ADR 0178): `derivatives.nemar.org` in production and `derivatives-test.nemar.org` on staging, the
+ * The public derivative host's paths, words, bounds and answer shapes.
+ * See ADR "The public derivative host is the Zarr host's twin, and lists only stored derivatives".
+ * `derivatives.nemar.org` in production and `derivatives-test.nemar.org` on staging serve as the
  * Zarr host's twin for the direct derivative store of ADR 0175. Declared once for the backend
  * (`backend/src/routes/derivatives-host.ts`), the website and the command-line interface.
  *
