@@ -27,7 +27,6 @@ Before that merge, 23 pull requests went directly to `dev`, most of them moving 
   The mirror is held for individual administrator approval after the identifier screen (#3130, #3135, fixes #3071).
 - A published OpenNeuro mirror receives the full branch ruleset and tag protection even if its import had a failed or missing BIDS check.
   The import exemption still applies, and checks are required on later pull requests (#3132, fixes #3098).
-
 - OpenNeuro mirrors skip NEMAR's own BIDS validation during import and publication (#3097, ADR 0179).
   The identifier screen and the other publication gates still apply.
 
@@ -100,7 +99,7 @@ A job that finishes on the old image records a `tuple_mismatch` hold, which caus
 After the repin, verify this production query returns no rows: `SELECT id, dataset_id, version, input, job_id FROM compute_pipeline_stamps WHERE refusal_code = 'tuple_mismatch' AND recipe_version = '1.0.0-b6';`.
 A floor Zarr dispatch requires sizes for every EEG store in the serving index and otherwise returns `index_unsized`.
 The released image must install the registry's `eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7`.
-An image built from the current nemar-process `dev` installs `4e98308309cce706970d890834a763eadae7dca1` after nemarOrg/nemar-process#178, reports a different engine for the same recipe version, and puts jobs in `tuple_mismatch`.
+An image built from the current nemar-process `dev` installs `4e98308309cce706970d890834a763eadae7dca1` after nemarOrg/nemar-process#178, reports a different engine for the same recipe version, and puts jobs in `tuple_mismatch` (#3146).
 `COMPUTE_PRODUCT_DIRECT` stays absent, so products still go through the results bucket.
 
 Production adds the `derivatives.nemar.org` Workers Custom Domain and sets `DERIVATIVES_HOSTNAME` to match.
@@ -118,7 +117,7 @@ After enabling the switch, the owner runs the shim sweep (#3131).
 
 This release records acceptance of ADR 0173 (public gate cache), ADR 0174 (undated production retention), ADR 0175 (direct derivative store, #3040), ADR 0177 (pipeline stamps), and ADR 0178 (public derivative host and its deletion tag purge).
 It also records acceptance of ADR 0180 (quarantine recovery), ADR 0181 (mirror license lookup), ADR 0182 (central checks), and ADR 0184 (mirror rulesets), and dates the existing acceptance of ADR 0183 (unchecked FIF attestation).
-ADR 0176 proposes derivative signals (#3039) and remains proposed pending the owner's signal rollout decision.
+The owner accepted ADR 0176 (derivative signals, #3039) on 2026-12-14.
 ADR 0179 accepts the mirror BIDS exemption and is refined by ADR 0184 for checks after publication.
 ADR 0166 records acceptance of CI signing for processing-host deploy tags (#3064).
 ADR 0020 is superseded for repository shims, ADRs 0066 and 0072 account for cached public visibility, and ADR 0150 notes the cached gate and `latest` alias.
@@ -131,7 +130,7 @@ ADR 0139 covers DataCite rights statements and OSF components (#3107), ADR 0151 
 ### Added
 
 - **A public derivative CLI with `list`, `files`, and `get` (#3054).**
-  Run `nemar derivatives list [dataset]` to find datasets with derivatives or see one dataset's folders, `nemar derivatives files <dataset> <folder>` for sizes and digests, and `nemar derivatives get <dataset> <folder>` to download all files or select one with `--file <path>`.
+  Run `nemar derivatives list [dataset]` to find datasets with derivatives or see one dataset's folders, `nemar derivatives files <dataset> <folder>` for sizes and digests, and `nemar derivatives get <dataset> <folder> [--to <dir>] [--file <path>]` to download all files or a single file to the chosen directory.
   All three support `--store <url>` and `--json`.
 - **The owner can take down one derivative (#3046, ADR 0174).**
   Use `nemar admin compute derivatives takedown <key> --category <c> [--reference <ref>]` or `POST /admin/compute/derivatives/:key/takedown` to mark an eligible row for the next daily expiry pass.
@@ -220,7 +219,7 @@ ADR 0139 covers DataCite rights statements and OSF components (#3107), ADR 0151 
 - The storing crons stay off until the owner enables `COMPUTE_DERIVATIVES_CRON`, so storing requires a manual sync.
 - Direct product upload stays disabled while `COMPUTE_PRODUCT_DIRECT` is absent.
 - The three old compute tables and their synchronization triggers stay for this release and are dropped in the next release.
-- CI pins nemar-process to the last passing commit because its `dev` image installs a different eegprep engine than the recipe registry names.
+- CI pins nemar-process at `7140f4e` because its `dev` image installs a different eegprep engine than the recipe registry names (#3146).
   The released image needs the registry's engine to avoid job holds.
 - The hosted Prepare update ships in #3143 and nemarDatasets/.github#181, after the production deploy and the npm publish.
   Until then, Prepare lacks `NEMAR_WEBHOOK_TOKEN` for the attestation, so an import that encounters an unchecked FIF fails as `scrub-unrecorded` and is retried.

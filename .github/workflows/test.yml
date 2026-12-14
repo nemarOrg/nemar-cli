@@ -1069,9 +1069,9 @@ jobs:
       # nemarOrg/nemar-process#178, which moved the eegprep the image installs (uv.lock) to 4e98308
       # without moving a recipe version. This repository's registry still names eegprep 0.5.0+172b4d48
       # (RECIPE_ENGINE in shared/compute-recipes.ts), so with `ref: dev` the recipe drift test fails on
-      # `nemar-floor.engine`. Restore `ref: dev` and remove this block when RECIPE_ENGINE moves, and
-      # before adding both b6 versions to SEPARATED_RECIPES. The CI tier routing test requires `dev`
-      # once that list names nemar-floor 1.0.0-b6.
+      # `nemar-floor.engine`. Restore `ref: dev` and remove this block when RECIPE_ENGINE moves
+      # (nemarOrg/nemar-cli#3146), and before adding both b6 versions to SEPARATED_RECIPES.
+      # The CI tier routing test requires `dev` once that list names nemar-floor 1.0.0-b6.
       # While pinned, the observation, queue and recipe comparisons miss later nemar-process `dev`
       # changes. A change there to a file listed below needs an updated pin.
       - name: Check out nemar-process's observation schema and fixtures
