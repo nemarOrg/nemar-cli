@@ -1,4 +1,4 @@
-# ADR 0183: A published OpenNeuro mirror gets the full branch ruleset: the import is exempt from BIDS validation, later changes are not
+# ADR 0184: A published OpenNeuro mirror gets the full branch ruleset: the import is exempt from BIDS validation, later changes are not
 
 **Status:** proposed
 **Date:** 2026-12-12
@@ -18,7 +18,7 @@ The owner decided on 2026-12-12: “We onboard the mirror, but the next iteratio
 The BIDS exemption covers the import.
 A published OpenNeuro mirror requires pull requests, `Run BIDS Validation` and `version-check` under the full branch ruleset described in ADR 0001, with a tag ruleset alongside it.
 Enforcement installs both even when the import's check failed or never ran.
-A failed GitHub check read still defers enforcement.
+A failed GitHub check read still defers the branch and tag rulesets.
 When central dispatch is active, the App supplies the checks under ADR 0182. Otherwise, the shims must deploy first.
 
 An upstream re-pull is an import for this decision. It still lands through its release pull request, and the NEMAR App retains its ruleset bypass for that merge.
