@@ -2029,6 +2029,23 @@ describe("a central check stuck queued or in progress", () => {
     expect(bidsDispatches()).toEqual([]);
   });
 
+  test("claims the first retry from a legacy redispatch stamp", async () => {
+    await makeBlockedRequest();
+    appCheckRuns = [startedCheck("cancelled", staleAge)];
+    const legacyStamp = {
+      request_id: row().id,
+      at: ago(BIDS_REDISPATCH_BACKOFF_MS + minute),
+    };
+    setStamp(`${BIDS_REDISPATCH_PATH}.request_id`, legacyStamp.request_id);
+    setStamp(`${BIDS_REDISPATCH_PATH}.at`, legacyStamp.at);
+    expect(stamp(BIDS_REDISPATCH_PATH)).toEqual(legacyStamp);
+
+    const result = await withFakeResend(() => sweepBlockedBidsValidationRequests(central()));
+    expect(bidsDispatches()).toEqual([expectedDispatch(DATASET, MAIN_SHA)]);
+    expect(stamp(BIDS_REDISPATCH_PATH)).toMatchObject({ head_sha: MAIN_SHA, count: 1 });
+    expect(result).toMatchObject({ redispatched: 1, errors: 0 });
+  });
+
   test("ages a check without a start from its own first sighting", async () => {
     await makeBlockedRequest();
     const noStart = { ...checkRun(NEMAR_APP_ID, "running", "11"), started_at: null };
