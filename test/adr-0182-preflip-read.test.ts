@@ -52,9 +52,10 @@ function runRead(...pages: CheckRun[][]): string {
   if (!Bun.which("jq", { PATH: env.PATH })) {
     throw new Error(`${ADR} pre-flip read test requires jq on PATH`);
   }
+  const total_count = pages.reduce((count, runs) => count + runs.length, 0);
   const result = Bun.spawnSync(["jq", "-c", "--argjson", "row", ROW, program], {
     env,
-    stdin: Buffer.from(JSON.stringify(pages.map((check_runs) => ({ check_runs })))),
+    stdin: Buffer.from(JSON.stringify(pages.map((check_runs) => ({ total_count, check_runs })))),
   });
   if (!result.success) {
     throw new Error(`${ADR} jq exited ${result.exitCode}: ${result.stderr.toString()}`);

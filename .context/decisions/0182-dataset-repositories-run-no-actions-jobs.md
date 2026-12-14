@@ -38,7 +38,9 @@ absent, queued, in progress, cancelled, timed out, neutral, skipped and stale al
 The blocked-request sweep can redispatch validation at the same head if the check is absent, cancelled or timed out.
 It records each attempt and redispatches at most once an hour per publication request.
 A central run that ends without the validator's verdict (a step before the report failed, the validator wrote no report with a list of issues, or the run was cancelled or timed out) posts its check as `cancelled`, titled `BIDS validation could not complete`; only the validator's own errors post `failure`.
-Such a run keeps a request `bids_validation_pending`, never `bids_validation_failed`, and the sweep redispatches it; the sweep runs with the daily cleanup (production `0 3 * * *`).
+A new publication request is blocked as `bids_validation_pending` when it reads a `cancelled` check.
+A request already blocked as `bids_validation_failed` keeps that reason until a run completes, even when the sweep redispatches validation for the `cancelled` check.
+The sweep runs with the daily cleanup (production `0 3 * * *`).
 A check left `queued` or `in_progress` by a run that never finalized is not redispatched: the read below lists it, and `nemar admin fleet revalidate <id>` dispatches a new run (with `--force` when the repository already has its branch ruleset).
 OpenNeuro mirrors continue to skip the publication BIDS gate under [An OpenNeuro mirror skips NEMAR's BIDS validation](0179-an-openneuro-mirror-skips-nemars-bids-validation.md).
 
@@ -100,7 +102,7 @@ ORDER BY d.dataset_id, r.id;
 
 From the exported array, use an authenticated GitHub account that can read the private dataset repositories.
 The following read prints one line for every row whose newest NEMAR App `Run BIDS Validation` check at `main` is not a completed success: the row, its `state` and its `check_url`.
-The state is `absent` when the App posted no such check (the URL is then null), the check's status while it is not completed (`queued`, `in_progress`), and otherwise its conclusion (`failure`, `cancelled`, `timed_out`, `neutral`, `skipped`, `stale` or `action_required`).
+The state is `absent` when the App posted no such check (the URL is then null), the check's status before completion (`queued`, `in_progress`, or another status GitHub reports before completion, such as `waiting`, `requested` or `pending`), and otherwise its conclusion (`failure`, `cancelled`, `timed_out`, `neutral`, `skipped`, `stale` or `action_required`).
 A GitHub read error prints `unreadable` to stderr and leaves that row unclassified.
 
 ```bash
