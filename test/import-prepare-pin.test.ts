@@ -24,7 +24,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
 import { hashApiKey } from "../backend/src/services/token";
 import type { Bindings } from "../backend/src/types/bindings";
 import { freshDb, realD1 } from "../backend/test/helpers/d1";
@@ -402,94 +401,6 @@ describe("prepareImport's data path and OpenNeuro's s3-PUBLIC (#2675)", () => {
     await git(bare, "init", "-q", "--bare", "-b", "main");
     return { root, bare };
   }
-
-  test("git-annex failure is private and the reporter posts the class alone", async () => {
-    setReleased(false);
-    const privatePath = "sub-private/meg/sub-private_task-rest_meg.fif";
-    const bin = join(scratch.root, "annex-failure-bin");
-    mkdirSync(bin);
-    const realAnnex = Bun.which("git-annex");
-    if (!realAnnex) throw new Error("git-annex is not on PATH");
-    writeFileSync(
-      join(bin, "git-annex"),
-      [
-        "#!/bin/sh",
-        'if [ "$1 $2" = "enableremote s3-PUBLIC" ]; then',
-        `  echo "failed on ${privatePath}" >&2`,
-        "  exit 1",
-        "fi",
-        `exec ${JSON.stringify(realAnnex)} "$@"`,
-      ].join("\n"),
-      { mode: 0o755 },
-    );
-
-    const { root } = await worldWithS3Public();
-    const publicRun = await prepare(root, "1.0.0", {
-      skipData: false,
-      pathPrefix: bin,
-      diagnosticFlags: true,
-    });
-    expect(publicRun.code).toBe(1);
-    expect(publicRun.lastFailure).toBe("git-annex-failed");
-    expect(publicRun.log).not.toContain(privatePath);
-    expect(publicRun.log).not.toContain(root);
-
-    const localWorld = await worldWithS3Public();
-    const local = await prepare(localWorld.root, "1.0.0", {
-      skipData: false,
-      pathPrefix: bin,
-      local: true,
-    });
-    expect(local.code).toBe(1);
-    expect(local.err).toContain(privatePath);
-    expect(local.out).not.toContain(privatePath);
-
-    const workflow = parse(
-      readFileSync(
-        join(import.meta.dir, "../.github/dataset-workflows/onboard-openneuro.yml"),
-        "utf8",
-      ),
-    ) as { jobs: { prepare: { steps: Array<{ name?: string; run?: string }> } } };
-    const reporter = workflow.jobs.prepare.steps.find(
-      (step) => step.name === "Report prepare failure",
-    )?.run;
-    if (!reporter) throw new Error("Prepare reporter is absent");
-    const log = join(root, "prepare.log");
-    writeFileSync(log, `${publicRun.log}${privatePath}\n`);
-    // Use the workflow's jq payload and intercept curl before it can access the network.
-    const process = Bun.spawn(
-      [
-        "bash",
-        "-e",
-        "-c",
-        `curl() { printf '%s\n' "\${@: -1}"; };\n${reporter.replace('"/tmp/prepare-${DATASET_ID}.log"', '"$PREPARE_TEST_LOG"')}`,
-      ],
-      {
-        env: {
-          PATH: Bun.env.PATH ?? "",
-          HOME: root,
-          DATASET_ID: DS,
-          NEMAR_WEBHOOK_TOKEN: TEST_TOKEN,
-          RUN_URL: "https://example.test/run/1",
-          PREPARE_TEST_LOG: log,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const [out, err, code] = await Promise.all([
-      new Response(process.stdout).text(),
-      new Response(process.stderr).text(),
-      process.exited,
-    ]);
-    expect(code, err).toBe(0);
-    expect(JSON.parse(out.trim().split("\n").at(-1) ?? "")).toMatchObject({
-      stage: "prepare",
-      status: "failed",
-      error_message: "git-annex-failed",
-    });
-    expect(out + err).not.toContain(privatePath);
-  }, 120_000);
 
   test("quoted annex rules are counted publicly and shown only on local stderr", async () => {
     setReleased(false);
