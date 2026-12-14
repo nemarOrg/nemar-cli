@@ -13,7 +13,7 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
-## Unreleased
+## 0.10.75 - 2026-12-14
 
 Release 0.10.75.
 The epic's changes landed through #3099, merged into `dev` as #3134.
