@@ -49,7 +49,7 @@ import {
 import { BIDS_CHECK_SEEN_PATH, BIDS_REDISPATCH_PATH } from "../src/services/sweep-stamps";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
-import { freshDb, realD1 } from "./helpers/d1";
+import { freshDb, realD1, wrapD1 } from "./helpers/d1";
 import { markScreen } from "./helpers/identifier-screen";
 import { sendsTo, withFakeResend } from "./helpers/resend";
 
@@ -2056,6 +2056,20 @@ describe("a central check stuck queued or in progress", () => {
     });
   });
 
+  test("replaces an invalid first-sighting timestamp for the same check", async () => {
+    await makeBlockedRequest();
+    appCheckRuns = [{ ...checkRun(NEMAR_APP_ID, "running", "11"), started_at: null, id: 41 }];
+    await withFakeResend(async () => {
+      await sweepBlockedBidsValidationRequests(central());
+      setStamp(`${BIDS_CHECK_SEEN_PATH}.at`, "garbage");
+      const result = await sweepBlockedBidsValidationRequests(central());
+      const seen = stamp(BIDS_CHECK_SEEN_PATH);
+      expect(seen.check_id).toBe(41);
+      expect(new Date(seen.at).toISOString()).toBe(seen.at);
+      expect(result).toMatchObject({ redispatched: 0, stuck: 0, errors: 0 });
+    });
+  });
+
   test.each([
     ["stuck", "running"],
     ["cancelled", "cancelled"],
@@ -2137,6 +2151,77 @@ describe("a central check stuck queued or in progress", () => {
       expect(retry).toMatchObject({ head_sha: mainHead, count: 1 });
       expect(retry).not.toHaveProperty("capped_at");
     });
+  });
+
+  test("spends each attempt when GitHub refuses the dispatch", async () => {
+    await makeBlockedRequest();
+    dispatchStatus = 500;
+    await withFakeResend(async () => {
+      for (const count of [1, 2, 3]) {
+        ageDispatch();
+        expect(await sweepBlockedBidsValidationRequests(central())).toMatchObject({
+          redispatched: 0,
+          errors: 1,
+        });
+        expect(stamp(BIDS_REDISPATCH_PATH)).toMatchObject({ head_sha: MAIN_SHA, count });
+      }
+      ageDispatch();
+      expect(await sweepBlockedBidsValidationRequests(central())).toMatchObject({
+        redispatchCapped: 1,
+        errors: 0,
+      });
+      expect(bidsDispatches()).toHaveLength(3);
+    });
+  });
+
+  test("overlapping sweeps share the last attempt at a commit", async () => {
+    await makeBlockedRequest();
+    await withFakeResend(async () => {
+      for (const count of [1, 2]) {
+        ageDispatch();
+        await sweepBlockedBidsValidationRequests(central());
+        expect(stamp(BIDS_REDISPATCH_PATH)).toMatchObject({ count });
+      }
+      ageDispatch();
+      const results = await Promise.all([
+        sweepBlockedBidsValidationRequests(central()),
+        sweepBlockedBidsValidationRequests(central()),
+      ]);
+      expect(bidsDispatches()).toHaveLength(3);
+      expect(stamp(BIDS_REDISPATCH_PATH)).toMatchObject({ count: 3 });
+      expect(results.map(({ redispatched }) => redispatched).sort()).toEqual([0, 1]);
+    });
+  });
+
+  test("losing the redispatch claim preserves the competing stamp and sends nothing", async () => {
+    await makeBlockedRequest();
+    const competing = { request_id: row().id, at: ago(0), head_sha: MAIN_SHA, count: 1 };
+    const dbWithCompetingClaim = wrapD1(realD1(db), (sql) => {
+      if (!sql.includes("json_object('request_id', ?, 'at', ?, 'head_sha', ?, 'count', ?)")) return;
+      db.run(
+        "UPDATE datasets SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), ?, json(?)) WHERE dataset_id = ?",
+        [BIDS_REDISPATCH_PATH, JSON.stringify(competing), DATASET],
+      );
+    });
+    const result = await withFakeResend(() =>
+      sweepBlockedBidsValidationRequests({ ...central(), DB: dbWithCompetingClaim }),
+    );
+    expect(bidsDispatches()).toEqual([]);
+    expect(stamp(BIDS_REDISPATCH_PATH)).toEqual(competing);
+    expect(result).toMatchObject({ redispatched: 0, errors: 0 });
+  });
+
+  test("two blocked requests for one dataset share a single dispatch in a sweep", async () => {
+    await makeBlockedRequest();
+    db.run(
+      `INSERT INTO publication_requests (dataset_id, requested_by, status, block_reason)
+       VALUES (?, ?, 'blocked', 'bids_validation_pending')`,
+      [DATASET, ownerId],
+    );
+    const result = await withFakeResend(() => sweepBlockedBidsValidationRequests(central()));
+    expect(result).toMatchObject({ scanned: 2, redispatched: 1, errors: 0 });
+    expect(bidsDispatches()).toEqual([expectedDispatch(DATASET, MAIN_SHA)]);
+    expect(stamp(BIDS_REDISPATCH_PATH)).toMatchObject({ count: 1 });
   });
 
   test("combines two newly capped datasets in one admin email", async () => {
@@ -2252,5 +2337,19 @@ describe("a central check stuck queued or in progress", () => {
       },
       { status: 500 },
     );
+  });
+
+  test("audits the cap without emailing admins when the environment is unset", async () => {
+    await makeBlockedRequest();
+    seedThreeAttempts();
+    promoteAdmin();
+    await withFakeResend(async (calls) => {
+      const result = await sweepBlockedBidsValidationRequests(
+        env({ CENTRAL_CHECK_DISPATCH: "1", ENVIRONMENT: undefined }),
+      );
+      expect(result).toMatchObject({ redispatchCapped: 1, errors: 0 });
+      expect(capAudits()).toHaveLength(1);
+      expect(calls).toEqual([]);
+    });
   });
 });

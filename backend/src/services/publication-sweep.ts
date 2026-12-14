@@ -142,6 +142,7 @@ interface BidsRedispatchState {
   budget: number;
   sent: number;
   errors: number;
+  datasets: Set<string>;
   newlyCapped: CappedBidsRedispatch[];
 }
 
@@ -171,8 +172,8 @@ async function readBidsCheckSighting(
     )
     .bind(row.dataset_id)
     .first<{ check_id: number | null; at: string | null }>();
-  if (seen?.check_id === id) {
-    return seen.at === null ? null : { check_id: id, at: seen.at };
+  if (seen?.check_id === id && seen.at !== null && Number.isFinite(Date.parse(seen.at))) {
+    return { check_id: id, at: seen.at };
   }
   await db
     .prepare(
@@ -214,7 +215,8 @@ async function redispatchCentralBids(
       `SELECT json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}.request_id') AS request_id,
               json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}.at') AS at,
               json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}.head_sha') AS head_sha,
-              json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}.count') AS count
+              json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}.count') AS count,
+              json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}') AS raw
          FROM datasets WHERE dataset_id = ?`,
     )
     .bind(row.dataset_id)
@@ -223,6 +225,7 @@ async function redispatchCentralBids(
       at: string | null;
       head_sha: string | null;
       count: number | null;
+      raw: string | null;
     }>();
   const prior = last?.head_sha === head ? (last.count ?? 0) : 0;
   if (prior >= MAX_BIDS_REDISPATCHES_PER_HEAD) {
@@ -273,19 +276,46 @@ async function redispatchCentralBids(
     return "capped";
   }
   const lastAt = last?.at ? Date.parse(last.at) : Number.NaN;
-  if (last?.request_id === row.id && now - lastAt < BIDS_REDISPATCH_BACKOFF_MS) {
+  if (
+    state.datasets.has(row.dataset_id) ||
+    (last?.request_id === row.id && now - lastAt < BIDS_REDISPATCH_BACKOFF_MS)
+  ) {
     return "backed_off";
   }
   if (state.sent >= state.budget) return "deferred";
 
-  state.sent++;
   const attempt = prior + 1;
+  try {
+    const claim = await db
+      .prepare(
+        `UPDATE datasets
+            SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), '${BIDS_REDISPATCH_PATH}',
+                                        json_object('request_id', ?, 'at', ?, 'head_sha', ?, 'count', ?))
+          WHERE dataset_id = ?
+            AND json_extract(sweep_stamps, '${BIDS_REDISPATCH_PATH}') IS ?`,
+      )
+      .bind(row.id, new Date(now).toISOString(), head, attempt, row.dataset_id, last?.raw ?? null)
+      .run();
+    if (claim.meta.changes !== 1) {
+      console.warn(
+        `[publish-sweep] BIDS redispatch for ${row.dataset_id} at ${head} claimed elsewhere`,
+      );
+      return "backed_off";
+    }
+  } catch (err) {
+    console.error(
+      `[publish-sweep] Could not claim BIDS redispatch for ${row.dataset_id} at ${head} (request ${row.id}): ${errMsg(err)}`,
+    );
+    return "failed";
+  }
+
+  state.sent++;
+  state.datasets.add(row.dataset_id);
   if (reason === "stuck") {
     console.warn(
       `[publish-sweep] Redispatching stuck BIDS check for ${row.dataset_id} at ${head} (start ${new Date(startedAt).toISOString()}, check ${checkUrl ?? "unknown"}, attempt ${attempt} of ${MAX_BIDS_REDISPATCHES_PER_HEAD})`,
     );
   }
-  let outcome: "sent" | "failed" = "sent";
   try {
     // "Dataset repositories run no Actions jobs; the App webhook dispatches every check":
     // past six hours no hosted job is running. The check has no workflow run id, and
@@ -294,29 +324,13 @@ async function redispatchCentralBids(
     // only its own check, and readers take the newest start (then id), so a late finish
     // cannot replace the verdict of a newer run.
     await triggerBidsValidation(repoName, head, pat);
+    return "sent";
   } catch (err) {
-    outcome = "failed";
     console.error(
       `[publish-sweep] BIDS redispatch failed for ${row.dataset_id} at ${head} (request ${row.id}): ${errMsg(err)}`,
     );
+    return "failed";
   }
-  try {
-    await db
-      .prepare(
-        `UPDATE datasets
-            SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), '${BIDS_REDISPATCH_PATH}',
-                                        json_object('request_id', ?, 'at', ?, 'head_sha', ?, 'count', ?))
-          WHERE dataset_id = ?`,
-      )
-      .bind(row.id, new Date(now).toISOString(), head, attempt, row.dataset_id)
-      .run();
-  } catch (err) {
-    state.errors++;
-    console.error(
-      `[publish-sweep] could not stamp the BIDS redispatch for ${row.dataset_id} (request ${row.id}): ${errMsg(err)}`,
-    );
-  }
-  return outcome;
 }
 
 /** The latest run of the repository's BIDS validation, decided by {@link evaluateBlockedBidsValidation}. */
@@ -532,6 +546,7 @@ export async function sweepBlockedBidsValidationRequests(
     budget: redispatchBudget,
     sent: 0,
     errors: 0,
+    datasets: new Set(),
     newlyCapped: [],
   };
   // Candidates are taken oldest `updated_at` first, `limit` at a time. A row

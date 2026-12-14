@@ -241,8 +241,10 @@ export const IDENTIFIER_SWEEP_FINDING_PATH = "$.identifier_sweep_finding";
 
 /**
  * The blocked-request sweep's central BIDS retry stamp, as
- * `{ request_id, at, head_sha, count, capped_at? }`. Every attempt, sent or failed,
- * counts towards the cap at this main commit, even across publication requests.
+ * `{ request_id, at, head_sha, count, capped_at? }`. The sweep records each attempt
+ * before dispatch, so a Worker that stops after claiming it spends an attempt
+ * even if no run was sent. Every attempt counts toward the cap at this main
+ * commit, even across publication requests.
  * The timestamp backs off the same request for an hour. The cap is audited and
  * reported once, at `capped_at`. A new main head starts a new count.
  */
