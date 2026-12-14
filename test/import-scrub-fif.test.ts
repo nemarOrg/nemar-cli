@@ -32,7 +32,7 @@ import { isDeterministicScrubRefusal } from "../backend/src/services/import-fail
 import { isDead, locationLogs } from "../scripts/scrub/git/git-lib";
 import { readLedger } from "../scripts/scrub/ledger";
 import { bufferSource } from "../shared/identifier-readers";
-import { PROVENANCE_PATH } from "../shared/privacy-correction-text";
+import { PROVENANCE_PATH, uncheckedFifNote } from "../shared/privacy-correction-text";
 import { FIF_READER, readFif } from "../shared/readers/fif";
 import { applyPatchRanges, planFifPatch } from "../shared/scrub/fif-patch";
 import { screenLocalDataset } from "../src/lib/dataset-screen";
@@ -514,6 +514,28 @@ async function refusal(
 }
 
 describe("the import attests only eligible unchecked FIFs", () => {
+  async function cloneWithReadme(name: string, original: Uint8Array | string): Promise<string> {
+    const upstream = await buildUpstream([
+      DESCRIPTION,
+      { path: ANNEXED, bytes: builtFif([], false) },
+    ]);
+    const { clone } = await cloneForImport(upstream);
+    writeFileSync(join(clone, name), original);
+    await run(["git", "-c", "annex.largefiles=nothing", "add", "--", name], clone);
+    await run(["git", "commit", "-qm", "Upstream README"], clone);
+    return clone;
+  }
+
+  test("the unchecked FIF note is ASCII", () => {
+    const words = new Map([["fif-corrupt", 1]]);
+    for (const note of [
+      uncheckedFifNote(words),
+      uncheckedFifNote(new Map([...words, ["fif-person-field-unread", 2]])),
+    ]) {
+      expect(Buffer.byteLength(note, "utf8")).toBe(note.length);
+    }
+  });
+
   test("unchecked paths retain their bytes and keys, with a public count and a private list", async () => {
     const corrupt = builtFif([], false);
     const heldCorrupt = join2(corrupt, new Uint8Array([1]));
@@ -628,15 +650,8 @@ describe("the import attests only eligible unchecked FIFs", () => {
   test.each(["readme", "Readme.md"])(
     "attests in the upstream %s that publication will keep",
     async (name) => {
-      const upstream = await buildUpstream([
-        DESCRIPTION,
-        { path: ANNEXED, bytes: builtFif([], false) },
-      ]);
-      const { clone } = await cloneForImport(upstream);
       const original = "Acquisition notes written by the upstream authors.\n";
-      writeFileSync(join(clone, name), original);
-      await run(["git", "-c", "annex.largefiles=nothing", "add", "--", name], clone);
-      await run(["git", "commit", "-qm", "Upstream README"], clone);
+      const clone = await cloneWithReadme(name, original);
 
       const prepared = await prepare(clone);
       expect(prepared.scrub.attestationReadmeToRename).toBe(name);
@@ -644,6 +659,50 @@ describe("the import attests only eligible unchecked FIFs", () => {
       expect(readme).toStartWith(original);
       expect(readme).toContain("1 FIF recording is published as OpenNeuro holds it");
       expect(readdirSync(clone).filter((file) => /^readme/i.test(file))).toEqual([name]);
+    },
+    120_000,
+  );
+
+  test.each([
+    { name: "README.pdf", original: Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n") },
+    { name: "readme.txt", original: Buffer.from("Acquisition\x00notes") },
+  ])(
+    "writes the attestation in a stub and leaves $name intact",
+    async ({ name, original }) => {
+      const clone = await cloneWithReadme(name, original);
+      const prepared = await prepare(clone);
+      expect(prepared.scrub.attestationReadmeToRename).toBeUndefined();
+      expect(readFileSync(join(clone, name))).toEqual(original);
+      const stub = await run(["git", "show", "HEAD:README.md"], clone);
+      expect(stub).toContain("1 FIF recording is published as OpenNeuro holds it");
+    },
+    120_000,
+  );
+
+  test("appends the attestation to a Latin-1 readme.txt without changing the original bytes", async () => {
+    const original = Buffer.from("Acquisition notes: séance MEG", "latin1");
+    const clone = await cloneWithReadme("readme.txt", original);
+    const prepared = await prepare(clone);
+    expect(prepared.scrub.attestationReadmeToRename).toBe("readme.txt");
+    const readme = readFileSync(join(clone, "readme.txt"));
+    expect(readme.subarray(0, original.length)).toEqual(original);
+    expect(readme.subarray(original.length).toString("ascii")).toBe(
+      `\n\n${uncheckedFifNote(new Map([["fif-corrupt", 1]]))}\n`,
+    );
+  }, 120_000);
+
+  test.each([
+    { order: "LE", original: Buffer.from([0xff, 0xfe, 0x61, 0x01]) },
+    { order: "BE", original: Buffer.from([0xfe, 0xff, 0x01, 0x61]) },
+  ])(
+    "refuses an exact UTF-16 $order README",
+    async ({ original }) => {
+      const clone = await cloneWithReadme("README", original);
+      await expect(prepare(clone)).rejects.toThrow(
+        /scrub-unverified \(the attestation README could not be annotated\)/,
+      );
+      expect(readFileSync(join(clone, "README"))).toEqual(original);
+      expect(existsSync(join(clone, "README.md"))).toBe(false);
     },
     120_000,
   );

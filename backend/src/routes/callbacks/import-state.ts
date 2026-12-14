@@ -199,8 +199,9 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
       try {
         const result = await c.env.DB.prepare(
           `UPDATE import_jobs SET scrub_unchecked = ?, scrub_unchecked_total = ?
-           WHERE dataset_id = ? AND source = 'openneuro'
-             AND status IN ('preparing', 'failed', 'incomplete') AND attempt_started_at IS NOT NULL`,
+           WHERE dataset_id = ? AND source = 'openneuro' AND attempt_started_at IS NOT NULL
+             AND (status = 'preparing' OR (status IN ('failed', 'incomplete')
+               AND (completed_at IS NULL OR attempt_started_at > completed_at)))`,
         )
           .bind(JSON.stringify(body.scrub_unchecked), body.scrub_unchecked_total, body.dataset_id)
           .run();

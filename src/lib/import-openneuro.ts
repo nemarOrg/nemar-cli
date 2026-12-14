@@ -2116,8 +2116,8 @@ async function prepareImportSteps(
   try {
     seedMetadata(datasetPath, nemarId, openneuroId, bidsDesc, openNeuroDoi);
     if (attestationReadmeToRename !== undefined) {
-      // A case-only git mv stages both spellings for this pathspec-less commit, including on
-      // filesystems where a pathspec commit cannot distinguish those spellings on disk.
+      // The scrub sets this only after annotating an upstream README with a non-exact spelling.
+      // A case-only git mv stages both spellings for this pathspec-less commit.
       const result = await runCommand(["git", "mv", "--", attestationReadmeToRename, "README.md"], {
         cwd: datasetPath,
       });

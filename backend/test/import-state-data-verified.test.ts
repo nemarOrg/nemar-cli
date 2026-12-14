@@ -144,12 +144,19 @@ test("the unchecked attestation is private, moves no status and clears on re-dis
       rmSync(home, { recursive: true, force: true });
     }
 
+    for (const status of ["complete", "quarantined"]) {
+      await db
+        .prepare("UPDATE import_jobs SET status = ? WHERE dataset_id = 'on000123'")
+        .bind(status)
+        .run();
+      expect((await post()).status, status).toBe(409);
+    }
     await db
       .prepare(
-        "UPDATE import_jobs SET status = 'failed', attempt_started_at = NULL WHERE dataset_id = 'on000123'",
+        "UPDATE import_jobs SET status = 'failed', completed_at = datetime(attempt_started_at, '+1 hour') WHERE dataset_id = 'on000123'",
       )
       .run();
-    expect((await post()).status).toBe(409);
+    expect((await post()).status, "failed attempt completed after its start").toBe(409);
     expect((await request("/admin/imports/on000123/retry", "POST")).status).toBe(200);
     expect(await report()).toMatchObject({
       status: "preparing",

@@ -70,7 +70,7 @@ export const UPSTREAM_OBJECT_REFUSAL_TEXTS: readonly string[] = [
  */
 export const MIXED_SHARD_PHRASE = "the others failed for another reason";
 
-/** Redacted count for a shard whose failures were all refused by OpenNeuro. */
+/** Public diagnostic for a shard whose failures were all refused by OpenNeuro. The Worker classifies by the upstream marker line. */
 export const COPY_OBJECT_REFUSED = "copy-object-refused";
 
 /**
@@ -84,12 +84,6 @@ export const COPY_OBJECT_REFUSED = "copy-object-refused";
  */
 export function isUpstreamObjectRefusal(lastError: string | null | undefined): boolean {
   const msg = lastError ?? "";
-  if (
-    new RegExp(
-      `^(?:\\[copy \\d+/\\d+\\] \\d+ of \\d+ files failed )?${COPY_OBJECT_REFUSED} x[1-9]\\d*(?: |$)`,
-    ).test(msg)
-  )
-    return true;
   if (!/^\[copy \d+\/\d+\] \d+ of \d+ files failed /.test(msg)) return false;
   if (msg.includes(MIXED_SHARD_PHRASE)) return false;
   const opener = "server-side failed (";

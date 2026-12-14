@@ -26,8 +26,6 @@
  * logic is exhaustively unit-tested without D1 or GitHub.
  */
 
-import { COPY_OBJECT_REFUSED } from "../../../shared/upstream-refusal.js";
-
 import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
 import { UPSTREAM_REFUSAL_PHRASE } from "../../../shared/upstream-refusal.js";
 import { auditLogStatement } from "../db/audit-log.js";
@@ -953,8 +951,9 @@ export const QUARANTINE_RECOVERY_BATCH = 25;
  * the same way is listed for a person rather than retried in a loop. The read keeps only the texts
  * a cause can act on (a marker job stays in its lane, a specific error is a person's), so rows the
  * pass leaves alone never fill its bound; {@link classifyQuarantineCause} decides each row it gets.
- * A refused copy has a fixed class in redacted output. Older rows name the signed HeadObject 403;
- * the shared classifier checks the anonymous fallback and distinguishes a refusal from a 5xx.
+ * A refused copy is read by the signed half of its object text (HeadObject 403), which the legacy
+ * text (`curl exit 22`, CLIs before nemar-cli #2641) and the texts that name the anonymous status
+ * share; `isUpstreamObjectRefusal` then tells a refusal from a 5xx.
  */
 export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `
   SELECT dataset_id, source_id, stage, last_error
@@ -967,8 +966,6 @@ export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `
           OR (last_error LIKE '${quarantineNote("not_found_dataset")}%'
               AND last_error NOT LIKE '%${NOT_FOUND_UPSTREAM_NOTE_SQL}%')
           OR (last_error LIKE '[copy %' AND last_error LIKE '%(403) when calling the HeadObject%')
-          OR last_error LIKE '${COPY_OBJECT_REFUSED} x%'
-          OR last_error LIKE '[copy % files failed ${COPY_OBJECT_REFUSED} x%'
           OR last_error LIKE '%failed with no CLI failure line captured%'
           OR last_error LIKE '${quarantineNote("unambiguous_orphan")}%')
      AND NOT EXISTS (SELECT 1 FROM audit_log a

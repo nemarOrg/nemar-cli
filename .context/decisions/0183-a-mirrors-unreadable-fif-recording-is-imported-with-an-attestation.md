@@ -36,6 +36,9 @@ A missing token or a Worker that cannot confirm the write refuses as `scrub-unre
 
 The subsequent identifier screen still runs.
 Until the server acknowledgment decision in ADR 0157 is amended to accept the recorded FIF attestation, the mirror's publication can remain held for a person as `person_field_unread`.
+After a successful Prepare push, a retry sees a formerly Git-held unchecked FIF as NEMAR-held and skips its FIF judgment.
+The retry's administrator record and README note can therefore undercount unchecked recordings.
+The identifier screen still holds the recording.
 
 ## Alternatives considered
 

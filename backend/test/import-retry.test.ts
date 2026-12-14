@@ -991,19 +991,6 @@ describe("recoverQuarantinedImports: every quarantine retried, reclassified as r
     });
   });
 
-  test("a redacted copy refusal enters the upstream recovery lane", async () => {
-    using db = freshDb();
-    quarantined(db, "on000025", "copy", "copy-object-refused x2");
-    quarantined(db, "on000026", "copy", "[copy 1/8] 1 of 9 files failed copy-object-refused x1");
-    quarantined(db, "on000027", "copy", "[copy 1/8] 1 of 9 files failed copy-object-failed x1");
-    const result = await recoverQuarantinedImports(realD1(db), { now: NOW, discovered: null });
-    expect(result.upstreamRefused).toBe(2);
-    for (const id of ["on000025", "on000026"]) {
-      expect(row(db, id).last_error).toContain(`; ${UPSTREAM_OBJECT_REFUSAL_NOTE}`);
-    }
-    expect(row(db, "on000027").next_retry_at).toBeNull();
-  });
-
   test("not_found_dataset waits for discovery; then listed -> retried, absent -> noted", async () => {
     const db = freshDb();
     quarantined(db, "on000006", "prepare", "quarantined: not_found_dataset");

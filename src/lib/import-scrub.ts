@@ -1826,35 +1826,49 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   for (const { word } of unchecked) uncheckedWords.set(word, (uncheckedWords.get(word) ?? 0) + 1);
   if (counts.fif_unchecked > 0) {
     const note = uncheckedFifNote(uncheckedWords);
+    const noteLine = Buffer.from(`\n${note}\n`);
     // Prefer the README publication already recognizes. For other spellings, annotate the
     // upstream file and let Prepare's metadata commit carry the rename for publication.
-    let readme: string | undefined = PUBLISH_README_ORDER.find(
-      (path) => tracked.includes(path) && isRegularFile(join(datasetPath, path)),
+    const candidates = tracked.filter(
+      (path) => /^README(\.(md|txt|rst))?$/i.test(path) && isRegularFile(join(datasetPath, path)),
     );
-    if (!readme) {
-      if (tracked.includes("README.md")) {
-        throw new ImportScrubRefused(
-          "scrub-unverified",
-          "the attestation README is not a regular file",
-        );
-      }
-      const decision = decideReadme(
-        tracked.filter((path) => !path.includes("/") && isRegularFile(join(datasetPath, path))),
+    if (tracked.includes("README.md") && !candidates.includes("README.md")) {
+      throw new ImportScrubRefused(
+        "scrub-unverified",
+        "the attestation README could not be annotated",
       );
-      if (decision.kind !== "created") {
-        readme = decision.kind === "renamed" ? decision.from : decision.path;
-        attestationReadmeToRename = readme;
-      }
     }
-    const path = readme ?? "README.md";
-    const absolute = join(datasetPath, path);
-    const content = readme
-      ? readFileSync(absolute, "utf8")
-      : readmeProvenanceStub(`ds${input.nemarId.slice(2)}`, input.openNeuroDoi ?? null);
-    if (!content.includes(`\n${note}\n`)) {
-      const separator = content.endsWith("\n") ? "\n" : "\n\n";
-      writeFileSync(absolute, `${content}${separator}${note}\n`, { flag: readme ? "w" : "wx" });
-      toStage.push(path);
+    const exact = PUBLISH_README_ORDER.find((path) => candidates.includes(path));
+    const decision =
+      exact === undefined ? decideReadme(candidates) : { kind: "kept" as const, path: exact };
+    const readme =
+      decision.kind === "renamed"
+        ? decision.from
+        : decision.kind === "kept"
+          ? decision.path
+          : undefined;
+    const content = readme === undefined ? undefined : readFileSync(join(datasetPath, readme));
+    const utf16 =
+      content !== undefined &&
+      content.length >= 2 &&
+      [0xfffe, 0xfeff].includes(content.readUInt16BE(0));
+    if (readme !== undefined && content !== undefined && !content.includes(0x00) && !utf16) {
+      if (!content.includes(noteLine)) {
+        const appendix =
+          content.at(-1) === 0x0a ? noteLine : Buffer.concat([Buffer.from("\n"), noteLine]);
+        writeFileSync(join(datasetPath, readme), appendix, { flag: "a" });
+        toStage.push(readme);
+      }
+      if (exact === undefined) attestationReadmeToRename = readme;
+    } else if (exact !== undefined) {
+      throw new ImportScrubRefused(
+        "scrub-unverified",
+        "the attestation README could not be annotated",
+      );
+    } else {
+      const stub = readmeProvenanceStub(`ds${input.nemarId.slice(2)}`, input.openNeuroDoi ?? null);
+      writeFileSync(join(datasetPath, "README.md"), `${stub}\n${note}\n`, { flag: "wx" });
+      toStage.push("README.md");
     }
 
     if (tracked.includes(PROVENANCE_PATH)) {
