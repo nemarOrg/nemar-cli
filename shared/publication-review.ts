@@ -455,6 +455,12 @@ export const INPUT_CHAR_CAPS: Record<ReviewInput, number> = {
   previous_denial: 1_000,
 };
 
+export const PREVIOUS_DENIAL_GAPS = ["link_missing", "link_not_a_denial"] as const;
+export type PreviousDenialGap = (typeof PREVIOUS_DENIAL_GAPS)[number];
+
+/** A resolved denial, no link and no applicable denial, or a recorded link that cannot resolve. */
+export type PreviousDenialState = "linked" | "none" | PreviousDenialGap;
+
 /** The fields of the enrichment the model is shown; every other field is left out unread. */
 export const ENRICHMENT_FIELDS_SHOWN = [
   "title",
