@@ -1,6 +1,6 @@
 /**
- * The relocation of a stored legacy derivative, from the ADR “A pipeline product is uploaded once,
- * straight into a public store beside its dataset's Zarr copy”: a row whose files were copied to `d/{key}/` in the private R2 derivative bucket is moved, one bounded step a call,
+ * The relocation of a stored legacy derivative (plan derivative-store-direct, card D3; ADR 0175 decision 5): a row
+ * whose files were copied to `d/{key}/` in the private R2 derivative bucket is moved, one bounded step a call,
  * into its own job's folder of the public S3 bucket (`{dataset}/nemar-derivatives/{folder}/`), every file copied
  * as it is and checked against the digest its stored description names, both descriptions written, the row
  * switched in one guarded statement, and the old objects deleted.
@@ -66,6 +66,14 @@ const CHECKED_VERSION = "1.0.0-b7";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 let generation = 0;
+
+/** Stop a relocation from using the fixture at its next D1 call after a reset. */
+function currentGeneration(): () => void {
+  const startedIn = generation;
+  return () => {
+    if (generation !== startedIn) throw new Error("Relocation outlived its test");
+  };
+}
 
 let fx: LifecycleFixture;
 let standin: ComputeS3Standin;
@@ -1069,30 +1077,34 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
   test("a delete batch still in flight when the lease passes is abandoned, so the call that took over keeps its whole folder (MUTATION: drop the request bound)", async () => {
     // The advisor's repro: A's fence passed and A listed the versions; its DeleteObjects is slow, its lease passes, B
     // takes the row over and switches. A request into a folder is abandoned after its bound (shortened here).
+    const installedIn = generation;
+    const checkGeneration = currentGeneration();
     const d = await legacy({ recordings: 50 });
-    expect(d.files.size).toBe(152);
-    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "copying", copied: 150 });
     const raw = d.env.DB;
+    const env = { ...d.env, DB: wrapD1(raw, checkGeneration, checkGeneration) };
+    expect(d.files.size).toBe(152);
+    expect((await relocate(env, d.key)).body).toMatchObject({ step: "copying", copied: 150 });
     let flipped = false;
     // A reads the row as due (a refusal B will not see), and the date goes away again once A has audited it.
-    const DB = wrapD1(raw, async (statement) => {
+    const beforeStatement = async (statement: string) => {
+      checkGeneration();
       if (!flipped && statement.startsWith("SELECT key, dataset_id")) {
-        await raw
-          .prepare(
-            "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 minutes') WHERE key = ?1",
-          )
+        await env.DB.prepare(
+          "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 minutes') WHERE key = ?1",
+        )
           .bind(d.key)
           .run();
         flipped = true;
       } else if (flipped && statement.includes("INSERT INTO audit_log")) {
-        await raw
-          .prepare("UPDATE compute_derivatives SET expires_at = NULL WHERE key = ?1")
+        await env.DB.prepare("UPDATE compute_derivatives SET expires_at = NULL WHERE key = ?1")
           .bind(d.key)
           .run();
       }
-    });
-    const installedIn = generation;
+      checkGeneration();
+    };
+    const DB = wrapD1(raw, beforeStatement, checkGeneration);
     let b: Answer | null = null;
+    checkGeneration();
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (generation !== installedIn) return ORIGINAL_FETCH(input, init);
       const req = input instanceof Request ? input : new Request(input, init);
@@ -1111,16 +1123,13 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
             settled.addEventListener("abort", () => resolve(), { once: true }),
           );
         }
-        if (generation !== installedIn) throw new Error("Delete interceptor outlived its test");
-        await raw
-          .prepare(
-            "UPDATE compute_derivatives SET relocating_until = datetime('now', '-1 seconds') WHERE key = ?1",
-          )
+        await env.DB.prepare(
+          "UPDATE compute_derivatives SET relocating_until = datetime('now', '-1 seconds') WHERE key = ?1",
+        )
           .bind(d.key)
           .run();
-        if (generation !== installedIn) throw new Error("Delete interceptor outlived its test");
-        b = await relocate(d.env, d.key);
-        if (generation !== installedIn) throw new Error("Delete interceptor outlived its test");
+        b = await relocate(env, d.key);
+        checkGeneration();
       }
       return ORIGINAL_FETCH(req);
     }) as typeof fetch;
@@ -1136,10 +1145,10 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
       }
     }
     expect((b as Answer | null)?.body).toMatchObject({ step: "switched" });
-    expect(await rowOf(d.env, d.key)).toMatchObject({ location: null, state: "stored" });
+    expect(await rowOf(env, d.key)).toMatchObject({ location: null, state: "stored" });
     expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(whole(d));
     expect(failed).toMatchObject({ name: "TimeoutError" });
-    expect((await relocate(d.env, d.key)).body).toMatchObject({ step: "done" });
+    expect((await relocate(env, d.key)).body).toMatchObject({ step: "done" });
     expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(whole(d));
   }, 54_000);
 
@@ -1198,31 +1207,29 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
   test("a slow call's copies stop at its working budget: after a takeover's refusal no PUT of it starts, and the next refusal clears the rest (MUTATION: drop the budget)", async () => {
     // The advisor's second repro: A is slow; while its first PUT is in flight its lease passes (so its budget, two
     // minutes from its claim, is long spent), the dataset goes private, and B takes over and is refused.
-    const d = await legacy({ recordings: 2 });
-    const raw = d.env.DB;
     const installedIn = generation;
+    const checkGeneration = currentGeneration();
+    const d = await legacy({ recordings: 2 });
+    const env = { ...d.env, DB: wrapD1(d.env.DB, checkGeneration, checkGeneration) };
     let b: Answer | null = null;
     let putsAfter = 0;
+    checkGeneration();
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (generation !== installedIn) return ORIGINAL_FETCH(input, init);
       const req = input instanceof Request ? input : new Request(input, init);
       const isPut = req.method === "PUT" && req.url.includes("nemar-derivatives");
       if (isPut && b !== null) putsAfter++;
       if (isPut && b === null) {
-        await raw
-          .prepare(
-            "UPDATE compute_derivatives SET relocating_until = datetime('now', '-1 seconds') WHERE key = ?1",
-          )
+        await env.DB.prepare(
+          "UPDATE compute_derivatives SET relocating_until = datetime('now', '-1 seconds') WHERE key = ?1",
+        )
           .bind(d.key)
           .run();
-        if (generation !== installedIn) throw new Error("Copy interceptor outlived its test");
-        await raw
-          .prepare("UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1")
+        await env.DB.prepare("UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1")
           .bind(d.dataset)
           .run();
-        if (generation !== installedIn) throw new Error("Copy interceptor outlived its test");
-        b = await relocate(d.env, d.key);
-        if (generation !== installedIn) throw new Error("Copy interceptor outlived its test");
+        b = await relocate(env, d.key);
+        checkGeneration();
         // As much time has passed for A as the lease's expiry took: its working budget is long spent.
         seams.NEMAR_RELOCATE_CLOCK = () => Date.now() + 6 * 60_000;
       }
@@ -1230,7 +1237,7 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
     }) as typeof fetch;
     let a: unknown;
     try {
-      a = await relocateDerivative(d.env, { key: d.key, userId: 1 });
+      a = await relocateDerivative(env, { key: d.key, userId: 1 });
     } finally {
       if (generation === installedIn) {
         globalThis.fetch = ORIGINAL_FETCH;
@@ -1242,7 +1249,7 @@ describe("a call that outlives its lease loses nothing (advisor ruling)", () => 
     expect(putsAfter).toBe(0);
     // Only the one PUT that was in flight landed; the next refusal deletes it.
     expect(await keysUnder(pub(), d.publicPrefix)).toHaveLength(1);
-    expect((await relocate(d.env, d.key)).body).toMatchObject({ code: "not_eligible", done: true });
+    expect((await relocate(env, d.key)).body).toMatchObject({ code: "not_eligible", done: true });
     expect(versionsUnder(d)).toEqual([]);
   });
 
