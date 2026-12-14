@@ -49,7 +49,16 @@ test("--apply enforces missing mirrors only and exits 1 for an unknown read", as
 
   async function cli(...args: string[]) {
     const proc = Bun.spawn({
-      cmd: [process.execPath, "run", "src/index.ts", "admin", "fleet", "mirror-rulesets", ...args],
+      cmd: [
+        process.execPath,
+        "--no-env-file",
+        "run",
+        "src/index.ts",
+        "admin",
+        "fleet",
+        "mirror-rulesets",
+        ...args,
+      ],
       cwd: ROOT,
       env: {
         NEMAR_CONFIG_DIR: configDir,
@@ -111,6 +120,7 @@ test("--apply enforces missing mirrors only and exits 1 for an unknown read", as
     const skipped = await cli("--after", MISSING, "--apply");
     expect(skipped.code, skipped.stderr).toBe(1);
     expect(skipped.stdout).toContain(`${UNKNOWN} branch_ruleset: skipped (FETCH_ERROR)`);
+    expect(skipped.stdout).toContain(`${UNKNOWN} tag_ruleset: not attempted`);
     expect(requests).toEqual([
       { id: MISSING, body: { dry_run: false } },
       { id: UNKNOWN, body: { dry_run: false } },

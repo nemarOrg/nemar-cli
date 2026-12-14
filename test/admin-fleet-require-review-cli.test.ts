@@ -168,7 +168,16 @@ async function cli(
     NO_COLOR: "1",
   };
   const proc = spawn({
-    cmd: [process.execPath, "run", CLI_ENTRY, "admin", "fleet", "require-review", ...args],
+    cmd: [
+      process.execPath,
+      "--no-env-file",
+      "run",
+      CLI_ENTRY,
+      "admin",
+      "fleet",
+      "require-review",
+      ...args,
+    ],
     cwd: REPO_ROOT,
     env: childEnv,
     stdin: "ignore",

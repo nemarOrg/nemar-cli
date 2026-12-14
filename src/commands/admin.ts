@@ -5802,10 +5802,11 @@ fleetCommand
                 status: "failed",
                 detail: "enforcement returned no branch_ruleset step",
               },
-              tag_ruleset: tag_ruleset ?? {
-                status: "failed",
-                detail: "enforcement returned no tag_ruleset step",
-              },
+              tag_ruleset:
+                tag_ruleset ??
+                (branch_ruleset?.status === "ok"
+                  ? { status: "failed", detail: "enforcement returned no tag_ruleset step" }
+                  : { status: "not attempted" }),
             });
           } catch (error) {
             const failure = { status: "failed", detail: errorDetail(error) };
