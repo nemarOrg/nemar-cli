@@ -33,7 +33,7 @@
 
 import type { RetentionClass } from "./derivatives.js";
 
-/** The production host. Served only once card D5P adds its route and `DERIVATIVES_HOSTNAME` (dark until then). */
+/** Production's `DERIVATIVES_HOSTNAME` (ADR "The public derivative host is the Zarr host's twin, and lists only stored derivatives"). */
 export const DERIVATIVE_HOST = "derivatives.nemar.org";
 
 /** The staging host, served by the dev Worker. */
