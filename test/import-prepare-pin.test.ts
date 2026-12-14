@@ -402,6 +402,48 @@ describe("prepareImport's data path and OpenNeuro's s3-PUBLIC (#2675)", () => {
     return { root, bare };
   }
 
+  test("git-annex failure is private: the public run prints the class alone, --local prints the path", async () => {
+    setReleased(false);
+    const privatePath = "sub-private/meg/sub-private_task-rest_meg.fif";
+    const bin = join(scratch.root, "annex-failure-bin");
+    mkdirSync(bin);
+    const realAnnex = Bun.which("git-annex");
+    if (!realAnnex) throw new Error("git-annex is not on PATH");
+    writeFileSync(
+      join(bin, "git-annex"),
+      [
+        "#!/bin/sh",
+        'if [ "$1 $2" = "enableremote s3-PUBLIC" ]; then',
+        `  echo "failed on ${privatePath}" >&2`,
+        "  exit 1",
+        "fi",
+        `exec ${JSON.stringify(realAnnex)} "$@"`,
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const { root } = await worldWithS3Public();
+    const publicRun = await prepare(root, "1.0.0", {
+      skipData: false,
+      pathPrefix: bin,
+      diagnosticFlags: true,
+    });
+    expect(publicRun.code).toBe(1);
+    expect(publicRun.lastFailure).toBe("git-annex-failed");
+    expect(publicRun.log).not.toContain(privatePath);
+    expect(publicRun.log).not.toContain(root);
+
+    const localWorld = await worldWithS3Public();
+    const local = await prepare(localWorld.root, "1.0.0", {
+      skipData: false,
+      pathPrefix: bin,
+      local: true,
+    });
+    expect(local.code).toBe(1);
+    expect(local.err).toContain(privatePath);
+    expect(local.out).not.toContain(privatePath);
+  }, 120_000);
+
   test("quoted annex rules are counted publicly and shown only on local stderr", async () => {
     setReleased(false);
     const rule = '"private recording.fif" annex.largefiles=anything';
