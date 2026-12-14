@@ -1,4 +1,4 @@
-# ADR 0182: A mirror's FIF recording the scrub cannot read is imported unchecked, with an attestation
+# ADR 0183: A mirror's FIF recording the scrub cannot read is imported unchecked, with an attestation
 
 **Status:** accepted
 **Date:** 2026-12-12
