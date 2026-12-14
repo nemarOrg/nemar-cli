@@ -281,6 +281,27 @@ describe("the denial a resubmission note answers is resolved before its answer c
     expect((await review(datasetId)).reasons).toEqual(["previous_denial_unresolved"]);
   });
 
+  test("a request removed during review stays held for missing evidence", async () => {
+    const { requestId, datasetId } = noted({ answer: "unknown" });
+    const bindings = env({
+      DB: interceptingD1(realD1(db), (sql, binds) => {
+        // Delete the real row after the route reads its context and before the resolver reads it.
+        if (
+          /^SELECT previous_request_id FROM publication_requests\b/.test(sql) &&
+          binds[0] === requestId
+        ) {
+          db.run("DELETE FROM publication_requests WHERE id = ?", [requestId]);
+        }
+      }),
+    });
+    const d = await detail(datasetId, bindings);
+    expect(d.outcome).toBe("action_required");
+    expect(d.previous_denial).toEqual({ state: "link_missing", request_id: null });
+    expect(d.reasons.map((r) => [r.code, r.detail])).toEqual([
+      ["previous_denial_unresolved", "link_missing"],
+    ]);
+  });
+
   test("a reference to another dataset is a missing link and its id is never shown", async () => {
     const { requestId } = ended("denied");
     const { datasetId } = noted({ link: requestId, answer: "unknown" });

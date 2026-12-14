@@ -25,7 +25,8 @@ export async function resolvePreviousDenial(
     .prepare("SELECT previous_request_id FROM publication_requests WHERE id = ? AND dataset_id = ?")
     .bind(request.id, request.dataset_id)
     .first<{ previous_request_id: number | null }>();
-  if (current === null) return { state: "none", requestId: null };
+  // Without the current row we cannot determine whether the note answers a denial.
+  if (current === null) return { state: "link_missing", requestId: null };
 
   if (current.previous_request_id !== null) {
     const previous = await db
