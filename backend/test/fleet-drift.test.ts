@@ -247,6 +247,13 @@ test("fleet drift distinguishes a protected red mirror from a missing ruleset", 
     expect(classifyDatasetDrift(protectedMirror)).toEqual(["RED_REQUIRED_CHECK"]);
     expect(protectedMirror.redRequiredCheckNote).toBe("mirror: later changes must pass BIDS");
 
+    const depositor = "nm000201";
+    await ensureBranchRuleset(depositor, pat, { checks: deriveContexts(depositor) });
+    standIn.bidsConclusion.set(depositor, "failure");
+    const protectedDepositor = await gatherRepoDriftState(depositor, "public", pat, true, true);
+    expect(classifyDatasetDrift(protectedDepositor)).toEqual(["RED_REQUIRED_CHECK"]);
+    expect(protectedDepositor.redRequiredCheckNote).toBeUndefined();
+
     const unprotectedMirror = await gatherRepoDriftState("on000202", "public", pat, true, false);
     expect(classifyDatasetDrift(unprotectedMirror)).toEqual(["PUBLIC_UNPROTECTED"]);
     expect(unprotectedMirror.redRequiredCheckNote).toBeUndefined();

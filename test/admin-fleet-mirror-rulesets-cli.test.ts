@@ -100,7 +100,9 @@ test("--apply enforces missing mirrors only and exits 1 for an unknown read", as
     expect(JSON.parse(apply.stdout)).toMatchObject({
       missing: [MISSING],
       unknown: [UNKNOWN],
-      applied: [{ dataset_id: MISSING, branch_ruleset: { status: "ok" } }],
+      applied: [
+        { dataset_id: MISSING, branch_ruleset: { status: "ok" }, tag_ruleset: { status: "ok" } },
+      ],
     });
     expect(requests).toEqual([{ id: MISSING, body: { dry_run: false } }]);
     expect(github.rulesets.get(MISSING)?.map((r) => r.name)).toContain(BRANCH_RULESET_NAME);
@@ -113,6 +115,18 @@ test("--apply enforces missing mirrors only and exits 1 for an unknown read", as
       { id: MISSING, body: { dry_run: false } },
       { id: UNKNOWN, body: { dry_run: false } },
     ]);
+
+    // The branch ruleset POST succeeds. Refuse the next POST, which installs tag protection.
+    const rulesetsPath = new RegExp(`${UNKNOWN}/rulesets$`);
+    github.beforeNext("POST", rulesetsPath, () => {
+      github.beforeNext("POST", rulesetsPath, () => {
+        github.failNext("POST", rulesetsPath, 403);
+      });
+    });
+    const tagFailed = await cli("--after", MISSING, "--apply");
+    expect(tagFailed.stdout).toContain(`${UNKNOWN} branch_ruleset: ok`);
+    expect(tagFailed.stdout).toContain(`${UNKNOWN} tag_ruleset: failed`);
+    expect(tagFailed.code, tagFailed.stderr).toBe(1);
   } finally {
     githubConfig.NEMAR_GITHUB_API_URL = undefined;
     api.stop(true);

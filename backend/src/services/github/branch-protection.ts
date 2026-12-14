@@ -382,7 +382,7 @@ export async function readBranchRulesetPresence(
       { headers: ghHeaders(pat) },
       { retryOn404: true },
     );
-    if (list.status === 404) return "absent";
+    // An empty list confirms absence; a 404 can mean the repository is unreadable.
     if (!list.ok) return "unknown";
     const rulesets = (await list.json()) as Array<{ name: string }>;
     return rulesets.some((r) => r.name === BRANCH_RULESET_NAME) ? "present" : "absent";

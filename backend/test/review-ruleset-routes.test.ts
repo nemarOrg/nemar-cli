@@ -1790,6 +1790,7 @@ describe("GET /admin/fleet/mirror-rulesets", () => {
     seedDataset("on000205");
     seedDataset("on000206", { source: "openneuro", github_repo: null });
     seedDataset("on000207", { source: "openneuro" });
+    seedDataset("on000208", { source: "openneuro" });
     seedDataset("nm000201");
     await ensureBranchRuleset("on000201", APP_TOKEN, { checks: deriveContexts("on000201") });
 
@@ -1811,14 +1812,15 @@ describe("GET /admin/fleet/mirror-rulesets", () => {
     });
 
     standIn.failNext("GET", /on000207\/rulesets$/, 500, 3);
-    expect(await page("after=on000202&limit=1")).toEqual({
-      scanned: 1,
+    standIn.failNext("GET", /on000208\/rulesets$/, 404, 3);
+    expect(await page("after=on000202&limit=2")).toEqual({
+      scanned: 2,
       next_after: null,
       present: 0,
       missing: [],
-      unknown: ["on000207"],
+      unknown: ["on000207", "on000208"],
     });
-  });
+  }, 12_000);
 });
 
 test("fleet drift reports a protected mirror's red check with the mirror note", async () => {

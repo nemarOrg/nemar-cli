@@ -5789,20 +5789,30 @@ fleetCommand
       const applied: Array<{
         dataset_id: string;
         branch_ruleset: { status: string; detail?: string };
+        tag_ruleset: { status: string; detail?: string };
       }> = [];
       if (options.apply) {
         for (const datasetId of page.missing) {
           try {
             const response = await enforceDataset(datasetId, false);
-            const branchRuleset = response.result.steps.branch_ruleset ?? {
-              status: "failed",
-              detail: "enforcement returned no branch_ruleset step",
-            };
-            applied.push({ dataset_id: datasetId, branch_ruleset: branchRuleset });
-          } catch (error) {
+            const { branch_ruleset, tag_ruleset } = response.result.steps;
             applied.push({
               dataset_id: datasetId,
-              branch_ruleset: { status: "failed", detail: errorDetail(error) },
+              branch_ruleset: branch_ruleset ?? {
+                status: "failed",
+                detail: "enforcement returned no branch_ruleset step",
+              },
+              tag_ruleset: tag_ruleset ?? {
+                status: "failed",
+                detail: "enforcement returned no tag_ruleset step",
+              },
+            });
+          } catch (error) {
+            const failure = { status: "failed", detail: errorDetail(error) };
+            applied.push({
+              dataset_id: datasetId,
+              branch_ruleset: failure,
+              tag_ruleset: failure,
             });
           }
         }
@@ -5816,13 +5826,18 @@ fleetCommand
         );
         for (const id of page.missing) console.log(`  Missing: ${id}`);
         for (const id of page.unknown) console.log(`  Unknown: ${id}`);
-        for (const { dataset_id, branch_ruleset } of applied) {
-          const { status, detail } = branch_ruleset;
-          console.log(`  ${dataset_id} branch_ruleset: ${status}${detail ? ` (${detail})` : ""}`);
+        for (const result of applied) {
+          for (const step of ["branch_ruleset", "tag_ruleset"] as const) {
+            const { status, detail } = result[step];
+            console.log(`  ${result.dataset_id} ${step}: ${status}${detail ? ` (${detail})` : ""}`);
+          }
         }
         if (page.next_after) console.log(`Next page: --after ${page.next_after}`);
       }
-      if (page.unknown.length || applied.some((r) => r.branch_ruleset.status !== "ok")) {
+      if (
+        page.unknown.length ||
+        applied.some((r) => r.branch_ruleset.status !== "ok" || r.tag_ruleset.status !== "ok")
+      ) {
         process.exitCode = 1;
       }
     } catch (error) {
