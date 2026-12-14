@@ -4,6 +4,8 @@
 import { expect, test } from "bun:test";
 import { getWorkflowTemplates } from "../backend/src/services/github/workflows";
 import { runShimSweep } from "../scripts/strip-per-repo-workflow";
+import { BIDS_CHECK_NAME } from "../shared/dataset-checks";
+import { NEMAR_APP_BOT_LOGIN, NEMAR_APP_ID } from "../shared/nemar-app";
 
 const repo = "nm000501";
 const secondRepo = "nm000502";
@@ -132,8 +134,9 @@ function githubStandIn(fixtures: Record<string, Fixture> = { [repo]: {} }) {
         }
         if (route === "/commits/new-commit/check-runs") {
           expect(state.head).toBe("new-commit");
+          expect(url.searchParams.get("check_name")).toBe(BIDS_CHECK_NAME);
           return Response.json({
-            check_runs: options.checks ?? [{ name: "Run BIDS Validation", app: { id: 3679074 } }],
+            check_runs: options.checks ?? [{ name: BIDS_CHECK_NAME, app: { id: NEMAR_APP_ID } }],
           });
         }
       } else {
@@ -385,7 +388,7 @@ test("an open bot re-pull defers git writes and still disables Actions", async (
     user: { login: "depositor" },
     number,
   }));
-  const pulls = [...ordinary, { user: { login: "nemar-bot[bot]" }, number: 321 }];
+  const pulls = [...ordinary, { user: { login: NEMAR_APP_BOT_LOGIN }, number: 321 }];
   await withGitHub({ [repo]: { pulls } }, async (github) => {
     expect(await github.run("--apply", repo)).toBe(0);
     expect(github.reads.slice(0, 4).map((path) => path.split(repo)[1])).toEqual([
@@ -457,6 +460,7 @@ test("start-after is exclusive and limit counts sorted eligible repositories", a
     expect(await github.run("--apply", "--start-after", "nm000001", "--limit", "1")).toBe(0);
     expect(github.lines).toContain("nm099999: skipped (shared fixture)");
     expect(github.lines).toContain("on000000: skipped (archived)");
+    expect(github.lines).toContain("resume with --start-after on000001");
     expect(new Set(github.writes.map(({ id }) => id))).toEqual(new Set(["on000001"]));
     expect(
       github.reads
@@ -464,6 +468,19 @@ test("start-after is exclusive and limit counts sorted eligible repositories", a
         .every((path) => path.includes("/on000001/")),
     ).toBe(true);
   });
+});
+
+test("limit resume point stays before the first error despite later success", async () => {
+  await withGitHub(
+    { [repo]: {}, [secondRepo]: { permissionsError: { status: 500 } }, nm000503: {}, nm000504: {} },
+    async (github) => {
+      expect(await github.run("--limit", "3")).toBe(1);
+      expect(github.lines).toContain(`errored: ${secondRepo}`);
+      expect(github.lines).toContain(`resume with --start-after ${repo}`);
+      expect(github.reads).toContain("/repos/nemarDatasets/nm000503/actions/permissions");
+      expect(github.reads).not.toContain("/repos/nemarDatasets/nm000504/actions/permissions");
+    },
+  );
 });
 
 test("quota below 100 waits until the reset before sending the next request", async () => {
@@ -499,8 +516,8 @@ test.each([
   [
     "unrelated",
     [
-      { name: "Run BIDS Validation", app: { id: 123 } },
-      { name: "Other check", app: { id: 3679074 } },
+      { name: BIDS_CHECK_NAME, app: { id: 123 } },
+      { name: "Other check", app: { id: NEMAR_APP_ID } },
     ],
   ],
 ])("a %s canary check stops before touching the second repo", async (_variant, checks) => {
@@ -514,6 +531,20 @@ test.each([
     expect(github.waits).toEqual([15_000, 15_000]);
     expect(github.repos.get(repo)?.actionsEnabled).toBe(false);
   });
+});
+
+test("the sweep leaves the canary and re-pull identity values in the shared constants", async () => {
+  const source = await Bun.file(
+    new URL("../scripts/strip-per-repo-workflow.ts", import.meta.url),
+  ).text();
+  for (const literal of [
+    String(NEMAR_APP_ID),
+    BIDS_CHECK_NAME,
+    encodeURIComponent(BIDS_CHECK_NAME),
+    NEMAR_APP_BOT_LOGIN,
+  ]) {
+    expect({ literal, inSweep: source.includes(literal) }).toEqual({ literal, inSweep: false });
+  }
 });
 
 // Blobs from the deployed pull_request workflows.

@@ -7,8 +7,10 @@
  * Shim mode follows "Dataset repositories run no Actions jobs; the App
  * webhook dispatches every check". Enable CENTRAL_CHECK_DISPATCH in production
  * before applying. The first commit must receive the App's validation check.
- * It processes visible, eligible repositories in name order, pacing commits
- * at 30 per hour by default. It removes recognized shims in one main-branch
+ * It processes visible repositories in name order, excluding dev-owned
+ * repositories and the shared fixture under that central dispatch policy.
+ * Archived repositories are skipped. Commits are paced at 30 per hour
+ * by default. It removes recognized shims in one main-branch
  * commit and disables Actions. Other workflows stay in the tree and go inert.
  * An open bot re-pull PR defers the git changes. Actions are disabled there too.
  * Dry run is the default. Resume past the last completed ID with --start-after.
@@ -23,6 +25,8 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { centralCheckDispatchOn } from "../backend/src/services/central-check-dispatch";
 import { isDevOwnedDatasetId, isValidDatasetId } from "../backend/src/services/datasetId";
+import { BIDS_CHECK_NAME } from "../shared/dataset-checks";
+import { NEMAR_APP_BOT_LOGIN, NEMAR_APP_ID } from "../shared/nemar-app";
 
 const DEFAULT_WORKFLOW = "llm-enrichment.yml";
 const ORG = "nemarDatasets";
@@ -150,7 +154,7 @@ dev-owned repositories and the shared fixture. Archived repositories are skipped
 Recognized shims are removed in one commit. Open bot re-pull PRs defer removal.
 Actions are disabled even on deferred repositories, making retained workflows inert.
 Enable CENTRAL_CHECK_DISPATCH in production before applying. The first commit
-must receive the App's Run BIDS Validation check within 15 minutes.
+must receive the App's ${BIDS_CHECK_NAME} check within 15 minutes.
   --apply             Perform the shim cutover.
   --per-hour <N>      Pace commits (default 30 per hour).
   --limit <N>         Cap processed repositories, excluding skips.
@@ -456,7 +460,7 @@ async function sweepRepo(
     const pulls = await githubJson<Array<{ user: { login: string } | null; number: number }>>(
       await request(`${api}/pulls?state=open&base=main&per_page=100${suffix}`),
     );
-    repull = pulls.find(({ user }) => user?.login === "nemar-bot[bot]")?.number;
+    repull = pulls.find(({ user }) => user?.login === NEMAR_APP_BOT_LOGIN)?.number;
     if (repull !== undefined || pulls.length < 100) break;
   }
   const readHead = async () => {
@@ -666,7 +670,10 @@ export async function runShimSweep(argv: string[], options: SweepOptions): Promi
   let stopped = false;
   for (const repo of [...repos.keys()].sort()) {
     if (args.startAfter && repo <= args.startAfter) continue;
-    if (args.limit !== undefined && processed >= args.limit) break;
+    if (args.limit !== undefined && processed >= args.limit) {
+      stopped = true;
+      break;
+    }
     // Dataset repositories run no Actions jobs; the App webhook dispatches every check.
     if (!centralCheckDispatchOn({ CENTRAL_CHECK_DISPATCH: "1" }, repo) || repos.get(repo)) {
       const reason = repos.get(repo)
@@ -704,15 +711,13 @@ export async function runShimSweep(argv: string[], options: SweepOptions): Promi
     if (firstCommit && !stopped) {
       try {
         const deadline = now() + canaryTimeoutMs;
-        const checks = `/repos/${ORG}/${repo}/commits/${firstCommit}/check-runs?check_name=Run%20BIDS%20Validation&per_page=100`;
+        const checks = `/repos/${ORG}/${repo}/commits/${firstCommit}/check-runs?check_name=${encodeURIComponent(BIDS_CHECK_NAME)}&per_page=100`;
         while (now() < deadline) {
           const { check_runs } = await githubJson<{
             check_runs: Array<{ name: string; app: { id: number } | null }>;
           }>(await request(checks, "GET", undefined, deadline));
           if (
-            check_runs.some(
-              ({ name, app }) => name === "Run BIDS Validation" && app?.id === 3679074,
-            )
+            check_runs.some(({ name, app }) => name === BIDS_CHECK_NAME && app?.id === NEMAR_APP_ID)
           ) {
             canaryPassed = true;
             log(`${repo}: central dispatch answered`);
