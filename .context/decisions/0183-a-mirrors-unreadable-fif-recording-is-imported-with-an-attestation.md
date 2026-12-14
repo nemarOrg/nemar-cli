@@ -63,4 +63,4 @@ The owner chose to retain the bytes with the explicit attestation.
 ## Receipts
 
 [Issue #3071](https://github.com/nemarOrg/nemar-cli/issues/3071) records the original refusals.
-- Owner decision of 2026-12-13: the server acknowledgment of attested recordings moves to release 0.10.76; the mirrors of #3071 are approved individually.
+On 2026-12-13, the owner deferred server acknowledgment of attested recordings to release 0.10.76 and directed individual approval of the mirrors in #3071.
