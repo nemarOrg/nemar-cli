@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { isOpenNeuroTag } from "../shared/openneuro-tag";
+import { OPENNEURO_MIRROR_LAG_MARKER } from "../src/lib/import-markers";
 import { cloneOpenNeuroAtTag, openNeuroMirrorUrl } from "../src/lib/import-openneuro";
 import { fetchOpenNeuroLatestTag } from "../src/lib/openneuro";
 import { makeScratch, run } from "./helpers/annex-repo";
@@ -105,9 +106,8 @@ describe("prepareImport refuses a tag the mirror lacks, before it creates anythi
     // The ANSI colour codes ora adds, removed as the workflow's reporter removes them.
     const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
     const last = (failures.at(-1) ?? "").replace(ansi, "").replace("✖", "").trim();
-    expect(
-      last.startsWith(`[openneuro-mirror-lag] ${DATASET}: upstream tag 0.0.0-nemar-absent`),
-    ).toBe(true);
+    // Prepare prints only its fixed failure class on the public line (#3130).
+    expect(last).toBe(`prepare-failure: ${OPENNEURO_MIRROR_LAG_MARKER}`);
   }, 120_000);
 });
 
@@ -156,8 +156,6 @@ describe("the CLI's --tag reaches prepare", () => {
     ]);
     expect(await child.exited).toBe(1);
     const failures = (out + err).split("\n").filter((l) => l.includes("✖"));
-    expect(failures.at(-1)).toContain(
-      `[openneuro-mirror-lag] ${DATASET}: upstream tag 0.0.0-nemar-absent`,
-    );
+    expect(failures.at(-1)).toBe(`✖ prepare-failure: ${OPENNEURO_MIRROR_LAG_MARKER}`);
   }, 120_000);
 });
