@@ -177,6 +177,7 @@ import {
   getDoiInfo,
   getEmailPreferences,
   getFleetDrift,
+  getFleetMirrorRulesets,
   getImportStatus,
   getNeurobagelStatus,
   getSummaryCoverage,
@@ -5747,6 +5748,9 @@ fleetCommand
           );
         }
       }
+      for (const repo of r.repos) {
+        if (repo.note) console.log(chalk.dim(`  ${repo.dataset_id}: ${repo.note}`));
+      }
       console.log();
     } catch (error) {
       if (error instanceof ApiError) spinner.fail(error.message);
@@ -5755,6 +5759,65 @@ fleetCommand
         console.log(chalk.red(`  ${(error as Error).message}`));
       }
       process.exit(1);
+    }
+  });
+
+fleetCommand
+  .command("mirror-rulesets")
+  .description("List missing published mirror branch rulesets and optionally backfill them")
+  .option("--after <id>", "Continue after this dataset ID")
+  .option("--limit <n>", "Max repos to scan (default 25, max 50)", "25")
+  .option("--apply", "Backfill missing branch rulesets on this page")
+  .option("--json", "Output JSON")
+  .action(async (options) => {
+    if (!requireAuth()) return;
+    try {
+      const page = await getFleetMirrorRulesets({
+        after: options.after,
+        limit: Number.parseInt(options.limit, 10) || 25,
+      });
+      const applied: Array<{
+        dataset_id: string;
+        branch_ruleset: { status: string; detail?: string };
+      }> = [];
+      if (options.apply) {
+        for (const datasetId of page.missing) {
+          try {
+            const response = await enforceDataset(datasetId, false);
+            const branchRuleset = response.result.steps.branch_ruleset ?? {
+              status: "failed",
+              detail: "enforcement returned no branch_ruleset step",
+            };
+            applied.push({ dataset_id: datasetId, branch_ruleset: branchRuleset });
+          } catch (error) {
+            applied.push({
+              dataset_id: datasetId,
+              branch_ruleset: { status: "failed", detail: errorDetail(error) },
+            });
+          }
+        }
+      }
+
+      if (options.json) {
+        console.log(JSON.stringify(options.apply ? { ...page, applied } : page, null, 2));
+      } else {
+        console.log(
+          `Scanned ${page.scanned}: ${page.present} present, ${page.missing.length} missing, ${page.unknown.length} unknown`,
+        );
+        for (const id of page.missing) console.log(`  Missing: ${id}`);
+        for (const id of page.unknown) console.log(`  Unknown: ${id}`);
+        for (const { dataset_id, branch_ruleset } of applied) {
+          const { status, detail } = branch_ruleset;
+          console.log(`  ${dataset_id} branch_ruleset: ${status}${detail ? ` (${detail})` : ""}`);
+        }
+        if (page.next_after) console.log(`Next page: --after ${page.next_after}`);
+      }
+      if (page.unknown.length || applied.some((r) => r.branch_ruleset.status !== "ok")) {
+        process.exitCode = 1;
+      }
+    } catch (error) {
+      console.error(chalk.red(errorDetail(error)));
+      process.exitCode = 1;
     }
   });
 

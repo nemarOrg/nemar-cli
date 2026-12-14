@@ -709,8 +709,8 @@ describe("POST /datasets/:id/publish (the direct publish route)", () => {
  * (the DOI among them) are the ones a run records as complete. A resume of a run that has started
  * publishing skips the identifier screen and the publication review, as it does for a real run.
  */
-function seedRunAtRepoPublic(datasetId: string): number {
-  const { requestId } = seedScreenedRequest(db, { datasetId, requestStatus: "approving" });
+function seedRunAtRepoPublic(datasetId: string, source?: string | null): number {
+  const { requestId } = seedScreenedRequest(db, { datasetId, source, requestStatus: "approving" });
   db.run("UPDATE publication_requests SET steps_completed = ? WHERE id = ?", [
     JSON.stringify(PUBLICATION_STEPS.filter((s) => s !== "repo_public")),
     requestId,
@@ -725,6 +725,38 @@ describe("POST /admin/publish/:id/approve (the publication orchestrator)", () =>
     const res = await request(`/admin/publish/${ID}/approve`, "POST", { resume: true });
     return { status: res.status, body: (await res.json()) as Json };
   };
+
+  test.each([
+    ["openneuro", true],
+    [null, false],
+  ] as const)(
+    "an on dataset from %s with a red check follows the mirror predicate",
+    async (source, mirror) => {
+      const id = "on000503";
+      seedRunAtRepoPublic(id, source);
+      github.bidsConclusion.set(id, "failure");
+
+      const r = await request(`/admin/publish/${id}/approve`, "POST", { resume: true });
+
+      expect(r.status).toBe(200);
+      const branch = github.rulesets.get(id)?.find((rule) => rule.name === BRANCH_RULESET_NAME);
+      if (mirror) {
+        expect(branch?.body.rules).toContainEqual(
+          expect.objectContaining({
+            type: "required_status_checks",
+            parameters: expect.objectContaining({
+              required_status_checks: [
+                expect.objectContaining({ context: "Run BIDS Validation" }),
+                expect.objectContaining({ context: "version-check" }),
+              ],
+            }),
+          }),
+        );
+      } else {
+        expect(branch).toBeUndefined();
+      }
+    },
+  );
 
   test("off, the run makes the dataset public and writes no review ruleset", async () => {
     const requestId = seedRunAtRepoPublic(ID);

@@ -1539,7 +1539,7 @@ export interface FleetDriftResponse {
   limit: number;
   counts: Record<string, number>;
   buckets: Record<string, string[]>;
-  repos: Array<{ dataset_id: string; buckets: string[] }>;
+  repos: Array<{ dataset_id: string; buckets: string[]; note?: string }>;
 }
 
 export async function getFleetDrift(opts?: {
@@ -1553,6 +1553,23 @@ export async function getFleetDrift(opts?: {
   if (opts?.limit) qs.set("limit", String(opts.limit));
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return request<FleetDriftResponse>(`/admin/fleet/drift${suffix}`, {}, true);
+}
+
+export interface FleetMirrorRulesetsResponse {
+  scanned: number;
+  next_after: string | null;
+  present: number;
+  missing: string[];
+  unknown: string[];
+}
+
+export async function getFleetMirrorRulesets(opts: {
+  after?: string;
+  limit: number;
+}): Promise<FleetMirrorRulesetsResponse> {
+  const qs = new URLSearchParams({ limit: String(opts.limit) });
+  if (opts.after) qs.set("after", opts.after);
+  return request<FleetMirrorRulesetsResponse>(`/admin/fleet/mirror-rulesets?${qs}`, {}, true);
 }
 
 export interface EnforceResponse {

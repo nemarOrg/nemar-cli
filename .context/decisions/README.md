@@ -342,6 +342,7 @@ invisible one — which is why it is checked rather than trusted.
 - [ADR 0180](0180-a-quarantined-import-that-discovery-lists-is-retried-whatever-the-scans-exactness.md) - A quarantined import that discovery lists is retried whatever the scan's exactness
 - [ADR 0181](0181-an-openneuro-mirrors-license-is-its-upstreams.md) - An OpenNeuro mirror's license is its upstream's (proposed, owner decision of 2026-12-11, #3068, supersedes part of ADR 0157): automatic acknowledgment reads the upstream license from the mirror's own pinned entry, then a version pinned to the screened commit, then the recorded OpenNeuro snapshots for the source ID newest first, an older one when a newer one is not found. The discovery record supplies a license lookup without lineage credit. The identifier screen is unchanged.
 - [ADR 0182](0182-dataset-repositories-run-no-actions-jobs.md) - Dataset repositories run no Actions jobs; the App webhook dispatches every check
+- [ADR 0183](0183-a-published-openneuro-mirror-gets-the-full-branch-ruleset.md) - A published OpenNeuro mirror gets the full branch ruleset: the import is exempt from BIDS validation, later changes are not (proposed, owner decision of 2026-12-12, #3098, amends ADR 0179): enforcement applies both required checks and tag protection even when a mirror import has a red or missing BIDS check, and the fleet can find and backfill missing branch rulesets
 
 ## Backfill note (2026-07-31)
 
