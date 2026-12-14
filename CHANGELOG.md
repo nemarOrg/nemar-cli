@@ -21,7 +21,7 @@ Release 0.10.75. The changes below landed through the 0.10.75 epic (#3099, targe
 
 - With central check dispatch enabled, a depositor dataset must have a successful BIDS validator verdict from the NEMAR App on the current `main` commit before publication can proceed (#3127, #3140, fixes #3073).
   BIDS errors block publication, and a run that ends without a verdict posts `cancelled`, which publication treats as pending and GitHub treats as a failed required check.
-- A first OpenNeuro import can retain an unreadable FIF that yielded no identifying tags once Prepare records an attestation.
+- After the Prepare update (see Known limits), a first OpenNeuro import can retain an unreadable FIF that yielded no identifying tags once Prepare records an attestation.
   The mirror is held for individual administrator approval after the identifier screen (#3130, #3135, fixes #3071).
 - A published OpenNeuro mirror receives the full branch ruleset and tag protection even if its import had a failed or missing BIDS check.
   The import exemption still applies, and checks are required on later pull requests (#3132, fixes #3098).
@@ -34,7 +34,7 @@ Readers to tell: users and tools that browse or download stored derivatives.
 
 The data plane caches public visibility answers for up to seven days and purges them by URL after a dataset stops being public (#3035, refs #2975, ADR 0173).
 Warm file requests can avoid a D1 read, and private and missing answers are still read from D1.
-A failed gate purge is reported to the operator and can leave the cached public answer in place until a purge succeeds or the entry expires.
+A failed gate purge (see What a script can observe) can leave the cached public answer in place until a purge succeeds or the entry expires.
 Readers to tell: data-plane clients and operators who unpublish, withdraw or delete datasets.
 
 A data-plane `GET` or `HEAD` for a Git-tracked file above 32 MiB now returns 410 with `Cache-Control: no-store` (#3126, fixes #3049).
@@ -44,6 +44,8 @@ Readers to tell: data-plane download clients.
 
 **What a script can observe.**
 
+- If the data-plane gate purge fails, unpublish and withdraw return HTTP 207 with `gate_purge_error`, and their CLI commands exit 1 with or without `--json` (#3035, ADR 0173).
+  A single-dataset delete also returns HTTP 207, with `deleted: false` and the purge error in `warnings`. Its CLI command prints `Dataset deletion incomplete` and the warning.
 - `nemar admin rework annex content-recovery --version <bad>` exits 1 and now prints `Error: --version must be a canonical release tag such as v1.0.0.` on standard error (#3115, fixes #3031).
 
 **Deploy note.**
@@ -80,6 +82,7 @@ ADR 0020 is superseded for repository shims, and ADRs 0066, 0072, 0089, 0157, 01
   With the switch enabled, pushes to `main` dispatch BIDS validation, new or updated pull requests into `main` dispatch BIDS and version checks, and merged pull requests dispatch release creation.
   The blocked-publication sweep retries absent, cancelled, timed-out, stale or six-hour unfinished checks at the current `main` commit.
   It allows up to three attempts per commit and ten per sweep, with at least an hour between attempts for a request.
+  When datasets first reach the three-attempt cap, administrators get one email per sweep with the subject `[NEMAR] BIDS validation stopped retrying for N dataset(s)` and the recovery command `nemar admin fleet revalidate <id>` (#3140).
 - **Unchecked FIF mirrors need individual approval (#3130, #3135, fixes #3071, ADR 0183).**
   `nemar admin import status <id>` shows the attested paths, annex keys and reasons.
   `nemar admin import held` reports `no-rule` with `person_field_unread` or `screen_incomplete`, and the administrator records a reason with `nemar admin dataset publish approve <id> --acknowledge-identifier-screen "<reason>"`.
@@ -125,7 +128,7 @@ ADR 0020 is superseded for repository shims, and ADRs 0066, 0072, 0089, 0157, 01
 
 ### Known limits
 
-- The hosted Prepare update follows the production deploy and npm publish in #3143 and nemarDatasets/.github#181.
+- The hosted Prepare update ships in #3143 and nemarDatasets/.github#181, after the production deploy and the npm publish.
   Until then, Prepare lacks `NEMAR_WEBHOOK_TOKEN` for the attestation, so an import that encounters an unchecked FIF fails as `scrub-unrecorded` and is retried.
 - `nm000103`, `nm000105`, `nm000106` and `nm000107` still require the retired `bids-validation` context.
   Resolve #3144 before enabling central dispatch, or their pull requests will require the ruleset bypass.
