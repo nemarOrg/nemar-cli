@@ -1,7 +1,8 @@
 # ADR 0178: The public derivative host is the Zarr host's twin, and lists only stored derivatives
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-10
+**Accepted:** 2026-12-14
 **Owner:** Seyed Yahya Shirazi
 
 Plan derivative-store-direct, card D5.
@@ -83,6 +84,12 @@ Decisions 2 to 7 apply in production as on staging.
 `backend/test/derivatives-host-config.test.ts` pins the route and the variable.
 The owner checks for an existing DNS record and confirms custom-domain attachment permissions before deploying.
 These pre-deploy checks are outside automated test coverage.
+
+## Amendment of 2026-12-14: a deletion purges the tag
+
+After its D1 batch, a dataset deletion purges `nemar-dq-{dataset}` under the same condition as its public gate purge (ADR 0173): the removed row was public or already absent.
+The tag purge is best effort and a failure logs `[quality] cache_purge_failed dataset=<id> cause=delete` without changing the deletion result.
+The cases are covered in `backend/test/public-gate-purge-paths.test.ts`.
 
 ## Receipts
 
