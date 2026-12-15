@@ -21,6 +21,15 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-14T19:24-08:00 | H7 finding: Worker runtime advisories (MCP SDK 2.0.0 high, hono CORS high, zod4 < 4.6.6) get card H8 in 0.10.76; #1316 stays moved (zod 3 path authenticated only) | lead |  |
 | 2026-12-14T19:27-08:00 | Moves to 0.10.79 (0.10.77/0.10.78 skipped); EEGDash issue A in 0.10.79, B unmilestoned; K11 lineage budget 60->200 accepted (needed for 100 members); K10 job on the held-import invocation; K8 asks a rule for old stamps | lead |  |
 | 2026-12-14T19:35-08:00 | G4: re-pull CLI failures were the aws-chunked stand-in bug fixed by #2410 (CI evidence, last 2026-11-26); no budgets added; row closes fixed (#2410); G4 fixes the zarr clock | lead |  |
+| 2026-12-14T20:24-08:00 | OQ1: the automatic re-pull merge may proceed when the only screen gap is the exact attested unread FIF set (ADR 0111 decision 7 amended); planner carries ADR 0183 note and provenance key (card B3c) | owner |  |
+| 2026-12-14T20:24-08:00 | OQ2: a corrected SourceDatasets replaces upstream_source automatically, even a different record; previous value kept in the attestation JSON | owner |  |
+| 2026-12-14T20:24-08:00 | Q9 R1 may delete the private archive too; Q10 P1 engine move only | owner |  |
+| 2026-12-14T20:41-08:00 | #3151 must be in effect with 0.10.76: R1's .github PR merges at REL right after the production deploy, not at POST; owner reconcile follows (O10) | owner |  |
+| 2026-12-14T20:44-08:00 | Pack review dispositions applied (pack-dispositions.md): board timeboxes authoritative (K steps 3d); A1 after K6,C2,B3; N1 after K9; H5 after G3; B4 after B1,OS; P2 dispatch now, merge after OS | lead |  |
+| 2026-12-14T20:44-08:00 | K11 lineage budget 200 -> 300 (per-member DataCite fallback counted: 203 first reads + 60); E1 withholds tree-derived fields on unchecked, update_readme reads the root only, early walk-bound, lead measures before merge | lead |  |
+| 2026-12-14T20:44-08:00 | F1 adoption widened to origin records no nemar-s3 (no git-annex branch), manual initremote uuid= procedure in refusals; R1 absent D1 row keeps tagging on merge; B3c enforced by B3b (fif_attestation_carried) | lead |  |
+| 2026-12-14T20:44-08:00 | No direct manager pushes: K3 and K11 ADR amendments go through one-reviewer docs PRs; contributor carries on new branches by an implementer, never pushes to forks | lead |  |
+| 2026-12-14T20:47-08:00 | Lead and manager are one agent this session (owner asked this session to run the manager loop); judgment calls recorded with decide | owner |  |
 
 ## Log
 
