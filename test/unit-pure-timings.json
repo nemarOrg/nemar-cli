@@ -1323,7 +1323,8 @@
     "backend/test/derivatives-host-config.test.ts": 81,
     "backend/test/archive-ready-anomaly.test.ts": 557,
     "backend/test/email-change-collision-race.test.ts": 67,
-    "backend/test/pr-check-sweep.test.ts": 332
+    "backend/test/pr-check-sweep.test.ts": 332,
+    "backend/test/compute-stamp-merge-drop-migration.test.ts": 3146
   },
   "version": 1
 }
