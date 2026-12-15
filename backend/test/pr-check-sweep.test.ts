@@ -163,8 +163,15 @@ function env(overrides: Partial<Bindings> = {}): Bindings {
   } as Bindings;
 }
 
-function run(overrides: Partial<Bindings> = {}, budget?: number, readBudget?: number) {
-  return withFakeResend(() => sweepStuckPullRequestChecks(env(overrides), budget, readBudget));
+function run(
+  overrides: Partial<Bindings> = {},
+  budget?: number,
+  readBudget?: number,
+  clock?: () => number,
+) {
+  return withFakeResend(() =>
+    sweepStuckPullRequestChecks(env(overrides), budget, readBudget, clock),
+  );
 }
 
 function row(sha = SHA_A, check = BIDS_CHECK_NAME) {
@@ -315,6 +322,9 @@ test("caps at three attempts and records one audit and mail", async () => {
     expect(mail).toHaveLength(1);
     const [message] = sendsTo(mail, ADMIN);
     expect(message?.subject).toBe(CAP_SUBJECT);
+    expect(message.html).toContain(
+      "A new push to the pull request starts a new count; closing and reopening it dispatches both checks once more through the webhook, but the sweep does not retry that commit again.",
+    );
     expect(message.html).toContain(DATASET);
     expect(message.html).toContain(`https://github.com/nemarDatasets/${DATASET}/pull/7`);
     expect(message.html).toContain(SHA_A);
@@ -359,13 +369,29 @@ test("limits redispatches across sorted search pages", async () => {
 
 test("limits REST reads independently of the redispatch budget", async () => {
   pages = [[pr(), pr({ ds: "nm000902", sha: SHA_B })]];
-  expect(await run({}, undefined, 1)).toMatchObject({
+  expect(await run({}, undefined, 1, () => 0)).toMatchObject({
     headsRead: 1,
     readDeferred: 1,
     redispatched: 1,
     errors: 0,
   });
   expect(reads).toHaveLength(1);
+});
+
+test("rotates the REST read window across UTC days", async () => {
+  const day = 24 * HOUR;
+  pages = [[pr(), pr({ ds: "nm000902", sha: SHA_B }), pr({ ds: "nm000903", sha: SHA_C })]];
+  for (const sha of [SHA_A, SHA_B, SHA_C]) {
+    answer(sha, completed(BIDS_CHECK_NAME), completed(VERSION_CHECK_NAME));
+  }
+  for (const now of [2 * day, 3 * day]) {
+    expect(await run({}, undefined, 1, () => now)).toMatchObject({
+      headsRead: 1,
+      readDeferred: 2,
+      errors: 0,
+    });
+  }
+  expect(reads.map(({ sha }) => sha)).toEqual([SHA_C, SHA_A]);
 });
 
 test("ages a check without a start from its own first sighting", async () => {

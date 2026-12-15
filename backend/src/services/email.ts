@@ -4059,7 +4059,7 @@ export async function sendPrCheckRedispatchCappedEmail(
     .join("\n    ");
   const html = `
   <h1>Pull-request checks stopped retrying</h1>
-  <p>The daily sweep redispatched this check three times at the pull request's head commit and it still has no verdict; it will not try again at this commit. Check the central run and fix the cause; a new push to the pull request, or closing and reopening it, dispatches both checks again and starts a new count.</p>
+  <p>The daily sweep redispatched this check three times at the pull request's head commit and it still has no verdict; it will not try again at this commit. Check the central run and fix the cause. A new push to the pull request starts a new count; closing and reopening it dispatches both checks once more through the webhook, but the sweep does not retry that commit again.</p>
   <ul>${items}</ul>
   `;
   let delivered = 0;

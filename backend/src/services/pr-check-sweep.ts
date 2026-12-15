@@ -247,6 +247,7 @@ export async function sweepStuckPullRequestChecks(
   env: Bindings,
   redispatchBudget = MAX_BIDS_REDISPATCHES_PER_SWEEP,
   readBudget = MAX_PR_HEAD_READS_PER_SWEEP,
+  clock: () => number = Date.now,
 ): Promise<PrCheckSweepResult> {
   const result: PrCheckSweepResult = {
     ran: false,
@@ -290,11 +291,15 @@ export async function sweepStuckPullRequestChecks(
     result.candidates = candidates.length;
     const pat = await getDatasetsToken(env);
 
-    for (const pr of candidates) {
+    // Advance the read window each UTC day so a stable backlog gets a turn.
+    const day = Math.floor(clock() / 86_400_000);
+    const start = candidates.length > readBudget ? (day * readBudget) % candidates.length : 0;
+    for (let offset = 0; offset < candidates.length; offset++) {
       if (result.headsRead >= readBudget) {
-        result.readDeferred++;
-        continue;
+        result.readDeferred = candidates.length - offset;
+        break;
       }
+      const pr = candidates[(start + offset) % candidates.length];
       result.headsRead++;
       const checks = await readCentralChecksAtSha(pr.datasetId, pr.headSha, pat);
       if (checks.kind === "fetch_error") {
