@@ -3,6 +3,7 @@
 **Status:** accepted
 **Date:** 2026-10-23
 **Owner:** Seyed Yahya Shirazi
+**Amended by:** ADR 0182 (amendment #3105: the four early repositories are held to the App-pinned `Run BIDS Validation`)
 **Superseded in part by:** [ADR 0185](0185-an-orphaned-annex-uuid-marker-is-adopted-never-deleted.md) (ruling 3's recovery for an orphaned annex-uuid marker).
 
 Epic #1046, Phase 1 (#1907).
