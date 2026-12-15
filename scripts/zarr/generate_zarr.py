@@ -97,8 +97,8 @@ from typing import Any, Literal, NamedTuple, Protocol, TypedDict
 
 # Several drivers can convert on one node at once (hallu-zarr.sh slots). Each admits
 # against the RAM and scratch the others have reserved and not yet taken, through a
-# ledger they share (ADR 0101). A sibling module for the same reason as the import
-# above.
+# ledger they share (ADR 0101). A sibling module for the same reason as the
+# `zarr_queue` import below.
 from admission_ledger import SETTING_ERRORS as LEDGER_SETTING_ERRORS
 from admission_ledger import Ledger, LedgerBusy, process_start_ticks
 
