@@ -18,7 +18,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { type ReaderIncompleteReason, bufferSource } from "../shared/identifier-readers";
-import { FIF_BOUNDS, FIF_READER, julianToIso, readFif } from "../shared/readers/fif";
+import { FIF_BOUNDS, FIF_READER, fifCoverage, julianToIso, readFif } from "../shared/readers/fif";
 import {
   type PatchRange,
   applyPatchRanges,
@@ -481,6 +481,7 @@ const HOSTILE = (() => {
 })();
 
 // Build fields on both sides of the text rules' bound, well within the tag walk's byte limit.
+const overlongNumericLastName = fifFile(tag(403, 10, latin1("1".repeat(4097))));
 const textBoundCases: {
   name: string;
   bytes: Uint8Array;
@@ -489,7 +490,7 @@ const textBoundCases: {
 }[] = [
   {
     name: "overlong numeric last name",
-    bytes: fifFile(tag(403, 10, latin1("1".repeat(4097)))),
+    bytes: overlongNumericLastName,
     incomplete: "person-field-unread",
     tagCount: 0,
   },
@@ -514,6 +515,14 @@ const textBoundCases: {
 const builtPath = "sub-07/meg/sub-07_meg.fif";
 
 describe("built files", () => {
+  test("FIF coverage reports a text cut without modifying the read", async () => {
+    const read = await readFif(bufferSource(overlongNumericLastName), FIF_READER.limits);
+    const cutSize = read.cut.size;
+    const { incomplete } = fifCoverage(read, builtPath);
+    expect(read.cut.size).toBe(cutSize);
+    expect(incomplete).toBe("person-field-unread");
+  });
+
   test.each(textBoundCases)("reports text coverage for $name", async (fixture) => {
     const { bytes, incomplete, tagCount } = fixture;
     const plan = await planFifPatch(bufferSource(bytes), builtPath);

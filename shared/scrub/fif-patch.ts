@@ -460,7 +460,8 @@ export async function proveFifPatch(
   if (planned.refused || want.join(",") !== [...got].sort(byOffset).join(",")) {
     reasons.add("ranges-not-the-tags");
   }
-  // The proof checks walk coverage. A patched name holds the subject label or NUL bytes, never long text.
+  // The proof checks walk coverage. A patched name holds the subject label or NUL bytes,
+  // never long text.
   if (now.incomplete) reasons.add("after-incomplete");
   const layout = (r: FifRead) =>
     r.located.map((t) => `${t.subject}:${t.kind}:${t.type}:${t.offset}:${t.size}`).join(",");
