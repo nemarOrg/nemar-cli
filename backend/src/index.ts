@@ -556,7 +556,7 @@ setWorkerRouteSource(() => app.routes);
  * inside this job's own `beat` instead of a second `ctx.waitUntil`, which `scheduled()` does not
  * allow (test/scheduled-heartbeat-wiring.unit.test.ts). Each is bounded by `WAIT_UNTIL_CEILING_MS`.
  */
-async function scheduledCleanup(env: Bindings): Promise<void> {
+export async function scheduledCleanup(env: Bindings): Promise<void> {
   const deferred: Promise<unknown>[] = [];
   const defer: GateDefer = (work) => {
     deferred.push(work);
@@ -612,6 +612,10 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
           } catch (emailErr) {
             console.error("[cleanup] failed to send exemplar-invariant alert email:", emailErr);
           }
+        } else {
+          console.error(
+            "[cleanup] exemplar-invariant alert skipped: the EMAIL send_email binding is not configured",
+          );
         }
       }
     } catch (err) {
