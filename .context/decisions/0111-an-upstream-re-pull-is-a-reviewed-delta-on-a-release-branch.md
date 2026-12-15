@@ -3,6 +3,7 @@
 **Status:** accepted
 **Date:** 2026-10-23
 **Owner:** Seyed Yahya Shirazi
+**Superseded in part by:** [ADR 0185](0185-an-orphaned-annex-uuid-marker-is-adopted-never-deleted.md) (ruling 3's recovery for an orphaned annex-uuid marker).
 
 Epic #1046, Phase 1 (#1907).
 Amends [ADR 0006](0006-upstream-re-pull-is-a-major-version-bump.md): its policy stands (a re-pull is a major bump), and this record adds the mechanism and says what major and patch mean on a mirror.
