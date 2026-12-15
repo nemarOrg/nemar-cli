@@ -1332,7 +1332,8 @@
     "test/bids-validator-args-parity.unit.test.ts": 37,
     "test/upload-resume-adopt-uuid.test.ts": 14852,
     "backend/test/network-guard.test.ts": 448,
-    "backend/test/compute-stamp-merge-drop-migration.test.ts": 3146
+    "backend/test/compute-stamp-merge-drop-migration.test.ts": 3146,
+    "backend/test/miniflare-d1-template.test.ts": 2717
   },
   "version": 1
 }
