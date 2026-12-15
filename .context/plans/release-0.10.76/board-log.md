@@ -17,6 +17,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-14T18:56-08:00 | Q4 M4b: acknowledge only on exact attested key-set match; re-pull carries unchanged keys only | owner |  |
 | 2026-12-14T18:56-08:00 | Q5 #2292 silent-conversion bound 24 h; Q6/Q7 C2 ruleset move (owner, post-release), P1 recipe+registry together, P2 drop after parity read | owner |  |
 | 2026-12-14T18:56-08:00 | Q8 R1 no tag before first publication + reconcile route; #3013 closes as not applicable | owner |  |
+| 2026-12-14T19:17-08:00 | Q4 covers re-pulls: B3b acknowledges a re-pull screen whose unread keys are all in the import's attested set (lead reading of owner intent) | lead |  |
+| 2026-12-14T19:24-08:00 | H7 finding: Worker runtime advisories (MCP SDK 2.0.0 high, hono CORS high, zod4 < 4.6.6) get card H8 in 0.10.76; #1316 stays moved (zod 3 path authenticated only) | lead |  |
+| 2026-12-14T19:27-08:00 | Moves to 0.10.79 (0.10.77/0.10.78 skipped); EEGDash issue A in 0.10.79, B unmilestoned; K11 lineage budget 60->200 accepted (needed for 100 members); K10 job on the held-import invocation; K8 asks a rule for old stamps | lead |  |
+| 2026-12-14T19:35-08:00 | G4: re-pull CLI failures were the aws-chunked stand-in bug fixed by #2410 (CI evidence, last 2026-11-26); no budgets added; row closes fixed (#2410); G4 fixes the zarr clock | lead |  |
 
 ## Log
 

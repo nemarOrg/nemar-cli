@@ -62,7 +62,7 @@ Then the epic merges into `dev` after a seam review and the full CI, and the rel
 - Z2 (#2980) reformats `scripts/zarr`; H2 (#3125) and G4's `test_generate_zarr.py` change follow it. Z1 (#2292) and Z2 reach Hallu only through an owner-signed deploy tag (ADR 0154).
 - A new cron job (Z1) is production-only by default and gets a heartbeat registry entry (AGENTS.md).
 - Close with evidence at start (manager, CLOSE step): #2822 (fixed by #2830, deny step green), #1885 (into #2377, #2332), #2713 (on004284 and on004330 published 2026-12-15), #3063 (FIF reader landed in #2725).
-- Moved to 0.10.77 with a comment: #1316 (zod 4, contract-wide, needs the full suite) unless H7 finds the advisory applies to a shipped parsing path; #2666 (mutation audit, no production effect); #1533 part (c) (branded ids) as a new issue. #1533 part (b) (`checksum` required) is rejected: older manifests must still validate.
+- Moved to 0.10.79 with a comment (0.10.77 and 0.10.78 are skipped numbers): #1316 (zod 4, contract-wide, needs the full suite) unless H7 finds the advisory applies to a shipped parsing path; #2666 (mutation audit, no production effect); #1533 part (c) (branded ids) as a new issue. #1533 part (b) (`checksum` required) is rejected: older manifests must still validate.
 - ADR numbers are not pre-assigned: each new ADR takes the next free number when its PR opens.
 - Appends to `test/unit-pure-timings.json` conflict at the file's end; the manager resolves them at merge by keeping both rows.
 

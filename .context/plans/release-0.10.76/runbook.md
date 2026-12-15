@@ -47,7 +47,8 @@ The manager never merges the epic into `dev` or anything into `main` of nemar-cl
 ## Step specifics
 
 - B4 is an outline until the lead rewrites it after B1 and the owner's coverage read (ask the lead; never dispatch it).
-- C3 and R1: merge their `.github` PR, then the nemar-cli PR, in the same tick; then tell the lead.
+- C3: merge its `.github` PR, then the nemar-cli PR, in the same tick; then tell the lead.
+- R1: merge only the nemar-cli PR into the epic. Its nemarDatasets/.github PR stays open until 0.10.76 is deployed; the lead merges it at POST.
 - P1: merge the nemar-process PR first, then the nemar-cli PR that removes the CI pin.
 - P2 waits for the owner's row-parity read (OS); its migration takes the next free number at merge.
 - CLOSE (first tick): post the lead's drafted closing comments (`cards/CLOSE.md`) and close or move the issues it names.

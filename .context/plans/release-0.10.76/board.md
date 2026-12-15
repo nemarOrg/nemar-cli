@@ -85,8 +85,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | F1 | [#3062 + #3069 adopt orphan annex-uuid](cards/F1.md) |  | hard |  |  | todo |  |  |  |  | 6h |  |
 | G1 | [#3128 #2332 #3056 Miniflare template D1](cards/G1.md) |  | hard |  |  | todo |  |  |  |  | 1.5d |  |
 | G2 | [#3103 test schemas from migrations](cards/G2.md) |  | implement |  |  | todo | G1 |  |  |  | 6h |  |
-| G3 | [#3015 outbound network guard for tests](cards/G3.md) |  | hard |  |  | todo |  |  |  |  | 6h |  |
-| Z1 | [#2292 stale conversion sweep 24 h](cards/Z1.md) |  | hard |  |  | todo |  |  |  |  | 1.5d |  |
+| G3 | [#3015 outbound network guard for tests](cards/G3.md) |  | hard |  |  | todo |  |  |  |  | 1d |  |
+| Z1 | [#2292 stale conversion sweep 24 h](cards/Z1.md) |  | hard |  |  | todo | Z2 |  |  |  | 1.5d |  |
 | Z2 | [#2980 scripts/zarr ruff clean, in CI](cards/Z2.md) |  | implement |  |  | todo |  |  |  |  | 6h |  |
 | H1 | [#3149 publish list withholds previous_request_id](cards/H1.md) |  | implement |  |  | todo |  |  |  |  | 2h |  |
 | H2 | [#3125 drift scanner non-UTF-8](cards/H2.md) |  | implement |  |  | todo | Z2 |  |  |  | 2h |  |
@@ -94,10 +94,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | H4 | [#1056 review test gaps](cards/H4.md) |  | implement |  |  | todo |  |  |  |  | 6h |  |
 | H5 | [#308 download STS GetObject live check](cards/H5.md) |  | implement |  |  | todo |  |  |  |  | 2h |  |
 | H6 | [#1533a ArchiveSkipDecision union](cards/H6.md) |  | implement |  |  | todo |  |  |  |  | 2h |  |
-| H7 | [#2129 bun audit triage](cards/H7.md) |  | implement |  |  | todo |  |  |  |  | 2h |  |
+| H7 | [#2129 bun audit triage](cards/H7.md) |  | implement |  |  | todo |  |  |  |  | 2h | no PR: manager posts the triage on #2129 |
 | N1 | [#3061 upstream_source from SourceDatasets](cards/N1.md) |  | hard |  |  | todo |  |  |  |  | 6h |  |
-| P1 | [#3146 floor recipe and registry together](cards/P1.md) |  | hard |  |  | todo |  |  |  |  | 6h |  |
-| R1 | [#3151 no tag before first publication](cards/R1.md) |  | hard |  |  | todo |  |  |  |  | 1.5d |  |
+| P1 | [#3146 floor recipe and registry together](cards/P1.md) |  | hard |  |  | outline |  |  |  |  | 6h | waits on Q10 (recipe version bump or engine move only) |
+| R1 | [#3151 no tag before first publication](cards/R1.md) |  | hard |  |  | todo | K6 |  |  |  | 1.5d | .github PR merges at POST, not in the epic |
 | CLOSE | [Close with evidence; moves](cards/CLOSE.md) |  | manager |  |  | todo |  |  |  |  | 1h |  |
 | OS | Owner reads: #2975 AE, #1806 R1, #3104, P2 parity, #1515, #2292 log, #1977 |  | lead |  |  | owner |  |  |  |  |  | owner session |
 | O2 | D3 shim sweep after CENTRAL_CHECK_DISPATCH flip (from 0.10.75) |  | lead |  |  | owner |  |  |  |  |  | 30/h for 100 repos, then 60/h (Q19) |
@@ -110,14 +110,18 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | K10 | [PR #3095 CI-pending retry on tick](cards/K10.md) |  | reviewer |  |  | todo | K9 | 3095 |  |  | 2d | after K9 |
 | G4 | [#2377 re-pull CLI budgets, zarr clock](cards/G4.md) |  | implement |  |  | todo | Z2 |  |  |  | 6h |  |
 | P2 | [#3038 drop merged stamp tables](cards/P2.md) |  | hard |  |  | todo | OS |  |  |  | 6h | waits for owner row-parity read |
-| GATE | Seam review, epic to dev |  | lead |  |  | todo | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,K11,A1,B1,B2,B3,C1,C2,C3,E1,F1,G1,G2,G3,G4,Z1,Z2,H1,H2,H3,H4,H5,H6,H7,N1,P1,P2,R1 |  |  |  | 1d |  |
+| GATE | Seam review, epic to dev |  | lead |  |  | todo | K1,K2,K3,K4,K5,K6,K7,K8,K9,K10,K11,A1,B1,B2,B3,B3b,C1,C2,C3,E1,F1,G1,G2,G3,G4,Z1,Z2,H1,H2,H3,H4,H5,H6,H7,H8,N1,P1,P2,R1 |  |  |  | 1d |  |
 | REL | Release PR dev to main |  | lead |  |  | todo | GATE |  |  |  | 1d |  |
-| POST | Close milestone issues; owner post-release steps (C2 ruleset, signed deploy) |  | lead |  |  | todo | REL |  |  |  | 7d |  |
+| POST | Close milestone issues; R1 .github PR; owner post-release steps (C2 ruleset, signed deploy) |  | lead |  |  | todo | REL |  |  |  | 7d |  |
+| B3b | [#3152 re-pull screen ack by attested key set](cards/B3b.md) |  | hard |  |  | todo | B3 |  |  |  | 6h |  |
+| H8 | [Worker runtime advisories: MCP SDK, zod4, hono](cards/H8.md) |  | hard |  |  | todo |  |  |  |  | 6h |  |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
+| Q9 | - | R1 (#3151): the reconcile route also deletes the S3 archive built from the early tag of a never-published private version (beyond the tag and release Q8 named). Allow? | Allow, same checks: no published version, no DOI (Recommended) / Tag and release only; keep the archive | none | 2026-12-17T17:00 | open |  |
+| Q10 | P1 | P1 (#3146): nemar-process says an eegprep move is not a new RECIPE_VERSION. Move RECIPE_ENGINE only, or bump the floor to b7 (cascades to nemar-ica)? Both need a released nemar-process image. | A: engine move only (Recommended) / B: bump floor to b7 | none | 2026-12-17T17:00 | open |  |
 
 ## Proposals
 
