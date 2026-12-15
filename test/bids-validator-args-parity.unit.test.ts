@@ -41,6 +41,7 @@ test.each([
 test("parity detects a missing workflow flag or a changed declaration", () => {
   const withoutLimit = vendoredText.replace(" --max-rows -1 >", " >");
   expect(withoutLimit).not.toBe(vendoredText);
+  expect(extractFilterSurface(withoutLimit).flags).toBe("--json --ignoreWarnings");
   expect(extractFilterSurface(withoutLimit).flags).not.toBe(expectedFlags(VALIDATOR_ARGS));
   expect(vendoredFlags).not.toBe(expectedFlags(["--max-rows", "1000"]));
 });
