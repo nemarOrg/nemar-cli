@@ -2851,9 +2851,9 @@ def test_the_slots_are_started_with_the_bash_that_started_the_tick(ack_run, tmp_
     log = tmp_path / "wrong-bash.log"
     stand_in = (
         "#!/bin/sh\n"
-        'if [ -n "$ZARR_SLOT" ]; then echo "$ZARR_SLOT" >> {log}; exit 97; fi\n'
-        'exec {real} "$@"\n'
-    ).format(log=shlex.quote(str(log)), real=shlex.quote(str(real)))
+        f'if [ -n "$ZARR_SLOT" ]; then echo "$ZARR_SLOT" >> {shlex.quote(str(log))}; exit 97; fi\n'
+        f'exec {shlex.quote(str(real))} "$@"\n'
+    )
     _write_exec(bin_dir / "bash", stand_in)
     path = os.pathsep.join([str(bin_dir), str(tmp_path / "fakebin"), os.environ.get("PATH", "")])
     proc = run(extra_env={"PATH": path, "ZARR_SLOTS": "2"})

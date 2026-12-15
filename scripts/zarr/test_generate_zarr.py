@@ -40,148 +40,146 @@ from typing import Any, ClassVar, cast
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import generate_zarr
-from zarr_queue import ZARR_ENGINE_VERSION  # type: ignore[import-not-found]  # noqa: E402
-
 from generate_zarr import (  # type: ignore[import-not-found]  # noqa: E402  (sibling module via sys.path)
     _AWS_OP_TIMEOUT,
     _AWS_RM_TIMEOUT,
     _AWS_TIMEOUTS,
-    TRIAL_TYPE_DIGEST_KEY_LEN,
-    TRIAL_TYPE_KEY_MAX,
-    RecordingTooLarge,
-    _aws,
-    _normalize_store_entry,
-    _s3_prefix_empty,
-    _recording_size_bytes,
-    affected_primaries,
-    annex_key_size,
-    bids_suffix_modality,
-    compute_clean_orphans,
-    convert_one,
-    convert_recording,
-    projected_peak_bytes,
-    per_recording_ceiling_bytes,
-    recording_size_from_pointers,
-    note_measurement,
-    CEILING_FLOOR_BYTES,
-    STREAM_PEAK_BYTES,
-    _next_admission,
-    _drain_with_admission,
-    worker_mem_limit_bytes,
-    stream_factor_for,
-    projection_factor_hint,
-    STREAM_MEM_FACTOR_BY_EXT,
-    INMEM_MEM_FACTOR_BY_EXT,
-    STREAM_MIN_BYTES,
-    apply_worker_mem_limit,
-    cap_blas_threads,
-    data_segment_bytes,
     BLAS_THREAD_VARS,
+    CEILING_FLOOR_BYTES,
+    EVENTS_FIXED_COLUMNS,
+    EVENTS_PARQUET_NAME,
+    INDEX_SCHEMA_PATH,
+    INMEM_MEM_FACTOR,
+    INMEM_MEM_FACTOR_BY_EXT,
+    MANIFEST_SCHEMA_PATH,
+    MAXSHIELD_MEM_FACTOR,
+    MEFD_EXT,
     MEM_LIMIT_FLOOR_BYTES,
     MEM_LIMIT_SLACK,
-    admission_reserve_bytes,
-    streaming_peak_bytes,
-    reset_peak_rss,
-    peak_rss_bytes,
-    inmem_factor_for,
-    is_maxshield_fif,
-    calibration_summary,
-    INMEM_MEM_FACTOR,
-    usable_ram_bytes,
-    memory_failure_result,
-    live_admission_ceiling,
-    mem_available_bytes,
-    anon_rss_bytes,
-    _tracked_call,
-    memory_snapshot,
-    log_memory_failure,
-    count_infra_failures,
-    RecordingMemoryExceeded,
-    MaxShieldUncalibrated,
-    MaxShieldProbeFailed,
-    maxshield_calibration_for,
-    MAXSHIELD_MEM_FACTOR,
+    PENDING_MAX_ATTEMPTS,
     RETRYABLE_CODES,
-    reason_for_code,
-    should_stream,
     STREAM_EDF_MIN_BYTES,
-    compute_worklist,
+    STREAM_MEM_FACTOR_BY_EXT,
+    STREAM_MIN_BYTES,
+    STREAM_PEAK_BYTES,
+    TRIAL_TYPE_DIGEST_KEY_LEN,
+    TRIAL_TYPE_KEY_MAX,
     ChannelCountMismatch,
+    EventsStaging,
+    MaxShieldProbeFailed,
+    MaxShieldUncalibrated,
+    PriorEventRows,
+    RecordingMemoryExceeded,
+    RecordingTooLarge,
+    _aws,
+    _bids_entities,
+    _drain_with_admission,
+    _failure_entry,
+    _next_admission,
+    _normalize_store_entry,
+    _recording_size_bytes,
+    _s3_prefix_empty,
+    _tracked_call,
+    admission_reserve_bytes,
+    affected_primaries,
+    annex_key_size,
+    anon_rss_bytes,
+    apply_worker_mem_limit,
+    bids_suffix_modality,
+    bound_units_report,
+    bti_pdf_choice,
+    bti_recordings,
+    calibration_summary,
+    cap_blas_threads,
+    channel_gate_verdict,
+    channels_tsv_for,
+    channels_tsv_names,
+    check_index_invariant,
+    compute_clean_orphans,
+    compute_worklist,
+    conform_events_table,
+    convert_one,
+    convert_recording,
+    count_infra_failures,
+    data_segment_bytes,
+    dataset_citation,
     dir_recording_of,
     dir_recordings,
-    is_dir_recording,
-    is_mefd,
-    bti_recordings,
-    bti_pdf_choice,
-    is_bti_dir,
-    is_bti_marker_name,
-    MEFD_EXT,
+    discover_primaries,
     electrode_positions_for,
-    expected_channel_count_for,
-    file_declared_channel_count,
-    channel_gate_verdict,
-    channels_tsv_names,
-    sidecar_join_report,
-    bound_units_report,
-    store_total_channels,
-    store_metadata,
     embed_attr,
     embed_root_attr,
     event_descriptions_for,
+    event_rows_for_store,
+    events_row_alert,
+    events_schema,
     events_sibling_for,
+    events_summary,
+    events_summary_of,
+    expected_channel_count_for,
+    failure_detail,
+    fetch_dataset_row,
+    file_declared_channel_count,
     fix_source_file_attr,
     in_excluded_tree,
+    index_provenance,
+    inmem_factor_for,
     is_bids_calibration_file,
-    _bids_entities,
+    is_bti_dir,
+    is_bti_marker_name,
+    is_commit_sha,
+    is_dir_recording,
     is_excluded_from_discovery,
+    is_maxshield_fif,
+    is_mefd,
     is_primary,
     is_split_fif,
+    live_admission_ceiling,
+    log_memory_failure,
     materialize_local,
+    maxshield_calibration_for,
+    mem_available_bytes,
+    memory_failure_result,
+    memory_snapshot,
     merge_index,
-    index_provenance,
-    pending_retry_worklist,
+    merge_manifest,
+    nemar_store_attrs,
+    note_measurement,
     parse_annex_key,
+    parse_events_tsv,
+    peak_rss_bytes,
+    pending_retry_worklist,
+    per_recording_ceiling_bytes,
     power_line_frequency_for,
+    projected_peak_bytes,
+    projection_factor_hint,
+    reason_for_code,
+    recording_size_from_pointers,
+    redact_secrets,
+    reset_peak_rss,
     safe_store_prefix,
+    sample_index_for,
+    shorten_trial_types,
+    should_stream,
+    sidecar_join_report,
+    source_tree_for,
     split_group_key,
     split_heads_and_members,
     split_index,
     split_members_for,
+    store_metadata,
     store_rel_for,
-    INDEX_SCHEMA_PATH,
-    MANIFEST_SCHEMA_PATH,
-    PENDING_MAX_ATTEMPTS,
-    channels_tsv_for,
-    check_index_invariant,
-    dataset_citation,
-    discover_primaries,
-    _failure_entry,
-    EVENTS_FIXED_COLUMNS,
-    EVENTS_PARQUET_NAME,
-    EventsStaging,
-    PriorEventRows,
-    conform_events_table,
-    event_rows_for_store,
-    events_schema,
-    events_row_alert,
-    events_summary,
-    events_summary_of,
-    parse_events_tsv,
-    sample_index_for,
-    shorten_trial_types,
-    trial_type_key,
-    write_events_parquet,
-    failure_detail,
-    fetch_dataset_row,
-    is_commit_sha,
-    merge_manifest,
-    nemar_store_attrs,
-    source_tree_for,
-    redact_secrets,
+    store_total_channels,
+    stream_factor_for,
+    streaming_peak_bytes,
     strip_local_paths,
+    trial_type_key,
+    usable_ram_bytes,
     validate_document,
+    worker_mem_limit_bytes,
+    write_events_parquet,
 )
-
+from zarr_queue import ZARR_ENGINE_VERSION  # type: ignore[import-not-found]  # noqa: E402
 
 # Real-shaped 40-hex commit SHAs. `merge_index` refuses anything else since index
 # v3: a published index that does not name the commit it was built from is
@@ -4977,7 +4975,6 @@ class TestEeglabDeclaredChannelCount(unittest.TestCase):
         import tracemalloc
 
         import h5py
-        import numpy as np
 
         declared = 50_000_000
         for wrapped in (True, False):
@@ -5986,7 +5983,7 @@ class TestIsHostCondition(unittest.TestCase):
             try:
                 raise OSError(errno.EIO, "Input/output error")
             except OSError:
-                raise ValueError("bad header")  # implicit context: the point of the test
+                raise ValueError("bad header")  # noqa: B904 - exercise implicit context
         except ValueError as outer:
             self.assertFalse(generate_zarr.is_host_condition(outer))
 
@@ -8797,7 +8794,7 @@ def fetch_real_file(url: str, *, min_bytes: int = 1) -> str:
     except Exception as exc:  # noqa: BLE001 - offline is a skip, never a failure
         with contextlib.suppress(OSError):
             os.unlink(part)
-        raise unittest.SkipTest(f"real-data test skipped: could not fetch {url} ({exc})")
+        raise unittest.SkipTest(f"real-data test skipped: could not fetch {url} ({exc})") from exc
     if os.path.getsize(dest) < min_bytes:
         os.unlink(dest)
         raise unittest.SkipTest(f"real-data test skipped: {url} looked truncated")
@@ -8957,7 +8954,7 @@ class TestSampleIndexAgainstARealRateChange(unittest.TestCase):
         grid = np.arange(self.group["n_samples"], dtype=np.float64) / rate
         self.assertGreater(len(self.rows["onset_s"]), 50, "fixture lost its events")
         ties = 0
-        for onset, published in zip(self.rows["onset_s"], self.rows["sample_index"]):
+        for onset, published in zip(self.rows["onset_s"], self.rows["sample_index"], strict=True):
             nearest = int(np.argmin(np.abs(grid - onset)))
             delta = abs(published - nearest)
             self.assertLessEqual(
@@ -8985,7 +8982,7 @@ class TestSampleIndexAgainstARealRateChange(unittest.TestCase):
         divided by 4 lands on x.5 for exactly those events)."""
         self.assertIn("sample", self.rows, "fixture lost its `sample` column")
         ratio = self.SERVING_RATE / self.NATIVE_RATE
-        for native, published in zip(self.rows["sample"], self.rows["sample_index"]):
+        for native, published in zip(self.rows["sample"], self.rows["sample_index"], strict=True):
             scaled = int(native) * ratio
             self.assertLessEqual(
                 abs(published - round(scaled)),
@@ -9061,7 +9058,7 @@ class TestSampleIndexOnANonIntegerRateRatio(unittest.TestCase):
         import numpy as np
 
         grid = np.arange(self.group["n_samples"], dtype=np.float64) / self.group["rate"]
-        for onset, published in zip(self.rows["onset_s"], self.rows["sample_index"]):
+        for onset, published in zip(self.rows["onset_s"], self.rows["sample_index"], strict=True):
             nearest = int(np.argmin(np.abs(grid - onset)))
             self.assertLessEqual(
                 abs(published - nearest),
@@ -9960,7 +9957,7 @@ class TestEventsParquetFile(unittest.TestCase):
         table = pq.read_table(out).to_pydict()
         self.assertEqual(total, 4)
         self.assertIn("stim_file", table)
-        by_store = dict(zip(table["store_path"], table["stim_file"]))
+        by_store = dict(zip(table["store_path"], table["stim_file"], strict=True))
         self.assertIsNone(by_store[rel_b])
         self.assertIsNotNone(by_store[rels_a[0]])
 
@@ -9989,7 +9986,9 @@ class TestEventsParquetFile(unittest.TestCase):
         self.assertEqual(total, 5)  # 2 carried + 1 fresh + 2 carried
         table = pq.read_table(out).to_pydict()
         rows_for = {}
-        for rel, onset, trial in zip(table["store_path"], table["onset_s"], table["trial_type"]):
+        for rel, onset, trial in zip(
+            table["store_path"], table["onset_s"], table["trial_type"], strict=True
+        ):
             rows_for.setdefault(rel, []).append((onset, trial))
         self.assertEqual(rows_for[rels[0]], [(0.0, "go"), (2.0, "go")])
         self.assertEqual(rows_for[changed], [(9.0, "new")])
@@ -17153,9 +17152,9 @@ class TestChunkedAnnexFetch(unittest.TestCase):
     def test_the_chunk_size_is_discovered_once_per_dataset(self):
         blobs = [os.urandom(n) for n in (3000, 982, 2500)]
         keys = [sha256e(b, ".eeg") for b in blobs]
-        for key, data in zip(keys, blobs):
+        for key, data in zip(keys, blobs, strict=True):
             self.s3.put_chunked(key, data, self.CHUNK)
-        for i, (key, data) in enumerate(zip(keys, blobs)):
+        for i, (key, data) in enumerate(zip(keys, blobs, strict=True)):
             self.assert_bytes(self.fetch(key, f"f{i}"), data)
         self.assertEqual(len(self.s3.calls("s3api list-objects-v2")), 1)
         self.assertEqual(generate_zarr._ANNEX_CHUNK_SIZE[("nemar", "nm000276")], self.CHUNK)
@@ -17345,7 +17344,7 @@ class TestAnnexMissingDatasetVerdict(unittest.TestCase):
 
     def verdict(self, *codes: str | None) -> bool:
         paths = [f"sub-{i:02d}/eeg/r.edf" for i in range(len(codes))]
-        entries = [self.entry(p, c) for p, c in zip(paths, codes) if c]
+        entries = [self.entry(p, c) for p, c in zip(paths, codes, strict=True) if c]
         return generate_zarr.dataset_failure_is_deterministic(paths, entries)
 
     def test_the_code_is_a_storage_state_code_and_not_a_retryable_one(self):
@@ -17610,7 +17609,9 @@ class TestTypedVerdictCodes(unittest.TestCase):
     @staticmethod
     def verdict(*codes: str | None) -> bool:
         paths = [f"sub-{i:02d}/eeg/r.edf" for i in range(len(codes))]
-        entries = [_failure_entry(p, c, f"{c} detail") for p, c in zip(paths, codes) if c]
+        entries = [
+            _failure_entry(p, c, f"{c} detail") for p, c in zip(paths, codes, strict=True) if c
+        ]
         return generate_zarr.dataset_failure_is_deterministic(paths, entries)
 
     def test_the_constants_spell_the_published_codes(self):
@@ -18880,7 +18881,7 @@ class TestFailureVerdict(unittest.TestCase):
             try:
                 raise refusal
             except Exception:  # noqa: BLE001 - any refusal, not only an OSError
-                raise make_next()
+                raise make_next()  # noqa: B904 - exercise implicit context
         except Exception as raised:  # noqa: BLE001 - the exception is the product
             return raised
         raise AssertionError("make_next() was not raised")
@@ -19074,7 +19075,8 @@ class TestFailureVerdict(unittest.TestCase):
         """An uncoded exception whose `__cause__` chain reaches `leaf` after
         `depth` links."""
         links = [RuntimeError(f"wrapper {i}") for i in range(depth)]
-        for outer, inner in zip(links, [*links[1:], leaf]):
+        # At depth zero, links is empty and zip skips the unwrapped leaf.
+        for outer, inner in zip(links, [*links[1:], leaf], strict=False):
             outer.__cause__ = inner
         return links[0] if links else leaf
 

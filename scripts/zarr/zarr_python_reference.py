@@ -26,8 +26,8 @@ fixture files are only read, never modified.
 """
 
 import json
-import struct
 import shutil
+import struct
 import tempfile
 from pathlib import Path
 

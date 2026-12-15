@@ -95,6 +95,13 @@ from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timezone
 from typing import Any, Literal, NamedTuple, Protocol, TypedDict
 
+# Several drivers can convert on one node at once (hallu-zarr.sh slots). Each admits
+# against the RAM and scratch the others have reserved and not yet taken, through a
+# ledger they share (ADR 0101). A sibling module for the same reason as the import
+# above.
+from admission_ledger import SETTING_ERRORS as LEDGER_SETTING_ERRORS
+from admission_ledger import Ledger, LedgerBusy, process_start_ticks
+
 # The engine stamp lives in `zarr_queue`, whose column decides which already-done
 # datasets re-convert (ADR 0033). The index republishes it so a consumer can tell
 # WHICH generation of the discovery rules produced a store without reading the
@@ -103,13 +110,6 @@ from typing import Any, Literal, NamedTuple, Protocol, TypedDict
 # a sibling module in the same directory, which is on sys.path both when this file
 # is run as a script and when the test suite imports it.
 from zarr_queue import ZARR_ENGINE_VERSION
-
-# Several drivers can convert on one node at once (hallu-zarr.sh slots). Each admits
-# against the RAM and scratch the others have reserved and not yet taken, through a
-# ledger they share (ADR 0101). A sibling module for the same reason as the import
-# above.
-from admission_ledger import SETTING_ERRORS as LEDGER_SETTING_ERRORS
-from admission_ledger import Ledger, LedgerBusy, process_start_ticks
 
 # --- Path classification -------------------------------------------------
 
@@ -9484,7 +9484,7 @@ def convert_recording(
                 # biosigIO ignores the flag for every other format.
                 allow_partial_frame=True,
             )
-        except MixedSamplingRateError:
+        except MixedSamplingRateError as exc:
             # A mixed per-channel-rate EDF can't stream on a single grid; the
             # in-memory path resamples it (mixed_rate="resample"). Re-check the
             # (larger) in-memory budget before the full-load fallback so a big
@@ -9498,7 +9498,7 @@ def convert_recording(
                         f"mixed-rate EDF needs the in-memory resample path "
                         f"(projected ~{inmem_peak // 1024**3} GiB > "
                         f"~{mem_budget_bytes // 1024**3} GiB free right now); will retry"
-                    )
+                    ) from exc
                 if inmem_peak > mem_budget_bytes:
                     raise RecordingTooLarge(
                         f"mixed-rate EDF needs the in-memory resample path "
