@@ -94,8 +94,12 @@ ${APT_HAS_UBUNTU}
 printf '%s\\n' "$*" >> "$STUB_LOG/apt-get.log"
 case "$3" in
   update)
-    touch "$STUB_LOG/updated"
     printf '%s\\n' 'update' >> "$STUB_LOG/operations.log"
+    if [ "$APT_UPDATE_FAIL" = 1 ]; then
+      echo 'E: The repository http://archive.ubuntu.com/ubuntu resolute Release is not signed' >&2
+      exit 100
+    fi
+    touch "$STUB_LOG/updated"
     ;;
   install)
     has_ubuntu || { echo 'E: Unable to locate package git-annex' >&2; exit 100; }
@@ -281,7 +285,14 @@ describe("install-git-annex verifies cached packages before dpkg -i", () => {
     ]);
     expect(r.operations).toEqual(["update", "update", "dpkg -i"]);
     expectInstalledCopies(r, [GCRYPT, GIT_ANNEX, NOCACHE]);
-  }, 35_000);
+  });
+
+  test("a signature failure after writing the archive source fails the install step", () => {
+    const r = runInstall(GENUINE, genuineIndex(), { APT_NO_UBUNTU: "1", APT_UPDATE_FAIL: "1" });
+    expect(r.exitCode).not.toBe(0);
+    expect(r.dpkg).toEqual([]);
+    expect(existsSync(join(r.log, "tee.path"))).toBe(true);
+  });
 
   test("lists that are only missing come back with one update, and no source is written", () => {
     const r = runInstall(GENUINE, genuineIndex(), { APT_LISTS_MISSING: "1" });
