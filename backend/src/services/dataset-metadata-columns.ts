@@ -68,8 +68,6 @@ export interface DatasetMetadataColumns {
   data_complete: 0 | 1 | null;
 }
 
-type WithheldTreeColumn = "subject_count" | "modalities" | "tasks";
-
 export interface MetadataColumnInputs {
   /** Paths of all files in the dataset tree (used for modality and task detection). */
   treePaths: string[];
@@ -180,9 +178,7 @@ export interface MetadataColumnInputs {
  *   file_size/total_files/bytes_present on a pre-manifest dataset, and
  *   data_complete stays null (not audited).
  */
-export function computeDatasetMetadataColumns(
-  input: MetadataColumnInputs,
-): DatasetMetadataColumns & { withheld: WithheldTreeColumn[] } {
+export function computeDatasetMetadataColumns(input: MetadataColumnInputs): DatasetMetadataColumns {
   const treePaths = input.treeUnchecked ? [] : input.treePaths;
   // Prefer the raw BIDS walk; fall back to detection from the complete tree.
   const modalitiesArr = input.modalities?.length
@@ -222,15 +218,8 @@ export function computeDatasetMetadataColumns(
   const subjectCount: number | null =
     subjectDirCount > 0 ? subjectDirCount : participantsRowCount > 0 ? participantsRowCount : null;
 
-  const withheld: WithheldTreeColumn[] = [];
-  if (input.treeUnchecked) {
-    if (subjectCount === null) withheld.push("subject_count");
-    if (!modalitiesArr.length) withheld.push("modalities");
-    if (!tasksArr.length) withheld.push("tasks");
-  }
   // The writer's COALESCE keeps stored values for columns with no measurement.
   return {
-    withheld,
     subject_count: subjectCount,
     modalities: modalitiesArr.length ? modalitiesArr.join(",") : null,
     age_min: ageMin,

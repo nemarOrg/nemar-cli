@@ -95,6 +95,7 @@ import {
   ensureRepoToSpec,
   findTreeBlob,
   getBlobContent,
+  getFileContent,
   getMainBranchSha,
   getRootEntries,
   getTreeAtRef,
@@ -1249,30 +1250,28 @@ async function stepDoiCreate(c: ApproveStepContext): Promise<RespondOutcome | un
           if (isRespond(descResult)) return descResult;
           bidsDesc = descResult;
 
-          // Read .nemar/metadata.json enrichment (same pattern as doi update)
           const tree = await getTreeAtRef(repoName, "main", pat);
-          const nemarMetaFile = findTreeBlob(tree, ".nemar/metadata.json", "nemar_metadata.json");
-          if (nemarMetaFile.kind === "unknown") {
-            throw new TreeUncheckedError(
-              tree.repo,
-              tree.ref,
-              nemarMetaFile.reason,
-              tree.treeRequests,
-            );
-          }
-          if (nemarMetaFile.kind === "found") {
-            try {
-              const nemarContent = await getBlobContent(repoName, nemarMetaFile.entry.sha, pat);
+          try {
+            // An unchecked listing cannot rule out the preferred path.
+            for (const path of [".nemar/metadata.json", "nemar_metadata.json"]) {
+              const file = findTreeBlob(tree, path);
+              if (file.kind === "absent") continue;
+              const nemarContent =
+                file.kind === "found"
+                  ? await getBlobContent(repoName, file.entry.sha, pat)
+                  : await getFileContent(repoName, path, pat);
+              if (nemarContent === null) continue;
               const nemarParsed = parseNemarMetadata(JSON.parse(nemarContent));
               if (nemarParsed) {
                 enrichment = nemarMetadataToEnrichment(nemarParsed);
               }
-            } catch (nemarErr) {
-              console.warn(
-                "[publish] doi_create: .nemar/metadata.json enrichment skipped:",
-                nemarErr,
-              );
+              break;
             }
+          } catch (nemarErr) {
+            console.warn(
+              "[publish] doi_create: .nemar/metadata.json enrichment skipped:",
+              nemarErr,
+            );
           }
         }
 
@@ -1872,7 +1871,7 @@ async function stepVersionDoi(c: ApproveStepContext): Promise<RespondOutcome | u
   // so we call the service functions directly. The central run-version-doi.yml
   // (Phase 2 of #601, on nemarDatasets/.github) serves as the
   // tag-push-triggered counterpart for PR/patch scenarios.
-  if (stepsToRun.includes("version_doi")) {
+  if (stepsToRun.includes("version_doi") && c.body.s3_lock_continuation_token === undefined) {
     try {
       await startStep("version_doi");
 
@@ -3020,7 +3019,7 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
   // `approval_dispatched_at`, so the claim that was verified is the claim that is acted on.
   const request = await db
     .prepare(
-      `SELECT id, status, block_reason, steps_completed, anonymous, approval_requested_by,
+      `SELECT id, status, block_reason, steps_completed, current_step, last_error, anonymous, approval_requested_by,
               approval_dispatched_at,
               ${approvalLeaseLiveSql()} AS approval_lease_live ${ACTIVE_REQUEST_TAIL_SQL}`,
     )
@@ -3030,6 +3029,8 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
       status: string;
       block_reason: string | null;
       steps_completed: string;
+      current_step: string | null;
+      last_error: string | null;
       anonymous: number | null;
       approval_requested_by: number | null;
       approval_dispatched_at: string | null;
@@ -3501,9 +3502,43 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
   c.recorder = recorder;
   c.helpers = createApproveHelpers(c);
 
+  // The next lock page is part of the same approval. Only a fresh resume retries the manifest.
+  if (
+    body.s3_lock_continuation_token !== undefined &&
+    request.current_step === "version_doi" &&
+    request.last_error &&
+    stepsToRun.includes("version_doi")
+  ) {
+    c.manifestResult = { manifest_generated: false, manifest_error: request.last_error };
+    stepResults.push({
+      step: "version_doi",
+      status: "failed",
+      attempts: 0,
+      duration_ms: 0,
+      error: request.last_error,
+    });
+  }
+
+  // The lock and later steps can overwrite progress. Preserve the failed
+  // manifest at the end of each invocation so another batch or resume can see it.
+  const saveManifestFailure = (error: string) =>
+    db
+      .prepare(
+        `UPDATE publication_requests
+         SET current_step = 'version_doi', last_error = ?, updated_at = datetime('now')
+         WHERE id = ? AND status = 'approving'`,
+      )
+      .bind(error, request.id)
+      .run();
+
   for (const step of PUBLICATION_STEPS) {
     const out = await STEP_FUNCTIONS[step](c);
-    if (out) return out;
+    if (out) {
+      if (step === "s3_lock" && c.manifestResult?.manifest_generated === false) {
+        await saveManifestFailure(c.manifestResult.manifest_error);
+      }
+      return out;
+    }
   }
   // Final consistency check: ensure dataset visibility matches GitHub state
   const finalCheck = await db
@@ -3559,16 +3594,7 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
 
   if (c.manifestResult?.manifest_generated === false) {
     const { manifest_error } = c.manifestResult;
-    // Later steps can succeed and clear last_error. Restore the manifest
-    // failure before returning so the active request can be resumed.
-    const saved = await db
-      .prepare(
-        `UPDATE publication_requests
-         SET current_step = 'version_doi', last_error = ?, updated_at = datetime('now')
-         WHERE id = ? AND status = 'approving'`,
-      )
-      .bind(manifest_error, request.id)
-      .run();
+    const saved = await saveManifestFailure(manifest_error);
     let status = "approving";
     if ((saved.meta.changes ?? 0) !== 1) {
       const ended = await readEndedStatus(db, request.id);

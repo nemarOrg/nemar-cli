@@ -432,7 +432,6 @@ describe("truncated tree subject_count (#1786)", () => {
       s3Stats: null,
     });
     expect(cols.subject_count).toBeNull();
-    expect(cols.withheld).toEqual(["subject_count", "modalities", "tasks"]);
   });
 
   test("uses explicit subjectCount override even when treeUnchecked is true", () => {

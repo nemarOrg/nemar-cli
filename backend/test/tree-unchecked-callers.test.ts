@@ -123,15 +123,18 @@ function adminRequest(env: Bindings, path: string, body?: Record<string, unknown
 async function approve(
   github: ReturnType<typeof githubTreeStandin>,
   resumeAt: PublicationStep,
-  { concept, enrichmentCheck }: { concept?: string; enrichmentCheck?: boolean } = {},
+  {
+    concept,
+    enrichmentCheck,
+    onlyStep,
+  }: { concept?: string; enrichmentCheck?: boolean; onlyStep?: boolean } = {},
 ) {
   await seedUser(db, "tree-admin", "admin", ADMIN);
   const { requestId } = seedScreenedRequest(db, { datasetId: REPO, requestStatus: "approving" });
   db.run("UPDATE datasets SET concept_doi = ? WHERE dataset_id = ?", [concept ?? null, REPO]);
-  const completed: PublicationStep[] = PUBLICATION_STEPS.slice(
-    0,
-    PUBLICATION_STEPS.indexOf(resumeAt),
-  );
+  const completed = onlyStep
+    ? PUBLICATION_STEPS.filter((step) => step !== resumeAt)
+    : PUBLICATION_STEPS.slice(0, PUBLICATION_STEPS.indexOf(resumeAt));
   db.run("UPDATE publication_requests SET steps_completed = ? WHERE id = ?", [
     JSON.stringify(completed.filter((step) => !enrichmentCheck || step !== "enrichment_check")),
     requestId,
@@ -142,8 +145,16 @@ async function approve(
     { resume: true },
   );
   const progress = db
-    .query<{ steps_completed: string; last_error: string | null; status: string }, [number]>(
-      "SELECT steps_completed, last_error, status FROM publication_requests WHERE id = ?",
+    .query<
+      {
+        steps_completed: string;
+        current_step: string | null;
+        last_error: string | null;
+        status: string;
+      },
+      [number]
+    >(
+      "SELECT steps_completed, current_step, last_error, status FROM publication_requests WHERE id = ?",
     )
     .get(requestId);
   return { response, progress };
@@ -339,12 +350,34 @@ describe("unchecked repository trees at their entry points", () => {
     expect(github.calls.some((call) => call.path.startsWith("/id/"))).toBe(false);
   });
 
-  test("approve with a confirmed description still refuses unknown DOI enrichment", async () => {
-    const github = startGitHub({ ...ROOT_FILES, "nemar_metadata.json": "{}", ...wideTree(250) });
-    const { response, progress } = await approve(github, "doi_create");
-    expect(response.status).toBe(500);
-    expect(progress?.last_error).toContain("unchecked: walk-bound");
-    expect(github.calls.some((call) => call.path.startsWith("/id/"))).toBe(false);
+  test("approve reads the preferred DOI enrichment by exact path after repo_public", async () => {
+    const id = `doi:${CONCEPT.toUpperCase()}`;
+    const github = startGitHub(
+      {
+        ...ROOT_FILES,
+        ".nemar": { "metadata.json": '{"keywords":["preferred enrichment keyword"]}' },
+        "nemar_metadata.json": '{"keywords":["legacy enrichment keyword"]}',
+        ...wideTree(250),
+      },
+      {
+        handlers: {
+          [`PUT /id/${id}`]: () => new Response(`success: ${id}\n_status: reserved\n`),
+          [`GET /id/${id}`]: () => new Response(`success: ${id}\n_status: reserved\n`),
+        },
+      },
+    );
+    const { response, progress } = await approve(github, "doi_create", { onlyStep: true });
+    expect(await response.json()).toMatchObject({
+      status: "published",
+      steps_completed: expect.arrayContaining(["repo_public", "doi_create"]),
+      step_results: [expect.objectContaining({ step: "doi_create", status: "completed" })],
+    });
+    expect(response.status).toBe(200);
+    expect(progress?.last_error).toBeNull();
+    expect(github.countByMethodPath[`GET ${PREFIX}/contents/.nemar/metadata.json`]).toBe(1);
+    const mint = github.calls.find((call) => call.method === "PUT" && call.path === `/id/${id}`);
+    expect(mint?.body).toContain("preferred enrichment keyword");
+    expect(mint?.body).not.toContain("legacy enrichment keyword");
   });
 
   test("the BIDS and repository metadata readers surface unknown input", async () => {
@@ -475,10 +508,13 @@ describe("unchecked repository trees at their entry points", () => {
     ).toBe(false);
   });
 
-  test("approval reports a missing manifest and resume writes it for the existing DOI", async () => {
+  test("two lock batches attempt the manifest once, then resume writes it for the existing DOI", async () => {
     const id = `doi:${CONCEPT.toUpperCase()}`;
     const versionId = `${id}.V1.0.0`;
     const manifestPath = `/__s3/${REPO}/version/v1.0.0.json`;
+    const firstKey = `${REPO}/objects/first`;
+    const secondKey = `${REPO}/objects/second`;
+    const pageToken = "lock-page-2";
     let doiStatus: "reserved" | "public" | undefined;
     const ezid = (identifier: string, status = "public") =>
       new Response(`success: ${identifier}\n_status: ${status}\n`);
@@ -486,6 +522,19 @@ describe("unchecked repository trees at their entry points", () => {
       { ...ROOT_FILES, ...wideTree(250) },
       {
         handlers: {
+          "GET /__s3/": (request) => {
+            const query = new URL(request.url).searchParams;
+            const contents = (key: string) =>
+              `<Contents><Key>${key}</Key><Size>1</Size></Contents>`;
+            const page = !query.has("max-keys")
+              ? contents(firstKey) + contents(secondKey)
+              : query.get("continuation-token") === pageToken
+                ? contents(secondKey)
+                : `${contents(firstKey)}<IsTruncated>true</IsTruncated><NextContinuationToken>${pageToken}</NextContinuationToken>`;
+            return new Response(`<ListBucketResult>${page}</ListBucketResult>`);
+          },
+          [`PUT /__s3/${firstKey}`]: () => new Response(null, { status: 200 }),
+          [`PUT /__s3/${secondKey}`]: () => new Response(null, { status: 200 }),
           [`PUT /id/${versionId}`]: () => {
             if (doiStatus)
               return new Response("error: identifier already exists\n", { status: 400 });
@@ -508,19 +557,58 @@ describe("unchecked repository trees at their entry points", () => {
     const manifestError = `the tree of ${REPO}@v1.0.0 is unchecked: walk-bound after 2 tree requests`;
     expect(doiStatus).toBe("public");
     expect(response.status).toBe(200);
-    const failed = await response.json();
+    const firstBatch = await response.json();
+    expect(firstBatch).toMatchObject({
+      step: "s3_lock",
+      hasMore: true,
+      manifest_generated: false,
+      manifest_error: manifestError,
+      s3_lock_continuation_token: pageToken,
+      s3_lock_total: 2,
+      s3_lock_batch_count: 1,
+    });
+    const tagRead = `GET ${PREFIX}/commits/v1.0.0`;
+    // One tagged tree read for the DOI metadata and one for manifest generation.
+    expect(github.countByMethodPath[tagRead]).toBe(2);
+    expect(progress).toMatchObject({ current_step: "version_doi", last_error: manifestError });
+
+    const lastBatch = await adminRequest(
+      { ...fixtureEnv(github), ENVIRONMENT: "production" },
+      `/admin/publish/${REPO}/approve`,
+      {
+        resume: true,
+        s3_lock_continuation_token: firstBatch.s3_lock_continuation_token,
+        s3_lock_total: firstBatch.s3_lock_total,
+      },
+    );
+    expect(lastBatch.status).toBe(200);
+    expect(github.countByMethodPath[tagRead]).toBe(2);
+    expect(github.countByMethodPath[`PUT /__s3/${firstKey}`]).toBe(1);
+    expect(github.countByMethodPath[`PUT /__s3/${secondKey}`]).toBe(1);
+    const failed = await lastBatch.json();
     expect(failed).toMatchObject({
       status: "approving",
       manifest_generated: false,
       manifest_error: manifestError,
+      s3_lock_batch_count: 1,
       warning: expect.stringContaining("--resume"),
       step_results: expect.arrayContaining([
         expect.objectContaining({ step: "version_doi", status: "failed", error: manifestError }),
       ]),
     });
     expect(failed.steps_completed).not.toContain("version_doi");
-    expect(progress).toMatchObject({ status: "approving", last_error: manifestError });
-    expect(JSON.parse(progress?.steps_completed ?? "[]")).toEqual(failed.steps_completed);
+    const afterLock = db
+      .query<
+        { status: string; current_step: string; last_error: string; steps_completed: string },
+        []
+      >("SELECT status, current_step, last_error, steps_completed FROM publication_requests")
+      .get();
+    expect(afterLock).toMatchObject({
+      status: "approving",
+      current_step: "version_doi",
+      last_error: manifestError,
+    });
+    expect(JSON.parse(afterLock?.steps_completed ?? "[]")).toEqual(failed.steps_completed);
     expect(failed.steps_completed).toEqual(expect.arrayContaining(["s3_lock", "sync_nemar"]));
     expect(github.calls.filter((call) => call.path === manifestPath)).toEqual([]);
 
