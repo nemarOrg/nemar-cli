@@ -720,14 +720,18 @@ export async function fetchOriginAnnexBranch(
 
 const ANNEX_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-function manualAnnexUuidAdoption(bucketUuid: string | null, remoteArgs: string[]): string {
+function manualAnnexUuidAdoption(
+  bucketUuid: string | null,
+  remoteArgs: string[],
+  name: string,
+): string {
   if (bucketUuid !== null && !ANNEX_UUID_RE.test(bucketUuid)) {
     return "Delete nothing. The marker is not a uuid. Reconcile per nemarOrg/nemar-cli#1320.";
   }
   const uuid = bucketUuid ?? "BUCKET_UUID";
   const markerNeeded =
     bucketUuid === null ? "If a marker exists, substitute its uuid for BUCKET_UUID. " : "";
-  return `${markerNeeded}Delete nothing. Once a person has confirmed that no clone records ${uuid} for another remote, adopt it by hand in a clone of origin with its git-annex branch fetched: git annex initremote nemar-s3 ${remoteArgs.join(" ")} uuid=${uuid}, then git push origin git-annex, then re-run. Otherwise reconcile per nemarOrg/nemar-cli#1320.`;
+  return `${markerNeeded}Delete nothing. Once a person has confirmed that no clone records ${uuid} for another remote, adopt it by hand in a clone of origin with its git-annex branch fetched: git annex initremote ${name} ${remoteArgs.join(" ")} uuid=${uuid}, then git push origin git-annex, then re-run. Otherwise reconcile per nemarOrg/nemar-cli#1320.`;
 }
 
 /** The rules of “An orphaned annex-uuid marker is adopted, never deleted”. */
@@ -737,13 +741,14 @@ function decideAnnexUuidPreflight(args: {
   originHasAnnexBranch: boolean;
   adopt: boolean;
   remoteArgs: string[];
+  name: string;
 }): AnnexUuidPreflight {
-  const { bucketUuid, branchUuids, remoteArgs } = args;
+  const { bucketUuid, branchUuids, remoteArgs, name } = args;
   if (bucketUuid === null) return { kind: "clear", bucketUuid: null };
   if (branchUuids.length === 1 && branchUuids[0] === bucketUuid) {
     return { kind: "clear", bucketUuid };
   }
-  const recovery = manualAnnexUuidAdoption(bucketUuid, remoteArgs);
+  const recovery = manualAnnexUuidAdoption(bucketUuid, remoteArgs, name);
   if (branchUuids.length === 0 && args.originHasAnnexBranch) {
     return {
       kind: "unchecked",
@@ -1002,29 +1007,30 @@ export async function preflightBucketAnnexUuid(
   args: AnnexUuidPreflightOptions,
 ): Promise<AnnexUuidPreflight> {
   const { bucket, prefix, region } = args;
-  const remoteArgs = buildS3RemoteArgs({ name: NEMAR_S3_REMOTE_NAME, bucket, prefix, region });
+  const name = args.remoteName ?? NEMAR_S3_REMOTE_NAME;
+  const remoteArgs = buildS3RemoteArgs({ name, bucket, prefix, region });
   const read = await readBucketAnnexUuid(args);
   if (args.originAnnex === "failed") {
     const uuid = "uuid" in read ? read.uuid : null;
     const marker = "uuid" in read ? (uuid ?? "none") : "unknown";
     return {
       kind: "unchecked",
-      reason: `Bucket ${marker}; branch unknown (origin's git-annex branch could not be fetched or merged). ${manualAnnexUuidAdoption(uuid, remoteArgs)}`,
+      reason: `Bucket ${marker}; branch unknown (origin's git-annex branch could not be fetched or merged). ${manualAnnexUuidAdoption(uuid, remoteArgs, name)}`,
     };
   }
   if ("error" in read) {
     return {
       kind: "unchecked",
-      reason: `Bucket uuid unknown; branch unchecked. ${read.error}. ${manualAnnexUuidAdoption(null, remoteArgs)}`,
+      reason: `Bucket uuid unknown; branch unchecked. ${read.error}. ${manualAnnexUuidAdoption(null, remoteArgs, name)}`,
     };
   }
   const bucketUuid = read.uuid;
 
-  const branch = await branchNemarS3Uuids(datasetPath, args.remoteName);
+  const branch = await branchNemarS3Uuids(datasetPath, name);
   if ("error" in branch) {
     return {
       kind: "unchecked",
-      reason: `Bucket ${bucketUuid ?? "none"}; branch unknown. ${branch.error}. ${manualAnnexUuidAdoption(bucketUuid, remoteArgs)}`,
+      reason: `Bucket ${bucketUuid ?? "none"}; branch unknown. ${branch.error}. ${manualAnnexUuidAdoption(bucketUuid, remoteArgs, name)}`,
     };
   }
   const originBranch = await runCommand(
@@ -1037,6 +1043,7 @@ export async function preflightBucketAnnexUuid(
     originHasAnnexBranch: args.originAnnex === "merged" || originBranch.exitCode === 0,
     adopt: args.adoptWhenNothingPushed === true && originBranch.exitCode === 1,
     remoteArgs,
+    name,
   });
 }
 

@@ -214,6 +214,25 @@ describe("the bucket's annex-uuid against the git-annex branch", () => {
     expectManualAdoption(result.detail, "on001004");
   }, 60_000);
 
+  test("the manual adoption command names the remote being checked", async () => {
+    const repo = await annexRepo("dev-remote");
+    await initDirectoryRemote(scratch.root, repo, "nemar-s3-dev");
+    const id = "on001013";
+    bucketHolds(id, OTHER_UUID);
+    const result = await preflightBucketAnnexUuid(repo, {
+      bucket: BUCKET,
+      prefix: `${id}/objects`,
+      region: REGION,
+      originAnnex: "absent",
+      remoteName: "nemar-s3-dev",
+      env: awsEnv,
+    });
+    expect(result.kind).toBe("conflict");
+    if (result.kind !== "conflict") return;
+    expect(result.detail).toContain("initremote nemar-s3-dev ");
+    expect(result.detail).not.toContain("initremote nemar-s3 ");
+  }, 60_000);
+
   test("two nemar-s3 remotes in the branch (#969's duplicate): refused even when one matches", async () => {
     // Two attempts each minted a remote under the same name, and the branches were merged, as
     // Step 4b merges origin's: enableremote would answer "Multiple remotes have that name".

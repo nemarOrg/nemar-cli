@@ -2517,7 +2517,9 @@ function openS3Remote(
         );
         return FAIL;
       }
-      if ("warn" in preflight) console.warn(preflight.warn);
+      if ("warn" in preflight) {
+        console.warn(`${preflight.warn}${origin.error ? ` (${origin.error})` : ""}`);
+      }
       if ("adopt" in preflight) {
         adoptUuid = preflight.adopt;
         spinner.text = "Adopting the S3 remote an interrupted upload left (nothing was pushed)";

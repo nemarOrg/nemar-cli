@@ -45,7 +45,7 @@ beforeAll(() => {
   mkdirSync(join(scratch.root, "origins"));
   standin = startS3Standin({ region: REGION });
   cli = startIsolatedCli(({ method, path }) => {
-    const id = /^\/datasets\/(nm09993[0-3])\/upload-credentials$/.exec(path)?.[1];
+    const id = /^\/datasets\/(nm09993[0-4])\/upload-credentials$/.exec(path)?.[1];
     if (!id || method !== "POST") return new Response(null, { status: 404 });
     return Response.json({
       credentials: {
@@ -266,6 +266,31 @@ describe("adopting the S3 remote of an interrupted upload", () => {
         expect(stderr).toContain(`uuid=${uuid}, then git push origin git-annex, then re-run.`);
         expect(standin.keys(BUCKET, config.prefix).sort()).toEqual(keys);
         expect(standin.versions(BUCKET, marker)).toEqual(versions);
+      }),
+    120_000,
+  );
+
+  test(
+    "an unreadable origin warns with the Git error and the upload continues",
+    () =>
+      inEnv(async () => {
+        const id = "nm099934";
+        const fresh = await uploadTree("unreadable-origin", id);
+        const warnings: string[] = [];
+        const warn = console.warn;
+        console.warn = (...args) => {
+          warnings.push(args.map(String).join(" "));
+          warn(...args);
+        };
+        try {
+          expect((await resume(fresh, id)).status).toBe("ok");
+        } finally {
+          console.warn = warn;
+        }
+        const preflightWarning = warnings.find((warning) =>
+          warning.includes("origin's git-annex branch could not be fetched or merged"),
+        );
+        expect(preflightWarning).toContain(`${id}.git' does not appear to be a git repository`);
       }),
     120_000,
   );
