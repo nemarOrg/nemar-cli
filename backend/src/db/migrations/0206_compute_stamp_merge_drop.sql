@@ -3,8 +3,8 @@
 -- production row-parity read confirms that the stamp holds the copied values. Orphan rows go with
 -- their tables.
 -- Drop the stamp-side triggers first so later stamp writes and deletions never reference a missing
--- table. Drop the old tables' triggers before the foreign-key-enabled implicit deletes, so in
--- particular the skip deletion trigger cannot clear a stamp's skip.
+-- table. The old tables' own triggers would go with their tables; they are dropped explicitly
+-- so the file names every object 0197 created.
 
 DROP TRIGGER compute_stamp_merge_run_au_stamp;
 DROP TRIGGER compute_stamp_merge_quality_au_stamp;
