@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { Miniflare } from "miniflare";
 import { dataVerifiedPayload } from "../../src/lib/import-openneuro";
+import { keySetDigest } from "../../src/lib/key-set-digest";
 import { adminRoutes } from "../src/routes/admin";
 import { validateImportStateBody } from "../src/routes/callbacks/import-state";
 import webhooks from "../src/routes/webhooks";
@@ -77,7 +78,7 @@ describe("the unchecked attestation on workerd D1", () => {
       NEMAR_WEBHOOK_TOKEN: token,
       ENVIRONMENT: "test",
     } as Bindings;
-    const post = (dataset_id = "on000123") =>
+    const post = (dataset_id = "on000123", attestation: Record<string, unknown> = {}) =>
       app.request(
         "/webhooks/import-state",
         {
@@ -91,6 +92,7 @@ describe("the unchecked attestation on workerd D1", () => {
             status: "preparing",
             scrub_unchecked: recordings,
             scrub_unchecked_total: 201,
+            ...attestation,
           }),
         },
         env,
@@ -120,7 +122,43 @@ describe("the unchecked attestation on workerd D1", () => {
       attempt_started_at: "2026-01-01 00:00:00",
       scrub_unchecked: recordings,
       scrub_unchecked_total: 201,
+      scrub_unchecked_keys: null,
+      scrub_unchecked_digest: null,
     });
+
+    const wholeList = [
+      ...recordings,
+      {
+        path: "sub-02/meg/sub-02_task-test_meg.fif",
+        key: "WORM-s6-m18--recording.fif",
+        word: "fif-corrupt",
+      },
+    ];
+    const whole = {
+      scrub_unchecked: wholeList,
+      scrub_unchecked_total: 2,
+      scrub_unchecked_keys: 2,
+      scrub_unchecked_digest: keySetDigest(wholeList.map(({ key }) => key)),
+    };
+    const wrongDigest = await post("on000123", {
+      ...whole,
+      scrub_unchecked_digest: keySetDigest(["WORM--other.fif", "WORM--another.fif"]),
+    });
+    expect(wrongDigest.status).toBe(400);
+    expect(await wrongDigest.json()).toEqual({
+      error: "scrub_unchecked_digest does not match the listed keys",
+    });
+    expect((await post("on000123", { ...whole, scrub_unchecked_keys: 1 })).status).toBe(400);
+    expect(await report()).toMatchObject({
+      scrub_unchecked: recordings,
+      scrub_unchecked_total: 201,
+      scrub_unchecked_keys: null,
+      scrub_unchecked_digest: null,
+    });
+    expect(await (await post("on000123", whole)).json()).toEqual({
+      scrub_unchecked_recorded: true,
+    });
+    expect(await report()).toMatchObject(whole);
 
     const server = Bun.serve({ port: 0, fetch: (req) => app.fetch(req, env) });
     const home = mkdtempSync(join(tmpdir(), "nemar-import-status-"));
@@ -135,19 +173,43 @@ describe("the unchecked attestation on workerd D1", () => {
         }),
       );
       const cli = join(import.meta.dir, "../../src/index.ts");
-      const child = Bun.spawn(["bun", cli, "admin", "import", "status", "on000123"], {
-        env: { HOME: home, TMPDIR: home, NEMAR_CONFIG_DIR: home, PATH: process.env.PATH ?? "" },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [out, err, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect(code, err).toBe(0);
-      expect(out).toContain("unchecked recordings (1 of 201):");
+      const statusText = async () => {
+        const child = Bun.spawn(["bun", cli, "admin", "import", "status", "on000123"], {
+          env: { HOME: home, TMPDIR: home, NEMAR_CONFIG_DIR: home, PATH: process.env.PATH ?? "" },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [out, err, code] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect(code, err).toBe(0);
+        return out;
+      };
+      const out = await statusText();
+      expect(out).toContain("unchecked recordings (2 of 2):");
       expect(out).toContain(`${recordings[0].path}  ${recordings[0].key}  fif-corrupt`);
+      expect(out).toContain("attested key set: 2 key(s)");
+      expect(out).not.toContain(whole.scrub_unchecked_digest);
+
+      await db
+        .prepare(
+          "UPDATE import_jobs SET status = 'complete', scrub_unchecked_keys = NULL, scrub_unchecked_digest = NULL WHERE dataset_id = 'on000123'",
+        )
+        .run();
+      expect(await statusText()).toContain("attested key set: 2 key(s)");
+      await db
+        .prepare(
+          "UPDATE import_jobs SET status = 'preparing', scrub_unchecked_total = 201 WHERE dataset_id = 'on000123'",
+        )
+        .run();
+      expect(await statusText()).toContain(
+        "no attested key set: the server will not acknowledge this mirror by itself",
+      );
+      expect(await (await post("on000123", whole)).json()).toEqual({
+        scrub_unchecked_recorded: true,
+      });
     } finally {
       server.stop(true);
       rmSync(home, { recursive: true, force: true });
@@ -171,6 +233,8 @@ describe("the unchecked attestation on workerd D1", () => {
       status: "preparing",
       scrub_unchecked: null,
       scrub_unchecked_total: null,
+      scrub_unchecked_keys: null,
+      scrub_unchecked_digest: null,
     });
   }, 30_000);
 });

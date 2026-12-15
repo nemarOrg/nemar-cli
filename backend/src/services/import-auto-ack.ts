@@ -44,7 +44,7 @@
  * verdict is never drawn from an infrastructure failure (ADR 0053).
  */
 
-import { OPENNEURO_MIRROR_ID_RE } from "../../../shared/content-recovery-report.js";
+import { type KeySet, OPENNEURO_MIRROR_ID_RE } from "../../../shared/content-recovery-report.js";
 import {
   CI_PENDING_BLOCK_REASONS,
   type PublicationBlockReason,
@@ -69,9 +69,11 @@ import {
   ACK_ELIGIBLE_KINDS,
   type CreditedNeed,
   type D2Exclusions,
+  type ImportAttestationRow,
   type NotEligibleReason,
   UPSTREAM_ACK_ANCHOR,
   UPSTREAM_ACK_DOCS_URL,
+  attestedKeySetOf,
   buildAckReason,
   exclusionsOf,
   lineageEligibility,
@@ -755,6 +757,18 @@ export async function evaluateMirrorAck(
   if (!MIRROR_ID_RE.test(datasetId))
     return { kind: "held", cause: "no-rule", detail: "not a mirror" };
   const report = readStoredReport(row.identifier_screen_report);
+  let attestedFif: KeySet | undefined;
+  try {
+    const job = await env.DB.prepare(
+      `SELECT status, scrub_unchecked_keys, scrub_unchecked_digest, scrub_unchecked, scrub_unchecked_total
+       FROM import_jobs WHERE dataset_id = ? AND source = 'openneuro'`,
+    )
+      .bind(datasetId)
+      .first<ImportAttestationRow>();
+    attestedFif = await attestedKeySetOf(job);
+  } catch {
+    return retry("screen-missing", "import attestation unread");
+  }
   const screen = screenEligibility({
     datasetId,
     exempt: isScreenExempt(datasetId),
@@ -765,6 +779,7 @@ export async function evaluateMirrorAck(
     exclusions: mirrorExclusions(datasetId),
     // Let through so every other check decides first: no workflow run on a mirror held anyway.
     rereadable: MIRROR_RESCREEN_REASONS,
+    ...(attestedFif ? { attestedFif } : {}),
   });
   const held = (
     why: NotEligibleReason,
@@ -895,7 +910,7 @@ export async function evaluateMirrorAck(
     return { kind: "transient", cause, detail: "screen_incomplete", reasons: rereadable };
   }
   const reason = reasonEligibility(
-    buildAckReason(report, lineage.source, lineage.others, credited),
+    buildAckReason(report, lineage.source, lineage.others, credited, screen.fifUnchecked),
   );
   if (!reason.eligible) return held(reason.reason);
   const details = {
@@ -907,6 +922,9 @@ export async function evaluateMirrorAck(
     lineage: read.result,
     request_id: row.id,
     screen_state: row.identifier_screen_status,
+    ...(screen.fifUnchecked !== undefined && attestedFif
+      ? { fif_unchecked: { keys: screen.fifUnchecked, digest: attestedFif.digest } }
+      : {}),
     reason: reason.reason,
   };
   // The audit row keeps the whole lineage or nothing is recorded (the batch's rule): a payload

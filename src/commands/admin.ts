@@ -76,6 +76,7 @@ import { UNPUBLISH_CACHE_NOTE } from "../../shared/contract/publication.js";
 import { weeklyAttention } from "../../shared/contract/weekly-attention.js";
 import { DATASET_ID_RE } from "../../shared/contract/zarr-index.js";
 import { isOpenNeuroTag } from "../../shared/openneuro-tag.js";
+import { attestedKeySetOf } from "../../shared/upstream-ack.js";
 import {
   checkedAfterDatasetId,
   checkedDatasetId,
@@ -4881,6 +4882,24 @@ importCommand
             );
             for (const { path, key, word } of r.scrub_unchecked) {
               console.log(`      ${plain(path)}  ${plain(key ?? "-")}  ${plain(word)}`);
+            }
+            let count = r.scrub_unchecked_digest ? r.scrub_unchecked_keys : null;
+            if (count == null && r.source === "openneuro") {
+              const attested = await attestedKeySetOf({
+                status: r.status,
+                scrub_unchecked: JSON.stringify(r.scrub_unchecked),
+                scrub_unchecked_total: r.scrub_unchecked_total,
+                scrub_unchecked_keys: r.scrub_unchecked_keys ?? null,
+                scrub_unchecked_digest: r.scrub_unchecked_digest ?? null,
+              });
+              count = attested?.count;
+            }
+            if (count != null) {
+              console.log(`    attested key set: ${count} key(s)`);
+            } else {
+              console.log(
+                "    no attested key set: the server will not acknowledge this mirror by itself",
+              );
             }
           }
           if (r.workflow_run_url) console.log(chalk.dim(`    run: ${r.workflow_run_url}`));

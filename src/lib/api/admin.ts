@@ -1008,6 +1008,8 @@ export interface ImportJobRow {
   last_error: string | null;
   scrub_unchecked?: ScrubUncheckedRecording[] | null;
   scrub_unchecked_total?: number | null;
+  scrub_unchecked_keys?: number | null;
+  scrub_unchecked_digest?: string | null;
   workflow_run_url: string | null;
   created_at: string;
   updated_at: string;

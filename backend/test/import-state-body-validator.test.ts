@@ -38,6 +38,26 @@ describe("unchecked recording attestations", () => {
     ).toBeNull();
   });
 
+  const pair = { scrub_unchecked_keys: 1, scrub_unchecked_digest: "a".repeat(64) };
+  test("accepts a well-formed key set alongside the list", () => {
+    expect(validateImportStateBody({ ...attestation, ...pair })).toBeNull();
+  });
+
+  test.each([
+    ["count alone", { scrub_unchecked_digest: undefined }],
+    ["digest alone", { scrub_unchecked_keys: undefined }],
+    ["zero keys", { scrub_unchecked_keys: 0 }],
+    ["keys above total", { scrub_unchecked_keys: 2 }],
+    ["uppercase digest", { scrub_unchecked_digest: "A".repeat(64) }],
+    ["short digest", { scrub_unchecked_digest: "a".repeat(63) }],
+    [
+      "pair without a list or total",
+      { scrub_unchecked: undefined, scrub_unchecked_total: undefined },
+    ],
+  ])("refuses an attested key set with %s", (_reason, change) => {
+    expect(validateImportStateBody({ ...attestation, ...pair, ...change })).not.toBeNull();
+  });
+
   test.each([
     [
       "too many entries",
