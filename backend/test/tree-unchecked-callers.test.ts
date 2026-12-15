@@ -350,12 +350,17 @@ describe("unchecked repository trees at their entry points", () => {
     expect(github.calls.some((call) => call.path.startsWith("/id/"))).toBe(false);
   });
 
-  test("approve reads the preferred DOI enrichment by exact path after repo_public", async () => {
+  test.each([
+    ["preferred", true],
+    ["legacy after a preferred-path 404", false],
+  ] as const)("approve reads %s DOI enrichment with an unchecked tree", async (_, hasPreferred) => {
     const id = `doi:${CONCEPT.toUpperCase()}`;
     const github = startGitHub(
       {
         ...ROOT_FILES,
-        ".nemar": { "metadata.json": '{"keywords":["preferred enrichment keyword"]}' },
+        ...(hasPreferred && {
+          ".nemar": { "metadata.json": '{"keywords":["preferred enrichment keyword"]}' },
+        }),
         "nemar_metadata.json": '{"keywords":["legacy enrichment keyword"]}',
         ...wideTree(250),
       },
@@ -376,8 +381,12 @@ describe("unchecked repository trees at their entry points", () => {
     expect(progress?.last_error).toBeNull();
     expect(github.countByMethodPath[`GET ${PREFIX}/contents/.nemar/metadata.json`]).toBe(1);
     const mint = github.calls.find((call) => call.method === "PUT" && call.path === `/id/${id}`);
-    expect(mint?.body).toContain("preferred enrichment keyword");
-    expect(mint?.body).not.toContain("legacy enrichment keyword");
+    expect(mint?.body).toContain(
+      hasPreferred ? "preferred enrichment keyword" : "legacy enrichment keyword",
+    );
+    expect(mint?.body).not.toContain(
+      hasPreferred ? "legacy enrichment keyword" : "preferred enrichment keyword",
+    );
   });
 
   test("the BIDS and repository metadata readers surface unknown input", async () => {
@@ -508,7 +517,7 @@ describe("unchecked repository trees at their entry points", () => {
     ).toBe(false);
   });
 
-  test("two lock batches attempt the manifest once, then resume writes it for the existing DOI", async () => {
+  function startTwoLockBatches() {
     const id = `doi:${CONCEPT.toUpperCase()}`;
     const versionId = `${id}.V1.0.0`;
     const manifestPath = `/__s3/${REPO}/version/v1.0.0.json`;
@@ -553,9 +562,23 @@ describe("unchecked repository trees at their entry points", () => {
         },
       },
     );
+    return {
+      github,
+      versionId,
+      manifestPath,
+      firstKey,
+      secondKey,
+      pageToken,
+      doiStatus: () => doiStatus,
+    };
+  }
+
+  test("two lock batches attempt the manifest once, then resume writes it for the existing DOI", async () => {
+    const { github, versionId, manifestPath, firstKey, secondKey, pageToken, doiStatus } =
+      startTwoLockBatches();
     const { response, progress } = await approve(github, "version_doi", { concept: CONCEPT });
     const manifestError = `the tree of ${REPO}@v1.0.0 is unchecked: walk-bound after 2 tree requests`;
-    expect(doiStatus).toBe("public");
+    expect(doiStatus()).toBe("public");
     expect(response.status).toBe(200);
     const firstBatch = await response.json();
     expect(firstBatch).toMatchObject({
@@ -643,5 +666,54 @@ describe("unchecked repository trees at their entry points", () => {
     expect(
       github.calls.filter((call) => call.method === "POST" && call.path === `/id/${versionId}`),
     ).toHaveLength(1);
+  });
+
+  test("two lock batches finalize after a successful manifest without a version_doi failure", async () => {
+    const { github, manifestPath, firstKey, secondKey, pageToken } = startTwoLockBatches();
+    github.recursiveTruncations.clear();
+    const { response, progress } = await approve(github, "version_doi", { concept: CONCEPT });
+    expect(response.status).toBe(200);
+    const firstBatch = await response.json();
+    expect(firstBatch).toMatchObject({
+      step: "s3_lock",
+      hasMore: true,
+      manifest_generated: true,
+      s3_lock_continuation_token: pageToken,
+      s3_lock_total: 2,
+      s3_lock_batch_count: 1,
+      step_results: expect.arrayContaining([
+        expect.objectContaining({ step: "version_doi", status: "completed" }),
+      ]),
+    });
+    expect(progress).toMatchObject({ status: "approving", last_error: null });
+
+    const lastBatch = await adminRequest(
+      { ...fixtureEnv(github), ENVIRONMENT: "production" },
+      `/admin/publish/${REPO}/approve`,
+      {
+        resume: true,
+        s3_lock_continuation_token: firstBatch.s3_lock_continuation_token,
+        s3_lock_total: firstBatch.s3_lock_total,
+      },
+    );
+    expect(lastBatch.status).toBe(200);
+    const finalized = await lastBatch.json();
+    expect(finalized).toMatchObject({
+      status: "published",
+      steps_completed: PUBLICATION_STEPS,
+      s3_lock_total: 2,
+      s3_lock_batch_count: 1,
+    });
+    expect(finalized.step_results).not.toContainEqual(
+      expect.objectContaining({ step: "version_doi" }),
+    );
+    expect(finalized).not.toHaveProperty("manifest_error");
+    expect(db.query("SELECT status, last_error FROM publication_requests").get()).toEqual({
+      status: "published",
+      last_error: null,
+    });
+    for (const path of [manifestPath, `/__s3/${firstKey}`, `/__s3/${secondKey}`]) {
+      expect(github.countByMethodPath[`PUT ${path}`]).toBe(1);
+    }
   });
 });

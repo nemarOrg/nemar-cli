@@ -31,6 +31,7 @@ An unknown higher-priority path stops a fallback lookup.
 ## Consequences
 
 - Manifest generation refuses unchecked trees. Admin and doctor paths report the failed read, and version DOI callbacks report the DOI alongside the manifest failure. Approval also returns HTTP 200 after minting the DOI and reports the manifest failure explicitly. It keeps `version_doi` incomplete and saves the failure on the active request. Object Lock continuations carry that failure forward, and an explicit resume can regenerate the manifest for the existing version DOI.
+  Later Object Lock pages leave a failed version DOI mint to the CI fallback, as a single-page lock already does.
 - The anonymity sweep records `deposit_files` as unchecked. The admin file-list route returns its existing failed-read response.
 - The DOI refresh returns 503 for unknown source metadata. The per-version refresh skips affected versions with a warning. Publication fails the affected step when a required description is unknown. Concept DOI creation reads the optional DOI enrichment by exact path when the listing cannot answer, keeping `.nemar/metadata.json` ahead of `nemar_metadata.json`.
 - Repository metadata reads report their existing fallback warnings. Enrichment commits leave `.bidsignore` alone when its path is unknown and report the read error.
