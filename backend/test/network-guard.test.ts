@@ -21,6 +21,7 @@ const RESEND = "https://api.resend.com";
 const PRODUCTION = "https://api.nemar.org";
 const DATA = "https://data.nemar.org";
 const CLOUDFLARE = "https://api.cloudflare.com";
+const DASHBOARD = "https://dashboard.nemar.org";
 const BUCKET = "https://nemar.s3.us-east-2.amazonaws.com";
 const S3 = "https://s3.us-east-2.amazonaws.com";
 
@@ -38,6 +39,7 @@ test.each([
   [`${RESEND}/emails`, undefined, ["api.resend.com"], false],
   [`${PRODUCTION}/x`, PRODUCTION, [], false],
   [`${CLOUDFLARE}/x`, CLOUDFLARE, ["api.cloudflare.com"], false],
+  [`${DASHBOARD}/x`, DASHBOARD, ["dashboard.nemar.org"], false],
   [`${BUCKET}/x`, BUCKET, ["nemar.s3.us-east-2.amazonaws.com"], false],
   ["https://nemar.s3-us-east-2.amazonaws.com/x", undefined, [], false],
   [`${S3}/nemar/x`, S3, ["s3.us-east-2.amazonaws.com"], false],
@@ -58,6 +60,7 @@ test.each([
   ["api.resend.com", "test"],
   ["API.NEMAR.ORG.", "test"],
   ["api.cloudflare.com", "test"],
+  ["dashboard.nemar.org", "test"],
   ["nemar.s3.us-east-2.amazonaws.com", "test"],
   ["nemar-api-dev.sccn-org.workers.dev", "test"],
   ["*.example.org", "test"],
@@ -100,25 +103,40 @@ test("the public read door only allows anonymous GET and HEAD to declared data h
   }
 });
 
-test("refuses an explicit proxy even for a loopback fetch", async () => {
-  let requests = 0;
+test("allows a loopback explicit proxy to receive a permitted fetch", async () => {
+  const requests: string[] = [];
   const proxy = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: () => {
-      requests++;
+    fetch: (request) => {
+      requests.push(request.url);
       return new Response("proxied");
     },
   });
   try {
+    const target = "http://127.0.0.1:1/probe";
     for (const option of [proxy.url.origin, { url: proxy.url.origin }]) {
-      await expectNetworkRefusal(() =>
-        fetch(proxy.url, { proxy: option, signal: AbortSignal.timeout(2000) }),
-      );
+      const res = await fetch(target, { proxy: option, signal: AbortSignal.timeout(2000) });
+      expect(await res.text()).toBe("proxied");
     }
-    expect(requests).toBe(0);
+    expect(requests).toHaveLength(2);
+    await expectNetworkRefusal(() =>
+      fetch(BUCKET, {
+        proxy: proxy.url.origin,
+        signal: AbortSignal.abort(new Error("aborted before network")),
+      }),
+    );
+    expect(requests).toHaveLength(2);
   } finally {
     proxy.stop(true);
+  }
+});
+
+test("refuses a non-loopback explicit proxy for a loopback fetch", async () => {
+  const url = "http://proxy.invalid:3128";
+  const signal = AbortSignal.abort(new Error("aborted before network"));
+  for (const proxy of [url, { url }]) {
+    await expectNetworkRefusal(() => fetch("http://127.0.0.1:1/probe", { proxy, signal }));
   }
 });
 

@@ -6,6 +6,7 @@ export const NETWORK_GUARD_MESSAGE = "network-guard: refused a fetch";
 
 const MAIL_HOST = "api.resend.com";
 const CLOUDFLARE_API_HOST = "api.cloudflare.com";
+const DASHBOARD_HOST = "dashboard.nemar.org";
 const STAGING_API_HOSTS = new Set(["api-test.nemar.org", "nemar-api-dev.sccn-org.workers.dev"]);
 const PUBLIC_DATA_HOSTS = new Set(["data.nemar.org", "zarr.nemar.org"]);
 const LOCAL_PROTOCOLS = new Set(["file:", "data:", "blob:"]);
@@ -45,6 +46,7 @@ function isBlockedHost(host: string): boolean {
     isProductionHostname(host) ||
     host === MAIL_HOST ||
     host === CLOUDFLARE_API_HOST ||
+    host === DASHBOARD_HOST ||
     (host.startsWith("nemar.") && S3_ENDPOINT.test(host))
   );
 }
@@ -141,11 +143,12 @@ export function allowPublicReadHosts(hosts: readonly string[], why: string): voi
 /** Read the API override and file's declarations at the time of each fetch. */
 export function testFetchVerdict(
   input: string | URL | Request,
-  init?: RequestInit & { unix?: string },
+  init?: RequestInit & { unix?: string; proxy?: string | { url: string } },
 ): Verdict {
   const request = input instanceof Request ? input : undefined;
   const url = request?.url ?? String(input);
-  if (init && "proxy" in init)
+  const proxyUrl = typeof init?.proxy === "string" ? init.proxy : init?.proxy?.url;
+  if (init && "proxy" in init && !(typeof proxyUrl === "string" && isLoopbackUrl(proxyUrl)))
     return {
       allow: false,
       origin: parseUrl(url)?.origin ?? "(unparseable URL)",
