@@ -292,7 +292,8 @@ describe("the repo's own test workflow routes changes to jobs", () => {
 
   const steps = (workflow.jobs.changes.steps ?? []) as { with?: { filters?: string } }[];
   const filtersText = steps.find((s) => s.with?.filters)?.with?.filters;
-  const filters = parse(filtersText ?? "") as Record<string, string[]>;
+  // Parsed, not searched: each glob must sit under its filter key, not merely appear somewhere in the block.
+  const filters = (parse(filtersText ?? "") ?? {}) as Record<string, string[]>;
   const filterNames = Object.keys(filters);
 
   test("every declared filter is exported as a job output", () => {
