@@ -22,7 +22,7 @@ export const ZARR_SILENT_REQUEUE_MAX = 3;
 export const ZARR_SILENT_ERROR = "conversion_silent";
 
 /** Clear silence bookkeeping and withdraw the request only if the sweep still owns it. */
-export function terminalSweepStampsSql(base: string): string {
+export function terminalStampClearSql(base: string): string {
   return `CASE
     WHEN json_extract(sweep_stamps, '${ZARR_SILENT_AT_PATH}') IS NOT NULL
       AND json_extract(sweep_stamps, '${ZARR_REQUEUE_AT_PATH}') = json_extract(sweep_stamps, '${ZARR_SILENT_AT_PATH}')

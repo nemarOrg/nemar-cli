@@ -22,7 +22,7 @@ import {
 import { isValidDatasetId } from "../../services/datasetId.js";
 import { deferFromContext } from "../../services/public-gate.js";
 import { ZARR_CONVERTING_AT_PATH } from "../../services/sweep-stamps.js";
-import { terminalSweepStampsSql } from "../../services/zarr-stale-conversion-sweep.js";
+import { terminalStampClearSql } from "../../services/zarr-stale-conversion-sweep.js";
 import type { WebhookRouter } from "../webhooks/shared.js";
 
 /**
@@ -479,7 +479,7 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
                zarr_data_failures = ?,
                zarr_pool_breaks = ?,
                zarr_failed_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END,
-               sweep_stamps = ${terminalSweepStampsSql("json_remove(sweep_stamps, '$.recording_stats_at')")}
+               sweep_stamps = ${terminalStampClearSql("json_remove(sweep_stamps, '$.recording_stats_at')")}
            WHERE dataset_id = ?`,
         )
           .bind(
@@ -520,7 +520,7 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
                zarr_data_failures = ?,
                zarr_pool_breaks = ?,
                zarr_failed_at = datetime('now'),
-               sweep_stamps = ${terminalSweepStampsSql("sweep_stamps")}
+               sweep_stamps = ${terminalStampClearSql("sweep_stamps")}
            WHERE dataset_id = ?`,
         )
           .bind(
