@@ -27,7 +27,6 @@
 
 import type { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { scheduledCleanup } from "../src/index";
 import { runAccessReportCron } from "../src/services/access-attributes";
 import { archiveRetrySweep } from "../src/services/archive-retry";
 import { runComputeAdvanceCron, sweepComputeCancellations } from "../src/services/compute-advance";
@@ -158,15 +157,35 @@ describe("production daily cleanup mail", () => {
     const errorLog = spyOn(console, "error").mockImplementation((message) => {
       errors.push(String(message));
     });
+    // The daily tick also runs jobs that call external services.
+    const fetchStub = spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response("Outbound fetch is disabled in this test", { status: 503 });
+    });
     const env = {
       ENVIRONMENT: "production",
       DB: realD1(db),
       FROM_EMAIL: "NEMAR <noreply@example.test>",
       EMAIL: email,
     } as Bindings;
+    const waits: Promise<unknown>[] = [];
+    const ctx: ExecutionContext = {
+      waitUntil: (promise) => void waits.push(promise),
+      passThroughOnException: () => {},
+      props: {},
+    };
     try {
-      await scheduledCleanup(env);
+      await (await import("../src/index")).default.scheduled(
+        { cron: "0 3 * * *", scheduledTime: Date.now() } as ScheduledEvent,
+        env,
+        ctx,
+      );
     } finally {
+      for (let done = 0; done < waits.length; ) {
+        const batch = waits.slice(done);
+        done = waits.length;
+        await Promise.allSettled(batch);
+      }
+      fetchStub.mockRestore();
       errorLog.mockRestore();
     }
     return errors;

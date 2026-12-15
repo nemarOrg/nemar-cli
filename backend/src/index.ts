@@ -556,7 +556,7 @@ setWorkerRouteSource(() => app.routes);
  * inside this job's own `beat` instead of a second `ctx.waitUntil`, which `scheduled()` does not
  * allow (test/scheduled-heartbeat-wiring.unit.test.ts). Each is bounded by `WAIT_UNTIL_CEILING_MS`.
  */
-export async function scheduledCleanup(env: Bindings): Promise<void> {
+async function scheduledCleanup(env: Bindings): Promise<void> {
   const deferred: Promise<unknown>[] = [];
   const defer: GateDefer = (work) => {
     deferred.push(work);
