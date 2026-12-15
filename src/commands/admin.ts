@@ -6390,7 +6390,7 @@ fleetCommand
             }
             tally.green++;
             if (doApply) {
-              const en = await enforceDataset(id, false, options.force === true);
+              const en = await enforceDataset(id, false);
               if (en.result?.steps?.branch_ruleset?.status === "ok") tally.locked++;
             }
           } catch {

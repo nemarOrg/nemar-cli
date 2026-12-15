@@ -7,11 +7,12 @@ import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
 
 const CLI = join(import.meta.dir, "../src/index.ts");
 const DATASET = "nm000103";
+const BULK_DATASET = "nm099901";
 const KEY = "nm_local-fleet-enforce-force-test";
 const ENFORCE = `/admin/datasets/${DATASET}/enforce`;
 const REVALIDATE = `/admin/datasets/${DATASET}/revalidate`;
 
-async function invokeFleet(args: string[]) {
+async function invokeFleet(args: string[], datasetId = DATASET) {
   const dir = mkdtempSync(join(tmpdir(), "nemar-fleet-enforce-cli-"));
   const requests: Array<{ method: string; path: string; body: unknown }> = [];
   const server = Bun.serve({
@@ -27,16 +28,22 @@ async function invokeFleet(args: string[]) {
       if (req.headers.get("authorization") !== `Bearer ${KEY}`) {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
-      if (req.method === "POST" && pathname === REVALIDATE) {
+      if (req.method === "GET" && pathname === "/datasets") {
         return Response.json({
-          dataset_id: DATASET,
+          datasets: [{ dataset_id: datasetId, visibility: "public" }],
+          total_count: 1,
+        });
+      }
+      if (req.method === "POST" && pathname === `/admin/datasets/${datasetId}/revalidate`) {
+        return Response.json({
+          dataset_id: datasetId,
           head_sha: "a".repeat(40),
           triggered_by: "dispatch",
         });
       }
-      if (req.method === "POST" && pathname === ENFORCE) {
+      if (req.method === "POST" && pathname === `/admin/datasets/${datasetId}/enforce`) {
         return Response.json({
-          dataset_id: DATASET,
+          dataset_id: datasetId,
           result: {
             visibility: "public",
             defaultBranch: "main",
@@ -122,3 +129,17 @@ test("fleet revalidate forwards --force when applying after a green check", asyn
     { method: "POST", path: `${ENFORCE}?force=true`, body: { dry_run: false } },
   ]);
 });
+
+test("bulk fleet revalidate applies enforcement without forwarding --force", async () => {
+  const { exit, stdout, requests } = await invokeFleet(
+    ["revalidate", "--all", "--force", "--enforce", "--apply"],
+    BULK_DATASET,
+  );
+  const enforce = `/admin/datasets/${BULK_DATASET}/enforce`;
+  expect(exit).toBe(0);
+  expect(stdout).toContain("locked=1");
+  expect(requests.filter(({ path }) => path.startsWith(enforce))).toEqual([
+    { method: "POST", path: enforce, body: { dry_run: true } },
+    { method: "POST", path: enforce, body: { dry_run: false } },
+  ]);
+}, 110_000);
