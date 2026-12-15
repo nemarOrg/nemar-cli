@@ -12,9 +12,17 @@ const LOCAL_PROTOCOLS = new Set(["file:", "data:", "blob:"]);
 const CREDENTIAL_HEADERS = ["Authorization", "Cookie", "X-Api-Key", "X-Webhook-Token"];
 const S3_ENDPOINT = /^(?:nemar\.)?s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com$/;
 
-const liveHosts = new Set<string>();
-const publicReadHosts = new Set<string>();
+let fileHosts = { file: Bun.main, live: new Set<string>(), publicRead: new Set<string>() };
 const refusals = new Map<TypeError, string>();
+
+function currentFileHosts() {
+  // Bun sets Bun.main before evaluating each test file, even when the preceding file skipped afterAll.
+  const file = Bun.main;
+  if (file !== fileHosts.file) {
+    fileHosts = { file, live: new Set<string>(), publicRead: new Set<string>() };
+  }
+  return fileHosts;
+}
 
 type Verdict = { allow: true } | { allow: false; origin: string; reason: string };
 
@@ -119,7 +127,7 @@ export function allowLiveHosts(hosts: readonly string[], why: string): void {
   declareHosts(
     hosts,
     why,
-    liveHosts,
+    currentFileHosts().live,
     (host) => !isBlockedHost(host) && !STAGING_API_HOSTS.has(host),
     true,
   );
@@ -127,7 +135,7 @@ export function allowLiveHosts(hosts: readonly string[], why: string): void {
 
 /** Call at file scope only inside the test file's explicit live opt-in. */
 export function allowPublicReadHosts(hosts: readonly string[], why: string): void {
-  declareHosts(hosts, why, publicReadHosts, (host) => PUBLIC_DATA_HOSTS.has(host));
+  declareHosts(hosts, why, currentFileHosts().publicRead, (host) => PUBLIC_DATA_HOSTS.has(host));
 }
 
 /** Read the API override and file's declarations at the time of each fetch. */
@@ -137,12 +145,19 @@ export function testFetchVerdict(
 ): Verdict {
   const request = input instanceof Request ? input : undefined;
   const url = request?.url ?? String(input);
+  if (init && "proxy" in init)
+    return {
+      allow: false,
+      origin: parseUrl(url)?.origin ?? "(unparseable URL)",
+      reason: "explicit proxy",
+    };
   if (init?.unix) {
     const parsed = parseUrl(url);
     if (parsed && isHttp(parsed)) return { allow: true };
   }
-  return networkVerdict(url, { TEST_API_URL: process.env.TEST_API_URL }, liveHosts, {
-    hosts: publicReadHosts,
+  const { live, publicRead } = currentFileHosts();
+  return networkVerdict(url, { TEST_API_URL: process.env.TEST_API_URL }, live, {
+    hosts: publicRead,
     method: init?.method ?? request?.method ?? "GET",
     headers: init?.headers ?? request?.headers,
   });

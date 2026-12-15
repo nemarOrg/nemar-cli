@@ -10,6 +10,7 @@ import {
   NETWORK_GUARD_MESSAGE,
   allowLiveHosts as declareLive,
   allowPublicReadHosts as declarePublicRead,
+  expectNetworkRefusal,
   networkVerdict,
 } from "../../test/helpers/network-guard";
 
@@ -96,6 +97,28 @@ test("the public read door only allows anonymous GET and HEAD to declared data h
         headers: { [name]: "credential" },
       }).allow,
     ).toBe(false);
+  }
+});
+
+test("refuses an explicit proxy even for a loopback fetch", async () => {
+  let requests = 0;
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => {
+      requests++;
+      return new Response("proxied");
+    },
+  });
+  try {
+    for (const option of [proxy.url.origin, { url: proxy.url.origin }]) {
+      await expectNetworkRefusal(() =>
+        fetch(proxy.url, { proxy: option, signal: AbortSignal.timeout(2000) }),
+      );
+    }
+    expect(requests).toBe(0);
+  } finally {
+    proxy.stop(true);
   }
 });
 
@@ -211,7 +234,10 @@ describe("the Bun preloads", () => {
     }
   });
 
-  test("a live host is available to a file-scope probe and removed after the file", async () => {
+  test.each([
+    ["finishes", false],
+    ["throws", true],
+  ] as const)("isolates a live declaration when file evaluation %s", (_, throws) => {
     const declaringFile = join(dir, "01-declares-host.test.ts");
     const nextFile = join(dir, "02-without-declaration.test.ts");
     const probe = `
@@ -227,7 +253,7 @@ import { allowLiveHosts as declareLive } from ${JSON.stringify(GUARD)};
 ${probe}
 declareLive(["declared.example"], "Exercise the file's probe offline.");
 await expect(probe()).rejects.toThrow("aborted before network");
-test("file-scope probe passed the guard", () => {});
+${throws ? 'throw new Error("declaring file threw");' : 'test("file-scope probe passed the guard", () => {});'}
 `,
     );
     writeFileSync(
@@ -236,6 +262,7 @@ test("file-scope probe passed the guard", () => {});
 import { test } from "bun:test";
 import { expectNetworkRefusal } from ${JSON.stringify(GUARD)};
 ${probe}
+await expectNetworkRefusal(probe);
 test("host is refused in the next file", () => expectNetworkRefusal(probe));
 `,
     );
@@ -246,8 +273,10 @@ test("host is refused in the next file", () => expectNetworkRefusal(probe));
       stderr: "pipe",
     });
     const stderr = proc.stderr.toString();
-    expect(proc.exitCode, stderr).toBe(0);
-    expect(stderr).toContain("(pass) file-scope probe passed the guard");
-    expect(stderr).toContain("(pass) host is refused in the next file");
+    expect(proc.exitCode, stderr).toBe(throws ? 1 : 0);
+    expect(stderr).toContain(
+      throws ? "error: declaring file threw" : "(pass) file-scope probe passed the guard",
+    );
+    expect(stderr, stderr).toContain("(pass) host is refused in the next file");
   });
 });

@@ -2,7 +2,8 @@
  * Guard in-process fetches in both Bun test entry points. Production API hosts
  * follow the fence in "The default data host derives from the API host".
  *
- * This checks the first URL only. Redirects followed internally by fetch,
+ * This checks the first URL only and refuses the explicit fetch proxy option,
+ * including for loopback URLs. Redirects followed internally by fetch,
  * proxy variables, node:http, node:https, node:net, Bun.s3, and S3Client are not covered.
  * Spawned processes have separate checks in loopback-api.ts and egress-spy.ts.
  */
