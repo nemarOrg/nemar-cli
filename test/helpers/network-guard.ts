@@ -8,6 +8,7 @@ const MAIL_HOST = "api.resend.com";
 const CLOUDFLARE_API_HOST = "api.cloudflare.com";
 const STAGING_API_HOSTS = new Set(["api-test.nemar.org", "nemar-api-dev.sccn-org.workers.dev"]);
 const PUBLIC_DATA_HOSTS = new Set(["data.nemar.org", "zarr.nemar.org"]);
+const LOCAL_PROTOCOLS = new Set(["file:", "data:", "blob:"]);
 const CREDENTIAL_HEADERS = ["Authorization", "Cookie", "X-Api-Key", "X-Webhook-Token"];
 const S3_ENDPOINT = /^(?:nemar\.)?s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com$/;
 
@@ -60,7 +61,11 @@ export function networkVerdict(
 ): Verdict {
   const parsed = parseUrl(url);
   if (!parsed) return { allow: false, origin: "(unparseable URL)", reason: "invalid URL" };
-  if (!isHttp(parsed) || isLoopbackUrl(url) || isInvalidName(url)) return { allow: true };
+  if (LOCAL_PROTOCOLS.has(parsed.protocol)) return { allow: true };
+  if (!isHttp(parsed)) {
+    return { allow: false, origin: parsed.origin, reason: `unsupported scheme ${parsed.protocol}` };
+  }
+  if (isLoopbackUrl(url) || isInvalidName(url)) return { allow: true };
 
   const host = normalizeHostname(parsed.hostname);
   if (isBlockedHost(host) || addressesProductionBucket(host, parsed)) {
@@ -89,6 +94,7 @@ function declareHosts(
   why: string,
   destination: Set<string>,
   accepts: (host: string) => boolean,
+  atFileScope = false,
 ): void {
   if (!why.trim() || hosts.length === 0)
     throw new TypeError("A host declaration needs a reason and a host");
@@ -98,21 +104,24 @@ function declareHosts(
       throw new TypeError(`Test network host cannot be declared: ${host}`);
     }
   }
-  beforeAll(() => {
+  const add = () => {
     for (const host of names) destination.add(host);
-  });
+  };
+  if (atFileScope) add();
+  else beforeAll(add);
   afterAll(() => {
     for (const host of names) destination.delete(host);
   });
 }
 
-/** Declare external hosts at the top level of the file that deliberately uses them. */
+/** Allow external hosts immediately, including for probes during file evaluation. */
 export function allowLiveHosts(hosts: readonly string[], why: string): void {
   declareHosts(
     hosts,
     why,
     liveHosts,
     (host) => !isBlockedHost(host) && !STAGING_API_HOSTS.has(host),
+    true,
   );
 }
 
@@ -122,9 +131,16 @@ export function allowPublicReadHosts(hosts: readonly string[], why: string): voi
 }
 
 /** Read the API override and file's declarations at the time of each fetch. */
-export function testFetchVerdict(input: string | URL | Request, init?: RequestInit): Verdict {
+export function testFetchVerdict(
+  input: string | URL | Request,
+  init?: RequestInit & { unix?: string },
+): Verdict {
   const request = input instanceof Request ? input : undefined;
   const url = request?.url ?? String(input);
+  if (init?.unix) {
+    const parsed = parseUrl(url);
+    if (parsed && isHttp(parsed)) return { allow: true };
+  }
   return networkVerdict(url, { TEST_API_URL: process.env.TEST_API_URL }, liveHosts, {
     hosts: publicReadHosts,
     method: init?.method ?? request?.method ?? "GET",

@@ -28,7 +28,10 @@ test.each([
   ["http://localhost/", undefined, [], true],
   ["http://[::1]/", undefined, [], true],
   ["https://x.invalid/", undefined, [], true],
+  ["file:///tmp/example", undefined, [], true],
   ["data:text/plain,local", undefined, [], true],
+  ["blob:example", undefined, [], true],
+  ["s3://nemar/x", undefined, [], false],
   ["a broken URL", undefined, [], false],
   [`${RESEND}/emails`, RESEND, [], false],
   [`${RESEND}/emails`, undefined, ["api.resend.com"], false],
@@ -141,6 +144,14 @@ test("loopback fetch remains available", async () => {
     await expectNetworkRefusal(() => fetch("${DATA}/x", { method: "POST", signal }));
     await expectNetworkRefusal(() => fetch("${PRODUCTION}/x", { signal }));
     await expectNetworkRefusal(() => fetch("${BUCKET}/x", { signal }));
+    const s3 = {
+      endpoint: server.url.origin,
+      region: "us-east-1",
+      accessKeyId: "test-key",
+      secretAccessKey: "test-secret",
+    };
+    await expectNetworkRefusal(() => fetch("s3://nemar/x", { s3, signal }));
+    await expectNetworkRefusal(() => fetch("s3://nemar/x", { s3, signal, unix: "missing.sock" }));
     console.log("checked public read with opt-in " + optedIn);
 
     const api = ${JSON.stringify(apiOverride)};
@@ -198,5 +209,45 @@ describe("the Bun preloads", () => {
     for (const line of diagnostics) {
       expect(line).not.toMatch(/\/emails|\/domains|re_fake_but_real_looking/);
     }
+  });
+
+  test("a live host is available to a file-scope probe and removed after the file", async () => {
+    const declaringFile = join(dir, "01-declares-host.test.ts");
+    const nextFile = join(dir, "02-without-declaration.test.ts");
+    const probe = `
+const probe = () => fetch("https://declared.example/x", {
+  signal: AbortSignal.abort(new Error("aborted before network")),
+});
+`;
+    writeFileSync(
+      declaringFile,
+      `
+import { expect, test } from "bun:test";
+import { allowLiveHosts as declareLive } from ${JSON.stringify(GUARD)};
+${probe}
+declareLive(["declared.example"], "Exercise the file's probe offline.");
+await expect(probe()).rejects.toThrow("aborted before network");
+test("file-scope probe passed the guard", () => {});
+`,
+    );
+    writeFileSync(
+      nextFile,
+      `
+import { test } from "bun:test";
+import { expectNetworkRefusal } from ${JSON.stringify(GUARD)};
+${probe}
+test("host is refused in the next file", () => expectNetworkRefusal(probe));
+`,
+    );
+
+    const proc = Bun.spawnSync(["bun", "test", declaringFile, nextFile], {
+      cwd: ROOT,
+      env: { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, NO_COLOR: "1" },
+      stderr: "pipe",
+    });
+    const stderr = proc.stderr.toString();
+    expect(proc.exitCode, stderr).toBe(0);
+    expect(stderr).toContain("(pass) file-scope probe passed the guard");
+    expect(stderr).toContain("(pass) host is refused in the next file");
   });
 });

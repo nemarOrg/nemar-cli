@@ -20,7 +20,7 @@
  * of the 10-second default, so a slow NLM that still answers decides the verdict.
  */
 
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { validateMeshTerms } from "../backend/src/services/llm-enrich";
 import type { NemarMetadataV2 } from "../shared/datacite-constants";
 import { allowLiveHosts } from "./helpers/network-guard";
@@ -51,18 +51,13 @@ async function nlmOutageReason(): Promise<string | null> {
   }
 }
 
-let nlmOutage: string | null;
-beforeAll(
-  async () => {
-    nlmOutage = await nlmOutageReason();
-    if (nlmOutage !== null) {
-      console.warn(
-        `::warning::NLM MeSH API unreachable (${nlmOutage}); skipping the two live NLM checks in test/datacite.integration.test.ts`,
-      );
-    }
-  },
-  { timeout: NLM_TIMEOUT_MS },
-);
+const NLM_OUTAGE = await nlmOutageReason();
+if (NLM_OUTAGE !== null) {
+  console.warn(
+    `::warning::NLM MeSH API unreachable (${NLM_OUTAGE}); skipping the two live NLM tests in test/datacite.integration.test.ts`,
+  );
+}
+const liveNlmTest = test.skipIf(NLM_OUTAGE !== null);
 
 describe("validateMeshTerms", () => {
   test("returns unchanged metadata when no keywords", async () => {
@@ -98,10 +93,9 @@ describe("validateMeshTerms", () => {
     expect(result.keywords?.[2]).toEqual({ term: "plain keyword" });
   });
 
-  test(
+  liveNlmTest(
     "confirms valid MeSH term via NLM API",
     async () => {
-      if (nlmOutage !== null) return;
       const metadata: NemarMetadataV2 = {
         version: "2.0",
         keywords: [{ term: "Electroencephalography", subject_scheme: "MeSH" }],
@@ -117,10 +111,9 @@ describe("validateMeshTerms", () => {
     NLM_TIMEOUT_MS,
   );
 
-  test(
+  liveNlmTest(
     "strips scheme from invalid MeSH term",
     async () => {
-      if (nlmOutage !== null) return;
       const metadata: NemarMetadataV2 = {
         version: "2.0",
         keywords: [{ term: "BrainWaveStuff123NotReal", subject_scheme: "MeSH" }],
