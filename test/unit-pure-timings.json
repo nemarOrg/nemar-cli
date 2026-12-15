@@ -1320,7 +1320,9 @@
     "backend/test/central-check-dispatch.unit.test.ts": 27,
     "backend/test/central-check-dispatch-flag.test.ts": 21,
     "backend/test/webhook-github-central-checks.test.ts": 576,
-    "backend/test/derivatives-host-config.test.ts": 81
+    "backend/test/derivatives-host-config.test.ts": 81,
+    "backend/test/tree-walk.test.ts": 225,
+    "backend/test/tree-unchecked-callers.test.ts": 1348
   },
   "version": 1
 }

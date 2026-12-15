@@ -85,6 +85,7 @@ import { recommendEthicsAtApproval } from "./ethics-recommendation.js";
 import { isExemplarPublishAllowed } from "./exemplar";
 import { conceptEzidIdentifier, makePublic as ezidMakePublic, isSandboxIdentifier } from "./ezid";
 import {
+  TreeUncheckedError,
   checkWorkflowExists,
   createOrUpdateFile,
   createRelease,
@@ -92,8 +93,10 @@ import {
   deleteRepoFile,
   deployWorkflows,
   ensureRepoToSpec,
+  findTreeBlob,
   getBlobContent,
   getMainBranchSha,
+  getRootEntries,
   getTreeAtRef,
   getWorkflowRuns,
   readCentralBidsRun,
@@ -432,6 +435,9 @@ export interface ApproveStepContext {
   s3LockFinalTotal: number | undefined;
   s3LockFinalBatchCount: number | undefined;
   notifyUserWarning: string | undefined;
+  manifestResult?:
+    | { manifest_generated: true }
+    | { manifest_generated: false; manifest_error: string };
 }
 
 function createApproveHelpers(
@@ -456,12 +462,19 @@ function createApproveHelpers(
     stepName: PublicationStep,
   ): Promise<Record<string, unknown> | RespondOutcome> {
     const tree = await getTreeAtRef(repoName, "main", pat);
-    const descFile = tree.find((f) => f.path === "dataset_description.json");
-    if (!descFile) {
-      await updateProgress(stepName, "dataset_description.json not found in repo");
+    const descFile = findTreeBlob(tree, "dataset_description.json");
+    if (descFile.kind !== "found") {
+      const message =
+        descFile.kind === "unknown"
+          ? `the repository tree was not read completely (${descFile.reason}); dataset_description.json was not among the files read`
+          : "dataset_description.json not found in repository";
+      await updateProgress(
+        stepName,
+        descFile.kind === "unknown" ? message : "dataset_description.json not found in repo",
+      );
       return c.json(
         {
-          error: "dataset_description.json not found in repository",
+          error: message,
           step: stepName,
           steps_completed: completed,
           step_results: stepResults,
@@ -469,7 +482,7 @@ function createApproveHelpers(
         500,
       );
     }
-    const content = await getBlobContent(repoName, descFile.sha, pat);
+    const content = await getBlobContent(repoName, descFile.entry.sha, pat);
     try {
       return JSON.parse(content) as Record<string, unknown>;
     } catch (parseErr) {
@@ -1238,12 +1251,18 @@ async function stepDoiCreate(c: ApproveStepContext): Promise<RespondOutcome | un
 
           // Read .nemar/metadata.json enrichment (same pattern as doi update)
           const tree = await getTreeAtRef(repoName, "main", pat);
-          const nemarMetaFile =
-            tree.find((f) => f.path === ".nemar/metadata.json") ||
-            tree.find((f) => f.path === "nemar_metadata.json");
-          if (nemarMetaFile) {
+          const nemarMetaFile = findTreeBlob(tree, ".nemar/metadata.json", "nemar_metadata.json");
+          if (nemarMetaFile.kind === "unknown") {
+            throw new TreeUncheckedError(
+              tree.repo,
+              tree.ref,
+              nemarMetaFile.reason,
+              tree.treeRequests,
+            );
+          }
+          if (nemarMetaFile.kind === "found") {
             try {
-              const nemarContent = await getBlobContent(repoName, nemarMetaFile.sha, pat);
+              const nemarContent = await getBlobContent(repoName, nemarMetaFile.entry.sha, pat);
               const nemarParsed = parseNemarMetadata(JSON.parse(nemarContent));
               if (nemarParsed) {
                 enrichment = nemarMetadataToEnrichment(nemarParsed);
@@ -1427,7 +1446,9 @@ async function stepUpdateReadme(c: ApproveStepContext): Promise<RespondOutcome |
       const conceptDoi = doiResult;
       const doiBadge = buildDoiBadge(conceptDoi);
 
-      const tree = await getTreeAtRef(repoName, "main", pat);
+      const root = await getRootEntries(repoName, "main", pat);
+      const { entries: tree, truncated } = root;
+      if (truncated) throw new TreeUncheckedError(repoName, "main", "listing-truncated", 1);
       // Find the root README variants, and the one whose content becomes README.md
       // (README.md first, then the others in order). The rule is shared with the
       // upstream re-pull's planner (ADR 0111), which has to recognize this edit.
@@ -1856,11 +1877,7 @@ async function stepVersionDoi(c: ApproveStepContext): Promise<RespondOutcome | u
       await startStep("version_doi");
 
       const vtResult = await getVersionTag("version_doi");
-      if (isRespond(vtResult)) {
-        // updateProgress was already called by readDatasetDescription inside getVersionTag
-        // so we just mark completed to avoid double-recording and unnecessary retries
-        await updateProgress("version_doi");
-      } else {
+      if (!isRespond(vtResult)) {
         const { version } = vtResult;
 
         // Only stable semver versions get permanent DOIs (matches webhook guard)
@@ -1934,7 +1951,7 @@ async function stepVersionDoi(c: ApproveStepContext): Promise<RespondOutcome | u
           } else {
             // LEGACY inline path (centralFlow disabled, e.g. prod before the
             // #751 cutover). Reads the full repo tree and generates the manifest
-            // inline; retained unchanged for the pre-cutover env.
+            // inline for environments without the central workflow.
             const repoMeta = await readRepoMetadata(
               repoName,
               pat,
@@ -2029,27 +2046,33 @@ async function stepVersionDoi(c: ApproveStepContext): Promise<RespondOutcome | u
               );
             }
 
-            // Generate and upload version manifest (proceeds regardless of DB failure)
-            const manifest = await generateManifest(
-              repoName,
-              version,
-              pat,
-              datasetId,
-              result.doi,
-              freshDataset.concept_doi,
-            );
-
-            await uploadManifest(
-              {
-                bucket: c.env.S3_BUCKET,
-                region: c.env.AWS_REGION,
-                accessKeyId: c.env.AWS_ACCESS_KEY_ID,
-                secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
-              },
-              datasetId,
-              version,
-              JSON.stringify(manifest, null, 2),
-            );
+            // The DOI is permanent. A resume uses the registrar's existing
+            // identifier path and retries generation or upload of the manifest.
+            try {
+              const manifest = await generateManifest(
+                repoName,
+                version,
+                pat,
+                datasetId,
+                result.doi,
+                freshDataset.concept_doi,
+              );
+              await uploadManifest(
+                {
+                  bucket: c.env.S3_BUCKET,
+                  region: c.env.AWS_REGION,
+                  accessKeyId: c.env.AWS_ACCESS_KEY_ID,
+                  secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
+                },
+                datasetId,
+                version,
+                JSON.stringify(manifest, null, 2),
+              );
+              c.manifestResult = { manifest_generated: true };
+            } catch (err) {
+              c.manifestResult = { manifest_generated: false, manifest_error: errorMessage(err) };
+              throw err;
+            }
 
             console.log(`[publish] Version DOI created for ${datasetId}: ${result.doi}`);
             const issues = [
@@ -2062,6 +2085,8 @@ async function stepVersionDoi(c: ApproveStepContext): Promise<RespondOutcome | u
             );
           }
         }
+      } else {
+        return vtResult;
       }
     } catch (err) {
       // Non-fatal: the CI workflow may still handle this as a fallback
@@ -2166,6 +2191,7 @@ async function stepS3Lock(c: ApproveStepContext): Promise<RespondOutcome | undef
           step: "s3_lock",
           steps_completed: completed,
           step_results: stepResults,
+          ...c.manifestResult,
           s3_lock_continuation_token: lockResult.nextContinuationToken,
           s3_lock_total: s3LockTotal,
           s3_lock_batch_count: lockResult.locked,
@@ -3531,6 +3557,44 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
     anonymousRelease,
   );
 
+  if (c.manifestResult?.manifest_generated === false) {
+    const { manifest_error } = c.manifestResult;
+    // Later steps can succeed and clear last_error. Restore the manifest
+    // failure before returning so the active request can be resumed.
+    const saved = await db
+      .prepare(
+        `UPDATE publication_requests
+         SET current_step = 'version_doi', last_error = ?, updated_at = datetime('now')
+         WHERE id = ? AND status = 'approving'`,
+      )
+      .bind(manifest_error, request.id)
+      .run();
+    let status = "approving";
+    if ((saved.meta.changes ?? 0) !== 1) {
+      const ended = await readEndedStatus(db, request.id);
+      if (!ended.finished) return refuseApprovalOnClosedRequest(c, request.id, ended.status);
+      status = "published";
+    }
+    return c.json({
+      message: "Dataset published, but the version manifest could not be written",
+      dataset_id: datasetId,
+      status,
+      steps_completed: recorder.completed,
+      step_results: stepResults,
+      ...c.manifestResult,
+      s3_lock_total: c.s3LockFinalTotal,
+      s3_lock_batch_count: c.s3LockFinalBatchCount,
+      warning: [
+        `Version manifest failed: ${manifest_error}. Run nemar admin dataset publish approve ${datasetId} --resume to retry.`,
+        c.notifyUserWarning,
+        zarrRequeueWarning,
+        concealedEraDoiWarning,
+      ]
+        .filter(Boolean)
+        .join(" | "),
+    });
+  }
+
   // Mark as published, by the write that ends every approval (`markRequestPublished`): a request
   // closed while the run ran is not published over. The steps cannot be taken back, so the run says
   // so loudly instead of recording a publication of a request somebody closed. A request that is
@@ -3569,6 +3633,7 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
     status: "published",
     steps_completed: allSteps,
     step_results: stepResults,
+    ...c.manifestResult,
     // Always return the final s3_lock totals so the CLI's running counter
     // reaches the true total. Without these the last batch is never counted
     // and the progress display reads short by a full page (e.g. 3963/4963
