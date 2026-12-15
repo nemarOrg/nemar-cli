@@ -68,7 +68,11 @@ describe("MCP request limits", () => {
     const response = await post(
       toolCall("read_window", {
         ...RECORDING_ARGS,
+        group: "eeg",
+        start_s: 1,
+        duration_s: 10,
         channels: Array.from({ length: RECIPE_SANITY_MAX_CHANNELS }, (_, index) => index),
+        taste: false,
       }),
     );
     expect(response.status).toBe(200);
