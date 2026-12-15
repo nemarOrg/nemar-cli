@@ -139,8 +139,11 @@ function parseListFilters(
 }
 
 /** The list names its columns so new columns stay off the wire until added here.
- * A stored `previous_request_id` can name another dataset's request. The review detail names the resolved
- * denial (ADR "A confirmed review fail denies a publication request automatically, and says so").
+ * A stored `previous_request_id` can name another dataset's request. The review detail names
+ * the resolved denial (ADR "A confirmed review fail denies a publication request automatically,
+ * and says so").
+ * `prescreen_nonce` and `identifier_screen_nonce` are absent because each is a credential that
+ * verifies a workflow's callback (epic #1610 phase 4).
  */
 const PUBLISH_LIST_COLUMNS = [
   "id",
