@@ -85,6 +85,12 @@ test("a converting callback stamps the start of each attempt", async () => {
   expect(row()?.converting_at).not.toBe(START);
 });
 
+test("a converting callback preserves the consecutive silent count", async () => {
+  seed(DATASET, "failed", { zarr_silent_count: 2 });
+  await postCallback({ status: "converting" });
+  expect(row()).toMatchObject({ zarr_status: "pending", silent_count: 2 });
+});
+
 test("only pending conversions older than the cutoff fail and get one requeue", async () => {
   seed(DATASET, "pending", { zarr_converting_at: START });
   const controls = ["nm000902", "nm000903", "nm000904", "nm000905"];
@@ -173,6 +179,28 @@ test("a late ready callback preserves a newer request from another writer", asyn
     requeue_at: pushed,
     silent_at: null,
     silent_count: null,
+  });
+});
+
+test("the third consecutive silent conversion fails and gets a new requeue", async () => {
+  seed(DATASET, "pending", {
+    zarr_converting_at: START,
+    zarr_requeue_at: START,
+    zarr_silent_at: START,
+    zarr_silent_count: 2,
+  });
+  expect(await runZarrStaleConversionSweep(env, { now: NOW })).toEqual({
+    seen: 0,
+    failed: 1,
+    requeued: 1,
+  });
+  expect(row()).toMatchObject({
+    zarr_status: "failed",
+    zarr_failed_at: STAMP,
+    last_error: "conversion_silent",
+    requeue_at: STAMP,
+    silent_at: STAMP,
+    silent_count: 3,
   });
 });
 

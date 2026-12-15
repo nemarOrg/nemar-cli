@@ -1,4 +1,4 @@
-# ADR 0185: A Zarr conversion silent for 24 hours is failed and asked for again, and a late terminal callback still wins
+# ADR 0187: A Zarr conversion silent for 24 hours is failed and asked for again, and a late terminal callback still wins
 
 **Status:** accepted
 **Date:** 2026-12-14
