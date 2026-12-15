@@ -1,6 +1,6 @@
 /**
- * CI TIER: process. Real git-annex and the upload data steps use loopback S3 and API
- * stand-ins. The dataset's GitHub URL resolves to a bare local repository.
+ * CI TIER: unit-pure. The upload data steps run in process with real git-annex and
+ * loopback S3 and API stand-ins. The dataset's GitHub URL resolves to a bare local repository.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -21,9 +21,11 @@ import {
   run,
   writeFile,
 } from "./helpers/annex-repo";
+import { gitAnnexGate } from "./helpers/git-annex-gate";
 import { type IsolatedCli, startIsolatedCli } from "./helpers/isolated-cli";
 import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
 
+const HAVE_GIT_ANNEX = gitAnnexGate("test/upload-resume-adopt-uuid.test.ts");
 const BUCKET = "nemar";
 const REGION = "us-east-2";
 const REMOTE = "nemar-s3";
@@ -36,52 +38,10 @@ const CREDENTIALS: S3Credentials = {
   secretAccessKey: "dummySecretAccessKeyForAdoption",
   sessionToken: "dummy-upload-session",
 };
-const scratch = makeScratch("upload-resume-adopt-uuid");
+let scratch: ReturnType<typeof makeScratch>;
 let standin: S3Standin;
 let cli: IsolatedCli;
 let env: Record<string, string>;
-
-beforeAll(() => {
-  mkdirSync(join(scratch.root, "origins"));
-  standin = startS3Standin({ region: REGION });
-  cli = startIsolatedCli(({ method, path }) => {
-    const id = /^\/datasets\/(nm09993[0-4])\/upload-credentials$/.exec(path)?.[1];
-    if (!id || method !== "POST") return new Response(null, { status: 404 });
-    return Response.json({
-      credentials: {
-        access_key_id: CREDENTIALS.accessKeyId,
-        secret_access_key: CREDENTIALS.secretAccessKey,
-        session_token: CREDENTIALS.sessionToken,
-        expiration: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      },
-      s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
-    });
-  });
-  const configDir = cli.env().NEMAR_CONFIG_DIR as string;
-  const apiUrl = JSON.parse(readFileSync(join(configDir, "config.json"), "utf8")).accounts.root
-    .apiUrl;
-  env = {
-    HOME: scratch.root,
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_ALLOW_PROTOCOL: "file",
-    GIT_CONFIG_COUNT: "2",
-    GIT_CONFIG_KEY_0: `url.${join(scratch.root, "origins")}/.insteadOf`,
-    GIT_CONFIG_VALUE_0: "https://github.com/nemarDatasets/",
-    GIT_CONFIG_KEY_1: "annex.security.allowed-ip-addresses",
-    GIT_CONFIG_VALUE_1: "127.0.0.1",
-    NEMAR_CONFIG_DIR: configDir,
-    [API_URL_OVERRIDE_ENV]: apiUrl,
-    NEMAR_TEST_S3_ENDPOINT: standin.url,
-    AWS_EC2_METADATA_DISABLED: "true",
-  };
-});
-
-afterAll(() => {
-  cli.stop();
-  standin.stop();
-  scratch.cleanup();
-});
 
 async function inEnv<T>(body: () => Promise<T>): Promise<T> {
   const saved = { ...process.env };
@@ -171,7 +131,50 @@ async function expectStoredFiles(repo: string, prefix: string) {
   }
 }
 
-describe("adopting the S3 remote of an interrupted upload", () => {
+describe.skipIf(!HAVE_GIT_ANNEX)("adopting the S3 remote of an interrupted upload", () => {
+  beforeAll(() => {
+    scratch = makeScratch("upload-resume-adopt-uuid");
+    mkdirSync(join(scratch.root, "origins"));
+    standin = startS3Standin({ region: REGION });
+    cli = startIsolatedCli(({ method, path }) => {
+      const id = /^\/datasets\/(nm09993[0-4])\/upload-credentials$/.exec(path)?.[1];
+      if (!id || method !== "POST") return new Response(null, { status: 404 });
+      return Response.json({
+        credentials: {
+          access_key_id: CREDENTIALS.accessKeyId,
+          secret_access_key: CREDENTIALS.secretAccessKey,
+          session_token: CREDENTIALS.sessionToken,
+          expiration: new Date(Date.now() + 2 * 3600_000).toISOString(),
+        },
+        s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
+      });
+    });
+    const configDir = cli.env().NEMAR_CONFIG_DIR as string;
+    const apiUrl = JSON.parse(readFileSync(join(configDir, "config.json"), "utf8")).accounts.root
+      .apiUrl;
+    env = {
+      HOME: scratch.root,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_ALLOW_PROTOCOL: "file",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: `url.${join(scratch.root, "origins")}/.insteadOf`,
+      GIT_CONFIG_VALUE_0: "https://github.com/nemarDatasets/",
+      GIT_CONFIG_KEY_1: "annex.security.allowed-ip-addresses",
+      GIT_CONFIG_VALUE_1: "127.0.0.1",
+      NEMAR_CONFIG_DIR: configDir,
+      [API_URL_OVERRIDE_ENV]: apiUrl,
+      NEMAR_TEST_S3_ENDPOINT: standin.url,
+      AWS_EC2_METADATA_DISABLED: "true",
+    };
+  });
+
+  afterAll(() => {
+    cli.stop();
+    standin.stop();
+    scratch.cleanup();
+  });
+
   test(
     "real initremote adopts the marker and reuses the already copied key",
     () =>

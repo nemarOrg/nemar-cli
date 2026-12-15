@@ -283,9 +283,21 @@ describe("the bucket's annex-uuid against the git-annex branch", () => {
     const bare = await bareOriginOf(source);
     n += 1;
     const clone = join(scratch.root, `clone-${n}`);
-    await run(["git", "clone", "-q", bare, clone]);
+    // Older git-annex writes a commit during merge in a plain clone and needs a local author.
+    const cloned = await run([
+      "git",
+      "clone",
+      "-q",
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@test.com",
+      bare,
+      clone,
+    ]);
+    expect(cloned.exitCode, cloned.stderr).toBe(0);
     const origin = await fetchOriginAnnexBranch(clone);
-    expect(origin.state).toBe("merged");
+    expect(origin.state, origin.error).toBe("merged");
     bucketHolds("on001009", OTHER_UUID);
     const tracking = "refs/remotes/origin/git-annex";
     expect((await run(["git", "update-ref", "-d", tracking], clone)).exitCode).toBe(0);
