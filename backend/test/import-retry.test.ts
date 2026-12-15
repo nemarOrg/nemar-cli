@@ -53,8 +53,8 @@ import {
   sweepImportRetries,
 } from "../src/services/import-retry";
 import type { Bindings } from "../src/types/bindings";
+import { CAPTURE_EMAIL, subjects, withMailCapture } from "./helpers/cloudflare-email";
 import { freshDb, realD1 } from "./helpers/d1";
-import { subjects, withFakeResend } from "./helpers/resend";
 
 // ---------------------------------------------------------------------------
 // decideRetryAction
@@ -1539,7 +1539,7 @@ describe("a retried quarantine mails the admins only for a new cause (through th
       at(now - 3600_000),
     ]);
     expect((await runFastFirstRetries(retryEnv(db), { now, budget: 5 })).dispatched).toBe(1);
-    return withFakeResend(async (mailed) => {
+    return withMailCapture(async (mailed) => {
       const app = new Hono();
       app.route("/webhooks", webhooks);
       const pending: Promise<unknown>[] = [];
@@ -1564,7 +1564,7 @@ describe("a retried quarantine mails the admins only for a new cause (through th
           ENVIRONMENT: "test",
           DEV_ADMIN_NOTIFICATIONS: "1",
           DEV_EMAIL_ALLOWLIST: ADMIN,
-          RESEND_API_KEY: "re_test",
+          EMAIL: CAPTURE_EMAIL,
         } as never,
         {
           waitUntil: (p: Promise<unknown>) => pending.push(p),

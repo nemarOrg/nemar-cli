@@ -3,7 +3,7 @@
  *
  * Phase 7 enables a daily cron on the dev/staging worker for the first time.
  * That worker's D1 is a partial PRODUCTION MIRROR (real nm* dataset rows, real
- * user email addresses) and the worker holds a live RESEND_API_KEY, so the
+ * user email addresses) and the worker holds an EMAIL binding that restricts senders, not recipients, so the
  * daily job set has to be narrowed before the trigger is safe to add.
  *
  * These tests pin the two guarantees that keep it safe:
