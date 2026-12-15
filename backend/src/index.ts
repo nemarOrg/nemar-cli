@@ -102,6 +102,7 @@ import { deleteDatasetCascade } from "./services/deletion";
 import { reconcileReservedVersionDois } from "./services/doi-reconcile";
 import {
   getAdminEmailsForCategory,
+  isMailConfigured,
   resolveEmailConfig,
   sendExemplarInvariantAlertEmail,
   sendStalenessAdminReviewEmail,
@@ -594,7 +595,7 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
         );
         // Active escalation: a silent public data exposure must page a human, not
         // sit in Worker Logs until someone happens to read them.
-        if (env.RESEND_API_KEY) {
+        if (isMailConfigured(env)) {
           try {
             const emailCfg = resolveEmailConfig(env);
             const adminEmails = await getAdminEmailsForCategory(db, "publication_request", env);
@@ -602,7 +603,6 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
               await sendExemplarInvariantAlertEmail(
                 adminEmails,
                 leakCount,
-                env.RESEND_API_KEY,
                 emailCfg.fromEmail,
                 emailCfg.replyTo,
                 emailCfg.isDev,
@@ -675,7 +675,7 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
   // PRODUCTION ONLY (epic #923 Phase 7). The candidate query matches nm* rows
   // directly and the dev/staging D1 is a partial prod mirror carrying real
   // datasets and real owner addresses, while the dev worker holds a live
-  // RESEND_API_KEY. applyDevWrap only prefixes "[DEV]" on the subject; it does
+  // EMAIL binding, which restricts senders, not recipients. applyDevWrap only prefixes "[DEV]" on the subject; it does
   // not suppress or redirect delivery, so running this outside production mails
   // real researchers a "your dataset will be deleted in N days" notice.
   if (isNonProductionEnv(env)) {
@@ -747,10 +747,10 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
 
       if (candidates.results.length > 0) {
         const emailCfg = resolveEmailConfig(env);
-        const canEmail = Boolean(env.RESEND_API_KEY);
+        const canEmail = isMailConfigured(env);
         if (!canEmail) {
           console.error(
-            "Scheduled cleanup: RESEND_API_KEY is not set — staleness notifications are skipped and will retry next run.",
+            "Scheduled cleanup: the EMAIL send_email binding is not configured; staleness notifications are skipped and will retry next run.",
           );
         }
         // Fetch admin emails in its own boundary: a D1 hiccup here must not abort
@@ -773,7 +773,7 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
               // Past the deadline: notify admins once, then leave it for a manual
               // `nemar admin dataset delete`. Advance the flag ONLY when an admin
               // was actually reached, so a transient send failure or a missing
-              // RESEND key retries next run instead of silently burying the
+              // EMAIL binding retries next run instead of silently burying the
               // dataset (the failure mode that lost nm000111/116/117 one step up).
               if (!row.admin_notified_at) {
                 let handled = false;
@@ -789,7 +789,6 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
                     row.name,
                     row.owner_email,
                     row.warn_stage,
-                    env.RESEND_API_KEY,
                     emailCfg.fromEmail,
                     emailCfg.replyTo,
                     emailCfg.isDev,
@@ -812,7 +811,7 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
 
             // Inside the window: email the owner once per threshold crossed.
             // Advance the stage ONLY when the warning was actually delivered (or
-            // there is no owner address to reach), so a Resend outage retries.
+            // there is no owner address to reach), so a binding outage retries.
             const stage = warningStageForDaysLeft(daysLeft);
             if (stage !== null && stage !== row.warn_stage) {
               let handled = false;
@@ -830,7 +829,6 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
                     row.name,
                     daysLeft,
                     deletionDate(row.effective_activity),
-                    env.RESEND_API_KEY,
                     emailCfg.fromEmail,
                     emailCfg.replyTo,
                     emailCfg.isDev,
@@ -1562,7 +1560,7 @@ const workerHandlers = recordHandlerFailures({
     // `xx0999NN` exemplars plus the private E2E dataset) and must stay that way.
     // The reason for this allowlist survives that purge: the `users` table was
     // NOT purged (it still holds ~609 real email addresses), the dev worker
-    // holds a real RESEND_API_KEY, and the nemarDatasets GitHub org is SHARED
+    // holds a live EMAIL binding that restricts senders, not recipients, and the nemarDatasets GitHub org is SHARED
     // between prod and dev because the org name is hardcoded rather than
     // environment-scoped. So a daily job that selects rows by generic predicates
     // can still email real people or destroy a real repo. Only jobs proven safe
