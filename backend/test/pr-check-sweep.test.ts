@@ -394,6 +394,37 @@ test("rotates the REST read window across UTC days", async () => {
   expect(reads.map(({ sha }) => sha)).toEqual([SHA_C, SHA_A]);
 });
 
+test("keeps the daily read window when a PR is updated between days", async () => {
+  const day = 24 * HOUR;
+  const three = () => [
+    pr(),
+    pr({ ds: "nm000902", sha: SHA_B }),
+    pr({ ds: "nm000903", sha: SHA_C }),
+  ];
+  for (const sha of [SHA_A, SHA_B, SHA_C]) {
+    answer(sha, completed(BIDS_CHECK_NAME), completed(VERSION_CHECK_NAME));
+  }
+  pages = [three()];
+  expect(await run({}, undefined, 1, () => 3 * day)).toMatchObject({ headsRead: 1, errors: 0 });
+  const [a, b, c] = three();
+  pages = [[a, { ...b, updatedAt: "2026-12-01T00:00:00Z" }, c]];
+  expect(await run({}, undefined, 1, () => 4 * day)).toMatchObject({ headsRead: 1, errors: 0 });
+  expect(reads.map(({ sha }) => sha)).toEqual([SHA_A, SHA_B]);
+});
+
+test("reads the same window on two runs of one UTC day", async () => {
+  const day = 24 * HOUR;
+  const [a, b, c] = [pr(), pr({ ds: "nm000902", sha: SHA_B }), pr({ ds: "nm000903", sha: SHA_C })];
+  for (const sha of [SHA_A, SHA_B, SHA_C]) {
+    answer(sha, completed(BIDS_CHECK_NAME), completed(VERSION_CHECK_NAME));
+  }
+  pages = [[a, b, c]];
+  expect(await run({}, undefined, 1, () => 4 * day + HOUR)).toMatchObject({ headsRead: 1 });
+  pages = [[a, b, { ...c, updatedAt: "2026-12-01T00:00:00Z" }]];
+  expect(await run({}, undefined, 1, () => 4 * day + 20 * HOUR)).toMatchObject({ headsRead: 1 });
+  expect(reads.map(({ sha }) => sha)).toEqual([SHA_B, SHA_B]);
+});
+
 test("ages a check without a start from its own first sighting", async () => {
   const queued = { ...running(), id: 41, status: "queued", started_at: null };
   answer(SHA_A, queued, completed(BIDS_CHECK_NAME), completed(VERSION_CHECK_NAME));

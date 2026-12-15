@@ -280,18 +280,15 @@ export async function sweepStuckPullRequestChecks(
     result.open = prs.length;
     result.truncated = truncated;
     if (truncated) console.warn("[pr-check-sweep] Open pull request search was truncated");
+    // Window over a stable order: updatedAt moves when a PR is touched, which
+    // would shift the window and could skip an older candidate indefinitely.
     const candidates = prs
       .filter((pr) => isCandidate(env, pr))
-      .sort(
-        (a, b) =>
-          b.updatedAt.localeCompare(a.updatedAt) ||
-          a.datasetId.localeCompare(b.datasetId) ||
-          a.prNumber - b.prNumber,
-      );
+      .sort((a, b) => a.datasetId.localeCompare(b.datasetId) || a.prNumber - b.prNumber);
     result.candidates = candidates.length;
     const pat = await getDatasetsToken(env);
 
-    // Advance the read window each UTC day so a stable backlog gets a turn.
+    // Advance the read window each UTC day so every candidate gets a turn.
     const day = Math.floor(clock() / 86_400_000);
     const start = candidates.length > readBudget ? (day * readBudget) % candidates.length : 0;
     for (let offset = 0; offset < candidates.length; offset++) {
