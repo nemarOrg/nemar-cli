@@ -203,14 +203,12 @@ function toGetDataResult(
 }
 
 /**
- * Signals that the object is genuinely absent: either a remote was asked and
- * answered "no such object", or git-annex itself found no remote that holds the
- * key and reported it "not available". The latter is how `get --all` names a
- * historical key that no configured remote carries, so it must read as absent
- * content (partial, exit 0) rather than a transport fault -- see
- * {@link classifyGetOutcome}.
+ * Separate a missing-object response from git-annex's own "not available"
+ * note. That note also describes historical keys no configured remote carries
+ * (`get --all`) and repositories without any configured remotes.
  */
-const CONTENT_ABSENT_RE = /not found|nosuchkey|no such key|does not exist|not available/i;
+const REMOTE_CONTENT_ABSENT_RE = /not found|nosuchkey|no such key|does not exist/i;
+const ANNEX_KEY_UNAVAILABLE_RE = /not available/i;
 
 /**
  * Signals that point at credentials, permissions, or connectivity rather than
@@ -284,7 +282,9 @@ export function classifyGetOutcome(input: {
   if (requireComplete) return "failed";
   if (TRANSPORT_FAIL_RE.test(failureText)) return "failed";
   if (retrieved > 0) return "partial";
-  return CONTENT_ABSENT_RE.test(failureText) ? "partial" : "failed";
+  return REMOTE_CONTENT_ABSENT_RE.test(failureText) || ANNEX_KEY_UNAVAILABLE_RE.test(failureText)
+    ? "partial"
+    : "failed";
 }
 
 /**
@@ -682,15 +682,31 @@ export async function getDatasetData(
       requireComplete: options.requireComplete,
       failureText,
     });
-    return toGetDataResult(
-      outcome,
-      { filesDownloaded, filesUnavailable, unavailablePaths, unsizedFiles, noVerifyMismatches },
-      // `failureText` (stderr plus per-file notes), not bare stderr: a
-      // no-verify size mismatch has nothing in git-annex's own stderr --
-      // git-annex thought the transfer succeeded -- so the only place the
-      // reason lives is the note this function pushed above.
-      failureText,
-    );
+    const counts = {
+      filesDownloaded,
+      filesUnavailable,
+      unavailablePaths,
+      unsizedFiles,
+      noVerifyMismatches,
+    };
+    // A missing-object response can come from git-annex's built-in web remote,
+    // which isn't listed by `git remote`. Check local configuration only when
+    // the run retrieved nothing and git-annex itself reported a key unavailable.
+    if (
+      outcome === "partial" &&
+      filesDownloaded === 0 &&
+      !REMOTE_CONTENT_ABSENT_RE.test(failureText)
+    ) {
+      const remotes = await runCommand(["git", "remote"], { cwd: datasetPath });
+      if (remotes.exitCode === 0 && remotes.stdout.trim() === "") {
+        return toGetDataResult(
+          "failed",
+          counts,
+          `Failed to get dataset data: no remotes configured.\n${failureText.trim()}`,
+        );
+      }
+    }
+    return toGetDataResult(outcome, counts, failureText);
   } catch (e) {
     return {
       success: false,
