@@ -17,6 +17,7 @@ import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { datasetRoutes } from "../src/routes/datasets";
+import { reconcileAttestationUpstream } from "../src/services/attestation-upstream";
 import {
   PREFLIGHT_WITHOUT_ATTESTATION,
   preflightRecording,
@@ -283,6 +284,76 @@ describe("PUT /datasets/:id/attestation records both on a resumed upload", () =>
 });
 
 describe("an attestation write never drops a stored preflight", () => {
+  test.each([
+    { label: "DOI", original: "10.5281/zenodo.11048928" },
+    { label: "JSON null", original: null },
+  ])(
+    "PUT keeps the first attested upstream source ($label) after derivation",
+    async ({ original }) => {
+      const datasetId = "xx090123";
+      seedDataset(datasetId);
+      const path = `/datasets/${datasetId}/attestation`;
+      const attestation = {
+        deposit_type: "redistribution",
+        key_status: "retained",
+        deidentified: true,
+        no_duplicate: true,
+      };
+      const initial = await call("PUT", path, OWNER_KEY, {
+        attestation: {
+          ...attestation,
+          ...(original === null ? {} : { upstream_source: original }),
+        },
+        identifier_preflight: preflight(),
+      });
+      expect(initial.status).toBe(200);
+
+      const current = "10.5281/zenodo.11048929";
+      const github = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          const url = new URL(req.url);
+          if (url.pathname !== "/repos/nemarDatasets/fixture/contents/dataset_description.json") {
+            return new Response(null, { status: 404 });
+          }
+          const description = JSON.stringify({ SourceDatasets: [{ DOI: current }] });
+          return Response.json({ encoding: "base64", content: btoa(description) });
+        },
+      });
+      const githubTest = globalThis as { NEMAR_GITHUB_API_URL?: string };
+      const previousUrl = githubTest.NEMAR_GITHUB_API_URL;
+      githubTest.NEMAR_GITHUB_API_URL = github.url.origin;
+      try {
+        const derived = await reconcileAttestationUpstream(
+          { ...env(), GITHUB_ADMIN_PAT: "preflight-fixture-token" },
+          { datasetId, repo: "fixture", userId: ownerId },
+        );
+        expect(derived).toEqual({ kind: "set", previous: original, current });
+        expect(JSON.parse(storedAttestation(datasetId) ?? "null")).toMatchObject({
+          upstream_source_attested: original,
+          upstream_source_derived_at: expect.any(String),
+        });
+      } finally {
+        githubTest.NEMAR_GITHUB_API_URL = previousUrl;
+        github.stop(true);
+      }
+
+      const resumedSource = "10.5281/zenodo.24539621";
+      const resumed = await call("PUT", path, OWNER_KEY, {
+        attestation: { ...attestation, upstream_source: resumedSource },
+      });
+      expect(resumed.status).toBe(200);
+      const stored = JSON.parse(storedAttestation(datasetId) ?? "null");
+      expect(stored).toMatchObject({
+        upstream_source: resumedSource,
+        upstream_source_attested: original,
+        identifier_preflight: preflight(),
+      });
+      expect(stored).not.toHaveProperty("upstream_source_derived_at");
+    },
+  );
+
   test("PUT keeps a preflight across missing and refused reports, then accepts a newer one", async () => {
     const datasetId = "xx090121";
     seedDataset(datasetId);

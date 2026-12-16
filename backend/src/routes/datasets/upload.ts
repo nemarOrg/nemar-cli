@@ -196,10 +196,21 @@ function attestationJson(
 
 // "The upload preflight screens on the uploader's machine, refuses direct identifiers,
 // records its verdict with the attestation, and is never trusted".
-export const ATTESTATION_SET_SQL = `attestation = CASE
-  WHEN ? = 0 AND json_valid(attestation) AND json_type(attestation, '$.identifier_preflight') = 'object'
-  THEN json_set(?, '$.identifier_preflight', json(json_extract(attestation, '$.identifier_preflight')))
-  ELSE ? END`;
+// "Deposit attestation is recorded, not assumed" keeps the first attested source across resumes.
+export const ATTESTATION_SET_SQL = `attestation = (
+  SELECT CASE
+    WHEN json_valid(attestation) AND json_type(attestation, '$.upstream_source_attested') IS NOT NULL
+    THEN json_set(replacement, '$.upstream_source_attested', json_extract(attestation, '$.upstream_source_attested'))
+    ELSE replacement
+  END
+  FROM (
+    SELECT CASE
+      WHEN ? = 0 AND json_valid(attestation) AND json_type(attestation, '$.identifier_preflight') = 'object'
+      THEN json_set(?, '$.identifier_preflight', json(json_extract(attestation, '$.identifier_preflight')))
+      ELSE ?
+    END AS replacement
+  )
+)`;
 
 function attestationSetParams(
   column: string,
