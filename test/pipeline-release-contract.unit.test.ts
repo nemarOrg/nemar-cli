@@ -3,9 +3,15 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { COMPUTE_RECIPES } from "../shared/compute-recipes";
+import vectors from "../shared/contract/pipeline-manifest-vectors.v1.json";
 import {
+  MANIFEST_V0,
+  MANIFEST_V1,
+  PIPELINE_MANIFEST_PREDICATE_TYPE,
   manifestSha256,
   manifestText,
+  parseManifest,
+  parseManifestPredicate,
   parseManifestV0,
   releaseDiff,
 } from "../shared/contract/pipeline-release";
@@ -15,6 +21,7 @@ const print = (name: string) =>
 const cpu = print("v0.1.12-cpu");
 const cuda = print("v0.1.12-cuda");
 const unseen = print("engine-unseen");
+const v1 = vectors.valid.find(({ name }) => name === "v0.1.12_two_recipes")?.text ?? "";
 
 function parsed(text: string) {
   const result = parseManifestV0(text);
@@ -26,6 +33,36 @@ test("reads the v0.1.12 CPU and synthetic CUDA prints", () => {
   expect(parsed(cpu).flavor).toBe("cpu");
   expect(parsed(cuda)).toEqual({ ...parsed(cpu), flavor: "cuda" });
   expect(parsed(cpu).recipes["nemar-ica"]?.version).toBe("1.0.0-b6");
+});
+
+test("format dispatch preserves the version 0 fixture and exposes version 1 terminal exits", () => {
+  const prior = parseManifestV0(cuda);
+  expect(parseManifest(MANIFEST_V0, cuda)).toEqual(prior);
+  expect(parsed(cuda).recipes["nemar-ica"]?.terminalExits).toBeUndefined();
+  const result = parseManifest(MANIFEST_V1, v1);
+  if (!result.ok) throw new Error(JSON.stringify(result));
+  expect(result.manifest.format).toBe(MANIFEST_V1);
+  expect(result.manifest.recipes["nemar-floor"]?.terminalExits).toEqual([3, 7]);
+  expect(result.manifest.recipes["nemar-ica"]?.terminalExits).toEqual([3, 7, 17]);
+});
+
+test("the predicate keeps exact text, rejects extra fields and verifies its manifest hash", async () => {
+  expect(PIPELINE_MANIFEST_PREDICATE_TYPE).toBe(
+    "https://nemar.org/attestations/pipeline-manifest/v1",
+  );
+  const predicate = {
+    manifest_text: v1,
+    manifest_sha256: await manifestSha256(v1),
+    sif_digest: `sha256:${"a".repeat(64)}`,
+  };
+  expect(await parseManifestPredicate(predicate)).toEqual({ ok: true, predicate });
+  expect(
+    await parseManifestPredicate({ ...predicate, image_digest: predicate.sif_digest }),
+  ).toEqual({ ok: false, reason: "invalid_predicate" });
+  expect(await parseManifestPredicate({ ...predicate, manifest_text: ` ${v1}` })).toEqual({
+    ok: false,
+    reason: "predicate_hash_differs",
+  });
 });
 
 test("hashes the original UTF-8 after removing exactly one final newline", async () => {

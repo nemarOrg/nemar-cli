@@ -1724,13 +1724,18 @@ const releaseObjectView = z
     release: z.string(),
     flavor: z.string(),
     image: z.object({ ref: z.string(), digest: z.string() }).passthrough(),
+    manifest_format: z.string().optional(),
     manifest_text: z.string(),
+    sif_digest: z.string().optional(),
   })
   .passthrough();
 const releaseDiffView = z
   .object({
     changes: z.array(z.object({ recipe: z.string(), fields: z.array(z.string()) }).passthrough()),
     refusals: z.array(z.string()),
+    classification: z
+      .array(z.object({ recipe: z.string(), change: z.string(), class: z.string() }).passthrough())
+      .optional(),
   })
   .passthrough();
 
