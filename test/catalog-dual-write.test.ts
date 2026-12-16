@@ -61,6 +61,10 @@ function seededDb(): Database {
 describe("writeDatasetCatalogFields", () => {
   test("COALESCE-preserves existing values when a field is null", async () => {
     const db = seededDb();
+    // Bun 1.4.3 includes trigger writes in the change count. Disable search maintenance
+    // on this fresh database so the count measures the catalog update alone.
+    db.exec("DROP TRIGGER datasets_fts_au");
+    db.exec("DROP TRIGGER datasets_embed_dirty_au");
     const res = await writeDatasetCatalogFields(realD1(db), "nm000200", {
       authors: "New Author", // updated
       license: null, // preserve
