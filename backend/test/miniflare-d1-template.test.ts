@@ -3,8 +3,10 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type * as WorkerThreads from "node:worker_threads";
 import { Miniflare } from "miniflare";
 import {
   type MiniflareD1,
@@ -13,8 +15,14 @@ import {
   d1PoolForFile,
   d1TemplateBuildCount,
   migrationFiles,
+  startMiniflareWithD1Template,
 } from "./helpers/miniflare-d1";
-import { keepMiniflareForFile, selectOne, startMiniflare } from "./helpers/miniflare-lifecycle";
+import {
+  MiniflareKeeper,
+  keepMiniflareForFile,
+  selectOne,
+  startMiniflare,
+} from "./helpers/miniflare-lifecycle";
 
 let buildsBeforePools: number;
 beforeAll(() => {
@@ -93,4 +101,87 @@ test("two pool starts share one migrated template and derive Miniflare's actual 
   expect(entries).toContain(d1DatabaseFileName("DB"));
   expect(d1TemplateBuildCount()).toBe(1);
   expect(d1TemplateBuildCount() - buildsBeforePools).toBe(buildsBeforePools === 0 ? 1 : 0);
+});
+
+test("a delayed proxy notification cannot consume the next copied D1 binding reply", async () => {
+  const threads = createRequire(import.meta.url)("node:worker_threads") as typeof WorkerThreads;
+  const { Worker } = threads;
+  const wait = Atomics.wait;
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  let completion: Int32Array | undefined;
+  let waits = 0;
+
+  // Schedule the real Miniflare worker as if it were preempted after publishing reply zero.
+  // Hold it there until the caller starts waiting for reply one, then deliver the old wakeup.
+  // The window after the wake leaves the second reply pending for the unfixed caller.
+  const notify = "Atomics.notify(notifyHandle, /* index */ 0);";
+  threads.Worker = class extends Worker {
+    constructor(source: string | URL, options?: WorkerThreads.WorkerOptions) {
+      let workerSource = source;
+      let workerOptions = options;
+      if (options?.workerData?.notifyHandle && typeof source === "string") {
+        if (!source.includes(notify)) throw new Error("Miniflare's proxy wakeup changed");
+        completion = options.workerData.notifyHandle;
+        workerSource = source.replace(
+          notify,
+          `if (id === 0) {
+            const { gate } = workerData;
+            Atomics.store(gate, 0, 1);
+            Atomics.notify(gate, 0);
+            Atomics.wait(gate, 0, 1, 5000);
+            const deadline = Date.now() + 5000;
+            while (Atomics.notify(notifyHandle, 0) === 0 && Date.now() < deadline) {}
+            Atomics.wait(gate, 0, 2, 250);
+          } else { ${notify} }`,
+        );
+        workerOptions = { ...options, workerData: { ...options.workerData, gate } };
+      }
+      super(workerSource, workerOptions);
+    }
+  };
+  Atomics.wait = new Proxy(wait, {
+    apply(wait, target, args) {
+      if (args[0] === completion) {
+        waits += 1;
+        if (waits === 1) {
+          wait(gate, 0, 0, 5000);
+          expect(Atomics.load(gate, 0)).toBe(1);
+        }
+        if (waits === 2) {
+          Atomics.store(gate, 0, 2);
+          Atomics.notify(gate, 0);
+        }
+      }
+      return Reflect.apply(wait, target, args);
+    },
+  });
+  try {
+    const keeper = await MiniflareKeeper.start({
+      start: () =>
+        startMiniflareWithD1Template(
+          ["DB"],
+          (d1Persist) =>
+            new Miniflare({
+              modules: true,
+              script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+              compatibilityDate: "2024-12-01",
+              d1Databases: ["DB"],
+              d1Persist,
+            }),
+        ),
+      probe: async ({ mf }) => selectOne(await mf.getD1Database("DB")),
+    });
+    try {
+      const d1 = await keeper.current.mf.getD1Database("DB");
+      expect(await d1.prepare("SELECT COUNT(*) AS count FROM compute_pools").first("count")).toBe(
+        4,
+      );
+      expect(Atomics.load(gate, 0)).toBe(2);
+    } finally {
+      await keeper.dispose();
+    }
+  } finally {
+    Atomics.wait = wait;
+    threads.Worker = Worker;
+  }
 });

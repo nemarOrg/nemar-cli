@@ -32,6 +32,32 @@ import {
   startMiniflare,
 } from "./miniflare-lifecycle";
 
+// Miniflare 4.20260424.0 reuses a single completion word for its synchronous proxy requests.
+// A worker preempted between storing completion and notifying can wake the *next* request.
+// Require the current completion word to change before Miniflare reads its reply.
+Atomics.wait = new Proxy(Atomics.wait, {
+  apply(wait, target, args) {
+    const result = Reflect.apply(wait, target, args);
+    const [signal, index, expected, timeout] = args;
+    if (
+      result === "ok" &&
+      timeout === undefined &&
+      signal instanceof Int32Array &&
+      signal.length === 1 &&
+      index === 0 &&
+      expected === 0 &&
+      Atomics.load(signal, index) === expected
+    ) {
+      // Other Atomics.wait callers may deliberately use a notification without changing their word.
+      const stack = new Error().stack ?? "";
+      if (/\bat fetch \([^\n]*[\/\\]miniflare[\/\\]dist[\/\\]src[\/\\]index\.js:/.test(stack)) {
+        while (Atomics.load(signal, index) === expected) Reflect.apply(wait, target, args);
+      }
+    }
+    return result;
+  },
+});
+
 /**
  * The D1 binding Miniflare hands out. Named from Miniflare rather than the Workers global, so a
  * test is type-checked under the root configuration (Bun types) as well as the backend's.
