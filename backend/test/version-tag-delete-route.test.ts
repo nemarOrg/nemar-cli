@@ -396,6 +396,30 @@ test.each([
   expect(deletes()).toEqual([]);
 });
 
+test("a redirected GitHub read returns 502 without following it or deleting anything", async () => {
+  const releasePath = `/releases/tags/${TAG}`;
+  const redirectTag = "v1.0.1";
+  releases.set(redirectTag, 77);
+  github.reload({
+    fetch(req) {
+      if (req.method === "GET" && new URL(req.url).pathname === REPO + releasePath) {
+        calls.push(`GET ${releasePath}`);
+        return new Response(null, {
+          status: 302,
+          headers: { Location: `${REPO}/releases/tags/${redirectTag}` },
+        });
+      }
+      return githubResponse(req);
+    },
+  });
+
+  expect(await call(APPLY)).toMatchObject({
+    status: 502,
+    body: { error: "github_unreadable", detail: expect.stringContaining("HTTP 302") },
+  });
+  expect(calls).toEqual([`GET /commits/refs/tags/${TAG}`, `GET ${releasePath}`]);
+});
+
 test("lists at most 20 matching version tags without a named tag", async () => {
   for (let version = 1; version <= 20; version++) tags.set(`v1.0.${version}`, COMMIT);
   expect(await call({})).toEqual({ status: 409, body: { error: "too_many_tags" } });

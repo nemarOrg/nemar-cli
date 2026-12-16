@@ -57,8 +57,9 @@ export async function deleteVersionTag(env: Bindings, datasetId: string, options
 
   const base = `${GITHUB_API()}/repos/${ORG_NAME}/${encodeURIComponent(datasetId)}`;
   let headers: Record<string, string>;
+  // workerd supports manual redirects. The read and delete status checks reject any 3xx.
   const request = (path: string, method = "GET") =>
-    fetch(base + path, { method, headers, redirect: "error" });
+    fetch(base + path, { method, headers, redirect: "manual" });
   const tags: Tag[] = [];
   try {
     headers = ghHeaders(await getDatasetsToken(env));
