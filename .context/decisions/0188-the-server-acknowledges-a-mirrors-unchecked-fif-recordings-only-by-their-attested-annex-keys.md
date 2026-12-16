@@ -27,10 +27,17 @@ The other eligibility checks still apply.
 The reason gives the count of unchecked FIFs and the audit gives the count and digest.
 Only the server's mirror path uses this attestation for acknowledgment.
 
-A re-pull's identifier screen is covered by the same rule; see the re-pull paragraph.
-A re-pull starts no import attempt, so the original record remains.
-An annex key names the recording's bytes, and only keys unchanged from the import can match.
-A re-pull that adds or changes an unreadable FIF continues to refuse during the scrub.
+**Re-pulls (2026-12-14).** Under the owner's OQ1 decision, an `unchecked` re-pull screen can pass through the Worker's automatic merge and an administrator's resume when its only gap is the completed import's exact attested set of FIF annex keys.
+Only `person-field-unread` and `corrupt` qualify, with no other reader short, failed side reads, missing companions, flagged EDF/BDF recordings, unscreened formats, BIDS photographs, or findings other than dates.
+The screen must explicitly report zero BIDS photographs.
+The original import record stays the reference, because a re-pull starts no import attempt.
+The screen reads the head's tree and history, where prior published objects remain readable, so an unchanged key is still in the set even if its path was removed.
+A new, changed, missing or unkeyed short recording breaks the match and leaves the screen for an administrator.
+A re-pull that adds or changes an unreadable FIF continues to refuse during the delta scrub.
+The planner must record `counts.fif_attestation_carried = 1` to confirm it carried the attestation note and provenance key into N.0.0, so the attestation survives into each version that gets a DOI.
+The server records its acknowledgment only with that count, and the machine-clean rule requires the count again when accepting the server's acknowledgment for the recorded head.
+That acknowledgment counts for any actor, partially superseding [Publication requests are screened for identifiers in CI, and the admin mail waits for the verdict](0086-publication-requests-are-screened-for-identifiers-in-ci-and-the-admin-mail-waits-for-the-verdict.md) for this acknowledgment alone.
+An administrator's acknowledgment still counts only for its recorder and never passes machine clean.
 
 ## Consequences
 
