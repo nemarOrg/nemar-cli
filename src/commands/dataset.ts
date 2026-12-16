@@ -23,11 +23,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { spawn } from "bun";
 import chalk from "chalk";
 import { Command, Option } from "commander";
 import inquirer from "inquirer";
 import ora from "ora";
+import { upstreamSourceDerivedLine } from "../../shared/attestation-upstream.js";
 import { formatBytesCli } from "../../shared/bytes.js";
 import { accountCopy, fillCopy } from "../../shared/contract/account-copy.js";
 import {
@@ -66,6 +68,8 @@ import {
   MODALITY_FILTER_CLI_HELP,
   MODALITY_VOCABULARY_NOTE,
 } from "../../shared/modality-filter.js";
+import { isOneOf } from "../../shared/pr-review.js";
+import { REASONS, REASON_CODES } from "../../shared/publication-review.js";
 import { stepsForRelease } from "../../shared/publication-steps.js";
 import { RangeParseError } from "../../shared/range.js";
 import { README_CANDIDATES } from "../../shared/readme-candidates.js";
@@ -188,6 +192,7 @@ import {
   formatExcludedUnknownNote,
 } from "../lib/facet-options.js";
 import {
+  PROTECTED_BRANCH_REJECTION,
   cloneDataset,
   pushAnnexBranchToGitHub,
   pushBranch,
@@ -260,6 +265,7 @@ import {
   writeSnapshotStamp,
 } from "../lib/http-download.js";
 import { identifierScreenLines } from "../lib/identifier-screen-display.js";
+import { writeJson, writeJsonText } from "../lib/json-output.js";
 import {
   detectLicense,
   ensureLicenseFile,
@@ -628,10 +634,10 @@ datasetCommand
 
       if (options.json) {
         if (!reportFile) {
-          console.log(withValidatorVersion(stdout));
+          await writeJsonText(`${withValidatorVersion(stdout)}\n`);
         } else if (stdout.trim()) {
           // The report is in the file, so stdout is empty by design; pass on anything else as it is.
-          console.log(stdout);
+          await writeJsonText(`${stdout}\n`);
         }
       } else {
         if (stdout.trim()) {
@@ -2155,7 +2161,7 @@ Examples:
 
     // JSON output
     if (options.json) {
-      console.log(JSON.stringify(datasetInfo, null, 2));
+      await writeJson(datasetInfo, 2);
       return;
     }
 
@@ -2788,21 +2794,18 @@ Examples:
     const totalCount = response.total_count ?? response.count;
 
     if (options.json) {
-      console.log(
-        JSON.stringify(
-          {
-            datasets,
-            total_count: totalCount,
-            limit,
-            offset,
-            fallback: response.fallback,
-            warning: response.warning,
-            excluded_unknown: response.excluded_unknown,
-            excluded_unknown_by_facet: response.excluded_unknown_by_facet,
-          },
-          null,
-          2,
-        ),
+      await writeJson(
+        {
+          datasets,
+          total_count: totalCount,
+          limit,
+          offset,
+          fallback: response.fallback,
+          warning: response.warning,
+          excluded_unknown: response.excluded_unknown,
+          excluded_unknown_by_facet: response.excluded_unknown_by_facet,
+        },
+        2,
       );
       // Epic #1144 phase 5b (#1149), D3: fire-and-forget, after output is
       // rendered, never awaited -- this list call just proved the API is
@@ -2970,7 +2973,7 @@ Examples:
       spinner.stop();
 
       if (options.json) {
-        console.log(JSON.stringify(response, null, 2));
+        await writeJson(response, 2);
         triggerOpportunisticRefresh();
         return;
       }
@@ -3096,8 +3099,9 @@ datasetCommand
 Description:
   Create a pull request that bumps the dataset version in
   dataset_description.json. The PR triggers CI checks (BIDS validation,
-  version check). On merge, GitHub Actions tags the release and
-  publishes a version DOI (if a concept DOI exists).
+  version check). Once the dataset has been published, a merge tags the
+  release and publishes a version DOI (if a concept DOI exists). Before
+  first publication, publication itself tags the version it publishes.
 
 Examples:
   $ nemar dataset release nm000104 --type patch
@@ -3372,7 +3376,7 @@ Examples:
       const prSpinner = ora("Creating pull request...").start();
       try {
         const prTitle = buildReleaseTitle(newVersion);
-        const prBody = `## Version Bump\n\nBumps ${datasetId} from ${currentVersion} to ${newVersion}.\n\nOn merge, CI will:\n- Tag the release (v${newVersion})\n- Publish a version DOI (if concept DOI exists)`;
+        const prBody = `## Version Bump\n\nBumps ${datasetId} from ${currentVersion} to ${newVersion}.\n\nOn merge, CI will:\n- Tag the release (v${newVersion}) if the dataset has been published; before the first publication, the publication tags it\n- Publish a version DOI (if a concept DOI exists)`;
 
         const prProc = spawn({
           cmd: [
@@ -4683,7 +4687,7 @@ Examples:
       spinner.stop();
 
       if (options.json) {
-        console.log(JSON.stringify(result, null, 2));
+        await writeJson(result, 2);
         return;
       }
 
@@ -4973,7 +4977,7 @@ Examples:
       spinner.stop();
 
       if (options.json) {
-        console.log(JSON.stringify(result, null, 2));
+        await writeJson(result, 2);
         return;
       }
 
@@ -5243,6 +5247,12 @@ Description:
   Once an administrator has recorded it (you will get a reply on the ticket),
   request publication again.
 
+  For a redistribution deposit, the upstream source in your deposit attestation
+  is set from dataset_description.json SourceDatasets when it names a source
+  SourceDatasets does not; the command says when it does, and NEMAR keeps the
+  value you attested at upload beside it, for the reviewers. To correct it,
+  correct SourceDatasets and request publication again.
+
 Exit status:
   0  the request was recorded (or is waiting on BIDS validation)
   ${LICENSE_EVIDENCE_EXIT_CODE}  refused: license evidence is needed first (nothing was recorded)
@@ -5298,6 +5308,15 @@ Examples:
         // The server did not confirm it (an older backend, or a note lost on the way): said, so
         // the depositor does not rely on a reviewer having read what was never stored.
         console.log(chalk.yellow(`  ${RESUBMISSION_NOTE_NOT_CONFIRMED}`));
+      }
+      const derived = result.upstream_source_derived;
+      if (typeof derived?.current === "string") {
+        const previous =
+          typeof derived.previous === "string"
+            ? plain(stripVTControlCharacters(derived.previous))
+            : "";
+        const current = plain(stripVTControlCharacters(derived.current));
+        console.log(chalk.dim(`  ${upstreamSourceDerivedLine(previous || null, current)}`));
       }
       // Printed from the server's ECHO, not from the flag that was typed. A
       // request whose body never arrived would otherwise succeed with a
@@ -5499,7 +5518,20 @@ Examples:
         // what to send is printed under "License evidence" below, in the server's words.
         console.log(`\n  ${chalk.yellow(`The request is ${LICENSE_EVIDENCE_CLOSED_LINE}.`)}`);
       } else if (result.status === "denied" && result.denied_reason) {
-        console.log(`\n  ${chalk.red("Reason:")} ${result.denied_reason}`);
+        // An agent denial writes its reason codes comma-joined; expand each known code with its
+        // sentence and keep unknown parts as they are. Any other denial (an administrator's) is
+        // free text, so print it exactly as stored rather than splitting it at its commas.
+        const reason =
+          result.denied_by_kind === "agent"
+            ? result.denied_reason
+                .split(",")
+                .map((part) => {
+                  const code = part.trim();
+                  return isOneOf(REASON_CODES, code) ? `${code} (${REASONS[code].sentence})` : code;
+                })
+                .join("; ")
+            : result.denied_reason;
+        console.log(`\n  ${chalk.red("Reason:")} ${reason}`);
       }
 
       // A request waiting on validation has had no screen yet, because the
@@ -6062,6 +6094,7 @@ datasetCommand
   .option("-j, --jobs <number>", "Parallel download streams", "4")
   .option("--stimuli", "Include stimuli/ content (skipped by default; can be large)")
   .option("--derivatives", "Include derivatives/ content (skipped by default; can be large)")
+  .option("--all", "Fetch all annexed keys across all commits (including historical versions)")
   .option(
     "--skip-port-check",
     "Skip the porting-in-progress check (use if falsely blocked on an OpenNeuro-sourced dataset)",
@@ -6102,6 +6135,7 @@ Examples:
   $ nemar dataset get                       # Get all files (skips stimuli/derivatives)
   $ nemar dataset get --stimuli             # Get all files including stimuli/
   $ nemar dataset get --stimuli --derivatives  # Get everything
+  $ nemar dataset get --all                 # Every version's content (for screen --committed)
   $ nemar dataset get sub-01/eeg/           # Get specific directory
   $ nemar dataset get stimuli/              # Explicit path: fetches stimuli/
   $ nemar dataset get *.edf -j 8            # Get EDF files with 8 streams
@@ -6109,6 +6143,26 @@ Examples:
   )
   .action(async (files, options) => {
     const cwd = process.cwd();
+
+    const paths = files.length > 0 ? files : undefined;
+
+    // `--all` takes only options, so its invalid combinations are refused on the
+    // arguments alone, before any git, git-annex, dataset lookup or credential
+    // work. This keeps the refusal cheap and lets the CLI test exercise it
+    // without a git or git-annex repository on disk.
+    if (options.all) {
+      if (paths) {
+        console.error(chalk.red("Error: --all cannot be combined with specific file paths"));
+        process.exit(1);
+      }
+      // With --all git-annex reports keys, not files: --no-verify's size re-check
+      // has no path to re-stat, and the partial summary can name no file. Refuse
+      // the combination rather than silently run a get that drops the guarantee.
+      if (options.verify === false) {
+        console.error(chalk.red("Error: --all cannot be combined with --no-verify"));
+        process.exit(1);
+      }
+    }
 
     if (!(await isGitAnnexDataset(cwd))) {
       console.log(chalk.red("Error: Not inside a git-annex dataset directory"));
@@ -6249,8 +6303,6 @@ Examples:
       }
     }
 
-    const paths = files.length > 0 ? files : undefined;
-
     const filter = chooseGetFilter(paths, {
       stimuli: options.stimuli,
       derivatives: options.derivatives,
@@ -6259,13 +6311,24 @@ Examples:
 
     // Print skip/summary lines first so the user sees them even when the
     // filtered precount is empty (e.g., a dataset whose only annex content
-    // lives under stimuli/).
-    for (const line of filter.summary) {
-      console.log(chalk.dim(`  ${line}`));
+    // lives under stimuli/). --all applies no stimuli/derivatives filter, so in
+    // place of the filter summary it says so.
+    if (options.all) {
+      console.log(
+        chalk.dim(
+          "  --all gets every annexed key of every commit, stimuli/ and derivatives/ included.",
+        ),
+      );
+    } else {
+      for (const line of filter.summary) {
+        console.log(chalk.dim(`  ${line}`));
+      }
     }
 
     // Pre-count pending files+bytes scoped to the same paths the get will use.
-    const pending = await countPendingDownload(cwd, paths, matchArgs);
+    // `--all` fetches historical keys across all commits, which HEAD-scoped
+    // pre-counting cannot see; skip pre-count and early-return when `--all` is set.
+    const pending = options.all ? null : await countPendingDownload(cwd, paths, matchArgs);
 
     if (pending && pending.fileCount === 0) {
       console.log(chalk.green("All data files already present"));
@@ -6275,9 +6338,11 @@ Examples:
       return;
     }
 
-    const desc = paths
-      ? `Getting ${paths.length} path(s)${pending ? ` (${pending.fileCount} files, ${formatBytesCli(pending.totalBytes)})` : ""}...`
-      : `Getting all data files${pending ? ` (${pending.fileCount} files, ${formatBytesCli(pending.totalBytes)})` : ""}...`;
+    const desc = options.all
+      ? "Getting all annexed keys (including historical commits)..."
+      : paths
+        ? `Getting ${paths.length} path(s)${pending ? ` (${pending.fileCount} files, ${formatBytesCli(pending.totalBytes)})` : ""}...`
+        : `Getting all data files${pending ? ` (${pending.fileCount} files, ${formatBytesCli(pending.totalBytes)})` : ""}...`;
     console.log(chalk.bold(desc));
 
     const tracker = new DownloadProgressTracker(pending?.fileCount ?? 0, pending?.totalBytes ?? 0);
@@ -6292,6 +6357,7 @@ Examples:
       credentials: getS3Creds,
       extraArgs: matchArgs,
       requireComplete: Boolean(options.requireComplete),
+      all: Boolean(options.all),
       noVerify,
       onProgress: (line) => tracker.processLine(line),
     });
@@ -6682,7 +6748,7 @@ Examples:
 
     if (!gitResult.success) {
       const err = gitResult.error || "";
-      if (err.includes("protected branch") || err.includes("GH006")) {
+      if (PROTECTED_BRANCH_REJECTION.test(err)) {
         spinner.fail("Push rejected: branch protection is enabled");
         console.log();
         console.log("  Public datasets require changes via pull request.");
@@ -6964,7 +7030,7 @@ Examples:
         spinner.stop();
 
         if (options.json) {
-          console.log(JSON.stringify(manifest, null, 2));
+          await writeJson(manifest, 2);
         } else {
           console.log(chalk.bold(`Manifest: ${datasetId} ${manifest.version}`));
           if (manifest.doi) {
@@ -7220,7 +7286,7 @@ Examples:
     }
     const result = await resolveLicenseLineage(inputs, { bases: licenseCheckBases() });
     const matcher = licenseMatcherOf(root);
-    if (options.json) console.log(JSON.stringify({ ...result, license_matcher: matcher }, null, 2));
+    if (options.json) await writeJson({ ...result, license_matcher: matcher }, 2);
     else
       for (const line of [...lineageLines(result), ...licenseMatcherLines(matcher)])
         console.log(line);

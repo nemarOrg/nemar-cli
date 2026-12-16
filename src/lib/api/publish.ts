@@ -170,6 +170,7 @@ export interface PublishRequestResponse {
   // Whether the note sent with the request was recorded (ADR 0139, decision 5). Echoed like
   // `anonymous`; absent from an older backend, which means unknown, never "dropped".
   resubmission_note_recorded?: boolean;
+  upstream_source_derived?: { previous: string | null; current: string };
   identifier_screen?: IdentifierScreenView;
   request_notice?: string[];
 }
@@ -879,6 +880,8 @@ export async function approvePublication(
           `/admin/publish/${datasetId}/approve`,
           {
             method: "POST",
+            // Approval owns its resume-aware retry ladder.
+            retryTransient: false,
             headers: {
               "Content-Type": "application/json",
               // #1604: the proof that this run is the web click's, on every call of it (the
