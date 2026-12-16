@@ -32,6 +32,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { Command } from "commander";
+import { formatBytesCli } from "../../shared/bytes.js";
 import { COMPUTE_WORD_RE } from "../../shared/compute-state.js";
 import {
   COMPUTE_ADJUST_TARGETS,
@@ -678,6 +679,12 @@ function printStatus(res: ComputeStatusResponse): void {
   say(`  records binding: ${yesNo(res.storage.records_binding)}`);
   say(`  results binding: ${yesNo(res.storage.results_binding)}`);
   say(`  signing secrets: ${yesNo(res.storage.signing_configured)}`);
+  const stored = res.storage.results_stored;
+  if (stored) {
+    say(
+      `  results stored: first-party ${formatBytesCli(stored.first_party_bytes)} (accounted, not capped); others ${formatBytesCli(stored.others_bytes)} of ${formatBytesCli(stored.total_limit_bytes)}`,
+    );
+  }
   say(`ACCESS key: ${yesNo(res.access.key_configured)}`);
   const resourceName = res.access.resource_name_configured;
   say(

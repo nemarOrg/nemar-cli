@@ -28,7 +28,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { basename } from "node:path";
 import { parse } from "yaml";
+import { COMPUTE_RECIPES } from "../shared/compute-recipes";
 import { SEPARATED_RECIPES } from "../shared/contract/derivative-public-view";
+import recipeImage from "./fixtures/nemar-recipe-version.json";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 
@@ -473,24 +475,24 @@ describe("every scrub suite has a measured duration in test/scrub/timings.json",
  * at 1.0.0-b6 and nemar-process `dev` is not. The pin must not outlive the move: once SEPARATED_RECIPES lists
  * nemar-floor 1.0.0-b6 (card B6's PR 2, after the image release), the checkout reads nemar-process `dev` again.
  */
-describe("the nemar-process checkout reads dev again once floor b6 is separated (card B6)", () => {
-  const STEP = "Check out nemar-process's observation schema and fixtures";
-  const steps = (
-    workflow.jobs as Record<string, { steps?: { name?: string; with?: { ref?: string } }[] }>
-  )["unit-pure-shard"]?.steps;
+const processCheckoutRef = (
+  workflow.jobs as Record<string, { steps?: { name?: string; with?: { ref?: string } }[] }>
+)["unit-pure-shard"]?.steps?.find(
+  (step) => step.name === "Check out nemar-process's observation schema and fixtures",
+)?.with?.ref;
 
+describe("the nemar-process checkout reads dev again once floor b6 is separated (card B6)", () => {
   /** Whether the step pins a ref that is not `dev` while the given list separates nemar-floor 1.0.0-b6. */
   const stale = (separated: readonly { recipe: string; recipe_version: string }[], ref: string) =>
     separated.some((s) => s.recipe === "nemar-floor" && s.recipe_version === "1.0.0-b6") &&
     ref !== "dev";
 
   test("the step is there and names its ref", () => {
-    const step = steps?.find((s) => s.name === STEP);
-    expect(typeof step?.with?.ref).toBe("string");
+    expect(typeof processCheckoutRef).toBe("string");
   });
 
   test("SEPARATED_RECIPES does not list nemar-floor 1.0.0-b6 while the checkout's ref is not dev (MUTATION: add floor b6 to SEPARATED_RECIPES)", () => {
-    const ref = steps?.find((s) => s.name === STEP)?.with?.ref as string;
+    const ref = processCheckoutRef as string;
     expect([ref, stale(SEPARATED_RECIPES, ref)]).toEqual([ref, false]);
   });
 
@@ -499,5 +501,28 @@ describe("the nemar-process checkout reads dev again once floor b6 is separated 
     expect(stale(b6, "0".repeat(40))).toBe(true);
     expect(stale(b6, "dev")).toBe(false);
     expect(stale([], "0".repeat(40))).toBe(false);
+  });
+});
+
+describe("the nemar-process checkout follows the registry during an image transition", () => {
+  test("the checkout uses dev or a full commit SHA", () => {
+    expect(processCheckoutRef).toMatch(/^(dev|[0-9a-f]{40})$/);
+  });
+
+  test("the checkout returns to dev once the image reports the registry's versions", () => {
+    const imageRecipes: Record<string, string> = recipeImage.version.recipes;
+    // Recipe versions use b<N>. Compare the beta number numerically, including b9 to b10.
+    const numberedBeta = /-b(\d+)$/;
+    const imageBehind = COMPUTE_RECIPES.some((recipe) => {
+      const printed = imageRecipes[recipe.name];
+      return (
+        printed !== undefined &&
+        Bun.semver.order(
+          printed.replace(numberedBeta, "-b.$1"),
+          recipe.version.replace(numberedBeta, "-b.$1"),
+        ) < 0
+      );
+    });
+    if (!imageBehind) expect(processCheckoutRef).toBe("dev");
   });
 });

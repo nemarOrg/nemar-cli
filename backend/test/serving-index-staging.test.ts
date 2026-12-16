@@ -86,6 +86,10 @@ import {
 } from "./helpers/github-compare-standin";
 import { logged } from "./helpers/logs";
 import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
+import {
+  SIGNAL_NEUTRAL_DELTA_CASES,
+  seedSignalNeutralDelta,
+} from "./helpers/serving-index-fixture";
 
 let fx: LifecycleFixture;
 let github: GithubCompareStandin;
@@ -1174,6 +1178,26 @@ describe("an index built from another commit than the tag's (on007823 in the loc
 });
 
 describe("what an index ahead of its tag is admitted for, and the word for what is not (ADR 0144)", () => {
+  for (const { files, refused } of SIGNAL_NEUTRAL_DELTA_CASES) {
+    const paths = files.flatMap(({ filename, previous_filename }) =>
+      previous_filename === undefined ? [filename] : [filename, previous_filename],
+    );
+    test(`staging ${refused ? "refuses" : "admits"} ${paths.join(", ")}`, async () => {
+      github.index(ID, indexText(S));
+      seedSignalNeutralDelta(github, ID, T, S, files);
+      const staged = await stageServingIndex(devEnv(), ID, T);
+      if (refused) {
+        expect(staged).toEqual({ staged: false, reason: "index_content_changed" });
+        expect(await servingCopies()).toEqual([]);
+      } else {
+        expect(staged).toMatchObject({
+          staged: true,
+          ahead: { tagCommit: T, indexCommit: S, deltaPaths: [...paths].sort() },
+        });
+      }
+    });
+  }
+
   /** A changed file; a `.gitattributes` one carries an annex-only patch unless a case gives its own. */
   const files = (...names: string[]) =>
     names.map((filename) =>
@@ -1230,9 +1254,13 @@ describe("what an index ahead of its tag is admitted for, and the word for what 
       "index_content_changed",
     ],
     [
-      ".bidsignore, which the dataset's authors own too",
-      { status: "ahead", behind_by: 0, files: files(".bidsignore") },
-      "index_content_changed",
+      "signal-neutral root files and DataLad configuration",
+      {
+        status: "ahead",
+        behind_by: 0,
+        files: files(".bidsignore", "README.md", ".datalad/config"),
+      },
+      3,
     ],
     [
       "a data file renamed into .nemar/",
@@ -1828,7 +1856,7 @@ describe("what an index ahead of its tag is admitted for, and the word for what 
     expect(icaSpec(staged).serving_index).not.toHaveProperty("ahead_of_tag");
   });
 
-  test("the path rule: NEMAR's own metadata only", () => {
+  test("the path rule requires a plain, admitted path", () => {
     for (const path of [
       ".nemar/a.json",
       ".github/workflows/x.yml",
@@ -1839,8 +1867,6 @@ describe("what an index ahead of its tag is admitted for, and the word for what 
     }
     for (const path of [
       "participants.tsv",
-      "README",
-      ".bidsignore",
       "sub-01/eeg/x.json",
       ".nemarx/a",
       ".gitattributes/x",

@@ -82,3 +82,11 @@ nemar-process used a row of the index only when the index's `source_commit` was 
 - nemarOrg/nemar-cli#2461 (the count and the sample), nemarOrg/nemar-cli#2460 (ADR 0143, the base of this change).
 - `isNemarOwnedMetadataPath`, `gitattributesPatchProblem`, `gitattributesPathsAt`, `gitattributesFileProblem`, `SERVING_INDEX_MAX_GITATTRIBUTES_FILES` and `servingIndexAheadOfTag` in `backend/src/services/zarr-source-check.ts`; `stageServingIndex` in `backend/src/services/serving-index-staging.ts`; `recipeJobSpec` in `backend/src/services/compute-pipeline.ts`; `keyStamp` in `backend/src/services/compute-derivatives.ts`; `SERVING_INDEX_ABSENT_REASONS` and the job specification's `serving_index` in `shared/contract/compute.ts`.
 - nemar-process `dev`: `recipes/nemar_process/common/serving_index.py` (`ServingIndex.resolve`: a row only when the index's commit is the run's `--source-commit`).
+
+## Amendment 2026-12-16 (owner): signal-neutral files join NEMAR's own metadata, for the Zarr input too
+
+411 production floor datasets were refused zarr_source_mismatch data_path because files that carry no signal changed after their tag: dataset_description.json, .bidsignore, .datalad/ and .gitattributes edits.
+A delta between a version's tag and a later commit is admitted, for a serving index and for a Zarr serving copy alike, when every changed path (and a renamed file's previous name) is under .nemar/, .github/ or .datalad/, is one of dataset_description.json, README, README.md, README.rst, README.txt, CHANGES, LICENSE or .bidsignore at the dataset's root, or is a .gitattributes at any depth whose edit passes this ADR's attribute allow-list.
+A recording, a sidecar, participants.tsv, an events or channels file, and anything under a subject, derivatives, sourcedata, phenotype, stimuli or code directory still refuse the delta.
+The recipe applies the same rule from nemar-process v0.1.14 (its zarr_input.delta_path).
+For a Zarr delta that otherwise qualifies and changes any `.gitattributes`, the Worker reads every `.gitattributes` at S whole (at most 24), reports a missing patch as `index_delta_unlisted` and the `index_*` verdicts as reasons under `zarr_source_mismatch`, and returns `zarr_source_unverifiable` when it cannot read an attribute file.

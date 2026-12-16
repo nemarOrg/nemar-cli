@@ -30,7 +30,7 @@ import {
   recordQualityEntry,
   writerRuleBroken,
 } from "../backend/src/services/quality-documents";
-import { wideEdgesDocument } from "../backend/test/helpers/quality-fixture";
+import { ICA, wideEdgesDocument } from "../backend/test/helpers/quality-fixture";
 import { findRecipe, recipeQualityPlugins } from "../shared/compute-recipes";
 import {
   DATA_QUALITY_MAX_BYTES,
@@ -65,7 +65,6 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const ICA = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
 const FLOOR = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
 
 /** What the fixture's run is checked against: its stamp, its dataset record and its recordings table. */

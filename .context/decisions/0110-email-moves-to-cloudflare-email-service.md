@@ -69,6 +69,7 @@ Every message is sent through the `send_email` binding (`EMAIL`), and nothing el
 - The non-production delivery fence (`DEV_EMAIL_ALLOWLIST`, exact addresses) and the production-only admin mail are unchanged.
   Their reason now rests on the staging Worker's live binding, which restricts its senders to `test.nemar.org` but not its recipients.
 - No code reads `RESEND_API_KEY`; the owner deletes the secret on production and staging after the release.
+  Deleting `RESEND_API_KEY` changes nothing from 0.10.77 on; a Worker rollback past 0.10.77 after the key is deleted stops the mail from every sender that checks `RESEND_API_KEY` (sign-in codes, admin notices), so the key is deleted only after 0.10.77 has settled.
   The test network guard still refuses `api.resend.com`, so no test can reach Resend either.
 
 ADRs 0009, 0044, 0054, 0088 and 0112 name Resend or `RESEND_API_KEY` as the mail path of their time and are not edited; where they describe the provider, this amendment is the current statement.

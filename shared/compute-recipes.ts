@@ -411,6 +411,11 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
  * `quality` ({@link RECIPE_ZARR_STEPS}), and the floor declares `signals`. nemar-ica's map does not change, and
  * each recipe's `1.0.0-b5` map is kept under `retired`.
  *
+ * 1.0.0-b7, of both recipes, bounds each recording by the job's own memory: a recording within it runs (a
+ * large one at width one), one above it fails `out_of_memory` before its read, never `too_large`; nemar-ica
+ * refuses no run for memory; the load step records no bound (nemarOrg/nemar-process#200). The checkpoint
+ * maps do not change, and each recipe's `1.0.0-b6` map is kept under `retired`.
+ *
  * THE VERSIONS AND THE ENGINE ARE COPIES. Their authoritative sources are in nemarOrg/nemar-process:
  * each recipe's `RECIPE_VERSION` in `recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py` (a
  * pre-release `1.0.0-b<N>` until that layer's first release, `docs/recipes.md`), and for the engine the
@@ -442,16 +447,15 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
 export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
   Object.freeze({
     name: "nemar-floor",
-    version: "1.0.0-b6",
+    version: "1.0.0-b7",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
     partition: "shared",
     nodes: 1,
     cores: 4,
-    // What a Tapis (BIDS) job asks for. A runner job on the Zarr input is granted memory sized from its dataset's
-    // serving index instead, at most this and this whenever the index does not state every store's size (ADR 0163,
-    // `backend/src/services/compute-floor-memory.ts`).
+    // The Tapis (BIDS) grant and the fallback when the serving index cannot size a floor runner job.
+    // The amendment to “A floor runner job's memory is sized from its own dataset” lifts it for a large recording.
     memoryMb: 16384,
     gpus: 0,
     // The runner's deadline for one job over a whole dataset, sized by card SZ (2026-11) for the 240 recordings of
@@ -470,6 +474,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
       { version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
       { version: "1.0.0-b4", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
       { version: "1.0.0-b5", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
+      { version: "1.0.0-b6", checkpoints: FLOOR_CHECKPOINTS },
     ]),
     // From 1.0.0-b6 on its Zarr jobs write derivative signals (ADR 0176), so a Zarr job's bound adds its stores'
     // int16 level-0 bytes; the archive input writes none.
@@ -484,7 +489,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     name: "nemar-ica",
     // From 1.0.0-b3 on it starts from the floor as it is (floor-then-ica, #2584): the floor's own values, run in the job
     // or replayed from the stored floor's decisions file (`--floor-decisions`), in place of legacy NEMAR's.
-    version: "1.0.0-b6",
+    version: "1.0.0-b7",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
@@ -530,12 +535,13 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // The floor steps it re-runs as preparation map as in the floor, except its re-run `qc` (ADR 0134); its
     // quality plugins follow the decomposition at `quality` (ADR 0137).
     checkpoints: ICA_CHECKPOINTS,
-    // 1.0.0-b3 to 1.0.0-b5 declared the same map, kept under `retired` (the mechanism of nemar-cli #2864): a b3, b4
-    // or b5 run stamped or keyed after the move reads it.
+    // Versions 1.0.0-b3 through 1.0.0-b6 declared the same map, kept under `retired` for runs stamped or keyed
+    // after the move (nemar-cli #2864).
     retired: Object.freeze([
       { version: "1.0.0-b3", checkpoints: ICA_CHECKPOINTS },
       { version: "1.0.0-b4", checkpoints: ICA_CHECKPOINTS },
       { version: "1.0.0-b5", checkpoints: ICA_CHECKPOINTS },
+      { version: "1.0.0-b6", checkpoints: ICA_CHECKPOINTS },
     ]),
     // 17 files per recording with its views, the record included (the floor's five, the recipe's nine, the
     // two plugin views `_icclasses.json` and `_spectrum.tsv`, and the record; ADR 0137, nemar-process P7),
@@ -904,8 +910,9 @@ export const isSourceCommit = (value: unknown): value is string =>
 /**
  * What the Worker attests of the commit a Zarr serving copy was built from (`checkZarrSource` decides it):
  * `exact` (the source commit is the tag commit, no path) or `metadata_only` (they differ, and every path
- * between them is named and lies under `.nemar/` or `.github/`). The recipe validates the same agreement and
- * exits 2 on a contradiction, so a vector that disagrees with itself is a programming error here.
+ * between them is named and admitted by `isNemarOwnedMetadataPath`). The recipe mirrors that path rule in
+ * nemar-process's `zarr_input.delta_path` and exits 2 on a contradiction, so a vector that disagrees with itself
+ * is a programming error here.
  */
 export interface ZarrCommitAttestation {
   /** The commit the serving index was built from: 40 lowercase hex digits. */

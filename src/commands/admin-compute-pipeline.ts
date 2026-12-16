@@ -74,6 +74,10 @@ const RECIPE_RE = /^[a-z][a-z0-9-]{0,63}$/;
 /** A fixed word, made plain before it reaches a terminal. */
 const word = (value: string): string => plain(value);
 
+function memoryNeed(memoryMb: number | undefined): string {
+  return memoryMb === undefined ? "" : `, needs ${memoryMb.toLocaleString("en-US")} MiB`;
+}
+
 /** One dataset's outcome on a line. */
 function resultLine(r: ComputePipelineResult): string {
   if (r.ok) {
@@ -87,7 +91,7 @@ function resultLine(r: ComputePipelineResult): string {
   }
   const blocked =
     r.blocked_by && r.blocked_by.length > 0 ? ` [${r.blocked_by.map(word).join(", ")}]` : "";
-  return `  ${word(r.dataset_id)}${r.version ? ` ${word(r.version)}` : ""}: refused, ${word(r.code ?? "?")}${blocked}`;
+  return `  ${word(r.dataset_id)}${r.version ? ` ${word(r.version)}` : ""}: refused, ${word(r.code ?? "?")}${blocked}${memoryNeed(r.memory_mb)}`;
 }
 
 /** What a run had room for, and what bounded it, in words a person reads (the fixed words are the Worker's). */
@@ -153,7 +157,9 @@ function printRun(res: ComputePipelineRunResponse): void {
           ? ` [${res.blocked.blocked_by.map(word).join(", ")}]`
           : "";
       const reason = res.blocked.reason ? `, reason ${word(res.blocked.reason)}` : "";
-      say(`  blocked: ${word(res.blocked.code)}${terms}${reason}`);
+      say(
+        `  blocked: ${word(res.blocked.code)}${terms}${reason}${memoryNeed(res.blocked.memory_mb)}`,
+      );
     }
     if (res.blocked_by_term) {
       const rows = Object.entries(res.blocked_by_term).filter(([, n]) => Number(n) > 0);
@@ -387,7 +393,8 @@ pipelineCommand
               ? `, blocked by ${refusal.blockedBy.map(word).join(", ")}`
               : "";
           const reason = refusal.reason ? `, reason ${word(refusal.reason)}` : "";
-          failMessage(`${err.message} (${word(refusal.code)}${terms}${reason})`, {
+          const memory = json ? "" : memoryNeed(refusal.memoryMb);
+          failMessage(`${err.message} (${word(refusal.code)}${terms}${reason}${memory})`, {
             json,
             answered: true,
           });

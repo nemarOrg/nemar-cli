@@ -74,6 +74,7 @@ let configDir: string;
 /** Requests the server saw (the `/notices` call of the CLI is not counted). */
 let seen: string[] = [];
 let augment = false;
+let returnRefusalAsResult = false;
 /** What the Worker's environment is for a request: production with compute on, unless a test says. */
 let workerEnv: Partial<Bindings> = {};
 
@@ -84,6 +85,23 @@ const server = Bun.serve({
     if (url.pathname === "/notices") return Response.json({ notices: [] });
     seen.push(`${req.method} ${url.pathname}${url.search}`);
     const res = await handle(req, fx.env(workerEnv));
+    if (
+      returnRefusalAsResult &&
+      res.status === 409 &&
+      url.pathname === "/admin/compute/pipeline/run"
+    ) {
+      // The current runner route returns a named refusal as HTTP 409. Exercise the CLI's result
+      // formatter by carrying that real refusal in the run response's results array.
+      return Response.json({
+        ok: true,
+        dry_run: false,
+        recipe: "nemar-floor",
+        executor: "runner",
+        results: [await res.json()],
+        dispatched: 0,
+        stopped_by: null,
+      });
+    }
     if (augment && res.ok) {
       const body = (await res.json()) as Record<string, any>;
       body.future_top_level = { added: "by a newer worker" };
@@ -111,6 +129,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   seen = [];
   augment = false;
+  returnRefusalAsResult = false;
   workerEnv = {};
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-pipeline-cli-"));
 }, COMPUTE_RESET_BUDGET_MS);
@@ -137,20 +156,14 @@ async function runCli(who: ComputeWho | null, args: string[]): Promise<Ran> {
       }),
     );
   }
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries({
-    ...process.env,
+  const env = {
     NEMAR_CONFIG_DIR: configDir,
     TEST_API_URL: API,
     NEMAR_NO_UPDATE_CHECK: "1",
     NO_COLOR: "1",
-    FORCE_COLOR: undefined,
-    CLICOLOR_FORCE: undefined,
-  })) {
-    if (v !== undefined) env[k] = v;
-  }
+  };
   const proc = spawn({
-    cmd: ["bun", "run", CLI_ENTRY, "admin", "compute", "pipeline", ...args],
+    cmd: [process.execPath, "run", CLI_ENTRY, "admin", "compute", "pipeline", ...args],
     cwd: REPO_ROOT,
     env,
     stdin: "ignore",
@@ -1054,6 +1067,50 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     const json = JSON.parse((await runCli("admin", [...args, "--json"])).stdout);
     expect(json.would_dispatch).toEqual([
       { dataset_id: "nm000104", version: "v1.0.0", memory_mb: 3072, memory_basis: "sized" },
+    ]);
+  });
+
+  async function oversizedRunArgs() {
+    workerEnv = { ...ZARR_WORKER, COMPUTE_RUNNERS_ENABLED: "1" };
+    await zarrWorld();
+    github.index("nm000104", sizedServingIndex(COMMIT, { channels: 46, samples: 21_595_500 }));
+    return ["run", "nemar-floor", "--dataset", "nm000104", "--executor", "runner"];
+  }
+
+  test("a runner refusal prints the required memory", async () => {
+    const args = await oversizedRunArgs();
+    const r = await runCli("admin", args);
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toContain("(needs_runner_memory, needs 104,960 MiB)");
+    const json = await runCli("admin", [...args, "--json"]);
+    expect(json.exitCode).toBe(1);
+    expect(json.stdout).toBe("");
+    expect(json.stderr.trim().endsWith("(needs_runner_memory)")).toBe(true);
+  });
+
+  test("a blocked runner dry run prints the required memory", async () => {
+    const args = [...(await oversizedRunArgs()), "--dry-run"];
+    const r = await runCli("admin", args);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("blocked: needs_runner_memory, needs 104,960 MiB");
+    const json = await runCli("admin", [...args, "--json"]);
+    expect(json.exitCode).toBe(0);
+    expect(JSON.parse(json.stdout).blocked).toMatchObject({
+      code: "needs_runner_memory",
+      memory_mb: 104_960,
+    });
+  });
+
+  test("a refused result line prints the required memory", async () => {
+    returnRefusalAsResult = true;
+    const args = await oversizedRunArgs();
+    const r = await runCli("admin", args);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("nm000104 v1.0.0: refused, needs_runner_memory, needs 104,960 MiB");
+    const json = await runCli("admin", [...args, "--json"]);
+    expect(json.exitCode).toBe(0);
+    expect(JSON.parse(json.stdout).results).toMatchObject([
+      { dataset_id: "nm000104", ok: false, code: "needs_runner_memory", memory_mb: 104_960 },
     ]);
   });
 

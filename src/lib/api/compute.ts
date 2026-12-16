@@ -633,20 +633,30 @@ const RELOCATE_REQUEST_TIMEOUT_MS = 180_000;
 
 /**
  * The fixed word of a compute route's refusal (`rawBody.code`) and, for a refused dataset, the terms of
- * the eligibility predicate that block it (`rawBody.blocked_by`); undefined for anything else.
+ * the eligibility predicate that block it (`rawBody.blocked_by`), its reason and required MiB when present.
  */
 export function computeRefusalCode(
   err: unknown,
-): { code: string; blockedBy: string[]; reason?: string } | undefined {
+): { code: string; blockedBy: string[]; reason?: string; memoryMb?: number } | undefined {
   if (!(err instanceof ApiError)) return undefined;
   const body = err.rawBody;
   if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
-  const { code, blocked_by: blocked, reason } = body as Record<string, unknown>;
+  const {
+    code,
+    blocked_by: blocked,
+    reason,
+    memory_mb: memoryMb,
+  } = body as Record<string, unknown>;
   if (typeof code !== "string") return undefined;
   const blockedBy = Array.isArray(blocked)
     ? blocked.filter((t): t is string => typeof t === "string")
     : [];
-  return { code, blockedBy, ...(typeof reason === "string" ? { reason } : {}) };
+  return {
+    code,
+    blockedBy,
+    ...(typeof reason === "string" ? { reason } : {}),
+    ...(typeof memoryMb === "number" ? { memoryMb } : {}),
+  };
 }
 
 /**

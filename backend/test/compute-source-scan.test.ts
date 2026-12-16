@@ -1,5 +1,5 @@
 /**
- * Two things about the compute gateway's SOURCE that a run cannot prove (epic #2005 phase A5, #2010;
+ * Properties of the compute gateway's SOURCE that a run cannot prove (epic #2005 phase A5, #2010;
  * ADR 0118, round 1 of the review of PR #2041), on the syntax tree like `neurobagel-source-scan.test.ts`
  * (`helpers/ts-scan.ts`), each shown to FIRE by a planted violation laid over a scratch copy:
  *
@@ -13,12 +13,23 @@
  *     read in `applyTapisJob`'s terminal path would strand a running job's settlement the moment compute
  *     was turned off. The behaviour twin is `compute-lifecycle-money.test.ts`: a job that ends with
  *     compute off is settled. (MUTATION: call `computeEnabled(env)` in `commitTerminal`.)
+ *  3. Only dispatchPipelineJob creates first-party jobs. The source is a fixed literal and no SQL
+ *     updates it. Only the three designated INSERT statements can create a job row.
+ *     The behavior twin is `compute-jobs-submit.test.ts`.
  */
 
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import ts from "typescript";
-import { SRC, type Tree, createTree, parse, rel } from "./helpers/ts-scan";
+import {
+  SRC,
+  type Tree,
+  createTree,
+  foldString,
+  foldedStrings,
+  parse,
+  rel,
+} from "./helpers/ts-scan";
 
 const real = createTree();
 const COMPARISONS = new Set<ts.SyntaxKind>([
@@ -220,4 +231,179 @@ describe("the compute switch is read in one place that gates", () => {
       "services/compute-lifecycle.ts:direct:.COMPUTE_ENABLED",
     ]);
   }, 60_000);
+});
+
+const SUBMIT = "services/compute-submit.ts";
+const PIPELINE = "services/compute-pipeline.ts";
+const JOB_INSERTS = new Map([
+  ["services/compute-jobs.ts", ["JOB_INSERT_SQL", "RUNNER_JOB_INSERT_SQL"]],
+  ["services/compute-tenant-sweep.ts", ["INSERT_UNRESERVED_SQL"]],
+]);
+
+/** Follow the local constant used by the person's submit and idempotent replay. */
+function localInput(body: ts.Block | undefined, name: string): ts.Expression | undefined {
+  for (const statement of body?.statements ?? []) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      !(statement.declarationList.flags & ts.NodeFlags.Const)
+    ) {
+      continue;
+    }
+    const declaration = statement.declarationList.declarations.find(
+      (d) => ts.isIdentifier(d.name) && d.name.text === name,
+    );
+    if (declaration) return declaration.initializer;
+  }
+}
+
+function sourceLiteral(input: ts.Expression | undefined): string | null {
+  if (!input || !ts.isObjectLiteralExpression(input)) return null;
+  // A spread or computed key could overwrite the explicit source.
+  if (
+    input.properties.some(
+      (p) => ts.isSpreadAssignment(p) || (p.name && ts.isComputedPropertyName(p.name)),
+    )
+  ) {
+    return null;
+  }
+  const sources = input.properties.filter(
+    (p) =>
+      p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === "source",
+  );
+  const [source] = sources;
+  if (sources.length !== 1 || !source || !ts.isPropertyAssignment(source)) return null;
+  const initializer = source.initializer;
+  const value =
+    ts.isAsExpression(initializer) && initializer.type.getText() === "const"
+      ? initializer.expression
+      : initializer;
+  return ts.isStringLiteral(value) ? value.text : null;
+}
+
+function sourceFindings(tree: Tree): string[] {
+  const findings: string[] = [];
+  for (const file of tree.walk(SRC)) {
+    const path = rel(file);
+    const sf = parse(tree, file);
+    const visit = (node: ts.Node, enclosing?: ts.FunctionDeclaration) => {
+      const here = ts.isFunctionDeclaration(node) ? node : enclosing;
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const callee = node.expression.text;
+        const input = node.arguments[1];
+        const replay = path === SUBMIT && callee === "replayOf";
+        // replayOf forwards its second parameter. Scan every call to replayOf at its origin.
+        const forwarded =
+          path === SUBMIT &&
+          here?.name?.text === "replayOf" &&
+          input !== undefined &&
+          ts.isIdentifier(input) &&
+          input.text === here.parameters[1]?.name.getText();
+        if (replay || (callee === "createJob" && !forwarded)) {
+          const object =
+            input && ts.isIdentifier(input) ? localInput(here?.body, input.text) : input;
+          const source = sourceLiteral(object);
+          const location = `${path}:${here?.name?.text ?? "<module>"}`;
+          if (source === null) findings.push(`${location}: source must be a string literal`);
+          if (
+            source === "pipeline" &&
+            (path !== PIPELINE || here?.name?.text !== "dispatchPipelineJob")
+          ) {
+            findings.push(`${location}: pipeline source outside dispatchPipelineJob`);
+          }
+        }
+      }
+      ts.forEachChild(node, (child) => visit(child, here));
+    };
+    visit(sf);
+
+    // Exempt one occurrence per designated top-level declaration. A copy elsewhere still counts.
+    const insertNames = JOB_INSERTS.get(path) ?? [];
+    const approvedInserts = sf.statements.flatMap((statement) =>
+      ts.isVariableStatement(statement)
+        ? statement.declarationList.declarations.flatMap(({ name, initializer }) =>
+            initializer && ts.isIdentifier(name) && insertNames.includes(name.text)
+              ? [foldString(initializer)]
+              : [],
+          )
+        : [],
+    );
+    for (const sql of foldedStrings(sf)) {
+      for (const [, assignments] of sql.matchAll(
+        /\bUPDATE\s+compute_jobs\b(?:\s+(?:AS\s+)?\w+)?\s+SET\b((?:(?!\bWHERE\b|;)[\s\S])*)/gi,
+      )) {
+        if (/(?:^|,)\s*source\s*=/i.test(assignments ?? "")) {
+          findings.push(`${path}: SQL updates compute_jobs.source`);
+        }
+      }
+      if (
+        /\bINSERT\s+INTO\s+compute_jobs\b[^;]*\bDO\s+UPDATE\s+SET\b[^;]*\bsource\s*=/i.test(sql)
+      ) {
+        findings.push(`${path}: SQL upsert updates compute_jobs.source`);
+      }
+      if (/\bINSERT\s+INTO\s+compute_jobs\b/i.test(sql)) {
+        const approved = approvedInserts.indexOf(sql);
+        if (approved === -1)
+          findings.push(`${path}: SQL inserts into compute_jobs outside the designated statements`);
+        else approvedInserts.splice(approved, 1);
+      }
+    }
+  }
+  return findings;
+}
+
+describe("the compute job's source is fixed by its creator", () => {
+  test("only dispatchPipelineJob can create first-party jobs and no SQL changes a job's source", () => {
+    expect(sourceFindings(real)).toEqual([]);
+  }, 60_000);
+
+  test("the scan finds a request-supplied source, a pipeline source in a partner call and a source UPDATE", () => {
+    const text = real.read(join(SRC, SUBMIT)) as string;
+    const dynamic = text.replace('source: "cli" as const', "source: body.source as never");
+    expect(dynamic).not.toBe(text);
+    const partner = "services/compute-partner.ts";
+    const partnerText = real.read(join(SRC, partner)) as string;
+    const firstParty = partnerText.replace('source: "partner",', 'source: "pipeline",');
+    expect(firstParty).not.toBe(partnerText);
+    const planted = createTree({
+      [SUBMIT]: dynamic,
+      [partner]: firstParty,
+      "services/planted-source-update.ts":
+        "const sql = `UPDATE compute_jobs SET source = 'pipeline'`;",
+    });
+    const findings = sourceFindings(planted);
+    expect(findings).toContain(`${SUBMIT}:submitPersonJob: source must be a string literal`);
+    expect(findings).toContain(
+      `${partner}:createReservation: pipeline source outside dispatchPipelineJob`,
+    );
+    expect(findings).toContain(
+      "services/planted-source-update.ts: SQL updates compute_jobs.source",
+    );
+  }, 60_000);
+
+  const jobs = "services/compute-jobs.ts";
+  const sqlCases = [
+    {
+      name: "an aliased UPDATE",
+      path: "services/planted-aliased-update.ts",
+      code: "const sql = `UPDATE compute_jobs AS j SET source = 'pipeline' WHERE j.id = ?`;",
+      finding: "SQL updates compute_jobs.source",
+    },
+    {
+      name: "an upsert inside a designated INSERT",
+      path: jobs,
+      code: "export const JOB_INSERT_SQL = `INSERT INTO compute_jobs(id, source) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET source = excluded.source`;",
+      finding: "SQL upsert updates compute_jobs.source",
+    },
+    {
+      name: "a stray INSERT assembled from strings",
+      path: jobs,
+      code: "const sql = 'INSERT INTO compute_' + 'jobs(id, source) VALUES (?, ?)';",
+      finding: "SQL inserts into compute_jobs outside the designated statements",
+    },
+  ];
+  for (const { name, path, code, finding } of sqlCases) {
+    test(`the source scan catches ${name}`, () => {
+      expect(sourceFindings(createTree({ [path]: code }))).toEqual([`${path}: ${finding}`]);
+    }, 60_000);
+  }
 });
