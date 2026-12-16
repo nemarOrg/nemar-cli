@@ -144,7 +144,11 @@ const releasePost = (body: object) => ({ method: "POST", body: JSON.stringify(bo
 export const admitComputeRelease = (input: {
   image: string;
   manifest: string;
-  release: string;
+  release?: string;
+  flavor?: "cpu" | "cuda";
+  sif_digest?: string;
+  admitted_by?: "workflow";
+  run_id?: number;
   apply?: boolean;
 }) => request(RELEASE_PATH, releasePost(input), true, ComputeReleaseAdmitResponseSchema);
 
@@ -160,7 +164,9 @@ export const listComputeReleases = () =>
   request(RELEASE_PATH, {}, true, ComputeReleaseListResponseSchema);
 
 type ReleaseChange = { note?: string; apply?: boolean };
-export const promoteComputeRelease = (input: ReleaseChange & { cuda: string; cpu?: string }) =>
+export const promoteComputeRelease = (
+  input: ReleaseChange & { cuda: string; cpu?: string; accept?: boolean },
+) =>
   request(`${RELEASE_PATH}/promote`, releasePost(input), true, ComputeReleasePromoteResponseSchema);
 
 export const changeComputeRelease = (action: "rollback" | "clear", input: ReleaseChange) =>

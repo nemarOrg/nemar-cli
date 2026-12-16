@@ -66,3 +66,15 @@ Keep `COMPUTE_RUNTIME_IMAGE` at the image production runs until the cleanup rele
 ## Receipts
 
 Owner decisions of 2026-12-15 and 2026-11-27, release design revision 2 sections 2(c) and 5, [issue #3217](https://github.com/nemarOrg/nemar-cli/issues/3217) and [the 0.10.77 forward reader](https://github.com/nemarOrg/nemar-cli/pull/3201).
+
+## Amendment 2026-12-16: the provider manifest and promotion checks
+
+NEMAR publishes the version 1 schema and conformance vectors in `shared/contract`.
+The provider prints the manifest from the image and attests the exact one-line print, its SHA-256 and the SIF artifact digest on the OCI image digest.
+The release object keeps that print, the SIF digest and the admission provenance.
+An admin or owner can admit version 1, with the workflow run recorded when supplied.
+Admission verifies the first-party provider and matching release metadata, and remains inert until the policy binds the object.
+
+The CUDA release diff classifies provider changes, owner changes and changes requiring a NEMAR release.
+Promotion refuses unsupported pipelines, inputs and protocol versions, and requires explicit owner acceptance for changes to the supported pipeline, input or checkpoint offer.
+The CPU artifact is recorded alongside CUDA for the same release.

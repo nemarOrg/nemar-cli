@@ -4,8 +4,10 @@ import {
   PIPELINE_RELEASE_LABEL_RE,
 } from "../../../../shared/contract/compute.js";
 import {
+  MANIFEST_V1,
   PIPELINE_RELEASE_PREFIX,
-  releaseDiff,
+  detectManifestFormat,
+  releaseDiffView,
 } from "../../../../shared/contract/pipeline-release.js";
 import { POLICY_NOTE_MAX, getPolicy } from "../../services/compute-policy.js";
 import {
@@ -27,12 +29,35 @@ import type { AdminRouter } from "./shared.js";
 const digest = z.string().regex(COMPUTE_IMAGE_DIGEST_RE);
 const apply = z.boolean().optional();
 const admitBody = z
-  .object({ image: z.string(), manifest: z.string(), release: z.string(), apply })
-  .strict();
+  .object({
+    image: z.string(),
+    manifest: z.string(),
+    release: z.string().optional(),
+    flavor: z.enum(["cpu", "cuda"]).optional(),
+    sif_digest: z.string().optional(),
+    admitted_by: z.literal("workflow").optional(),
+    run_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+    apply,
+  })
+  .strict()
+  .refine(({ admitted_by, run_id }) => (admitted_by === undefined) === (run_id === undefined));
+const requireOwnerForLegacy: typeof requireOwner = async (c, next) => {
+  if (c.get("user").role !== "owner") {
+    const raw = await readJson(c);
+    const manifest = raw && typeof raw === "object" && "manifest" in raw ? raw.manifest : null;
+    if (typeof manifest !== "string" || detectManifestFormat(manifest) !== MANIFEST_V1)
+      return requireOwner(c, next);
+  }
+  await next();
+};
 const changeBody = z
   .object({ note: z.string().min(1).max(POLICY_NOTE_MAX).optional(), apply })
   .strict();
-const promoteBody = changeBody.extend({ cuda: digest, cpu: digest.optional() });
+const promoteBody = changeBody.extend({
+  cuda: digest,
+  cpu: digest.optional(),
+  accept: z.boolean().optional(),
+});
 const listMetadata = z.object({
   release: z.string().regex(PIPELINE_RELEASE_LABEL_RE),
   flavor: z.enum(["cuda", "cpu"]),
@@ -71,12 +96,15 @@ function write<T>(schema: z.ZodType<T>, run: (c: Ctx, input: T) => Promise<objec
 export function registerComputeReleaseRoutes(admin: AdminRouter): void {
   admin.post(
     "/compute/releases",
-    requireOwner,
+    requireOwnerForLegacy,
     write(admitBody, (c, input) =>
       admitRelease(c.env, {
         ref: input.image,
         manifestRaw: input.manifest,
         release: input.release,
+        flavor: input.flavor,
+        sifDigest: input.sif_digest,
+        runId: input.run_id,
         apply: input.apply,
         userId: c.get("user").id,
       }),
@@ -114,7 +142,7 @@ export function registerComputeReleaseRoutes(admin: AdminRouter): void {
       return {
         object: reading.object,
         verification: "verified",
-        diff: releaseDiff(await currentManifest(c.env, current), reading.manifest),
+        diff: releaseDiffView(await currentManifest(c.env, current), reading.manifest),
       };
     }),
   );

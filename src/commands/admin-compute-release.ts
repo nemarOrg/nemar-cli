@@ -1,7 +1,11 @@
 import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
 import { sifFileNameForDigest } from "../../shared/contract/compute-launch.js";
-import { parseManifestV0 } from "../../shared/contract/pipeline-release.js";
+import {
+  FIRST_PARTY_SIF_REPOSITORY,
+  MANIFEST_V0,
+  parseManifest,
+} from "../../shared/contract/pipeline-release.js";
 import { failMessage, failWith, requireSignedIn, say } from "../lib/admin-command.js";
 import {
   admitComputeRelease,
@@ -18,6 +22,7 @@ const DRY_RUN = "Nothing was written; --apply writes it.";
 const RUNNER_PLACEMENT =
   "Place this image on every runner host and confirm the runner doctor shows its signature before a canary or a promote (owner step O7).";
 type Options = { json?: boolean; apply?: boolean; note?: string };
+type AdmitOptions = Options & { image: string; print: string; release?: string; sif?: string };
 type ReleaseObject = Awaited<ReturnType<typeof admitComputeRelease>>["object"];
 type Diff = Awaited<ReturnType<typeof promoteComputeRelease>>["diff"];
 type Change = Awaited<ReturnType<typeof changeComputeRelease>>;
@@ -27,7 +32,7 @@ const terminal = (text: string) => plain(stripVTControlCharacters(text));
 function printObject(object: ReleaseObject, placement = false): void {
   const { release, flavor, image, manifest_text } = object;
   console.log(terminal(`${release} ${flavor} ${image.digest}`));
-  const parsed = parseManifestV0(manifest_text);
+  const parsed = parseManifest(object.manifest_format ?? MANIFEST_V0, manifest_text);
   if (parsed.ok) {
     for (const [name, recipe] of Object.entries(parsed.manifest.recipes)) {
       console.log(terminal(`${name} ${recipe.version} (${recipe.engine})`));
@@ -35,11 +40,18 @@ function printObject(object: ReleaseObject, placement = false): void {
   }
   if (placement) {
     console.log(terminal(`Image file: ${sifFileNameForDigest(image.digest) ?? "unknown"}`));
+    if (object.sif_digest)
+      console.log(terminal(`Signed SIF: ${FIRST_PARTY_SIF_REPOSITORY}@${object.sif_digest}`));
     console.log(RUNNER_PLACEMENT);
   }
 }
 
 function printDiff(diff: Diff): void {
+  if (diff.classification) {
+    for (const { recipe, change, class: kind } of diff.classification)
+      console.log(terminal(`${recipe}: ${change} changed (${kind})`));
+    return;
+  }
   for (const { recipe, fields } of diff.changes) {
     for (const field of fields) console.log(terminal(`${recipe}: ${field} changed`));
   }
@@ -60,8 +72,19 @@ function printRefusalDetails(err: unknown): void {
   const body = err.rawBody as Record<string, unknown> | undefined;
   if (body?.code === "invalid_manifest" && typeof body.field === "string")
     console.error(`Field: ${plain(body.field)}`);
-  if (body?.code === "release_incompatible" && Array.isArray(body.refusals)) {
-    for (const word of body.refusals) if (typeof word === "string") console.error(plain(word));
+  if (body?.code === "release_incompatible" || body?.code === "owner_changes_need_accept") {
+    if (Array.isArray(body.changes)) {
+      for (const change of body.changes) {
+        if (
+          typeof change?.recipe === "string" &&
+          typeof change.change === "string" &&
+          typeof change.class === "string"
+        )
+          console.error(terminal(`${change.recipe}: ${change.change} (${change.class})`));
+      }
+    } else if (Array.isArray(body.refusals)) {
+      for (const word of body.refusals) if (typeof word === "string") console.error(plain(word));
+    }
   }
 }
 
@@ -108,9 +131,13 @@ verb(
   true,
 )
   .requiredOption("--image <ref>", "Digest-only image reference")
-  .requiredOption("--print <file>", "File containing the image's nemar-recipe version print")
-  .requiredOption("--release <label>", "Image release label")
-  .action(async (options: Options & { image: string; print: string; release: string }) => {
+  .requiredOption("--print <file>", "File containing the image's manifest or version print")
+  .option(
+    "--release <label>",
+    "Release label, required for version 0 and checked against version 1",
+  )
+  .option("--sif <digest>", "Signed SIF artifact digest, required for version 1")
+  .action(async (options: AdmitOptions) => {
     if (!requireSignedIn()) return;
     let manifest: string;
     try {
@@ -129,6 +156,7 @@ verb(
           image: options.image,
           manifest,
           release: options.release,
+          sif_digest: options.sif,
           apply: options.apply,
         }),
       (result) => {
@@ -188,14 +216,16 @@ verb(
 )
   .argument("<cuda-digest>", "CUDA image digest")
   .option("--cpu <digest>", "CPU image digest to record")
+  .option("--accept", "Accept the owner-class changes listed by the dry run")
   .option("--note <text>", "Policy version note")
-  .action((cuda: string, options: Options & { cpu?: string }) =>
+  .action((cuda: string, options: Options & { cpu?: string; accept?: boolean }) =>
     releaseAction(
       options,
       () =>
         promoteComputeRelease({
           cuda,
           cpu: options.cpu,
+          accept: options.accept,
           note: options.note,
           apply: options.apply,
         }),

@@ -1346,7 +1346,8 @@
     "test/attestation-note.unit.test.ts": 48,
     "backend/test/miniflare-d1-template.test.ts": 2717,
     "test/hand-written-test-schema.unit.test.ts": 110,
-    "test/pipeline-release-contract.unit.test.ts": 81
+    "test/pipeline-release-contract.unit.test.ts": 81,
+    "test/pipeline-manifest-contract.unit.test.ts": 135
   },
   "version": 1
 }

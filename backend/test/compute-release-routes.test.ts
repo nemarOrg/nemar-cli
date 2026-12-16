@@ -1,12 +1,13 @@
 /** CI TIER: process. Real admin routes over migrated SQLite and Miniflare R2. */
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { ComputePolicySchema, DEFAULT_COMPUTE_POLICY } from "../../shared/contract/compute";
+import vectors from "../../shared/contract/pipeline-manifest-vectors.v1.json";
 import {
   FIRST_PARTY_IMAGE_REPOSITORY,
+  MANIFEST_V1,
   PIPELINE_RELEASE_PREFIX,
   type PipelineReleaseObject,
   PipelineReleaseObjectSchema,
-  parseManifestV0,
   releaseObjectKey,
 } from "../../shared/contract/pipeline-release";
 import {
@@ -33,6 +34,9 @@ const handle = makeComputeApp();
 const a = `sha256:${"a".repeat(64)}`;
 const b = `sha256:${"b".repeat(64)}`;
 const cpuDigest = `sha256:${"c".repeat(64)}`;
+const sif = `sha256:${"d".repeat(64)}`;
+const v1Text = vectors.valid.find(({ name }) => name === "v0.1.12_two_recipes")?.text ?? "";
+const v1Body = { image: `${FIRST_PARTY_IMAGE_REPOSITORY}@${a}`, manifest: v1Text, sif_digest: sif };
 const print = (name: string) =>
   Bun.file(
     new URL(`../../test/fixtures/pipeline-release/${name}.print.txt`, import.meta.url),
@@ -204,6 +208,60 @@ test("admit refuses tagged and non-first-party images and requires an owner for 
   await admit();
 });
 
+test("an admin admits version 1 and show verifies its manifest and SIF digest", async () => {
+  const input = { ...v1Body, admitted_by: "workflow", run_id: 7, apply: true };
+  const admission = await call("", input, "admin");
+  expect(admission.status).toBe(200);
+  expect(admission.body).toMatchObject({
+    object: {
+      release: "0.1.12",
+      flavor: "cuda",
+      manifest_format: MANIFEST_V1,
+      manifest_text: v1Text,
+      sif_digest: sif,
+      admitted: { by: "workflow", run_id: 7 },
+    },
+    created: true,
+  });
+  expect(JSON.parse((await bytes(a)) ?? "null")).toEqual(admission.body.object);
+  const shown = await call(`/${a}`, undefined, "admin");
+  expect(shown.status).toBe(200);
+  expect(shown.body).toMatchObject({ object: admission.body.object, verification: "verified" });
+  expect((await call("", input, "admin")).body).toEqual({ ...admission.body, created: false });
+  refuse(await call("", { ...input, run_id: 8 }, "admin"), 409, "release_exists");
+  expect(versions()).toBe(0);
+});
+
+test("admit checks SIF digests, manifest identity and workflow provenance", async () => {
+  refuse(await call("", { ...v1Body, sif_digest: undefined }), 400, "sif_digest_required");
+  refuse(await call("", { ...v1Body, sif_digest: "not-a-digest" }), 400, "invalid_sif_digest");
+  refuse(await call("", { ...v1Body, release: "0.1.13" }), 400, "release_label_differs");
+  refuse(await call("", { ...v1Body, flavor: "cpu" }), 400, "flavor_differs");
+  refuse(
+    await call("", {
+      ...v1Body,
+      manifest: JSON.stringify({ ...JSON.parse(v1Text), provider: "other" }),
+    }),
+    400,
+    "provider_not_first_party",
+  );
+  refuse(await call("", { ...v1Body, admitted_by: "workflow" }, "admin"), 400, "invalid_body");
+  refuse(await call("", { ...v1Body, run_id: 7 }, "admin"), 400, "invalid_body");
+  const legacy = { ...v1Body, manifest: await print("v0.1.12-cuda"), release: "0.1.12" };
+  refuse(await call("", legacy), 400, "sif_digest_refused");
+  refuse(await call("", { ...legacy, sif_digest: undefined }, "admin"), 403, "owner_only");
+});
+
+test("show refuses a version 1 object whose release label differs from its verified print", async () => {
+  const admission = await call("", { ...v1Body, apply: true });
+  expect(admission.status).toBe(200);
+  await h.records.put(
+    releaseObjectKey(a),
+    JSON.stringify({ ...admission.body.object, release: "0.1.13" }),
+  );
+  expect((await call(`/${a}`)).body.verification).toBe("unreadable");
+});
+
 test("promote refuses an admin at the route and the insert cannot add a policy version", async () => {
   await admit();
   const before = versions();
@@ -240,29 +298,41 @@ test("promote refuses a tampered manifest without writing a policy version", asy
   expect(versions()).toBe(0);
 });
 
-test.each(["missing_recipe", "unknown_recipe"])(
-  "promote lists %s from an otherwise valid manifest without writing",
-  async (word) => {
-    const doc = JSON.parse(await print("v0.1.12-cuda"));
-    for (const entries of [doc.recipes, doc.inputs, doc.checkpoints]) {
-      if (word === "unknown_recipe") entries["nemar-x"] = entries["nemar-ica"];
-      else delete entries["nemar-ica"];
-    }
-    const manifest = JSON.stringify(doc);
-    expect(parseManifestV0(manifest).ok).toBe(true);
-    const admission = await call("", {
-      image: `${FIRST_PARTY_IMAGE_REPOSITORY}@${a}`,
-      manifest,
-      release: "0.1.12",
-      apply: true,
-    });
-    expect(admission.status).toBe(200);
-    const result = await call("/promote", { cuda: a, apply: true });
-    refuse(result, 409, "release_incompatible");
-    expect(result.body.refusals).toEqual([word]);
-    expect(versions()).toBe(0);
-  },
-);
+test("promote refuses a version 1 pipeline the Worker does not support even with acceptance", async () => {
+  const doc = JSON.parse(v1Text);
+  doc.pipelines.push({ ...doc.pipelines[0], id: "nemar-x" });
+  expect((await call("", { ...v1Body, manifest: JSON.stringify(doc), apply: true })).status).toBe(
+    200,
+  );
+  const result = await call("/promote", { cuda: a, apply: true, accept: true });
+  refuse(result, 409, "release_incompatible");
+  expect(result.body.changes).toContainEqual({
+    recipe: "nemar-x",
+    change: "unknown_recipe",
+    class: "release",
+  });
+  expect(versions()).toBe(0);
+});
+
+test("promote requires acceptance for removing a version 1 pipeline and writes when accepted", async () => {
+  const doc = JSON.parse(v1Text);
+  doc.pipelines = doc.pipelines.filter(({ id }: { id: string }) => id !== "nemar-ica");
+  expect((await call("", { ...v1Body, manifest: JSON.stringify(doc), apply: true })).status).toBe(
+    200,
+  );
+  const result = await call("/promote", { cuda: a, apply: true });
+  refuse(result, 409, "owner_changes_need_accept");
+  expect(result.body.changes).toContainEqual({
+    recipe: "nemar-ica",
+    change: "pipeline_removed",
+    class: "owner",
+  });
+  expect(versions()).toBe(0);
+  const accepted = await call("/promote", { cuda: a, accept: true, apply: true });
+  expect(accepted.status).toBe(200);
+  expect(accepted.body.version).toBe(1);
+  expect(versions()).toBe(1);
+});
 
 test.each(["original bytes", "repaired digest field"])(
   "promote refuses an object stored under the wrong digest with %s",
