@@ -32,6 +32,24 @@ import {
   startMiniflare,
 } from "./miniflare-lifecycle";
 
+export function waitForMiniflareProxyReply(
+  wait: typeof Atomics.wait,
+  target: unknown,
+  signal: Int32Array,
+  index: number,
+  expected: number,
+  timeoutMs = 60_000,
+): void {
+  const deadline = Date.now() + timeoutMs;
+  while (Atomics.load(signal, index) === expected) {
+    const remaining = Math.max(0, deadline - Date.now());
+    if (remaining === 0) {
+      throw new Error("Miniflare proxy reply did not arrive within 60 s after an early wakeup");
+    }
+    Reflect.apply(wait, target, [signal, index, expected, remaining]);
+  }
+}
+
 // Miniflare 4.20260424.0 reuses a single completion word for its synchronous proxy requests.
 // A worker preempted between storing completion and notifying can wake the *next* request.
 // Require the current completion word to change before Miniflare reads its reply.
@@ -51,7 +69,7 @@ Atomics.wait = new Proxy(Atomics.wait, {
       // Other Atomics.wait callers may deliberately use a notification without changing their word.
       const stack = new Error().stack ?? "";
       if (/\bat fetch \([^\n]*[\/\\]miniflare[\/\\]dist[\/\\]src[\/\\]index\.js:/.test(stack)) {
-        while (Atomics.load(signal, index) === expected) Reflect.apply(wait, target, args);
+        waitForMiniflareProxyReply(wait, target, signal, index, expected);
       }
     }
     return result;

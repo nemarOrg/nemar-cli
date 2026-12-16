@@ -1346,6 +1346,7 @@ describe("the command line", () => {
   }
 
   test("serve prints the banner, answers /health on the printed port, and binds loopback", async () => {
+    if (process.env.CI) expect(Bun.which("lsof")).not.toBeNull();
     const state = join(fresh("serve"), "state");
     const s = await serve(state, ["--seed-fixture"]);
     try {
@@ -1356,7 +1357,6 @@ describe("the command line", () => {
         const bound = await listeningOn(port);
         if (Bun.which("lsof")) expect(bound.length).toBeGreaterThan(0);
         for (const address of bound) expect(address).toBe("127.0.0.1");
-        expect(await reachable(port)).toBe(true);
       }
       const health = await call(`http://127.0.0.1:${s.port}`, "GET", "/health");
       expect(health.status).toBe(200);

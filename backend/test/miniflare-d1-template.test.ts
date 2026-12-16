@@ -16,6 +16,7 @@ import {
   d1TemplateBuildCount,
   migrationFiles,
   startMiniflareWithD1Template,
+  waitForMiniflareProxyReply,
 } from "./helpers/miniflare-d1";
 import {
   MiniflareKeeper,
@@ -101,6 +102,13 @@ test("two pool starts share one migrated template and derive Miniflare's actual 
   expect(entries).toContain(d1DatabaseFileName("DB"));
   expect(d1TemplateBuildCount()).toBe(1);
   expect(d1TemplateBuildCount() - buildsBeforePools).toBe(buildsBeforePools === 0 ? 1 : 0);
+});
+
+test("a Miniflare proxy reply that never changes the completion word times out", () => {
+  const signal = new Int32Array(new SharedArrayBuffer(4));
+  expect(() => waitForMiniflareProxyReply(Atomics.wait, Atomics, signal, 0, 0, 5)).toThrow(
+    "Miniflare proxy reply did not arrive within 60 s after an early wakeup",
+  );
 });
 
 test("a delayed proxy notification cannot consume the next copied D1 binding reply", async () => {
