@@ -1133,7 +1133,14 @@ describe("what the list carries", () => {
       .map((c) => c.name)
       .filter((c) => !expected.includes(c) && c !== "identifier_screen_report")
       .sort();
-    expect(withheld).toEqual(["identifier_screen_nonce", "prescreen_nonce", "previous_request_id"]);
+    // min_requirements_head is the commit the minimums were judged against: the sweep reads
+    // it to tell a changed head from an unchanged one, so it stays off the admin list.
+    expect(withheld).toEqual([
+      "identifier_screen_nonce",
+      "min_requirements_head",
+      "prescreen_nonce",
+      "previous_request_id",
+    ]);
 
     request();
     const { rows } = await listBody();
@@ -1413,6 +1420,7 @@ describe("GET /admin/publish/:id/review", () => {
       applies: true,
       gate: "enforced",
       outcome: "fail",
+      attestation_upstream: null,
     });
     // The contract's keys and no others, at every level: no row is ever spread onto the wire.
     expect(Object.keys(d).sort()).toEqual(
@@ -1428,6 +1436,7 @@ describe("GET /admin/publish/:id/review", () => {
         "screen_acknowledgment",
         "block_reason",
         "resubmission_note",
+        "attestation_upstream",
         "previous_request_id",
         "previous_denial",
         "started_publishing",

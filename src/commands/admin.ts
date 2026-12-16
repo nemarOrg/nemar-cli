@@ -268,6 +268,7 @@ import {
 } from "../lib/git-annex/clone-push.js";
 import { checkDownloadPrerequisites } from "../lib/git-annex/prereq.js";
 import { getVersionCommit, listDatasetVersions } from "../lib/git-annex/repo-state.js";
+import { writeJson } from "../lib/json-output.js";
 import { registerMovedCommands } from "../lib/moved-commands.js";
 import {
   type RecoverDatasetEntry,
@@ -3177,7 +3178,7 @@ doiCommand
       // --- Review ---
       console.log();
       console.log(chalk.cyan("--- Review ---"));
-      console.log(JSON.stringify(enrichment, null, 2));
+      await writeJson(enrichment, 2);
       console.log();
 
       const confirmResult = await confirm("Commit to repo and refresh DOI?", options, true);
@@ -3855,7 +3856,7 @@ Examples:
       }
 
       if (options.json) {
-        console.log(JSON.stringify(result, null, 2));
+        await writeJson(result, 2);
       } else {
         console.log();
         printUnpublishResult(dryRun ? "[dry-run] " : "", result);
@@ -3982,7 +3983,7 @@ addApplyOption(
       }
 
       if (options.json) {
-        console.log(JSON.stringify(results, null, 2));
+        await writeJson(results, 2);
         return;
       }
 
@@ -4081,7 +4082,7 @@ addApplyOption(
       }
 
       if (options.json) {
-        console.log(JSON.stringify(results, null, 2));
+        await writeJson(results, 2);
         return;
       }
 
@@ -5145,7 +5146,7 @@ Description:
         // JSON first and exclusive: `recover --all --json | jq` must see pure
         // JSON on stdout, nothing else.
         if (options.json) {
-          console.log(JSON.stringify({ dry_run: true, targets }, null, 2));
+          await writeJson({ dry_run: true, targets }, 2);
           return;
         }
         console.log(chalk.cyan(`\n[dry-run] Would recover ${targets.length} dataset(s):\n`));
@@ -5324,12 +5325,9 @@ Description:
       }
 
       if (options.json) {
-        console.log(
-          JSON.stringify(
-            { dispatched: verifiedTargets, skipped: failedTargets, dispatch, cooldown },
-            null,
-            2,
-          ),
+        await writeJson(
+          { dispatched: verifiedTargets, skipped: failedTargets, dispatch, cooldown },
+          2,
         );
       }
 
@@ -5415,7 +5413,7 @@ recoverStatusCommand.action(async (ids: string[]) => {
   }
 
   if (options.json) {
-    console.log(JSON.stringify(results, null, 2));
+    await writeJson(results, 2);
     return;
   }
 
@@ -5748,7 +5746,7 @@ fleetCommand
       });
       spinner.stop();
       if (options.json) {
-        console.log(JSON.stringify(r, null, 2));
+        await writeJson(r, 2);
         return;
       }
       console.log();
@@ -5839,7 +5837,7 @@ fleetCommand
       }
 
       if (options.json) {
-        console.log(JSON.stringify(options.apply ? { ...page, applied } : page, null, 2));
+        await writeJson(options.apply ? { ...page, applied } : page, 2);
       } else {
         console.log(
           `Scanned ${page.scanned}: ${page.present} present, ${page.missing.length} missing, ${page.unknown.length} unknown`,
@@ -5899,7 +5897,7 @@ fleetCommand
         const r = await enforceDataset(datasetId, dryRun, options.force === true);
         spinner.succeed(`${tag}${datasetId} (${r.result.visibility})`);
         if (options.json) {
-          console.log(JSON.stringify(r, null, 2));
+          await writeJson(r, 2);
           return;
         }
         for (const [step, s] of Object.entries(r.result.steps)) {
@@ -5918,7 +5916,7 @@ fleetCommand
         });
         spinner.succeed(`${tag}processed ${r.count} repo(s)`);
         if (options.json) {
-          console.log(JSON.stringify(r, null, 2));
+          await writeJson(r, 2);
           return;
         }
         for (const res of r.results) {
@@ -6136,7 +6134,7 @@ Examples:
         if (id) {
           const r = await reviewRuleset(id, { dryRun, remove });
           if (json) {
-            console.log(JSON.stringify(r, null, 2));
+            await writeJson(r, 2);
             return;
           }
           spinner?.stop();
@@ -6187,7 +6185,7 @@ Examples:
           remove,
         });
         if (json) {
-          console.log(JSON.stringify(r, null, 2));
+          await writeJson(r, 2);
           if (r.results.some((x) => x.error)) process.exitCode = 1;
           return;
         }
@@ -6421,7 +6419,7 @@ fleetCommand
     }
 
     if (options.json) {
-      console.log(JSON.stringify({ tally, raw }, null, 2));
+      await writeJson({ tally, raw }, 2);
       return;
     }
     console.log();
@@ -7376,7 +7374,7 @@ reindexCommand
           const ok = result.enrichment.status !== "failed" && result.sync.status !== "failed";
           if (options.json) {
             spinner.stop();
-            console.log(JSON.stringify(result, null, 2));
+            await writeJson(result, 2);
             if (!ok) process.exit(1);
             return;
           }
@@ -7442,7 +7440,7 @@ reindexCommand
         }
         if (options.json) {
           spinner.stop();
-          console.log(JSON.stringify(response, null, 2));
+          await writeJson(response, 2);
           return;
         }
         spinner.succeed(`${response.total} datasets match filter=${filter} (dry run, no changes)`);
@@ -7513,19 +7511,16 @@ reindexCommand
       const failed = results.length - okCount;
 
       if (options.json) {
-        console.log(
-          JSON.stringify(
-            {
-              filter,
-              total: results.length,
-              results,
-              llm_usage_total: usageTotal,
-              elapsed_ms: elapsedMs,
-              ...(stopped && { error: stopped.error, resume_after: stopped.resumeAfter }),
-            },
-            null,
-            2,
-          ),
+        await writeJson(
+          {
+            filter,
+            total: results.length,
+            results,
+            llm_usage_total: usageTotal,
+            elapsed_ms: elapsedMs,
+            ...(stopped && { error: stopped.error, resume_after: stopped.resumeAfter }),
+          },
+          2,
         );
         if (stopped || failed > 0) process.exit(1);
         return;
@@ -7651,7 +7646,7 @@ const availabilityReportCommand = addApplyOption(
         );
 
         if (options.json) {
-          console.log(JSON.stringify(result, null, 2));
+          await writeJson(result, 2);
           return;
         }
 
@@ -7724,7 +7719,7 @@ const availabilityReportCommand = addApplyOption(
           process.exit(1);
         }
         if (options.json) {
-          console.log(JSON.stringify({ ...totals, remaining }, null, 2));
+          await writeJson({ ...totals, remaining }, 2);
         } else {
           console.log(
             chalk.cyan(
@@ -7744,7 +7739,7 @@ const availabilityReportCommand = addApplyOption(
           spinner.succeed(
             `Cleared ${r.reset} stamped row(s); eligible datasets are candidates again`,
           );
-          if (options.json) console.log(JSON.stringify(r, null, 2));
+          if (options.json) await writeJson(r, 2);
         } catch (err) {
           spinner.fail("Reset failed");
           console.error(chalk.red(errorDetail(err)));
@@ -7802,7 +7797,7 @@ const availabilityReportCommand = addApplyOption(
       }
 
       if (options.json) {
-        console.log(JSON.stringify({ ...totals, batches: batch, remaining }, null, 2));
+        await writeJson({ ...totals, batches: batch, remaining }, 2);
       } else {
         console.log();
         if (remaining === null) {
@@ -7898,7 +7893,7 @@ hedSweepCommand
           spinner.succeed(
             `Cleared ${r.reset} probed HED row(s); eligible datasets are candidates again`,
           );
-          if (options.json) console.log(JSON.stringify(r, null, 2));
+          if (options.json) await writeJson(r, 2);
         } catch (err) {
           spinner.fail("Reset failed");
           console.error(chalk.red(errorDetail(err)));
@@ -7936,7 +7931,7 @@ hedSweepCommand
       );
 
       if (options.json) {
-        console.log(JSON.stringify({ ...totals, batches: batch, remaining }, null, 2));
+        await writeJson({ ...totals, batches: batch, remaining }, 2);
       } else {
         console.log();
         if (remaining === null) {
@@ -7980,7 +7975,7 @@ recordingStatsSweepCommand
           spinner.succeed(
             `Cleared ${r.reset} stamped recording-stats row(s); eligible datasets are candidates again`,
           );
-          if (options.json) console.log(JSON.stringify(r, null, 2));
+          if (options.json) await writeJson(r, 2);
         } catch (err) {
           spinner.fail("Reset failed");
           console.error(chalk.red(errorDetail(err)));
@@ -8018,7 +8013,7 @@ recordingStatsSweepCommand
         );
 
       if (options.json) {
-        console.log(JSON.stringify({ ...totals, batches: batch, remaining }, null, 2));
+        await writeJson({ ...totals, batches: batch, remaining }, 2);
       } else {
         console.log();
         if (remaining === null) {
@@ -8062,7 +8057,7 @@ signalDefaultsSweepCommand
           spinner.succeed(
             `Cleared ${r.reset} stamped signal-defaults row(s); eligible datasets are candidates again`,
           );
-          if (options.json) console.log(JSON.stringify(r, null, 2));
+          if (options.json) await writeJson(r, 2);
         } catch (err) {
           spinner.fail("Reset failed");
           console.error(chalk.red(errorDetail(err)));
@@ -8100,7 +8095,7 @@ signalDefaultsSweepCommand
         );
 
       if (options.json) {
-        console.log(JSON.stringify({ ...totals, batches: batch, remaining }, null, 2));
+        await writeJson({ ...totals, batches: batch, remaining }, 2);
       } else {
         console.log();
         if (remaining === null) {
@@ -8249,7 +8244,7 @@ dataIntegritySweepCommand
           spinner.succeed(
             `Cleared ${r.reset} audited row(s); eligible datasets are candidates again`,
           );
-          if (options.json) console.log(JSON.stringify(r, null, 2));
+          if (options.json) await writeJson(r, 2);
         } catch (err) {
           spinner.fail("Reset failed");
           console.error(chalk.red(errorDetail(err)));
@@ -8315,7 +8310,7 @@ dataIntegritySweepCommand
       const { batches, totals, remaining } = loopResult;
 
       if (options.json) {
-        console.log(JSON.stringify({ ...totals, batches, remaining }, null, 2));
+        await writeJson({ ...totals, batches, remaining }, 2);
       } else {
         console.log();
         if (remaining === null) {
@@ -8375,7 +8370,7 @@ zarrFidelitySweepCommand
     }
 
     if (options.json) {
-      console.log(JSON.stringify(res, null, 2));
+      await writeJson(res, 2);
     } else {
       console.log();
       console.log(
@@ -8522,21 +8517,18 @@ addApplyOption(upstreamBackfillCommand, "Write the results; without it nothing i
       const resumeCursor = done ? null : (cursor ?? null);
 
       if (options.json) {
-        console.log(
-          JSON.stringify(
-            {
-              execute,
-              done,
-              failure,
-              suspect_credential: suspectCredential,
-              ...total,
-              errors,
-              next_cursor: resumeCursor,
-              counts: last?.counts ?? null,
-            },
-            null,
-            2,
-          ),
+        await writeJson(
+          {
+            execute,
+            done,
+            failure,
+            suspect_credential: suspectCredential,
+            ...total,
+            errors,
+            next_cursor: resumeCursor,
+            counts: last?.counts ?? null,
+          },
+          2,
         );
       } else {
         if (failure) console.error(chalk.red(`Stopped: ${failure}`));
@@ -8630,7 +8622,7 @@ anonymitySweepCommand
     }
 
     if (options.json) {
-      console.log(JSON.stringify(res, null, 2));
+      await writeJson(res, 2);
     } else {
       console.log();
       console.log(
@@ -8723,7 +8715,7 @@ datasetDoctorCommand
       const res = await doctorScan({ check: options.check, datasetId });
       spinner.stop();
       if (options.json) {
-        console.log(JSON.stringify(res, null, 2));
+        await writeJson(res, 2);
         return;
       }
       const total = printScanResults(res);
@@ -8772,7 +8764,7 @@ addApplyOption(
           const res = await doctorFix({ check, datasetId, dryRun: true });
           spinner.stop();
           if (options.json) {
-            console.log(JSON.stringify(res, null, 2));
+            await writeJson(res, 2);
             return;
           }
           console.log(`Would fix ${res.would_fix} finding(s) for ${chalk.bold(check)}:`);
@@ -8809,7 +8801,7 @@ addApplyOption(
       }
       if (findings.length === 0) {
         spinner.succeed(`${check}: nothing to fix`);
-        if (options.json) console.log(JSON.stringify({ check, total: 0, results: [] }, null, 2));
+        if (options.json) await writeJson({ check, total: 0, results: [] }, 2);
         return;
       }
       spinner.stop();
@@ -8850,7 +8842,7 @@ addApplyOption(
       spinner.stop();
 
       if (options.json) {
-        console.log(JSON.stringify({ check, total: findings.length, ...totals, results }, null, 2));
+        await writeJson({ check, total: findings.length, ...totals, results }, 2);
       } else {
         const resolvedNote = totals.resolved > 0 ? `, ${totals.resolved} already resolved` : "";
         console.log(
@@ -9009,7 +9001,7 @@ a public one only pays one catalog read on its next request. Exits 1 when the pu
       return;
     }
     if (options.json) {
-      console.log(JSON.stringify(result, null, 2));
+      await writeJson(result, 2);
       return;
     }
     const outcome = result.gate_purge;
@@ -9583,7 +9575,7 @@ adminCommand
         try {
           const status = await getBroadcastStatus(id);
           if (options.json) {
-            console.log(JSON.stringify(status, null, 2));
+            await writeJson(status, 2);
             return;
           }
           spinner?.stop();
@@ -9932,12 +9924,9 @@ addApplyOption(
       if (options.json) {
         // Re-emit with the same totals so the JSON consumer (cron workflow)
         // doesn't have to re-aggregate.
-        console.log(
-          JSON.stringify(
-            filterLabel ? { ...report, versions: rows, totals: recomputeTotals(rows) } : report,
-            null,
-            2,
-          ),
+        await writeJson(
+          filterLabel ? { ...report, versions: rows, totals: recomputeTotals(rows) } : report,
+          2,
         );
         return;
       }
@@ -10161,13 +10150,7 @@ importIssueTriageCommand
       if (options.json) {
         // A scripted caller must still get parseable stdout on the interesting
         // outcome; without this the --json contract holds only on success.
-        console.log(
-          JSON.stringify(
-            err instanceof ApiError ? (err.rawBody ?? { errors }) : { errors },
-            null,
-            2,
-          ),
-        );
+        await writeJson(err instanceof ApiError ? (err.rawBody ?? { errors }) : { errors }, 2);
       } else {
         for (const e of errors) {
           console.error(
@@ -10186,7 +10169,7 @@ importIssueTriageCommand
     if (res.errors.length > 0) process.exitCode = 1;
 
     if (options.json) {
-      console.log(JSON.stringify(res, null, 2));
+      await writeJson(res, 2);
       return;
     }
 
@@ -10385,13 +10368,7 @@ importCoverageCommand
       const details = err instanceof ApiError ? err.details : undefined;
       const errors = isCoverageErrorList(details) ? details.errors : [];
       if (options.json) {
-        console.log(
-          JSON.stringify(
-            err instanceof ApiError ? (err.rawBody ?? { errors }) : { errors },
-            null,
-            2,
-          ),
-        );
+        await writeJson(err instanceof ApiError ? (err.rawBody ?? { errors }) : { errors }, 2);
       } else {
         for (const e of errors) {
           console.error(`${chalk.red("ERROR".padEnd(12))} ${e.stage}: ${e.error}`);
@@ -10412,7 +10389,7 @@ importCoverageCommand
     if (process.exitCode !== 0) markReportedExit();
 
     if (options.json) {
-      console.log(JSON.stringify(res, null, 2));
+      await writeJson(res, 2);
       return;
     }
 
@@ -10595,7 +10572,7 @@ importWeeklyCommand
     if (process.exitCode !== 0) markReportedExit();
 
     if (options.json) {
-      console.log(JSON.stringify(res, null, 2));
+      await writeJson(res, 2);
       return;
     }
 
@@ -10855,7 +10832,7 @@ backfillUsernamesCommand
     }
 
     if (options.json) {
-      console.log(JSON.stringify(res, null, 2));
+      await writeJson(res, 2);
       return;
     }
 
@@ -10978,7 +10955,7 @@ duplicatesCommand
         const res = await clearIdentityConflict(id);
         spinner.stop();
         if (options.json) {
-          console.log(JSON.stringify(res, null, 2));
+          await writeJson(res, 2);
           return;
         }
         console.log(
@@ -11013,7 +10990,7 @@ duplicatesCommand
     }
 
     if (options.json) {
-      console.log(JSON.stringify(report, null, 2));
+      await writeJson(report, 2);
       return;
     }
 
@@ -11332,7 +11309,7 @@ collaborationsCommand.action(
       markReportedExit();
     }
     if (options.json) {
-      console.log(JSON.stringify(res, null, 2));
+      await writeJson(res, 2);
       return;
     }
     printCollaborations(res, nextCollaborationsCommand(username, options, limit, res));
@@ -11458,7 +11435,7 @@ iamCleanupCommand.action(
       try {
         const res = await resolveIamCleanup(id);
         if (options.json) {
-          console.log(JSON.stringify(res, null, 2));
+          await writeJson(res, 2);
           return;
         }
         console.log(chalk.green(`Resolved IAM cleanup record ${res.record.id}.`));
@@ -11477,7 +11454,7 @@ iamCleanupCommand.action(
     try {
       const res = await listIamCleanup({ all });
       if (options.json) {
-        console.log(JSON.stringify(res, null, 2));
+        await writeJson(res, 2);
         return;
       }
       console.log();
@@ -11698,7 +11675,7 @@ addApplyOption(
         return;
       }
 
-      if (options.json) console.log(JSON.stringify(res, null, 2));
+      if (options.json) await writeJson(res, 2);
       else printNeurobagelRun(res);
 
       // Non-zero means the RUN was partial or uncertain, or that something needs a
@@ -11738,7 +11715,7 @@ neurobagelCommand
     }
 
     if (options.json) {
-      console.log(JSON.stringify(s, null, 2));
+      await writeJson(s, 2);
       return;
     }
 
@@ -11845,7 +11822,7 @@ neurobagelCommand
       return;
     }
 
-    if (options.json) console.log(JSON.stringify(res, null, 2));
+    if (options.json) await writeJson(res, 2);
     else {
       console.log();
       printNeurobagelVerification(res);

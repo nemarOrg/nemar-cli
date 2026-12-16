@@ -994,6 +994,7 @@
     "test/import-upstream-moved-guard.test.ts": 15498,
     "test/import-upstream-tag.test.ts": 61,
     "test/install-git-annex-action.test.ts": 578,
+    "test/json-output-sites.unit.test.ts": 80,
     "test/key-registration.test.ts": 5842,
     "test/license-file-fact.unit.test.ts": 494,
     "test/license-lineage-reliability.test.ts": 428,
@@ -1207,6 +1208,7 @@
     "test/scheduled-heartbeat-wiring.unit.test.ts": 363,
     "test/schema-check-contract.unit.test.ts": 5210,
     "test/screen-batch.unit.test.ts": 7,
+    "test/screen-blobless-clone.test.ts": 2500,
     "test/search-column-width.unit.test.ts": 93,
     "test/search-correct-param.test.ts": 674,
     "test/search-min-score.unit.test.ts": 538,
@@ -1335,7 +1337,9 @@
     "test/upload-resume-adopt-uuid.test.ts": 14852,
     "backend/test/network-guard.test.ts": 448,
     "backend/test/compute-stamp-merge-drop-migration.test.ts": 3146,
-    "test/list-annexed-keys.test.ts": 3775
+    "test/list-annexed-keys.test.ts": 3775,
+    "test/attestation-upstream.unit.test.ts": 55,
+    "backend/test/publish-request-attestation-upstream.test.ts": 2544
   },
   "version": 1
 }
