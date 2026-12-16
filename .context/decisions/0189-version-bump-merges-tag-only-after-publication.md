@@ -1,4 +1,4 @@
-# ADR 0188: A Version-bump merge tags only a dataset that has been published, and an early tag is removed by an audited admin route
+# ADR 0189: A Version-bump merge tags only a dataset that has been published, and an early tag is removed by an audited admin route
 
 **Status:** accepted
 **Date:** 2026-12-14
