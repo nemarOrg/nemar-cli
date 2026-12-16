@@ -381,7 +381,10 @@ export async function pipelineGrid(
   filter: GridFilter,
 ): Promise<ComputePipelineGridResponse> {
   const st = gridStatements(env);
-  const recipe = effectiveRecipe(filter.recipe.name, await currentRelease(env)) ?? filter.recipe;
+  const current = await currentRelease(env);
+  const recipe =
+    (current.kind === "refused" ? null : effectiveRecipe(filter.recipe.name, current)) ??
+    filter.recipe;
   const runFilter =
     filter.recipeVersion !== undefined ||
     filter.executor !== undefined ||
@@ -496,7 +499,8 @@ export async function pipelineCoverage(
   const current = await currentRelease(env);
   const recipes = await Promise.all(
     COMPUTE_RECIPES.map(async (compiled) => {
-      const recipe = effectiveRecipe(compiled.name, current) ?? compiled;
+      const recipe =
+        (current.kind === "refused" ? null : effectiveRecipe(compiled.name, current)) ?? compiled;
       const [summary, trend] = await Promise.all([
         recipeSummary(env, recipe),
         env.DB.prepare(TREND_SQL)

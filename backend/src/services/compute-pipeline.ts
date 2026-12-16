@@ -2170,7 +2170,7 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
   const db = env.DB;
   const policy = (await getPolicy(db)).policy;
   const current = await currentRelease(env, policy);
-  const recipe = effectiveRecipe(input.recipe, current);
+  const recipe = current.kind === "refused" ? null : effectiveRecipe(input.recipe, current);
   // A runner job is never priced (`estimateSuMilli` is not called for it).
   const perJob = executor === "runner" || recipe === null ? 0 : recipeEstimateMilli(recipe);
   const config: DryRunConfig = {

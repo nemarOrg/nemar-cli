@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { findRecipe } from "../../shared/compute-recipes";
 import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/compute-launch";
-import { PROGRESS_FORMAT } from "../../shared/contract/compute-progress";
+import { PROGRESS_FORMAT, type Progress } from "../../shared/contract/compute-progress";
 import { inputDigestV2 } from "../../shared/contract/derivatives";
 import {
   FIRST_PARTY_IMAGE_REPOSITORY,
@@ -20,7 +20,7 @@ import {
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
 import { runComputePipelineDispatchCron } from "../src/services/compute-pipeline-dispatch";
-import { pipelineCoverage } from "../src/services/compute-pipeline-grid";
+import { pipelineCoverage, pipelineGrid } from "../src/services/compute-pipeline-grid";
 import { stampForJob } from "../src/services/compute-pipeline-progress";
 import { getPolicy, putPolicy } from "../src/services/compute-policy";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
@@ -37,7 +37,12 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
 import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
-import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
+import {
+  type LifecycleFixture,
+  jobTokenSeenByTapis,
+  reread,
+  startLifecycleFixture,
+} from "./helpers/compute-lifecycle-fixture";
 import {
   floorOutputs,
   fundPipelines,
@@ -45,6 +50,7 @@ import {
   seedEegDataset,
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
+import { makeRoutesApp } from "./helpers/compute-routes-app";
 import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
 import {
   type GithubCompareStandin,
@@ -63,6 +69,12 @@ const floor = findRecipe(FLOOR);
 if (!floor) throw new Error("missing compiled floor recipe");
 const DERIVATIVES_BUCKET = "release-dispatch-derivatives";
 const handle = makeComputeApp();
+const cron = (settings: Bindings) =>
+  runComputePipelineDispatchCron({
+    ...settings,
+    ENVIRONMENT: "production",
+    COMPUTE_PIPELINES_DISPATCH_ENABLED: "1",
+  });
 const seams = globalThis as {
   NEMAR_GITHUB_API_URL?: string;
   NEMAR_ZARR_INDEX_BASE?: string;
@@ -123,8 +135,13 @@ const row = <T>(query: string, ...values: unknown[]) =>
     .bind(...values)
     .first<T>();
 const job = (id: string) =>
-  row<{ image_digest: string; state: string; records_written_at: string | null }>(
-    "SELECT image_digest, state, records_written_at FROM compute_jobs WHERE id = ?1",
+  row<{
+    image_digest: string;
+    state: string;
+    records_written_at: string | null;
+    ended_at: string | null;
+  }>(
+    "SELECT image_digest, state, records_written_at, ended_at FROM compute_jobs WHERE id = ?1",
     id,
   );
 const stamp = (id: number) =>
@@ -181,8 +198,13 @@ async function admit(digest: string, manifest?: string) {
 }
 
 async function pointer(action: "promote" | "rollback" | "clear", digest?: string) {
-  const result = await post(`releases/${action}`, { cuda: digest, apply: true }, env, "owner");
-  expect(result.status).toBe(200);
+  const result = await post(
+    `releases/${action}`,
+    { cuda: digest, apply: true, ...(action === "promote" ? { accept: true } : {}) },
+    env,
+    "owner",
+  );
+  expect(result).toMatchObject({ status: 200 });
 }
 
 async function installPointer(object: PipelineReleaseObject, hash = object.manifest_sha256) {
@@ -379,6 +401,19 @@ test("replay uses the job's historical digest after another release is promoted"
   }
 });
 
+test("replay also matches the configured docker reference after verifying the bound digest", async () => {
+  const configured = { ...env, COMPUTE_RUNTIME_IMAGE: `docker://${imageRef(D2)}` };
+  const dispatched = await dispatch(await dataset(), configured);
+  if (!dispatched.ok) throw new Error(`dispatch refused ${dispatched.code}`);
+  const { jobId } = dispatched;
+  expect(await spec(jobId)).toMatchObject({ image: configured.COMPUTE_RUNTIME_IMAGE });
+  await admit(D2);
+  await pointer("promote", D2);
+  await leaveRecordsUnwritten(jobId);
+  expect(await sweepRunnerLeases(configured)).toMatchObject({ replayed: 1, records_lost: 0 });
+  expect(await spec(jobId)).toMatchObject({ image: configured.COMPUTE_RUNTIME_IMAGE });
+});
+
 test.each(["missing", "tampered"] as const)(
   "a matching configured image cannot rescue replay with a %s bound object",
   async (fault) => {
@@ -422,6 +457,34 @@ test("the unbound digest can rebuild only from the matching configured image", a
   expect(github.log).toHaveLength(before);
 });
 
+test.each([
+  ["unset", undefined],
+  ["invalid", "runtime:tag"],
+] as const)(
+  "a stale unbound runner job waits when the configured image is %s",
+  async (_label, runtime) => {
+    const { jobId } = await run(await dataset());
+    await leaveRecordsUnwritten(jobId);
+    expect(await sweepRunnerLeases({ ...env, COMPUTE_RUNTIME_IMAGE: runtime })).toMatchObject({
+      replayed: 0,
+      records_lost: 0,
+    });
+    expect(await job(jobId)).toMatchObject({
+      state: "created",
+      records_written_at: null,
+      ended_at: null,
+    });
+  },
+);
+
+const passedOnce = { passed: 1, failed: 0, skipped: 0, total: 1 };
+const releaseProgress: Progress = {
+  format: PROGRESS_FORMAT,
+  checkpoint: "ica",
+  counts: { import: passedOnce, preprocess: passedOnce, ica: passedOnce, quality: passedOnce },
+  failures: [],
+};
+
 async function report(jobId: string) {
   const { runnerId } = await registerRunner(env.DB, ids.owner, {
     name: `release_fixture_${++seq}`,
@@ -444,17 +507,11 @@ async function report(jobId: string) {
   const claimed = (await claimRunnerJobs(env, access.runner, 1)).jobs[0];
   if (!claimed) throw new Error("nothing claimed");
   expect(claimed.id).toBe(jobId);
-  const count = { passed: 1, failed: 0, skipped: 0, total: 1 };
   return heartbeatRunnerJob(env, access.runner, {
     job_id: jobId,
     lease_id: claimed.lease_id,
     phase: "started",
-    progress: {
-      format: PROGRESS_FORMAT,
-      checkpoint: "ica",
-      counts: { import: count, preprocess: count, ica: count, quality: count },
-      failures: [],
-    },
+    progress: releaseProgress,
   });
 }
 
@@ -480,6 +537,107 @@ test("progress accepts the extra release checkpoint and refuses it without a poi
       promoted.stampId,
     ),
   ).toEqual({ passed: 1 });
+});
+
+test("reconcile counts the checkpoints of the job's bound release", async () => {
+  const release = await admit(D2, await print("map-changed"));
+  await pointer("promote", D2);
+  const id = await dataset();
+  const completed = await run(id);
+  await pointer("clear");
+  await finish(completed.jobId, id, offered(release));
+  expect(await syncPipelineStamps(env)).toMatchObject({ succeeded: 1, reconciled: 1 });
+  expect(
+    await row(
+      "SELECT outcome, declared FROM compute_pipeline_stamps WHERE id = ?1",
+      completed.stampId,
+    ),
+  ).toEqual({
+    outcome: "reconciled",
+    declared: JSON.stringify(["import", "preprocess", "ica", "quality", "stored"]),
+  });
+  expect(
+    await row(
+      "SELECT reconciled FROM compute_pipeline_progress WHERE stamp_id = ?1 AND checkpoint = 'ica'",
+      completed.stampId,
+    ),
+  ).toEqual({ reconciled: 1 });
+});
+
+test.each(["absent", "tampered"] as const)(
+  "reconcile leaves a run open when its bound release is %s",
+  async (fault) => {
+    const release = await admit(D2, await print("map-changed"));
+    await pointer("promote", D2);
+    const id = await dataset();
+    const completed = await run(id);
+    await finish(completed.jobId, id, offered(release));
+    if (fault === "absent") await fx.harness.records.delete(releaseObjectKey(D2));
+    else await tamper(release);
+    const logs = await logged(async () => {
+      expect(await syncPipelineStamps(env)).toMatchObject({
+        succeeded: 1,
+        reconciled: 0,
+        reconcile_later: 1,
+      });
+    });
+    expect(logs).toContain(
+      `[compute-pipeline-progress] reconcile_later stamp=${completed.stampId} reason=release_${fault}`,
+    );
+    expect(
+      await row(
+        "SELECT reconciled_at, outcome FROM compute_pipeline_stamps WHERE id = ?1",
+        completed.stampId,
+      ),
+    ).toEqual({ reconciled_at: null, outcome: null });
+    await fx.harness.records.put(releaseObjectKey(D2), JSON.stringify(release));
+    expect(await syncPipelineStamps(env)).toMatchObject({ reconciled: 1, reconcile_later: 0 });
+  },
+);
+
+test("a heartbeat drops progress with release_unavailable while renewing its lease", async () => {
+  const release = await admit(D2, await print("map-changed"));
+  await pointer("promote", D2);
+  const { jobId, stampId } = await run(await dataset());
+  await tamper(release);
+  const logs = await logged(async () => expect(await report(jobId)).toMatchObject({ ok: true }));
+  expect(logs).toContain(
+    "[compute-pipeline-progress] heartbeat_progress_dropped reason=release_unavailable",
+  );
+  expect(
+    await row("SELECT 1 FROM compute_pipeline_progress WHERE stamp_id = ?1", stampId),
+  ).toBeNull();
+});
+
+test("the progress callback asks for a retry when the bound release is unavailable", async () => {
+  await fundPipelines(env);
+  const release = await admit(D2, await print("map-changed"));
+  await pointer("promote", D2);
+  const { jobId, stampId } = await run(await dataset(), "tapis");
+  const { tapis_uuid: uuid } = await reread(env, jobId);
+  if (!uuid) throw new Error("the job was not submitted to Tapis");
+  await tamper(release);
+  const callback = makeRoutesApp();
+  const respond = () =>
+    callback(
+      new Request(`http://api.test/compute/jobs/${jobId}/progress`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Compute-Job-Token": jobTokenSeenByTapis(fx, uuid),
+        },
+        body: JSON.stringify(releaseProgress),
+      }),
+      env,
+    );
+  const refused = await respond();
+  expect(refused.status).toBe(503);
+  expect(await refused.json()).toMatchObject({ code: "storage_unavailable" });
+  expect(
+    await row("SELECT 1 FROM compute_pipeline_progress WHERE stamp_id = ?1", stampId),
+  ).toBeNull();
+  await fx.harness.records.put(releaseObjectKey(D2), JSON.stringify(release));
+  expect((await respond()).status).toBe(200);
 });
 
 async function derivatives() {
@@ -586,10 +744,46 @@ test("admission is inert for run readers until a policy binds the digest", async
   const logs = await logged(async () => {
     expect(await stampForJob(env, waiting.jobId)).toEqual({
       ok: false,
-      reason: "no_checkpoint_map",
+      reason: "release_unavailable",
     });
   });
   expect(logs).toContain(`[pipeline-release] release_tampered digest=${CUDA_DIGEST}`);
+});
+
+test("historical bindings tolerate unrelated policy changes and report unreadable rows", async () => {
+  const manifest = JSON.parse(await print("map-changed"));
+  manifest.recipes[FLOOR] = floor.version;
+  manifest.eegprep = floor.engine.slice("eegprep@".length);
+  const release = await admit(CUDA_DIGEST, JSON.stringify(manifest));
+  const { jobId } = await run(await dataset());
+  const { policy } = await getPolicy(env.DB);
+  const append = async (value: unknown) =>
+    row<{ version: number }>(
+      "INSERT INTO compute_policy (policy_json, set_by) VALUES (?1, ?2) RETURNING version",
+      JSON.stringify(value),
+      ids.owner,
+    );
+  await append({
+    ...policy,
+    runners: "a historical shape this Worker cannot read",
+    pipelines: {
+      ...policy.pipelines,
+      release: {
+        provider: "nemar",
+        release: release.release,
+        images: { cuda: { digest: CUDA_DIGEST, manifest_sha256: release.manifest_sha256 } },
+      },
+    },
+  });
+  const bad = await append({ pipelines: { release: { images: { cuda: "unreadable" } } } });
+  if (!bad) throw new Error("policy row was not appended");
+  const logs = await logged(async () => {
+    expect(await stampForJob(env, jobId)).toMatchObject({
+      ok: true,
+      stamp: { checkpoints: offered(release).checkpoints },
+    });
+  });
+  expect(logs).toEqual([`[pipeline-release] policy_version_unreadable version=${bad.version}`]);
 });
 
 const tamper = (release: PipelineReleaseObject) =>
@@ -624,17 +818,6 @@ test("a tampered release refuses direct, named and eligible dispatch without wri
         actor: { kind: "admin", userId: ids.admin },
       }),
     ).toMatchObject({ dispatched: 0, stoppedBy: "release_unavailable" });
-    expect(
-      await runComputePipelineDispatchCron({
-        ...env,
-        ENVIRONMENT: "production",
-        COMPUTE_PIPELINES_DISPATCH_ENABLED: "1",
-      }),
-    ).toMatchObject({
-      synced: null,
-      dispatched: 0,
-      recipes: [{ recipe: FLOOR, stopped_by: "release_unavailable" }],
-    });
     for (const body of [{ dataset: next, executor: "runner" }, { eligible: true }]) {
       expect(await post("pipeline/run", { recipe: FLOOR, ...body })).toMatchObject({
         status: 503,
@@ -651,6 +834,107 @@ test("a tampered release refuses direct, named and eligible dispatch without wri
   });
   expect(logs).toContain(`[pipeline-release] release_tampered digest=${D2}`);
   expect(await snapshot()).toEqual(before);
+});
+
+test.each(["absent", "unreadable"] as const)(
+  "dispatch refuses an %s object under the release pointer",
+  async (fault) => {
+    await admit(D2);
+    await pointer("promote", D2);
+    const id = await dataset();
+    const key = releaseObjectKey(D2);
+    if (fault === "absent") await fx.harness.records.delete(key);
+    else await fx.harness.records.put(key, "{");
+    const before = await snapshot();
+    const logs = await logged(async () => {
+      expect(await dispatch(id)).toMatchObject({ ok: false, code: "release_unavailable" });
+    });
+    const line = `[pipeline-release] release_${fault} digest=${D2}`;
+    expect(logs).toContain(fault === "unreadable" ? `${line} class=InvalidReleaseObject` : line);
+    expect(await snapshot()).toEqual(before);
+  },
+);
+
+test("dispatch logs the error class when the release bucket cannot be read", async () => {
+  await admit(D2);
+  await pointer("promote", D2);
+  const id = await dataset();
+  const logs = await logged(async () => {
+    expect(await dispatch(id, { ...env, COMPUTE_RECORDS: undefined })).toMatchObject({
+      ok: false,
+      code: "release_unavailable",
+    });
+  });
+  expect(logs).toContain(`[pipeline-release] release_unreadable digest=${D2} class=Error`);
+});
+
+test("the daily dispatch syncs ended stamps before a refused release stops dispatch", async () => {
+  const release = await admit(D2);
+  await pointer("promote", D2);
+  const pending = await dataset();
+  const open = await run(pending);
+  await finish(open.jobId, pending, offered(release));
+  await tamper(release);
+  expect(await cron(env)).toMatchObject({
+    synced: { succeeded: 1, reconcile_later: 1 },
+    dispatched: 0,
+    recipes: [{ recipe: FLOOR, stopped_by: "release_unavailable" }],
+  });
+  expect(await stamp(open.stampId)).toMatchObject({ state: "succeeded" });
+});
+
+test("the daily dispatch syncs ended stamps before reading an unreadable policy", async () => {
+  const pending = await dataset();
+  const open = await run(pending);
+  await finish(open.jobId, pending, floor);
+  await sql("INSERT INTO compute_policy (policy_json, set_by) VALUES ('{}', ?1)", ids.owner);
+  expect(await cron(env)).toMatchObject({
+    synced: { succeeded: 1, reconciled: 1 },
+    dispatched: 0,
+    errors: ["policy_unreadable"],
+  });
+  expect(await stamp(open.stampId)).toMatchObject({ state: "succeeded" });
+});
+
+test("eligible dispatch checks compute and Tapis before resolving the release", async () => {
+  await admit(D2);
+  await pointer("promote", D2);
+  await fx.harness.records.delete(releaseObjectKey(D2));
+  const noTapis = { ...env, TAPIS_AUTH_STRATEGY: undefined };
+  const options = { recipe: FLOOR, limit: 1, actor: { kind: "admin", userId: ids.admin } } as const;
+  const logs = await logged(async () => {
+    expect(
+      await dispatchEligible({ ...noTapis, COMPUTE_ENABLED: undefined }, options),
+    ).toMatchObject({ dispatched: 0, stoppedBy: "compute_disabled" });
+    expect(await dispatchEligible(noTapis, options)).toMatchObject({
+      dispatched: 0,
+      stoppedBy: "tapis_unconfigured",
+    });
+  });
+  expect(logs).toEqual([]);
+});
+
+test("eligible dispatch syncs finished stamps on the fallback path", async () => {
+  const pending = await dataset();
+  const open = await run(pending);
+  await finish(open.jobId, pending, floor);
+  expect(
+    await dispatchEligible(env, {
+      recipe: FLOOR,
+      limit: 1,
+      actor: { kind: "admin", userId: ids.admin },
+      room: { daily_left: 0, live_left: 1, tenant_left: 1 },
+    }),
+  ).toMatchObject({ dispatched: 0, stoppedBy: "daily_cap_reached" });
+  expect(await stamp(open.stampId)).toMatchObject({ state: "succeeded" });
+});
+
+test("the pipeline grid shows the promoted release's recipe version", async () => {
+  const release = await admit(D2);
+  await pointer("promote", D2);
+  expect((await pipelineGrid(env, { recipe: floor, limit: 1 })).summary.recipe_version).toBe(
+    offered(release).version,
+  );
 });
 
 test("the eligible queue claims the promoted tuple and image", async () => {

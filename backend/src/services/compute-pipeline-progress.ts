@@ -83,7 +83,7 @@ import {
   readStoreObject,
 } from "./compute-product-location.js";
 import { type PipelineExtensions, pipelineExtensions } from "./data-router.js";
-import { runCheckpointMap } from "./pipeline-release-resolve.js";
+import { resolveRunCheckpointMap } from "./pipeline-release-resolve.js";
 import {
   CURRENT_PUBLIC_DERIVATIVE_SQL,
   CURRENT_QUALITY_DOCUMENTS_SQL,
@@ -119,7 +119,7 @@ export interface ProgressStamp {
 
 export type StampLookup =
   | { ok: true; stamp: ProgressStamp }
-  | { ok: false; reason: "no_stamp" | "no_checkpoint_map" };
+  | { ok: false; reason: "no_stamp" | "no_checkpoint_map" | "release_unavailable" };
 
 /** The DISPATCHED stamp of a job: a hold stamp (failed, `tuple_mismatch`) shares the job and is never it. */
 export const STAMP_FOR_JOB_SQL = `SELECT s.id, s.dataset_id, s.recipe, s.recipe_version, j.image_digest
@@ -140,12 +140,13 @@ export async function stampForJob(
     image_digest: string | null;
   }>();
   if (!row) return { ok: false, reason: "no_stamp" };
-  const checkpoints = await runCheckpointMap(env, {
+  const resolved = await resolveRunCheckpointMap(env, {
     recipe: row.recipe,
     version: row.recipe_version,
     imageDigest: row.image_digest,
   });
-  if (!checkpoints) return { ok: false, reason: "no_checkpoint_map" };
+  if (resolved.kind === "refused") return { ok: false, reason: "release_unavailable" };
+  if (resolved.kind === "none") return { ok: false, reason: "no_checkpoint_map" };
   return {
     ok: true,
     stamp: {
@@ -153,7 +154,7 @@ export async function stampForJob(
       datasetId: row.dataset_id,
       recipe: row.recipe,
       recipeVersion: row.recipe_version,
-      checkpoints,
+      checkpoints: resolved.map,
     },
   };
 }
@@ -537,7 +538,7 @@ export type ReconcileOutcome = (typeof RECONCILE_OUTCOMES)[number];
 export interface ReconcileResult {
   /** Ended runs given an outcome, and `stored` rows resolved, by this call. */
   reconciled: number;
-  /** Runs left for a later call: a bucket that is not bound or did not answer. */
+  /** Runs left for a later call because their release or results could not be read. */
   later: number;
   /** Runs or `stored` rows whose reconciliation threw: left as they were. */
   errored: number;
@@ -875,20 +876,25 @@ async function outcomeOnly(
   return { outcome, won: gateWon(done[0]) };
 }
 
-/** Reconcile one ended run from its recordings table; `later` when the results bucket cannot be read. */
+/** Reconcile one ended run from its recordings table; `later` when its release or results cannot be read. */
 async function reconcileRun(
   env: Bindings,
   stamp: CandidateRow,
 ): Promise<{ outcome: ReconcileOutcome; won: boolean } | "later"> {
   const db = env.DB;
   const recipe = findRecipe(stamp.recipe);
-  if (!recipe) return outcomeOnly(env, stamp, "recipe_unknown");
-  const checkpoints = await runCheckpointMap(env, {
+  const resolved = await resolveRunCheckpointMap(env, {
     recipe: stamp.recipe,
     version: stamp.recipe_version,
     imageDigest: stamp.image_digest,
   });
-  if (!checkpoints) return outcomeOnly(env, stamp, "no_checkpoint_map");
+  if (resolved.kind === "refused") {
+    console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=${resolved.word}`);
+    return "later";
+  }
+  if (!recipe) return outcomeOnly(env, stamp, "recipe_unknown");
+  if (resolved.kind === "none") return outcomeOnly(env, stamp, "no_checkpoint_map");
+  const checkpoints = resolved.map;
   const results = env.COMPUTE_RESULTS;
   if (!results) {
     console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=results_unbound`);

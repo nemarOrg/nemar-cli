@@ -1121,15 +1121,13 @@ const emptySweep = (): RunnerSweepResult => ({
  * A waiting job's specification, rebuilt the way the dispatch built it from the job's own stamp (the tuple the
  * dispatch claimed: dataset, version tag, recipe and the input it reads), the image the job recorded and,
  * for a Zarr input, the commit attestation the source check gives NOW (a call to GitHub and the serving
- * index). The memory grant comes from the job row. The caller accepts the candidate only when its digest matches
+ * index). The memory grant comes from the job row. A candidate is accepted only when its digest matches
  * the one the row holds.
  */
 async function rebuiltSpec(
   env: Bindings,
-  job: Pick<ComputeJobRow, "id" | "memory_mb" | "image_digest">,
-): Promise<
-  { kind: "spec"; spec: ReturnType<typeof recipeJobSpec> } | { kind: "mismatch" | "unreachable" }
-> {
+  job: Pick<ComputeJobRow, "id" | "memory_mb" | "image_digest" | "spec_digest">,
+): Promise<{ kind: "spec"; text: string } | { kind: "mismatch" | "unreachable" }> {
   const stamp = await env.DB.prepare(
     "SELECT dataset_id, version, recipe, input FROM compute_pipeline_stamps WHERE job_id = ?1",
   )
@@ -1140,11 +1138,22 @@ async function rebuiltSpec(
   if (stamp === null || recipe === null) return { kind: "mismatch" };
   const configured = readRuntimeImage(env);
   let image: ImageFacts | null = configured.state === "ok" ? configured : null;
+  let alternate: ImageFacts | null = null;
   if (job.image_digest !== null) {
     const release = await boundObject(env, job.image_digest);
     if (release.kind === "refused") return { kind: "unreachable" };
-    if (release.kind === "bound") image = imageFacts(release.object.image.ref);
-    else if (image?.digest !== job.image_digest) return { kind: "mismatch" };
+    if (release.kind === "bound") {
+      image = imageFacts(release.object.image.ref);
+      if (
+        configured.state === "ok" &&
+        configured.digest === job.image_digest &&
+        configured.ref !== image?.ref
+      ) {
+        alternate = configured;
+      }
+    } else if (image !== null && image.digest !== job.image_digest) {
+      return { kind: "mismatch" };
+    }
   }
   if (image === null) return { kind: "unreachable" };
   let zarrSource: ZarrCommitAttestation | null = null;
@@ -1161,22 +1170,27 @@ async function rebuiltSpec(
       deltaPaths: checked.deltaPaths,
     };
   }
-  try {
-    return {
-      kind: "spec",
-      spec: recipeJobSpec(recipe, {
+  for (const candidate of alternate === null ? [image] : [image, alternate]) {
+    let spec: ReturnType<typeof recipeJobSpec>;
+    try {
+      spec = recipeJobSpec(recipe, {
         datasetId: stamp.dataset_id,
         tag: stamp.version,
         input: stamp.input,
-        image,
+        image: candidate,
         zarrSource,
         memoryMb: job.memory_mb,
         env,
-      }),
-    };
-  } catch {
-    return { kind: "mismatch" };
+      });
+    } catch {
+      continue;
+    }
+    const text = JSON.stringify(spec);
+    if ((await sha256Hex(new TextEncoder().encode(text))) === job.spec_digest) {
+      return { kind: "spec", text };
+    }
   }
+  return { kind: "mismatch" };
 }
 
 /** What a replay came to: the records are written, the rebuilt specification is not the recorded one, or nothing could be decided. */
@@ -1186,9 +1200,7 @@ type ReplayOutcome = "written" | "mismatch" | "unreachable";
 async function replayRecords(env: Bindings, job: ComputeJobRow): Promise<ReplayOutcome> {
   const built = await rebuiltSpec(env, job);
   if (built.kind !== "spec") return built.kind;
-  const text = JSON.stringify(built.spec);
-  if ((await sha256Hex(new TextEncoder().encode(text))) !== job.spec_digest) return "mismatch";
-  return (await writeRecords(env, job, text, false)) ? "written" : "unreachable";
+  return (await writeRecords(env, job, built.text, false)) ? "written" : "unreachable";
 }
 
 /** `work`, or `"timeout"` once `ms` have passed (the work is not cancelled: its answer is ignored). */

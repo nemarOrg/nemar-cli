@@ -228,7 +228,12 @@ export function registerComputeJobCallbackRoutes(router: Router): void {
       );
       return answer(c, COMPUTE_REFUSAL_STATUS.storage_unavailable, "storage_unavailable");
     }
-    if (!lookup.ok) return answer(c, COMPUTE_REFUSAL_STATUS.bad_state, "bad_state");
+    if (!lookup.ok) {
+      if (lookup.reason === "release_unavailable") {
+        return answer(c, COMPUTE_REFUSAL_STATUS.storage_unavailable, "storage_unavailable");
+      }
+      return answer(c, COMPUTE_REFUSAL_STATUS.bad_state, "bad_state");
+    }
     if (progressProblem(parsed.data, lookup.stamp.checkpoints) !== null) {
       return answer(c, 400, "invalid_spec");
     }

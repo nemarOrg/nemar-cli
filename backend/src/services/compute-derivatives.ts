@@ -1779,15 +1779,16 @@ async function keyNewStamps(
         continue;
       }
       const f = decision.fields;
-      const map = await resolveRunCheckpointMap(env, {
+      const resolved = await resolveRunCheckpointMap(env, {
         recipe: f.recipe,
         version: f.recipe_version,
         imageDigest: stamp.image_digest,
       });
-      if (map === "refused") {
+      if (resolved.kind === "refused") {
         counts.later++;
         continue;
       }
+      const map = resolved.kind === "map" ? resolved.map : null;
       let inserted: D1Result;
       try {
         inserted = await db
