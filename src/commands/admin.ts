@@ -3872,7 +3872,7 @@ Examples:
   );
 
 addApplyOption(
-  datasetGroupCommand
+  reworkCommand
     .command("delete-version-tag")
     .description(
       "Remove a tag, release and archive created before first publication. Dry run by default.",
@@ -3892,7 +3892,9 @@ addApplyOption(
 Use this when a Version-bump merge tagged a never-published dataset and its
 publication request reports version_already_released. The command refuses
 datasets with publication evidence or a DOI. DOIs and published versions
-are never touched. Run without a tag to list candidates.`,
+are never touched. Run without a tag to list candidates.
+
+  $ nemar admin rework delete-version-tag nm001234`,
   )
   .action(
     async (

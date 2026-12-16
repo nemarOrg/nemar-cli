@@ -57,7 +57,7 @@ async function invoke(args: string[], body: unknown = PLAN, status = 200) {
         "run",
         CLI,
         "admin",
-        "dataset",
+        "rework",
         "delete-version-tag",
         ...args,
       ],
