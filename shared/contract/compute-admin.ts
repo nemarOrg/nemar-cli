@@ -1731,9 +1731,9 @@ export const ComputeReleaseAdmitResponseSchema = z
   .passthrough();
 export const ComputeReleaseShowResponseSchema = z
   .object({
-    object: releaseObjectView,
-    verification: z.string(),
-    diff: releaseDiffView,
+    object: releaseObjectView.nullable(),
+    verification: z.enum(["verified", "tampered", "unreadable"]),
+    diff: releaseDiffView.optional(),
   })
   .passthrough();
 export const ComputeReleaseListResponseSchema = z

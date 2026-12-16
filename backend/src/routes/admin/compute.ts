@@ -71,6 +71,7 @@ import {
 } from "../../services/compute-ledger";
 import {
   ComputePolicyUnreadable,
+  POLICY_CHANGED_SENTENCE,
   type PolicyIssue,
   fieldPath,
   getPolicy,
@@ -115,7 +116,7 @@ export const SENTENCES: Record<ComputeAdminErrorCode, string> = {
   target_not_in_good_standing: "That account is deleted or not in good standing.",
   target_has_no_pool: "That account has no pool of the word the charge is in.",
   release_pointer_changed: "Move the pipeline release through the release commands.",
-  policy_changed: "The policy changed during this request. Retry with the current policy.",
+  policy_changed: POLICY_CHANGED_SENTENCE,
   partner_reservations_open:
     "This policy turns the partner contract off (freezing the open reservations counted in `open`) or changes what bound jobs are verified against (the jobs counted in `bound`). Send force_partner_off to do it anyway.",
   owner_not_proven:

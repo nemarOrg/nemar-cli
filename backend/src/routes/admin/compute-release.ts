@@ -17,9 +17,9 @@ import {
   pointerHistory,
   pointerOf,
   promoteRelease,
+  readReleaseObject,
   releaseBucket,
   rollbackRelease,
-  verifiedRelease,
 } from "../../services/pipeline-release.js";
 import { type Ctx, fail, readJson, requireOwner } from "./compute.js";
 import type { AdminRouter } from "./shared.js";
@@ -103,12 +103,18 @@ export function registerComputeReleaseRoutes(admin: AdminRouter): void {
     answer(c, async () => {
       const id = digest.safeParse(c.req.param("digest"));
       if (!id.success) throw new ReleaseRefusal("invalid_digest");
-      const { object, manifest } = await verifiedRelease(c.env, id.data);
+      const reading = await readReleaseObject(c.env, id.data, true);
+      if (reading === null) throw new ReleaseRefusal("release_unknown");
+      if (!reading.ok)
+        return {
+          object: reading.object,
+          verification: reading.word === "release_tampered" ? "tampered" : "unreadable",
+        };
       const current = pointerOf((await getPolicy(c.env.DB)).policy);
       return {
-        object,
+        object: reading.object,
         verification: "verified",
-        diff: releaseDiff(await currentManifest(c.env, current), manifest),
+        diff: releaseDiff(await currentManifest(c.env, current), reading.manifest),
       };
     }),
   );

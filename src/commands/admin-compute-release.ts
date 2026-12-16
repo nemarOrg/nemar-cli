@@ -10,6 +10,7 @@ import {
   promoteComputeRelease,
   showComputeRelease,
 } from "../lib/api/compute.js";
+import { ApiError } from "../lib/api/errors.js";
 import { writeJson } from "../lib/json-output.js";
 import { plain } from "../lib/terminal-text.js";
 
@@ -17,8 +18,8 @@ const DRY_RUN = "Nothing was written; --apply writes it.";
 const RUNNER_PLACEMENT =
   "Place this image on every runner host and confirm the runner doctor shows its signature before a canary or a promote (owner step O7).";
 type Options = { json?: boolean; apply?: boolean; note?: string };
-type ReleaseObject = Awaited<ReturnType<typeof showComputeRelease>>["object"];
-type Diff = Awaited<ReturnType<typeof showComputeRelease>>["diff"];
+type ReleaseObject = Awaited<ReturnType<typeof admitComputeRelease>>["object"];
+type Diff = Awaited<ReturnType<typeof promoteComputeRelease>>["diff"];
 type Change = Awaited<ReturnType<typeof changeComputeRelease>>;
 
 const terminal = (text: string) => plain(stripVTControlCharacters(text));
@@ -45,28 +46,41 @@ function printDiff(diff: Diff): void {
   for (const word of diff.refusals) console.log(terminal(word));
 }
 
-function printChange(result: Change): void {
-  if (result.version !== undefined) console.log(`Compute policy version ${result.version} set.`);
-  console.log(
+function printChange(result: Change, out = console.log): void {
+  if (result.version !== undefined) out(`Compute policy version ${result.version} set.`);
+  out(
     result.pointer
       ? terminal(`Release ${result.pointer.release} ${result.pointer.images.cuda.digest}`)
       : "No release pointer.",
   );
 }
 
+function printRefusalDetails(err: unknown): void {
+  if (!(err instanceof ApiError)) return;
+  const body = err.rawBody as Record<string, unknown> | undefined;
+  if (body?.code === "invalid_manifest" && typeof body.field === "string")
+    console.error(`Field: ${plain(body.field)}`);
+  if (body?.code === "release_incompatible" && Array.isArray(body.refusals)) {
+    for (const word of body.refusals) if (typeof word === "string") console.error(plain(word));
+  }
+}
+
 async function releaseAction<T extends object>(
   options: Options,
   request: () => Promise<T>,
-  print: (answer: T) => void,
+  print: (answer: T) => void | Promise<void>,
+  dryRunToStderr = false,
 ) {
   if (!requireSignedIn()) return;
   try {
     const result = await request();
     if (options.json) await writeJson(result, 2);
-    else print(result);
-    if ("dry_run" in result && result.dry_run === true) say(options.json)(DRY_RUN);
+    else await print(result);
+    if ("dry_run" in result && result.dry_run === true)
+      say(options.json || dryRunToStderr)(DRY_RUN);
   } catch (err) {
     failWith(err, null, "Could not complete the release command.", undefined, { json: true });
+    printRefusalDetails(err);
   }
 }
 
@@ -134,8 +148,9 @@ verb("show", "Verify and show one release", "Admin or owner. Writes nothing.")
       options,
       () => showComputeRelease(digest),
       (result) => {
-        printObject(result.object, true);
-        printDiff(result.diff);
+        console.log(`Verification: ${plain(result.verification)}`);
+        if (result.object) printObject(result.object, result.verification === "verified");
+        if (result.diff) printDiff(result.diff);
       },
     ),
   );
@@ -212,12 +227,13 @@ for (const action of ["rollback", "clear"] as const) {
             apply: options.apply,
           }),
         (result) => {
-          printChange(result);
           if (clear && result.policy) {
-            for (const line of JSON.stringify(result.policy, null, 2).split("\n"))
-              console.log(terminal(line));
+            printChange(result, console.error);
+            return writeJson(result.policy, 2);
           }
+          printChange(result);
         },
+        clear,
       ),
     );
 }

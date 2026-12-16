@@ -1,7 +1,7 @@
 import { COMPUTE_RECIPES } from "../../../shared/compute-recipes.js";
 import {
   type ComputePolicy,
-  ComputePolicySchema,
+  ComputePolicyReadSchema,
   PIPELINE_RELEASE_LABEL_RE,
   type PipelineReleasePointer,
 } from "../../../shared/contract/compute.js";
@@ -19,7 +19,12 @@ import {
   releaseObjectKey,
 } from "../../../shared/contract/pipeline-release.js";
 import type { Bindings } from "../types/bindings.js";
-import { type PolicyView, getPolicy, putPolicy } from "./compute-policy.js";
+import {
+  POLICY_CHANGED_SENTENCE,
+  type PolicyView,
+  getPolicy,
+  putPolicy,
+} from "./compute-policy.js";
 import { putOnce } from "./compute-records.js";
 import { imageFacts } from "./compute-runtime-image.js";
 
@@ -42,13 +47,17 @@ export const RELEASE_ERRORS = {
   release_unknown: [404, "No release object exists for that digest."],
   release_unreadable: [409, "The release object cannot be read."],
   release_tampered: [409, "The release object does not match its digest or manifest hash."],
+  current_release_unreadable: [
+    409,
+    "The policy's current release object is missing or altered; run release clear.",
+  ],
   release_flavor: [409, "The release object's flavor does not match its slot."],
   release_mismatch: [409, "The CUDA and CPU images must name the same release."],
   release_incompatible: [409, "The release is incompatible with the compiled recipe offer."],
   release_current: [409, "The policy already names this release."],
   no_previous_release: [409, "There is no previous release pointer to restore."],
   no_release: [409, "The policy has no release pointer to clear."],
-  policy_changed: [409, "The policy changed during this request. Retry with the current policy."],
+  policy_changed: [409, POLICY_CHANGED_SENTENCE],
   release_unavailable: [503, "The release record store is unavailable."],
 } as const;
 
@@ -56,8 +65,9 @@ export class ReleaseRefusal extends Error {
   constructor(
     readonly code: keyof typeof RELEASE_ERRORS,
     readonly details: object = {},
+    message: string = RELEASE_ERRORS[code][1],
   ) {
-    super(RELEASE_ERRORS[code][1]);
+    super(message);
   }
 }
 
@@ -67,7 +77,12 @@ export function releaseBucket(env: Pick<ReleaseEnv, "COMPUTE_RECORDS">): R2Bucke
 }
 
 type Verified = { ok: true; object: PipelineReleaseObject; manifest: ReleaseManifest };
-type Reading = Verified | { ok: false; word: "release_unreadable" | "release_tampered" } | null;
+type Unverified = {
+  ok: false;
+  word: "release_unreadable" | "release_tampered";
+  object: PipelineReleaseObject | null;
+};
+type Reading = Verified | Unverified | null;
 const verified = new Map<string, Verified>();
 
 /** Readers of immutable releases can reuse verified bytes. Owner commands recheck the bucket. */
@@ -84,13 +99,13 @@ export async function readReleaseObject(
   const parsed = PipelineReleaseObjectSchema.safeParse(
     await body.json<unknown>().catch(() => null),
   );
-  if (!parsed.success) return { ok: false, word: "release_unreadable" };
+  if (!parsed.success) return { ok: false, word: "release_unreadable", object: null };
   const object = parsed.data;
   if (
     object.image.digest !== digest ||
     (await manifestSha256(object.manifest_text)) !== object.manifest_sha256
   )
-    return { ok: false, word: "release_tampered" };
+    return { ok: false, word: "release_tampered", object };
   const manifest = parseManifestV0(object.manifest_text);
   if (
     !manifest.ok ||
@@ -98,7 +113,7 @@ export async function readReleaseObject(
     !object.image.ref.replace(/^docker:\/\//, "").startsWith(`${FIRST_PARTY_IMAGE_REPOSITORY}@`) ||
     !object.image.ref.endsWith(`@${digest}`)
   )
-    return { ok: false, word: "release_unreadable" };
+    return { ok: false, word: "release_unreadable", object };
   const result: Verified = { ok: true, object, manifest: manifest.manifest };
   verified.set(digest, result);
   return result;
@@ -144,6 +159,12 @@ export async function admitRelease(
       existing.object.image.ref === object.image.ref &&
       existing.object.release === release
     ) {
+      if (existing.object.admitted.user_id !== userId)
+        throw new ReleaseRefusal(
+          "release_exists",
+          {},
+          "This image digest was admitted by another owner.",
+        );
       object.admitted.at = existing.object.admitted.at;
     }
     const bytes = new TextEncoder().encode(`${JSON.stringify(object, null, 2)}\n`);
@@ -188,7 +209,7 @@ export async function pointerHistory(db: D1Database, limit = historyLimit, befor
   return results.map(({ version, created_at, policy_json }) => {
     const header = { version, created_at };
     try {
-      const parsed = ComputePolicySchema.safeParse(JSON.parse(policy_json));
+      const parsed = ComputePolicyReadSchema.safeParse(JSON.parse(policy_json));
       if (parsed.success) return { ...header, pointer: pointerOf(parsed.data) };
     } catch {
       // Report an unreadable version without echoing its contents.
@@ -197,7 +218,7 @@ export async function pointerHistory(db: D1Database, limit = historyLimit, befor
   });
 }
 
-export async function verifiedRelease(env: ReleaseEnv, digest: string): Promise<Verified> {
+async function verifiedRelease(env: ReleaseEnv, digest: string): Promise<Verified> {
   const result = await readReleaseObject(env, digest, true);
   if (result === null) throw new ReleaseRefusal("release_unknown");
   if (!result.ok) throw new ReleaseRefusal(result.word);
@@ -208,16 +229,35 @@ function entryOf({ image, manifest_sha256 }: PipelineReleaseObject) {
   return { digest: image.digest, manifest_sha256 };
 }
 
-export async function currentManifest(env: ReleaseEnv, pointer: PipelineReleasePointer | null) {
+async function pointerManifest(
+  env: ReleaseEnv,
+  pointer: PipelineReleasePointer | null,
+  current: boolean,
+) {
   if (!pointer) return COMPUTE_RECIPES;
-  const { manifest, object } = await verifiedRelease(env, pointer.images.cuda.digest);
-  if (
-    object.manifest_sha256 !== pointer.images.cuda.manifest_sha256 ||
-    object.release !== pointer.release ||
-    object.flavor !== "cuda"
-  )
-    throw new ReleaseRefusal("release_tampered");
-  return manifest;
+  const { images, release } = pointer;
+  async function verify(flavor: "cpu" | "cuda", entry: PipelineReleasePointer["images"]["cuda"]) {
+    const result = await readReleaseObject(env, entry.digest, true);
+    if (!result?.ok) {
+      const code = result?.word ?? "release_unknown";
+      throw new ReleaseRefusal(current ? "current_release_unreadable" : code);
+    }
+    const { object } = result;
+    if (
+      object.manifest_sha256 !== entry.manifest_sha256 ||
+      object.release !== release ||
+      object.flavor !== flavor
+    )
+      throw new ReleaseRefusal(current ? "current_release_unreadable" : "release_tampered");
+    return result.manifest;
+  }
+  const cuda = await verify("cuda", images.cuda);
+  if (images.cpu) await verify("cpu", images.cpu);
+  return cuda;
+}
+
+export function currentManifest(env: ReleaseEnv, pointer: PipelineReleasePointer | null) {
+  return pointerManifest(env, pointer, true);
 }
 
 type Change = { note?: string; apply?: boolean };
@@ -243,6 +283,8 @@ async function setPointer(
   if (result.code === "not_owner") throw new ReleaseRefusal("owner_only");
   if (result.code === "policy_changed" || result.code === "invalid_note")
     throw new ReleaseRefusal(result.code);
+  if (result.code === "invalid_policy")
+    throw new ReleaseRefusal(result.code, { issues: result.issues });
   throw new ReleaseRefusal("invalid_policy");
 }
 
@@ -252,6 +294,8 @@ export async function promoteRelease(
   input: Change & { cuda: string; cpu?: string },
 ) {
   const current = await getPolicy(env.DB);
+  const previous = pointerOf(current.policy);
+  const baseline = await currentManifest(env, previous);
   const cuda = await verifiedRelease(env, input.cuda);
   const cpu = input.cpu === undefined ? undefined : await verifiedRelease(env, input.cpu);
   if (cuda.object.flavor !== "cuda" || (cpu && cpu.object.flavor !== "cpu"))
@@ -263,9 +307,8 @@ export async function promoteRelease(
     release,
     images: { cuda: entryOf(cuda.object), ...(cpu && { cpu: entryOf(cpu.object) }) },
   };
-  const previous = pointerOf(current.policy);
   if (samePointer(previous, pointer)) throw new ReleaseRefusal("release_current");
-  const diff = releaseDiff(await currentManifest(env, previous), cuda.manifest);
+  const diff = releaseDiff(baseline, cuda.manifest);
   if (diff.refusals.length)
     throw new ReleaseRefusal("release_incompatible", { refusals: diff.refusals });
   const result = await setPointer(env, ownerId, current, pointer, {
@@ -278,8 +321,10 @@ export async function promoteRelease(
 export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: Change) {
   const current = await getPolicy(env.DB);
   const pointer = pointerOf(current.policy);
+  await currentManifest(env, pointer);
   let before = current.version ?? 0;
   let previous: PipelineReleasePointer | null | undefined;
+  let unreadable = false;
   while (before > 0) {
     const history = await pointerHistory(env.DB, historyLimit, before);
     const earlier = history.find(
@@ -289,22 +334,14 @@ export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: C
       previous = earlier.pointer;
       break;
     }
+    unreadable ||= history.some((row) => row.pointer === "unreadable");
     before = history.length === historyLimit ? (history.at(-1)?.version ?? 0) : 0;
   }
-  // The implicit policy before the first write has no pointer.
-  if (previous === undefined && pointer === null) throw new ReleaseRefusal("no_previous_release");
+  // The implicit policy has no pointer, but cannot stand in for unreadable history.
+  if (previous === undefined && (pointer === null || unreadable))
+    throw new ReleaseRefusal("no_previous_release");
   const target = previous ?? null;
-  await currentManifest(env, target);
-  const cpu = target?.images.cpu;
-  if (cpu) {
-    const { object } = await verifiedRelease(env, cpu.digest);
-    if (
-      object.manifest_sha256 !== cpu.manifest_sha256 ||
-      object.release !== target?.release ||
-      object.flavor !== "cpu"
-    )
-      throw new ReleaseRefusal("release_tampered");
-  }
+  await pointerManifest(env, target, false);
   return setPointer(env, ownerId, current, target, input);
 }
 

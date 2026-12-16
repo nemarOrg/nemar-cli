@@ -41,9 +41,17 @@ test("rejects non-JSON at the manifest field", () => {
   expect(parseManifestV0("not JSON")).toEqual({ ok: false, field: "manifest" });
 });
 
+test("accepts an engine of exactly 64 printable ASCII characters", () => {
+  const suffix = "~".repeat(56);
+  const manifest = parsed(JSON.stringify({ ...JSON.parse(cpu), eegprep: suffix }));
+  expect(manifest.recipes["nemar-ica"]?.engine).toBe(`eegprep@${suffix}`);
+});
+
 test.each([
   ["unknown flavor", "flavor", { flavor: "gpu" }],
   ["65-character engine", "eegprep", { eegprep: "1".repeat(57) }],
+  ["ESC in the engine", "eegprep", { eegprep: "\u001b[31m0.6.0" }],
+  ["non-ASCII engine text", "eegprep", { eegprep: "é" }],
   ["empty registry", "recipes", { recipes: {} }],
   [
     "invalid version label",
@@ -94,6 +102,26 @@ test.each([
           { checkpoint: "import", steps: ["load"] },
           { checkpoint: "quality", steps: ["load"] },
         ],
+      },
+    },
+  ],
+  [
+    "empty checkpoint steps",
+    "checkpoints",
+    {
+      checkpoints: {
+        ...JSON.parse(cpu).checkpoints,
+        "nemar-ica": [{ checkpoint: "import", steps: [] }],
+      },
+    },
+  ],
+  [
+    "a repeated step in one checkpoint",
+    "checkpoints",
+    {
+      checkpoints: {
+        ...JSON.parse(cpu).checkpoints,
+        "nemar-ica": [{ checkpoint: "import", steps: ["load", "load"] }],
       },
     },
   ],

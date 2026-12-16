@@ -14,6 +14,7 @@ import {
   type ComputeHarness,
   startComputeHarness,
 } from "../backend/test/helpers/compute-harness";
+import { DEFAULT_COMPUTE_POLICY } from "../shared/contract/compute";
 import {
   FIRST_PARTY_IMAGE_REPOSITORY,
   releaseObjectKey,
@@ -70,6 +71,7 @@ async function run(args: string[], who: ComputeWho = "owner") {
       TEST_API_URL: `http://127.0.0.1:${server.port}`,
       NEMAR_NO_UPDATE_CHECK: "1",
       NO_COLOR: "1",
+      TMPDIR: configDir,
     },
     stdin: "ignore",
     stdout: "pipe",
@@ -135,10 +137,11 @@ test("release CLI previews admission and promotion, then reports committed polic
 
 test("release show prints image placement and strips terminal escapes from bucket text", async () => {
   const path = join(configDir, "terminal.print.txt");
-  writeFileSync(
-    path,
-    JSON.stringify({ ...JSON.parse(await Bun.file(print).text()), eegprep: "\u001b[31mclean" }),
-  );
+  const doc = JSON.parse(await Bun.file(print).text());
+  for (const entries of [doc.recipes, doc.inputs, doc.checkpoints]) {
+    entries["\u001b[31mclean"] = entries["nemar-floor"];
+  }
+  writeFileSync(path, JSON.stringify(doc));
   const admitted = await run([
     "release",
     "admit",
@@ -153,8 +156,58 @@ test("release show prints image placement and strips terminal escapes from bucke
   expect(admitted.exitCode, admitted.stderr).toBe(0);
   const shown = await run(["release", "show", digest], "admin");
   expect(shown.exitCode, shown.stderr).toBe(0);
-  expect(shown.stdout).toContain("eegprep@clean");
+  expect(shown.stdout).toContain("clean 1.0.0-b6");
+  expect(shown.stdout).toContain("Verification: verified");
   expect(shown.stdout).not.toContain("[31m");
   expect(shown.stdout).toContain(`${hex}.sif`);
   expect(shown.stdout).toContain(placement);
 }, 15_000);
+
+test("release CLI prints the invalid manifest field on stderr", async () => {
+  const path = join(configDir, "invalid.print.txt");
+  writeFileSync(
+    path,
+    JSON.stringify({ ...JSON.parse(await Bun.file(print).text()), flavor: "gpu" }),
+  );
+  const result = await run(["release", ...admit, "--print", path, "--apply"]);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain("The image's manifest is invalid.");
+  expect(result.stderr).toContain("Field: flavor");
+});
+
+test("release CLI prints every incompatible release refusal on stderr", async () => {
+  const path = join(configDir, "incompatible.print.txt");
+  const doc = JSON.parse(await Bun.file(print).text());
+  for (const entries of [doc.recipes, doc.inputs, doc.checkpoints]) {
+    entries["nemar-x"] = entries["nemar-ica"];
+    delete entries["nemar-ica"];
+  }
+  writeFileSync(path, JSON.stringify(doc));
+  const created = await run(["release", ...admit, "--print", path, "--apply"]);
+  expect(created.exitCode, created.stderr).toBe(0);
+  const result = await run(["release", "promote", digest, "--apply"]);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain("The release is incompatible with the compiled recipe offer.");
+  expect(result.stderr.split("\n")).toEqual(
+    expect.arrayContaining(["unknown_recipe", "missing_recipe"]),
+  );
+});
+
+test("release clear in text mode saves only policy JSON to stdout", async () => {
+  const created = await run(["release", ...admit, "--apply"]);
+  expect(created.exitCode, created.stderr).toBe(0);
+  const promoted = await run(["release", "promote", digest, "--apply"]);
+  expect(promoted.exitCode, promoted.stderr).toBe(0);
+  const preview = await run(["release", "clear"]);
+  expect(preview.exitCode, preview.stderr).toBe(0);
+  expect(JSON.parse(preview.stdout)).toEqual(DEFAULT_COMPUTE_POLICY);
+  expect(preview.stderr).toContain("No release pointer.");
+  expect(preview.stderr).toContain(dryRun);
+  const path = join(configDir, "policy.json");
+  writeFileSync(path, preview.stdout);
+  const cleared = await run(["release", "clear", "--apply"]);
+  expect(cleared.exitCode, cleared.stderr).toBe(0);
+  const set = await run(["policy", "set", "--file", path]);
+  expect(set.exitCode, set.stderr).toBe(0);
+  expect(set.stdout).toContain("version 3");
+}, 30_000);

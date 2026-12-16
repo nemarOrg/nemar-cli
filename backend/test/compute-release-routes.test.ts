@@ -4,9 +4,18 @@ import { ComputePolicySchema, DEFAULT_COMPUTE_POLICY } from "../../shared/contra
 import {
   FIRST_PARTY_IMAGE_REPOSITORY,
   PIPELINE_RELEASE_PREFIX,
+  type PipelineReleaseObject,
+  PipelineReleaseObjectSchema,
+  parseManifestV0,
   releaseObjectKey,
 } from "../../shared/contract/pipeline-release";
-import { getPolicy } from "../src/services/compute-policy";
+import {
+  POLICY_CURRENT_SQL,
+  POLICY_MAX_CHARS,
+  getPolicy,
+  putPolicy,
+} from "../src/services/compute-policy";
+import { readReleaseObject } from "../src/services/pipeline-release";
 import {
   COMPUTE_KEYS,
   type ComputeWho,
@@ -18,6 +27,7 @@ import {
   type ComputeHarness,
   startComputeHarness,
 } from "./helpers/compute-harness";
+import { interceptingD1 } from "./helpers/d1";
 
 const handle = makeComputeApp();
 const a = `sha256:${"a".repeat(64)}`;
@@ -41,7 +51,13 @@ beforeEach(async () => {
   ids = await seedComputeUsers(h.db);
 }, COMPUTE_RESET_BUDGET_MS);
 
-async function call(path = "", body?: object, who: ComputeWho = "owner", method?: string) {
+async function call(
+  path = "",
+  body?: object,
+  who: ComputeWho = "owner",
+  method?: string,
+  DB = h.env().DB,
+) {
   const response = await handle(
     new Request(
       `http://api.test/admin/compute/${path.startsWith("policy") ? path : `releases${path}`}`,
@@ -54,7 +70,7 @@ async function call(path = "", body?: object, who: ComputeWho = "owner", method?
         body: body === undefined ? undefined : JSON.stringify(body),
       },
     ),
-    h.env({ ENVIRONMENT: "test" }),
+    h.env({ ENVIRONMENT: "test", DB }),
   );
   return { status: response.status, body: await response.json() };
 }
@@ -72,11 +88,26 @@ function current() {
   return getPolicy(h.env().DB);
 }
 
+function insertPolicy(policy: object) {
+  // Model a competing writer or a historical row outside the current write path.
+  h.db
+    .query("INSERT INTO compute_policy (policy_json, set_by) VALUES (?, ?)")
+    .run(JSON.stringify(policy), ids.owner);
+}
+
+function policyAudits() {
+  return h.db.query("SELECT resource_id FROM audit_log WHERE action = 'compute.policy.set'").all();
+}
+
 async function bytes(digest: string) {
   return (await h.records.get(releaseObjectKey(digest)))?.text();
 }
 
-async function admit(digest = a, name = "v0.1.12-cuda", release = "0.1.12") {
+async function admit(
+  digest = a,
+  name = "v0.1.12-cuda",
+  release = "0.1.12",
+): Promise<PipelineReleaseObject> {
   const result = await call("", {
     image: `${FIRST_PARTY_IMAGE_REPOSITORY}@${digest}`,
     manifest: await print(name),
@@ -118,7 +149,24 @@ test("admit is dry by default, retries identical bytes and refuses a different p
   const other = await call("", { ...input, manifest: await print("engine-unseen"), apply: true });
   refuse(other, 409, "release_exists");
   expect(await bytes(a)).toBe(original);
-  refuse(await call("", { ...input, apply: true }, "owner2"), 409, "release_exists");
+  expect(await bytes(a)).toBe(original);
+});
+
+test("an identical retry by another owner explains the admission conflict", async () => {
+  await admit();
+  const original = await bytes(a);
+  const retried = await call(
+    "",
+    {
+      image: `${FIRST_PARTY_IMAGE_REPOSITORY}@${a}`,
+      manifest: await print("v0.1.12-cuda"),
+      release: "0.1.12",
+      apply: true,
+    },
+    "owner2",
+  );
+  refuse(retried, 409, "release_exists");
+  expect(retried.body.error).toContain("admitted by another owner");
   expect(await bytes(a)).toBe(original);
 });
 
@@ -190,6 +238,196 @@ test("promote refuses a tampered manifest without writing a policy version", asy
   );
   refuse(await call("/promote", { cuda: a, apply: true }), 409, "release_tampered");
   expect(versions()).toBe(0);
+});
+
+test.each(["missing_recipe", "unknown_recipe"])(
+  "promote lists %s from an otherwise valid manifest without writing",
+  async (word) => {
+    const doc = JSON.parse(await print("v0.1.12-cuda"));
+    for (const entries of [doc.recipes, doc.inputs, doc.checkpoints]) {
+      if (word === "unknown_recipe") entries["nemar-x"] = entries["nemar-ica"];
+      else delete entries["nemar-ica"];
+    }
+    const manifest = JSON.stringify(doc);
+    expect(parseManifestV0(manifest).ok).toBe(true);
+    const admission = await call("", {
+      image: `${FIRST_PARTY_IMAGE_REPOSITORY}@${a}`,
+      manifest,
+      release: "0.1.12",
+      apply: true,
+    });
+    expect(admission.status).toBe(200);
+    const result = await call("/promote", { cuda: a, apply: true });
+    refuse(result, 409, "release_incompatible");
+    expect(result.body.refusals).toEqual([word]);
+    expect(versions()).toBe(0);
+  },
+);
+
+test.each(["original bytes", "repaired digest field"])(
+  "promote refuses an object stored under the wrong digest with %s",
+  async (variant) => {
+    const object = await admit();
+    const original = await bytes(a);
+    if (original === undefined) throw new Error("admitted object missing");
+    const repairDigest = variant === "repaired digest field";
+    const misplaced = repairDigest
+      ? JSON.stringify({ ...object, image: { ...object.image, digest: b } })
+      : original;
+    await h.records.put(releaseObjectKey(b), misplaced);
+    refuse(
+      await call("/promote", { cuda: b, apply: true }),
+      409,
+      repairDigest ? "release_unreadable" : "release_tampered",
+    );
+    expect(versions()).toBe(0);
+  },
+);
+
+test.each([
+  ["non-JSON bytes", () => "not JSON"],
+  ["a schema-failing object", (o) => JSON.stringify({ ...o, provider: "other" })],
+  ["a flavor mismatch", (o) => JSON.stringify({ ...o, flavor: "cpu" })],
+  [
+    "a non-first-party ref",
+    (o) => JSON.stringify({ ...o, image: { ...o.image, ref: `ghcr.io/other/image@${a}` } }),
+  ],
+  [
+    "a ref without a digest",
+    (o) =>
+      JSON.stringify({
+        ...o,
+        image: { ...o.image, ref: `${FIRST_PARTY_IMAGE_REPOSITORY}:0.1.12` },
+      }),
+  ],
+] satisfies [string, (object: PipelineReleaseObject) => string][])(
+  "promote refuses an unreadable object with %s",
+  async (name, corrupt) => {
+    const object = await admit();
+    const contents = corrupt(object);
+    if (name === "a ref without a digest") {
+      expect(PipelineReleaseObjectSchema.safeParse(JSON.parse(contents)).success).toBe(false);
+    }
+    await h.records.put(releaseObjectKey(a), contents);
+    refuse(await call("/promote", { cuda: a, apply: true }), 409, "release_unreadable");
+    expect(versions()).toBe(0);
+  },
+);
+
+test("show returns an existing tampered object and its verification word", async () => {
+  const object = { ...(await admit()), manifest_sha256: "0".repeat(64) };
+  await h.records.put(releaseObjectKey(a), JSON.stringify(object));
+  const result = await call(`/${a}`, undefined, "admin");
+  expect(result.status).toBe(200);
+  expect(result.body).toEqual({ object, verification: "tampered" });
+});
+
+test("show returns unreadable for an object without JSON bytes", async () => {
+  await h.records.put(releaseObjectKey(a), "not JSON");
+  const result = await call(`/${a}`, undefined, "admin");
+  expect(result.status).toBe(200);
+  expect(result.body).toEqual({ object: null, verification: "unreadable" });
+});
+
+test.each(["absent", "refused"])("an %s object is read again without fresh", async (state) => {
+  const digest = `sha256:${(state === "absent" ? "d" : "e").repeat(64)}`;
+  const env = h.env();
+  if (state === "refused") await h.records.put(releaseObjectKey(digest), "not JSON");
+  expect(await readReleaseObject(env, digest)).toEqual(
+    state === "absent" ? null : { ok: false, word: "release_unreadable", object: null },
+  );
+  const object = await admit();
+  // Write straight to R2 so no service call can evict the earlier read.
+  const fixed = { ...object, image: { ref: `${FIRST_PARTY_IMAGE_REPOSITORY}@${digest}`, digest } };
+  await h.records.put(releaseObjectKey(digest), JSON.stringify(fixed));
+  expect(await readReleaseObject(env, digest)).toMatchObject({ ok: true, object: fixed });
+});
+
+test("promote, rollback and show identify a missing current release object", async () => {
+  await admit();
+  await promote();
+  await admit(b, "engine-unseen", "9.9.9-test");
+  await h.records.delete(releaseObjectKey(a));
+
+  const results = [
+    await call("/promote", { cuda: b, apply: true }),
+    await call("/rollback", { apply: true }),
+    await call(`/${b}`, undefined, "admin"),
+  ];
+  for (const result of results) {
+    refuse(result, 409, "current_release_unreadable");
+    expect(result.body.error).toBe(
+      "The policy's current release object is missing or altered; run release clear.",
+    );
+  }
+  expect(versions()).toBe(1);
+});
+
+test("putPolicy refuses an expected version superseded out of band", async () => {
+  insertPolicy(DEFAULT_COMPUTE_POLICY);
+  const n = await current();
+  insertPolicy(DEFAULT_COMPUTE_POLICY);
+  expect((await current()).version).toBe(2);
+  const result = await putPolicy(h.env().DB, ids.owner, n.policy, null, undefined, {
+    expectedVersion: n.version,
+  });
+  expect(result).toEqual({ ok: false, code: "policy_changed" });
+  expect(versions()).toBe(2);
+  expect(policyAudits()).toEqual([]);
+});
+
+test("promote refuses a policy version superseded after its read", async () => {
+  await admit();
+  insertPolicy(DEFAULT_COMPUTE_POLICY);
+  let reads = 0;
+  const db = interceptingD1(h.env().DB, (sql) => {
+    if (sql === POLICY_CURRENT_SQL && ++reads === 2) insertPolicy(DEFAULT_COMPUTE_POLICY);
+  });
+  const result = await call("/promote", { cuda: a, apply: true }, "owner", undefined, db);
+  refuse(result, 409, "policy_changed");
+  expect(result.body.error).toBe(
+    "The policy changed during this request. Retry with the current policy.",
+  );
+  expect(versions()).toBe(2);
+  expect(policyAudits()).toEqual([]);
+});
+
+test("the policy INSERT compare-and-swap refuses a write overtaken before its batch", async () => {
+  insertPolicy(DEFAULT_COMPUTE_POLICY);
+  const n = await current();
+  const db = interceptingD1(
+    h.env().DB,
+    () => {},
+    (statements) => {
+      expect(statements[0]?.binds[3]).toBe(n.version);
+      insertPolicy(DEFAULT_COMPUTE_POLICY);
+    },
+  );
+  const result = await call("policy", { policy: n.policy }, "owner", "PUT", db);
+  refuse(result, 409, "policy_changed");
+  expect(result.body.error).toBe(
+    "The policy changed during this request. Retry with the current policy.",
+  );
+  expect(versions()).toBe(2);
+  expect(policyAudits()).toEqual([]);
+});
+
+test("promote returns the policy issues when the pointer exceeds the policy size cap", async () => {
+  await admit();
+  const policy = structuredClone(DEFAULT_COMPUTE_POLICY);
+  for (let i = 0; ; i++) {
+    const client = `release-test-${i}`;
+    policy.clients[client] = { maxOpenReservations: 1, maxReservedMilliPerDay: 1 };
+    if (JSON.stringify(policy).length <= POLICY_MAX_CHARS) continue;
+    delete policy.clients[client];
+    break;
+  }
+  insertPolicy(ComputePolicySchema.parse(policy));
+  const result = await call("/promote", { cuda: a, apply: true });
+  refuse(result, 400, "invalid_policy");
+  expect(result.body.issues).toEqual([{ path: "policy", code: "too_large" }]);
+  expect(versions()).toBe(1);
+  expect(policyAudits()).toEqual([]);
 });
 
 test("promote previews the diff and writes only the pointer with one audit event", async () => {
@@ -268,6 +506,76 @@ test.each([false, true])(
     expect((await current()).policy).toEqual(DEFAULT_COMPUTE_POLICY);
   },
 );
+
+test("history and rollback read an older release with reserved policy keys", async () => {
+  const object = await admit();
+  const earlier = {
+    provider: "nemar",
+    release: object.release,
+    images: { cuda: { digest: a, manifest_sha256: object.manifest_sha256 } },
+  };
+  insertPolicy({
+    ...DEFAULT_COMPUTE_POLICY,
+    pipelines: {
+      ...DEFAULT_COMPUTE_POLICY.pipelines,
+      release: earlier,
+      canary: {},
+      revoked: [],
+    },
+  });
+  await admit(b, "engine-unseen", "9.9.9-test");
+  const latest = await promote(b);
+  const listing = await call();
+  expect(listing.body.history).toMatchObject([
+    { version: 2, pointer: latest },
+    { version: 1, pointer: earlier },
+  ]);
+  const rollback = await call("/rollback", { apply: true });
+  expect(rollback.status).toBe(200);
+  expect(rollback.body).toMatchObject({ pointer: earlier, version: 3 });
+});
+
+test("rollback refuses when all older differing policy rows are unreadable", async () => {
+  insertPolicy({ ...DEFAULT_COMPUTE_POLICY, pipelines: { release: "invalid" } });
+  const object = await admit();
+  const pointer = {
+    provider: "nemar",
+    release: object.release,
+    images: {
+      cuda: { digest: a, manifest_sha256: object.manifest_sha256 },
+    },
+  };
+  for (let i = 0; i < 2; i++) {
+    insertPolicy({
+      ...DEFAULT_COMPUTE_POLICY,
+      pipelines: {
+        ...DEFAULT_COMPUTE_POLICY.pipelines,
+        release: pointer,
+      },
+    });
+  }
+  expect((await call()).body.history).toMatchObject([
+    { pointer },
+    { pointer },
+    { pointer: "unreadable" },
+  ]);
+  refuse(await call("/rollback", { apply: true }), 409, "no_previous_release");
+  expect(versions()).toBe(3);
+  expect(policyAudits()).toEqual([]);
+});
+
+test("rollback re-verifies the previous release and refuses tampered bytes", async () => {
+  const object = await admit();
+  await promote();
+  await admit(b, "engine-unseen", "9.9.9-test");
+  await promote(b);
+  await h.records.put(
+    releaseObjectKey(a),
+    JSON.stringify({ ...object, manifest_sha256: "0".repeat(64) }),
+  );
+  refuse(await call("/rollback", { apply: true }), 409, "release_tampered");
+  expect(versions()).toBe(2);
+});
 
 test("clear previews a policy an older Worker can read and removes the pointer on apply", async () => {
   await admit();

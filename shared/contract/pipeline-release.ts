@@ -38,7 +38,7 @@ const checkpoints = z
         checkpoint: z.custom<DeclarableCheckpoint>((value) =>
           STANDARD_CHECKPOINTS.some((name) => name !== "stored" && name === value),
         ),
-        steps: z.array(z.string().min(1).max(64)),
+        steps: z.array(z.string().min(1).max(64)).min(1),
       })
       .strict(),
   )
@@ -81,6 +81,7 @@ export function parseManifestV0(
   if (!kind.success) return invalid("flavor");
   if (typeof raw.eegprep !== "string" || `eegprep@${raw.eegprep}`.length > 64)
     return invalid("eegprep");
+  if (/[^ -~]/.test(raw.eegprep)) return invalid("eegprep");
   const versions = jsonObject(raw.recipes);
   const names = Object.keys(versions ?? {});
   if (!versions || !names.length) return invalid("recipes");
@@ -101,10 +102,12 @@ export function parseManifestV0(
     const seen = new Set<string>();
     for (const entry of list.data) {
       const order = STANDARD_CHECKPOINTS.indexOf(entry.checkpoint);
-      if (order <= previous || entry.steps.some((step) => seen.has(step)))
-        return invalid("checkpoints");
+      if (order <= previous) return invalid("checkpoints");
       previous = order;
-      for (const step of entry.steps) seen.add(step);
+      for (const step of entry.steps) {
+        if (seen.has(step)) return invalid("checkpoints");
+        seen.add(step);
+      }
     }
     recipes[name] = {
       version: version.data,

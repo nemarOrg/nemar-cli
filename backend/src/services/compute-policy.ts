@@ -37,6 +37,9 @@ export const POLICY_MAX_CHARS = 65536;
 /** The longest note. */
 export const POLICY_NOTE_MAX = 500;
 
+export const POLICY_CHANGED_SENTENCE =
+  "The policy changed during this request. Retry with the current policy.";
+
 /** A stored policy row that the strict schema cannot parse: the read path fails closed (HTTP 503). */
 export class ComputePolicyUnreadable extends Error {
   constructor(readonly version: number) {

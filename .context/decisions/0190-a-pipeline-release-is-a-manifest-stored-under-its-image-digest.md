@@ -22,8 +22,9 @@ The owner promotes a release by appending one audited `compute_policy` version w
 It binds the CUDA digest and manifest hash and optionally records a CPU digest and hash for the same release.
 Every recipe dispatches the CUDA image, as the owner decided on 2026-11-27.
 With no pointer, dispatch uses the compiled registry and `COMPUTE_RUNTIME_IMAGE`.
-With a pointer, a missing, unreadable or mismatching object refuses dispatch.
+Starting with P1b in the same release, a missing, unreadable or mismatching object for the pointer refuses dispatch.
 Production promotion is the owner's command and the policy insert checks the owner itself.
+Every policy write is a compare-and-swap on the newest version.
 `policy set` can carry the existing pointer but cannot move it.
 
 A run's release comes from its job's `compute_jobs.image_digest`.
