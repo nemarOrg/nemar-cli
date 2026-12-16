@@ -46,9 +46,9 @@ A person still reviews a short recording with no annex key, including an upstrea
 An old partial list, a list with a null key, and any unequal count or digest also leave the mirror held.
 
 The publication and re-pull screen runs from nemar-cli `main`.
-Deploy the 0.10.76 Worker before any run emits `fif_short_keys`.
+Deploy the 0.10.77 Worker before any run emits `fif_short_keys`.
 Between the merge to `main` and Worker deployment, the old parser rejects the entire report as an unknown scan key, and a mirror can spend its automatic re-screen on that rejection.
-A Worker rollback past 0.10.76 must immediately revert the `fifShortKeys: true` line in `scripts/identifier-screen-ci-lib.ts` on `main`.
+A Worker rollback past 0.10.77 must immediately revert the `fifShortKeys: true` line in `scripts/identifier-screen-ci-lib.ts` on `main`.
 Until that line is reverted, the old Worker refuses identifier screen reports for publication requests, mirror imports, and re-pulls.
 
 ## Alternatives considered

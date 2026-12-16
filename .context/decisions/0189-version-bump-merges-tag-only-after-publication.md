@@ -53,8 +53,8 @@ Once the Worker answers, rerun the failed `run-pr-merge` job in `nemarDatasets/.
 `gh run rerun <run-id> -R nemarDatasets/.github --failed`.
 
 Review and approve the central workflow PR during the release epic.
-Merge it in the same 0.10.76 release sitting, after the production Worker deploy and npm release
-and after confirming `/health` reports 0.10.76 and the unauthenticated gate answers 401.
+Merge it in the same 0.10.77 release sitting, after the production Worker deploy and npm release
+and after confirming `/health` reports 0.10.77 and the unauthenticated gate answers 401.
 An earlier workflow merge would receive 404 and block all merge-driven tags.
 Reverting the central workflow PR restores the prior tagging behavior.
 
