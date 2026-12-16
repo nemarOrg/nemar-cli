@@ -6,6 +6,7 @@
  * intentional changes are import paths.
  */
 
+import { gitBlobShaOfBytes } from "../../../../shared/neurobagel/git-blob";
 import { withBidsignoreEntry } from "../../../../shared/standard-edits/bidsignore";
 import { readResponseJson } from "../../lib/response-json";
 import { HttpError } from "../retry";
@@ -72,9 +73,9 @@ export async function createOrUpdateFile(
   branch = "main",
 ): Promise<void> {
   const branchQuery = `?ref=${encodeURIComponent(branch)}`;
-  const encoded = btoa(
-    Array.from(new TextEncoder().encode(content), (b) => String.fromCharCode(b)).join(""),
-  );
+  const bytes = new TextEncoder().encode(content);
+  const blobSha = await gitBlobShaOfBytes(bytes);
+  const encoded = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
 
   // Retry on a stale-SHA conflict: a concurrent writer (e.g. another enrichment
   // run, #755) can advance the blob between our GET-sha and PUT. Refetch the
@@ -103,6 +104,7 @@ export async function createOrUpdateFile(
 
     if (getResponse.ok) {
       const existing = await readResponseJson<{ sha: string }>(getResponse);
+      if (existing.sha === blobSha) return;
       sha = existing.sha;
     } else if (getResponse.status !== 404) {
       const body = await getResponse.text().catch(() => "");
@@ -759,8 +761,7 @@ function isFastForwardConflict422(bodyText: string): boolean {
  * 422s (bad branch, signed-commit policy, missing ref) are surfaced
  * immediately — they will never succeed on retry.
  *
- * @returns SHA of the new commit. For an empty `files` array, returns the
- *   current branch head SHA without making any write calls.
+ * @returns SHA of the new commit, or the existing head if the tree is unchanged.
  */
 export async function commitFilesAsTree(
   repo: string,
@@ -769,6 +770,18 @@ export async function commitFilesAsTree(
   message: string,
   pat: string,
 ): Promise<string> {
+  const { sha } = await commitFilesAsTreeWithOutcome(repo, branch, files, message, pat);
+  return sha;
+}
+
+/** The outcome lets callers distinguish a push from an already-current head. */
+export async function commitFilesAsTreeWithOutcome(
+  repo: string,
+  branch: string,
+  files: TreeFile[],
+  message: string,
+  pat: string,
+): Promise<{ sha: string; committed: boolean }> {
   const authHeaders = {
     Authorization: `Bearer ${pat}`,
     Accept: "application/vnd.github.v3+json",
@@ -777,7 +790,7 @@ export async function commitFilesAsTree(
   const jsonHeaders = { ...authHeaders, "Content-Type": "application/json" };
 
   if (files.length === 0) {
-    return getMainBranchSha(repo, branch, pat);
+    return { sha: await getMainBranchSha(repo, branch, pat), committed: false };
   }
 
   validateTreeFiles(files);
@@ -829,6 +842,7 @@ export async function commitFilesAsTree(
       );
     }
     const { sha: newTreeSha } = (await treeResp.json()) as { sha: string };
+    if (newTreeSha === baseTreeSha) return { sha: baseCommitSha, committed: false };
 
     const isoDate = new Date().toISOString();
     const commitResp = await githubFetchWithRetry(
@@ -863,7 +877,7 @@ export async function commitFilesAsTree(
         body: JSON.stringify({ sha: newCommitSha }),
       },
     );
-    if (refResp.ok) return newCommitSha;
+    if (refResp.ok) return { sha: newCommitSha, committed: true };
 
     const body = await refResp.text().catch(() => "");
     // 422 with a non-fast-forward message means the branch advanced; refetch

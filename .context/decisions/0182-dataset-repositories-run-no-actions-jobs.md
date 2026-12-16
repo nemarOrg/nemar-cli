@@ -71,6 +71,13 @@ No code reads `bids-validation` as a check name any more; this replaces the sent
 Their classic branch protection, which requires `bids-validation` that nothing posts, is removed by the owner after the release, one repository at a time: revalidate `main`, apply the published ruleset with `nemar admin fleet enforce <id> --apply --force` once `Run BIDS Validation` is green, confirm the ruleset is active, and only then delete the classic protection, so `main` is never unprotected.
 A repository whose check stays red keeps its classic protection until the owner decides.
 
+## Amendment 2026-12-16 (#3228): dataset commit messages
+
+NEMAR's commits to dataset repositories never carry a CI skip marker.
+Writers compare content before committing, and the enrichment webhook listens only for changes to its inputs, the root README and `dataset_description.json`.
+Enrichment writes `.nemar/metadata.json` and any needed `.bidsignore` entries or generated `participants.tsv`, so its own push cannot dispatch it again.
+BIDS and version checks report on the new commit through the Checks API, and release creation requires a merged pull request or an explicit publication path.
+
 ## Rollout and rollback
 
 1. Merge the Worker and central workflow changes, then ship the release with the switch off.

@@ -527,8 +527,8 @@ export function registerFleetRoutes(admin: AdminRouter): void {
   /**
    * POST /admin/datasets/:id/revalidate - Re-run central BIDS validation on the
    * dataset's `main` HEAD so a fresh `Run BIDS Validation` check-run lands there
-   * (the enforce green-gate only reads HEAD; a `[skip ci]` metadata commit leaves
-   * it uncovered). Unifies the two cases the manual #713 rollout handled by hand:
+   * (the enforce green-gate only reads HEAD). Unifies the two cases the manual
+   * #713 rollout handled by hand:
    *   - inline workflow still present -> `syncWorkflowTemplates` commits the shim,
    *     and that push auto-triggers validation;
    *   - shim already deployed -> `triggerBidsValidation` dispatches it directly.
