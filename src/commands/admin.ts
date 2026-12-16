@@ -4898,7 +4898,11 @@ importCommand
                 ? {
                     status: r.status,
                     scrub_unchecked:
-                      r.scrub_unchecked == null ? null : JSON.stringify(r.scrub_unchecked),
+                      r.scrub_unchecked == null
+                        ? null
+                        : typeof r.scrub_unchecked === "string"
+                          ? r.scrub_unchecked
+                          : JSON.stringify(r.scrub_unchecked),
                     scrub_unchecked_total: r.scrub_unchecked_total ?? null,
                     scrub_unchecked_keys: r.scrub_unchecked_keys ?? null,
                     scrub_unchecked_digest: r.scrub_unchecked_digest ?? null,
