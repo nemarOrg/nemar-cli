@@ -1,5 +1,6 @@
 import { COMPUTE_RECIPES } from "../../../shared/compute-recipes.js";
 import {
+  COMPUTE_IMAGE_DIGEST_RE,
   type ComputePolicy,
   ComputePolicyReadSchema,
   PIPELINE_RELEASE_LABEL_RE,
@@ -8,14 +9,16 @@ import {
 import {
   FIRST_PARTY_IMAGE_REPOSITORY,
   MANIFEST_V0,
+  MANIFEST_V1,
   PIPELINE_RELEASE_FORMAT,
   type PipelineReleaseObject,
   PipelineReleaseObjectSchema,
   type ReleaseManifest,
+  detectManifestFormat,
   manifestSha256,
   manifestText,
-  parseManifestV0,
-  releaseDiff,
+  parseManifest,
+  releaseDiffView,
   releaseObjectKey,
 } from "../../../shared/contract/pipeline-release.js";
 import type { Bindings } from "../types/bindings.js";
@@ -37,6 +40,12 @@ export const RELEASE_ERRORS = {
   invalid_image: [400, "Use a digest-only image reference."],
   image_not_first_party: [400, "Use a nemarorg/nemar-python image from GitHub Container Registry."],
   invalid_manifest: [400, "The image's manifest is invalid."],
+  sif_digest_required: [400, "A version 1 manifest requires a SIF digest."],
+  sif_digest_refused: [400, "A version 0 print cannot name a SIF digest."],
+  invalid_sif_digest: [400, "Use a SIF digest of the form sha256:<64 lowercase hex digits>."],
+  release_label_differs: [400, "The release label differs from the image's manifest."],
+  flavor_differs: [400, "The image flavor differs from the image's manifest."],
+  provider_not_first_party: [400, "The image's manifest must name the nemar provider."],
   invalid_release: [
     400,
     "Use a release label of 1 to 64 letters, digits, dots, underscores, plus signs or hyphens.",
@@ -54,6 +63,10 @@ export const RELEASE_ERRORS = {
   release_flavor: [409, "The release object's flavor does not match its slot."],
   release_mismatch: [409, "The CUDA and CPU images must name the same release."],
   release_incompatible: [409, "The release is incompatible with the compiled recipe offer."],
+  owner_changes_need_accept: [
+    409,
+    "Accept the owner-class changes with --accept to promote this release.",
+  ],
   release_current: [409, "The policy already names this release."],
   no_previous_release: [409, "There is no previous release pointer to restore."],
   no_release: [409, "The policy has no release pointer to clear."],
@@ -106,10 +119,13 @@ export async function readReleaseObject(
     (await manifestSha256(object.manifest_text)) !== object.manifest_sha256
   )
     return { ok: false, word: "release_tampered", object };
-  const manifest = parseManifestV0(object.manifest_text);
+  const manifest = parseManifest(object.manifest_format, object.manifest_text);
   if (
     !manifest.ok ||
     manifest.manifest.flavor !== object.flavor ||
+    (manifest.manifest.format === MANIFEST_V1 &&
+      (manifest.manifest.release !== object.release ||
+        manifest.manifest.provider !== object.provider)) ||
     !object.image.ref.replace(/^docker:\/\//, "").startsWith(`${FIRST_PARTY_IMAGE_REPOSITORY}@`) ||
     !object.image.ref.endsWith(`@${digest}`)
   )
@@ -124,31 +140,74 @@ export async function admitRelease(
   {
     ref,
     manifestRaw,
-    release,
+    release: expectedRelease,
+    flavor: expectedFlavor,
+    sifDigest,
+    runId,
     userId,
     apply,
-  }: { ref: string; manifestRaw: string; release: string; userId: number; apply?: boolean },
+  }: {
+    ref: string;
+    manifestRaw: string;
+    release?: string;
+    flavor?: "cpu" | "cuda";
+    sifDigest?: string;
+    runId?: number;
+    userId: number;
+    apply?: boolean;
+  },
 ) {
   const facts = imageFacts(ref);
   if (!facts) throw new ReleaseRefusal("invalid_image");
   if (!facts.ref.replace(/^docker:\/\//, "").startsWith(`${FIRST_PARTY_IMAGE_REPOSITORY}@`))
     throw new ReleaseRefusal("image_not_first_party");
   const text = manifestText(manifestRaw);
-  const parsed = parseManifestV0(text);
-  if (!parsed.ok) throw new ReleaseRefusal("invalid_manifest", { field: parsed.field });
-  if (!PIPELINE_RELEASE_LABEL_RE.test(release)) throw new ReleaseRefusal("invalid_release");
+  const parsed = parseManifest(detectManifestFormat(text), text);
+  if (!parsed.ok)
+    throw new ReleaseRefusal("invalid_manifest", {
+      field: "reason" in parsed ? parsed.reason : parsed.field,
+    });
+  const manifest = parsed.manifest;
+  if (expectedFlavor !== undefined && expectedFlavor !== manifest.flavor)
+    throw new ReleaseRefusal("flavor_differs");
+  let release = expectedRelease;
+  if (manifest.format === MANIFEST_V1) {
+    if (expectedRelease !== undefined && expectedRelease !== manifest.release)
+      throw new ReleaseRefusal("release_label_differs");
+    if (manifest.provider !== "nemar") throw new ReleaseRefusal("provider_not_first_party");
+    if (sifDigest === undefined) throw new ReleaseRefusal("sif_digest_required");
+    if (!COMPUTE_IMAGE_DIGEST_RE.test(sifDigest)) throw new ReleaseRefusal("invalid_sif_digest");
+    release = manifest.release;
+  } else {
+    if (sifDigest !== undefined) throw new ReleaseRefusal("sif_digest_refused");
+    if (runId !== undefined) throw new ReleaseRefusal("invalid_body");
+  }
+  if (release === undefined || !PIPELINE_RELEASE_LABEL_RE.test(release))
+    throw new ReleaseRefusal("invalid_release");
   const { digest } = facts;
-  const object: PipelineReleaseObject = {
+  const person = { at: new Date().toISOString(), by: "person" as const, user_id: userId };
+  const common = {
     format: PIPELINE_RELEASE_FORMAT,
-    provider: "nemar",
+    provider: "nemar" as const,
     release,
-    flavor: parsed.manifest.flavor,
+    flavor: manifest.flavor,
     image: { ref: facts.ref, digest },
-    manifest_format: MANIFEST_V0,
+  } as const;
+  const print = {
     manifest_text: text,
     manifest_sha256: await manifestSha256(text),
-    admitted: { at: new Date().toISOString(), by: "person", user_id: userId },
   };
+  // Preserve the original v0 object's serialized order for byte-identical retries.
+  const object: PipelineReleaseObject =
+    sifDigest === undefined
+      ? { ...common, manifest_format: MANIFEST_V0, ...print, admitted: person }
+      : {
+          ...common,
+          manifest_format: MANIFEST_V1,
+          sif_digest: sifDigest,
+          ...print,
+          admitted: runId === undefined ? person : { ...person, by: "workflow", run_id: runId },
+        };
   if (!apply) return { object, dry_run: true };
   const bucket = releaseBucket(env);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -163,7 +222,7 @@ export async function admitRelease(
         throw new ReleaseRefusal(
           "release_exists",
           {},
-          "This image digest was admitted by another owner.",
+          `This image digest was admitted by another ${existing.object.manifest_format === MANIFEST_V0 ? "owner" : "user"}.`,
         );
       object.admitted.at = existing.object.admitted.at;
     }
@@ -229,12 +288,12 @@ function entryOf({ image, manifest_sha256 }: PipelineReleaseObject) {
   return { digest: image.digest, manifest_sha256 };
 }
 
-async function pointerManifest(
+async function pointerManifests(
   env: ReleaseEnv,
   pointer: PipelineReleasePointer | null,
   current: boolean,
 ) {
-  if (!pointer) return COMPUTE_RECIPES;
+  if (!pointer) return { cuda: COMPUTE_RECIPES };
   const { images, release } = pointer;
   async function verify(flavor: "cpu" | "cuda", entry: PipelineReleasePointer["images"]["cuda"]) {
     const result = await readReleaseObject(env, entry.digest, true);
@@ -252,12 +311,12 @@ async function pointerManifest(
     return result.manifest;
   }
   const cuda = await verify("cuda", images.cuda);
-  if (images.cpu) await verify("cpu", images.cpu);
-  return cuda;
+  const cpu = images.cpu && (await verify("cpu", images.cpu));
+  return { cuda, cpu };
 }
 
-export function currentManifest(env: ReleaseEnv, pointer: PipelineReleasePointer | null) {
-  return pointerManifest(env, pointer, true);
+export async function currentManifest(env: ReleaseEnv, pointer: PipelineReleasePointer | null) {
+  return (await pointerManifests(env, pointer, true)).cuda;
 }
 
 type Change = { note?: string; apply?: boolean };
@@ -291,11 +350,11 @@ async function setPointer(
 export async function promoteRelease(
   env: ReleaseEnv,
   ownerId: number,
-  input: Change & { cuda: string; cpu?: string },
+  input: Change & { cuda: string; cpu?: string; accept?: boolean },
 ) {
   const current = await getPolicy(env.DB);
   const previous = pointerOf(current.policy);
-  const baseline = await currentManifest(env, previous);
+  const baseline = await pointerManifests(env, previous, true);
   const cuda = await verifiedRelease(env, input.cuda);
   const cpu = input.cpu === undefined ? undefined : await verifiedRelease(env, input.cpu);
   if (cuda.object.flavor !== "cuda" || (cpu && cpu.object.flavor !== "cpu"))
@@ -308,9 +367,22 @@ export async function promoteRelease(
     images: { cuda: entryOf(cuda.object), ...(cpu && { cpu: entryOf(cpu.object) }) },
   };
   if (samePointer(previous, pointer)) throw new ReleaseRefusal("release_current");
-  const diff = releaseDiff(baseline, cuda.manifest);
-  if (diff.refusals.length)
-    throw new ReleaseRefusal("release_incompatible", { refusals: diff.refusals });
+  const cudaDiff = releaseDiffView(baseline.cuda, cuda.manifest);
+  const diffs = cpu
+    ? [cudaDiff, releaseDiffView(baseline.cpu ?? baseline.cuda, cpu.manifest)]
+    : [cudaDiff];
+  const diff = {
+    changes: diffs.flatMap((view) => view.changes),
+    refusals: [...new Set(diffs.flatMap((view) => view.refusals))],
+    classification: diffs.flatMap((view) => view.classification),
+  };
+  if (diff.classification.some((entry) => entry.class === "release"))
+    throw new ReleaseRefusal("release_incompatible", {
+      changes: diff.classification,
+      refusals: diff.refusals,
+    });
+  if (input.accept !== true && diff.classification.some((entry) => entry.class === "owner"))
+    throw new ReleaseRefusal("owner_changes_need_accept", { changes: diff.classification });
   const result = await setPointer(env, ownerId, current, pointer, {
     ...input,
     note: input.note ?? `release ${release} promoted`,
@@ -339,7 +411,7 @@ export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: C
   }
   if (previous === undefined && pointer === null) throw new ReleaseRefusal("no_previous_release");
   const target = previous ?? null;
-  await pointerManifest(env, target, false);
+  await pointerManifests(env, target, false);
   return setPointer(env, ownerId, current, target, input);
 }
 

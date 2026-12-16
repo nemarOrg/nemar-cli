@@ -15,6 +15,7 @@ import {
   startComputeHarness,
 } from "../backend/test/helpers/compute-harness";
 import { DEFAULT_COMPUTE_POLICY } from "../shared/contract/compute";
+import vectors from "../shared/contract/pipeline-manifest-vectors.v1.json";
 import {
   FIRST_PARTY_IMAGE_REPOSITORY,
   releaseObjectKey,
@@ -28,6 +29,8 @@ const image = `${FIRST_PARTY_IMAGE_REPOSITORY}@${digest}`;
 const admit = ["admit", "--image", image, "--print", print, "--release", "0.1.12"];
 const dryRun = "Nothing was written; --apply writes it.";
 const engine = "eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51";
+const sif = `sha256:${"b".repeat(64)}`;
+const sifRef = `oras://ghcr.io/nemarorg/nemar-python-sif@${sif}`;
 const placement =
   "Place this image on every runner host and confirm the runner doctor shows its signature before a canary or a promote (owner step O7).";
 let h: ComputeHarness;
@@ -104,11 +107,12 @@ test("release CLI previews admission and promotion, then reports committed polic
   expect(json.exitCode, json.stderr).toBe(0);
   expect(json.stderr).toContain(dryRun);
   const { diff } = JSON.parse(json.stdout);
-  const printed = diff.changes.flatMap(({ recipe, fields }: { recipe: string; fields: string[] }) =>
-    fields.map((field) => `${recipe}: ${field} changed`),
+  const printed = diff.classification.map(
+    ({ recipe, change, class: kind }: { recipe: string; change: string; class: string }) =>
+      `${recipe}: ${change} changed (${kind})`,
   );
-  expect(printed).toContain("nemar-floor: version changed");
-  expect(preview.stdout.split("\n").filter((line) => line.endsWith(" changed"))).toEqual(printed);
+  expect(printed).toContain("nemar-floor: version changed (provider)");
+  expect(preview.stdout.split("\n").filter((line) => line.includes(" changed ("))).toEqual(printed);
   expect(preview.stdout).toContain(`${hex}.sif`);
   expect(preview.stdout).toContain(placement);
   expect(preview.stdout).toContain(dryRun);
@@ -189,9 +193,64 @@ test("release CLI prints every incompatible release refusal on stderr", async ()
   expect(result.exitCode).toBe(1);
   expect(result.stderr).toContain("The release is incompatible with the compiled recipe offer.");
   expect(result.stderr.split("\n")).toEqual(
-    expect.arrayContaining(["unknown_recipe", "missing_recipe"]),
+    expect.arrayContaining([
+      "nemar-x: unknown_recipe (release)",
+      "nemar-ica: pipeline_removed (owner)",
+    ]),
   );
 });
+
+test("admit --sif prints the manifest release and show prints the signed SIF reference", async () => {
+  const vector = vectors.valid.find(({ name }) => name === "v0.1.12_two_recipes");
+  if (!vector) throw new Error("two-recipe vector missing");
+  const path = join(configDir, "manifest-v1.json");
+  writeFileSync(path, `${vector.text}\n`);
+  const result = await run(
+    ["release", "admit", "--image", image, "--print", path, "--sif", sif, "--apply"],
+    "admin",
+  );
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain(`0.1.12 cuda ${digest}`);
+  expect(result.stdout).toContain(`nemar-floor 1.0.0-b6 (${engine})`);
+  const shown = await run(["release", "show", digest], "admin");
+  expect(shown.exitCode, shown.stderr).toBe(0);
+  expect(shown.stdout).toContain(sifRef);
+  expect(shown.stdout).toContain(`${hex}.sif`);
+  const preview = await run(["release", "promote", digest]);
+  expect(preview.exitCode, preview.stderr).toBe(0);
+  expect(preview.stdout).toContain(sifRef);
+  expect(preview.stdout).toContain(`${hex}.sif`);
+}, 15_000);
+
+test("promote --accept --apply writes a policy after an owner-class refusal", async () => {
+  const vector = vectors.valid.find(({ name }) => name === "v0.1.12_two_recipes");
+  if (!vector) throw new Error("two-recipe vector missing");
+  const path = join(configDir, "floor-only.json");
+  const doc = JSON.parse(vector.text);
+  doc.pipelines = doc.pipelines.filter(({ id }: { id: string }) => id !== "nemar-ica");
+  writeFileSync(path, JSON.stringify(doc));
+  const created = await run([
+    "release",
+    "admit",
+    "--image",
+    image,
+    "--print",
+    path,
+    "--sif",
+    sif,
+    "--apply",
+  ]);
+  expect(created.exitCode, created.stderr).toBe(0);
+  const refused = await run(["release", "promote", digest, "--apply"]);
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr).toContain(
+    "Accept the owner-class changes with --accept to promote this release.",
+  );
+  expect(refused.stderr).toContain("nemar-ica: pipeline_removed (owner)");
+  const accepted = await run(["release", "promote", digest, "--accept", "--apply"]);
+  expect(accepted.exitCode, accepted.stderr).toBe(0);
+  expect(accepted.stdout).toContain("Compute policy version 1 set.");
+}, 15_000);
 
 test("release clear in text mode saves only policy JSON to stdout", async () => {
   const created = await run(["release", ...admit, "--apply"]);

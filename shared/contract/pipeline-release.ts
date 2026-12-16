@@ -7,6 +7,9 @@ import {
   STANDARD_CHECKPOINTS,
   findRecipe,
 } from "../compute-recipes.js";
+import { LAUNCHER_EXIT_FIRST, LAUNCHER_EXIT_OK, LAUNCHER_FAILURE_CODES } from "../compute-state.js";
+import { LAUNCH_SPEC_VERSION } from "./compute-launch.js";
+import { PROGRESS_FORMAT } from "./compute-progress.js";
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   COMPUTE_IMAGE_REF_RE,
@@ -16,7 +19,11 @@ import {
 
 export const PIPELINE_RELEASE_FORMAT = "nemar.pipeline-release.v1";
 export const MANIFEST_V0 = "nemar.recipe-version.v0";
+export const MANIFEST_V1 = "nemar.pipeline-manifest.v1";
+export const PIPELINE_MANIFEST_PREDICATE_TYPE =
+  "https://nemar.org/attestations/pipeline-manifest/v1";
 export const FIRST_PARTY_IMAGE_REPOSITORY = "ghcr.io/nemarorg/nemar-python";
+export const FIRST_PARTY_SIF_REPOSITORY = "oras://ghcr.io/nemarorg/nemar-python-sif";
 export const PIPELINE_RELEASE_PREFIX = "pipeline-releases/";
 
 export const releaseObjectKey = (digest: string): string =>
@@ -45,17 +52,108 @@ const checkpoints = z
   .nonempty();
 const inputs = z.array(z.enum(RECIPE_INPUTS)).nonempty();
 
-type ReleaseRecipe = Pick<ComputeRecipe, "engine" | "version" | "inputs" | "checkpoints">;
-export interface ReleaseManifest {
+const matching = (pattern: RegExp) => z.string().regex(pattern);
+const boundedInt = (min: number, max: number) => z.number().int().min(min).max(max);
+const strict = <Shape extends z.ZodRawShape>(shape: Shape) => z.object(shape).strict();
+const optionalList = <Item extends z.ZodTypeAny>(item: Item, max: number) =>
+  z.array(item).max(max).optional();
+
+const step = matching(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/);
+const manifestLine = matching(/^[^\r\n]+$/);
+const sha256 = matching(PIPELINE_RELEASE_HASH_RE);
+const digest = matching(COMPUTE_IMAGE_DIGEST_RE);
+const plugin = strict({ name: step, version: versionLabel });
+const memory = strict({
+  rule: z.literal("nemar.width-memory.v1"),
+  base_mib: boundedInt(1, 1_048_576),
+  bytes_per_channel_sample: boundedInt(1, 65_536),
+  margin: z.number().min(1).max(16),
+  max_width: boundedInt(1, 1024),
+  cpu_percent: boundedInt(1, 100),
+});
+const title = z.string().refine((text) => {
+  const length = Array.from(text).length;
+  return length >= 1 && length <= 80;
+});
+const pipelineV1 = strict({
+  id: matching(/^[a-z0-9]{1,32}-[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64),
+  version: versionLabel,
+  engine: matching(/^[a-z0-9_.-]+@[0-9A-Za-z._+-]+$/).max(64),
+  inputs: inputs.max(4).refine((list) => new Set(list).size === list.length),
+  checkpoints: z
+    .array(checkpoints.element.extend({ steps: z.array(step).min(1).max(64) }))
+    .min(1)
+    .max(5),
+  terminal_exits: z
+    .record(
+      matching(/^(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$/),
+      matching(/^[a-z][a-z0-9_]{0,63}$/),
+    )
+    .refine((entries) => Object.keys(entries).length <= 16),
+  pre_checks: z.array(step).optional(),
+  plugins: optionalList(plugin, 16),
+  outputs: strict({
+    signals: z.boolean().optional(),
+    files_per_recording: boundedInt(1, 1000).optional(),
+    private_suffixes: optionalList(matching(/^_[a-z0-9]+\.[a-z]{2,5}$/), 16),
+    runner_facts: z.enum(["separated", "inline"]).optional(),
+  }).optional(),
+  resources: strict({ memory: memory.optional() }).optional(),
+  presentation: strict({
+    title: title.optional(),
+    order: boundedInt(0, 1000).optional(),
+    show: optionalList(matching(/^[a-z_]{1,32}$/), 16),
+  }).optional(),
+});
+
+const manifestV1 = strict({
+  format: z.literal(MANIFEST_V1),
+  provider: matching(/^[a-z0-9]{1,32}$/),
+  release: versionLabel,
+  source: strict({
+    repository: matching(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/),
+    commit: matching(/^[0-9a-f]{40}$/),
+  }),
+  contract: strict({ launch_spec: z.number().int(), progress: z.number().int() }),
+  flavor,
+  pipelines: z.array(pipelineV1).min(1).max(32),
+});
+
+type PipelineV1 = z.infer<typeof pipelineV1>;
+type ReleaseRecipe = Pick<ComputeRecipe, "engine" | "version" | "inputs" | "checkpoints"> &
+  Partial<
+    Pick<
+      PipelineV1,
+      "terminal_exits" | "pre_checks" | "plugins" | "outputs" | "resources" | "presentation"
+    >
+  > & { terminalExits?: number[] };
+interface ManifestV0 {
   format: typeof MANIFEST_V0;
   flavor: z.infer<typeof flavor>;
   recipes: Record<string, ReleaseRecipe>;
 }
+type ManifestV1 = Omit<z.infer<typeof manifestV1>, "pipelines"> & {
+  recipes: Record<string, ReleaseRecipe>;
+};
+export type ReleaseManifest = ManifestV0 | ManifestV1;
+type ManifestFormat = ReleaseManifest["format"];
 
 function jsonObject(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function readManifestJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+export function detectManifestFormat(text: string): ManifestFormat {
+  return jsonObject(readManifestJson(text))?.format === MANIFEST_V1 ? MANIFEST_V1 : MANIFEST_V0;
 }
 
 function namesMatch(record: Record<string, unknown>, names: readonly string[]): boolean {
@@ -68,14 +166,9 @@ function namesMatch(record: Record<string, unknown>, names: readonly string[]): 
 /** Read the image's own print without changing the bytes that were hashed. */
 export function parseManifestV0(
   text: string,
-): { ok: true; manifest: ReleaseManifest } | { ok: false; field: string } {
+): { ok: true; manifest: ManifestV0 } | { ok: false; field: string } {
   const invalid = (field: string) => ({ ok: false as const, field });
-  let raw: Record<string, unknown> | null;
-  try {
-    raw = jsonObject(JSON.parse(text));
-  } catch {
-    return invalid("manifest");
-  }
+  const raw = jsonObject(readManifestJson(text));
   if (!raw) return invalid("manifest");
   const kind = flavor.safeParse(raw.flavor);
   if (!kind.success) return invalid("flavor");
@@ -119,6 +212,66 @@ export function parseManifestV0(
   return { ok: true, manifest: { format: MANIFEST_V0, flavor: kind.data, recipes } };
 }
 
+const invalidV1 = (reason: string) => ({ ok: false as const, reason });
+const launcherExits = new Set(LAUNCHER_FAILURE_CODES.map((_, i) => LAUNCHER_EXIT_FIRST + i));
+
+export function parseManifestV1(text: string) {
+  const raw = readManifestJson(text);
+  if (!jsonObject(raw) || !manifestLine.safeParse(text).success) return invalidV1("manifest");
+  const parsed = manifestV1.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    if (issue?.code === "unrecognized_keys") return invalidV1("unexpected_key");
+    const path = issue?.path;
+    if (path?.includes("terminal_exits")) {
+      if (path.at(-1) === String(LAUNCHER_EXIT_OK)) return invalidV1("exit_zero");
+      return invalidV1("terminal_exits");
+    }
+    return invalidV1(path?.filter((key) => typeof key === "string").at(-1) ?? "manifest");
+  }
+  const { pipelines, ...header } = parsed.data;
+  const recipes: Record<string, ReleaseRecipe> = Object.create(null);
+  for (const { id, terminal_exits, ...recipe } of pipelines) {
+    if (id.split("-")[0] !== header.provider) return invalidV1("pipeline_provider_differs");
+    if (Object.hasOwn(recipes, id)) return invalidV1("duplicate_pipeline");
+    let previous = -1;
+    const seen = new Set<string>();
+    for (const entry of recipe.checkpoints) {
+      const order = STANDARD_CHECKPOINTS.indexOf(entry.checkpoint);
+      if (order <= previous) return invalidV1("checkpoint_order");
+      previous = order;
+      if (entry.steps.some((step) => seen.has(step))) return invalidV1("step_in_two_checkpoints");
+      for (const step of entry.steps) seen.add(step);
+    }
+    const terminalExits = [...new Set(Object.keys(terminal_exits).map(Number))].sort(
+      (a, b) => a - b,
+    );
+    if (terminalExits.some((exit) => launcherExits.has(exit))) return invalidV1("launcher_exit");
+    recipes[id] = { ...recipe, terminal_exits, terminalExits };
+  }
+  return { ok: true as const, manifest: { ...header, recipes } satisfies ManifestV1 };
+}
+
+export function parseManifest(format: string, text: string) {
+  if (format === MANIFEST_V0) return parseManifestV0(text);
+  if (format === MANIFEST_V1) return parseManifestV1(text);
+  return invalidV1("format");
+}
+
+export const PipelineManifestPredicateSchema = strict({
+  manifest_text: manifestLine,
+  manifest_sha256: sha256,
+  sif_digest: digest,
+});
+
+export async function parseManifestPredicate(raw: unknown) {
+  const parsed = PipelineManifestPredicateSchema.safeParse(raw);
+  if (!parsed.success) return invalidV1("invalid_predicate");
+  if ((await manifestSha256(parsed.data.manifest_text)) !== parsed.data.manifest_sha256)
+    return invalidV1("predicate_hash_differs");
+  return { ok: true as const, predicate: parsed.data };
+}
+
 const fields = ["version", "engine", "inputs", "checkpoints"] as const;
 type Refusal = "unknown_recipe" | "missing_recipe" | "input_not_offered";
 
@@ -153,7 +306,107 @@ export function releaseDiff(
   return { changes, refusals: [...refusals] };
 }
 
-export const PipelineReleaseObjectSchema = z
+export type ReleaseDiffEntry = {
+  recipe: string;
+  change: string;
+  class: "provider" | "owner" | "release";
+};
+const providerFields = [
+  "version",
+  "engine",
+  "terminal_exits",
+  "plugins",
+  "pre_checks",
+  "outputs",
+  "resources",
+  "presentation",
+] as const;
+
+/** Classify an image manifest against the current release and the Worker's compiled capabilities. */
+export function classifyReleaseDiff(
+  current: ReleaseManifest | readonly ComputeRecipe[],
+  candidate: ReleaseManifest,
+  registry: readonly ComputeRecipe[] = COMPUTE_RECIPES,
+): ReleaseDiffEntry[] {
+  const changes: ReleaseDiffEntry[] = [];
+  if (candidate.format === MANIFEST_V1) {
+    const { launch_spec, progress } = candidate.contract;
+    if (launch_spec !== Number(LAUNCH_SPEC_VERSION.split(".v")[1]))
+      changes.push({ recipe: "contract", change: "launch_spec", class: "release" });
+    if (progress !== Number(PROGRESS_FORMAT.split(".v")[1]))
+      changes.push({ recipe: "contract", change: "progress", class: "release" });
+  }
+  const before =
+    "recipes" in current
+      ? current.recipes
+      : Object.fromEntries(current.map((recipe): [string, ReleaseRecipe] => [recipe.name, recipe]));
+  const after = candidate.recipes;
+  for (const recipe of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+    const add = (change: string, kind: ReleaseDiffEntry["class"]) =>
+      changes.push({ recipe, change, class: kind });
+    const prior = Object.hasOwn(before, recipe) ? before[recipe] : undefined;
+    const next = Object.hasOwn(after, recipe) ? after[recipe] : undefined;
+    if (!next) {
+      add("pipeline_removed", "owner");
+      continue;
+    }
+    const compiled =
+      registry === COMPUTE_RECIPES
+        ? findRecipe(recipe)
+        : registry.find((entry) => entry.name === recipe);
+    if (!compiled) {
+      add("unknown_recipe", "release");
+      continue;
+    }
+    if (!prior) add("pipeline_added", "owner");
+    for (const input of RECIPE_INPUTS) {
+      if (next.inputs.includes(input)) {
+        if (!compiled.inputs.includes(input)) add(`input_not_offered:${input}`, "release");
+        else if (prior && !prior.inputs.includes(input)) add(`input_added:${input}`, "owner");
+      } else if (prior?.inputs.includes(input)) add(`input_removed:${input}`, "owner");
+    }
+    if (!prior) continue;
+    for (const field of providerFields) {
+      if (candidate.format === MANIFEST_V0 && field !== "version" && field !== "engine") continue;
+      if (JSON.stringify(prior[field]) !== JSON.stringify(next[field])) add(field, "provider");
+    }
+    for (const name of STANDARD_CHECKPOINTS) {
+      const previous = prior.checkpoints.find((entry) => entry.checkpoint === name);
+      const checkpoint = next.checkpoints.find((entry) => entry.checkpoint === name);
+      if (!previous && checkpoint) add(`checkpoint_added:${name}`, "owner");
+      if (previous && !checkpoint) add(`checkpoint_removed:${name}`, "owner");
+      if (
+        previous &&
+        checkpoint &&
+        JSON.stringify(previous.steps) !== JSON.stringify(checkpoint.steps)
+      )
+        add(`steps:${name}`, "provider");
+    }
+  }
+  return changes;
+}
+
+// Keep the original display fields for CLIs that predate the classification.
+export function releaseDiffView(
+  current: ReleaseManifest | readonly ComputeRecipe[],
+  candidate: ReleaseManifest,
+) {
+  const classification = classifyReleaseDiff(current, candidate);
+  return { ...releaseDiff(current, candidate), classification };
+}
+
+const personAdmission = z
+  .object({
+    at: z.string().datetime(),
+    by: z.literal("person"),
+    user_id: z.number().int().positive(),
+  })
+  .strict();
+const workflowAdmission = personAdmission.extend({
+  by: z.literal("workflow"),
+  run_id: z.number().int().positive(),
+});
+const releaseObject = z
   .object({
     format: z.literal(PIPELINE_RELEASE_FORMAT),
     provider: z.literal("nemar"),
@@ -162,19 +415,19 @@ export const PipelineReleaseObjectSchema = z
     image: z
       .object({
         ref: z.string().regex(COMPUTE_IMAGE_REF_RE),
-        digest: z.string().regex(COMPUTE_IMAGE_DIGEST_RE),
+        digest,
       })
       .strict(),
-    manifest_format: z.literal(MANIFEST_V0),
     manifest_text: z.string(),
-    manifest_sha256: z.string().regex(PIPELINE_RELEASE_HASH_RE),
-    admitted: z
-      .object({
-        at: z.string().datetime(),
-        by: z.literal("person"),
-        user_id: z.number().int().positive(),
-      })
-      .strict(),
+    manifest_sha256: sha256,
   })
   .strict();
+export const PipelineReleaseObjectSchema = z.discriminatedUnion("manifest_format", [
+  releaseObject.extend({ manifest_format: z.literal(MANIFEST_V0), admitted: personAdmission }),
+  releaseObject.extend({
+    manifest_format: z.literal(MANIFEST_V1),
+    sif_digest: digest,
+    admitted: z.discriminatedUnion("by", [personAdmission, workflowAdmission]),
+  }),
+]);
 export type PipelineReleaseObject = z.infer<typeof PipelineReleaseObjectSchema>;
