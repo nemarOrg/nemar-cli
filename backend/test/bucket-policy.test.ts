@@ -427,6 +427,9 @@ describe("compaction: reading carve-outs back", () => {
     expect(listPrivateDatasets(policy, BUCKET)).toEqual([]);
     const next = addPrivateDataset(policy, BUCKET, "nm000111");
     expect(notResource(next)).toContain(prefixArn(BUCKET, "nm001???"));
+    const removed = removePrivateDataset(policy, BUCKET, "nm001543");
+    expect(notResource(removed)).toContain(prefixArn(BUCKET, "nm001???"));
+    expect(preflightPublicPolicySize(policy, BUCKET, "nm001543").noWriteNeeded).toBe(true);
   });
 
   test("derivePublicPrefixes (the migration audit) sees a covered id as private", () => {
@@ -560,7 +563,7 @@ describe("headroom and the near-cap guard", () => {
     expect(isPolicyNearCap(Math.floor(threshold) + 1)).toBe(true);
   });
 
-  test("preflightPublicPolicySize matches removePrivateDataset byte-for-byte near the cap (#3187)", () => {
+  test("preflightPublicPolicySize reports the planned policy size and whether it fits", () => {
     const build = (pad: string[]) => rawPolicy([STAGING_PREFIX, "nm00????", ...pad]);
     const expandedBytes = (pad: string[]) =>
       policyByteSize(removePrivateDataset(build(pad), BUCKET, "nm001543", []));

@@ -743,12 +743,10 @@ export interface PublicPolicyPreflight {
 }
 
 /**
- * Read-only size preflight for making `datasetId` public (#3187).
+ * Read-only size preflight for making `datasetId` public.
  *
- * Delegates to `planVisibilityTransition` — the exact same planner used by
- * `transitionDatasetVisibility` (including derivative carve-out fallback to
- * `closedDerivativesArn` per ADR 0145) — so the projected byte count matches
- * the actual write byte-for-byte.
+ * Uses the same `planVisibilityTransition` as `transitionDatasetVisibility`,
+ * including the `closedDerivativesArn` fallback, to price the prospective write.
  */
 export function preflightPublicPolicySize(
   policy: BucketPolicy | null,

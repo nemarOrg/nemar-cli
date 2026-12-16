@@ -110,7 +110,7 @@ function describe(alert: StoragePolicyAlert): {
         headline: "Publication is refused: the S3 bucket policy is full",
         lines: [
           `Making this dataset public would make the policy ${alert.bytes} of ${alert.capBytes} bytes.`,
-          "Nothing was written and the approval did not start; free space in the bucket policy before resuming publication.",
+          "Nothing was written to the bucket policy and the dataset is still private; free policy space, then resume the approval with --resume.",
         ],
       };
     case "derivatives_closed":

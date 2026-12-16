@@ -32,16 +32,12 @@ import {
   derivativesArn,
   isDatasetPrivate,
   isDerivativesPrivate,
+  listPrivateDatasets,
   policyByteSize,
   prefixArn,
   removePrivateDataset,
 } from "../src/services/bucket-policy";
-import {
-  type PresignedUrlOptions,
-  markDatasetPublic,
-  preflightDatasetPublicPolicy,
-} from "../src/services/s3";
-import { policyWriteContext } from "../src/services/storage-policy-alert";
+import { type PresignedUrlOptions, preflightDatasetPublicPolicy } from "../src/services/s3";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { CAPTURE_EMAIL, sendsTo, withMailCapture } from "./helpers/cloudflare-email";
@@ -270,71 +266,102 @@ describe("publication S3 bucket-policy size preflight (#3187)", () => {
     expect(isDerivativesPrivate(stored, BUCKET, OTHER_NODERIV_PUBLIC)).toBe(true);
   });
 
-  test("near-cap publication that fits only changes the intended dataset's access", async () => {
-    seedDataset(TARGET_DATASET, { visibility: "private", licenseTier: "noderiv" });
-    seedDataset(OTHER_PRIVATE, { visibility: "private", licenseTier: "permissive" });
-    seedDataset(OTHER_NODERIV_PUBLIC, { visibility: "public", licenseTier: "noderiv" });
+  test.each([
+    { wildcard: "nm0005??", first: 500, count: 100 },
+    { wildcard: "nm00????", first: 0, count: 10_000 },
+  ])(
+    "near-cap publication from $wildcard only changes the intended dataset's access",
+    async ({ wildcard, first, count }) => {
+      seedDataset(TARGET_DATASET, { visibility: "private", licenseTier: "noderiv" });
+      seedDataset(OTHER_PRIVATE, { visibility: "private", licenseTier: "permissive" });
+      const otherPublic = "on000101";
+      seedDataset(otherPublic, { visibility: "public", licenseTier: "noderiv" });
 
-    // Build a policy right under the cap where expanding `nm0005??` + keeping
-    // exact derivative entries for both `nm000543` and `nm000101` still fits.
-    const pad: string[] = [];
-    const derivativeIds = [TARGET_DATASET, OTHER_NODERIV_PUBLIC];
-    const build = () =>
-      rawPolicy(
-        [STAGING_PREFIX, "nm0005??", OTHER_PRIVATE, ...pad],
-        [derivativesArn(BUCKET, OTHER_NODERIV_PUBLIC)],
+      const allExceptS3 = PUBLICATION_STEPS.filter((step) => step !== "s3_public_read");
+      db.query(
+        `INSERT INTO publication_requests
+         (dataset_id, status, requested_by, requested_at, updated_at, steps_completed)
+       VALUES (?, 'approving', ?, datetime('now', '-2 hours'),
+               datetime('now', '-1 hour'), ?)`,
+      ).run(TARGET_DATASET, ownerId, JSON.stringify(allExceptS3));
+
+      // Pad the policy until the publication write is just under the cap.
+      const pad: string[] = [];
+      const derivativeIds = [TARGET_DATASET, otherPublic];
+      const build = () =>
+        rawPolicy(
+          [STAGING_PREFIX, wildcard, OTHER_PRIVATE, ...pad],
+          [derivativesArn(BUCKET, otherPublic)],
+        );
+      while (
+        policyByteSize(removePrivateDataset(build(), BUCKET, TARGET_DATASET, derivativeIds)) <=
+        MAX_BUCKET_POLICY_BYTES
+      ) {
+        pad.push(`on${String(pad.length * 10).padStart(6, "0")}`);
+      }
+      // Step back one pad entry so the candidate policy fits right near 20,480 bytes.
+      pad.pop();
+      const nearCapPolicy = build();
+      s3.setBucketPolicy(nearCapPolicy);
+
+      // Read-only preflight: fits, zero PUTs.
+      const preflight = await preflightDatasetPublicPolicy(s3Opts(), TARGET_DATASET, realD1(db));
+      expect(preflight.ok).toBe(true);
+      expect(preflight.noWriteNeeded).toBe(false);
+      expect(preflight.bytes).toBeLessThanOrEqual(MAX_BUCKET_POLICY_BYTES);
+      expect(preflight.bytes).toBeGreaterThan(MAX_BUCKET_POLICY_BYTES - 200);
+      expect(s3.log.filter((r) => r.method === "PUT")).toHaveLength(0);
+
+      const pending: Promise<unknown>[] = [];
+      const response = await withMailCapture(() =>
+        app.request(
+          `/admin/publish/${TARGET_DATASET}/approve`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${ADMIN_KEY}`,
+              "Content-Type": "application/json",
+              "X-CLI-Version": "99.0.0",
+            },
+            body: JSON.stringify({ resume: true }),
+          },
+          makeEnv(),
+          {
+            waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+            passThroughOnException: () => {},
+          } as unknown as ExecutionContext,
+        ),
       );
-    while (
-      policyByteSize(removePrivateDataset(build(), BUCKET, TARGET_DATASET, derivativeIds)) <=
-      MAX_BUCKET_POLICY_BYTES
-    ) {
-      pad.push(`on${String(pad.length * 10).padStart(6, "0")}`);
-    }
-    // Step back one pad entry so the candidate policy fits right near 20,480 bytes.
-    pad.pop();
-    const nearCapPolicy = build();
-    s3.setBucketPolicy(nearCapPolicy);
+      await Promise.all(pending);
+      expect(response.status).toBe(200);
+      const after = s3.getBucketPolicy() as BucketPolicy;
+      expect(policyByteSize(after)).toBe(preflight.bytes);
 
-    // Read-only preflight: fits, zero PUTs.
-    const preflight = await preflightDatasetPublicPolicy(s3Opts(), TARGET_DATASET, realD1(db));
-    expect(preflight.ok).toBe(true);
-    expect(preflight.noWriteNeeded).toBe(false);
-    expect(preflight.bytes).toBeLessThanOrEqual(MAX_BUCKET_POLICY_BYTES);
-    expect(preflight.bytes).toBeGreaterThan(MAX_BUCKET_POLICY_BYTES - 200);
-    expect(s3.log.filter((r) => r.method === "PUT")).toHaveLength(0);
+      // Intended release is public.
+      expect(isDatasetPrivate(after, BUCKET, TARGET_DATASET)).toBe(false);
 
-    // Actual write matches preflight byte-for-byte and only changes TARGET_DATASET's prefix access.
-    await withMailCapture(async () => {
-      await markDatasetPublic(s3Opts(), TARGET_DATASET, policyWriteContext(makeEnv()));
-    });
-    const after = s3.getBucketPolicy() as BucketPolicy;
-    expect(policyByteSize(after)).toBe(preflight.bytes);
+      // Restricted derivatives for BOTH the newly published noderiv dataset and
+      // unrelated noderiv datasets remain private.
+      expect(isDerivativesPrivate(after, BUCKET, TARGET_DATASET)).toBe(true);
+      expect(isDerivativesPrivate(after, BUCKET, otherPublic)).toBe(true);
 
-    // Intended release is public.
-    expect(isDatasetPrivate(after, BUCKET, TARGET_DATASET)).toBe(false);
+      const privateIds = new Set(listPrivateDatasets(after, BUCKET));
+      for (let i = first; i < first + count; i++) {
+        const sibling = `nm${String(i).padStart(6, "0")}`;
+        if (sibling === TARGET_DATASET) continue;
+        expect(privateIds.has(sibling)).toBe(true);
+      }
+      expect(privateIds.has(OTHER_PRIVATE)).toBe(true);
+      for (const id of pad) {
+        expect(privateIds.has(id)).toBe(true);
+      }
 
-    // Restricted derivatives for BOTH the newly published noderiv dataset and
-    // unrelated noderiv datasets remain private.
-    expect(isDerivativesPrivate(after, BUCKET, TARGET_DATASET)).toBe(true);
-    expect(isDerivativesPrivate(after, BUCKET, OTHER_NODERIV_PUBLIC)).toBe(true);
-
-    // Unrelated private objects (siblings in the expanded hundred, OTHER_PRIVATE,
-    // and every pad dataset) remain private.
-    for (let i = 500; i < 600; i++) {
-      const sibling = `nm000${i}`;
-      if (sibling === TARGET_DATASET) continue;
-      expect(isDatasetPrivate(after, BUCKET, sibling)).toBe(true);
-    }
-    expect(isDatasetPrivate(after, BUCKET, OTHER_PRIVATE)).toBe(true);
-    for (const p of pad) {
-      expect(isDatasetPrivate(after, BUCKET, p)).toBe(true);
-    }
-
-    // `staging/` remains excluded first.
-    const notResource = after.Statement.find((s) => s.Sid === PUBLIC_ACCESS_SID)
-      ?.NotResource as string[];
-    expect(notResource[0]).toBe(prefixArn(BUCKET, STAGING_PREFIX));
-  });
+      // `staging/` remains excluded first.
+      const notResource = after.Statement.find((s) => s.Sid === PUBLIC_ACCESS_SID)
+        ?.NotResource as string[];
+      expect(notResource[0]).toBe(prefixArn(BUCKET, STAGING_PREFIX));
+    },
+  );
 
   test("preflight respects ADR 0145 closed-derivatives fallback when exact derivative entries overflow", async () => {
     seedDataset(TARGET_DATASET, { visibility: "private", licenseTier: "noderiv" });
@@ -583,10 +610,23 @@ describe("publication S3 bucket-policy size preflight (#3187)", () => {
         // withRetry must NOT retry BucketPolicyFullError (exactly 1 preflight GET + 1 step GET).
         expect(policyGetCount).toBe(2);
         expect(putCount).toBe(0);
-        expect(sendsTo(calls, ADMIN_EMAIL).map((m) => m.subject)).toEqual([
+        const alerts = sendsTo(calls, ADMIN_EMAIL);
+        expect(alerts.map((m) => m.subject)).toEqual([
           "[NEMAR] ALERT: bucket policy full, publication refused",
         ]);
+        expect(alerts[0]?.text).toContain(
+          "Nothing was written to the bucket policy and the dataset is still private; free policy space, then resume the approval with --resume.",
+        );
       });
+
+      const row = db
+        .query<{ status: string; last_error: string | null; steps_completed: string }, [string]>(
+          "SELECT status, last_error, steps_completed FROM publication_requests WHERE dataset_id = ?",
+        )
+        .get(TARGET_DATASET);
+      expect(row?.status).toBe("approving");
+      expect(row?.last_error).toContain(String(expectedProjectedBytes));
+      expect(JSON.parse(row?.steps_completed ?? "null")).not.toContain("s3_public_read");
     } finally {
       racingS3.stop(true);
     }

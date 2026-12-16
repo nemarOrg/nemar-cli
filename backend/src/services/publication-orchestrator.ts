@@ -3297,14 +3297,13 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
     }
   }
 
-  // Read-only S3 bucket-policy size preflight (#3187, ADR 0145), BEFORE the
-  // request is marked `approving`: removing a dataset from a wildcard-covered
-  // decade/hundred/thousand expands the wildcard into explicit entries and can
-  // push the candidate policy past AWS's 20,480-byte limit. Pricing the exact
-  // candidate document here (same builder as `markDatasetPublic`, respecting
-  // derivative carve-out fallback to `closedDerivativesArn`) stops with a clear
-  // non-retryable 409 before entering `approving`, without mutating status or
-  // relaxing access controls. Advisory on read failure (matches the create
+  // Read-only S3 bucket-policy size preflight before starting or resuming approval.
+  // Removing a dataset from a wildcard-covered decade, hundred, or 10,000-id block
+  // expands the wildcard (up to 17 net new entries for a hundred, 116 for a 10,000-id block)
+  // and can push the candidate policy past AWS's 20,480-byte limit. The same builder
+  // as `markDatasetPublic` (with the `closedDerivativesArn` fallback) prices the
+  // write so a non-retryable 409 can preserve request state and access controls.
+  // Advisory on read failure (matches the create
   // route's headroom check): if the live policy cannot be read, `s3_public_read`
   // still fails closed before any PUT.
   if (

@@ -1835,12 +1835,12 @@ export async function getBucketPolicy(options: PresignedUrlOptions): Promise<Buc
 
 /**
  * A visibility transition refused because the policy it would write is over
- * AWS's cap (#2497, ADR 0145). Making one id of a wildcard-covered decade,
- * hundred, or thousand public expands the wildcard into explicit entries (up to
- * 17 net new entries for a hundred, or 26 for a thousand), so a removal can
- * grow the policy too. Callers with an env pass it to `alertIfPolicyFull`
- * (storage-policy-alert.ts). Declared in bucket-policy.ts, so the alert module
- * needs no import of this one.
+ * AWS's cap (ADR "The public-by-default bucket policy compacts its private carve-outs").
+ * Making one id of a wildcard-covered decade, hundred, or 10,000-id block public
+ * expands the wildcard (up to 17 net new entries for a hundred, 116 for a 10,000-id block),
+ * so a removal can grow the policy too. Callers with an env pass it to
+ * `alertIfPolicyFull` (storage-policy-alert.ts). Declared in bucket-policy.ts,
+ * so the alert module needs no import of this one.
  */
 export { BucketPolicyFullError, type PolicyWriteContext, type PublicPolicyPreflight };
 
@@ -1989,10 +1989,10 @@ async function transitionDatasetVisibility(
       return null;
     }
 
-    // Price the write before making it: a removal from a covered decade,
-    // hundred, or thousand expands the wildcard (up to 26 net new entries) and
-    // can push the policy over the cap. The derivative entries are already at
-    // their smallest form (the closed entry) when the exact ones did not fit.
+    // Price the write before making it: a removal from a covered decade, hundred, or
+    // 10,000-id block expands the wildcard (up to 17 net new entries for a hundred,
+    // 116 for a 10,000-id block) and can push the policy over the cap.
+    // If the exact derivative entries did not fit, the plan uses the closed entry.
     if (plan.bytes > MAX_BUCKET_POLICY_BYTES) {
       const cause = plan.expandedWildcard
         ? " (its wildcard carve-out expands into the ids it still covers)"
@@ -2087,9 +2087,9 @@ export async function markDatasetPublic(
 
 /**
  * Read-only preflight checking whether making `datasetId` public fits within
- * AWS's 20,480-byte bucket-policy limit (#3187). Reads the live bucket policy
- * and D1 derivative carve-out candidates, then prices the exact candidate
- * document `markDatasetPublic` would write — without writing anything to S3.
+ * AWS's 20,480-byte bucket-policy limit. Reads the live bucket policy and D1
+ * derivative carve-out candidates, then prices the exact candidate document
+ * `markDatasetPublic` would write.
  */
 export async function preflightDatasetPublicPolicy(
   options: PresignedUrlOptions,
