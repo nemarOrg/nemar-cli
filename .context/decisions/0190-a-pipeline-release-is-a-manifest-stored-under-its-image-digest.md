@@ -4,7 +4,7 @@
 **Date:** 2026-12-16
 **Owner:** Seyed Yahya Shirazi
 **Amends:** ADR 0118 and ADR 0122
-**Refined by:** [ADR 0191: nemar-process is the pipeline and nemar-compute is whatever runs it; they meet only at the result contract](0191-nemar-process-is-the-pipeline-and-nemar-compute-runs-it.md)
+**Refined by:** [ADR 0191: nemar-process is the pipeline and nemar-compute is whatever runs it; they meet only at the result contract](0191-nemar-process-is-the-pipeline-and-nemar-compute-runs-it.md). The provider and release terms are defined in relation to the result contract.
 
 ## Context
 
