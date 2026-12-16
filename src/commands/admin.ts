@@ -3544,7 +3544,7 @@ datasetGroupCommand
       console.log(`  Visibility: ${dataset.visibility}`);
       if (dataset.concept_doi) {
         console.log(`  DOI: ${dataset.concept_doi}`);
-        console.log(
+        console.error(
           chalk.yellow("\n  WARNING: This dataset has a DOI. Only the NEMAR owner can delete it."),
         );
         if (!options.force) {
@@ -6428,7 +6428,7 @@ fleetCommand
             }
             tally.green++;
             if (doApply) {
-              const en = await enforceDataset(id, false);
+              const en = await enforceDataset(id, false, options.force === true);
               if (en.result?.steps?.branch_ruleset?.status === "ok") tally.locked++;
             }
           } catch {

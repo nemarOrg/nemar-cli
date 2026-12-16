@@ -12,7 +12,7 @@ const source = ts.createSourceFile(
   true,
 );
 const findingsMarker = "// stdout report: a non-zero exit here signals findings";
-// The collaborations CLI test reads these report lines on stdout.
+// The collaborations report (help: "named in that batch's output") prints its verdict lines on stdout; not done is a reported state, not an error.
 const collaborationReportLines = new Set([
   "`Stopped early: ${res.stopped}`",
   '`GitHub could not be read for: ${res.unavailable.join(", ")} (nothing recorded)`',
@@ -45,16 +45,34 @@ function isStdoutCall(node: ts.Node): node is ts.CallExpression {
   );
 }
 
-function isRedCall(node: ts.Node): node is ts.CallExpression {
+function isChalkCall(node: ts.Node, color: string): boolean {
   if (!ts.isCallExpression(node)) return false;
   for (
     let callee = node.expression;
     ts.isPropertyAccessExpression(callee);
     callee = callee.expression
   ) {
-    if (isMember(callee, "chalk", "red")) return true;
+    if (isMember(callee, "chalk", color)) return true;
   }
   return false;
+}
+
+function isRefusalOutput(call: ts.CallExpression): boolean {
+  const message = call.arguments[0];
+  if (!message) return false;
+  if (isChalkCall(message, "red")) return true;
+  if (isChalkCall(message, "yellow")) {
+    // Bulk delete reports the scope of the pending operation before confirmation.
+    return (
+      message.getText(source) !==
+      'chalk.yellow("\\n  Only private datasets without DOIs will be deleted.")'
+    );
+  }
+  const prefix = ts.isTemplateExpression(message) ? message.head : message;
+  return (
+    (ts.isStringLiteralLike(prefix) || ts.isTemplateHead(prefix)) &&
+    /^\s*(?:error\b|warning\b|refus\w*\b)/i.test(prefix.text)
+  );
 }
 
 function isCollaborationReportLine(red: ts.CallExpression): boolean {
@@ -91,7 +109,12 @@ test("red diagnostics go to stderr", () => {
   visit(source, (node) => {
     if (!isStdoutCall(node)) return;
     const message = node.arguments[0];
-    if (message && isRedCall(message) && !isCollaborationReportLine(message)) {
+    if (
+      message &&
+      ts.isCallExpression(message) &&
+      isChalkCall(message, "red") &&
+      !isCollaborationReportLine(message)
+    ) {
       violations.push(`${location(node)} red diagnostic on stdout`);
     }
   });
@@ -101,17 +124,29 @@ test("red diagnostics go to stderr", () => {
 test("stdout before a non-zero exit is reserved for marked findings reports", () => {
   const violations: string[] = [];
   visit(source, (node) => {
-    if (!ts.isBlock(node) && !ts.isCaseOrDefaultClause(node) && !ts.isSourceFile(node)) return;
+    if (
+      !ts.isExpressionStatement(node) ||
+      !isNonzeroExit(node.expression) ||
+      reportsFindings(node)
+    ) {
+      return;
+    }
 
-    const stdout: ts.ExpressionStatement[] = [];
-    for (const statement of node.statements) {
-      if (!ts.isExpressionStatement(statement)) continue;
-      if (isStdoutCall(statement.expression)) stdout.push(statement);
-      if (isNonzeroExit(statement.expression) && !reportsFindings(statement)) {
-        for (const output of stdout) {
-          violations.push(
-            `${location(output)} stdout before non-zero exit at ${location(statement)}`,
-          );
+    for (let child: ts.Node = node; child.parent; child = child.parent) {
+      const parent: ts.Node = child.parent;
+      if (ts.isFunctionLike(parent)) break;
+      if (!ts.isBlock(parent) && !ts.isCaseOrDefaultClause(parent) && !ts.isSourceFile(parent)) {
+        continue;
+      }
+      for (const output of parent.statements) {
+        if (output === child) break;
+        if (
+          ts.isExpressionStatement(output) &&
+          isStdoutCall(output.expression) &&
+          // Enclosing blocks also print reports and previews used on successful paths.
+          (child === node || isRefusalOutput(output.expression))
+        ) {
+          violations.push(`${location(output)} stdout before non-zero exit at ${location(node)}`);
         }
       }
     }
