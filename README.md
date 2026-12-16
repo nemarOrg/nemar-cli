@@ -401,6 +401,7 @@ nemar admin users keys list <username>     # API keys of a service or test accou
 
 # Dataset management (`admin dataset`; `admin repo` is an alias)
 nemar admin dataset unpublish <id>         # Authors pull a published dataset back to private (DOIs untouched, can publish again)
+nemar admin dataset delete-version-tag <id> [tag] # Inspect or remove an early tag, release and archive before first publication
 nemar admin dataset withdraw <id>          # Broken or removed dataset: private and DOIs tombstoned
 nemar admin dataset restore <id>           # Reverse a withdraw
 nemar admin dataset doctor purge-gate <id>        # Drop data.nemar.org's cached public answer now (retry of a failed purge)
