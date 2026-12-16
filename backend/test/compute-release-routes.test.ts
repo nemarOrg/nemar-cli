@@ -564,6 +564,31 @@ test("rollback refuses when all older differing policy rows are unreadable", asy
   expect(policyAudits()).toEqual([]);
 });
 
+test("rollback refuses to skip an unreadable policy row to restore an older release", async () => {
+  await admit();
+  const earlier = await promote();
+  const candidate = await admit(b, "engine-unseen", "9.9.9-test");
+  const latest = {
+    provider: "nemar",
+    release: candidate.release,
+    images: { cuda: { digest: b, manifest_sha256: candidate.manifest_sha256 } },
+  };
+  insertPolicy({ ...DEFAULT_COMPUTE_POLICY, pipelines: { release: "invalid" } });
+  insertPolicy({
+    ...DEFAULT_COMPUTE_POLICY,
+    pipelines: { ...DEFAULT_COMPUTE_POLICY.pipelines, release: latest },
+  });
+  expect((await call()).body.history).toMatchObject([
+    { version: 3, pointer: latest },
+    { version: 2, pointer: "unreadable" },
+    { version: 1, pointer: earlier },
+  ]);
+  const audits = policyAudits();
+  refuse(await call("/rollback", { apply: true }), 409, "no_previous_release");
+  expect(versions()).toBe(3);
+  expect(policyAudits()).toEqual(audits);
+});
+
 test("rollback re-verifies the previous release and refuses tampered bytes", async () => {
   const object = await admit();
   await promote();

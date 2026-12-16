@@ -324,22 +324,20 @@ export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: C
   await currentManifest(env, pointer);
   let before = current.version ?? 0;
   let previous: PipelineReleasePointer | null | undefined;
-  let unreadable = false;
   while (before > 0) {
     const history = await pointerHistory(env.DB, historyLimit, before);
+    // An unreadable row may have held the previous release.
     const earlier = history.find(
-      (row) => row.pointer !== "unreadable" && !samePointer(row.pointer, pointer),
+      (row) => row.pointer === "unreadable" || !samePointer(row.pointer, pointer),
     );
-    if (earlier && earlier.pointer !== "unreadable") {
+    if (earlier) {
+      if (earlier.pointer === "unreadable") throw new ReleaseRefusal("no_previous_release");
       previous = earlier.pointer;
       break;
     }
-    unreadable ||= history.some((row) => row.pointer === "unreadable");
     before = history.length === historyLimit ? (history.at(-1)?.version ?? 0) : 0;
   }
-  // The implicit policy has no pointer, but cannot stand in for unreadable history.
-  if (previous === undefined && (pointer === null || unreadable))
-    throw new ReleaseRefusal("no_previous_release");
+  if (previous === undefined && pointer === null) throw new ReleaseRefusal("no_previous_release");
   const target = previous ?? null;
   await pointerManifest(env, target, false);
   return setPointer(env, ownerId, current, target, input);
