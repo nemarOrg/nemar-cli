@@ -35,15 +35,16 @@
  *    matches exactly one character);
  *  - when all ten decades of a hundred are private, one entry
  *    `.../nm0005??/*` replaces them;
- *  - when all ten hundreds of a thousand are private, one entry
- *    `.../nm001???/*` replaces them (#3209).
+ *  - when all 100 hundreds of a 10,000-id block are private, one entry
+ *    `.../nm00????/*` replaces them.
  *
  * A wildcard is only ever written over ids that are themselves all private,
  * and never with `*` inside the id. Reading expands all three forms back into the
  * id set, so every reader (`listPrivateDatasets`, `isDatasetPrivate`,
  * `derivePublicPrefixes`) sees a covered id as private. Every write goes
  * through `buildPublicAccessStatement`, so the first write after deploy
- * compacts the whole list. ADR 0145 records the numbers and the capacity.
+ * compacts the whole list. See “The public-by-default bucket policy compacts
+ * its private carve-outs” for the numbers and the capacity.
  *
  * Derivative carve-outs (ADR 0145, amendment of 2026-12-10): a public
  * dataset whose `license_tier` is `noderiv` or `unknown` keeps its derivative
@@ -181,8 +182,8 @@ const COMPACTABLE_ID = /^[a-z]{2}\d{6}$/;
 const DECADE_WILDCARD = /^([a-z]{2}\d{5})\?$/;
 /** `nm0005??`: the hundred ids `nm000500`..`nm000599`. */
 const HUNDRED_WILDCARD = /^([a-z]{2}\d{4})\?\?$/;
-/** `nm001???`: the thousand ids `nm001000`..`nm001999`. */
-const THOUSAND_WILDCARD = /^([a-z]{2}\d{3})\?\?\?$/;
+/** `nm00????`: the 10,000 ids `nm000000`..`nm009999`. */
+const TEN_THOUSAND_WILDCARD = /^([a-z]{2}\d{2})\?\?\?\?$/;
 
 const DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
@@ -237,10 +238,11 @@ function readCarveOut(policy: BucketPolicy | null, bucket: string): CarveOut {
       for (const d1 of DIGITS) for (const d2 of DIGITS) ids.add(`${hundred[1]}${d1}${d2}`);
       continue;
     }
-    const thousand = THOUSAND_WILDCARD.exec(id);
-    if (thousand) {
-      for (const d1 of DIGITS)
-        for (const d2 of DIGITS) for (const d3 of DIGITS) ids.add(`${thousand[1]}${d1}${d2}${d3}`);
+    const tenThousand = TEN_THOUSAND_WILDCARD.exec(id);
+    if (tenThousand) {
+      for (let offset = 0; offset < 10_000; offset++) {
+        ids.add(`${tenThousand[1]}${String(offset).padStart(4, "0")}`);
+      }
       continue;
     }
     if (id.includes("?") || id.includes("*")) {
@@ -255,8 +257,8 @@ function readCarveOut(policy: BucketPolicy | null, bucket: string): CarveOut {
 /**
  * Compact a set of private ids into carve-out prefixes: a full decade becomes
  * `<id minus last digit>?`, ten full decades of a hundred become
- * `<id minus last two digits>??`, ten full hundreds of a thousand become
- * `<id minus last three digits>???`, every other id stays explicit. Output is
+ * `<id minus last two digits>??`, and 100 full hundreds become
+ * `<id minus last four digits>????`. Every other id stays explicit. Output is
  * sorted. A wildcard is emitted only when every id it matches is in `ids`.
  */
 export function compactPrivateIds(ids: Iterable<string>): string[] {
@@ -276,12 +278,12 @@ export function compactPrivateIds(ids: Iterable<string>): string[] {
     byHundred.set(key, (byHundred.get(key) ?? 0) + 1);
   }
   const fullHundreds = new Set([...byHundred].filter(([, n]) => n === 10).map(([k]) => k));
-  const byThousand = new Map<string, number>();
+  const byTenThousand = new Map<string, number>();
   for (const hundred of fullHundreds) {
-    const key = hundred.slice(0, -1);
-    byThousand.set(key, (byThousand.get(key) ?? 0) + 1);
+    const key = hundred.slice(0, -2);
+    byTenThousand.set(key, (byTenThousand.get(key) ?? 0) + 1);
   }
-  const fullThousands = new Set([...byThousand].filter(([, n]) => n === 10).map(([k]) => k));
+  const fullTenThousands = new Set([...byTenThousand].filter(([, n]) => n === 100).map(([k]) => k));
 
   const out = new Set<string>();
   for (const id of unique) {
@@ -291,8 +293,8 @@ export function compactPrivateIds(ids: Iterable<string>): string[] {
     }
     const decade = id.slice(0, -1);
     const hundred = id.slice(0, -2);
-    const thousand = id.slice(0, -3);
-    if (fullThousands.has(thousand)) out.add(`${thousand}???`);
+    const tenThousand = id.slice(0, -4);
+    if (fullTenThousands.has(tenThousand)) out.add(`${tenThousand}????`);
     else if (fullHundreds.has(hundred)) out.add(`${hundred}??`);
     else if (fullDecades.has(decade)) out.add(`${decade}?`);
     else out.add(id);
@@ -370,7 +372,7 @@ export function buildPublicAccessPolicy(
 
 /**
  * Read the set of private dataset ids out of an existing policy's public-read
- * statement, sorted, with wildcard entries (`nm00054?`, `nm0005??`, `nm001???`) expanded
+ * statement, sorted, with wildcard entries (`nm00054?`, `nm0005??`, `nm00????`) expanded
  * into the ids they cover. Returns an empty array if the statement is absent.
  *
  * Reads only the `NotResource` list of the `PUBLIC_ACCESS_SID` statement and
@@ -681,7 +683,7 @@ export interface VisibilityTransitionPlan {
   currentBytes: number;
   /** True when `next` fell back to `closedDerivativesArn` to stay under the cap (ADR 0145). */
   derivativesClosed: boolean;
-  /** True when making `datasetId` public expands a wildcard carve-out (`?`, `??`, `???`). */
+  /** True when making `datasetId` public expands a wildcard carve-out (`?`, `??`, `????`). */
   expandedWildcard: boolean;
 }
 
@@ -736,7 +738,7 @@ export interface PublicPolicyPreflight {
   noWriteNeeded: boolean;
   /** True when the candidate policy fell back to `closedDerivativesArn` to stay under the cap (ADR 0145). */
   derivativesClosed: boolean;
-  /** True when making `datasetId` public expands a wildcard carve-out (`?`, `??`, `???`). */
+  /** True when making `datasetId` public expands a wildcard carve-out (`?`, `??`, `????`). */
   expandedWildcard: boolean;
 }
 

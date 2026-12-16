@@ -85,12 +85,14 @@ A dataset whose license is NoDerivatives (`license_tier` `noderiv`) or unknown (
 
 This does not replace the lasting design owed above: a later lasting policy design replaces the deny-list before the catalog's signals.
 
-## Amendment of 2026-12-16: publication size preflight (#3187) and thousand-level compaction (#3209)
+## Amendment of 2026-12-16: publication size preflight (#3187) and ten-thousand-level compaction (#3209)
 
-1. **Thousand-level wildcard compaction (`???`).**
-   When all ten full hundreds of a thousand (1,000 contiguous allocator-shaped ids, e.g. `nm001000`..`nm001999`) are private, `compactPrivateIds` replaces them with one entry `arn:aws:s3:::<bucket>/nm001???/*`, and `readCarveOut` expands it back into all 1,000 ids.
+1. **Ten-thousand-level wildcard compaction (`????`).**
+   Owner decision (2026-12-16): replace the proposed thousand level with the ten-thousand level for 0.10.77 because the id space already exceeds 1,500.
+   When all 100 hundreds of a 10,000-id block (such as `nm000000` through `nm009999`) are private, `compactPrivateIds` replaces them with one entry `arn:aws:s3:::<bucket>/nm00????/*`, and `readCarveOut` expands it back into exactly those 10,000 ids.
+   The decade and hundred rules still apply, and a stored `???` entry is opaque and preserved verbatim on rewrite.
    The same safety invariant holds: a wildcard is only emitted when every id it matches is private, and `*` is never used inside the id.
-   Removing one id from a covered thousand expands it into 27 entries (9 hundred wildcards, 9 decade wildcards, and 9 explicit ids), making preflighting before publication even more important.
+   Removing one id from a covered 10,000-id block replaces its wildcard with 117 entries (99 hundred wildcards, 9 decade wildcards, and 9 explicit ids).
 2. **Read-only publication size preflight before entering `approving`.**
    Before `runPublicationApproval` (`backend/src/services/publication-orchestrator.ts`) transitions a request into `approving`, if `s3_public_read` is in `stepsToRun`, it runs `preflightDatasetPublicPolicy` (`preflightPublicPolicySize` / `planVisibilityTransition` in `bucket-policy.ts`, using the exact same planner and `closedDerivativesArn` fallback as `markDatasetPublic`).
    If the projected policy exceeds `MAX_BUCKET_POLICY_BYTES` (20,480), the approval stops immediately with HTTP `409` (`code: "bucket_policy_full"`), reporting `projected_bytes` vs `max_bytes`, logging `[bucket-policy:full]`, and alerting admins (`publication_full`, distinct daily stamp from `full` and `derivatives_full`) — without transitioning the request to `approving`, writing to S3, or relaxing any access control.
@@ -104,7 +106,7 @@ This does not replace the lasting design owed above: a later lasting policy desi
 
 ## Alternatives considered
 
-- **Compact to thousands (`???`) or with `*`:** a `*` inside the id would match ids of other lengths and is never safe; a thousand wildcard would be safe under the same all-private rule, but no hundred is even fully private today, so it would only add a reading path. (Thousand-level `???` compaction was subsequently adopted in the 2026-12-16 amendment above for `#3209`.)
+- **Compact to thousands (`???`) or with `*`:** a `*` inside the id would match ids of other lengths and is never safe. The owner chose the ten-thousand level in the 2026-12-16 amendment above.
 - **Make published datasets' carve-outs public faster, or clean orphans:** necessary hygiene, but does not bound the policy.
 - **Return to an allow-list:** it hit the same cap at about 149 public datasets (#673).
 

@@ -1,7 +1,7 @@
 /**
  * Publication S3 bucket-policy size preflight (#3187, ADR 0145).
  *
- * Removing a dataset from a wildcard-covered decade, hundred, or thousand
+ * Removing a dataset from a wildcard-covered decade, hundred, or 10,000-id block
  * expands the wildcard into explicit entries and can push the candidate policy
  * past AWS's 20,480-byte cap. These tests verify end-to-end against realD1,
  * real admin routes, and the local S3 stand-in:
