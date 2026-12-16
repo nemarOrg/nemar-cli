@@ -1737,15 +1737,20 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
       job.jobId,
     );
 
-    // The switch off: the product goes to the results bucket, every byte is claimed, and 45 GiB passes the total.
+    // With the switch off, first-party jobs claim every byte in the results bucket, even above the total.
     const off = envOf(OFF);
     const results = await signalJob(off);
-    const refused = await outputs(results, await productOf(results, { extra }), {
+    const resultsFiles = await productOf(results, { extra });
+    const accepted = await outputs(results, resultsFiles, {
       env: off,
       launcherVersion: "2.0.0",
       sizes,
     });
-    expect([refused.status, refused.body.code]).toEqual([409, "results_quota_exceeded"]);
+    expect([accepted.status, accepted.body.code]).toEqual([200, undefined]);
+    const resultsTotal =
+      [...launcherOf(results, resultsFiles).values()].reduce((n, b) => n + b.length, 0) +
+      [...resultsFiles].reduce((n, [path, bytes]) => n + (sizes.get(path) ?? bytes.length), 0);
+    expect(await resultsBytes(off, results.jobId)).toBe(resultsTotal);
     // A small results-bucket job claims its outputs and its launcher's files together.
     const small = await dispatchJob(off);
     const smallFiles = await productOf(small);

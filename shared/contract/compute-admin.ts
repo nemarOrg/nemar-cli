@@ -308,6 +308,15 @@ export const ComputeStatusResponseSchema = z
         records_binding: z.boolean(),
         results_binding: z.boolean(),
         signing_configured: z.boolean(),
+        results_stored: z
+          .object({
+            first_party_bytes: z.number().int().nonnegative(),
+            others_bytes: z.number().int().nonnegative(),
+            total_limit_bytes: z.number().int().nonnegative(),
+          })
+          .passthrough()
+          .nullable()
+          .optional(),
       })
       .passthrough(),
     /**

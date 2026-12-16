@@ -1351,3 +1351,13 @@ Items 1 and 4 of the D2 amendment (#2023) are corrected; their verdict stands, b
    A `true` therefore means that no global refusal applies, not that a given job will be accepted.
 
 No switch, no wrangler file and no migration changes.
+
+## Amendment 2026-12-16 (owner): first-party jobs are accounted for their result bytes and never capped
+
+Owner, 2026-12-16 (#3207): "first aprty jobs just get accouting no cap".
+A first-party job is a row with `source = 'pipeline'`: the Worker writes the word only in `dispatchPipelineJob`, for an administrator’s run or the daily dispatcher, never from a request, and no statement changes a row’s source.
+Its results claim writes `results_bytes` as every job’s does, and holds it to neither the person’s share (`maxStoredBytesPerPerson`) nor the platform total (`maxStoredBytesTotal`), which applied to it through the pipelines service account until production floors were refused `results_quota_exceeded` on 2026-12-16.
+Its bytes are in neither sum that holds another job, so NEMAR’s own products never use up a person’s share or the total people and partners are held to.
+Every other limit applies to it as before: the file count, the per-file maximum, each launcher file’s cap and the per-job bound (`maxJobBytes`, plus the stamp’s signal bytes for a signal recipe).
+Nothing bounds first-party result bytes in total now; the results retention still expires them, and `nemar admin compute status` shows the first-party total beside everyone else’s.
+No job is refused before it runs for its expected result bytes: no request states one.
