@@ -51,7 +51,7 @@ test("the owner policy route returns 200 with release keys in storage", async ()
     { DB: db, ENVIRONMENT: "test" } as Bindings,
   );
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ policy });
+  expect((await response.json()).policy).toEqual(policy);
 });
 
 test("account cancellation SQL still uses the stored record retention years", async () => {
