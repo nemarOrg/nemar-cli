@@ -645,8 +645,8 @@ describe("the progress vectors file", () => {
       ],
     },
     {
-      // nemar-floor 1.0.0-b6 on the Zarr input: a recording that fails writing its signal (ADR 0176) passed every
-      // floor step and fails at `quality`, where the map counts `signal` (RECIPE_ZARR_STEPS)
+      // A Zarr recording that fails to write its packed biosig-zarr derivative passed the earlier floor
+      // steps and fails at `quality`, where the map counts `signal` (RECIPE_ZARR_STEPS).
       name: "floor_zarr_signal",
       recipe: "nemar-floor",
       rows: [

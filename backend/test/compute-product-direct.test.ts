@@ -252,7 +252,7 @@ interface Job {
 }
 
 /** A version a case lists as `checked` (the global `NEMAR_SEPARATED_RECIPES`), which writes the runner file. */
-const CHECKED_VERSION = "1.0.0-b7";
+const CHECKED_VERSION = "1.0.0-test-checked";
 const checkedLists = () => {
   seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
 };
