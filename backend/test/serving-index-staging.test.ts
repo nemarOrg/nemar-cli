@@ -1230,9 +1230,13 @@ describe("what an index ahead of its tag is admitted for, and the word for what 
       "index_content_changed",
     ],
     [
-      ".bidsignore, which the dataset's authors own too",
-      { status: "ahead", behind_by: 0, files: files(".bidsignore") },
-      "index_content_changed",
+      "signal-neutral root files and DataLad configuration",
+      {
+        status: "ahead",
+        behind_by: 0,
+        files: files(".bidsignore", "README.md", ".datalad/config"),
+      },
+      3,
     ],
     [
       "a data file renamed into .nemar/",
@@ -1828,7 +1832,7 @@ describe("what an index ahead of its tag is admitted for, and the word for what 
     expect(icaSpec(staged).serving_index).not.toHaveProperty("ahead_of_tag");
   });
 
-  test("the path rule: NEMAR's own metadata only", () => {
+  test("the path rule requires a plain, admitted path", () => {
     for (const path of [
       ".nemar/a.json",
       ".github/workflows/x.yml",
@@ -1839,8 +1843,6 @@ describe("what an index ahead of its tag is admitted for, and the word for what 
     }
     for (const path of [
       "participants.tsv",
-      "README",
-      ".bidsignore",
       "sub-01/eeg/x.json",
       ".nemarx/a",
       ".gitattributes/x",

@@ -51,6 +51,7 @@ import {
   ZARR_SOURCE_MAX_GITHUB_REQUESTS,
   ZARR_SOURCE_REASONS,
   checkZarrSource,
+  isNemarOwnedMetadataPath,
 } from "../src/services/zarr-source-check";
 import type { Bindings } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
@@ -62,6 +63,7 @@ import {
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
 import {
+  type CompareFile,
   type GithubCompareStandin,
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
@@ -264,7 +266,7 @@ describe("the verdict", () => {
       ID,
       T,
       S,
-      ahead(".nemar/manifest.json", ".github/workflows/ci.yml", ".nemar/zarr/index.json"),
+      ahead(".nemar/manifest.json", ".github/workflows/ci.yml", "dataset_description.json"),
     );
     const r = await run(env);
     expect(r.status).toBe(201);
@@ -282,7 +284,7 @@ describe("the verdict", () => {
       "--commit-delta-path",
       ".github/workflows/ci.yml",
       "--commit-delta-path",
-      ".nemar/zarr/index.json",
+      "dataset_description.json",
     ]);
     // The compare is T...S (the tag commit first), one page of at most a hundred files.
     expect(githubRequests().map((q) => [q.path, q.query])).toEqual([
@@ -326,7 +328,7 @@ describe("the verdict", () => {
     expect(await writes(env)).toEqual(before);
   });
 
-  test("a tag the repository carries without its v is found by the second request, and no more than three requests are ever made (MUTATION: no retry)", async () => {
+  test("a tag the repository carries without its v is found by the second request (MUTATION: no retry)", async () => {
     const env = devEnv();
     await seedPipelinesAccount(env);
     await dataset(env, { tag: null, index: sizedServingIndex(S) });
@@ -339,7 +341,6 @@ describe("the verdict", () => {
       `/repos/nemarDatasets/${ID}/commits/refs/tags/1.0.0`,
       `/repos/nemarDatasets/${ID}/compare/${T}...${S}`,
     ]);
-    expect(githubRequests().length).toBeLessThanOrEqual(ZARR_SOURCE_MAX_GITHUB_REQUESTS);
   });
 
   test("a 422 for the first name is the same answer as a 404 (MUTATION: retry on 404 only)", async () => {
@@ -357,6 +358,100 @@ describe("the verdict", () => {
     const checked = await checkZarrSource(env, ID, "latest");
     expect(checked).toMatchObject({ ok: false, code: "zarr_source_mismatch" });
     expect(githubRequests()).toHaveLength(1);
+  });
+});
+
+describe("signal-neutral Zarr and serving-index paths", () => {
+  const annexLine = "* annex.largefiles=nothing";
+  const attrFiles = [".gitattributes", ".datalad/.gitattributes"];
+  const changed = (filename: string) => ({ filename, status: "modified" });
+  const cases: { files: (CompareFile & { patch?: string })[]; refused?: string }[] = [
+    { files: ["dataset_description.json", ".nemar/x"].map(changed) },
+    { files: [changed(".bidsignore")] },
+    { files: [changed(".datalad/config")] },
+    { files: ["README.md", "CHANGES"].map(changed) },
+    { files: ["README", "README.rst", "README.txt", "LICENSE"].map(changed) },
+    {
+      files: attrFiles.map((filename) => ({
+        ...changed(filename),
+        patch: `@@ -0,0 +1 @@\n+${annexLine}`,
+      })),
+    },
+    ...[
+      "participants.tsv",
+      "sub-01/eeg/sub-01_task-x_eeg.json",
+      "sub-01/README",
+      "derivatives/README",
+      "readme",
+    ].map((path) => ({ files: [changed(path)], refused: path })),
+    {
+      files: [
+        { filename: ".nemar/a.edf", previous_filename: "sub-01/eeg/a.edf", status: "renamed" },
+      ],
+      refused: "sub-01/eeg/a.edf",
+    },
+  ];
+
+  for (const { files, refused } of cases) {
+    const paths = files.flatMap(({ filename, previous_filename }) =>
+      previous_filename === undefined ? [filename] : [filename, previous_filename],
+    );
+    test(`${refused ? "refuses" : "admits"} ${paths.join(", ")}`, async () => {
+      const env = devEnv();
+      await dataset(env, { index: sizedServingIndex(S) });
+      github.compare(ID, T, S, { ...ahead(), files });
+      const editedAttributes = files.filter((file) => file.patch !== undefined);
+      if (editedAttributes.length > 0) {
+        github.tree(ID, S, { paths: attrFiles });
+        for (const path of attrFiles) github.contents(ID, S, path, `${annexLine}\n`);
+      }
+      expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject(
+        refused
+          ? { ok: false, code: "zarr_source_mismatch", reason: "data_path" }
+          : { ok: true, equivalence: "metadata_only", deltaPaths: paths },
+      );
+      for (const path of paths) expect(isNemarOwnedMetadataPath(path)).toBe(path !== refused);
+      expect(githubRequests().filter((request) => request.path.includes("/compare/"))).toHaveLength(
+        1,
+      );
+      expect(
+        githubRequests().filter((request) => request.path.includes("/contents/")),
+      ).toHaveLength(editedAttributes.length);
+    });
+  }
+
+  test("refuses a .gitattributes patch adding eol=crlf", async () => {
+    const env = devEnv();
+    await dataset(env, { index: sizedServingIndex(S) });
+    github.compare(ID, T, S, {
+      ...ahead(),
+      files: [{ ...changed(".gitattributes"), patch: "@@ -0,0 +1 @@\n+*.tsv eol=crlf" }],
+    });
+    // A clean whole-file response isolates the patch check.
+    github.tree(ID, S, { paths: [".gitattributes"] });
+    github.contents(ID, S, ".gitattributes", `${annexLine}\n`);
+    expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+      ok: false,
+      code: "zarr_source_mismatch",
+      reason: "index_content_changed",
+    });
+  });
+
+  test("refuses eol=crlf in an unchanged .gitattributes at the Zarr source commit", async () => {
+    const env = devEnv();
+    await dataset(env, { index: sizedServingIndex(S) });
+    github.compare(ID, T, S, {
+      ...ahead(),
+      files: [{ ...changed(".gitattributes"), patch: `@@ -0,0 +1 @@\n+${annexLine}` }],
+    });
+    github.tree(ID, S, { paths: attrFiles });
+    github.contents(ID, S, ".gitattributes", `${annexLine}\n`);
+    github.contents(ID, S, ".datalad/.gitattributes", "*.tsv eol=crlf\n");
+    expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+      ok: false,
+      code: "zarr_source_mismatch",
+      reason: "index_content_changed",
+    });
   });
 });
 
@@ -695,8 +790,8 @@ describe("what cannot be read is zarr_source_unverifiable and writes nothing", (
         reason: reasons[name],
       });
       expect(await writes(env)).toEqual(before);
-      // Never more than three requests to GitHub, however it went.
-      expect(githubRequests().length).toBeLessThanOrEqual(2 * ZARR_SOURCE_MAX_GITHUB_REQUESTS);
+      // Neither the dispatch nor the dry run reaches the attribute checks.
+      expect(githubRequests().length).toBeLessThanOrEqual(2 * 3);
     });
   }
 
@@ -734,7 +829,7 @@ describe("the bounds are literal", () => {
   test("the numbers (MUTATION: any one of them)", () => {
     expect(ZARR_SOURCE_GITHUB_TIMEOUT_MS).toBe(5_000);
     expect(ZARR_SOURCE_INDEX_TIMEOUT_MS).toBe(10_000);
-    expect(ZARR_SOURCE_MAX_GITHUB_REQUESTS).toBe(3);
+    expect(ZARR_SOURCE_MAX_GITHUB_REQUESTS).toBe(28);
     expect(ZARR_SOURCE_COMMIT_MAX_BYTES).toBe(1024 * 1024);
     expect(ZARR_SOURCE_COMPARE_MAX_BYTES).toBe(8 * 1024 * 1024);
     expect(ZARR_SOURCE_INDEX_MAX_BYTES).toBe(64 * 1024 * 1024);

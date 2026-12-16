@@ -7,9 +7,8 @@
  *
  *  - `exact`: S equals T.
  *  - `metadata_only`: the GitHub compare of `T...S` answers `status` `ahead`, `behind_by` 0, fewer than 300
- *    files, every changed path (and a renamed file's previous path) under `.nemar/` or `.github/`, and no more
- *    changed paths than {@link ZARR_SOURCE_MAX_DELTA_PATHS}. What this proves is exactly that: no file outside
- *    `.nemar/` and `.github/` changed between the tag and the copy's commit.
+ *    files, at most {@link ZARR_SOURCE_MAX_DELTA_PATHS} changed paths (including renamed files' previous paths),
+ *    all admitted by {@link isNemarOwnedMetadataPath}, and any `.gitattributes` edits proven byte-safe.
  *  - anything else is refused.
  *
  * The recipe cannot make this check (its network reaches only the Zarr host and the data host); it takes S, T,
@@ -31,10 +30,12 @@
  * ruleset is something anyone who can push to the dataset repository can create or move.
  *
  * THE BOUNDS, all literal, because this runs inside an administrator's request:
- *  - at most THREE GitHub requests per call (the commit by tag, once more without a leading `v` after a 404 or
- *    422, and one compare), each abandoned after {@link ZARR_SOURCE_GITHUB_TIMEOUT_MS} (5 s), with NO retry
+ *  - at most THREE GitHub requests before any attribute checks (the commit by tag, once more without a leading
+ *    `v` after a 404 or 422, and one compare). An otherwise admitted `.gitattributes` delta adds one recursive
+ *    tree listing and at most {@link SERVING_INDEX_MAX_GITATTRIBUTES_FILES} whole-file reads.
+ *    Each request is abandoned after {@link ZARR_SOURCE_GITHUB_TIMEOUT_MS} (5 s), with NO retry
  *    (`maxAttempts` 1), no redirect followed, and a body read to at most {@link ZARR_SOURCE_COMMIT_MAX_BYTES}
- *    (1 MiB, the commit) or {@link ZARR_SOURCE_COMPARE_MAX_BYTES} (8 MiB, the compare). The compare asks
+ *    (1 MiB, commits and attribute files) or 8 MiB (compare and tree). The compare asks
  *    `per_page=100`, which pages its COMMITS; its files come on the first page, GitHub lists at most 300 of them
  *    for the whole comparison, and the 24-path cap (not the page) is the real limit on what is passed on.
  *  - ONE index read, abandoned after {@link ZARR_SOURCE_INDEX_TIMEOUT_MS} (10 s). Over HTTP (a test or the local
@@ -43,14 +44,14 @@
  *    wait for it is, and the converter's index is well under 1 MiB.
  *  - one installation-token mint at most (cached per installation), its wait bounded by the same 5 s.
  *  The token is awaited first, then the index read and the tag lookup run at the same time, then the compare:
- *  the longest a call takes is 5 s + max(10 s, 5 s + 5 s) + 5 s = 20 s.
+ *  the base worst-case wait is 20 s. The attribute listing and reads can add up to 125 s.
  *
  * CREDENTIALS. The dataset repositories are public. With the GitHub App configured for the datasets
  * organization the requests carry its installation token (the quota is the installation's, not the address's).
  * Outside production, with no App, they are unauthenticated. In production, with no App, nothing is
  * requested: `zarr_source_unverifiable`, because a production Worker that cannot authenticate would be
  * reading under the shared per-address quota and would fail unpredictably. A 401 is not re-sent (that would
- * break the three-request bound): the stale token is dropped from the cache, this dispatch is unverifiable, and
+ * break the request bound): the stale token is dropped from the cache, this dispatch is unverifiable, and
  * the next one mints a fresh token. The mint API can narrow a token to one repository with read access; the
  * shared mint and its per-installation cache are outside this card, so the token is the installation's.
  *
@@ -79,8 +80,6 @@ import { getZarrIndex, s3OptionsFromEnv } from "./s3.js";
 export const ZARR_SOURCE_GITHUB_TIMEOUT_MS = 5_000;
 /** The index read (and the wait for `getZarrIndex`) is abandoned after this. */
 export const ZARR_SOURCE_INDEX_TIMEOUT_MS = 10_000;
-/** The most GitHub requests one check makes. */
-export const ZARR_SOURCE_MAX_GITHUB_REQUESTS = 3;
 /** The most of a commit's body that is read. */
 export const ZARR_SOURCE_COMMIT_MAX_BYTES = 1024 * 1024;
 /** The most of a compare's body that is read. */
@@ -97,6 +96,8 @@ export const ZARR_SOURCE_TREE_MAX_BYTES = 8 * 1024 * 1024;
  * more than two. More is `index_delta_unlisted`: the files cannot all be read, so a CR LF rule cannot be ruled out.
  */
 export const SERVING_INDEX_MAX_GITATTRIBUTES_FILES = 24;
+/** Tag lookups, compare, attribute tree listing and whole-file reads, excluding the installation token mint. */
+export const ZARR_SOURCE_MAX_GITHUB_REQUESTS = 3 + 1 + SERVING_INDEX_MAX_GITATTRIBUTES_FILES;
 /** The most of an index's body that is read over HTTP: the recipe's own bound. */
 export const ZARR_SOURCE_INDEX_MAX_BYTES = 64 * 1024 * 1024;
 /** GitHub lists at most 300 files of a compare; that many or more is a mismatch. */
@@ -115,8 +116,20 @@ export const ZARR_SOURCE_MAX_DELTA_PATHS = 24;
  * with these paths always builds.
  */
 export const ZARR_SOURCE_DELTA_BYTES_MAX = 32_768;
-/** The roots a changed path may lie under (the recipe's `DELTA_ROOTS`). */
+/** NEMAR-owned roots. */
 export const ZARR_SOURCE_DELTA_ROOTS = [".nemar/", ".github/"] as const;
+// The signal-neutral paths mirror zarr_input.delta_path in nemar-process from v0.1.14.
+export const ZARR_SOURCE_NEUTRAL_ROOTS = [".datalad/"] as const;
+export const ZARR_SOURCE_NEUTRAL_ROOT_FILES = [
+  "dataset_description.json",
+  "README",
+  "README.md",
+  "README.rst",
+  "README.txt",
+  "CHANGES",
+  "LICENSE",
+  ".bidsignore",
+] as const;
 /** The longest delta path (the recipe's `MAX_DELTA_PATH_LENGTH`). */
 export const ZARR_SOURCE_DELTA_PATH_MAX = 512;
 /** The user agent outside production: a developer's machine is the local stack, not the Worker. */
@@ -134,6 +147,8 @@ export const ZARR_SOURCE_REASONS = [
   "too_many_delta_paths",
   "no_delta_path",
   "delta_path_unsupported",
+  "index_content_changed",
+  "index_delta_unlisted",
   "no_github_credentials",
   "token_mint_failed",
   "github_unreadable",
@@ -463,21 +478,18 @@ export async function versionTagCommit(
 
 /**
  * The recipe's own rule for a delta path (`delta_path`), so a path it would refuse is never passed, or the
- * reason this one is refused: `data_path` (not under a root, or not a plain path: a data file may be named
- * anything) or `delta_path_unsupported` (a path under a root that a launch cannot carry: ill-formed UTF-16 is
- * refused by the job's argument rule, and the launch bytes are counted by the caller).
+ * reason this one is refused: `data_path`, or `delta_path_unsupported` for an otherwise admitted path with
+ * ill-formed UTF-16. The caller checks how many launch bytes all the paths take.
  */
 function deltaPathProblem(path: string): "data_path" | "delta_path_unsupported" | null {
-  if (path === "" || path.length > ZARR_SOURCE_DELTA_PATH_MAX) return "data_path";
-  if (!ZARR_SOURCE_DELTA_ROOTS.some((root) => path.startsWith(root))) return "data_path";
-  for (let i = 0; i < path.length; i++) {
-    const code = path.charCodeAt(i);
-    if (code < 32 || code === 127) return "data_path";
+  if (isNemarOwnedMetadataPath(path)) return null;
+  if (
+    !computeIsWellFormed(path) &&
+    isNemarOwnedMetadataPath(path.replace(/\p{Surrogate}/gu, "\uFFFD"))
+  ) {
+    return "delta_path_unsupported";
   }
-  if (path.split("/").some((part) => part === "" || part === "." || part === "..")) {
-    return "data_path";
-  }
-  return computeIsWellFormed(path) ? null : "delta_path_unsupported";
+  return "data_path";
 }
 
 /** The paths between the tag commit and the source commit when that is a metadata-only delta, or the word. */
@@ -511,6 +523,8 @@ async function metadataOnlyDelta(
   if (!Array.isArray(files)) return unverifiable("compare_unreadable");
   if (files.length >= ZARR_SOURCE_COMPARE_FILES_LIMIT) return mismatch("too_many_files");
   const paths: string[] = [];
+  let attributesAtSource: string[] | null = null;
+  let attributesProblem: ReturnType<typeof gitattributesPatchProblem> = null;
   for (const file of files) {
     if (!isRecord(file) || typeof file.filename !== "string") {
       return unverifiable("compare_unreadable");
@@ -526,6 +540,12 @@ async function metadataOnlyDelta(
       if (problem !== null) return mismatch(problem);
       if (!paths.includes(name)) paths.push(name);
     }
+    if (names.some(isGitattributes)) {
+      attributesProblem ??= gitattributesPatchProblem(file.patch);
+      attributesAtSource ??= [];
+      if (isGitattributes(file.filename) && file.status !== "removed")
+        attributesAtSource.push(file.filename);
+    }
   }
   if (paths.length > ZARR_SOURCE_MAX_DELTA_PATHS) return mismatch("too_many_delta_paths");
   // What the paths take in the launch specification, so a job with them always builds (never `invalid_spec`).
@@ -535,17 +555,21 @@ async function metadataOnlyDelta(
   // Two commits that differ and no file between them: the recipe refuses `metadata_only` with no path to name,
   // so a job would only fail. Refused here, with its own reason.
   if (paths.length === 0) return mismatch("no_delta_path");
+  if (attributesProblem !== null) return mismatch(attributesProblem);
+  if (attributesAtSource !== null) {
+    const problem = await gitattributesFilesProblem(repo, source, access, attributesAtSource);
+    if (problem === "github_unreadable") return unverifiable(problem);
+    if (problem !== null) return mismatch(problem);
+  }
   return { ok: true, deltaPaths: paths };
 }
 
 // --- A serving index ahead of its tag (ADR 0144) ---------------------------------------------------------------
 
 /**
- * Whether a changed path is NEMAR-owned metadata, which NEMAR changes without a new tag (ADR 0144): anything under
- * `.nemar/` (NEMAR's own records) or `.github/` (NEMAR's workflows), or a `.gitattributes` file at any depth, which
- * NEMAR's annex policy rewrites across the fleet (`src/lib/fleet-annex-policy.ts`, ADR 0060). A `.gitattributes`
- * edit is admitted only when its patch passes {@link gitattributesPatchProblem}; this rule decides the path alone. A data file, a BIDS file (`participants.tsv`, `README`, a sidecar) and `.bidsignore`,
- * which the dataset's authors own too, are not; neither is a path that is not a plain path.
+ * Whether a plain path is NEMAR-owned or signal-neutral for a serving index or a Zarr copy, under the owner's
+ * 2026-12-16 amendment to “A serving index ahead of its tag by NEMAR's own metadata is staged, as the tag's”.
+ * A `.gitattributes` edit also requires the patch and whole-file checks. This predicate decides the path alone.
  */
 export function isNemarOwnedMetadataPath(path: string): boolean {
   if (path === "" || path.length > ZARR_SOURCE_DELTA_PATH_MAX) return false;
@@ -558,7 +582,11 @@ export function isNemarOwnedMetadataPath(path: string): boolean {
   // A lone surrogate has no UTF-8 form, so the recipe could not be handed it (nemar-process#108).
   if (!computeIsWellFormed(path)) return false;
   return (
-    path.startsWith(".nemar/") || path.startsWith(".github/") || parts.at(-1) === ".gitattributes"
+    [...ZARR_SOURCE_DELTA_ROOTS, ...ZARR_SOURCE_NEUTRAL_ROOTS].some((root) =>
+      path.startsWith(root),
+    ) ||
+    ZARR_SOURCE_NEUTRAL_ROOT_FILES.some((name) => path === name) ||
+    parts.at(-1) === ".gitattributes"
   );
 }
 
@@ -730,6 +758,24 @@ async function gitattributesPathsAt(
   return { ok: true, paths };
 }
 
+/** Check every attribute file at the later commit, including changed files missing from the tree response. */
+async function gitattributesFilesProblem(
+  repo: string,
+  commit: string,
+  access: GithubAccess & { ok: true },
+  changedFilesStillPresent: string[],
+): Promise<"index_content_changed" | "index_delta_unlisted" | "github_unreadable" | null> {
+  const listed = await gitattributesPathsAt(repo, commit, access);
+  if (!listed.ok) return listed.reason;
+  const toRead = new Set([...listed.paths, ...changedFilesStillPresent]);
+  if (toRead.size > SERVING_INDEX_MAX_GITATTRIBUTES_FILES) return "index_delta_unlisted";
+  for (const path of [...toRead].sort(compareCodeUnits)) {
+    const problem = await gitattributesFileProblem(repo, commit, path, access);
+    if (problem !== null) return problem;
+  }
+  return null;
+}
+
 /** Why an index built from another commit than its tag's is not admitted (fixed words of the serving index). */
 export type ServingIndexAheadRefusal =
   | "index_behind_tag"
@@ -830,17 +876,8 @@ export async function servingIndexAheadOfTag(
     // The lines a patch does not show and the files the delta does not touch: once an edit is admitted by its
     // patch, no `.gitattributes` at the index's commit may turn CR LF conversion on anywhere.
     if (attributesChanged) {
-      const listed = await gitattributesPathsAt(repo, indexCommit, access);
-      if (!listed.ok) return { ok: false, reason: listed.reason };
-      // A changed file the listing lacks is read too: a listing at odds with the compare is never read as clean.
-      const toRead = new Set([...listed.paths, ...attributesAtIndex]);
-      if (toRead.size > SERVING_INDEX_MAX_GITATTRIBUTES_FILES) {
-        return { ok: false, reason: "index_delta_unlisted" };
-      }
-      for (const path of [...toRead].sort(compareCodeUnits)) {
-        const problem = await gitattributesFileProblem(repo, indexCommit, path, access);
-        if (problem !== null) return { ok: false, reason: problem };
-      }
+      const problem = await gitattributesFilesProblem(repo, indexCommit, access, attributesAtIndex);
+      if (problem !== null) return { ok: false, reason: problem };
     }
     return { ok: true, deltaPaths: [...paths].sort(compareCodeUnits) };
   } catch {
