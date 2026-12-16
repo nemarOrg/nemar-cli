@@ -176,6 +176,5 @@ export function recipeMemory(
     return { basis: "registry", memoryMb: recipe.memoryMb };
   }
   const sized = floorMemoryMb(sizes ?? null, recipe.cores, recipe.memoryMb, runnerMaxMb);
-  if (sized.basis === "needs_runner") return { basis: sized.basis, memoryMb: sized.memoryMb };
   return { basis: sized.basis, memoryMb: sized.memoryMb };
 }

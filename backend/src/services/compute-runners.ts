@@ -114,7 +114,7 @@ const BY_RUNNER = "= ?";
 export const OWNER_STANDING_SQL =
   "u.role = 'owner' AND u.status = 'approved' AND u.deleted_at IS NULL";
 
-/** The largest registration a claim would honour in this pool, or null when there is none. */
+/** The largest registration a claim would honor in this pool, or null when there is none. */
 export async function largestLiveRunnerMemoryMb(
   db: D1Database,
   pool: ComputePool,
