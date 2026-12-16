@@ -95,7 +95,6 @@ import {
   type RunnerHeartbeatRequest,
 } from "../../../shared/contract/compute-runner.js";
 import type { Bindings } from "../types/bindings.js";
-import type { FloorStoreSize } from "./compute-floor-memory.js";
 import { type ComputeJobRow, getJob, writeRecords } from "./compute-jobs.js";
 import {
   CANCEL_PENDING_FAILED_MINUTES,
@@ -1121,19 +1120,19 @@ const emptySweep = (): RunnerSweepResult => ({
  * A waiting job's specification, rebuilt the way the dispatch built it from the job's own stamp (the tuple the
  * dispatch claimed: dataset, version tag, recipe and the input it reads), the configured runtime image and,
  * for a Zarr input, the commit attestation the source check gives NOW (a call to GitHub and the serving
- * index). Null when any of it is gone. Only a candidate: the caller accepts it only when its digest is the
- * one the row holds.
+ * index). The memory grant comes from the job row. The caller accepts the candidate only when its digest matches
+ * the one the row holds.
  */
 async function rebuiltSpec(
   env: Bindings,
-  jobId: string,
+  job: Pick<ComputeJobRow, "id" | "memory_mb">,
 ): Promise<
   { kind: "spec"; spec: ReturnType<typeof recipeJobSpec> } | { kind: "mismatch" | "unreachable" }
 > {
   const stamp = await env.DB.prepare(
     "SELECT dataset_id, version, recipe, input FROM compute_pipeline_stamps WHERE job_id = ?1",
   )
-    .bind(jobId)
+    .bind(job.id)
     .first<{ dataset_id: string; version: string; recipe: string; input: RecipeInput }>();
   const recipe = stamp === null ? null : findRecipe(stamp.recipe);
   // A job no stamp names, or a recipe the registry lost, can never be rebuilt: a real mismatch.
@@ -1141,9 +1140,6 @@ async function rebuiltSpec(
   const image = readRuntimeImage(env);
   if (image.state !== "ok") return { kind: "unreachable" };
   let zarrSource: ZarrCommitAttestation | null = null;
-  // The stores the floor's memory was sized from at dispatch (ADR 0163), read again from the same index: an index
-  // that changed since sizes another figure, so the digest differs and the job is a mismatch, never a guess.
-  let storeSizes: FloorStoreSize[] | null = null;
   if (stamp.input === "zarr") {
     const checked = await checkZarrSource(env, stamp.dataset_id, stamp.version);
     if (!checked.ok) {
@@ -1156,7 +1152,6 @@ async function rebuiltSpec(
       equivalence: checked.equivalence,
       deltaPaths: checked.deltaPaths,
     };
-    storeSizes = checked.storeSizes;
   }
   try {
     return {
@@ -1167,7 +1162,7 @@ async function rebuiltSpec(
         input: stamp.input,
         image: { ref: image.ref, digest: image.digest },
         zarrSource,
-        storeSizes,
+        memoryMb: job.memory_mb,
         env,
       }),
     };
@@ -1181,7 +1176,7 @@ type ReplayOutcome = "written" | "mismatch" | "unreachable";
 
 /** Rebuild a waiting job's specification from its stamp, and finish its records if it is the one recorded. */
 async function replayRecords(env: Bindings, job: ComputeJobRow): Promise<ReplayOutcome> {
-  const built = await rebuiltSpec(env, job.id);
+  const built = await rebuiltSpec(env, job);
   if (built.kind !== "spec") return built.kind;
   const text = JSON.stringify(built.spec);
   if ((await sha256Hex(new TextEncoder().encode(text))) !== job.spec_digest) return "mismatch";

@@ -1535,15 +1535,15 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
       (e) => e.op === op && e.bucket === PUBLIC_BUCKET && e.key?.endsWith(".bzx") === true,
     );
 
-  /** Three EEG stores of 64 channels whose `int16` level 0 sums to exactly 30 GiB. */
+  /** The 30 GiB of int16 split across 120 EEG stores so each recording fits the floor's memory grant. */
   const thirtyGibIndex = () => ({
     source_commit: COMMIT,
-    store_count: 3,
-    stores: STORES.concat("sub-03/eeg/sub-03_task-rest_eeg.edf").map((path) => ({
-      path,
-      zarr: path.replace(/\.edf$/, ".zarr"),
+    store_count: 120,
+    stores: Array.from({ length: 120 }, (_, i) => ({
+      path: `sub-${i}/eeg/sub-${i}_task-rest_eeg.edf`,
+      zarr: `sub-${i}/eeg/sub-${i}_task-rest_eeg.zarr`,
       groups: [
-        { name: "eeg_250hz", modality: "EEG", rate: 250, n_channels: 64, n_samples: 83_886_080 },
+        { name: "eeg_250hz", modality: "EEG", rate: 250, n_channels: 64, n_samples: 2_097_152 },
       ],
     })),
   });

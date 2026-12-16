@@ -90,5 +90,6 @@ RUNNER_MAX is the largest memory_mb of a live CPU registration (unrevoked, its o
 A dataset whose width-one need, rounded up to 512 and at least 2048, is above RUNNER_MAX is not dispatched: its stamp is refused needs_runner_memory, and the dispatch result and the dry run state the MiB it needs.
 The recipe holds each recording to the job's own memory from nemar-floor 1.0.0-b7 on (nemarOrg/nemar-process#200): a recording above it fails out_of_memory before its read, which nemar-cli treats as transient (ADR 0123 decision 7), so such a run is rerun when a larger grant exists.
 This reverses two rejected alternatives for the width-one need only: a grant above 16384, and a refusal at dispatch. A grant above 16384 can hold a whole runner; that is the price of running the recording at all.
-A registration made or revoked between a dispatch and the replay of its unwritten records can change the rebuilt specification, a mismatch like a changed index.
+Replay of unwritten records rebuilds the specification with the job row's stored memory_mb.
+Runner registrations and recording sizes can change after dispatch while the stored grant remains authoritative at claim.
 The 88 bytes per channel-sample were measured below 86M channel-samples; one measured run of a store above 400M channel-samples recalibrates them before a grant above 32 GiB is trusted.

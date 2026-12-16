@@ -584,14 +584,8 @@ export function recipeJobSpec(
     image: { ref: string; digest: string };
     /** Required for a `zarr` input, never read for a `bids` one. */
     zarrSource?: ZarrCommitAttestation | null;
-    /**
-     * From the same index read as `zarrSource` (`checkZarrSource`): the stores a floor run would run, by size. A
-     * `nemar-floor` job on the Zarr input is granted memory sized from them (ADR 0163, `recipeMemory`); absent or
-     * null, and for every other recipe and input, the registry's figure.
-     */
-    storeSizes?: readonly FloorStoreSize[] | null;
-    /** The grant already decided from current registrations before building the specification. */
-    memoryGrant?: { basis: "sized" | "registry"; memoryMb: number | undefined };
+    /** The grant decided at dispatch or stored on a replayed job. Null records an omitted limit. */
+    memoryMb?: number | null;
     /** The commit of the version's tag (`versionTagCommit`): required for a `bids` input, never read for a `zarr` one. */
     sourceCommit?: string;
     /** The Worker's bindings the Zarr origin is read from; only a `zarr` input reads them. */
@@ -616,11 +610,7 @@ export function recipeJobSpec(
     throw new RangeError("a run of the archive is handed the commit of its version's tag");
   }
   const ahead = staged?.staged === true ? staged.ahead : undefined;
-  const memory = input.memoryGrant ?? recipeMemory(recipe, input.input, input.storeSizes);
-  if (memory.basis === "needs_runner") {
-    throw new RangeError("the largest recording needs a larger runner");
-  }
-  const { memoryMb } = memory;
+  const { memoryMb = recipe.memoryMb } = input;
   if (ahead !== undefined) {
     // The admission was decided against the commit the run is handed, and names a commit ahead of it.
     if (ahead.tagCommit !== input.sourceCommit) {
@@ -693,7 +683,7 @@ export function recipeJobSpec(
     partition: recipe.partition,
     nodes: recipe.nodes,
     cores: recipe.cores,
-    ...(memoryMb === undefined ? {} : { memory_mb: memoryMb }),
+    ...(memoryMb === undefined || memoryMb === null ? {} : { memory_mb: memoryMb }),
     gpus: recipe.gpus,
     minutes: recipe.minutes,
   });
@@ -1227,7 +1217,7 @@ export async function dispatchPipelineJob(
               input: recipeInput,
               image,
               zarrSource: resolved.zarrSource,
-              memoryGrant: memory,
+              memoryMb: memory.memoryMb ?? null,
               env,
               ...(sourceCommit === undefined ? {} : { sourceCommit }),
               ...(servingIndex === undefined ? {} : { servingIndex }),

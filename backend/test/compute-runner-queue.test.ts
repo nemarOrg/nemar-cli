@@ -2713,14 +2713,15 @@ describe("a floor job's memory is sized from its dataset's serving index (ADR 01
     });
   });
 
-  test("a sized job whose records never landed is replayed with the same figure, so its digest matches (MUTATION: drop the sizes from the rebuilt specification)", async () => {
+  test("a job above 16 GiB replays its stored grant after the large runner is revoked (MUTATION: omit the stored grant from the rebuilt specification)", async () => {
     const bad = fx.env({
       ENVIRONMENT: "development",
       COMPUTE_RUNNERS_ENABLED: "1",
       API_BASE_URL: base,
       COMPUTE_RECORDS: failing(2),
     });
-    const id = await sizedDataset(smallIndex(3));
+    const largeRunner = await runner(env, { memory_mb: 98_304 });
+    const id = await sizedDataset(smallIndex(1, large));
     const made = await dispatchPipelineJob(bad, {
       recipe: "nemar-floor",
       datasetId: id,
@@ -2729,10 +2730,12 @@ describe("a floor job's memory is sized from its dataset's serving index (ADR 01
     });
     expect(made.ok && made.recordsWritten).toBe(false);
     const jobId = (made as { jobId: string }).jobId;
-    expect((await row(jobId)).memory_mb).toBe(3072);
+    expect((await row(jobId)).memory_mb).toBe(54_784);
+    expect((await revokeRunner(largeRunner.id)).status).toBe(200);
     await age(jobId, "created_at", "-6 minutes");
     expect((await sweepRunnerLeases(env)).replayed).toBe(1);
     expect((await row(jobId)).records_written_at).not.toBeNull();
+    expect((await row(jobId)).memory_mb).toBe(54_784);
   });
 });
 
