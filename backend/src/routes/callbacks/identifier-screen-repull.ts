@@ -107,7 +107,7 @@ export function registerIdentifierScreenRepullCallbackRoutes(webhooks: WebhookRo
       datasetId,
       screenId: waiting.id,
     });
-    if (acknowledgment === "retry") console.warn("[identifier-screen-repull-result] retry");
+    if (acknowledgment.status === "retry") console.warn("[identifier-screen-repull-result] retry");
     // Fixed vocabulary only; the verdict is not logged.
     console.log(
       `[identifier-screen-repull-result] ${datasetId} re-pull ${waiting.repull_id} ${waiting.pr}: ${

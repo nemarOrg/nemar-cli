@@ -3,7 +3,7 @@
 **Status:** accepted
 **Date:** 2026-12-14
 **Owner:** Seyed Yahya Shirazi
-**Supersedes in part:** [A mirror's FIF recording the scrub cannot read is imported unchecked, with an attestation](0183-a-mirrors-unreadable-fif-recording-is-imported-with-an-attestation.md) (the server hold and the deferral), [The server acknowledges a mirror's unread formats and names every held cause](0157-the-server-acknowledges-a-mirrors-unread-formats-and-names-every-held-cause.md) (unread person fields and corrupt recordings in this case), and [An upstream re-pull is a reviewed delta on a release branch](0111-an-upstream-re-pull-is-a-reviewed-delta-on-a-release-branch.md) (decision 7's clear-only rule in this case).
+**Supersedes in part:** [A mirror's FIF recording the scrub cannot read is imported unchecked, with an attestation](0183-a-mirrors-unreadable-fif-recording-is-imported-with-an-attestation.md) (the server hold and the deferral), [The server acknowledges a mirror's unread formats and names every held cause](0157-the-server-acknowledges-a-mirrors-unread-formats-and-names-every-held-cause.md) (unread person fields and corrupt recordings in this case), [An upstream re-pull is a reviewed delta on a release branch](0111-an-upstream-re-pull-is-a-reviewed-delta-on-a-release-branch.md) (decision 7's clear-only rule in this case), and [ADR 0086](0086-publication-requests-are-screened-for-identifiers-in-ci-and-the-admin-mail-waits-for-the-verdict.md) (the recorder-only acknowledgment, for the server's attested re-pull acknowledgment alone).
 
 ## Context
 

@@ -454,6 +454,22 @@ export async function storeRepullScreenResult(
   return { stored: true, state, error };
 }
 
+type AttestedRepullScreenAck =
+  | { status: "acknowledged" | "retry" }
+  | {
+      status: "not-covered";
+      cause:
+        | "dataset-ineligible"
+        | "screen-unavailable"
+        | "attestation-not-carried"
+        | "report-mismatch"
+        | "attestation-missing"
+        | "attestation-malformed"
+        | "key-set-mismatch"
+        | "screen-ineligible"
+        | "screen-changed";
+    };
+
 /**
  * Record the acknowledgment from "The server acknowledges a mirror's unchecked FIF recordings
  * only by their attested annex keys". The write binds the exact report and the plan counts read.
@@ -461,8 +477,10 @@ export async function storeRepullScreenResult(
 export async function acknowledgeAttestedRepullScreen(
   db: D1Database,
   { datasetId, screenId }: { datasetId: string; screenId: number },
-): Promise<"acknowledged" | "not-covered" | "retry"> {
-  if (!OPENNEURO_MIRROR_ID_RE.test(datasetId)) return "not-covered";
+): Promise<AttestedRepullScreenAck> {
+  if (!OPENNEURO_MIRROR_ID_RE.test(datasetId)) {
+    return { status: "not-covered", cause: "dataset-ineligible" };
+  }
   try {
     const row = await db
       .prepare(
@@ -475,9 +493,14 @@ export async function acknowledgeAttestedRepullScreen(
       .first<
         Pick<RepullScreenRow, "repull_id" | "pr" | "sha" | "status" | "report"> & { counts: string }
       >();
-    if (!row || JSON.parse(row.counts)?.fif_attestation_carried !== 1) return "not-covered";
+    if (!row) return { status: "not-covered", cause: "screen-unavailable" };
+    if (JSON.parse(row.counts)?.fif_attestation_carried !== 1) {
+      return { status: "not-covered", cause: "attestation-not-carried" };
+    }
     const report = readStoredReport(row.report);
-    if (report?.head !== row.sha || report.scan?.id !== datasetId) return "not-covered";
+    if (!report?.scan || report.head !== row.sha || report.scan.id !== datasetId) {
+      return { status: "not-covered", cause: "report-mismatch" };
+    }
 
     const job = await db
       .prepare(
@@ -487,11 +510,19 @@ export async function acknowledgeAttestedRepullScreen(
       .bind(datasetId)
       .first<ImportAttestationRow>();
     const attestation = await attestedKeySetOf(job);
-    if (attestation.kind !== "set" || !repullScreenAttested(report, attestation.keySet)) {
-      return "not-covered";
+    if (attestation.kind === "none") return { status: "not-covered", cause: "attestation-missing" };
+    if (attestation.kind === "malformed") {
+      return { status: "not-covered", cause: "attestation-malformed" };
     }
 
     const { count, digest } = attestation.keySet;
+    const short = report.scan.fif_short_keys;
+    if (short?.count !== count || short.digest !== digest) {
+      return { status: "not-covered", cause: "key-set-mismatch" };
+    }
+    if (!repullScreenAttested(report, attestation.keySet)) {
+      return { status: "not-covered", cause: "screen-ineligible" };
+    }
     const reason = `Server: the ${count} FIF recording(s) NEMAR could not read are exactly the annex keys the import attested unchecked; nothing else in this screen needs a person.`;
     const results = await db.batch([
       db
@@ -515,9 +546,11 @@ export async function acknowledgeAttestedRepullScreen(
         }),
       ),
     ]);
-    return results[0]?.meta?.changes === 1 ? "acknowledged" : "not-covered";
+    return results[0]?.meta?.changes === 1
+      ? { status: "acknowledged" }
+      : { status: "not-covered", cause: "screen-changed" };
   } catch {
-    return "retry";
+    return { status: "retry" };
   }
 }
 

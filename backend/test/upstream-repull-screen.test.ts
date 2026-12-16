@@ -1254,7 +1254,7 @@ describe("the server's attested re-pull screen acknowledgment", () => {
         datasetId: DS,
         screenId: Number(screen?.id),
       }),
-    ).toBe("not-covered");
+    ).toEqual({ status: "not-covered", cause: "screen-unavailable" });
     expect(audits()).toHaveLength(1);
     expect(audits()[0]?.user_id).toBe(SYSTEM_USER_ID);
     expect(JSON.parse(String(audits()[0]?.details))).toEqual({
@@ -1270,7 +1270,9 @@ describe("the server's attested re-pull screen acknowledgment", () => {
 
   test("the system and an unrelated administrator can resume after the server acknowledges", async () => {
     const { id, ...args } = await seedStored();
-    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toBe("acknowledged");
+    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toEqual({
+      status: "acknowledged",
+    });
     for (const actorId of [SYSTEM_USER_ID, otherId]) {
       expect(await gate(id, actorId)).toMatchObject({
         ok: true,
@@ -1298,11 +1300,31 @@ describe("the server's attested re-pull screen acknowledgment", () => {
     "the carry count must equal one (%j)",
     async (counts) => {
       const args = await seedStored(JSON.stringify(counts));
-      expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toBe("not-covered");
+      expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toEqual({
+        status: "not-covered",
+        cause: "attestation-not-carried",
+      });
       expect(screens(args.id)[0]?.ack_at).toBeNull();
       expect(audits()).toEqual([]);
     },
   );
+
+  test.each([
+    { field: "head", head: NEXT, datasetId: DS },
+    { field: "dataset id", head: HEAD, datasetId: "on099998" },
+  ])("a stored report naming another $field is not covered", async ({ head, datasetId }) => {
+    const args = await seedStored();
+    db.run("UPDATE upstream_repull_screens SET report = ? WHERE id = ?", [
+      JSON.stringify(shortFifScreen(datasetId, head, args.keys)),
+      args.screenId,
+    ]);
+    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toEqual({
+      status: "not-covered",
+      cause: "report-mismatch",
+    });
+    expect(screens(args.id)[0]).toMatchObject({ ack_by: null, ack_reason: null, ack_at: null });
+    expect(audits()).toEqual([]);
+  });
 
   test("an extra unreadable key still requires an administrator", async () => {
     const args = await seedStored();
@@ -1311,18 +1333,24 @@ describe("the server's attested re-pull screen acknowledgment", () => {
       JSON.stringify(shortFifScreen(DS, HEAD, extra)),
       args.screenId,
     ]);
-    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toBe("not-covered");
+    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toEqual({
+      status: "not-covered",
+      cause: "key-set-mismatch",
+    });
     expect(await gate(args.id, adminId)).toMatchObject({ ok: false, gate: "acknowledge" });
     expect(screens(args.id)[0]?.ack_at).toBeNull();
     expect(audits()).toEqual([]);
   });
 
   test.each([
-    ["nm099999", "pr_open"],
-    [DS, "abandoned"],
-  ] as const)("no server acknowledgment for %s at %s", async (datasetId, status) => {
+    ["nm099999", "pr_open", "dataset-ineligible"],
+    [DS, "abandoned", "screen-unavailable"],
+  ] as const)("no server acknowledgment for %s at %s", async (datasetId, status, cause) => {
     const args = await seedStored(carried, datasetId, status);
-    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toBe("not-covered");
+    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toEqual({
+      status: "not-covered",
+      cause,
+    });
     expect(screens(args.id)[0]?.ack_at).toBeNull();
     expect(audits()).toEqual([]);
   });
@@ -1330,7 +1358,10 @@ describe("the server's attested re-pull screen acknowledgment", () => {
   test("an unfinished import cannot attest the screen", async () => {
     const args = await seedStored();
     db.run("UPDATE import_jobs SET status = 'finalizing' WHERE dataset_id = ?", [DS]);
-    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toBe("not-covered");
+    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toEqual({
+      status: "not-covered",
+      cause: "attestation-missing",
+    });
     expect(screens(args.id)[0]?.ack_at).toBeNull();
     expect(audits()).toEqual([]);
   });
@@ -1358,7 +1389,10 @@ describe("the server's attested re-pull screen acknowledgment", () => {
           }
         },
       );
-      expect(await acknowledgeAttestedRepullScreen(d1, args)).toBe("not-covered");
+      expect(await acknowledgeAttestedRepullScreen(d1, args)).toEqual({
+        status: "not-covered",
+        cause: "screen-changed",
+      });
       expect(screens(args.id)[0]?.ack_at).toBeNull();
       expect(audits()).toEqual([]);
     },
@@ -1367,7 +1401,7 @@ describe("the server's attested re-pull screen acknowledgment", () => {
   test("a storage error can be retried without issuing an acknowledgment", async () => {
     const args = await seedStored();
     db.run("DROP TABLE import_jobs");
-    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toBe("retry");
+    expect(await acknowledgeAttestedRepullScreen(realD1(db), args)).toEqual({ status: "retry" });
     expect(screens(args.id)[0]?.ack_at).toBeNull();
     expect(audits()).toEqual([]);
   });
