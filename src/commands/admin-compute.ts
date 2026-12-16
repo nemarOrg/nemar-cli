@@ -56,6 +56,7 @@ import { failMessage, failWith, requireSignedIn } from "../lib/admin-command.js"
 import {
   adjustAccountComputePool,
   adjustPlatformComputePool,
+  computeRefusalCode,
   getAccountComputePools,
   getComputePolicy,
   getComputeStatus,
@@ -70,6 +71,7 @@ import { accessCommand } from "./admin-compute-access.js";
 import { derivativesCommand } from "./admin-compute-derivatives.js";
 import { jobsCommand, moveChargeCommand, observerCommand } from "./admin-compute-jobs.js";
 import { pipelineCommand } from "./admin-compute-pipeline.js";
+import { releaseCommand } from "./admin-compute-release.js";
 import { runnersCommand } from "./admin-compute-runners.js";
 
 const ACCOUNT_RE = /^[1-9][0-9]{0,14}$/;
@@ -361,7 +363,12 @@ policyCommand
           }
         }
       } catch (err) {
-        failWith(err, null, "Could not write the compute policy.", undefined, { json });
+        if (computeRefusalCode(err)?.code === "release_pointer_changed") {
+          failMessage(
+            "This file changes the pipeline release; move it with nemar admin compute release, and set the policy from a file that carries the current release (nemar admin compute policy show --json).",
+            { json: true, answered: true },
+          );
+        } else failWith(err, null, "Could not write the compute policy.", undefined, { json });
       }
     },
   );
@@ -769,3 +776,4 @@ computeCommand.addCommand(pipelineCommand);
 computeCommand.addCommand(accessCommand);
 computeCommand.addCommand(runnersCommand);
 computeCommand.addCommand(derivativesCommand);
+computeCommand.addCommand(releaseCommand);

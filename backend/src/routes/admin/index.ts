@@ -15,6 +15,7 @@ import { registerComputeAccessAdminRoutes } from "./compute-access";
 import { registerComputeDerivativeAdminRoutes } from "./compute-derivatives";
 import { registerComputeJobAdminRoutes } from "./compute-jobs";
 import { registerComputePipelineAdminRoutes } from "./compute-pipeline";
+import { registerComputeReleaseRoutes } from "./compute-release";
 import { registerComputeReportingRoutes } from "./compute-reporting";
 import { registerComputeRunnerAdminRoutes } from "./compute-runners";
 import { registerDatasetLifecycleRoutes } from "./datasets-lifecycle";
@@ -134,6 +135,7 @@ registerMailRoutes(adminRoutes);
 // The MeSH mirror (epic #2731): its state, and one sync step per request.
 registerMeshAdminRoutes(adminRoutes);
 registerComputeAdminRoutes(adminRoutes);
+registerComputeReleaseRoutes(adminRoutes);
 registerComputeJobAdminRoutes(adminRoutes);
 registerComputePipelineAdminRoutes(adminRoutes);
 // A run's quality record and files by stamp, canaries included (epic #2324 phase B3b; ADR 0137): no

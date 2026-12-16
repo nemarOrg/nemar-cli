@@ -105,6 +105,8 @@ export const COMPUTE_ADMIN_ERROR_CODES = [
   "target_has_no_pool",
   "owner_not_proven",
   "partner_reservations_open",
+  "release_pointer_changed",
+  "policy_changed",
   // ADR 0134 phase 4a (#2326): the pipeline grid's drill-down names a stamp that does not exist.
   "stamp_not_found",
 ] as const;
@@ -142,6 +144,8 @@ export const COMPUTE_ADMIN_ERROR_STATUS = {
   target_has_no_pool: 409,
   owner_not_proven: 409,
   partner_reservations_open: 409,
+  release_pointer_changed: 409,
+  policy_changed: 409,
   stamp_not_found: 404,
 } as const satisfies Record<ComputeAdminErrorCode, number>;
 
@@ -1691,3 +1695,81 @@ export const DerivativeSyncResponseSchema = z
   .passthrough();
 
 export type DerivativeSyncResponse = z.infer<typeof DerivativeSyncResponseSchema>;
+
+const releasePointerView = z
+  .object({
+    release: z.string(),
+    images: z
+      .object({
+        cuda: z.object({ digest: z.string() }).passthrough(),
+        cpu: z.object({ digest: z.string() }).passthrough().optional(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+const releaseObjectView = z
+  .object({
+    release: z.string(),
+    flavor: z.string(),
+    image: z.object({ ref: z.string(), digest: z.string() }).passthrough(),
+    manifest_text: z.string(),
+  })
+  .passthrough();
+const releaseDiffView = z
+  .object({
+    changes: z.array(z.object({ recipe: z.string(), fields: z.array(z.string()) }).passthrough()),
+    refusals: z.array(z.string()),
+  })
+  .passthrough();
+
+export const ComputeReleaseAdmitResponseSchema = z
+  .object({
+    object: releaseObjectView,
+    dry_run: z.boolean(),
+    created: z.boolean().optional(),
+  })
+  .passthrough();
+export const ComputeReleaseShowResponseSchema = z
+  .object({
+    object: releaseObjectView,
+    verification: z.string(),
+    diff: releaseDiffView,
+  })
+  .passthrough();
+export const ComputeReleaseListResponseSchema = z
+  .object({
+    current: releasePointerView.nullable(),
+    releases: z.array(
+      z
+        .object({
+          digest: z.string(),
+          release: z.string(),
+          flavor: z.string(),
+          admitted_at: z.string(),
+        })
+        .passthrough(),
+    ),
+    history: z.array(
+      z
+        .object({
+          version: z.number().int(),
+          created_at: z.string(),
+          pointer: z.union([releasePointerView, z.literal("unreadable")]).nullable(),
+        })
+        .passthrough(),
+    ),
+    truncated: z.boolean(),
+  })
+  .passthrough();
+export const ComputeReleaseChangeResponseSchema = z
+  .object({
+    dry_run: z.boolean(),
+    pointer: releasePointerView.nullable(),
+    version: z.number().int().optional(),
+    policy: z.object({}).passthrough().optional(),
+  })
+  .passthrough();
+export const ComputeReleasePromoteResponseSchema = ComputeReleaseChangeResponseSchema.extend({
+  diff: releaseDiffView,
+  objects: z.array(releaseObjectView),
+});

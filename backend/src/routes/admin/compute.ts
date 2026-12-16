@@ -114,6 +114,8 @@ export const SENTENCES: Record<ComputeAdminErrorCode, string> = {
   already_moved: "That job's charge was moved already.",
   target_not_in_good_standing: "That account is deleted or not in good standing.",
   target_has_no_pool: "That account has no pool of the word the charge is in.",
+  release_pointer_changed: "Move the pipeline release through the release commands.",
+  policy_changed: "The policy changed during this request. Retry with the current policy.",
   partner_reservations_open:
     "This policy turns the partner contract off (freezing the open reservations counted in `open`) or changes what bound jobs are verified against (the jobs counted in `bound`). Send force_partner_off to do it anyway.",
   owner_not_proven:
@@ -432,6 +434,9 @@ export function registerComputeAdminRoutes(admin: AdminRouter): void {
       );
       if (!result.ok) {
         if (result.code === "not_owner") return refuse(c, "owner_only");
+        if (result.code === "release_pointer_changed" || result.code === "policy_changed") {
+          return refuse(c, result.code);
+        }
         if (result.code === "partner_reservations_open") {
           return refuse(c, "partner_reservations_open", undefined, {
             open: result.open,

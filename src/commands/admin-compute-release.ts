@@ -1,0 +1,223 @@
+import { stripVTControlCharacters } from "node:util";
+import { Command } from "commander";
+import { sifFileNameForDigest } from "../../shared/contract/compute-launch.js";
+import { parseManifestV0 } from "../../shared/contract/pipeline-release.js";
+import { failMessage, failWith, requireSignedIn, say } from "../lib/admin-command.js";
+import {
+  admitComputeRelease,
+  changeComputeRelease,
+  listComputeReleases,
+  promoteComputeRelease,
+  showComputeRelease,
+} from "../lib/api/compute.js";
+import { writeJson } from "../lib/json-output.js";
+import { plain } from "../lib/terminal-text.js";
+
+const DRY_RUN = "Nothing was written; --apply writes it.";
+const RUNNER_PLACEMENT =
+  "Place this image on every runner host and confirm the runner doctor shows its signature before a canary or a promote (owner step O7).";
+type Options = { json?: boolean; apply?: boolean; note?: string };
+type ReleaseObject = Awaited<ReturnType<typeof showComputeRelease>>["object"];
+type Diff = Awaited<ReturnType<typeof showComputeRelease>>["diff"];
+type Change = Awaited<ReturnType<typeof changeComputeRelease>>;
+
+const terminal = (text: string) => plain(stripVTControlCharacters(text));
+
+function printObject(object: ReleaseObject, placement = false): void {
+  const { release, flavor, image, manifest_text } = object;
+  console.log(terminal(`${release} ${flavor} ${image.digest}`));
+  const parsed = parseManifestV0(manifest_text);
+  if (parsed.ok) {
+    for (const [name, recipe] of Object.entries(parsed.manifest.recipes)) {
+      console.log(terminal(`${name} ${recipe.version} (${recipe.engine})`));
+    }
+  }
+  if (placement) {
+    console.log(terminal(`Image file: ${sifFileNameForDigest(image.digest) ?? "unknown"}`));
+    console.log(RUNNER_PLACEMENT);
+  }
+}
+
+function printDiff(diff: Diff): void {
+  for (const { recipe, fields } of diff.changes) {
+    for (const field of fields) console.log(terminal(`${recipe}: ${field} changed`));
+  }
+  for (const word of diff.refusals) console.log(terminal(word));
+}
+
+function printChange(result: Change): void {
+  if (result.version !== undefined) console.log(`Compute policy version ${result.version} set.`);
+  console.log(
+    result.pointer
+      ? terminal(`Release ${result.pointer.release} ${result.pointer.images.cuda.digest}`)
+      : "No release pointer.",
+  );
+}
+
+async function releaseAction<T extends object>(
+  options: Options,
+  request: () => Promise<T>,
+  print: (answer: T) => void,
+) {
+  if (!requireSignedIn()) return;
+  try {
+    const result = await request();
+    if (options.json) await writeJson(result, 2);
+    else print(result);
+    if ("dry_run" in result && result.dry_run === true) say(options.json)(DRY_RUN);
+  } catch (err) {
+    failWith(err, null, "Could not complete the release command.", undefined, { json: true });
+  }
+}
+
+export const releaseCommand = new Command("release").description(
+  "Manage admitted pipeline releases",
+);
+
+function verb(name: string, description: string, help: string, writes = false): Command {
+  const command = releaseCommand
+    .command(name)
+    .description(description)
+    .option("--json", "Print the Worker's answer as JSON")
+    .addHelpText(
+      "after",
+      `\n${help}\n\nExit codes\n  0  Done or dry run printed.\n  1  Refused or unreachable.`,
+    );
+  if (writes) command.option("--apply", "Write the change. The default is a dry run.");
+  return command;
+}
+
+verb(
+  "admit",
+  "Record an image's own manifest",
+  "Owner only for a version 0 print. Writes one immutable release object under the image digest.",
+  true,
+)
+  .requiredOption("--image <ref>", "Digest-only image reference")
+  .requiredOption("--print <file>", "File containing the image's nemar-recipe version print")
+  .requiredOption("--release <label>", "Image release label")
+  .action(async (options: Options & { image: string; print: string; release: string }) => {
+    if (!requireSignedIn()) return;
+    let manifest: string;
+    try {
+      manifest = await Bun.file(options.print).text();
+    } catch {
+      failMessage("Could not read the manifest print file.", {
+        json: true,
+        answered: true,
+      });
+      return;
+    }
+    await releaseAction(
+      options,
+      () =>
+        admitComputeRelease({
+          image: options.image,
+          manifest,
+          release: options.release,
+          apply: options.apply,
+        }),
+      (result) => {
+        printObject(result.object);
+        if (result.created !== undefined)
+          console.log(
+            result.created ? "Release object created." : "Release object already present.",
+          );
+      },
+    );
+  });
+
+verb("show", "Verify and show one release", "Admin or owner. Writes nothing.")
+  .argument("<digest>", "Image digest")
+  .action((digest: string, options: Options) =>
+    releaseAction(
+      options,
+      () => showComputeRelease(digest),
+      (result) => {
+        printObject(result.object, true);
+        printDiff(result.diff);
+      },
+    ),
+  );
+
+verb("list", "List admitted releases and policy history", "Admin or owner. Writes nothing.").action(
+  (options: Options) =>
+    releaseAction(options, listComputeReleases, (result) => {
+      const current = result.current;
+      console.log(
+        current
+          ? terminal(`Current release ${current.release} ${current.images.cuda.digest}`)
+          : "No current release.",
+      );
+      for (const entry of result.releases)
+        console.log(
+          terminal(`${entry.digest} ${entry.release} ${entry.flavor} ${entry.admitted_at}`),
+        );
+      if (result.truncated) console.log("The release listing is truncated.");
+      for (const row of result.history) {
+        const pointer = row.pointer;
+        console.log(
+          terminal(
+            `Policy version ${row.version} ${row.created_at} ${pointer === "unreadable" ? pointer : (pointer?.images.cuda.digest ?? "no release")}`,
+          ),
+        );
+      }
+    }),
+);
+
+verb(
+  "promote",
+  "Set the current release",
+  "Owner only. Writes one policy version naming the CUDA image and optional CPU image.",
+  true,
+)
+  .argument("<cuda-digest>", "CUDA image digest")
+  .option("--cpu <digest>", "CPU image digest to record")
+  .option("--note <text>", "Policy version note")
+  .action((cuda: string, options: Options & { cpu?: string }) =>
+    releaseAction(
+      options,
+      () =>
+        promoteComputeRelease({
+          cuda,
+          cpu: options.cpu,
+          note: options.note,
+          apply: options.apply,
+        }),
+      (result) => {
+        printChange(result);
+        printDiff(result.diff);
+        if (result.dry_run) for (const object of result.objects) printObject(object, true);
+      },
+    ),
+  );
+
+for (const action of ["rollback", "clear"] as const) {
+  const clear = action === "clear";
+  verb(
+    action,
+    clear ? "Clear the release pointer" : "Restore the previous release pointer",
+    clear
+      ? "Owner only. Writes a policy version without a release pointer. Save the dry run's policy before a Worker rollback."
+      : "Owner only. Writes a policy version restoring the most recent different pointer.",
+    true,
+  )
+    .option("--note <text>", "Policy version note")
+    .action((options: Options) =>
+      releaseAction(
+        options,
+        () =>
+          changeComputeRelease(action, {
+            note: options.note,
+            apply: options.apply,
+          }),
+        (result) => {
+          printChange(result);
+          if (clear && result.policy) {
+            for (const line of JSON.stringify(result.policy, null, 2).split("\n"))
+              console.log(terminal(line));
+          }
+        },
+      ),
+    );
+}

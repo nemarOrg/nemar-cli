@@ -16,8 +16,19 @@ const policy = {
   ...DEFAULT_COMPUTE_POLICY,
   retention: { ...DEFAULT_COMPUTE_POLICY.retention, recordsYears: 12 },
 };
-const releaseKeys = { release: { future: "release" }, canary: { future: "canary" }, revoked: [] };
-const forwardPolicy = { ...policy, pipelines: { ...policy.pipelines, ...releaseKeys } };
+// Only the unchanged 0.10.77 rollback Worker discards all three keys. Starting in 0.10.78,
+// release is validated and returned. Canary and revocation are still reserved and discarded.
+const release = {
+  provider: "nemar",
+  release: "0.1.12",
+  images: { cuda: { digest: `sha256:${"a".repeat(64)}`, manifest_sha256: "b".repeat(64) } },
+};
+const reservedKeys = { canary: { future: "canary" }, revoked: [] };
+const promotedPolicy = { ...policy, pipelines: { ...policy.pipelines, release } };
+const forwardPolicy = {
+  ...promotedPolicy,
+  pipelines: { ...promotedPolicy.pipelines, ...reservedKeys },
+};
 
 async function storePolicy(db: D1Database, owner: number, value: unknown): Promise<void> {
   await db
@@ -26,16 +37,24 @@ async function storePolicy(db: D1Database, owner: number, value: unknown): Promi
     .run();
 }
 
-test("reads the stored policy and strips all three release keys", async () => {
+test("reads a stored policy without a release pointer exactly as before", async () => {
+  const db: D1Database = database.d1;
+  const owner = await seedUser(db, { role: "owner" });
+  await storePolicy(db, owner, policy);
+
+  expect((await getPolicy(db)).policy).toEqual(policy);
+});
+
+test("retains a valid release pointer and discards canary and revocation", async () => {
   const db: D1Database = database.d1;
   const owner = await seedUser(db, { role: "owner" });
   await storePolicy(db, owner, forwardPolicy);
 
   const result = await getPolicy(db);
-  expect(result.policy).toEqual(policy);
+  expect(result.policy).toEqual(promotedPolicy);
 });
 
-test("the owner policy route returns 200 with release keys in storage", async () => {
+test("the owner policy route returns a valid release and refuses a malformed one", async () => {
   const db: D1Database = database.d1;
   const owner = await seedUser(db, { role: "owner" });
   await db
@@ -44,14 +63,25 @@ test("the owner policy route returns 200 with release keys in storage", async ()
     .run();
   await storePolicy(db, owner, forwardPolicy);
 
-  const response = await handle(
-    new Request("http://api.test/admin/compute/policy", {
-      headers: { Authorization: `Bearer ${COMPUTE_KEYS.owner}` },
-    }),
-    { DB: db, ENVIRONMENT: "test" } as Bindings,
-  );
+  const read = () =>
+    handle(
+      new Request("http://api.test/admin/compute/policy", {
+        headers: { Authorization: `Bearer ${COMPUTE_KEYS.owner}` },
+      }),
+      { DB: db, ENVIRONMENT: "test" } as Bindings,
+    );
+  const response = await read();
   expect(response.status).toBe(200);
-  expect((await response.json()).policy).toEqual(policy);
+  expect((await response.json()).policy).toEqual(promotedPolicy);
+
+  await storePolicy(db, owner, {
+    ...forwardPolicy,
+    pipelines: { ...forwardPolicy.pipelines, release: { ...release, images: {} } },
+  });
+  await expect(getPolicy(db)).rejects.toThrow(ComputePolicyUnreadable);
+  const refused = await read();
+  expect(refused.status).toBe(503);
+  expect(await refused.json()).toMatchObject({ code: "policy_unreadable" });
 });
 
 test("account cancellation SQL still uses the stored record retention years", async () => {
@@ -78,7 +108,7 @@ test("account cancellation SQL still uses the stored record retention years", as
   expect(retainedForPolicyYears).toBe(1);
 });
 
-test.each(Object.entries(releaseKeys))("putPolicy refuses pipelines.%s", async (key, value) => {
+test.each(Object.entries(reservedKeys))("putPolicy refuses pipelines.%s", async (key, value) => {
   const db: D1Database = database.d1;
   const owner = await seedUser(db, { role: "owner" });
   const input = { ...policy, pipelines: { ...policy.pipelines, [key]: value } };

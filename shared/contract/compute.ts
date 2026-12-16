@@ -1096,6 +1096,23 @@ const ComputeRunnersPolicySchema = z
 
 export type ComputeRunnersPolicy = z.infer<typeof ComputeRunnersPolicySchema>;
 
+export const PIPELINE_RELEASE_LABEL_RE = /^[0-9A-Za-z._+-]{1,64}$/;
+export const PIPELINE_RELEASE_HASH_RE = /^[0-9a-f]{64}$/;
+const pipelineReleaseImage = z
+  .object({
+    digest: z.string().regex(COMPUTE_IMAGE_DIGEST_RE),
+    manifest_sha256: z.string().regex(PIPELINE_RELEASE_HASH_RE),
+  })
+  .strict();
+const PipelineReleasePointerSchema = z
+  .object({
+    provider: z.literal("nemar"),
+    release: z.string().regex(PIPELINE_RELEASE_LABEL_RE),
+    images: z.object({ cuda: pipelineReleaseImage, cpu: pipelineReleaseImage.optional() }).strict(),
+  })
+  .strict();
+export type PipelineReleasePointer = z.infer<typeof PipelineReleasePointerSchema>;
+
 /**
  * Everything the owner sets without a deploy, validated strictly on every write
  * (`nemar admin compute policy set`, owner only, audited). A partition that has a ceiling here is
@@ -1121,6 +1138,11 @@ export const ComputePolicySchema = z
       .object({
         dailyJobCap: safeInt(0, 100_000),
         maxLiveJobs: z.object({ cpu: safeInt(0, 1000), gpu: safeInt(0, 1000) }).strict(),
+        /**
+         * Dispatch uses CUDA for every recipe (owner, 2026-11-27). CPU is recorded only.
+         * A pre-release Worker without the forward-read shim finds a policy with this key unreadable.
+         */
+        release: PipelineReleasePointerSchema.optional(),
       })
       .strict(),
     clients: z.record(z.string().regex(CLIENT_ID_RE), ComputeClientCapsSchema),
@@ -1209,12 +1231,11 @@ export const ComputePolicySchema = z
   .strict();
 
 /**
- * Keep stored policies readable after a rollback from 0.10.78 (owner decision Q5, 2026-12-15).
- * Readers discard these three keys. Writes deliberately use the strict ComputePolicySchema.
+ * The 0.10.77 rollback Worker discards all three release keys. Starting in 0.10.78, the
+ * release pointer is strict and readers still discard the two reserved keys below.
  */
 export const ComputePolicyReadSchema = ComputePolicySchema.extend({
   pipelines: ComputePolicySchema.shape.pipelines.extend({
-    release: z.unknown().optional(),
     canary: z.unknown().optional(),
     revoked: z.unknown().optional(),
   }),

@@ -58,6 +58,11 @@ import {
   ComputeRecordReadResponseSchema,
   type ComputeRecordResponse,
   ComputeRecordResponseSchema,
+  ComputeReleaseAdmitResponseSchema,
+  ComputeReleaseChangeResponseSchema,
+  ComputeReleaseListResponseSchema,
+  ComputeReleasePromoteResponseSchema,
+  ComputeReleaseShowResponseSchema,
   type ComputeRequeueResponse,
   ComputeRequeueResponseSchema,
   type ComputeRunQualityResponse,
@@ -132,6 +137,39 @@ export async function putComputePolicy(
     ComputePolicyResponseSchema,
   );
 }
+
+const RELEASE_PATH = "/admin/compute/releases";
+const releasePost = (body: object) => ({ method: "POST", body: JSON.stringify(body) });
+
+export const admitComputeRelease = (input: {
+  image: string;
+  manifest: string;
+  release: string;
+  apply?: boolean;
+}) => request(RELEASE_PATH, releasePost(input), true, ComputeReleaseAdmitResponseSchema);
+
+export const showComputeRelease = (digest: string) =>
+  request(
+    `${RELEASE_PATH}/${encodeURIComponent(digest)}`,
+    {},
+    true,
+    ComputeReleaseShowResponseSchema,
+  );
+
+export const listComputeReleases = () =>
+  request(RELEASE_PATH, {}, true, ComputeReleaseListResponseSchema);
+
+type ReleaseChange = { note?: string; apply?: boolean };
+export const promoteComputeRelease = (input: ReleaseChange & { cuda: string; cpu?: string }) =>
+  request(`${RELEASE_PATH}/promote`, releasePost(input), true, ComputeReleasePromoteResponseSchema);
+
+export const changeComputeRelease = (action: "rollback" | "clear", input: ReleaseChange) =>
+  request(
+    `${RELEASE_PATH}/${action}`,
+    releasePost(input),
+    true,
+    ComputeReleaseChangeResponseSchema,
+  );
 
 /** `GET /admin/compute/pools` (admin): a keyset page, at most 200; `next_after` continues it. */
 export async function listComputePools(

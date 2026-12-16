@@ -11,7 +11,7 @@
  *    account is an owner (so no caller, whatever route it came through, writes a version without
  *    one), and writes the version and its audit row in one batch, so a version never exists
  *    unaudited. The audit row is the shape of the event (who and which version), never the policy.
- *  - The read path accepts and discards the newer release keys and otherwise fails closed.
+ *  - The read path discards the reserved canary and revocation keys and otherwise fails closed.
  *    `getPolicy` throws `ComputePolicyUnreadable` for a row it cannot parse; it never falls
  *    back to the default for a row that exists (the default applies only when there is no row at
  *    all), because a corrupt row read as the default would quietly reopen limits the owner closed.
@@ -78,12 +78,7 @@ function view(row: PolicyRow): PolicyView {
     throw new ComputePolicyUnreadable(row.version);
   }
   if (!parsed.success) throw new ComputePolicyUnreadable(row.version);
-  const {
-    release: _release,
-    canary: _canary,
-    revoked: _revoked,
-    ...pipelines
-  } = parsed.data.pipelines;
+  const { canary: _canary, revoked: _revoked, ...pipelines } = parsed.data.pipelines;
   return {
     version: row.version,
     is_default: false,
@@ -125,13 +120,14 @@ export async function getPolicyVersion(
 
 /**
  * The new version, only if `?3` is an owner's id: `?1` the policy JSON, `?2` the note. The role is
- * read in this statement, with the account not deleted and in an active status, so a caller that
+ * read in this statement, along with the version `?4` the caller read, so a caller that
  * skipped the route's check, and an owner whose account was ended, still cannot write a version.
  */
 export const POLICY_INSERT_SQL = `INSERT INTO compute_policy (policy_json, set_by, note)
   SELECT ?1, u.id, ?2 FROM users u
    WHERE u.id = ?3 AND u.role = 'owner' AND u.deleted_at IS NULL
-     AND u.status IN (${ACTIVE_ACCOUNT_STATUSES.map((s) => `'${s}'`).join(", ")})`;
+     AND u.status IN (${ACTIVE_ACCOUNT_STATUSES.map((s) => `'${s}'`).join(", ")})
+     AND (SELECT MAX(version) FROM compute_policy) IS ?4`;
 
 /** The audit row of that version, written only if the insert before it was: who and which version. */
 export const AUDIT_POLICY_SET_SQL = `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
@@ -194,6 +190,8 @@ export type PutPolicyResult =
       partnerFrozen?: number;
     }
   | { ok: false; code: "not_owner" }
+  | { ok: false; code: "release_pointer_changed" }
+  | { ok: false; code: "policy_changed" }
   | { ok: false; code: "partner_reservations_open"; open: number; bound: number }
   | { ok: false; code: "invalid_note" }
   | { ok: false; code: "invalid_policy"; issues: PolicyIssue[] };
@@ -210,7 +208,11 @@ export async function putPolicy(
   input: unknown,
   note?: string | null,
   issuePrefix?: string,
-  options: { forcePartnerOff?: boolean } = {},
+  options: {
+    forcePartnerOff?: boolean;
+    releaseChange?: true;
+    expectedVersion?: number | null;
+  } = {},
 ): Promise<PutPolicyResult> {
   const text = note ?? null;
   if (
@@ -241,7 +243,22 @@ export async function putPolicy(
   // Either is refused unless the owner says so (`forcePartnerOff`), and then the numbers are told.
   let partnerFrozen: number | undefined;
   // A stored policy that cannot be read is not a confirmation (and a write replaces it).
-  const current = await getPolicy(db).catch(() => null);
+  let unreadableVersion: number | null = null;
+  const current = await getPolicy(db).catch((err: unknown) => {
+    if (!(err instanceof ComputePolicyUnreadable)) throw err;
+    unreadableVersion = err.version;
+    return null;
+  });
+  const currentVersion = current?.version ?? unreadableVersion;
+  if (options.expectedVersion !== undefined && options.expectedVersion !== currentVersion) {
+    return { ok: false, code: "policy_changed" };
+  }
+  if (
+    options.releaseChange !== true &&
+    JSON.stringify(current?.policy.pipelines.release) !==
+      JSON.stringify(parsed.data.pipelines.release)
+  )
+    return { ok: false, code: "release_pointer_changed" };
   const before = current?.policy.partner;
   if (before?.tapisVisibilityConfirmed === true) {
     const after = parsed.data.partner;
@@ -264,10 +281,16 @@ export async function putPolicy(
     }
   }
   const results = await db.batch([
-    db.prepare(POLICY_INSERT_SQL).bind(json, text, ownerId),
+    db.prepare(POLICY_INSERT_SQL).bind(json, text, ownerId, currentVersion),
     db.prepare(AUDIT_POLICY_SET_SQL).bind(ownerId),
   ]);
-  if ((results[0]?.meta?.changes ?? 0) === 0) return { ok: false, code: "not_owner" };
+  if ((results[0]?.meta?.changes ?? 0) === 0) {
+    const latest = await db.prepare(POLICY_CURRENT_SQL).first<PolicyRow>();
+    return {
+      ok: false,
+      code: (latest?.version ?? null) === currentVersion ? "not_owner" : "policy_changed",
+    };
+  }
   const version = results[0]?.meta?.last_row_id;
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
     throw new Error("a policy version that was just written has no id");

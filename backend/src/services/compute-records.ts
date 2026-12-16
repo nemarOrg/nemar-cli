@@ -292,7 +292,7 @@ type Written = "written" | "present" | "conflict";
  * whatever it holds. The head comes first so a bucket that does not honour the conditional write is
  * still not asked to overwrite; the conditional write is for the race between the head and the put.
  */
-async function putOnce(
+export async function putOnce(
   bucket: R2Bucket,
   key: string,
   bytes: Uint8Array,

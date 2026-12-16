@@ -3,6 +3,7 @@
 **Status:** accepted
 **Date:** 2026-11-03
 **Owner:** Seyed Yahya Shirazi
+**Amended by:** [A pipeline release is a manifest stored under its image digest, and the owner policy names the current one](0190-a-pipeline-release-is-a-manifest-stored-under-its-image-digest.md) (compiled version and engine expectations apply while no release is promoted, and a hold is judged against its job’s release).
 
 Epic #2005, issue #2006.
 This Architecture Decision Record (ADR) refines stage 3 of [ADR 0049](0049-compute-runs-in-the-browser-osa-owns-the-runtime-only-hpc-is-gated.md) and keeps [ADR 0040](0040-approval-is-the-single-writer-of-upload-access.md) and [ADR 0042](0042-upload-access-is-requested-once-by-the-person-who-wants-it.md) intact: compute access is its own grant, never `service_access`, and approval is a person's decision.

@@ -179,7 +179,50 @@ const pipelineSummary = {
   by_status: pipelineByStatus,
 };
 
+const releaseDigest = `sha256:${"c".repeat(64)}`;
+const releasePointer = {
+  provider: "nemar",
+  release: "0.1.12",
+  images: { cuda: { digest: releaseDigest, manifest_sha256: "b".repeat(64) } },
+};
+const releaseObject = {
+  release: "0.1.12",
+  flavor: "cuda",
+  image: { ref: `ghcr.io/nemarorg/nemar-python@${releaseDigest}`, digest: releaseDigest },
+  manifest_text: "{}",
+};
+const releaseDiff = {
+  changes: [{ recipe: "nemar-floor", fields: ["version"] }],
+  refusals: [],
+};
+
 const VALID: Record<string, unknown> = {
+  ComputeReleaseAdmitResponseSchema: { object: releaseObject, dry_run: false, created: true },
+  ComputeReleaseShowResponseSchema: {
+    object: releaseObject,
+    verification: "verified",
+    diff: releaseDiff,
+  },
+  ComputeReleaseListResponseSchema: {
+    current: releasePointer,
+    releases: [
+      {
+        digest: releaseDigest,
+        release: "0.1.12",
+        flavor: "cuda",
+        admitted_at: "2026-12-16T00:00:00Z",
+      },
+    ],
+    history: [{ version: 1, created_at: "2026-12-16 00:00:00", pointer: releasePointer }],
+    truncated: false,
+  },
+  ComputeReleaseChangeResponseSchema: { pointer: null, dry_run: true, policy: { pipelines: {} } },
+  ComputeReleasePromoteResponseSchema: {
+    pointer: releasePointer,
+    dry_run: true,
+    diff: releaseDiff,
+    objects: [releaseObject],
+  },
   ComputeJobsListResponseSchema: { jobs: [job, job], next_after: 41 },
   ComputeUnmatchedResponseSchema: {
     rows: [
