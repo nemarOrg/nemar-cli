@@ -899,9 +899,10 @@ export const FIXED_WORD_RE = /^[a-z0-9-]{1,64}$/;
 /**
  * The planner whose plans the automatic path takes. A plan another planner made was made under
  * other rules, so the Worker refuses it at the automatic create (`auto-planner-version`); the CLI's
- * `PLANNER_VERSION` must equal it.
+ * `PLANNER_VERSION` must equal it. Version 5 carries the unchecked FIF attestation into N.0.0
+ * ("The server acknowledges a mirror's unchecked FIF recordings only by their attested annex keys").
  */
-export const CURRENT_PLANNER_VERSION = 4;
+export const CURRENT_PLANNER_VERSION = 5;
 
 /**
  * The most an automatic plan may copy, in bytes (1 TiB): a larger copy, or one of unknown size, is
