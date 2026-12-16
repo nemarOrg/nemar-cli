@@ -8,6 +8,8 @@ import {
   findRecipe,
 } from "../compute-recipes.js";
 import { LAUNCHER_EXIT_FIRST, LAUNCHER_EXIT_OK, LAUNCHER_FAILURE_CODES } from "../compute-state.js";
+import { LAUNCH_SPEC_VERSION } from "./compute-launch.js";
+import { PROGRESS_FORMAT } from "./compute-progress.js";
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   COMPUTE_IMAGE_REF_RE,
@@ -74,7 +76,7 @@ const title = z.string().refine((text) => {
   return length >= 1 && length <= 80;
 });
 const pipelineV1 = strict({
-  id: matching(/^[a-z0-9-]{1,64}$/),
+  id: matching(/^[a-z0-9]{1,32}-[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64),
   version: versionLabel,
   engine: matching(/^[a-z0-9_.-]+@[0-9A-Za-z._+-]+$/).max(64),
   inputs: inputs.max(4).refine((list) => new Set(list).size === list.length),
@@ -83,7 +85,10 @@ const pipelineV1 = strict({
     .min(1)
     .max(5),
   terminal_exits: z
-    .record(matching(/^[0-9]{1,3}$/), matching(/^[a-z][a-z0-9_]{0,63}$/))
+    .record(
+      matching(/^(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$/),
+      matching(/^[a-z][a-z0-9_]{0,63}$/),
+    )
     .refine((entries) => Object.keys(entries).length <= 16),
   pre_checks: z.array(step).optional(),
   plugins: optionalList(plugin, 16),
@@ -103,7 +108,7 @@ const pipelineV1 = strict({
 
 const manifestV1 = strict({
   format: z.literal(MANIFEST_V1),
-  provider: matching(/^[a-z0-9-]{1,32}$/),
+  provider: matching(/^[a-z0-9]{1,32}$/),
   release: versionLabel,
   source: strict({
     repository: matching(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/),
@@ -218,12 +223,16 @@ export function parseManifestV1(text: string) {
     const issue = parsed.error.issues[0];
     if (issue?.code === "unrecognized_keys") return invalidV1("unexpected_key");
     const path = issue?.path;
-    if (path?.includes("terminal_exits")) return invalidV1("terminal_exits");
+    if (path?.includes("terminal_exits")) {
+      if (path.at(-1) === String(LAUNCHER_EXIT_OK)) return invalidV1("exit_zero");
+      return invalidV1("terminal_exits");
+    }
     return invalidV1(path?.filter((key) => typeof key === "string").at(-1) ?? "manifest");
   }
   const { pipelines, ...header } = parsed.data;
   const recipes: Record<string, ReleaseRecipe> = Object.create(null);
   for (const { id, terminal_exits, ...recipe } of pipelines) {
+    if (id.split("-")[0] !== header.provider) return invalidV1("pipeline_provider_differs");
     if (Object.hasOwn(recipes, id)) return invalidV1("duplicate_pipeline");
     let previous = -1;
     const seen = new Set<string>();
@@ -237,7 +246,6 @@ export function parseManifestV1(text: string) {
     const terminalExits = [...new Set(Object.keys(terminal_exits).map(Number))].sort(
       (a, b) => a - b,
     );
-    if (terminalExits.includes(LAUNCHER_EXIT_OK)) return invalidV1("exit_zero");
     if (terminalExits.some((exit) => launcherExits.has(exit))) return invalidV1("launcher_exit");
     recipes[id] = { ...recipe, terminal_exits, terminalExits };
   }
@@ -314,7 +322,7 @@ const providerFields = [
   "presentation",
 ] as const;
 
-/** Classify the CUDA offer against the current release and the Worker's compiled capabilities. */
+/** Classify an image manifest against the current release and the Worker's compiled capabilities. */
 export function classifyReleaseDiff(
   current: ReleaseManifest | readonly ComputeRecipe[],
   candidate: ReleaseManifest,
@@ -323,9 +331,10 @@ export function classifyReleaseDiff(
   const changes: ReleaseDiffEntry[] = [];
   if (candidate.format === MANIFEST_V1) {
     const { launch_spec, progress } = candidate.contract;
-    if (launch_spec !== 3)
+    if (launch_spec !== Number(LAUNCH_SPEC_VERSION.split(".v")[1]))
       changes.push({ recipe: "contract", change: "launch_spec", class: "release" });
-    if (progress !== 1) changes.push({ recipe: "contract", change: "progress", class: "release" });
+    if (progress !== Number(PROGRESS_FORMAT.split(".v")[1]))
+      changes.push({ recipe: "contract", change: "progress", class: "release" });
   }
   const before =
     "recipes" in current

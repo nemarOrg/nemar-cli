@@ -288,12 +288,12 @@ function entryOf({ image, manifest_sha256 }: PipelineReleaseObject) {
   return { digest: image.digest, manifest_sha256 };
 }
 
-async function pointerManifest(
+async function pointerManifests(
   env: ReleaseEnv,
   pointer: PipelineReleasePointer | null,
   current: boolean,
 ) {
-  if (!pointer) return COMPUTE_RECIPES;
+  if (!pointer) return { cuda: COMPUTE_RECIPES };
   const { images, release } = pointer;
   async function verify(flavor: "cpu" | "cuda", entry: PipelineReleasePointer["images"]["cuda"]) {
     const result = await readReleaseObject(env, entry.digest, true);
@@ -311,12 +311,12 @@ async function pointerManifest(
     return result.manifest;
   }
   const cuda = await verify("cuda", images.cuda);
-  if (images.cpu) await verify("cpu", images.cpu);
-  return cuda;
+  const cpu = images.cpu && (await verify("cpu", images.cpu));
+  return { cuda, cpu };
 }
 
-export function currentManifest(env: ReleaseEnv, pointer: PipelineReleasePointer | null) {
-  return pointerManifest(env, pointer, true);
+export async function currentManifest(env: ReleaseEnv, pointer: PipelineReleasePointer | null) {
+  return (await pointerManifests(env, pointer, true)).cuda;
 }
 
 type Change = { note?: string; apply?: boolean };
@@ -354,7 +354,7 @@ export async function promoteRelease(
 ) {
   const current = await getPolicy(env.DB);
   const previous = pointerOf(current.policy);
-  const baseline = await currentManifest(env, previous);
+  const baseline = await pointerManifests(env, previous, true);
   const cuda = await verifiedRelease(env, input.cuda);
   const cpu = input.cpu === undefined ? undefined : await verifiedRelease(env, input.cpu);
   if (cuda.object.flavor !== "cuda" || (cpu && cpu.object.flavor !== "cpu"))
@@ -367,7 +367,15 @@ export async function promoteRelease(
     images: { cuda: entryOf(cuda.object), ...(cpu && { cpu: entryOf(cpu.object) }) },
   };
   if (samePointer(previous, pointer)) throw new ReleaseRefusal("release_current");
-  const diff = releaseDiffView(baseline, cuda.manifest);
+  const cudaDiff = releaseDiffView(baseline.cuda, cuda.manifest);
+  const diffs = cpu
+    ? [cudaDiff, releaseDiffView(baseline.cpu ?? baseline.cuda, cpu.manifest)]
+    : [cudaDiff];
+  const diff = {
+    changes: diffs.flatMap((view) => view.changes),
+    refusals: [...new Set(diffs.flatMap((view) => view.refusals))],
+    classification: diffs.flatMap((view) => view.classification),
+  };
   if (diff.classification.some((entry) => entry.class === "release"))
     throw new ReleaseRefusal("release_incompatible", {
       changes: diff.classification,
@@ -403,7 +411,7 @@ export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: C
   }
   if (previous === undefined && pointer === null) throw new ReleaseRefusal("no_previous_release");
   const target = previous ?? null;
-  await pointerManifest(env, target, false);
+  await pointerManifests(env, target, false);
   return setPointer(env, ownerId, current, target, input);
 }
 

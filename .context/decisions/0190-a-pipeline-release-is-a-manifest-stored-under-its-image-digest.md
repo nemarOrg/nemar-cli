@@ -74,7 +74,8 @@ The provider prints the manifest from the image and attests the exact one-line p
 The release object keeps that print, the SIF digest and the admission provenance.
 An admin or owner can admit version 1, with the workflow run recorded when supplied.
 Admission verifies the first-party provider and matching release metadata, and remains inert until the policy binds the object.
+`nemar` is reserved for first party. Third-party admission in 0.10.79 refuses `provider: "nemar"` from a non-first-party image.
 
-The CUDA release diff classifies provider changes, owner changes and changes requiring a NEMAR release.
+The release diff classifies provider changes, owner changes and changes requiring a NEMAR release for both supplied images.
 Promotion refuses unsupported pipelines, inputs and protocol versions, and requires explicit owner acceptance for changes to the supported pipeline, input or checkpoint offer.
 The CPU artifact is recorded alongside CUDA for the same release.

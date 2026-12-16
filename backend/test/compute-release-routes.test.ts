@@ -240,7 +240,9 @@ test("admit checks SIF digests, manifest identity and workflow provenance", asyn
   refuse(
     await call("", {
       ...v1Body,
-      manifest: JSON.stringify({ ...JSON.parse(v1Text), provider: "other" }),
+      manifest: v1Text
+        .replace('"provider": "nemar"', '"provider": "other"')
+        .replaceAll('"id": "nemar-', '"id": "other-'),
     }),
     400,
     "provider_not_first_party",
@@ -298,41 +300,56 @@ test("promote refuses a tampered manifest without writing a policy version", asy
   expect(versions()).toBe(0);
 });
 
-test("promote refuses a version 1 pipeline the Worker does not support even with acceptance", async () => {
-  const doc = JSON.parse(v1Text);
-  doc.pipelines.push({ ...doc.pipelines[0], id: "nemar-x" });
-  expect((await call("", { ...v1Body, manifest: JSON.stringify(doc), apply: true })).status).toBe(
-    200,
-  );
-  const result = await call("/promote", { cuda: a, apply: true, accept: true });
-  refuse(result, 409, "release_incompatible");
-  expect(result.body.changes).toContainEqual({
-    recipe: "nemar-x",
-    change: "unknown_recipe",
-    class: "release",
-  });
-  expect(versions()).toBe(0);
-});
+test.each(["cuda", "cpu"] as const)(
+  "promote refuses an unknown %s v1 pipeline even with acceptance",
+  async (flavor) => {
+    const digest = flavor === "cpu" ? cpuDigest : a;
+    if (flavor === "cpu") await admit();
+    const doc = JSON.parse(v1Text);
+    doc.flavor = flavor;
+    doc.pipelines.push({ ...doc.pipelines[0], id: "nemar-x" });
+    const image = `${FIRST_PARTY_IMAGE_REPOSITORY}@${digest}`;
+    expect(
+      (await call("", { ...v1Body, image, manifest: JSON.stringify(doc), apply: true })).status,
+    ).toBe(200);
+    const result = await call("/promote", { cuda: a, [flavor]: digest, apply: true, accept: true });
+    refuse(result, 409, "release_incompatible");
+    expect(result.body.changes).toContainEqual({
+      recipe: "nemar-x",
+      change: "unknown_recipe",
+      class: "release",
+    });
+    expect(versions()).toBe(0);
+  },
+);
 
-test("promote requires acceptance for removing a version 1 pipeline and writes when accepted", async () => {
-  const doc = JSON.parse(v1Text);
-  doc.pipelines = doc.pipelines.filter(({ id }: { id: string }) => id !== "nemar-ica");
-  expect((await call("", { ...v1Body, manifest: JSON.stringify(doc), apply: true })).status).toBe(
-    200,
-  );
-  const result = await call("/promote", { cuda: a, apply: true });
-  refuse(result, 409, "owner_changes_need_accept");
-  expect(result.body.changes).toContainEqual({
-    recipe: "nemar-ica",
-    change: "pipeline_removed",
-    class: "owner",
-  });
-  expect(versions()).toBe(0);
-  const accepted = await call("/promote", { cuda: a, accept: true, apply: true });
-  expect(accepted.status).toBe(200);
-  expect(accepted.body.version).toBe(1);
-  expect(versions()).toBe(1);
-});
+test.each(["cuda", "cpu"] as const)(
+  "promote requires acceptance for removing a %s v1 pipeline",
+  async (flavor) => {
+    const digest = flavor === "cpu" ? cpuDigest : a;
+    if (flavor === "cpu") await admit();
+    const doc = JSON.parse(v1Text);
+    doc.flavor = flavor;
+    doc.pipelines = doc.pipelines.filter(({ id }: { id: string }) => id !== "nemar-ica");
+    const image = `${FIRST_PARTY_IMAGE_REPOSITORY}@${digest}`;
+    expect(
+      (await call("", { ...v1Body, image, manifest: JSON.stringify(doc), apply: true })).status,
+    ).toBe(200);
+    const input = { cuda: a, [flavor]: digest, apply: true };
+    const result = await call("/promote", input);
+    refuse(result, 409, "owner_changes_need_accept");
+    expect(result.body.changes).toContainEqual({
+      recipe: "nemar-ica",
+      change: "pipeline_removed",
+      class: "owner",
+    });
+    expect(versions()).toBe(0);
+    const accepted = await call("/promote", { ...input, accept: true });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.version).toBe(1);
+    expect(versions()).toBe(1);
+  },
+);
 
 test.each(["original bytes", "repaired digest field"])(
   "promote refuses an object stored under the wrong digest with %s",
