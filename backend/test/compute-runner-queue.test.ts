@@ -2585,7 +2585,7 @@ describe("a floor job's memory is sized from its dataset's serving index (ADR 01
     expect(RunnerClaimResponseSchema.parse((await claim(r, 3)).body).jobs).toHaveLength(0);
     // A dataset whose index lists no stores is granted the registry's figure, which this runner cannot hold at all.
     const other = await runner(env, { memory_mb: 8192 });
-    const unsized = await dispatch();
+    const unsized = await dispatch(env, await sizedDataset(smallIndex(0)));
     expect((await row(unsized)).memory_mb).toBe(16384);
     const answered = RunnerClaimResponseSchema.parse((await claim(other, 3)).body)
       .jobs as unknown as Claimed[];
@@ -2608,6 +2608,109 @@ describe("a floor job's memory is sized from its dataset's serving index (ADR 01
       executor: "runner",
     });
     expect(dry).toMatchObject({ would_dispatch: [], blocked: { code: "index_unsized" } });
+  });
+
+  const large = { n_channels: 49, n_samples: 10_498_750 };
+  const larger = { n_channels: 46, n_samples: 21_595_500 };
+  const run = (id: string, dryRun = false) =>
+    admin("POST", "/compute/pipeline/run", "admin", {
+      recipe: "nemar-floor",
+      dataset: id,
+      executor: "runner",
+      dry_run: dryRun,
+    });
+
+  test("a live 96 GiB CPU registration admits a 54,784 MiB job and the dry run previews the same grant (MUTATION: cap the grant at 16 GiB)", async () => {
+    await runner(env, { memory_mb: 16_384 });
+    const bigRunner = await runner(env, { memory_mb: 98_304 });
+    const id = await sizedDataset(smallIndex(1, large));
+    expect((await run(id, true)).body).toMatchObject({
+      ok: true,
+      would_dispatch: [
+        { dataset_id: id, version: "v1.0.0", memory_mb: 54_784, memory_basis: "sized" },
+      ],
+    });
+    const jobId = await dispatch(env, id);
+    expect((await row(jobId)).memory_mb).toBe(54_784);
+    expect(await count("SELECT COUNT(*) AS n FROM compute_jobs")).toBe(1);
+
+    await revokeRunner(bigRunner.id);
+    const duplicate = await run(id);
+    expect([duplicate.status, duplicate.body.code]).toEqual([409, "live_attempt_exists"]);
+  });
+
+  test("needs_runner_memory names 104,960 MiB, records a refusal, and admits a later dispatch with a bigger runner (MUTATION: drop the refusal or use a fixed runner limit)", async () => {
+    await runner(env, { memory_mb: 16_384 });
+    await runner(env, { memory_mb: 98_304 });
+    const id = await sizedDataset(smallIndex(1, larger));
+    const refused = await run(id);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({
+      ok: false,
+      code: "needs_runner_memory",
+      error:
+        "That dataset's largest recording needs more memory than any live CPU runner has (memory_mb says how much), so no job was made; register a larger runner, or wait for the chunked floor.",
+      dataset_id: id,
+      version: "v1.0.0",
+      stamp_id: expect.any(Number),
+      memory_mb: 104_960,
+    });
+    const stamps = await env.DB.prepare(
+      "SELECT state, refusal_code, job_id FROM compute_pipeline_stamps WHERE dataset_id = ?",
+    )
+      .bind(id)
+      .all();
+    expect(stamps.results).toEqual([
+      { state: "refused", refusal_code: "needs_runner_memory", job_id: null },
+    ]);
+    expect(await count("SELECT COUNT(*) AS n FROM compute_jobs")).toBe(0);
+
+    const preview = await run(id, true);
+    expect(preview.status).toBe(200);
+    expect(preview.body).toMatchObject({
+      ok: true,
+      would_dispatch: [],
+      blocked: {
+        code: "needs_runner_memory",
+        blocked_by: [],
+        version: "v1.0.0",
+        memory_mb: 104_960,
+      },
+    });
+    await runner(env, { memory_mb: 131_072 });
+    expect((await row(await dispatch(env, id))).memory_mb).toBe(104_960);
+  });
+
+  test("revoked CPU and live GPU registrations do not raise the CPU limit (MUTATION: drop the revoke or pool term)", async () => {
+    await runner(env, { memory_mb: 16_384 });
+    const revoked = await runner(env, { memory_mb: 98_304 });
+    expect((await revokeRunner(revoked.id)).status).toBe(200);
+    await runner(env, { pool: "gpu", gpus: 1, memory_mb: 200_000 });
+    const id = await sizedDataset(smallIndex(1, large));
+    const refused = await run(id);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      ok: false,
+      code: "needs_runner_memory",
+      memory_mb: 54_784,
+    });
+    expect((await run(id, true)).body).toMatchObject({
+      would_dispatch: [],
+      blocked: { code: "needs_runner_memory", memory_mb: 54_784 },
+    });
+  });
+
+  test("without a CPU registration whose owner still stands, the live memory limit falls back to 16 GiB", async () => {
+    await runner(env, { memory_mb: 98_304 });
+    await sql("UPDATE users SET role = 'admin' WHERE id = ?1", ids.owner);
+    const smallId = await sizedDataset(smallIndex(8, { n_channels: 60, n_samples: 1_000_000 }));
+    expect((await row(await dispatch(env, smallId))).memory_mb).toBe(16_384);
+    const largeId = await sizedDataset(smallIndex(1, large));
+    expect((await run(largeId)).body).toMatchObject({
+      ok: false,
+      code: "needs_runner_memory",
+      memory_mb: 54_784,
+    });
   });
 
   test("a sized job whose records never landed is replayed with the same figure, so its digest matches (MUTATION: drop the sizes from the rebuilt specification)", async () => {
@@ -2639,11 +2742,11 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
   const GIB = 1024 ** 3;
   const signalSeam = globalThis as { NEMAR_SIGNAL_RECIPES?: unknown };
 
-  /** An index of three EEG stores of 64 channels whose `int16` level 0 sums to exactly 30 GiB. */
+  /** An index of 120 EEG stores of 64 channels whose `int16` level 0 sums to exactly 30 GiB. */
   const thirtyGibIndex = (over: Record<string, unknown> = {}) => ({
     source_commit: COMMIT,
-    store_count: 3,
-    stores: Array.from({ length: 3 }, (_, i) => ({
+    store_count: 120,
+    stores: Array.from({ length: 120 }, (_, i) => ({
       path: `sub-${i}/eeg/sub-${i}_task-rest_eeg.set`,
       zarr: `sub-${i}/eeg/sub-${i}_task-rest_eeg.zarr`,
       groups: [
@@ -2652,7 +2755,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
           modality: "EEG",
           rate: 250,
           n_channels: 64,
-          n_samples: 83_886_080,
+          n_samples: 2_097_152,
           ...over,
         },
       ],

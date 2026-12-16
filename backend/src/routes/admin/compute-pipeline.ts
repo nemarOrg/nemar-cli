@@ -133,6 +133,8 @@ const SENTENCES = {
     "That recipe reads the dataset's one Zarr copy, which describes only the newest version.",
   index_unsized:
     "That dataset's serving index does not state the size of every EEG store, so a job that writes signals cannot be bounded.",
+  needs_runner_memory:
+    "That dataset's largest recording needs more memory than any live CPU runner has (memory_mb says how much), so no job was made; register a larger runner, or wait for the chunked floor.",
   zarr_copy_not_ready: "That dataset has no ready Zarr copy to read.",
   zarr_source_mismatch:
     "That dataset's Zarr copy could not be shown to be the tagged version's data; the reason says what was not shown.",
@@ -379,6 +381,7 @@ function resultView(r: DispatchResult): ComputePipelineResult {
       ? {}
       : { runs_without_index_after: r.runsWithoutIndexAfter }),
     ...(r.stampId === undefined ? {} : { stamp_id: r.stampId }),
+    ...(r.memoryMb === undefined ? {} : { memory_mb: r.memoryMb }),
   };
 }
 

@@ -647,6 +647,8 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
    * dispatched and a `refused` stamp records the word.
    */
   index_unsized: 409,
+  /** The largest recording needs a larger CPU runner. A `refused` stamp records the word. */
+  needs_runner_memory: 409,
 } as const;
 
 /** Every word a pipeline run can be refused with. */
@@ -680,6 +682,8 @@ export const ComputePipelineResultSchema = z
     records_written: z.boolean().optional(),
     code: z.string().optional(),
     blocked_by: z.array(z.string()).optional(),
+    /** For `needs_runner_memory`, the MiB needed to run the largest recording at width one. */
+    memory_mb: z.number().int().positive().optional(),
     /**
      * A Zarr source refusal's reason (`zarr_source_mismatch`, `zarr_source_unverifiable`), or the fault of a
      * `serving_index_deferred` or a `source_commit_deferred`: a fixed word.
@@ -777,6 +781,8 @@ export const ComputePipelineRunResponseSchema = z
         blocked_by: z.array(z.string()),
         version: z.string().optional(),
         reason: z.string().optional(),
+        /** For `needs_runner_memory`, the MiB needed to run the largest recording at width one. */
+        memory_mb: z.number().int().positive().optional(),
       })
       .passthrough()
       .optional(),

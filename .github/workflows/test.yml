@@ -1087,13 +1087,16 @@ jobs:
             recipes/nemar_process/nemar_floor/steps.py
             recipes/nemar_process/nemar_ica/steps.py
             recipes/nemar_process/nemar_floor/parallel.py
+            recipes/nemar_process/nemar_ica/parallel.py
             recipes/nemar_process/common/width.py
             recipes/nemar_process/common/zarr_input.py
             docs/recipes.md
             recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
-          ref: dev
+          # The b7 registry and the job-memory read bounds land before nemar-process #202 reaches dev.
+          # The v0.1.13 image fixture refresh returns this ref to dev.
+          ref: bea7c0a345dd41a8b4442c8e7625182d2c96f3fa
 
       # The deployed copies of onboard-openneuro.yml, run-pr-review.yml,
       # run-publication-review.yml and run-upstream-repull.yml, for the same reason

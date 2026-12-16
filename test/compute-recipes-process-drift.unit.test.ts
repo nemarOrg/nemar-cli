@@ -250,6 +250,7 @@ function functionBodyOf(py: string, name: string): string | null {
 
 /** The floor's width rule, the helpers it reads sizes through, the Zarr input whose constants it reads, and the docs. */
 const FLOOR_PARALLEL = "recipes/nemar_process/nemar_floor/parallel.py";
+const ICA_PARALLEL = "recipes/nemar_process/nemar_ica/parallel.py";
 const WIDTH_RULES = "recipes/nemar_process/common/width.py";
 const ZARR_INPUT = "recipes/nemar_process/common/zarr_input.py";
 const RECIPES_DOC = "docs/recipes.md";
@@ -602,7 +603,7 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
   const DIR = process.env.NEMAR_PROCESS_DIR;
   const required = process.env.NEMAR_REQUIRE_PROCESS_RECIPES === "1";
   const files = DIR
-    ? [FLOOR_PARALLEL, WIDTH_RULES, ZARR_INPUT, RECIPES_DOC].map((f) => join(DIR, f))
+    ? [FLOOR_PARALLEL, ICA_PARALLEL, WIDTH_RULES, ZARR_INPUT, RECIPES_DOC].map((f) => join(DIR, f))
     : null;
   const present = files?.every((f) => existsSync(f)) ?? false;
 
@@ -612,9 +613,10 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       expect(DIR, "no checkout to compare with").toBeDefined();
       for (const f of files ?? []) expect(existsSync(f), `${f} is not there`).toBe(true);
       const parallel = readFileSync(join(DIR as string, FLOOR_PARALLEL), "utf8");
+      const ica = readFileSync(join(DIR as string, ICA_PARALLEL), "utf8");
       const zarr = readFileSync(join(DIR as string, ZARR_INPUT), "utf8");
       const width = readFileSync(join(DIR as string, WIDTH_RULES), "utf8");
-      const doc = readFileSync(join(DIR as string, RECIPES_DOC), "utf8").replace(/\s+/g, " ");
+      const doc = readFileSync(join(DIR as string, RECIPES_DOC), "utf8");
       expect(assignmentOf(parallel, "BASE_MIB")).toBe(String(FLOOR_BASE_MIB));
       expect(assignmentOf(parallel, "BYTES_PER_CHANNEL_SAMPLE")).toBe(
         String(FLOOR_BYTES_PER_CHANNEL_SAMPLE),
@@ -625,10 +627,11 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       expect(assignmentOf(parallel, "CPU_PERCENT")).toContain(`"zarr": ${FLOOR_ZARR_CPU_PERCENT}`);
       expect(assignmentOf(parallel, "MAX_WIDTH")).toBe("zarr_input.MAX_CONCURRENT_READS");
       expect(assignmentOf(zarr, "MAX_CONCURRENT_READS")).toBe(String(FLOOR_MAX_WIDTH));
-      // Document nemar-process's read bound, independent of grant sizing.
-      expect(assignmentOf(zarr, "DEFAULT_MAX_BYTES")).toBe("2 * 1024**3");
-      expect(doc).toContain(
-        "`DEFAULT_MAX_BYTES / PEAK_BYTES_PER_SAMPLE`, 2 GiB at 24 bytes, 89,478,485 channel-samples",
+      // Each recipe's read bound follows the memory granted to the job.
+      expect(
+        doc.split("\n").find((line) => line.startsWith("The longest store the Zarr input reads")),
+      ).toBe(
+        "The longest store the Zarr input reads in a job of 16,384 MiB is `parallel.largest(16384)`, 150,689,903 channel-samples, the most whose one-worker peak fits beside the command's own process; at that length the run count is 150,689,903 / (channels times 1.02 times the rate), and the record is largest for few channels at a low rate.",
       );
       // A mebibyte, which R divides by.
       expect(assignmentOf(width, "MIB")).toBe("1 << 20");
@@ -648,15 +651,26 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       expect(dimensions).toContain("if len(groups) != 1: return None");
       // The stores sized: an unknown size kept as None, a store over the bound dropped; R only when every one is known.
       const plan = functionBodyOf(parallel, "plan_for");
-      expect(plan).toContain(
-        "loaded = [None if found is None else found[0] * found[1] for found in sizes() if found is None or found[0] * found[1] <= limit]",
+      expect(plan).toContain("if found is None or found[0] * found[1] <= limit");
+      expect(functionBodyOf(ica, "plan_for")).toContain(
+        "if most_loaded is None or found is None or found[0] * found[1] <= most_loaded",
       );
       expect(plan).toContain(
         "if loaded and all(size is not None for size in loaded): r = worker_mib(max(size for size in loaded if size is not None))",
       );
-      expect(functionBodyOf(parallel, "largest")).toContain(
-        "return zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE",
-      );
+      expect(parallel).toContain(`def largest(memory_mib: int) -> int:
+    """The most channel-samples one worker holds beside the command's own process."""
+    numerator, denominator = MARGIN.as_integer_ratio()
+    available = (memory_mib - PARENT_MIB) * denominator - BASE_MIB * numerator
+    return max(0, available * width_rules.MIB // (BYTES_PER_CHANNEL_SAMPLE * numerator))
+`);
+      expect(ica).toContain(`def largest(memory_mib: int, stored_bytes: int) -> int:
+    """The most channel-samples one fit holds beside the command's own process."""
+    numerator, denominator = MARGIN.as_integer_ratio()
+    available = (memory_mib - PARENT_MIB - 2 * stored_mib(stored_bytes)) * denominator
+    available -= HOST_BASE_MIB * numerator
+    return max(0, available * width_rules.MIB // (HOST_BYTES_PER_CHANNEL_SAMPLE * numerator))
+`);
       // The formulas, as text: one worker's peak, the cores' width and the memory fit.
       expect(functionBodyOf(parallel, "worker_mib")).toContain(
         "return math.ceil(MARGIN * (BASE_MIB + BYTES_PER_CHANNEL_SAMPLE * channel_samples / width_rules.MIB))",

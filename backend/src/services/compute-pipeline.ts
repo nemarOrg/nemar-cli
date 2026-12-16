@@ -97,7 +97,12 @@ import {
 } from "../../../shared/contract/compute.js";
 import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
 import type { Bindings } from "../types/bindings.js";
-import { type FloorStoreSize, recipeMemory } from "./compute-floor-memory.js";
+import {
+  FLOOR_MEMORY_MAX_MB,
+  type FloorStoreSize,
+  recipeMemory,
+  sizesRecipeMemory,
+} from "./compute-floor-memory.js";
 import { readInputStores } from "./compute-input-stores.js";
 import {
   ComputeJobError,
@@ -138,6 +143,7 @@ import {
   readStoreObject,
 } from "./compute-product-location.js";
 import { sha256Hex } from "./compute-records.js";
+import { largestLiveRunnerMemoryMb } from "./compute-runners.js";
 import { readRuntimeImage } from "./compute-runtime-image.js";
 import { computeEnabled, computeRunnersEnabled } from "./compute-switches.js";
 import { tenantFacts, tenantRoom } from "./compute-tenant.js";
@@ -264,6 +270,7 @@ export type PipelineRefusal =
   | "run_failed"
   | "create_failed"
   | "index_unsized"
+  | "needs_runner_memory"
   // A pipeline job asks for no compute access (a service account, a platform pool).
   | Exclude<CreateJobRefusal, "no_compute_access">;
 
@@ -329,6 +336,8 @@ export type DispatchResult =
       blockedBy?: PipelineTermId[];
       /** The stamp the refusal ended, when one had been claimed. */
       stampId?: number;
+      /** For `needs_runner_memory`, the MiB needed to run the largest recording at width one. */
+      memoryMb?: number;
       /** The field of the specification that was invalid, for `invalid_spec`. */
       field?: string;
       /**
@@ -581,6 +590,8 @@ export function recipeJobSpec(
      * null, and for every other recipe and input, the registry's figure.
      */
     storeSizes?: readonly FloorStoreSize[] | null;
+    /** The grant already decided from current registrations before building the specification. */
+    memoryGrant?: { basis: "sized" | "registry"; memoryMb: number | undefined };
     /** The commit of the version's tag (`versionTagCommit`): required for a `bids` input, never read for a `zarr` one. */
     sourceCommit?: string;
     /** The Worker's bindings the Zarr origin is read from; only a `zarr` input reads them. */
@@ -605,8 +616,11 @@ export function recipeJobSpec(
     throw new RangeError("a run of the archive is handed the commit of its version's tag");
   }
   const ahead = staged?.staged === true ? staged.ahead : undefined;
-  // A floor job on the Zarr input is granted memory sized from its dataset (ADR 0163); every other, the registry's.
-  const { memoryMb } = recipeMemory(recipe, input.input, input.storeSizes);
+  const memory = input.memoryGrant ?? recipeMemory(recipe, input.input, input.storeSizes);
+  if (memory.basis === "needs_runner") {
+    throw new RangeError("the largest recording needs a larger runner");
+  }
+  const { memoryMb } = memory;
   if (ahead !== undefined) {
     // The admission was decided against the commit the run is handed, and names a commit ahead of it.
     if (ahead.tagCommit !== input.sourceCommit) {
@@ -683,6 +697,19 @@ export function recipeJobSpec(
     gpus: recipe.gpus,
     minutes: recipe.minutes,
   });
+}
+
+/** Read the live limit for the grant in “A floor runner job's memory is sized from its own dataset”. */
+async function readRecipeMemory(
+  db: D1Database,
+  recipe: ComputeRecipe,
+  input: RecipeInput,
+  storeSizes: readonly FloorStoreSize[] | null,
+) {
+  const runnerMaxMb = sizesRecipeMemory(recipe, input)
+    ? ((await largestLiveRunnerMemoryMb(db, poolOfRecipe(recipe))) ?? FLOOR_MEMORY_MAX_MB)
+    : undefined;
+  return { ...recipeMemory(recipe, input, storeSizes, runnerMaxMb), runnerMaxMb };
 }
 
 /** What one job of a recipe is held for, in milli-SU: the hold `createJob` takes. */
@@ -1185,21 +1212,27 @@ export async function dispatchPipelineJob(
     servingIndex = decided.servingIndex;
   }
 
+  const memory = await readRecipeMemory(db, recipe, recipeInput, resolved.storeSizes);
   // The specification, BEFORE the claim: a registry entry or an image the job schema refuses is a word
   // (`invalid_spec`) with nothing written, never a throw that leaves a claimed stamp and aborts a run.
-  let spec: ReturnType<typeof recipeJobSpec>;
+  let prepared: { spec: ReturnType<typeof recipeJobSpec> } | { memoryMb: number };
   try {
-    spec = recipeJobSpec(recipe, {
-      datasetId,
-      tag,
-      input: recipeInput,
-      image,
-      zarrSource: resolved.zarrSource,
-      storeSizes: resolved.storeSizes,
-      env,
-      ...(sourceCommit === undefined ? {} : { sourceCommit }),
-      ...(servingIndex === undefined ? {} : { servingIndex }),
-    });
+    prepared =
+      memory.basis === "needs_runner"
+        ? memory
+        : {
+            spec: recipeJobSpec(recipe, {
+              datasetId,
+              tag,
+              input: recipeInput,
+              image,
+              zarrSource: resolved.zarrSource,
+              memoryGrant: memory,
+              env,
+              ...(sourceCommit === undefined ? {} : { sourceCommit }),
+              ...(servingIndex === undefined ? {} : { servingIndex }),
+            }),
+          };
   } catch (err) {
     console.error(
       `[compute-pipeline] spec_unbuildable recipe=${recipe.name} error=${err instanceof Error ? err.name : "unknown"}`,
@@ -1228,6 +1261,15 @@ export async function dispatchPipelineJob(
     console.error(`[compute-pipeline] stamp_gone stamp=${stampId}`);
     return fail("dataset_not_eligible", datasetId, { version: tag });
   }
+  if ("memoryMb" in prepared) {
+    const { memoryMb } = prepared;
+    await finishStamp(db, stampId, "refused", "needs_runner_memory");
+    console.warn(
+      `[compute-pipeline] needs_runner_memory dataset=${datasetId} stamp=${stampId} memory_mb=${memoryMb} runner_max_mb=${memory.runnerMaxMb}`,
+    );
+    return fail("needs_runner_memory", datasetId, { version: tag, stampId, memoryMb });
+  }
+  const { spec } = prepared;
   const key = await pipelineKey(stamp);
 
   // A signal recipe's job on the Zarr input is bounded by the policy's `maxJobBytes` plus its dataset's EEG stores
@@ -1975,7 +2017,12 @@ export type DryRunResult =
        * of the predicate, over every dataset the queue read. A dataset fails every term it fails, so the
        * counts add up to more than the number of datasets.
        */
-      blocked?: { code: string; blocked_by: PipelineTermId[]; version?: string };
+      blocked?: {
+        code: string;
+        blocked_by: PipelineTermId[];
+        version?: string;
+        memory_mb?: number;
+      };
       blocked_by_term?: Record<string, number>;
     };
 
@@ -2031,10 +2078,15 @@ async function runnerDryRun(
       },
     };
   }
-  const blocked = (code: string) => ({
+  const blocked = (code: string, memoryMb?: number) => ({
     ...shown,
     would_dispatch: [],
-    blocked: { code, blocked_by: [] as PipelineTermId[], version: resolved.tag },
+    blocked: {
+      code,
+      blocked_by: [] as PipelineTermId[],
+      version: resolved.tag,
+      ...(memoryMb === undefined ? {} : { memory_mb: memoryMb }),
+    },
   });
   if (await liveStamp(db, datasetId, resolved.tag, recipe, base.input)) {
     return blocked("live_attempt_exists");
@@ -2045,7 +2097,8 @@ async function runnerDryRun(
     return blocked(INDEX_UNSIZED_WORD);
   }
   // The memory the job would be granted and held against a registration: the run's own figure (ADR 0163).
-  const memory = recipeMemory(recipe, base.input, resolved.storeSizes);
+  const memory = await readRecipeMemory(db, recipe, base.input, resolved.storeSizes);
+  if (memory.basis === "needs_runner") return blocked("needs_runner_memory", memory.memoryMb);
   return {
     ...shown,
     would_dispatch: [
