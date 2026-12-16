@@ -62,7 +62,6 @@ import {
   STORED_CHECKPOINT,
   declaredCheckpoints,
   findRecipe,
-  recipeCheckpointMap,
   recipeQualityDocumentPath,
   recipeQualityPlugins,
   recipeRequiredOutputs,
@@ -84,6 +83,7 @@ import {
   readStoreObject,
 } from "./compute-product-location.js";
 import { type PipelineExtensions, pipelineExtensions } from "./data-router.js";
+import { runCheckpointMap } from "./pipeline-release-resolve.js";
 import {
   CURRENT_PUBLIC_DERIVATIVE_SQL,
   CURRENT_QUALITY_DOCUMENTS_SQL,
@@ -122,20 +122,29 @@ export type StampLookup =
   | { ok: false; reason: "no_stamp" | "no_checkpoint_map" };
 
 /** The DISPATCHED stamp of a job: a hold stamp (failed, `tuple_mismatch`) shares the job and is never it. */
-export const STAMP_FOR_JOB_SQL = `SELECT id, dataset_id, recipe, recipe_version
-  FROM compute_pipeline_stamps WHERE job_id = ?1 AND state = 'dispatched'
-  ORDER BY id DESC LIMIT 1`;
+export const STAMP_FOR_JOB_SQL = `SELECT s.id, s.dataset_id, s.recipe, s.recipe_version, j.image_digest
+  FROM compute_pipeline_stamps s LEFT JOIN compute_jobs j ON j.id = s.job_id
+  WHERE s.job_id = ?1 AND s.state = 'dispatched'
+  ORDER BY s.id DESC LIMIT 1`;
 
 /** The dispatched stamp of a job and its recipe version's checkpoint map, or why there is none. */
-export async function stampForJob(db: D1Database, jobId: string): Promise<StampLookup> {
-  const row = await db.prepare(STAMP_FOR_JOB_SQL).bind(jobId).first<{
+export async function stampForJob(
+  env: Pick<Bindings, "DB" | "COMPUTE_RECORDS">,
+  jobId: string,
+): Promise<StampLookup> {
+  const row = await env.DB.prepare(STAMP_FOR_JOB_SQL).bind(jobId).first<{
     id: number;
     dataset_id: string;
     recipe: string;
     recipe_version: string;
+    image_digest: string | null;
   }>();
   if (!row) return { ok: false, reason: "no_stamp" };
-  const checkpoints = recipeCheckpointMap(row.recipe, row.recipe_version);
+  const checkpoints = await runCheckpointMap(env, {
+    recipe: row.recipe,
+    version: row.recipe_version,
+    imageDigest: row.image_digest,
+  });
   if (!checkpoints) return { ok: false, reason: "no_checkpoint_map" };
   return {
     ok: true,
@@ -299,12 +308,12 @@ async function refusalOf(
  * dropped with a fixed-word log line. Only a heartbeat of phase `started` carries progress.
  */
 export async function recordHeartbeatProgress(
-  db: D1Database,
+  env: Pick<Bindings, "DB" | "COMPUTE_RECORDS">,
   input: { jobId: string; runnerId: string; leaseId: string; phase: string; progress: Progress },
 ): Promise<RecordResult | "ignored"> {
   try {
     if (input.phase !== "started") return "ignored";
-    const lookup = await stampForJob(db, input.jobId);
+    const lookup = await stampForJob(env, input.jobId);
     if (!lookup.ok) {
       console.log(`${LOG} heartbeat_progress_dropped reason=${lookup.reason}`);
       return "ignored";
@@ -314,7 +323,7 @@ export async function recordHeartbeatProgress(
       console.log(`${LOG} heartbeat_progress_dropped reason=${problem}`);
       return "ignored";
     }
-    const result = await recordProgress(db, {
+    const result = await recordProgress(env.DB, {
       jobId: input.jobId,
       stamp: lookup.stamp,
       reporter: { executor: "runner", runnerId: input.runnerId, leaseId: input.leaseId },
@@ -539,8 +548,8 @@ export interface ReconcileResult {
  * `tuple_mismatch` whose job belongs to another stamp) is not a run of its own and is never a candidate.
  */
 export const RECONCILE_CANDIDATES_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version,
-    s.input, s.state, s.job_id
-  FROM compute_pipeline_stamps s
+    s.input, s.state, s.job_id, j.image_digest
+  FROM compute_pipeline_stamps s LEFT JOIN compute_jobs j ON j.id = s.job_id
   WHERE s.state IN ('succeeded', 'failed') AND s.job_id IS NOT NULL
     AND s.reconciled_at IS NULL
     AND ${NOT_HOLD_STAMP_SQL("s")}
@@ -598,6 +607,7 @@ interface CandidateRow {
   input: "bids" | "zarr";
   state: "succeeded" | "failed";
   job_id: string;
+  image_digest: string | null;
 }
 
 interface CountsRow {
@@ -873,7 +883,11 @@ async function reconcileRun(
   const db = env.DB;
   const recipe = findRecipe(stamp.recipe);
   if (!recipe) return outcomeOnly(env, stamp, "recipe_unknown");
-  const checkpoints = recipeCheckpointMap(stamp.recipe, stamp.recipe_version);
+  const checkpoints = await runCheckpointMap(env, {
+    recipe: stamp.recipe,
+    version: stamp.recipe_version,
+    imageDigest: stamp.image_digest,
+  });
   if (!checkpoints) return outcomeOnly(env, stamp, "no_checkpoint_map");
   const results = env.COMPUTE_RESULTS;
   if (!results) {

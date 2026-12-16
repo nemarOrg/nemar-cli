@@ -242,7 +242,7 @@ const liveProgress = (total: number): Progress => ({
 /** A dispatched run that has sent one accepted report. */
 async function reportingRun(datasetId?: string) {
   const d = datasetId ? await dispatchFor(datasetId) : await dispatched();
-  const lookup = await stampForJob(env.DB, d.jobId);
+  const lookup = await stampForJob(env, d.jobId);
   if (!lookup.ok) throw new Error(lookup.reason);
   expect(
     await recordProgress(env.DB, {
@@ -746,7 +746,7 @@ describe("the gates", () => {
   test("a report for a job that left an accepted state after the stamp was read writes nothing (MUTATION: drop the job state term)", async () => {
     for (const state of ["archiving", "finished"] as const) {
       const d = await dispatched();
-      const lookup = await stampForJob(env.DB, d.jobId);
+      const lookup = await stampForJob(env, d.jobId);
       if (!lookup.ok) throw new Error(lookup.reason);
       await env.DB.prepare("UPDATE compute_jobs SET state = ?1 WHERE id = ?2")
         .bind(state, d.jobId)
@@ -767,7 +767,7 @@ describe("the gates", () => {
 
   test("a runner report with another lease or another runner writes nothing (MUTATION: drop the lease term)", async () => {
     const d = await dispatched();
-    const lookup = await stampForJob(env.DB, d.jobId);
+    const lookup = await stampForJob(env, d.jobId);
     if (!lookup.ok) throw new Error(lookup.reason);
     const RUNNER = "rnr_0123456789abcdef01234567";
     // The job seeded as a running runner job held by one runner and lease (state seeding only).
@@ -806,7 +806,7 @@ describe("the gates", () => {
 
   test("a report for a stamp deleted after it was read writes nothing (M5; MUTATION: drop the stamp term)", async () => {
     const d = await dispatched();
-    const lookup = await stampForJob(env.DB, d.jobId);
+    const lookup = await stampForJob(env, d.jobId);
     if (!lookup.ok) throw new Error(lookup.reason);
     await env.DB.prepare("DELETE FROM compute_pipeline_stamps WHERE id = ?1").bind(d.stampId).run();
     expect(

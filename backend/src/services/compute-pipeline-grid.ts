@@ -53,6 +53,7 @@ import {
 } from "./compute-pipeline-eligibility.js";
 import { NOT_HOLD_STAMP_SQL, PIPELINE_RUN_STATUS_SQL } from "./compute-pipeline-progress.js";
 import { isNonProductionEnv } from "./environment.js";
+import { currentRelease, effectiveRecipe } from "./pipeline-release-resolve.js";
 
 // --- The statements ----------------------------------------------------------------------------------------
 
@@ -376,11 +377,11 @@ export async function recipeSummary(
 
 /** A page of the grid, its totals over the whole filtered set, the recipe's summary and its facets. */
 export async function pipelineGrid(
-  env: Pick<Bindings, "DB" | "ENVIRONMENT">,
+  env: Pick<Bindings, "DB" | "ENVIRONMENT" | "COMPUTE_RECORDS">,
   filter: GridFilter,
 ): Promise<ComputePipelineGridResponse> {
   const st = gridStatements(env);
-  const recipe = filter.recipe;
+  const recipe = effectiveRecipe(filter.recipe.name, await currentRelease(env)) ?? filter.recipe;
   const runFilter =
     filter.recipeVersion !== undefined ||
     filter.executor !== undefined ||
@@ -485,15 +486,17 @@ export function trendDays(today: string, days: number): string[] {
 
 /** Every registry recipe's coverage, with the daily failure trend over `days` (zero-filled). */
 export async function pipelineCoverage(
-  env: Pick<Bindings, "DB" | "ENVIRONMENT">,
+  env: Pick<Bindings, "DB" | "ENVIRONMENT" | "COMPUTE_RECORDS">,
   days: number,
 ): Promise<ComputePipelineCoverageResponse> {
   const clock = await env.DB.prepare(CLOCK_SQL).first<{ now: string; today: string }>();
   const today = clock?.today ?? new Date().toISOString().slice(0, 10);
   const span = trendDays(today, days);
   const from = span[0] ?? today;
+  const current = await currentRelease(env);
   const recipes = await Promise.all(
-    COMPUTE_RECIPES.map(async (recipe) => {
+    COMPUTE_RECIPES.map(async (compiled) => {
+      const recipe = effectiveRecipe(compiled.name, current) ?? compiled;
       const [summary, trend] = await Promise.all([
         recipeSummary(env, recipe),
         env.DB.prepare(TREND_SQL)

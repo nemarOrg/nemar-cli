@@ -1097,9 +1097,11 @@ describe("a runner job through the admin route", () => {
     expect(Object.keys(r.body.config).sort()).toEqual([
       "compute_enabled",
       "pipelines_account",
+      "release",
       "runtime_image",
       "tapis_configured",
     ]);
+    expect(r.body.config.release).toBe("none");
   });
 });
 

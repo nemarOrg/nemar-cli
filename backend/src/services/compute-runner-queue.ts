@@ -124,10 +124,11 @@ import {
   randomHex,
   toProtocolTimestamp,
 } from "./compute-runners.js";
-import { readRuntimeImage } from "./compute-runtime-image.js";
+import { type ImageFacts, imageFacts, readRuntimeImage } from "./compute-runtime-image.js";
 import { LIVE_STATES_SQL, TERMINAL_STATES_SQL } from "./compute-state-sql.js";
 import { readLauncherDocs, verifyResults } from "./compute-verify.js";
 import { isNonProductionEnv } from "./environment.js";
+import { boundObject } from "./pipeline-release-resolve.js";
 import type { TapisJob } from "./tapis/client.js";
 import { checkZarrSource } from "./zarr-source-check.js";
 
@@ -590,7 +591,7 @@ export async function heartbeatRunnerJob(
   if (!row || row.lease_expires_at === null) return { ok: false, refusal: "lease_lost" };
   // Live progress (ADR 0134) is stored after the renewal, in a batch of its own, and never at its cost.
   if (body.progress) {
-    await recordHeartbeatProgress(db, {
+    await recordHeartbeatProgress(env, {
       jobId: body.job_id,
       runnerId: runner.id,
       leaseId: body.lease_id,
@@ -1118,14 +1119,14 @@ const emptySweep = (): RunnerSweepResult => ({
 
 /**
  * A waiting job's specification, rebuilt the way the dispatch built it from the job's own stamp (the tuple the
- * dispatch claimed: dataset, version tag, recipe and the input it reads), the configured runtime image and,
+ * dispatch claimed: dataset, version tag, recipe and the input it reads), the image the job recorded and,
  * for a Zarr input, the commit attestation the source check gives NOW (a call to GitHub and the serving
  * index). The memory grant comes from the job row. The caller accepts the candidate only when its digest matches
  * the one the row holds.
  */
 async function rebuiltSpec(
   env: Bindings,
-  job: Pick<ComputeJobRow, "id" | "memory_mb">,
+  job: Pick<ComputeJobRow, "id" | "memory_mb" | "image_digest">,
 ): Promise<
   { kind: "spec"; spec: ReturnType<typeof recipeJobSpec> } | { kind: "mismatch" | "unreachable" }
 > {
@@ -1137,8 +1138,15 @@ async function rebuiltSpec(
   const recipe = stamp === null ? null : findRecipe(stamp.recipe);
   // A job no stamp names, or a recipe the registry lost, can never be rebuilt: a real mismatch.
   if (stamp === null || recipe === null) return { kind: "mismatch" };
-  const image = readRuntimeImage(env);
-  if (image.state !== "ok") return { kind: "unreachable" };
+  const configured = readRuntimeImage(env);
+  let image: ImageFacts | null = configured.state === "ok" ? configured : null;
+  if (job.image_digest !== null) {
+    const release = await boundObject(env, job.image_digest);
+    if (release.kind === "refused") return { kind: "unreachable" };
+    if (release.kind === "bound") image = imageFacts(release.object.image.ref);
+    else if (image?.digest !== job.image_digest) return { kind: "mismatch" };
+  }
+  if (image === null) return { kind: "unreachable" };
   let zarrSource: ZarrCommitAttestation | null = null;
   if (stamp.input === "zarr") {
     const checked = await checkZarrSource(env, stamp.dataset_id, stamp.version);
@@ -1160,7 +1168,7 @@ async function rebuiltSpec(
         datasetId: stamp.dataset_id,
         tag: stamp.version,
         input: stamp.input,
-        image: { ref: image.ref, digest: image.digest },
+        image,
         zarrSource,
         memoryMb: job.memory_mb,
         env,

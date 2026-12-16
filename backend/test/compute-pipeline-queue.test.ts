@@ -680,6 +680,7 @@ describe("the dry run", () => {
     expect(dry.config).toEqual({
       compute_enabled: true,
       runtime_image: true,
+      release: "none",
       pipelines_account: true,
       tapis_configured: true,
     });
@@ -710,6 +711,7 @@ describe("the dry run", () => {
     expect(dry.config).toEqual({
       compute_enabled: false,
       runtime_image: false,
+      release: "none",
       pipelines_account: true,
       tapis_configured: true,
     });

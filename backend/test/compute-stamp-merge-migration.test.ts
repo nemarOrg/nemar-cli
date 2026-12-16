@@ -820,7 +820,7 @@ describe("the deploy window: the old Worker and the new one side by side", () =>
         job_id: JOB(1),
         recipe_version: recipe.version,
       });
-      const lookup = await stampForJob(e.d1, JOB(1));
+      const lookup = await stampForJob({ DB: e.d1 }, JOB(1));
       if (!lookup.ok) throw new Error(lookup.reason);
       const counts = Object.fromEntries(
         lookup.stamp.checkpoints.map((c) => [

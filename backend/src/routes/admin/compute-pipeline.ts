@@ -79,6 +79,7 @@ import {
   type ComputePipelineRefusal,
   type ComputePipelineResult,
   type ComputePipelineStampView,
+  PIPELINE_RELEASE_REFUSAL_SENTENCES,
 } from "../../../../shared/contract/compute-admin.js";
 import { RUNNER_ID_RE } from "../../../../shared/contract/compute-runner.js";
 import {
@@ -105,6 +106,7 @@ import {
 } from "../../services/compute-pipeline.js";
 import { fieldPath } from "../../services/compute-policy.js";
 import { computeEnabled } from "../../services/compute-switches.js";
+import { currentRelease, effectiveRecipe } from "../../services/pipeline-release-resolve.js";
 import { isRecordingPath, runQuality } from "../../services/quality-admin.js";
 import type { Bindings, Variables } from "../../types/bindings.js";
 import { S3_UNAVAILABLE_HEADERS } from "../data.js";
@@ -147,6 +149,7 @@ const SENTENCES = {
   version_tag_absent:
     "The dataset's repository has no tag for that version, so the run could never be keyed and nothing was written; the tag must be restored first.",
   runtime_unavailable: "NEMAR's runtime image is not configured.",
+  ...PIPELINE_RELEASE_REFUSAL_SENTENCES,
   pipelines_account_missing: "The pipelines account is not set up.",
   compute_disabled: COMPUTE_ROUTE_SENTENCES.compute_disabled,
   live_attempt_exists:
@@ -539,16 +542,24 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
       const actor = { kind: "admin", userId: c.get("user").id } as const;
 
       if (body.dataset !== undefined) {
+        const release = await currentRelease(c.env);
+        if (release.kind === "refused") return refuse(c, release.word);
+        if (effectiveRecipe(body.recipe, release) === null)
+          return refuse(c, "recipe_not_in_release");
         await syncPipelineStamps(c.env);
-        const result = await dispatchPipelineJob(c.env, {
-          recipe: body.recipe,
-          datasetId: body.dataset,
-          version: body.version,
-          actor,
-          executor,
-          input,
-          rerun: body.rerun === true,
-        });
+        const result = await dispatchPipelineJob(
+          c.env,
+          {
+            recipe: body.recipe,
+            datasetId: body.dataset,
+            version: body.version,
+            actor,
+            executor,
+            input,
+            rerun: body.rerun === true,
+          },
+          release,
+        );
         const audited = await audit(
           c,
           body.recipe,
@@ -584,6 +595,9 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
         limit: body.limit ?? COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT,
         actor,
       });
+      if (run.stoppedBy === "release_unavailable" || run.stoppedBy === "recipe_not_in_release") {
+        return refuse(c, run.stoppedBy);
+      }
       const audited = await audit(
         c,
         body.recipe,

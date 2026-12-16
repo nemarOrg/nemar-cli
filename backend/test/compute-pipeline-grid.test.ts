@@ -162,7 +162,7 @@ async function reporting(datasetId: string) {
   await env.DB.prepare("UPDATE compute_jobs SET state = 'running' WHERE id = ?1")
     .bind(d.jobId)
     .run();
-  const lookup = await stampForJob(env.DB, d.jobId);
+  const lookup = await stampForJob(env, d.jobId);
   if (!lookup.ok) throw new Error(lookup.reason);
   expect(
     await recordProgress(env.DB, {

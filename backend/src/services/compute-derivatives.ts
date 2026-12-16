@@ -93,6 +93,7 @@ import {
   RECIPE_SERVING_INDEX_DELTA_PATH_FLAG,
   RECIPE_SERVING_INDEX_FLAG,
   RECIPE_SOURCE_COMMIT_FLAG,
+  type RecipeCheckpoint,
   type RecipeInput,
   findRecipe,
   inputBlockWithStores,
@@ -193,6 +194,7 @@ import {
 } from "./compute-s3.js";
 import { readDoc, readRecordedSpec } from "./compute-verify.js";
 import { isValidDatasetId } from "./datasetId.js";
+import { resolveRunCheckpointMap } from "./pipeline-release-resolve.js";
 import { isExactProduction } from "./repull-switches.js";
 import {
   createS3Client,
@@ -666,6 +668,7 @@ interface CandidateStamp {
   job_id: string;
   input_digest: string | null;
   spec_digest: string;
+  image_digest: string | null;
   /** The parent's key the stamp records (migration 0171), null for a run with no parent. */
   parent_key: string | null;
   /** Set when the stamp's job had its product signed direct (migration 0196, card D2); null otherwise. */
@@ -1032,8 +1035,7 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
  * The plugins a recipe version runs at its `quality` checkpoint, as the JSON the row keeps, or null when the
  * registry does not hold that version (the quality route then serves no view of the derivative).
  */
-export function qualityPluginsOf(recipe: string, recipeVersion: string): string | null {
-  const map = recipeCheckpointMap(recipe, recipeVersion);
+export function qualityPluginsOf(map: readonly RecipeCheckpoint[] | null): string | null {
   return map === null ? null : JSON.stringify(recipeQualityPlugins({ checkpoints: map }));
 }
 
@@ -1043,8 +1045,7 @@ export function qualityPluginsOf(recipe: string, recipeVersion: string): string 
  * recording's outcomes are read through it (`quality-processing.ts`), so a derivative made by a version the
  * registry has since moved past is still read with its own version's map.
  */
-export function checkpointMapOf(recipe: string, recipeVersion: string): string | null {
-  const map = recipeCheckpointMap(recipe, recipeVersion);
+export function checkpointMapOf(map: readonly RecipeCheckpoint[] | null): string | null {
   return map === null
     ? null
     : JSON.stringify(map.map((c) => ({ checkpoint: c.checkpoint, steps: [...c.steps] })));
@@ -1086,7 +1087,7 @@ const DATASET_FILTER_SQL = (alias: string, param: string): string =>
 const candidateStampsSql = (
   eligible: string,
 ): string => `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.engine,
-       s.input, s.job_id, s.input_digest, j.spec_digest, s.parent_key, s.product_signed_until
+       s.input, s.job_id, s.input_digest, j.spec_digest, j.image_digest, s.parent_key, s.product_signed_until
   FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
  WHERE s.state = 'succeeded' AND j.state = 'finished'
    AND ${ADDRESSES_EXPIRED_SQL("s")} AND ${DATASET_FILTER_SQL("s", "?2")}
@@ -1778,6 +1779,15 @@ async function keyNewStamps(
         continue;
       }
       const f = decision.fields;
+      const map = await resolveRunCheckpointMap(env, {
+        recipe: f.recipe,
+        version: f.recipe_version,
+        imageDigest: stamp.image_digest,
+      });
+      if (map === "refused") {
+        counts.later++;
+        continue;
+      }
       let inserted: D1Result;
       try {
         inserted = await db
@@ -1798,8 +1808,8 @@ async function keyNewStamps(
             decision.objectCount,
             decision.bytes,
             f.serving_index ?? null,
-            qualityPluginsOf(f.recipe, f.recipe_version),
-            checkpointMapOf(f.recipe, f.recipe_version),
+            qualityPluginsOf(map),
+            checkpointMapOf(map),
             stamp.parent_key,
             decision.unreadStores,
             decision.direct ? 1 : 0,
@@ -1843,8 +1853,8 @@ async function keyNewStamps(
               decision.imageDigest,
               decision.objectCount,
               decision.bytes,
-              qualityPluginsOf(f.recipe, f.recipe_version),
-              checkpointMapOf(f.recipe, f.recipe_version),
+              qualityPluginsOf(map),
+              checkpointMapOf(map),
               stamp.parent_key,
               held.stamp_id,
               decision.direct ? 1 : 0,
@@ -2495,7 +2505,7 @@ export async function syncDerivatives(
     try {
       let filled = 0;
       for (const recipe of COMPUTE_RECIPES) {
-        const map = checkpointMapOf(recipe.name, recipe.version);
+        const map = checkpointMapOf(recipeCheckpointMap(recipe.name, recipe.version));
         if (map === null) continue;
         const done = await db
           .prepare(FILL_CHECKPOINT_MAP_SQL)

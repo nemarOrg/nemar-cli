@@ -221,7 +221,7 @@ export function registerComputeJobCallbackRoutes(router: Router): void {
     }
     let lookup: Awaited<ReturnType<typeof stampForJob>>;
     try {
-      lookup = await stampForJob(c.env.DB, job.id);
+      lookup = await stampForJob(c.env, job.id);
     } catch (err) {
       console.error(
         `[compute-job-callbacks] progress_stamp_read_failed job=${job.id} class=${err instanceof Error ? err.name : typeof err}`,

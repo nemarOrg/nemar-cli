@@ -616,6 +616,10 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   recipe_not_automatic: 422,
   recipe_placeholder: 422,
   registry_drift: 409,
+  /** The promoted release could not be verified. Nothing was dispatched. */
+  release_unavailable: 503,
+  /** The promoted release does not offer this recipe. */
+  recipe_not_in_release: 422,
   /** A Zarr recipe over a version older than the newest, whose copy the row does not describe (DM-06). */
   zarr_version_not_newest: 422,
   /** A Zarr recipe over a dataset whose copy is not `ready` with a store. */
@@ -668,6 +672,13 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
 export type ComputePipelineRefusal =
   | ComputeRefusalCode
   | keyof typeof COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS;
+
+export const PIPELINE_RELEASE_REFUSAL_SENTENCES = {
+  release_unavailable:
+    "The promoted pipeline release cannot be read; nothing was dispatched. See nemar admin compute release show.",
+  recipe_not_in_release:
+    "The promoted pipeline release does not include this recipe; nothing was dispatched.",
+} as const;
 
 /**
  * The HTTP status of each word a pipeline run is refused with, declared once so no route picks its own.
@@ -766,6 +777,7 @@ export const ComputePipelineRunResponseSchema = z
       .object({
         compute_enabled: z.boolean(),
         runtime_image: z.boolean(),
+        release: z.enum(["none", "ok", "unavailable"]).optional(),
         pipelines_account: z.boolean(),
         /** Portable compute: `computeRunnersEnabled`; optional for an older Worker. */
         runners_enabled: z.boolean().optional(),
