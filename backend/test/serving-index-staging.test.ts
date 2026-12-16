@@ -86,6 +86,10 @@ import {
 } from "./helpers/github-compare-standin";
 import { logged } from "./helpers/logs";
 import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
+import {
+  SIGNAL_NEUTRAL_DELTA_CASES,
+  seedSignalNeutralDelta,
+} from "./helpers/serving-index-fixture";
 
 let fx: LifecycleFixture;
 let github: GithubCompareStandin;
@@ -1174,6 +1178,26 @@ describe("an index built from another commit than the tag's (on007823 in the loc
 });
 
 describe("what an index ahead of its tag is admitted for, and the word for what is not (ADR 0144)", () => {
+  for (const { files, refused } of SIGNAL_NEUTRAL_DELTA_CASES) {
+    const paths = files.flatMap(({ filename, previous_filename }) =>
+      previous_filename === undefined ? [filename] : [filename, previous_filename],
+    );
+    test(`staging ${refused ? "refuses" : "admits"} ${paths.join(", ")}`, async () => {
+      github.index(ID, indexText(S));
+      seedSignalNeutralDelta(github, ID, T, S, files);
+      const staged = await stageServingIndex(devEnv(), ID, T);
+      if (refused) {
+        expect(staged).toEqual({ staged: false, reason: "index_content_changed" });
+        expect(await servingCopies()).toEqual([]);
+      } else {
+        expect(staged).toMatchObject({
+          staged: true,
+          ahead: { tagCommit: T, indexCommit: S, deltaPaths: [...paths].sort() },
+        });
+      }
+    });
+  }
+
   /** A changed file; a `.gitattributes` one carries an annex-only patch unless a case gives its own. */
   const files = (...names: string[]) =>
     names.map((filename) =>

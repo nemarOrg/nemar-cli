@@ -45,6 +45,9 @@
  *  - one installation-token mint at most (cached per installation), its wait bounded by the same 5 s.
  *  The token is awaited first, then the index read and the tag lookup run at the same time, then the compare:
  *  the base worst-case wait is 20 s. The attribute listing and reads can add up to 125 s.
+ *  `rebuiltSpec` in `compute-runner-queue.ts` reruns this check inside the runner replay's 8 s
+ *  `RUNNER_REPLAY_BOUND_MS`. Slow GitHub attribute reads can exhaust that budget, so the sweep gives up
+ *  waiting for the records and does not count them as replayed.
  *
  * CREDENTIALS. The dataset repositories are public. With the GitHub App configured for the datasets
  * organization the requests carry its installation token (the quota is the installation's, not the address's).
@@ -546,6 +549,13 @@ async function metadataOnlyDelta(
       if (isGitattributes(file.filename) && file.status !== "removed")
         attributesAtSource.push(file.filename);
     }
+  }
+  // A compare can already name more attribute files at S than the whole-file check can read.
+  if (
+    attributesAtSource !== null &&
+    new Set(attributesAtSource).size > SERVING_INDEX_MAX_GITATTRIBUTES_FILES
+  ) {
+    return mismatch("index_delta_unlisted");
   }
   if (paths.length > ZARR_SOURCE_MAX_DELTA_PATHS) return mismatch("too_many_delta_paths");
   // What the paths take in the launch specification, so a job with them always builds (never `invalid_spec`).

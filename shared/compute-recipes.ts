@@ -910,8 +910,9 @@ export const isSourceCommit = (value: unknown): value is string =>
 /**
  * What the Worker attests of the commit a Zarr serving copy was built from (`checkZarrSource` decides it):
  * `exact` (the source commit is the tag commit, no path) or `metadata_only` (they differ, and every path
- * between them is named and lies under `.nemar/` or `.github/`). The recipe validates the same agreement and
- * exits 2 on a contradiction, so a vector that disagrees with itself is a programming error here.
+ * between them is named and admitted by `isNemarOwnedMetadataPath`). The recipe mirrors that path rule in
+ * nemar-process's `zarr_input.delta_path` and exits 2 on a contradiction, so a vector that disagrees with itself
+ * is a programming error here.
  */
 export interface ZarrCommitAttestation {
   /** The commit the serving index was built from: 40 lowercase hex digits. */
