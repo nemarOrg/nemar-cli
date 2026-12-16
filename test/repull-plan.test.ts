@@ -1252,6 +1252,40 @@ describe("re-pulls of a mirror with an unchecked FIF attestation", () => {
     }
   });
 
+  test("carries the attestation into the README stub when upstream deletes its README", async () => {
+    const before = (await gitIn(upstream, ["rev-parse", "HEAD"])).trim();
+    try {
+      rmSync(join(upstream, "README"));
+      await commit(upstream, ["README"]);
+      await setRef(fx.upstreamRepo, `refs/tags/${TAG_B}`, upstream);
+      const collect = { computed: new Map<string, Buffer>() };
+      const body = (await plan(fx, { collect })).body as Body;
+      const readme = row(body, "README.md");
+      expect(readme).toMatchObject({
+        class: "take-theirs",
+        target: { kind: "git", computed: "readme-attestation-note" },
+      });
+      const doi = `10.18112/openneuro.${UPSTREAM_ID}.v${TAG_B}`;
+      const stub = [
+        "<!-- nemar:provenance -->",
+        "## Provenance",
+        "",
+        "This dataset is mirrored on NEMAR from OpenNeuro.",
+        "",
+        `- Source: [${UPSTREAM_ID}](https://openneuro.org/datasets/${UPSTREAM_ID})`,
+        `- DOI: [${doi}](https://doi.org/${doi})`,
+        "",
+      ].join("\n");
+      expect(collect.computed.get(readme.target.oid as string)).toEqual(
+        Buffer.from(`${badge}\n\n${stub}\n${note}\n`),
+      );
+      expect(counts(body).fif_attestation_carried).toBe(1);
+    } finally {
+      await gitIn(upstream, ["reset", "--hard", before]);
+      await gitIn(fx.upstreamRepo, ["update-ref", `refs/tags/${TAG_B}`, before]);
+    }
+  });
+
   test("carries the exact note into an upstream README change and preserves the new provenance bytes", async () => {
     const original = (await gitIn(upstream, ["rev-parse", "HEAD"])).trim();
     try {

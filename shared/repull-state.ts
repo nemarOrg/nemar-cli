@@ -928,7 +928,7 @@ export function automaticPlanRefusal(
   if (planner !== CURRENT_PLANNER_VERSION) {
     return {
       code: "auto-planner-version",
-      message: `An automatic re-pull takes only a plan of planner ${CURRENT_PLANNER_VERSION}.`,
+      message: `An automatic re-pull takes only a plan of planner ${CURRENT_PLANNER_VERSION}; this plan is planner ${String(planner)}: update the CLI that made it and plan again.`,
     };
   }
   if (["unexplained", "conflicts", "corrections"].some((k) => counts[k] !== 0)) {
