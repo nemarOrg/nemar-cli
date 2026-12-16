@@ -108,7 +108,6 @@ describe("no read route scans the jobs or the ledger", () => {
       0,
       null,
     ]);
-    console.log("Results claim plan:", plan.join(" | "));
     expect(plan.join(" ")).toContain("compute_jobs_results");
   });
 

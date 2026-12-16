@@ -667,6 +667,18 @@ describe("outputs refuses before it signs anything", () => {
     ).toBe(200);
   });
 
+  test("first-party results over the per-job limit are refused without claiming bytes", async () => {
+    await policyOf({ maxJobBytes: 1000 });
+    await fundPlatform(workerEnv.DB, "pipelines", 1_000_000);
+    const { job } = await makeJob(fx, { env: workerEnv, source: "pipeline" });
+    const reply = await call(job.id, "outputs", {
+      token: await tokenFor(job.id),
+      body: outputsBody([{ path: "large.txt", content: "x".repeat(1900) }]),
+    });
+    await expectRefused(reply, "results_too_large", 413, job.id);
+    expect((await reread(workerEnv, job.id)).results_bytes).toBeNull();
+  });
+
   test("an over-quota person (`results_quota_exceeded`, 409): the account's OTHER totals count, within the window", async () => {
     await policyOf({ maxStoredBytesPerPerson: 1000, maxJobBytes: 1000 });
     const first = await person();

@@ -14,13 +14,22 @@
  *     was turned off. The behaviour twin is `compute-lifecycle-money.test.ts`: a job that ends with
  *     compute off is settled. (MUTATION: call `computeEnabled(env)` in `commitTerminal`.)
  *  3. Only dispatchPipelineJob creates first-party jobs. The source is a fixed literal and no SQL
- *     updates it. The behavior twin is `compute-jobs-submit.test.ts`.
+ *     updates it. Only the three designated INSERT statements can create a job row.
+ *     The behavior twin is `compute-jobs-submit.test.ts`.
  */
 
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import ts from "typescript";
-import { SRC, type Tree, createTree, foldedStrings, parse, rel } from "./helpers/ts-scan";
+import {
+  SRC,
+  type Tree,
+  createTree,
+  foldString,
+  foldedStrings,
+  parse,
+  rel,
+} from "./helpers/ts-scan";
 
 const real = createTree();
 const COMPARISONS = new Set<ts.SyntaxKind>([
@@ -226,6 +235,10 @@ describe("the compute switch is read in one place that gates", () => {
 
 const SUBMIT = "services/compute-submit.ts";
 const PIPELINE = "services/compute-pipeline.ts";
+const JOB_INSERTS = new Map([
+  ["services/compute-jobs.ts", ["JOB_INSERT_SQL", "RUNNER_JOB_INSERT_SQL"]],
+  ["services/compute-tenant-sweep.ts", ["INSERT_UNRESERVED_SQL"]],
+]);
 
 /** Follow the local constant used by the person's submit and idempotent replay. */
 function localInput(body: ts.Block | undefined, name: string): ts.Expression | undefined {
@@ -302,13 +315,36 @@ function sourceFindings(tree: Tree): string[] {
       ts.forEachChild(node, (child) => visit(child, here));
     };
     visit(sf);
+
+    // Exempt one occurrence per designated top-level declaration. A copy elsewhere still counts.
+    const insertNames = JOB_INSERTS.get(path) ?? [];
+    const approvedInserts = sf.statements.flatMap((statement) =>
+      ts.isVariableStatement(statement)
+        ? statement.declarationList.declarations.flatMap(({ name, initializer }) =>
+            initializer && ts.isIdentifier(name) && insertNames.includes(name.text)
+              ? [foldString(initializer)]
+              : [],
+          )
+        : [],
+    );
     for (const sql of foldedStrings(sf)) {
       for (const [, assignments] of sql.matchAll(
-        /\bUPDATE\s+compute_jobs\s+SET\b((?:(?!\bWHERE\b|;)[\s\S])*)/gi,
+        /\bUPDATE\s+compute_jobs\b(?:\s+(?:AS\s+)?\w+)?\s+SET\b((?:(?!\bWHERE\b|;)[\s\S])*)/gi,
       )) {
         if (/(?:^|,)\s*source\s*=/i.test(assignments ?? "")) {
           findings.push(`${path}: SQL updates compute_jobs.source`);
         }
+      }
+      if (
+        /\bINSERT\s+INTO\s+compute_jobs\b[^;]*\bDO\s+UPDATE\s+SET\b[^;]*\bsource\s*=/i.test(sql)
+      ) {
+        findings.push(`${path}: SQL upsert updates compute_jobs.source`);
+      }
+      if (/\bINSERT\s+INTO\s+compute_jobs\b/i.test(sql)) {
+        const approved = approvedInserts.indexOf(sql);
+        if (approved === -1)
+          findings.push(`${path}: SQL inserts into compute_jobs outside the designated statements`);
+        else approvedInserts.splice(approved, 1);
       }
     }
   }
@@ -343,4 +379,31 @@ describe("the compute job's source is fixed by its creator", () => {
       "services/planted-source-update.ts: SQL updates compute_jobs.source",
     );
   }, 60_000);
+
+  const jobs = "services/compute-jobs.ts";
+  const sqlCases = [
+    {
+      name: "an aliased UPDATE",
+      path: "services/planted-aliased-update.ts",
+      code: "const sql = `UPDATE compute_jobs AS j SET source = 'pipeline' WHERE j.id = ?`;",
+      finding: "SQL updates compute_jobs.source",
+    },
+    {
+      name: "an upsert inside a designated INSERT",
+      path: jobs,
+      code: "export const JOB_INSERT_SQL = `INSERT INTO compute_jobs(id, source) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET source = excluded.source`;",
+      finding: "SQL upsert updates compute_jobs.source",
+    },
+    {
+      name: "a stray INSERT assembled from strings",
+      path: jobs,
+      code: "const sql = 'INSERT INTO compute_' + 'jobs(id, source) VALUES (?, ?)';",
+      finding: "SQL inserts into compute_jobs outside the designated statements",
+    },
+  ];
+  for (const { name, path, code, finding } of sqlCases) {
+    test(`the source scan catches ${name}`, () => {
+      expect(sourceFindings(createTree({ [path]: code }))).toEqual([`${path}: ${finding}`]);
+    }, 60_000);
+  }
 });

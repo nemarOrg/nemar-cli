@@ -681,10 +681,8 @@ function printStatus(res: ComputeStatusResponse): void {
   say(`  signing secrets: ${yesNo(res.storage.signing_configured)}`);
   const stored = res.storage.results_stored;
   if (stored) {
-    const binaryBytes = (bytes: number) =>
-      formatBytesCli(bytes).replace(/(?:\.0)? ([KMGT])B$/, " $1iB");
     say(
-      `  results stored: first-party ${binaryBytes(stored.first_party_bytes)} (accounted, not capped); others ${binaryBytes(stored.others_bytes)} of ${binaryBytes(stored.total_limit_bytes)}`,
+      `  results stored: first-party ${formatBytesCli(stored.first_party_bytes)} (accounted, not capped); others ${formatBytesCli(stored.others_bytes)} of ${formatBytesCli(stored.total_limit_bytes)}`,
     );
   }
   say(`ACCESS key: ${yesNo(res.access.key_configured)}`);

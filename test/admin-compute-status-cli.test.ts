@@ -273,7 +273,7 @@ describe("status", () => {
     const lines = r.stdout.split("\n");
     const stored = lines.filter((line) => line.startsWith("  results stored:"));
     expect(stored).toEqual([
-      "  results stored: first-party 49.9 GiB (accounted, not capped); others 1.2 GiB of 1 TiB",
+      "  results stored: first-party 49.9 GB (accounted, not capped); others 1.2 GB of 1.0 TB",
     ]);
     expect(lines[lines.indexOf(stored[0] as string) - 1]).toMatch(/^ {2}signing secrets:/);
     console.log(stored[0]);
