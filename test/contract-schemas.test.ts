@@ -645,6 +645,8 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
    */
   const STRICT_BY_DESIGN = new Set([
     "compute.ts",
+    // The owner admits an immutable release document whose stored fields are validated strictly.
+    "pipeline-release.ts",
     "compute-launch.ts",
     "compute-observation.ts",
     // The person's job submission REQUESTS (phase D3, #2024): validated by the Worker as they come in, and
@@ -1176,6 +1178,7 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
       .map(([name]) => name),
     ...RUNNER_REQUEST_NAMES,
     ...PROGRESS_REQUEST_NAMES,
+    "PipelineReleaseObjectSchema",
   ];
 
   /**
@@ -1514,10 +1517,16 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
       false,
     ],
     ["a function whose name ends in import", "x.ts", "reimport(name);", false],
+    [
+      "the stored release schema",
+      "x.ts",
+      `import { PipelineReleaseObjectSchema } from "./pipeline-release.js";`,
+      true,
+    ],
   ];
 
   test("the import guard flags every shape of taking a strict compute schema, and only those", () => {
-    expect(STRICT_NAMES).toHaveLength(39);
+    expect(STRICT_NAMES).toHaveLength(40);
     expect(IMPORT_PROBES.length).toBeGreaterThan(55);
     for (const [label, file, text, offends] of IMPORT_PROBES) {
       const found = strictComputeTakes(CONTRACT_DIR, file, text, STRICT_NAMES);

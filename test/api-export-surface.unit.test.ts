@@ -284,9 +284,11 @@ const MODULE_EXPORTS: Record<string, string[]> = {
   compute: [
     "adjustAccountComputePool",
     "adjustPlatformComputePool",
+    "admitComputeRelease",
     "advanceComputeJobAsAdmin",
     "cancelComputeJob",
     "cancelComputeJobAsAdmin",
+    "changeComputeRelease",
     "computeRefusalCode",
     "finalizeComputeJob",
     "getAccountComputePools",
@@ -310,11 +312,13 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "listComputeHolds",
     "listComputeJobs",
     "listComputePools",
+    "listComputeReleases",
     "listMyComputeJobs",
     "listUnmatchedComputeRows",
     "mintComputeObserverRun",
     "moveComputeCharge",
     "placeComputeHold",
+    "promoteComputeRelease",
     "putComputePolicy",
     "readComputeRecord",
     "releaseComputeHold",
@@ -323,6 +327,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "requestComputeAccess",
     "requeueComputeAccessReport",
     "runComputePipeline",
+    "showComputeRelease",
     "submitComputeJob",
     "takedownComputeDerivative",
   ],
@@ -499,6 +504,11 @@ const POST_SPLIT_ADDITIONS = [
   "computeAccessAdminErrorCode", // epic #2021 phase D1: reads a compute-access refusal's word (no request)
   "getComputePolicy", // epic #2005 phase A2: GET /admin/compute/policy
   "putComputePolicy", // epic #2005 phase A2: PUT /admin/compute/policy
+  "admitComputeRelease",
+  "showComputeRelease",
+  "listComputeReleases",
+  "promoteComputeRelease",
+  "changeComputeRelease",
   "getComputeStatus", // epic #2005 phase A4: GET /admin/compute/status
   "cancelComputeJobAsAdmin", // epic #2005 phase A5: POST /admin/compute/jobs/:id/cancel
   "advanceComputeJobAsAdmin", // epic #2005 phase A5: POST /admin/compute/jobs/:id/advance
