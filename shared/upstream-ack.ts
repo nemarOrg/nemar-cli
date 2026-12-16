@@ -522,39 +522,63 @@ export interface ImportAttestationRow {
   scrub_unchecked_total: number | null;
 }
 
-/** Read a complete import's key set, deriving it from a whole legacy attestation if needed. */
+type AttestedKeySet =
+  | { kind: "none" }
+  | { kind: "malformed"; why: string }
+  | { kind: "set"; keySet: KeySet };
+
+/** Read the key set for acknowledgment, or inspect an in-progress import's stored pair in the CLI. */
 export async function attestedKeySetOf(
   row: ImportAttestationRow | null,
-): Promise<KeySet | undefined> {
-  if (row?.status !== "complete") return;
-  const { scrub_unchecked_keys: count, scrub_unchecked_digest: digest } = row;
-  if (count != null || digest != null) {
-    if (
-      count != null &&
-      Number.isSafeInteger(count) &&
-      count >= 1 &&
-      digest &&
-      KEY_SET_DIGEST_RE.test(digest)
-    ) {
-      return { count, digest };
-    }
-    return;
+  options?: { includeUnfinishedPair: boolean },
+): Promise<AttestedKeySet> {
+  if (!row) return { kind: "none" };
+  const {
+    scrub_unchecked_keys: count,
+    scrub_unchecked_digest: digest,
+    scrub_unchecked_total: total,
+  } = row;
+  const hasPairColumns = count != null || digest != null;
+  if (row.status !== "complete" && !(options?.includeUnfinishedPair && hasPairColumns)) {
+    return { kind: "none" };
   }
-  if (!row.scrub_unchecked) return;
+  let stored: KeySet | undefined;
+  if (hasPairColumns) {
+    if (
+      typeof count !== "number" ||
+      !Number.isSafeInteger(count) ||
+      count < 1 ||
+      (total != null && count > total)
+    ) {
+      return { kind: "malformed", why: "invalid key count" };
+    }
+    if (typeof digest !== "string" || !KEY_SET_DIGEST_RE.test(digest)) {
+      return { kind: "malformed", why: "invalid key digest" };
+    }
+    stored = { count, digest };
+  }
+  if (row.scrub_unchecked === null)
+    return stored ? { kind: "set", keySet: stored } : { kind: "none" };
   let list: unknown;
   try {
     list = JSON.parse(row.scrub_unchecked);
   } catch {
-    return;
+    return { kind: "malformed", why: "invalid unchecked recording JSON" };
   }
-  if (!Array.isArray(list) || list.length === 0 || list.length !== row.scrub_unchecked_total)
-    return;
+  if (!Array.isArray(list)) return { kind: "malformed", why: "invalid unchecked recording list" };
   const keys = new Set<string>();
   for (const entry of list) {
-    if (!entry || typeof entry !== "object" || !isScrubUncheckedAnnexKey(entry.key)) return;
-    keys.add(entry.key);
+    if (isScrubUncheckedAnnexKey(entry?.key)) {
+      keys.add(entry.key);
+    } else if (entry?.key !== null || stored) {
+      return { kind: "malformed", why: "invalid unchecked recording key" };
+    }
   }
-  return { count: keys.size, digest: await keySetDigestWeb(keys) };
+  if (stored) return { kind: "set", keySet: stored };
+  if (keys.size === 0 || list.length !== total || list.some((e) => e.key === null)) {
+    return { kind: "none" };
+  }
+  return { kind: "set", keySet: { count: keys.size, digest: await keySetDigestWeb(keys) } };
 }
 
 /** Every short recording must be a partial FIF read of a distinct, attested annex key. */
@@ -587,7 +611,7 @@ export function fifAttestationCovers(
   );
 }
 
-const isAttestedFifReason = (reason: string) =>
+export const isAttestedFifReason = (reason: string) =>
   reason === "person-field-unread" || reason === "corrupt";
 
 export type Eligibility<T extends object = object> =

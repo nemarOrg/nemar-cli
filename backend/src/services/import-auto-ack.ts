@@ -76,6 +76,7 @@ import {
   attestedKeySetOf,
   buildAckReason,
   exclusionsOf,
+  isAttestedFifReason,
   lineageEligibility,
   needsCredit,
   reasonEligibility,
@@ -765,7 +766,18 @@ export async function evaluateMirrorAck(
     )
       .bind(datasetId)
       .first<ImportAttestationRow>();
-    attestedFif = await attestedKeySetOf(job);
+    const attestation = await attestedKeySetOf(job);
+    if (
+      attestation.kind === "malformed" &&
+      report?.scan?.incomplete_reasons.some(isAttestedFifReason)
+    ) {
+      return {
+        kind: "held",
+        cause: "no-rule",
+        detail: `import attestation malformed: ${attestation.why}`,
+      };
+    }
+    if (attestation.kind === "set") attestedFif = attestation.keySet;
   } catch {
     return retry("screen-missing", "import attestation unread");
   }

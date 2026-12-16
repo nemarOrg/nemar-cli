@@ -43,6 +43,22 @@ describe("unchecked recording attestations", () => {
     expect(validateImportStateBody({ ...attestation, ...pair })).toBeNull();
   });
 
+  test.each([1, 201])("refuses a key set with a listed null key out of %i recordings", (total) => {
+    const list = Array.from({ length: Math.min(total, 200) }, (_, i) => ({
+      ...recording,
+      path: `sub-01/meg/recording-${i}.fif`,
+      key: i === 0 ? null : recording.key,
+    }));
+    expect(
+      validateImportStateBody({
+        ...attestation,
+        ...pair,
+        scrub_unchecked: list,
+        scrub_unchecked_total: total,
+      }),
+    ).toBe("scrub_unchecked_keys requires every listed recording to have an annex key");
+  });
+
   test.each([
     ["count alone", { scrub_unchecked_digest: undefined }],
     ["digest alone", { scrub_unchecked_keys: undefined }],

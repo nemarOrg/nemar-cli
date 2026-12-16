@@ -424,14 +424,14 @@ describe("the server acknowledges a mirror's unread formats and releases it", ()
       word: "fif-person-field-unread",
     },
   ];
-  const matchingScreen = async (datasetId = MIRROR) => {
+  const matchingScreen = async (datasetId = MIRROR, reason = "person-field-unread") => {
     const digest = await keySetDigestWeb(recordings.map(({ key }) => key));
     return {
       digest,
       screen: report(datasetId, "unchecked", {
         formats: {},
         partial: {
-          reasons: ["person-field-unread"],
+          reasons: [reason],
           byFormat: { fif: { files: 3, read: 1, partial: 2, failed: 0 } },
         },
         fifShortKeys: { count: 2, entries: 2, digest, unkeyed: 0 },
@@ -510,6 +510,53 @@ describe("the server acknowledges a mirror's unread formats and releases it", ()
     expect(row(id)).toMatchObject({
       identifier_screen_ack_at: null,
       held_detail: "person_field_unread",
+    });
+    expect(ackRows()).toEqual({ n: 0 });
+  });
+
+  test.each([
+    ["invalid unchecked recording JSON", "{", 2, null, "person-field-unread"],
+    ["invalid unchecked recording list", "{}", null, null, "person-field-unread"],
+    [
+      "invalid unchecked recording key",
+      JSON.stringify([recordings[0], { ...recordings[1], key: "invalid" }]),
+      null,
+      null,
+      "person-field-unread",
+    ],
+    ["invalid key count", JSON.stringify(recordings), 0, null, "person-field-unread"],
+    ["invalid key digest", JSON.stringify(recordings), 2, "invalid", "corrupt"],
+  ] as const)("holds and reports %s", async (why, list, count, storedDigest, reason) => {
+    const { screen, digest } = await matchingScreen(MIRROR, reason);
+    const id = seed({ screen });
+    db.run(
+      `UPDATE import_jobs SET scrub_unchecked = ?, scrub_unchecked_total = 2,
+                              scrub_unchecked_keys = ?, scrub_unchecked_digest = ? WHERE dataset_id = ?`,
+      [list, count, count === null ? null : (storedDigest ?? digest), MIRROR],
+    );
+
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "no-rule",
+      held_detail: `import attestation malformed: ${why}`,
+      identifier_screen_ack_at: null,
+    });
+    expect(ackRows()).toEqual({ n: 0 });
+  });
+
+  test("holds a key count above the attested recording total", async () => {
+    const { screen, digest } = await matchingScreen();
+    const id = seed({ screen });
+    db.run(
+      `UPDATE import_jobs SET scrub_unchecked_total = 1, scrub_unchecked_keys = 2,
+                              scrub_unchecked_digest = ? WHERE dataset_id = ?`,
+      [digest, MIRROR],
+    );
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "no-rule",
+      held_detail: "import attestation malformed: invalid key count",
+      identifier_screen_ack_at: null,
     });
     expect(ackRows()).toEqual({ n: 0 });
   });

@@ -44,6 +44,9 @@ export function validateScrubUnchecked(body: Record<string, unknown>): string | 
       return "scrub_unchecked_digest must be 64 lower-case hex characters";
     }
   }
+  if (keys !== undefined && list.some((entry) => entry?.key === null)) {
+    return "scrub_unchecked_keys requires every listed recording to have an annex key";
+  }
   if (
     body.stage !== "prepare" ||
     body.status !== "preparing" ||

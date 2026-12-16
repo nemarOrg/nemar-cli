@@ -195,6 +195,15 @@ describe("the unchecked attestation on workerd D1", () => {
 
       await db
         .prepare(
+          "UPDATE import_jobs SET scrub_unchecked_digest = 'invalid' WHERE dataset_id = 'on000123'",
+        )
+        .run();
+      const malformed = await statusText();
+      expect(malformed).toContain("import attestation malformed: invalid key digest");
+      expect(malformed).not.toContain("attested key set: 2 key(s)");
+
+      await db
+        .prepare(
           "UPDATE import_jobs SET status = 'complete', scrub_unchecked_keys = NULL, scrub_unchecked_digest = NULL WHERE dataset_id = 'on000123'",
         )
         .run();

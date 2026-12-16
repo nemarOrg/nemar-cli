@@ -427,9 +427,17 @@ describe("attested FIF reads", () => {
       scrub_unchecked: list(keys[1]),
       scrub_unchecked_total: 2,
     };
-    expect(await attestedKeySetOf(row)).toEqual({ count: 2, digest: await keySetDigestWeb(keys) });
-    expect(await attestedKeySetOf({ ...row, scrub_unchecked: list(null) })).toBeUndefined();
-    expect(await attestedKeySetOf({ ...row, scrub_unchecked_keys: 2 })).toBeUndefined();
+    expect(await attestedKeySetOf(row)).toEqual({
+      kind: "set",
+      keySet: { count: 2, digest: await keySetDigestWeb(keys) },
+    });
+    expect(await attestedKeySetOf({ ...row, scrub_unchecked: list(null) })).toEqual({
+      kind: "none",
+    });
+    expect(await attestedKeySetOf({ ...row, scrub_unchecked_keys: 2 })).toEqual({
+      kind: "malformed",
+      why: "invalid key digest",
+    });
   });
 });
 

@@ -4877,26 +4877,39 @@ importCommand
             `  ${r.dataset_id.padEnd(12)} ${(r.source_id || "-").padEnd(12)} ${r.stage.padEnd(10)} ${color(r.status.padEnd(12))} ${updated}`,
           );
           if (r.last_error) console.log(chalk.red(`    ${r.last_error}`));
-          if (r.scrub_unchecked && r.scrub_unchecked_total != null) {
+          if (Array.isArray(r.scrub_unchecked) && r.scrub_unchecked_total != null) {
             console.log(
               `    unchecked recordings (${r.scrub_unchecked.length} of ${r.scrub_unchecked_total}):`,
             );
-            for (const { path, key, word } of r.scrub_unchecked) {
-              console.log(`      ${plain(path)}  ${plain(key ?? "-")}  ${plain(word)}`);
+            for (const entry of r.scrub_unchecked) {
+              if (typeof entry?.path === "string" && typeof entry.word === "string") {
+                const key = typeof entry.key === "string" ? entry.key : "-";
+                console.log(`      ${plain(entry.path)}  ${plain(key)}  ${plain(entry.word)}`);
+              }
             }
-            let count = r.scrub_unchecked_digest ? r.scrub_unchecked_keys : null;
-            if (count == null && r.source === "openneuro") {
-              const attested = await attestedKeySetOf({
-                status: r.status,
-                scrub_unchecked: JSON.stringify(r.scrub_unchecked),
-                scrub_unchecked_total: r.scrub_unchecked_total,
-                scrub_unchecked_keys: r.scrub_unchecked_keys ?? null,
-                scrub_unchecked_digest: r.scrub_unchecked_digest ?? null,
-              });
-              count = attested?.count;
-            }
-            if (count != null) {
-              console.log(`    attested key set: ${count} key(s)`);
+          }
+          if (
+            r.scrub_unchecked != null ||
+            r.scrub_unchecked_keys != null ||
+            r.scrub_unchecked_digest != null
+          ) {
+            const attested = await attestedKeySetOf(
+              r.source === "openneuro"
+                ? {
+                    status: r.status,
+                    scrub_unchecked:
+                      r.scrub_unchecked == null ? null : JSON.stringify(r.scrub_unchecked),
+                    scrub_unchecked_total: r.scrub_unchecked_total ?? null,
+                    scrub_unchecked_keys: r.scrub_unchecked_keys ?? null,
+                    scrub_unchecked_digest: r.scrub_unchecked_digest ?? null,
+                  }
+                : null,
+              { includeUnfinishedPair: true },
+            );
+            if (attested.kind === "set") {
+              console.log(`    attested key set: ${attested.keySet.count} key(s)`);
+            } else if (attested.kind === "malformed") {
+              console.log(`    import attestation malformed: ${attested.why}`);
             } else {
               console.log(
                 "    no attested key set: the server will not acknowledge this mirror by itself",
