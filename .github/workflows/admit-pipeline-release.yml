@@ -15,7 +15,9 @@ on:
 permissions:
   contents: read
 
-concurrency: admit-pipeline-release
+concurrency:
+  group: admit-pipeline-release-${{ inputs.version || github.event.client_payload.version || 'poll' }}
+  cancel-in-progress: false
 
 jobs:
   resolve:
@@ -79,7 +81,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile --ignore-scripts
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@v4
         with:
           cosign-release: v3.1.4
       - name: Verify both images and their manifest attestations
@@ -89,7 +91,6 @@ jobs:
           CPU: ${{ needs.resolve.outputs.cpu }}
         run: |
           set -euo pipefail
-          bun -e 'import { FIRST_PARTY_SIGNING_IDENTITY, FIRST_PARTY_OIDC_ISSUER } from "./shared/contract/pipeline-release.ts"; console.log(FIRST_PARTY_SIGNING_IDENTITY, FIRST_PARTY_OIDC_ISSUER)'
           bun scripts/pipeline-release-verify.ts "ghcr.io/nemarorg/nemar-python@$CUDA" \
             --digest "$CUDA" --flavor cuda --release "$VERSION" > "$RUNNER_TEMP/cuda.json"
           bun scripts/pipeline-release-verify.ts "ghcr.io/nemarorg/nemar-python@$CPU" \
@@ -179,7 +180,8 @@ jobs:
             fi
             {
               printf 'The verified manifest for %s conflicts with an admitted release. Owner review is required.\n\n' "$digest"
-              jq -r '.[] | "- Verified SHA-256: \(.verified). Stored SHA-256: \(.stored)."' <<< "$group"
+              jq -r '.[] | "- Verified SHA-256: \(.verified). Stored SHA-256: \(.stored)." +
+                (if .verification_failed then " The stored object fails verification." else "" end)' <<< "$group"
             } > "$RUNNER_TEMP/pipeline-release-conflict.md"
             gh issue create --title "$title" --body-file "$RUNNER_TEMP/pipeline-release-conflict.md"
           done <<< "$groups"

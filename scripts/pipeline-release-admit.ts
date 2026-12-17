@@ -24,9 +24,14 @@ const verifiedImage = z
 const apiResponse = z.object({
   code: z.string().optional(),
   created: z.boolean().optional(),
-  object: z.object({ manifest_sha256: hash }).optional(),
+  object: z.object({ manifest_sha256: hash }).nullish(),
+  verification: z.string().optional(),
 });
 const RELEASES = "/admin/compute/releases";
+
+function diagnostic(word: string, digest = "none", status = 0, code = "none") {
+  return `${word} digest=${digest} status=${status} code=${code}`;
+}
 
 async function main(): Promise<string | undefined> {
   const { positionals, values } = parseArgs({
@@ -43,10 +48,10 @@ async function main(): Promise<string | undefined> {
     runId < 1 ||
     (values.promote && !NEMAR_PROMOTE_KEY)
   )
-    return "admission_invalid";
+    return diagnostic("admission_invalid");
   const base = new URL(NEMAR_API_BASE);
   if (base.protocol !== "https:" && !(base.protocol === "http:" && base.hostname === "127.0.0.1"))
-    return "admission_invalid";
+    return diagnostic("admission_invalid");
 
   const images = await Promise.all(
     positionals.map(async (file) => verifiedImage.parse(await Bun.file(file).json())),
@@ -60,7 +65,7 @@ async function main(): Promise<string | undefined> {
     cuda.release !== cpu.release ||
     cuda.digest === cpu.digest
   )
-    return "admission_invalid";
+    return diagnostic("admission_invalid");
 
   async function request(path: string, key: string, body?: object) {
     const response = await fetch(new URL(path, base), {
@@ -79,8 +84,24 @@ async function main(): Promise<string | undefined> {
     };
   }
 
-  const conflicts: { digest: string; verified: string; stored: string }[] = [];
-  let refused = false;
+  function failure(word: string, digest: string, result: Awaited<ReturnType<typeof request>>) {
+    const code = result.data?.code;
+    const safeCode =
+      code &&
+      /^[a-z0-9_]{1,64}$/.test(code) &&
+      ![NEMAR_API_KEY, NEMAR_PROMOTE_KEY].some((key) => key && code.includes(key))
+        ? code
+        : undefined;
+    return diagnostic(word, digest, result.status, safeCode);
+  }
+
+  const conflicts: {
+    digest: string;
+    verified: string;
+    stored: string;
+    verification_failed: boolean;
+  }[] = [];
+  const failures: string[] = [];
   for (const entry of [cuda, cpu]) {
     const result = await request(RELEASES, NEMAR_API_KEY, {
       image: entry.image,
@@ -96,23 +117,27 @@ async function main(): Promise<string | undefined> {
       const stored = await request(`${RELEASES}/${entry.digest}`, NEMAR_API_KEY);
       const storedHash = stored.data?.object?.manifest_sha256;
       if (stored.ok && storedHash) {
-        if (storedHash !== entry.manifest_sha256)
-          conflicts.push({
-            digest: entry.digest,
-            verified: entry.manifest_sha256,
-            stored: storedHash,
-          });
+        const verified = stored.data?.verification === "verified";
+        if (verified && storedHash === entry.manifest_sha256) continue;
+        conflicts.push({
+          digest: entry.digest,
+          verified: entry.manifest_sha256,
+          stored: storedHash,
+          verification_failed: !verified,
+        });
+        failures.push(failure("release_conflict", entry.digest, result));
         continue;
       }
+      failures.push(failure("admission_refused", entry.digest, stored));
+      continue;
     }
-    refused = true;
+    failures.push(failure("admission_refused", entry.digest, result));
   }
   if (conflicts.length > 0) {
     const report = JSON.stringify(conflicts);
     if (GITHUB_OUTPUT) await appendFile(GITHUB_OUTPUT, `conflicts=${report}\n`);
-    return "release_conflict";
   }
-  if (refused) return "admission_refused";
+  if (failures.length > 0) return failures.join("\n");
   if (values.promote && NEMAR_PROMOTE_KEY) {
     const result = await request(`${RELEASES}/promote`, NEMAR_PROMOTE_KEY, {
       cuda: cuda.digest,
@@ -122,11 +147,11 @@ async function main(): Promise<string | undefined> {
       accept: true,
     });
     if (!result.ok && !(result.status === 409 && result.data?.code === "release_current"))
-      return "promotion_refused";
+      return failure("promotion_refused", cuda.digest, result);
   }
 }
 
-const error = await main().catch(() => "admission_failed");
+const error = await main().catch(() => diagnostic("admission_failed"));
 if (error) {
   console.error(error);
   process.exitCode = 1;

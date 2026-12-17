@@ -1512,23 +1512,22 @@ export const JOB_END_SQL =
   "SELECT id, state, failure_code, failure_detail, entry_exit_code, image_digest FROM compute_jobs WHERE id = ?1";
 
 /**
- * Classify a failed job using its image's terminal exits. An unavailable bound
- * release leaves the stamp open until a later sync.
+ * Classify a failed job using its image's terminal exits when available.
+ * A retryable release refusal leaves the stamp open until a later sync.
  */
 async function failureWord(
   env: Bindings,
   job: JobEnd,
   run: { recipe: string; version: string },
 ): Promise<string | null> {
-  const terminal = await runTerminalExits(env, { ...run, imageDigest: job.image_digest });
-  if (terminal.kind === "refused") return null;
   if (job.state === "cancelled") return "job_cancelled";
   if (job.failure_detail === "image_missing" || job.failure_detail === "image_unverified") {
     return job.failure_detail;
   }
-  if (
-    isNothingToProcess(terminal.exits, job.failure_code, job.failure_detail, job.entry_exit_code)
-  ) {
+  const terminal = await runTerminalExits(env, { ...run, imageDigest: job.image_digest });
+  if (terminal.kind === "refused" && terminal.retryable) return null;
+  const exits = terminal.kind === "exits" ? terminal.exits : [];
+  if (isNothingToProcess(exits, job.failure_code, job.failure_detail, job.entry_exit_code)) {
     return NOTHING_TO_PROCESS_WORD;
   }
   return job.failure_code !== null && /^[a-z0-9_]{1,64}$/.test(job.failure_code)

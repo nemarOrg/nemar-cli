@@ -22,31 +22,27 @@ const statement = z.object({
 });
 
 async function cosign(args: string[], identity: string, image: string): Promise<string | null> {
-  try {
-    const child = Bun.spawn(
-      [
-        "cosign",
-        ...args,
-        "--certificate-identity-regexp",
-        identity,
-        "--certificate-oidc-issuer",
-        FIRST_PARTY_OIDC_ISSUER,
-        "--certificate-github-workflow-repository",
-        "nemarOrg/nemar-process",
-        image,
-      ],
-      {
-        env: { PATH: process.env.PATH, HOME: process.env.HOME },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "ignore",
-      },
-    );
-    const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    return code === 0 ? output : null;
-  } catch {
-    return null;
-  }
+  const child = Bun.spawn(
+    [
+      "cosign",
+      ...args,
+      "--certificate-identity-regexp",
+      identity,
+      "--certificate-oidc-issuer",
+      FIRST_PARTY_OIDC_ISSUER,
+      "--certificate-github-workflow-repository",
+      "nemarOrg/nemar-process",
+      image,
+    ],
+    {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "inherit",
+    },
+  );
+  const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  return code === 0 ? output : null;
 }
 
 function decode(line: string) {
@@ -133,4 +129,4 @@ async function main() {
   console.log(JSON.stringify(receipt));
 }
 
-await main().catch(() => refuse("signature_refused"));
+await main().catch(() => refuse("verifier_failed"));

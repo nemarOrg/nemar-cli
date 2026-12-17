@@ -43,7 +43,10 @@ beforeAll(async () => {
     `#!/bin/sh
 printf '%s\\n' "$@" > "$HOME/$1.args"
 case "$1" in
-  verify) exit "$(cat "$HOME/signature-exit")" ;;
+  verify)
+    code=$(cat "$HOME/signature-exit")
+    if [ "$code" -ne 0 ]; then echo 'cosign: signature diagnostic' >&2; fi
+    exit "$code" ;;
   verify-attestation) cat "$HOME/envelope.jsonl"; exit "$(cat "$HOME/attestation-exit")" ;;
   *) exit 1 ;;
 esac
@@ -137,8 +140,24 @@ test("cosign gets the pinned identity and only a verified manifest becomes a rec
 });
 
 test("refuses a bad signature or missing attestation before reading the statement", async () => {
-  await refuses(verify(recorded, { signature: 1 }), "signature_refused");
+  expect(await verify(recorded, { signature: 1 })).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "cosign: signature diagnostic\nsignature_refused\n",
+  });
   await refuses(verify(recorded, { attestation: 1 }), "attestation_refused");
+});
+
+test("an unavailable cosign reports verifier_failed", async () => {
+  expect(await spawn("verify", [image], { PATH: join(scratch, "empty-bin") })).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "verifier_failed\n",
+  });
+});
+
+test("unexpected verifier errors report verifier_failed", async () => {
+  await refuses(spawn("verify", [image, "--unknown-option"]), "verifier_failed");
 });
 
 test("refuses a subject that differs from the image or digest record", async () => {
@@ -170,9 +189,9 @@ test("refuses an invalid manifest or a release or flavor that differs", async ()
   await refuses(verify(recorded, { flavor: "cpu" }), "flavor_differs");
 });
 
-type ResponseMode = "created" | "existing" | "same-hash" | "other-hash" | "missing";
+type ResponseMode = "created" | "existing" | "re-admission" | "other-hash" | "missing";
 const adminKey = "test-only-admin-credential";
-const ownerKey = "test-only-owner-credential";
+const ownerKey = "test_only_owner_credential";
 const releasePath = "/admin/compute/releases";
 
 async function admit({
@@ -180,7 +199,16 @@ async function admit({
   promote = false,
   key = true,
   current = false,
-}: { mode?: ResponseMode; promote?: boolean; key?: boolean; current?: boolean } = {}) {
+  verification = "verified",
+  errorCode,
+}: {
+  mode?: ResponseMode;
+  promote?: boolean;
+  key?: boolean;
+  current?: boolean;
+  verification?: string;
+  errorCode?: string;
+} = {}) {
   const cuda = { image, digest, release: "0.1.16", flavor: "cuda", ...recorded.predicate };
   const cpuText = JSON.stringify({ ...JSON.parse(recordedManifest), flavor: "cpu" });
   const cpu = {
@@ -207,13 +235,15 @@ async function admit({
       const body: unknown = req.method === "POST" ? await req.json() : null;
       calls.push({ path, method: req.method, auth: req.headers.get("Authorization"), body });
       if (path === `${releasePath}/promote`) {
+        if (errorCode) return Response.json({ code: errorCode, detail: ownerKey }, { status: 422 });
         return current
           ? Response.json({ code: "release_current" }, { status: 409 })
           : Response.json({ dry_run: false });
       }
       if (path === `${releasePath}/${digest}` && mode !== "missing") {
         return Response.json({
-          object: { manifest_sha256: mode === "same-hash" ? cuda.manifest_sha256 : otherHash },
+          object: { manifest_sha256: mode === "re-admission" ? cuda.manifest_sha256 : otherHash },
+          verification,
         });
       }
       if (req.method === "GET")
@@ -223,7 +253,7 @@ async function admit({
         typeof body === "object" &&
         "image" in body &&
         body.image === image &&
-        ["same-hash", "other-hash", "missing"].includes(mode)
+        ["re-admission", "other-hash", "missing"].includes(mode)
       ) {
         return Response.json({ code: "release_exists", detail: adminKey }, { status: 409 });
       }
@@ -270,21 +300,76 @@ test("admission sends the exact two bodies, and created false succeeds", async (
   }
 });
 
-test("release_exists requires a stored matching hash and reports conflicting hashes only", async () => {
-  for (const mode of ["same-hash", "other-hash", "missing"] as const) {
-    const { result, calls, conflicts } = await admit({ mode, promote: mode !== "same-hash" });
+test("re-admission accepts a matching verified hash and reports a different hash", async () => {
+  for (const mode of ["re-admission", "other-hash"] as const) {
+    const { result, calls, conflicts } = await admit({ mode, promote: mode === "other-hash" });
     expect(calls.filter(({ method }) => method === "GET")).toEqual([
       { path: `${releasePath}/${digest}`, method: "GET", auth: `Bearer ${adminKey}`, body: null },
     ]);
     expect(calls.some(({ path }) => path.endsWith("/promote"))).toBe(false);
-    const failure = mode === "other-hash" ? "release_conflict" : "admission_refused";
     expect(result).toEqual(
-      mode === "same-hash"
+      mode === "re-admission"
         ? { code: 0, stdout: "", stderr: "" }
-        : { code: 1, stdout: "", stderr: `${failure}\n` },
+        : {
+            code: 1,
+            stdout: "",
+            stderr: `release_conflict digest=${digest} status=409 code=release_exists\n`,
+          },
     );
-    const hashes = [{ digest, verified: recorded.predicate.manifest_sha256, stored: otherHash }];
+    const hashes = [
+      {
+        digest,
+        verified: recorded.predicate.manifest_sha256,
+        stored: otherHash,
+        verification_failed: false,
+      },
+    ];
     expect(conflicts).toBe(mode === "other-hash" ? `conflicts=${JSON.stringify(hashes)}\n` : "");
+  }
+});
+
+test.each(["tampered", "unreadable", "unknown"])(
+  "re-admission conflicts when the same stored hash is %s",
+  async (verification) => {
+    const { result, calls, conflicts } = await admit({
+      mode: "re-admission",
+      verification,
+      promote: true,
+    });
+    expect(result.code).toBe(1);
+    expect(calls.some(({ path }) => path.endsWith("/promote"))).toBe(false);
+    const hash = recorded.predicate.manifest_sha256;
+    expect(conflicts).toBe(
+      `conflicts=${JSON.stringify([
+        { digest, verified: hash, stored: hash, verification_failed: true },
+      ])}\n`,
+    );
+  },
+);
+
+test("a failed release lookup prints only its digest, HTTP status and API code", async () => {
+  const { result, calls, conflicts } = await admit({ mode: "missing", promote: true });
+  expect(result).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: `admission_refused digest=${digest} status=404 code=release_unknown\n`,
+  });
+  expect(calls.some(({ path }) => path.endsWith("/promote"))).toBe(false);
+  expect(conflicts).toBe("");
+});
+
+test("promotion logs the API code without printing malformed or credential values", async () => {
+  for (const [errorCode, loggedCode] of [
+    ["release_incompatible", "release_incompatible"],
+    [`Bearer ${ownerKey}\n`, "none"],
+    [ownerKey, "none"],
+  ]) {
+    const { result } = await admit({ promote: true, errorCode });
+    expect(result).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `promotion_refused digest=${digest} status=422 code=${loggedCode}\n`,
+    });
   }
 });
 

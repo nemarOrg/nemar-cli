@@ -13,14 +13,14 @@ interface Job {
   if?: string;
   permissions?: Record<string, string>;
   "timeout-minutes": number;
-  steps: { run?: string }[];
+  steps: { run?: string; uses?: string; with?: Record<string, string> }[];
 }
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const workflow = parse(read("../.github/workflows/admit-pipeline-release.yml")) as {
   on: Record<string, unknown> & { schedule: { cron: string }[] };
   permissions: Record<string, string>;
-  concurrency: string;
+  concurrency: unknown;
   jobs: Record<string, Job>;
 };
 const { jobs } = workflow;
@@ -44,7 +44,20 @@ test("dispatch and the heartbeat-registered poll resolve only numeric image tags
     cron: workflow.on.schedule[0]?.cron,
     graceMinutes: 360,
   });
-  expect(workflow.concurrency).toBe("admit-pipeline-release");
+});
+
+test("admission serializes runs for the same version without cancelling them", () => {
+  expect(workflow.concurrency).toEqual({
+    group:
+      "admit-pipeline-release-${{ inputs.version || github.event.client_payload.version || 'poll' }}",
+    "cancel-in-progress": false,
+  });
+});
+
+test("the verification job installs cosign 3.1.4 with installer v4", () => {
+  expect(
+    jobs.verify?.steps.filter(({ uses }) => uses?.startsWith("sigstore/cosign-installer@")),
+  ).toEqual([{ uses: "sigstore/cosign-installer@v4", with: { "cosign-release": "v3.1.4" } }]);
 });
 
 test("the verifier uses nemar-cli's pinned identity, issuer and workflow repository", () => {
@@ -52,14 +65,25 @@ test("the verifier uses nemar-cli's pinned identity, issuer and workflow reposit
     String.raw`^https://github\.com/nemarOrg/nemar-process/\.github/workflows/image-nemar-python\.yml@refs/(tags/image-nemar-python-v[0-9]+\.[0-9]+\.[0-9]+|heads/main)$`,
   );
   expect(FIRST_PARTY_OIDC_ISSUER).toBe("https://token.actions.githubusercontent.com");
-  expect(commands("verify")).toContain(
-    'import { FIRST_PARTY_SIGNING_IDENTITY, FIRST_PARTY_OIDC_ISSUER } from "./shared/contract/pipeline-release.ts"',
-  );
   const verifier = read("../scripts/pipeline-release-verify.ts");
+  expect(verifier).toMatch(
+    /import \{[^}]*\bFIRST_PARTY_OIDC_ISSUER\b[^}]*\bFIRST_PARTY_SIGNING_IDENTITY\b[^}]*\} from "\.\.\/shared\/contract\/pipeline-release\.js"/,
+  );
+  expect(commands("verify")).toContain("bun scripts/pipeline-release-verify.ts");
   expect(verifier).toMatch(
     /"--certificate-github-workflow-repository",\s*"nemarOrg\/nemar-process"/,
   );
   expect(verifier).toContain("const identity = FIRST_PARTY_SIGNING_IDENTITY;");
+});
+
+test("the verification job does not echo the signing constants", () => {
+  expect(commands("verify")).not.toMatch(/FIRST_PARTY_(SIGNING_IDENTITY|OIDC_ISSUER)/);
+});
+
+test("conflict issues explain when the stored object fails verification", () => {
+  expect(commands("report-conflict")).toContain(
+    'if .verification_failed then " The stored object fails verification."',
+  );
 });
 
 test("only the main branch admits to production and only staging promotes", () => {
