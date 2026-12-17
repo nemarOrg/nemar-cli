@@ -1118,11 +1118,16 @@ export type PipelineCanarySettings = z.infer<typeof PipelineCanarySettingsSchema
 const pipelineCanary = PipelineCanarySettingsSchema.extend({
   candidate: pipelineReleaseImage.optional(),
 });
+export const PipelineRecomputeSchema = z.enum(["none", "new", "all"]);
+export type PipelineRecompute = z.infer<typeof PipelineRecomputeSchema>;
+export const INVALID_PIPELINE_RECOMPUTE = "Use --recompute none, new or all.";
+
 const PipelineReleasePointerSchema = z
   .object({
     provider: z.literal("nemar"),
     release: z.string().regex(PIPELINE_RELEASE_LABEL_RE),
     images: z.object({ cuda: pipelineReleaseImage, cpu: pipelineReleaseImage.optional() }).strict(),
+    recompute: PipelineRecomputeSchema.optional(),
   })
   .strict();
 export type PipelineReleasePointer = z.infer<typeof PipelineReleasePointerSchema>;

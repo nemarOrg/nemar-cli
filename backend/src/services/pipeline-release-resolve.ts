@@ -13,6 +13,7 @@ import {
   COMPUTE_IMAGE_DIGEST_RE,
   type ComputePolicy,
   PIPELINE_RELEASE_HASH_RE,
+  type PipelineRecompute,
 } from "../../../shared/contract/compute.js";
 import {
   MANIFEST_V0,
@@ -36,7 +37,7 @@ export type VerifiedRelease = ReleaseFacts & { readonly [verifiedReleaseBrand]: 
 
 export type CurrentRelease =
   | { kind: "fallback"; readonly [fallbackBrand]: true }
-  | ({ kind: "release" } & ReleaseFacts)
+  | ({ kind: "release"; recompute?: PipelineRecompute } & ReleaseFacts)
   | { kind: "refused"; word: "release_unavailable" };
 
 type CandidateRefusal =
@@ -96,7 +97,7 @@ async function resolveCurrentRelease(
   const { digest, manifest_sha256 } = pointer.images.cuda;
   const read = await verifiedObject(env, digest, (hash) => hash === manifest_sha256);
   if (read.kind === "refused") return { kind: "refused", word: "release_unavailable" };
-  return { ...read, kind: "release" };
+  return { ...read, kind: "release", recompute: pointer.recompute ?? "new" };
 }
 
 export async function currentRelease(env: ReleaseEnv): Promise<CurrentRelease> {

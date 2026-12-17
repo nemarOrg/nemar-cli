@@ -4,8 +4,10 @@ import {
   type ComputePolicy,
   ComputePolicyReadSchema,
   ComputePolicySchema,
+  INVALID_PIPELINE_RECOMPUTE,
   PIPELINE_RELEASE_LABEL_RE,
   type PipelineCanarySettings,
+  type PipelineRecompute,
   type PipelineReleasePointer,
 } from "../../../shared/contract/compute.js";
 import {
@@ -24,7 +26,7 @@ import {
   releaseObjectKey,
 } from "../../../shared/contract/pipeline-release.js";
 import type { Bindings } from "../types/bindings.js";
-import { TUPLE_MISMATCH_WORD } from "./compute-pipeline.js";
+import { TUPLE_MISMATCH_WORD, recomputeCounts } from "./compute-pipeline.js";
 import {
   POLICY_CHANGED_SENTENCE,
   type PolicyView,
@@ -46,6 +48,7 @@ type ReleaseEnv = Pick<Bindings, "COMPUTE_RECORDS" | "DB">;
 export const RELEASE_ERRORS = {
   owner_only: [403, "Only an owner can change a release."],
   invalid_body: [400, "The release request body is invalid."],
+  invalid_recompute: [400, INVALID_PIPELINE_RECOMPUTE],
   invalid_digest: [400, "Use an image digest of the form sha256:<64 lowercase hex digits>."],
   invalid_image: [400, "Use a digest-only image reference."],
   image_not_first_party: [400, "Use a nemarorg/nemar-python image from GitHub Container Registry."],
@@ -557,9 +560,9 @@ export async function canaryVerdict(
 }
 
 export async function promoteRelease(
-  env: ReleaseEnv,
+  env: ReleaseEnv & Pick<Bindings, "ENVIRONMENT">,
   ownerId: number,
-  input: Change & { cuda: string; cpu?: string; accept?: boolean },
+  input: Change & { cuda: string; cpu?: string; accept?: boolean; recompute?: PipelineRecompute },
 ) {
   const current = await getPolicy(env.DB);
   refuseRevoked(current.policy, input.cuda, input.cpu);
@@ -571,10 +574,12 @@ export async function promoteRelease(
     throw new ReleaseRefusal("release_flavor");
   const release = cuda.object.release;
   if (cpu && cpu.object.release !== release) throw new ReleaseRefusal("release_mismatch");
+  const recompute = input.recompute ?? "new";
   const pointer: PipelineReleasePointer = {
     provider: "nemar",
     release,
     images: { cuda: entryOf(cuda.object), ...(cpu && { cpu: entryOf(cpu.object) }) },
+    recompute,
   };
   if (samePointer(previous, pointer)) throw new ReleaseRefusal("release_current");
   const policy = await policyWithPointer(env, current.policy, pointer);
@@ -614,9 +619,17 @@ export async function promoteRelease(
     ...input,
     note:
       input.note ??
-      `release ${release} promoted${added.length ? `; recipes added: ${added.join(", ")}` : ""}`,
+      `release ${release} promoted${added.length ? `; recipes added: ${added.join(", ")}` : ""}, recompute ${recompute}`,
   });
-  return { ...result, diff, canary, objects: cpu ? [cuda.object, cpu.object] : [cuda.object] };
+  return {
+    ...result,
+    diff,
+    canary,
+    objects: cpu ? [cuda.object, cpu.object] : [cuda.object],
+    ...(result.dry_run && {
+      recompute: { chosen: recompute, counts: await recomputeCounts(env, cuda.manifest) },
+    }),
+  };
 }
 
 export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: Change) {

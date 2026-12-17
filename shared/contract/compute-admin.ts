@@ -620,6 +620,7 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   registry_drift: 409,
   /** The promoted release could not be verified. Nothing was dispatched. */
   release_unavailable: 503,
+  recompute_none: 409,
   release_revoked: 409,
   release_tuple_shared: 409,
   release_not_candidate: 409,
@@ -685,6 +686,8 @@ export type ComputePipelineRefusal =
 export const PIPELINE_RELEASE_REFUSAL_SENTENCES = {
   release_unavailable:
     "The promoted pipeline release cannot be read; nothing was dispatched. See nemar admin compute release show.",
+  recompute_none:
+    "The promoted release recomputes nothing (recompute none); run one dataset with --dataset, or promote with another scope.",
   release_revoked: "This image digest is revoked. Nothing was dispatched.",
   release_tuple_shared:
     "The candidate must change a recipe version or the engine for each shared tuple.",
@@ -784,6 +787,7 @@ export const ComputePipelineRunResponseSchema = z
     executor: z.string().optional(),
     /** What the run read (`bids` or `zarr`); absent from a Worker from before inputs, whose runs all read `bids`. */
     input: z.string().optional(),
+    recompute: z.string().optional(),
     /** For a runner run, live or dry: the room under the runners' live cap (there is no `room`). */
     runner_room: ComputePipelineRunnerRoomSchema.optional(),
     /** True when the run was made and the Worker could not write its audit row: nothing is lost but the row. */
@@ -1732,6 +1736,7 @@ export type DerivativeSyncResponse = z.infer<typeof DerivativeSyncResponseSchema
 const releasePointerView = z
   .object({
     release: z.string(),
+    recompute: z.string().optional(),
     images: z
       .object({
         cuda: z.object({ digest: z.string() }).passthrough(),
@@ -1853,6 +1858,22 @@ export const ComputeReleasePromoteResponseSchema = ComputeReleaseChangeResponseS
   diff: releaseDiffView,
   objects: z.array(releaseObjectView),
   canary: ComputeCanaryVerdictSchema.optional(),
+  recompute: z
+    .object({
+      chosen: z.string(),
+      counts: z.array(
+        z
+          .object({
+            recipe: z.string(),
+            input: z.string(),
+            new: z.number().int().nonnegative(),
+            all: z.number().int().nonnegative(),
+          })
+          .passthrough(),
+      ),
+    })
+    .passthrough()
+    .optional(),
 });
 export const ComputeReleaseCandidateResponseSchema = ComputeReleaseChangeResponseSchema.extend({
   candidate: z.object({ digest: z.string(), manifest_sha256: z.string() }).passthrough(),

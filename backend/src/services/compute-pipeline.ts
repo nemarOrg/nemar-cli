@@ -54,6 +54,7 @@ import {
   type ComputeRecipe,
   INPUT_DIGEST_SCHEME_V3,
   NOTHING_TO_PROCESS_WORD,
+  RECIPE_TRAITS,
   type RecipeExecutor,
   type RecipeInput,
   type RecipeRecord,
@@ -92,12 +93,14 @@ import {
   PARTITIONS,
   PIPELINES_TAPIS_OWNER,
   type PartitionName,
+  type PipelineRecompute,
   type ServingIndexAbsentReason,
   dataTagForVersion,
   estimateSuMilli,
   runnersPolicyOf,
 } from "../../../shared/contract/compute.js";
 import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
+import type { ReleaseManifest } from "../../../shared/contract/pipeline-release.js";
 import type { Bindings } from "../types/bindings.js";
 import {
   FLOOR_MEMORY_MAX_MB,
@@ -262,6 +265,7 @@ export type PipelineRefusal =
   | "live_attempt_exists"
   | "runtime_unavailable"
   | "release_unavailable"
+  | "recompute_none"
   | "release_not_candidate"
   | "release_unknown"
   | "release_flavor"
@@ -1870,21 +1874,26 @@ export interface Candidate {
   tag: string;
 }
 
+type CandidateScope = Exclude<PipelineRecompute, "none">;
+
+// A pipeline release is a manifest stored under its image digest, and the owner policy names the current one.
+// Anchor the latest version on the dataset so SQLite can seek the full dataset/version/recipe index prefix.
+const NO_TERMINAL_RUN_SQL = `NOT EXISTS (
+                SELECT 1 FROM compute_pipeline_stamps r
+                 WHERE r.dataset_id = d.dataset_id AND r.recipe = ?2 AND r.input = ?8
+                   AND (r.state = 'succeeded' OR (r.state = 'failed' AND r.refusal_code = '${NOTHING_TO_PROCESS_WORD}'))
+                   AND r.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("d")})`)})`;
+
 /**
  * The candidate statement, over a predicate (`eligible`): the eligible datasets whose newest version has no live
  * or succeeded stamp for the tuple, no `nothing_to_process` stamp for it (#2065), and whose failures are inside
  * the cooldown and the cap. `?1` the cursor,
  * `?2` recipe, `?3` recipe version, `?4` engine, `?5` page size, `?6` the cooldown, `?7` the cap, `?8` the
  * input (a dataset a Zarr run has stamped is still a candidate of the BIDS run, and the other way round).
- * Built twice at module load, once per predicate, and never at call time: a call picks one with
+ * Built at module load for each predicate and scope: a call picks one with
  * {@link pipelineCandidatesSql}.
  */
-const candidatesSql = (eligible: string): string => `SELECT ${PIPELINE_ROW_COLUMNS},
-                  (${NEWEST_VERSION_SQL("d")}) AS newest_version,
-                  (${NEWEST_VERSION_SQL("d", "total_files")}) AS newest_total_files
-             FROM datasets d
-            WHERE d.dataset_id > ?1
-              AND ${eligible}
+const candidateTermsSql = (eligible: string): string => `${eligible}
               AND NOT EXISTS (
                 SELECT 1 FROM compute_pipeline_stamps s
                  WHERE s.dataset_id = d.dataset_id AND s.recipe = ?2 AND s.recipe_version = ?3
@@ -1908,18 +1917,86 @@ const candidatesSql = (eligible: string): string => `SELECT ${PIPELINE_ROW_COLUM
                  WHERE c.dataset_id = d.dataset_id AND c.recipe = ?2 AND c.recipe_version = ?3
                    AND c.engine = ?4 AND c.input = ?8 AND c.state = 'failed'
                    AND ${COUNTS_AS_FAILURE_SQL("c")}
-                   AND c.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("c")})`)}) < ?7
+                   AND c.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("c")})`)}) < ?7`;
+
+const candidatesSql = (
+  eligible: string,
+  scope: CandidateScope,
+): string => `SELECT ${PIPELINE_ROW_COLUMNS},
+                  (${NEWEST_VERSION_SQL("d")}) AS newest_version,
+                  (${NEWEST_VERSION_SQL("d", "total_files")}) AS newest_total_files
+             FROM datasets d
+            WHERE d.dataset_id > ?1
+              AND ${candidateTermsSql(eligible)}${scope === "new" ? `\n              AND ${NO_TERMINAL_RUN_SQL}` : ""}
             ORDER BY d.dataset_id LIMIT ?5`;
 
 /** The candidate statement of production: the production predicate, byte for byte what it was before portable compute's S1. */
-export const PIPELINE_CANDIDATES_SQL = candidatesSql(PIPELINE_ELIGIBLE_SQL);
+export const PIPELINE_CANDIDATES_SQL = candidatesSql(PIPELINE_ELIGIBLE_SQL, "all");
 
 /** The candidate statement of a recognized non-production environment: the widened predicate (the compute fixture). */
-export const PIPELINE_CANDIDATES_SQL_NONPROD = candidatesSql(PIPELINE_ELIGIBLE_SQL_NONPROD);
+export const PIPELINE_CANDIDATES_SQL_NONPROD = candidatesSql(PIPELINE_ELIGIBLE_SQL_NONPROD, "all");
+
+const candidateStatements = {
+  production: { all: PIPELINE_CANDIDATES_SQL, new: candidatesSql(PIPELINE_ELIGIBLE_SQL, "new") },
+  nonprod: {
+    all: PIPELINE_CANDIDATES_SQL_NONPROD,
+    new: candidatesSql(PIPELINE_ELIGIBLE_SQL_NONPROD, "new"),
+  },
+};
 
 /** The candidate statement an environment runs: the widened one only when `ENVIRONMENT` is recognized as not production. */
-export function pipelineCandidatesSql(env: Pick<Bindings, "ENVIRONMENT">): string {
-  return isNonProductionEnv(env) ? PIPELINE_CANDIDATES_SQL_NONPROD : PIPELINE_CANDIDATES_SQL;
+export function pipelineCandidatesSql(
+  env: Pick<Bindings, "ENVIRONMENT">,
+  scope: CandidateScope = "all",
+): string {
+  return candidateStatements[isNonProductionEnv(env) ? "nonprod" : "production"][scope];
+}
+
+const recomputeCountSql = (eligible: string) => `SELECT COUNT(*) AS all_count,
+       COALESCE(SUM(CASE WHEN ${NO_TERMINAL_RUN_SQL} THEN 1 ELSE 0 END), 0) AS new_count
+  FROM datasets d WHERE ${candidateTermsSql(eligible)}`;
+
+const countStatements = {
+  production: recomputeCountSql(PIPELINE_ELIGIBLE_SQL),
+  nonprod: recomputeCountSql(PIPELINE_ELIGIBLE_SQL_NONPROD),
+};
+
+export function pipelineRecomputeCountSql(env: Pick<Bindings, "ENVIRONMENT">): string {
+  return countStatements[isNonProductionEnv(env) ? "nonprod" : "production"];
+}
+
+const retryCooldown = `-${RETRY_COOLDOWN_DAYS} days`;
+
+/** Catalog counts for the CUDA manifest's compiled recipes and shared inputs, read one pair at a time. */
+export async function recomputeCounts(
+  env: Pick<Bindings, "DB" | "ENVIRONMENT">,
+  manifest: ReleaseManifest,
+): Promise<Array<{ recipe: string; input: RecipeInput; new: number; all: number }>> {
+  const counts = [];
+  for (const traits of RECIPE_TRAITS) {
+    if (!Object.hasOwn(manifest.recipes, traits.name)) continue;
+    const entry = manifest.recipes[traits.name];
+    if (!entry) continue;
+    for (const input of traits.inputs) {
+      if (!entry.inputs.includes(input)) continue;
+      const row = await env.DB.prepare(pipelineRecomputeCountSql(env))
+        // Reuse the queue's parameter slots. The count has neither the cursor (?1) nor the limit (?5).
+        .bind(
+          null,
+          traits.name,
+          entry.version,
+          entry.engine,
+          null,
+          retryCooldown,
+          MAX_FAILED_ATTEMPTS,
+          input,
+        )
+        .first<{ all_count: number; new_count: number }>();
+      if (!row) throw new Error("The pipeline recompute count returned no row.");
+      counts.push({ recipe: traits.name, input, new: row.new_count, all: row.all_count });
+    }
+  }
+  return counts;
 }
 
 /**
@@ -1951,13 +2028,14 @@ export async function pipelineCandidates(
   limit: number,
   after = "",
   input: RecipeInput = defaultInput("tapis"),
+  scope: CandidateScope = "all",
 ): Promise<Candidate[]> {
   if (input === "zarr" && recipeWritesSignals(recipe)) {
     throw new RangeError("a signal recipe is not queued over the Zarr input");
   }
   const out: Candidate[] = [];
   let cursor = after;
-  const statement = pipelineCandidatesSql(env);
+  const statement = pipelineCandidatesSql(env, scope);
   // A page may hold rows skipped for want of a tag; read on until the limit or the end.
   for (let page = 0; page < 20 && out.length < limit; page++) {
     const rows = (
@@ -1968,7 +2046,7 @@ export async function pipelineCandidates(
           recipe.version,
           recipe.engine,
           Math.max(limit, 25),
-          `-${RETRY_COOLDOWN_DAYS} days`,
+          retryCooldown,
           MAX_FAILED_ATTEMPTS,
           input,
         )
@@ -2050,6 +2128,8 @@ export type DryRunResult =
       /** The same for every dataset listed. */
       estimate_milli_total: number;
       config: DryRunConfig;
+      /** For a run over the eligible queue, the scope this release applies. */
+      recompute?: PipelineRecompute;
       /**
        * The datasets a run would dispatch (a named dataset that would be refused is not here). A runner run's one
        * dataset carries the memory its job would be granted (`memory_mb`, MiB) and whether it was sized from the
@@ -2241,7 +2321,18 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
     input: recipeInput,
     estimate_milli_per_job: perJob,
     config,
+    ...(input.datasetId === undefined && current.kind !== "refused"
+      ? { recompute: current.kind === "release" ? (current.recompute ?? "new") : ("all" as const) }
+      : {}),
   };
+  if (base.recompute === "none") {
+    return {
+      ...base,
+      estimate_milli_total: 0,
+      would_dispatch: [],
+      blocked: { code: "recompute_none", blocked_by: [] },
+    };
+  }
   if (recipe === null) {
     return {
       ...base,
@@ -2359,7 +2450,9 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
 
   const room = clampRun(input.limit ?? 20, caps);
   const candidates =
-    room.attempts > 0 ? await pipelineCandidates(env, recipe, room.attempts, "", recipeInput) : [];
+    room.attempts > 0
+      ? await pipelineCandidates(env, recipe, room.attempts, "", recipeInput, base.recompute)
+      : [];
   // Everything else: what the datasets that are not eligible fail, counted per term.
   const rows = (
     await db
@@ -2532,6 +2625,7 @@ const STOPS_A_RUN: ReadonlySet<PipelineRefusal> = new Set<PipelineRefusal>([
   "compute_disabled",
   "runtime_unavailable",
   "release_unavailable",
+  "recompute_none",
   "release_revoked",
   "recipe_not_in_release",
   "pipelines_account_missing",
@@ -2653,6 +2747,8 @@ export async function dispatchEligible(
   const { release: current, policy } =
     offer ?? (await dispatchReleaseWithPolicy(env, undefined, release));
   if (current.kind === "refused") return stop(current.word);
+  const recompute = current.kind === "release" ? (current.recompute ?? "new") : "all";
+  if (recompute === "none") return stop("recompute_none");
   const recipe = effectiveRecipe(input.recipe, current);
   if (recipe === null)
     return stop(current.kind === "fallback" ? "recipe_unknown" : "recipe_not_in_release");
@@ -2680,6 +2776,7 @@ export async function dispatchEligible(
       room.attempts + PIPELINE_RUN_EXTRA_TRIES,
       input.after,
       recipeInput,
+      recompute,
     )) {
       if (run.dispatched >= room.attempts) break;
       const result = await dispatchPipelineJob(

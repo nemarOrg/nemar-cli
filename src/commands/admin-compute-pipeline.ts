@@ -76,7 +76,10 @@ const RECIPE_RE = /^[a-z][a-z0-9-]{0,63}$/;
 const word = (value: string): string => plain(value);
 
 const releaseRefusalSentence = (code: string): string | undefined =>
-  code === "release_unavailable" || code === "recipe_not_in_release" || code === "release_revoked"
+  code === "release_unavailable" ||
+  code === "recipe_not_in_release" ||
+  code === "release_revoked" ||
+  code === "recompute_none"
     ? PIPELINE_RELEASE_REFUSAL_SENTENCES[code]
     : undefined;
 

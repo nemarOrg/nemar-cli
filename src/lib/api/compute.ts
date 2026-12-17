@@ -111,7 +111,10 @@ import {
   type ComputeUserJobsResponse,
   ComputeUserJobsResponseSchema,
 } from "../../../shared/contract/compute-user.js";
-import type { PipelineCanarySettings } from "../../../shared/contract/compute.js";
+import type {
+  PipelineCanarySettings,
+  PipelineRecompute,
+} from "../../../shared/contract/compute.js";
 import { type RequestOptions, request } from "./client.js";
 import { ApiError } from "./errors.js";
 
@@ -194,7 +197,12 @@ export const runComputeReleaseCanary = (digest: string, apply?: boolean) =>
     ComputeReleaseCanaryResponseSchema,
   );
 export const promoteComputeRelease = (
-  input: ReleaseChange & { cuda: string; cpu?: string; accept?: boolean },
+  input: ReleaseChange & {
+    cuda: string;
+    cpu?: string;
+    accept?: boolean;
+    recompute?: PipelineRecompute;
+  },
 ) =>
   request(`${RELEASE_PATH}/promote`, releasePost(input), true, ComputeReleasePromoteResponseSchema);
 

@@ -104,6 +104,7 @@ export const ENDS_THE_RUN: ReadonlySet<PipelineRefusal> = new Set<PipelineRefusa
   "compute_disabled",
   "runtime_unavailable",
   "release_unavailable",
+  "recompute_none",
   "release_revoked",
   "recipe_not_in_release",
   "pipelines_account_missing",

@@ -137,3 +137,12 @@ If the newest `compute_policy` row is unreadable and contains release settings, 
 It refuses to replace that row because doing so could silently drop revocations and let waiting jobs run on revoked images.
 The owner repairs it with a direct D1 write through `cfman`, replacing the newest policy version by inserting a corrected version into `compute_policy` with the intended revocations preserved.
 The unreadable row stays in the append-only history.
+
+## Amendment (recompute scope)
+
+The owner decided on 2026-12-15 (Q3) that each promotion sets the scope of eligible-queue recomputation.
+`none` pauses the queue, `new` (the default, including for an older pointer without a scope) queues only datasets whose newest version has neither succeeded nor reported `nothing_to_process` for the same recipe and input under any tuple, and `all` retains the usual candidate rules for the promoted tuple.
+The scope is part of the release pointer in the audited policy version, so rollback restores it and clear returns the queue to the compiled fallback.
+Only the eligible queue and its daily dispatcher apply the scope.
+The promotion preview counts candidates using the queue statement's own terms for each recipe and input common to the CUDA manifest and compiled traits.
+Under `new`, a dataset already run to an end under an earlier release stays as it was until the owner promotes with `all` or runs it by name.

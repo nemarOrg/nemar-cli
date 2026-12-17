@@ -568,6 +568,7 @@ test("promote previews the diff and writes only the pointer with one audit event
     provider: "nemar",
     release: "0.1.12",
     images: { cuda: { digest: a, manifest_sha256: object.manifest_sha256 } },
+    recompute: "new",
   };
   const dry = await call("/promote", { cuda: a });
   expect(dry.status).toBe(200);
@@ -582,6 +583,9 @@ test("promote previews the diff and writes only the pointer with one audit event
     ...original,
     pipelines: { ...original.pipelines, release: expected },
   });
+  expect(h.db.query("SELECT note FROM compute_policy WHERE version = 2").get()).toEqual({
+    note: "release 0.1.12 promoted, recompute new",
+  });
   expect(
     h.db
       .query(
@@ -591,6 +595,19 @@ test("promote previews the diff and writes only the pointer with one audit event
   ).toEqual([{ user_id: ids.owner, resource_id: "2" }]);
   refuse(await call("/promote", { cuda: a, apply: true }), 409, "release_current");
   expect(versions()).toBe(2);
+});
+
+test("promote rejects an invalid scope and records an explicitly selected scope", async () => {
+  await admit();
+  refuse(
+    await call("/promote", { cuda: a, recompute: "some", apply: true }),
+    400,
+    "invalid_recompute",
+  );
+  expect(versions()).toBe(0);
+  const applied = await call("/promote", { cuda: a, recompute: "none", apply: true, accept: true });
+  expect(applied.status).toBe(200);
+  expect((await current()).policy.pipelines.release?.recompute).toBe("none");
 });
 
 test("an unseen engine promotes and rollback restores the newest different pointer", async () => {

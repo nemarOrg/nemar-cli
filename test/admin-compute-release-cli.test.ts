@@ -154,6 +154,39 @@ test("release CLI previews admission and promotion, then reports committed polic
   expect(again.stderr).toContain("The policy has no release pointer to clear.");
 }, 30_000);
 
+test("release promote prints every recipe and input count and validates its scope", async () => {
+  const invalid = await run(["release", "promote", digest, "--recompute", "some"], "owner", 1);
+  expect(invalid.exitCode).toBe(1);
+  expect(invalid.stdout).toContain("Use --recompute none, new or all.");
+
+  const created = await run(["release", ...admit, "--apply"]);
+  expect(created.exitCode, created.stderr).toBe(0);
+  await seedEegDataset(worker(), "nm040001");
+  const result = await run(["release", "promote", digest, "--recompute", "all"]);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout.split("\n").filter((line) => line.includes("(chosen:"))).toEqual([
+    "nemar-floor on bids: none 0, new 1, all 1 (chosen: all)",
+    "nemar-floor on zarr: none 0, new 1, all 1 (chosen: all)",
+    "nemar-ica on bids: none 0, new 1, all 1 (chosen: all)",
+    "nemar-ica on zarr: none 0, new 1, all 1 (chosen: all)",
+  ]);
+  for (const scope of ["none", "all"]) {
+    const applied = await run([
+      "release",
+      "promote",
+      digest,
+      "--recompute",
+      scope,
+      "--apply",
+      "--accept",
+    ]);
+    expect(applied.exitCode, applied.stderr).toBe(0);
+  }
+  const rollback = await run(["release", "rollback"]);
+  expect(rollback.exitCode, rollback.stderr).toBe(0);
+  expect(rollback.stdout).toContain("Recompute scope: none");
+}, 30_000);
+
 test("admit refuses terminal escapes in recipe names and verified show prints image placement", async () => {
   const path = join(configDir, "terminal.print.txt");
   const doc = JSON.parse(await Bun.file(print).text());

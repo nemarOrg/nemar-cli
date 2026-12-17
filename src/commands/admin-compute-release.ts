@@ -2,7 +2,11 @@ import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
 import { ComputeCanaryVerdictSchema } from "../../shared/contract/compute-admin.js";
 import { sifFileNameForDigest } from "../../shared/contract/compute-launch.js";
-import { PipelineCanarySettingsSchema } from "../../shared/contract/compute.js";
+import {
+  INVALID_PIPELINE_RECOMPUTE,
+  PipelineCanarySettingsSchema,
+  PipelineRecomputeSchema,
+} from "../../shared/contract/compute.js";
 import {
   FIRST_PARTY_SIF_REPOSITORY,
   MANIFEST_V0,
@@ -366,31 +370,53 @@ verb(
     "Accept owner changes (including a new recipe) and an unpassed or unconfigured canary",
   )
   .option("--note <text>", "Policy version note")
-  .action((cuda: string, options: Options & { cpu?: string; accept?: boolean }) =>
-    releaseAction(
-      options,
-      () =>
-        promoteComputeRelease({
-          cuda,
-          cpu: options.cpu,
-          accept: options.accept,
-          note: options.note,
-          apply: options.apply,
-        }),
-      (result) => {
-        printChange(result);
-        printDiff(result.diff);
-        if (result.canary) printVerdict(result.canary);
-        if (result.dry_run) {
-          const added = new Set(
-            result.diff.classification
-              ?.filter(({ change }) => change === "recipe_added")
-              .map(({ recipe }) => recipe),
-          );
-          for (const object of result.objects) printObject(object, true, added);
-        }
-      },
-    ),
+  .option(
+    "--recompute <scope>",
+    "Which datasets this promotion makes eligible for the eligible queue: none, new (default: datasets whose newest version was never run to an end) or all (every dataset again). The dry run shows the counts; --apply records the scope in the policy.",
+    "new",
+  )
+  .action(
+    (cuda: string, options: Options & { cpu?: string; accept?: boolean; recompute: string }) => {
+      const scope = PipelineRecomputeSchema.safeParse(options.recompute);
+      if (!scope.success) {
+        return failMessage(INVALID_PIPELINE_RECOMPUTE, { answered: true, json: options.json });
+      }
+      return releaseAction(
+        options,
+        () =>
+          promoteComputeRelease({
+            cuda,
+            cpu: options.cpu,
+            accept: options.accept,
+            recompute: scope.data,
+            note: options.note,
+            apply: options.apply,
+          }),
+        (result) => {
+          printChange(result);
+          printDiff(result.diff);
+          if (result.canary) printVerdict(result.canary);
+          if (result.dry_run) {
+            if (result.recompute) {
+              const { chosen, counts } = result.recompute;
+              for (const count of counts) {
+                console.log(
+                  terminal(
+                    `${count.recipe} on ${count.input}: none 0, new ${count.new}, all ${count.all} (chosen: ${chosen})`,
+                  ),
+                );
+              }
+            }
+            const added = new Set(
+              result.diff.classification
+                ?.filter(({ change }) => change === "recipe_added")
+                .map(({ recipe }) => recipe),
+            );
+            for (const object of result.objects) printObject(object, true, added);
+          }
+        },
+      );
+    },
   );
 
 for (const action of ["rollback", "clear"] as const) {
@@ -418,6 +444,9 @@ for (const action of ["rollback", "clear"] as const) {
             return writeJson(result.policy, 2);
           }
           printChange(result);
+          if (!clear && result.dry_run && result.pointer) {
+            console.log(terminal(`Recompute scope: ${result.pointer.recompute ?? "new"}`));
+          }
         },
         clear,
       ),

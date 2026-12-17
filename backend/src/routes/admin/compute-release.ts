@@ -4,6 +4,7 @@ import {
   COMPUTE_IMAGE_DIGEST_RE,
   PIPELINE_RELEASE_LABEL_RE,
   PipelineCanarySettingsSchema,
+  PipelineRecomputeSchema,
 } from "../../../../shared/contract/compute.js";
 import {
   MANIFEST_V1,
@@ -74,6 +75,7 @@ const promoteBody = changeBody.extend({
   cuda: digest,
   cpu: digest.optional(),
   accept: z.boolean().optional(),
+  recompute: z.unknown().optional(),
 });
 const listMetadata = z.object({
   release: z.string().regex(PIPELINE_RELEASE_LABEL_RE),
@@ -282,7 +284,11 @@ export function registerComputeReleaseRoutes(admin: AdminRouter): void {
   admin.post(
     "/compute/releases/promote",
     requireOwner,
-    write(promoteBody, (c, input) => promoteRelease(c.env, c.get("user").id, input)),
+    write(promoteBody, (c, { recompute, ...input }) => {
+      const scope = PipelineRecomputeSchema.optional().safeParse(recompute);
+      if (!scope.success) throw new ReleaseRefusal("invalid_recompute");
+      return promoteRelease(c.env, c.get("user").id, { ...input, recompute: scope.data });
+    }),
   );
   admin.post(
     "/compute/releases/rollback",
