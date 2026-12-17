@@ -11,9 +11,10 @@ import {
   classifyReleaseDiff,
   detectManifestFormat,
   parseManifest,
-  parseManifestV1,
+  parsePortableManifestV1,
 } from "../shared/contract/pipeline-release";
 import diffVectors from "../shared/contract/pipeline-release-diff-vectors.json";
+import workerDiffExpected from "./fixtures/pipeline-release/first-party-diff-expectations.json";
 
 const validate = new Ajv2020({ strict: true, allErrors: true }).compile(schema);
 
@@ -50,6 +51,13 @@ test("the published v1 schema has its pinned SHA-256", () => {
   );
 });
 
+test("the published v1 vectors have their pinned SHA-256", () => {
+  const path = new URL("../shared/contract/pipeline-manifest-vectors.v1.json", import.meta.url);
+  expect(createHash("sha256").update(readFileSync(path)).digest("hex")).toBe(
+    "f4712014c2786d3af5ece79a66a0a9cfc89a88d183728a8454b39ec1297d340e",
+  );
+});
+
 test("the launcher failure exits still end at 16", () => {
   expect(
     LAUNCHER_EXIT_FIRST + LAUNCHER_FAILURE_CODES.length - 1,
@@ -61,7 +69,7 @@ test.each(vectors.valid)("$name passes schema validation and the parser", ({ tex
   const raw = JSON.parse(text);
   expect(validate(raw), JSON.stringify(validate.errors)).toBe(true);
   expect(conformanceProblem(text, raw as Shape)).toBeNull();
-  expect(parseManifestV1(text).ok).toBe(true);
+  expect(parsePortableManifestV1(text).ok).toBe(true);
 });
 
 const semanticReasons = new Set([
@@ -78,7 +86,7 @@ test.each(vectors.invalid)("$name fails conformance and the parser", ({ text, re
   const schemaValid = validate(raw);
   expect(schemaValid, JSON.stringify(validate.errors)).toBe(semanticReasons.has(reason));
   if (schemaValid) expect(conformanceProblem(text, raw as Shape)).toBe(reason);
-  expect(parseManifestV1(text)).toEqual({ ok: false, reason });
+  expect(parsePortableManifestV1(text)).toEqual({ ok: false, reason });
 });
 
 function parsed(text: string) {
@@ -98,7 +106,9 @@ test.each(diffVectors)("$name classifies the release diff in order", (vector) =>
         ? { ...recipe, inputs: recipe.inputs.filter((kind) => offered.includes(kind)) }
         : recipe;
     });
+  // Reuse the published inputs. Worker support for release-only recipes has its own verdict.
+  const expected = workerDiffExpected.find(({ name }) => name === vector.name)?.expected;
   expect(
     classifyReleaseDiff(parsed(vector.current.text), parsed(vector.candidate), registry),
-  ).toEqual(vector.expected);
+  ).toEqual(expected ?? vector.expected);
 });

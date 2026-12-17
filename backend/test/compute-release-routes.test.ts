@@ -245,16 +245,14 @@ test("admit checks SIF digests, manifest identity and workflow provenance", asyn
   refuse(await call("", { ...v1Body, sif_digest: "not-a-digest" }), 400, "invalid_sif_digest");
   refuse(await call("", { ...v1Body, release: "0.1.13" }), 400, "release_label_differs");
   refuse(await call("", { ...v1Body, flavor: "cpu" }), 400, "flavor_differs");
-  refuse(
-    await call("", {
-      ...v1Body,
-      manifest: v1Text
-        .replace('"provider": "nemar"', '"provider": "other"')
-        .replaceAll('"id": "nemar-', '"id": "other-'),
-    }),
-    400,
-    "provider_not_first_party",
-  );
+  const thirdParty = await call("", {
+    ...v1Body,
+    manifest: v1Text
+      .replace('"provider": "nemar"', '"provider": "other"')
+      .replaceAll('"id": "nemar-', '"id": "other-'),
+  });
+  refuse(thirdParty, 400, "invalid_manifest");
+  expect(thirdParty.body.field).toBe("recipes");
   refuse(await call("", { ...v1Body, admitted_by: "workflow" }, "admin"), 400, "invalid_body");
   refuse(await call("", { ...v1Body, run_id: 7 }, "admin"), 400, "invalid_body");
   const legacy = { ...v1Body, manifest: await print("v0.1.12-cuda"), release: "0.1.12" };
@@ -309,7 +307,7 @@ test("promote refuses a tampered manifest without writing a policy version", asy
 });
 
 test.each(["cuda", "cpu"] as const)(
-  "promote refuses an unknown %s v1 pipeline even with acceptance",
+  "promote requires owner acceptance to add a release-only %s v1 pipeline",
   async (flavor) => {
     const digest = flavor === "cpu" ? cpuDigest : a;
     if (flavor === "cpu") await admit();
@@ -320,14 +318,17 @@ test.each(["cuda", "cpu"] as const)(
     expect(
       (await call("", { ...v1Body, image, manifest: JSON.stringify(doc), apply: true })).status,
     ).toBe(200);
-    const result = await call("/promote", { cuda: a, [flavor]: digest, apply: true, accept: true });
-    refuse(result, 409, "release_incompatible");
-    expect(result.body.changes).toContainEqual({
-      recipe: "nemar-x",
-      change: "unknown_recipe",
-      class: "release",
-    });
+    const input = { cuda: a, [flavor]: digest, apply: true };
+    const result = await call("/promote", input);
+    refuse(result, 409, "owner_changes_need_accept");
+    expect(
+      result.body.changes.filter(({ recipe }: { recipe: string }) => recipe === "nemar-x"),
+    ).toEqual([{ recipe: "nemar-x", change: "recipe_added", class: "owner" }]);
     expect(versions()).toBe(0);
+    const accepted = await call("/promote", { ...input, accept: true });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.pointer.images[flavor].digest).toBe(digest);
+    expect(versions()).toBe(1);
   },
 );
 

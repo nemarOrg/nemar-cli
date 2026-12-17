@@ -441,7 +441,7 @@ export async function handleOutputs(
   let maxJobBytes: number;
   try {
     policy = (await getPolicy(env.DB)).policy;
-    maxFiles = await resultMaxFilesFor(env.DB, job, policy.resultLimits.maxFiles);
+    maxFiles = await resultMaxFilesFor(env, job, policy.resultLimits.maxFiles);
     maxJobBytes = jobByteBound(policy.resultLimits.maxJobBytes, await jobSignalBytes(env.DB, job));
   } catch {
     return refuse("compute_disabled");
@@ -677,5 +677,5 @@ export async function outputsBodyCap(
   job: { id: string; source: string },
 ): Promise<number> {
   const { policy } = await getPolicy(env.DB);
-  return outputsBodyLimitBytes(await resultMaxFilesFor(env.DB, job, policy.resultLimits.maxFiles));
+  return outputsBodyLimitBytes(await resultMaxFilesFor(env, job, policy.resultLimits.maxFiles));
 }

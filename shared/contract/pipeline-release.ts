@@ -227,7 +227,7 @@ export function parseManifestV0(
 const invalidV1 = (reason: string) => ({ ok: false as const, reason });
 const launcherExits = new Set(LAUNCHER_FAILURE_CODES.map((_, i) => LAUNCHER_EXIT_FIRST + i));
 
-export function parseManifestV1(text: string) {
+function readManifestV1(text: string, firstParty: boolean) {
   const raw = readManifestJson(text);
   if (!jsonObject(raw) || !manifestLine.safeParse(text).success) return invalidV1("manifest");
   const parsed = manifestV1.safeParse(raw);
@@ -235,7 +235,8 @@ export function parseManifestV1(text: string) {
     const issue = parsed.error.issues[0];
     if (issue?.code === "unrecognized_keys") return invalidV1("unexpected_key");
     const path = issue?.path;
-    if (path?.[0] === "pipelines" && path.at(-1) === "id") return invalidV1("recipes");
+    if (firstParty && path?.[0] === "pipelines" && path.at(-1) === "id")
+      return invalidV1("recipes");
     if (path?.includes("terminal_exits")) {
       if (path.at(-1) === String(LAUNCHER_EXIT_OK)) return invalidV1("exit_zero");
       return invalidV1("terminal_exits");
@@ -244,7 +245,8 @@ export function parseManifestV1(text: string) {
   }
   const { pipelines, ...header } = parsed.data;
   const names = pipelines.map(({ id }) => id);
-  if (names.some((name) => recipeNameProblem(name, names))) return invalidV1("recipes");
+  if (firstParty && names.some((name) => recipeNameProblem(name, names)))
+    return invalidV1("recipes");
   const recipes: Record<string, ReleaseRecipe> = Object.create(null);
   for (const { id, terminal_exits, ...recipe } of pipelines) {
     if (id.split("-")[0] !== header.provider) return invalidV1("pipeline_provider_differs");
@@ -265,6 +267,16 @@ export function parseManifestV1(text: string) {
     recipes[id] = { ...recipe, terminal_exits, terminalExits };
   }
   return { ok: true as const, manifest: { ...header, recipes } satisfies ManifestV1 };
+}
+
+/** The portable v1 contract used by manifest producers of any provider. */
+export function parsePortableManifestV1(text: string) {
+  return readManifestV1(text, false);
+}
+
+/** The v1 contract plus the Worker's first-party recipe rules. */
+export function parseManifestV1(text: string) {
+  return readManifestV1(text, true);
 }
 
 export function parseManifest(format: string, text: string) {

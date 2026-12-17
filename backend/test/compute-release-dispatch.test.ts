@@ -589,7 +589,7 @@ test("reconcile counts the checkpoints of the job's bound release", async () => 
 });
 
 test.each(["absent", "tampered"] as const)(
-  "reconcile leaves a run open when its bound release is %s",
+  "sync refuses the record and reconciliation waits when the bound release is %s",
   async (fault) => {
     const release = await admit(D2, await print("map-changed"));
     await pointer("promote", D2);
@@ -600,7 +600,8 @@ test.each(["absent", "tampered"] as const)(
     else await tamper(release);
     const logs = await logged(async () => {
       expect(await syncPipelineStamps(env)).toMatchObject({
-        succeeded: 1,
+        succeeded: 0,
+        failed: 1,
         reconciled: 0,
         reconcile_later: 1,
       });
@@ -610,10 +611,15 @@ test.each(["absent", "tampered"] as const)(
     );
     expect(
       await row(
-        "SELECT reconciled_at, outcome FROM compute_pipeline_stamps WHERE id = ?1",
+        "SELECT state, refusal_code, reconciled_at, outcome FROM compute_pipeline_stamps WHERE id = ?1",
         completed.stampId,
       ),
-    ).toEqual({ reconciled_at: null, outcome: null });
+    ).toEqual({
+      state: "failed",
+      refusal_code: "recipe_unknown",
+      reconciled_at: null,
+      outcome: null,
+    });
     await fx.harness.records.put(releaseObjectKey(D2), JSON.stringify(release));
     expect(await syncPipelineStamps(env)).toMatchObject({ reconciled: 1, reconcile_later: 0 });
   },
@@ -637,12 +643,16 @@ test("an absent release cannot starve a readable release beyond the reconcile wi
   await fx.harness.records.delete(releaseObjectKey(D2));
 
   expect(await syncPipelineStamps(env)).toMatchObject({
-    succeeded: RECONCILE_RUNS_PER_CALL + 2,
+    succeeded: 1,
+    failed: RECONCILE_RUNS_PER_CALL + 1,
     reconciled: 1,
     reconcile_later: 1,
   });
   const runOutcome = (stampId: number) =>
-    row("SELECT state, outcome, reconciled_at FROM compute_pipeline_stamps WHERE id = ?1", stampId);
+    row(
+      "SELECT state, refusal_code, outcome, reconciled_at FROM compute_pipeline_stamps WHERE id = ?1",
+      stampId,
+    );
   expect(await runOutcome(completed.stampId)).toMatchObject({
     state: "succeeded",
     outcome: "reconciled",
@@ -650,7 +660,8 @@ test("an absent release cannot starve a readable release beyond the reconcile wi
   });
   for (const stampId of refusedStamps) {
     expect(await runOutcome(stampId)).toEqual({
-      state: "succeeded",
+      state: "failed",
+      refusal_code: "recipe_unknown",
       outcome: null,
       reconciled_at: null,
     });
@@ -1497,11 +1508,14 @@ test("the daily dispatch syncs ended stamps before a refused release stops dispa
   await finish(open.jobId, pending, offered(release));
   await tamper(release);
   expect(await cron(env)).toMatchObject({
-    synced: { succeeded: 1, reconcile_later: 1 },
+    synced: { succeeded: 0, failed: 1, reconciled: 0, reconcile_later: 1 },
     dispatched: 0,
     recipes: [{ recipe: FLOOR, stopped_by: "release_unavailable" }],
   });
-  expect(await stamp(open.stampId)).toMatchObject({ state: "succeeded" });
+  expect(await stamp(open.stampId)).toMatchObject({
+    state: "failed",
+    refusal_code: "recipe_unknown",
+  });
 });
 
 test("the daily dispatch syncs ended stamps before reading an unreadable policy", async () => {

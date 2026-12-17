@@ -12,10 +12,12 @@ import {
 } from "../../shared/contract/pipeline-release";
 import { createDerivativesHostRoutes } from "../src/routes/derivatives-host";
 import { syncDerivatives } from "../src/services/compute-derivatives";
+import { launcherDocumentLimit } from "../src/services/compute-lifecycle";
+import { outputsBodyCap } from "../src/services/compute-outputs";
 import { syncPipelineStamps } from "../src/services/compute-pipeline";
 import { runComputePipelineDispatchCron } from "../src/services/compute-pipeline-dispatch";
 import { getPolicy } from "../src/services/compute-policy";
-import { recordKey, sha256Hex } from "../src/services/compute-records";
+import { outputsBodyLimitBytes, recordKey, sha256Hex } from "../src/services/compute-records";
 import { sweepRunnerLeases } from "../src/services/compute-runner-queue";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
@@ -416,6 +418,28 @@ test("a refused bound digest cannot finish a compiled recipe from fallback", asy
   expect(
     await row("SELECT state, refusal_code FROM compute_pipeline_stamps WHERE id = ?", stamp_id),
   ).toEqual({ state: "failed", refusal_code: "recipe_unknown" });
+});
+
+test("a refused bound digest grants only the policy's output limit", async () => {
+  const id = await dataset();
+  await installImport();
+  const dispatched = await call(
+    "pipeline/run",
+    { recipe: "nemar-floor", executor: "runner", dataset: id },
+    "admin",
+  );
+  expect(dispatched.status).toBe(201);
+  const job = { id: dispatched.body.results[0].job_id, source: "pipeline" };
+  const recipeCap = outputsBodyLimitBytes(25_000);
+  expect(await outputsBodyCap(env, job)).toBe(recipeCap);
+  expect(await launcherDocumentLimit(env, job)).toBe(recipeCap);
+
+  await fx.harness.records.delete(releaseObjectKey(digest));
+  const { policy } = await getPolicy(env.DB);
+  const policyCap = outputsBodyLimitBytes(policy.resultLimits.maxFiles);
+  expect(policyCap).toBeLessThan(recipeCap);
+  expect(await outputsBodyCap(env, job)).toBe(policyCap);
+  expect(await launcherDocumentLimit(env, job)).toBe(policyCap);
 });
 
 test("the policy reader strips provider and publication keys while PUT refuses them", async () => {
