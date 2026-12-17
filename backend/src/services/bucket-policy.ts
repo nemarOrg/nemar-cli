@@ -192,6 +192,7 @@ interface CarveOut {
   ids: Set<string>;
   /** Prefixes of the stored dataset wildcards, without their question marks. */
   wildcardPrefixes: Set<string>;
+  wildcardExpansionCounts?: Map<string, number>;
   /** Every dataset id whose derivative folder has an entry of its own. */
   derivativeIds: Set<string>;
   /** Whether the closed derivative entry is present (every derivative folder private). */
@@ -204,7 +205,11 @@ interface CarveOut {
   opaque: string[];
 }
 
-function readCarveOut(policy: BucketPolicy | null, bucket: string): CarveOut {
+function readCarveOut(
+  policy: BucketPolicy | null,
+  bucket: string,
+  wildcardExpansionCounts?: Map<string, number>,
+): CarveOut {
   const ids = new Set<string>();
   const wildcardPrefixes = new Set<string>();
   const derivativeIds = new Set<string>();
@@ -241,7 +246,14 @@ function readCarveOut(policy: BucketPolicy | null, bucket: string): CarveOut {
     }
     ids.add(id);
   }
-  return { ids, wildcardPrefixes, derivativeIds, derivativesClosed, opaque };
+  return {
+    ids,
+    wildcardPrefixes,
+    wildcardExpansionCounts,
+    derivativeIds,
+    derivativesClosed,
+    opaque,
+  };
 }
 
 function coversPrivateId({ ids, wildcardPrefixes }: CarveOut, datasetId: string): boolean {
@@ -254,9 +266,16 @@ function coversPrivateId({ ids, wildcardPrefixes }: CarveOut, datasetId: string)
   );
 }
 
-function expandPrivateIds({ ids, wildcardPrefixes }: CarveOut): Set<string> {
+function expandPrivateIds({
+  ids,
+  wildcardPrefixes,
+  wildcardExpansionCounts,
+}: CarveOut): Set<string> {
   const expanded = new Set(ids);
   for (const prefix of wildcardPrefixes) {
+    if (wildcardExpansionCounts) {
+      wildcardExpansionCounts.set(prefix, (wildcardExpansionCounts.get(prefix) ?? 0) + 1);
+    }
     const width = DATASET_ID_LENGTH - prefix.length;
     const count = 10 ** width;
     for (let offset = 0; offset < count; offset++) {
@@ -728,6 +747,7 @@ export interface VisibilityTransitionPlan {
 /**
  * Compute the exact candidate policy and size for a dataset visibility
  * transition without performing any I/O.
+ * Tests can supply a map to count expansions by wildcard prefix during the plan.
  */
 export function planVisibilityTransition(
   policy: BucketPolicy | null,
@@ -735,9 +755,10 @@ export function planVisibilityTransition(
   datasetId: string,
   makePrivate: boolean,
   derivativeIds?: Iterable<string>,
+  wildcardExpansionCounts?: Map<string, number>,
 ): VisibilityTransitionPlan {
   const currentBytes = policy ? policyByteSize(policy) : 0;
-  const current = readCarveOut(policy, bucket);
+  const current = readCarveOut(policy, bucket, wildcardExpansionCounts);
   const currentlyPrivate = coversPrivateId(current, datasetId);
   const next = withDatasetVisibility(
     policy,
@@ -747,7 +768,7 @@ export function planVisibilityTransition(
     makePrivate,
     derivativeIds,
   );
-  const nextCarveOut = readCarveOut(next, bucket);
+  const nextCarveOut = readCarveOut(next, bucket, wildcardExpansionCounts);
   const noWriteNeeded =
     currentlyPrivate === makePrivate &&
     carveOutDerivativeKey(current) === carveOutDerivativeKey(nextCarveOut);

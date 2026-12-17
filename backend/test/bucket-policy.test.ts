@@ -462,25 +462,26 @@ describe("compaction: transitions", () => {
     { datasetId: "nm000543", noWriteNeeded: false },
     { datasetId: "nm010000", noWriteNeeded: true },
   ])(
-    "reads the stored 10,000-id wildcard once when publishing $datasetId",
+    "expands each stored wildcard once when publishing $datasetId",
     ({ datasetId, noWriteNeeded }) => {
-      const policy = rawPolicy(["nm00????"]);
-      const resources = notResource(policy);
-      const wildcard = resources[0];
-      let wildcardReads = 0;
-      Object.defineProperty(resources, 0, {
-        get() {
-          wildcardReads++;
-          return wildcard;
-        },
-      });
-
-      const plan = planVisibilityTransition(policy, BUCKET, datasetId, false);
+      const policy = rawPolicy(["nm00????", "nm02????"]);
+      const expansionCounts = new Map<string, number>();
+      const plan = planVisibilityTransition(
+        policy,
+        BUCKET,
+        datasetId,
+        false,
+        undefined,
+        expansionCounts,
+      );
       expect(plan.noWriteNeeded).toBe(noWriteNeeded);
       expect(plan.expandedWildcard).toBe(!noWriteNeeded);
-      // The stored entry is visited once by JSON.stringify for currentBytes and
-      // once by the parser. Membership and mutation share that parsed carve-out.
-      expect(wildcardReads).toBe(2);
+      expect(expansionCounts).toEqual(
+        new Map([
+          ["nm00", 1],
+          ["nm02", 1],
+        ]),
+      );
     },
   );
 
