@@ -526,8 +526,7 @@ function createApproveHelpers(
   }
 
   // --- Helper: get version and tag from dataset_description.json ---
-  // NOTE: This helper only reads; version defaulting is handled in update_metadata
-  // to avoid creating [skip ci] commits that the create_tag step would tag.
+  // Persist the default version in update_metadata alongside the concept DOI.
   async function getVersionTag(
     stepName: PublicationStep,
   ): Promise<
@@ -1391,17 +1390,16 @@ async function stepUpdateMetadata(c: ApproveStepContext): Promise<RespondOutcome
         );
       }
 
-      await createOrUpdateFile(
-        repoName,
-        "dataset_description.json",
-        JSON.stringify(applied.description, null, 2),
-        `Update DatasetDOI with concept DOI: ${conceptDoi} [skip ci]`,
-        pat,
-        // Named, not defaulted: this write read main and used to land wherever
-        // GitHub pointed the repository, which for sixteen of them is the
-        // git-annex branch (#1386).
-        "main",
-      );
+      if (applied.changed) {
+        await createOrUpdateFile(
+          repoName,
+          "dataset_description.json",
+          JSON.stringify(applied.description, null, 2),
+          `Update DatasetDOI with concept DOI: ${conceptDoi}`,
+          pat,
+          "main",
+        );
+      }
 
       await updateProgress("update_metadata");
     } catch (err) {
