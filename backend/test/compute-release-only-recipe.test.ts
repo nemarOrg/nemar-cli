@@ -269,7 +269,7 @@ test("promoting a new first-party recipe requires owner acceptance and names it 
     images: { cuda: { digest } },
   });
   expect(await row("SELECT note FROM compute_policy ORDER BY version DESC LIMIT 1")).toEqual({
-    note: "release 0.1.12 promoted; recipes added: nemar-import",
+    note: "release 0.1.12 promoted; recipes added: nemar-import; recompute new",
   });
 });
 
