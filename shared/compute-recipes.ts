@@ -202,7 +202,7 @@ export const NOTHING_TO_PROCESS_WORD = "nothing_to_process";
  * declares terminal. A null number (no trusted `result.json`) is never terminal.
  */
 export function isNothingToProcess(
-  recipe: Pick<ComputeRecipe, "terminalEntryExits">,
+  terminalExits: readonly number[],
   failureCode: string | null,
   failureDetail: string | null,
   entryExitCode: number | null,
@@ -211,7 +211,7 @@ export function isNothingToProcess(
     failureCode === "runtime_error" &&
     failureDetail === "entry_failed" &&
     entryExitCode !== null &&
-    recipe.terminalEntryExits.includes(entryExitCode)
+    terminalExits.includes(entryExitCode)
   );
 }
 

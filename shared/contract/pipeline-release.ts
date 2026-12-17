@@ -25,6 +25,8 @@ export const MANIFEST_V1 = "nemar.pipeline-manifest.v1";
 export const PIPELINE_MANIFEST_PROVIDER_RE = /^[a-z0-9]{1,32}$/;
 export const PIPELINE_MANIFEST_PREDICATE_TYPE =
   "https://nemar.org/attestations/pipeline-manifest/v1";
+export const FIRST_PARTY_SIGNING_IDENTITY = String.raw`^https://github\.com/nemarOrg/nemar-process/\.github/workflows/image-nemar-python\.yml@refs/(tags/image-nemar-python-v[0-9]+\.[0-9]+\.[0-9]+|heads/main)$`;
+export const FIRST_PARTY_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 export const FIRST_PARTY_IMAGE_REPOSITORY = "ghcr.io/nemarorg/nemar-python";
 export const FIRST_PARTY_SIF_REPOSITORY = "oras://ghcr.io/nemarorg/nemar-python-sif";
 export const PIPELINE_RELEASE_PREFIX = "pipeline-releases/";

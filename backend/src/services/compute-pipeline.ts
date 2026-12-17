@@ -160,6 +160,7 @@ import {
   dispatchReleaseWithPolicy,
   effectiveRecipe,
   runRecipe,
+  runTerminalExits,
 } from "./pipeline-release-resolve.js";
 import {
   SERVING_INDEX_DEFER_MINUTES,
@@ -1511,21 +1512,22 @@ export const JOB_END_SQL =
   "SELECT id, state, failure_code, failure_detail, entry_exit_code, image_digest FROM compute_jobs WHERE id = ?1";
 
 /**
- * A job's failure word, or `job_failed`; the shape is checked because the stamp's column is. A failed job whose
- * entry exited with one of the stamp's recipe's terminal exits is `nothing_to_process` (#2065); a recipe the
- * registry no longer names has no terminal exits.
- * A missing or unverified image is a runner host failure. Owner step O7 places the image on every
- * runner host before a release is used.
+ * Classify a failed job using its image's terminal exits. An unavailable bound
+ * release leaves the stamp open until a later sync.
  */
-function failureWord(job: JobEnd, recipe: ComputeRecipe | null): string {
+async function failureWord(
+  env: Bindings,
+  job: JobEnd,
+  run: { recipe: string; version: string },
+): Promise<string | null> {
+  const terminal = await runTerminalExits(env, { ...run, imageDigest: job.image_digest });
+  if (terminal.kind === "refused") return null;
   if (job.state === "cancelled") return "job_cancelled";
   if (job.failure_detail === "image_missing" || job.failure_detail === "image_unverified") {
     return job.failure_detail;
   }
   if (
-    job.state === "failed" &&
-    recipe !== null &&
-    isNothingToProcess(recipe, job.failure_code, job.failure_detail, job.entry_exit_code)
+    isNothingToProcess(terminal.exits, job.failure_code, job.failure_detail, job.entry_exit_code)
   ) {
     return NOTHING_TO_PROCESS_WORD;
   }
@@ -1693,18 +1695,25 @@ export async function syncPipelineStamps(
         version: stamp.recipe_version,
         imageDigest: job.image_digest,
       };
+      if (job.state === "failed" || job.state === "cancelled") {
+        const word = await failureWord(env, job, run);
+        if (word === null) {
+          console.error(
+            `[compute-pipeline] sync_later stamp=${stamp.id} dataset=${stamp.dataset_id} reason=release_unavailable`,
+          );
+          result.later++;
+          continue;
+        }
+        await finishStamp(db, stamp.id, "failed", word);
+        result.failed++;
+        continue;
+      }
       const lookup = await runRecipe(env, run);
       if (lookup.kind === "later") {
         console.error(
           `[compute-pipeline] sync_later stamp=${stamp.id} dataset=${stamp.dataset_id} reason=${lookup.word}`,
         );
         result.later++;
-        continue;
-      }
-      if (job.state === "failed" || job.state === "cancelled") {
-        const recipe = lookup.kind === "recipe" ? lookup.recipe : null;
-        await finishStamp(db, stamp.id, "failed", failureWord(job, recipe));
-        result.failed++;
         continue;
       }
       if (lookup.kind === "unknown") {

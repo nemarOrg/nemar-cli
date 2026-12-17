@@ -10,6 +10,7 @@ import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/comp
 import { PROGRESS_FORMAT, type Progress } from "../../shared/contract/compute-progress";
 import { DERIVATIVE_HOST_PROXY_MOUNT } from "../../shared/contract/derivative-host";
 import { inputDigestV2 } from "../../shared/contract/derivatives";
+import vectors from "../../shared/contract/pipeline-manifest-vectors.v1.json";
 import {
   FIRST_PARTY_IMAGE_REPOSITORY,
   type PipelineReleaseObject,
@@ -383,6 +384,56 @@ test("the promoted unseen tuple is claimed and sync accepts its finished record"
   expect(
     (await pipelineCoverage(env, 1)).recipes.find((recipe) => recipe.recipe === FLOOR),
   ).toMatchObject({ recipe_version: actual.version, covered: 1 });
+});
+
+test("sync uses the job's bound version 1 terminal exits and retries a missing release", async () => {
+  await fundPipelines(env);
+  const fallback = await run(await dataset());
+  const vector = vectors.valid.find(({ name }) => name === "v0.1.12_two_recipes");
+  if (!vector) throw new Error("missing version 1 CUDA manifest vector");
+  const manifest = JSON.parse(vector.text);
+  const entry = manifest.pipelines.find(({ id }: { id: string }) => id === FLOOR);
+  entry.terminal_exits["5"] = "nothing_to_process";
+  const admitted = await post("releases", {
+    image: imageRef(D2),
+    manifest: JSON.stringify(manifest),
+    sif_digest: D3,
+    apply: true,
+  });
+  expect(admitted.status).toBe(200);
+  const object = PipelineReleaseObjectSchema.parse(admitted.body.object);
+  await pointer("promote", D2);
+  const released = await run(await dataset());
+  expect(await job(released.jobId)).toMatchObject({ image_digest: D2 });
+
+  for (const { jobId } of [fallback, released]) {
+    await sql(
+      "UPDATE compute_jobs SET state = 'failed', ended_at = datetime('now'), failure_code = 'runtime_error', failure_detail = 'entry_failed', entry_exit_code = 5 WHERE id = ?1",
+      jobId,
+    );
+  }
+  await fx.harness.records.delete(releaseObjectKey(D2));
+  const logs = await logged(async () => {
+    expect(await syncPipelineStamps(env)).toMatchObject({ failed: 1, later: 1 });
+  });
+  expect(
+    logs.some(
+      (line) =>
+        line.includes(`stamp=${released.stampId}`) && line.includes("reason=release_unavailable"),
+    ),
+  ).toBe(true);
+  expect(await stamp(fallback.stampId)).toMatchObject({
+    state: "failed",
+    refusal_code: "runtime_error",
+  });
+  expect(await stamp(released.stampId)).toMatchObject({ state: "dispatched", refusal_code: null });
+
+  await fx.harness.records.put(releaseObjectKey(D2), JSON.stringify(object));
+  expect(await syncPipelineStamps(env)).toMatchObject({ failed: 1, later: 0 });
+  expect(await stamp(released.stampId)).toMatchObject({
+    state: "failed",
+    refusal_code: NOTHING_TO_PROCESS_WORD,
+  });
 });
 
 test("the tuple hold follows its image through promote, rollback and clear", async () => {

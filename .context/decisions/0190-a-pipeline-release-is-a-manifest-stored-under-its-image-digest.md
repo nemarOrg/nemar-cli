@@ -88,7 +88,8 @@ The CPU artifact is recorded alongside CUDA for the same release.
 
 The compiled release values are frozen and read only while no release is promoted and for older runs.
 The recipe traits and release types, together with a source scan, restrict access to those values.
-The recipe drift test no longer compares versions, engines or step maps with nemar-process, and the terminal-exit comparison stays until version 1 manifests carry them.
+The recipe drift test no longer compares versions, engines or step maps with nemar-process.
+Terminal exits come from the run's bound version 1 release for its recorded recipe and version, as specified in [Releases are admitted by a verifying workflow, promoted by the owner, and verified again by runners](0193-releases-are-admitted-by-a-verifying-workflow.md).
 
 ## Amendment (provenance)
 

@@ -18,6 +18,7 @@ import {
 } from "../../../shared/contract/compute.js";
 import {
   MANIFEST_V0,
+  MANIFEST_V1,
   type PipelineReleaseObject,
   type ReleaseManifest,
 } from "../../../shared/contract/pipeline-release.js";
@@ -451,6 +452,21 @@ interface RunRelease {
   recipe: string;
   version: string;
   imageDigest: string | null;
+}
+
+/** Terminal exits belong to the manifest of the image the job ran. */
+export async function runTerminalExits(env: ReleaseEnv, run: RunRelease) {
+  const release = run.imageDigest ? await boundObject(env, run.imageDigest) : undefined;
+  if (release?.kind === "refused") return release;
+  const entry =
+    release?.kind === "bound" && release.manifest.format === MANIFEST_V1
+      ? release.manifest.recipes[run.recipe]
+      : undefined;
+  const exits = entry?.version === run.version ? entry.terminalExits : undefined;
+  return {
+    kind: "exits" as const,
+    exits: exits ?? findRecipe(run.recipe)?.terminalEntryExits ?? [],
+  };
 }
 
 type RunRecipe =

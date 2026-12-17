@@ -1,12 +1,7 @@
 /**
- * The terminal exits and memory sizing NEMAR still compares with nemar-process.
+ * The memory sizing NEMAR still compares with nemar-process.
  * NEMAR_PROCESS_DIR names the checkout. NEMAR_REQUIRE_PROCESS_RECIPES=1 makes a
  * missing checkout or file fail in CI.
- *
- * Each recipe's `terminalEntryExits` (#2065; ADR 0118, amendment of 2026-12-02) copies the "nothing to process"
- * exits of `recipes/nemar_process/cli.py`, which both recipes share: `EXIT_NO_RECORDINGS` and `EXIT_NO_COMPATIBLE`,
- * and never `EXIT_NONE_SUCCEEDED`, which stays a counted failure. `nemar-ica` adds its data gate's
- * (`EXIT_ICA_DATA_GATED`, cli.py's `GATED_EXITS`), whose word `NEMAR_ICA_GATED_EXITS` copies.
  *
  * A `nemar-floor` job on the Zarr input is granted memory sized from its dataset by nemar-process's own width rule
  * (ADR 0163; `backend/src/services/compute-floor-memory.ts`), so its constants, its formulas and the rule that picks
@@ -28,32 +23,6 @@ import {
   FLOOR_PARENT_MIB,
   FLOOR_ZARR_CPU_PERCENT,
 } from "../backend/src/services/compute-floor-memory";
-import { NEMAR_ICA_GATED_EXITS, findRecipe } from "../shared/compute-recipes";
-
-/**
- * The integer `EXIT_<NAME> = <n>` constants of a Python module, by name, or an empty map: an assignment at the
- * start of a line, with or without a type annotation and a trailing comment. A commented-out line is not one.
- */
-function exitConstantsOf(py: string): Map<string, number> {
-  const out = new Map<string, number>();
-  for (const m of py.matchAll(/^(EXIT_[A-Z0-9_]+)\s*(?::[^=\n]+)?=\s*(\d+)\s*(?:#.*)?$/gm)) {
-    out.set(m[1] as string, Number(m[2]));
-  }
-  return out;
-}
-
-/**
- * The `"<word>": EXIT_<NAME>` entries of the `GATED_EXITS = {...}` literal of a Python module, as [word, name]
- * pairs in order, or null when there is none; comments ignored.
- */
-function gatedExitsOf(py: string): [string, string][] | null {
-  const m = /^GATED_EXITS\s*(?::[^=\n]+)?=\s*\{([^}]*)\}/m.exec(py);
-  if (m === null) return null;
-  const body = (m[1] as string).replace(/#[^\n]*/g, "");
-  return [...body.matchAll(/["']([a-z0-9_]+)["']\s*:\s*(EXIT_[A-Z0-9_]+)/g)].map(
-    (x) => [x[1] as string, x[2] as string] as [string, string],
-  );
-}
 
 /**
  * The value of a plain `NAME = <number>` or `NAME = <expression>` assignment at the start of a line of a Python
@@ -98,33 +67,7 @@ const WIDTH_RULES = "recipes/nemar_process/common/width.py";
 const ZARR_INPUT = "recipes/nemar_process/common/zarr_input.py";
 const RECIPES_DOC = "docs/recipes.md";
 
-/** The recipes' shared entry module, whose exit codes `terminalEntryExits` copies. */
-const RECIPE_CLI = "recipes/nemar_process/cli.py";
-
 describe("the parsing of the nemar-process sources", () => {
-  test("EXIT_ constants are read with an annotation and a trailing comment, never from a comment", () => {
-    const py =
-      "EXIT_OK = 0\nEXIT_NO_RECORDINGS: int = 3  # none\n# EXIT_NO_COMPATIBLE = 9\nEXIT_NO_COMPATIBLE: Final[int] = 7\nNOT_EXIT = 5\n";
-    expect([...exitConstantsOf(py)]).toEqual([
-      ["EXIT_OK", 0],
-      ["EXIT_NO_RECORDINGS", 3],
-      ["EXIT_NO_COMPATIBLE", 7],
-    ]);
-    expect(exitConstantsOf("x = 1\n").size).toBe(0);
-  });
-
-  test("GATED_EXITS is read as word and constant pairs, on one line or several, never from a comment", () => {
-    expect(
-      gatedExitsOf(
-        'GATED_EXITS = {\n    "a_word": EXIT_A,  # one\n    # "b": EXIT_B,\n    \'c\': EXIT_C,\n}\n',
-      ),
-    ).toEqual([
-      ["a_word", "EXIT_A"],
-      ["c", "EXIT_C"],
-    ]);
-    expect(gatedExitsOf('# GATED_EXITS = {"a": EXIT_A}\n')).toBeNull();
-  });
-
   test("an assignment is read as its collapsed text, with an annotation and a trailing comment, never from a comment", () => {
     expect(assignmentOf("BASE_MIB = 256\n", "BASE_MIB")).toBe("256");
     expect(assignmentOf("MARGIN: float = 1.25  # margin\n", "MARGIN")).toBe("1.25");
@@ -147,43 +90,6 @@ describe("the parsing of the nemar-process sources", () => {
       "class C:\n    @staticmethod\n    def m(s):\n        return [\n            x for x in s\n        ]\n\n    def n(self):\n        pass\n";
     expect(functionBodyOf(method, "m")).toBe("def m(s): return [x for x in s]");
   });
-});
-
-describe("the terminal exits match nemar-process's cli.py", () => {
-  const DIR = process.env.NEMAR_PROCESS_DIR;
-  const required = process.env.NEMAR_REQUIRE_PROCESS_RECIPES === "1";
-  const cliPath = DIR ? join(DIR, RECIPE_CLI) : null;
-
-  test.skipIf(!required && cliPath === null)(
-    "every recipe's terminal entry exits are cli.py's EXIT_NO_RECORDINGS and EXIT_NO_COMPATIBLE (and nemar-ica's its GATED_EXITS), never EXIT_NONE_SUCCEEDED (#2065)",
-    () => {
-      if (cliPath === null)
-        throw new Error("NEMAR_REQUIRE_PROCESS_RECIPES=1 needs NEMAR_PROCESS_DIR");
-      const cli = readFileSync(cliPath, "utf8");
-      const exits = exitConstantsOf(cli);
-      const gated = gatedExitsOf(cli);
-      expect(gated, "cli.py's GATED_EXITS").not.toBeNull();
-      const gatedNumbers = (gated ?? []).map(([, name]) => exits.get(name));
-      expect(
-        Object.fromEntries((gated ?? []).map(([word, name]) => [String(exits.get(name)), word])),
-        "NEMAR_ICA_GATED_EXITS",
-      ).toEqual(Object.fromEntries(Object.entries(NEMAR_ICA_GATED_EXITS)));
-      const noRecordings = exits.get("EXIT_NO_RECORDINGS");
-      const noCompatible = exits.get("EXIT_NO_COMPATIBLE");
-      const noneSucceeded = exits.get("EXIT_NONE_SUCCEEDED");
-      expect([noRecordings, noCompatible, noneSucceeded], "cli.py's exit codes").toEqual([3, 7, 4]);
-      for (const name of ["nemar-floor", "nemar-ica"]) {
-        const recipe = findRecipe(name);
-        if (recipe === null) throw new Error(`${name} is not in the registry`);
-        const own = name === "nemar-ica" ? (gatedNumbers as number[]) : [];
-        expect(
-          [...recipe.terminalEntryExits].sort((a, b) => a - b),
-          recipe.name,
-        ).toEqual([noRecordings as number, noCompatible as number, ...own].sort((a, b) => a - b));
-        expect(recipe.terminalEntryExits, recipe.name).not.toContain(noneSucceeded as number);
-      }
-    },
-  );
 });
 
 describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)", () => {

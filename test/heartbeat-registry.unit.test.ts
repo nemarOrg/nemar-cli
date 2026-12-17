@@ -236,8 +236,8 @@ describe("cadence follows the cron", () => {
         checked.push(e.id);
       }
     }
-    // Four triggers, ten workflows and two host lines.
-    expect(new Set(checked).size).toBe(16);
+    // Four triggers, eleven workflows and two host lines.
+    expect(new Set(checked).size).toBe(17);
   });
 
   test("a Worker job follows its trigger's cadence, unless named sparser", () => {

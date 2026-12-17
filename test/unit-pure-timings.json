@@ -1353,7 +1353,8 @@
     "backend/test/compute-release-dispatch.test.ts": 1603,
     "test/frozen-recipe-fallback.unit.test.ts": 566,
     "test/release-only-recipe.unit.test.ts": 133,
-    "backend/test/compute-release-recompute.test.ts": 2801
+    "backend/test/compute-release-recompute.test.ts": 2801,
+    "test/admit-pipeline-release-workflow.unit.test.ts": 213
   },
   "version": 1
 }

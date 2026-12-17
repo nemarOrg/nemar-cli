@@ -1491,7 +1491,7 @@ describe("nemar-ica's data-gate exit is terminal (nemar-process#150, #2584)", ()
   const floor = frozenRecipe("nemar-floor");
   if (ica === null || floor === null) throw new Error("the recipes are in the registry");
   const ended = (recipe: NonNullable<typeof ica>, exit: number) =>
-    isNothingToProcess(recipe, "runtime_error", "entry_failed", exit);
+    isNothingToProcess(recipe.terminalEntryExits, "runtime_error", "entry_failed", exit);
 
   test("17, the dataset the gate ruled out whole, ends nemar-ica's stamp, and 4 stays a failure", () => {
     expect(NEMAR_ICA_GATED_EXITS).toEqual({ 17: "ica_data_gated" });

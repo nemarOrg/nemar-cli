@@ -1055,7 +1055,7 @@ jobs:
       # The observation schema and observer fixtures are compared with the local contract.
       # deploy/tapis/systems/exec.json.tmpl supplies the queue memory limits.
       # Each recipe's parallel.py, common/width.py, common/zarr_input.py and docs/recipes.md
-      # supply the memory sizing rules. cli.py supplies the terminal exits until manifests carry them.
+      # supply the memory sizing rules.
       # The public dev checkout uses sparse paths outside the unit-pure test glob. The three
       # NEMAR_REQUIRE_PROCESS_* variables below make missing inputs fail CI.
       - name: Check out nemar-process's observation schema and fixtures
@@ -1072,7 +1072,6 @@ jobs:
             recipes/nemar_process/common/width.py
             recipes/nemar_process/common/zarr_input.py
             docs/recipes.md
-            recipes/nemar_process/cli.py
           sparse-checkout-cone-mode: false
           ref: dev
 
