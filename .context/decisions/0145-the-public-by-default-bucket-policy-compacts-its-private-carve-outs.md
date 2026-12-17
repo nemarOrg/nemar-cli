@@ -27,7 +27,9 @@ The carve-out list is written in a canonical compacted form, computed from the s
    When all ten decades of a hundred are covered, one entry `.../<id minus its last two digits>??/*` replaces them.
    A wildcard is never written over an id that is not itself private, and never with `*` inside the id.
    Only ids of the allocator's shape (two lowercase letters and six digits) are grouped.
-2. Reading expands both forms back into the id set, so `listPrivateDatasets`, `isDatasetPrivate` and `derivePublicPrefixes`, through which every reader in this repository goes (`hasPublicRead`, the visibility transitions, the migration script), see a covered id as private.
+2. `readCarveOut` keeps explicit ids and the wildcard prefixes for decades, hundreds and ten-thousand-id blocks.
+   `coversPrivateId` checks membership against both the explicit ids and the prefixes.
+   `expandPrivateIds` enumerates covered ids only for listing and writes.
    Removing one id of a covered decade expands the wildcard, drops that id, and recompacts, so the other nine stay private.
    Removal can therefore grow the policy: publishing one id of a covered decade adds 8 entries, and of a covered hundred up to about 17 (nine decade wildcards and nine explicit ids replace one entry).
    Every transition prices the policy it would write before writing it; one that would exceed the cap fails with an error naming the cause and sends the full alert.
@@ -89,7 +91,8 @@ This does not replace the lasting design owed above: a later lasting policy desi
 
 1. **Ten-thousand-level wildcard compaction (`????`).**
    Owner decision (2026-12-16): replace the proposed thousand level with the ten-thousand level for 0.10.77 because the id space already exceeds 1,500.
-   When all 100 hundreds of a 10,000-id block (such as `nm000000` through `nm009999`) are private, `compactPrivateIds` replaces them with one entry `arn:aws:s3:::<bucket>/nm00????/*`, and `readCarveOut` expands it back into exactly those 10,000 ids.
+   When all 100 hundreds of a 10,000-id block (such as `nm000000` through `nm009999`) are private, `compactPrivateIds` replaces them with one entry `arn:aws:s3:::<bucket>/nm00????/*`.
+   `readCarveOut` keeps the wildcard prefix, so `coversPrivateId` can check membership without enumerating the 10,000 ids.
    The decade and hundred rules still apply, and a stored `???` entry is opaque and preserved verbatim on rewrite.
    The same safety invariant holds: a wildcard is only emitted when every id it matches is private, and `*` is never used inside the id.
    Removing one id from a covered 10,000-id block replaces its wildcard with 117 entries (99 hundred wildcards, 9 decade wildcards, and 9 explicit ids).

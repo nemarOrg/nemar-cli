@@ -710,7 +710,7 @@ describe("Zarr source deltas match nemar-process", () => {
   // These allow-lists identify changes that leave the Zarr input's signal and events intact,
   // so the Worker and recipe can use a serving index built after the dataset tag.
   test.skipIf(!required && (path === null || !existsSync(path)))(
-    "the Worker and recipe admit the same signal-neutral Zarr delta roots and root files",
+    "the Worker and recipe agree on Zarr delta paths and the Worker stays within the recipe's limit",
     () => {
       if (path === null) throw new Error("NEMAR_PROCESS_DIR must name a nemar-process checkout");
       const source = readFileSync(path, "utf8");
@@ -720,6 +720,7 @@ describe("Zarr source deltas match nemar-process", () => {
         "utf8",
       );
       const declarations = [
+        ["DELTA_ROOTS", /^DELTA_ROOTS[ \t]*=[ \t]*\(([^)]*)\)/m],
         ["NEUTRAL_ROOTS", /^NEUTRAL_ROOTS[ \t]*=[ \t]*\(([^)]*)\)/m],
         ["NEUTRAL_ROOT_FILES", /^NEUTRAL_ROOT_FILES[ \t]*=[ \t]*frozenset\(\s*\{([^}]*)\}\s*\)/m],
       ] as const;
@@ -734,6 +735,29 @@ describe("Zarr source deltas match nemar-process", () => {
           pythonPaths,
         );
       }
+
+      // The recipe checks the basename. The Worker also checks that the edit preserves checkout
+      // bytes, as required by “A serving index ahead of its tag by NEMAR’s own metadata is staged, as the tag’s”.
+      const workerPathPredicate =
+        /^export function isNemarOwnedMetadataPath\([^\n]+\n([\s\S]*?)^}/m.exec(worker)?.[1];
+      const workerBasename = /parts\.at\(-1\) === ("[^"\n]+")/.exec(workerPathPredicate ?? "")?.[1];
+      expect(workerBasename, "Worker delta path basename comparison").toBeDefined();
+      expect(workerBasename ?? null, "zarr_input.GITATTRIBUTES").toBe(
+        assignmentOf(source, "GITATTRIBUTES"),
+      );
+      expect(functionBodyOf(source, "delta_path")).toContain(
+        'text.rsplit("/", 1)[-1] == GITATTRIBUTES',
+      );
+
+      const workerLimit = /^export const ZARR_SOURCE_MAX_DELTA_PATHS\s*=\s*(\d+);$/m.exec(
+        worker,
+      )?.[1];
+      const recipeLimit = assignmentOf(source, "MAX_DELTA_PATHS");
+      expect(workerLimit, "ZARR_SOURCE_MAX_DELTA_PATHS").toBeDefined();
+      expect(recipeLimit, "zarr_input.MAX_DELTA_PATHS").toMatch(/^\d+$/);
+      expect(Number(workerLimit), "Worker delta path limit").toBeLessThanOrEqual(
+        Number(recipeLimit),
+      );
     },
   );
 });
