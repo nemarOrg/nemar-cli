@@ -97,6 +97,7 @@ import {
 } from "./helpers/compute-lifecycle-fixture";
 import { seedEegDataset, seedPipelinesAccount } from "./helpers/compute-pipeline-fixture";
 import { roundTripD1, seedUser, setPolicy } from "./helpers/compute-seed";
+import { wrapD1 } from "./helpers/d1";
 import {
   type GithubCompareStandin,
   startGithubCompareStandin,
@@ -538,6 +539,27 @@ describe("the claim", () => {
       await setPolicy(env.DB, ids.owner, policy([]));
       const next = RunnerClaimResponseSchema.parse((await claim(by, 1, disk)).body);
       expect(next.jobs.map(({ id }) => id)).toEqual([revoked]);
+    },
+  );
+
+  test.each([undefined, 100 * 1024 ** 3])(
+    "a revocation committed between claim statements stops the next lease (disk %s)",
+    async (disk) => {
+      const by = await runner();
+      const first = await dispatch();
+      const waiting = await dispatch();
+      await age(first, "created_at", "-2 minutes");
+      await age(waiting, "created_at", "-1 minutes");
+      let claims = 0;
+      const db = wrapD1(env.DB, async (query) => {
+        if (query.includes("claim_attempts = claim_attempts + 1") && ++claims === 2)
+          await setPolicy(env.DB, ids.owner, {
+            pipelines: { ...DEFAULT_COMPUTE_POLICY.pipelines, revoked: [RUNTIME_IMAGE_DIGEST] },
+          });
+      });
+      const answered = await claimRunnerJobs({ ...env, DB: db }, by.principal, 2, disk);
+      expect(answered.jobs.map(({ id }) => id)).toEqual([first]);
+      expect(await row(waiting)).toMatchObject({ state: "created", runner_claimed_at: null });
     },
   );
 
@@ -2995,14 +3017,16 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
     ).toHaveLength(1);
   });
 
-  test("a claim that states none runs the statement it ran before; one that states it, the free-disk text (MUTATION: one statement for both)", () => {
+  test("both runner claim forms read revocations twice and the disk form checks the byte bound", () => {
     expect(claimRunnerJobSql({ ENVIRONMENT: "production" } as Bindings)).toBe(CLAIM_RUNNER_JOB_SQL);
     expect(claimRunnerJobSql({ ENVIRONMENT: "production" } as Bindings, true)).toBe(
       CLAIM_RUNNER_JOB_DISK_SQL,
     );
     expect(CLAIM_RUNNER_JOB_SQL).not.toContain("<= ?10");
-    expect(CLAIM_RUNNER_JOB_SQL).toContain("json_each(?10)");
-    expect(CLAIM_RUNNER_JOB_DISK_SQL).toContain("json_each(?12)");
+    const currentRevocations =
+      "(SELECT policy_json FROM compute_policy ORDER BY version DESC LIMIT 1), '$.pipelines.revoked'";
+    expect(CLAIM_RUNNER_JOB_SQL.split(currentRevocations)).toHaveLength(3);
+    expect(CLAIM_RUNNER_JOB_DISK_SQL.split(currentRevocations)).toHaveLength(3);
     expect(CLAIM_RUNNER_JOB_DISK_SQL).toContain("<= ?10");
     // The job's own bound and the held jobs' bounds, over the picked row and the written row.
     expect(CLAIM_RUNNER_JOB_DISK_SQL.split("?11 + COALESCE")).toHaveLength(5);

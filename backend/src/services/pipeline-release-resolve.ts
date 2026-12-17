@@ -40,6 +40,7 @@ export type CurrentRelease =
 type CandidateRefusal =
   | "release_not_candidate"
   | "release_revoked"
+  | "release_tuple_shared"
   | "release_unknown"
   | "release_flavor";
 type CandidateRelease =
@@ -108,9 +109,9 @@ export async function candidateRelease(
   digest: string,
 ): Promise<CandidateRelease> {
   const candidate = policy.pipelines.canary?.candidate;
-  if (candidate?.digest !== digest) return { kind: "refused", word: "release_not_candidate" };
   if (policy.pipelines.revoked?.includes(digest))
     return { kind: "refused", word: "release_revoked" };
+  if (candidate?.digest !== digest) return { kind: "refused", word: "release_not_candidate" };
   const read = await verifiedObject(env, digest, (hash) => hash === candidate.manifest_sha256);
   if (read.kind === "refused")
     return {
@@ -118,7 +119,40 @@ export async function candidateRelease(
       word: read.word === "release_absent" ? "release_unknown" : "release_unavailable",
     };
   if (read.object.flavor !== "cuda") return { kind: "refused", word: "release_flavor" };
+  const conflict = await candidateTupleConflict(env, policy, read.manifest);
+  if (conflict) return { kind: "refused", word: conflict };
   return { ...read, kind: "release" };
+}
+
+/** Stamps and derivative keys use the recipe tuple, so the candidate needs its own tuple. */
+export async function candidateTupleConflict(
+  env: Pick<ReleaseEnv, "COMPUTE_RECORDS">,
+  policy: ComputePolicy,
+  manifest: ReleaseManifest,
+) {
+  const canary = policy.pipelines.canary;
+  if (!canary) return null;
+  const current = await resolveCurrentRelease(env, policy);
+  if (current.kind === "refused") return current.word;
+  const baselines =
+    current.kind === "release" ? [fallbackManifest(), current.manifest] : [fallbackManifest()];
+  const { recipes, input } = canary;
+  for (const recipe of recipes) {
+    const offered = manifest.recipes[recipe];
+    if (!Object.hasOwn(manifest.recipes, recipe) || !offered?.inputs.includes(input)) continue;
+    if (
+      baselines.some(({ recipes: baseline }) => {
+        const entry = baseline[recipe];
+        return (
+          entry?.version === offered.version &&
+          entry.engine === offered.engine &&
+          entry.inputs.includes(input)
+        );
+      })
+    )
+      return "release_tuple_shared" as const;
+  }
+  return null;
 }
 
 export async function dispatchReleaseWithPolicy(

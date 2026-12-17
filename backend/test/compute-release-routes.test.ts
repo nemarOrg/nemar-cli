@@ -353,17 +353,13 @@ test.each(["cuda", "cpu"] as const)(
       VALUES (?, 'v1.0.0', 'nemar-floor', '1.0.0-b6', 'eegprep', 'zarr', 1, 'succeeded', ?)`,
       [floorDataset, job],
     );
-    expect(
-      (
-        await put({
-          ...DEFAULT_COMPUTE_POLICY,
-          pipelines: {
-            ...DEFAULT_COMPUTE_POLICY.pipelines,
-            canary: { ...canary, datasets: [floorDataset] },
-          },
-        })
-      ).status,
-    ).toBe(200);
+    insertPolicy({
+      ...DEFAULT_COMPUTE_POLICY,
+      pipelines: {
+        ...DEFAULT_COMPUTE_POLICY.pipelines,
+        canary: { ...canary, datasets: [floorDataset] },
+      },
+    });
     const input = { cuda: a, [flavor]: digest, apply: true };
     const result = await call("/promote", input);
     refuse(result, 409, "owner_changes_need_accept");
@@ -831,7 +827,7 @@ test("promotion previews and requires explicit acceptance for pending or absent 
   await promote();
   await admit(b, "engine-unseen", "9.9.9-test");
   const { policy } = await current();
-  expect((await put({ ...policy, pipelines: { ...policy.pipelines, canary } })).status).toBe(200);
+  insertPolicy({ ...policy, pipelines: { ...policy.pipelines, canary } });
   expect((await call(`/${b}/candidate`, { apply: true })).status).toBe(200);
   const preview = await call("/promote", { cuda: b });
   expect(preview.body).toMatchObject({ dry_run: true, canary: { verdict: "pending" } });
@@ -852,10 +848,10 @@ test("promotion previews and requires explicit acceptance for pending or absent 
 });
 
 test("candidate is owner-only and policy set cannot replace its bound digest", async () => {
-  const object = await admit();
+  const object = await admit(a, "engine-unseen", "9.9.9-test");
   const { policy } = await current();
   refuse(await call(`/${a}/canary`, {}, "admin"), 409, "no_canary_policy");
-  expect((await put({ ...policy, pipelines: { ...policy.pipelines, canary } })).status).toBe(200);
+  insertPolicy({ ...policy, pipelines: { ...policy.pipelines, canary } });
   refuse(await call(`/${a}/candidate`, { apply: true }, "admin"), 403, "owner_only");
   expect(versions()).toBe(1);
   expect((await call(`/${a}/candidate`, {})).body).toMatchObject({
@@ -882,7 +878,7 @@ test("candidate is owner-only and policy set cannot replace its bound digest", a
   refuse(
     await put({ ...boundPolicy, pipelines: { ...boundPolicy.pipelines, revoked: [a] } }),
     409,
-    "release_revoked_while_current",
+    "release_pointer_changed",
   );
   expect(versions()).toBe(2);
 });
@@ -892,50 +888,79 @@ test("release writer checks the written pointer against revoked digests", async 
   await promote();
   const object = await admit(b, "engine-unseen", "9.9.9-test");
   const { policy } = await current();
-  const { pipelines } = policy;
-  const release = {
-    provider: "nemar",
-    release: object.release,
-    images: {
-      cuda: { digest: b, manifest_sha256: object.manifest_sha256 },
+  const pipelines = {
+    ...policy.pipelines,
+    release: {
+      provider: "nemar",
+      release: object.release,
+      images: { cuda: { digest: b, manifest_sha256: object.manifest_sha256 } },
     },
+    revoked: [b],
   };
-  refuse(
-    await put({ ...policy, pipelines: { ...pipelines, revoked: [a] } }),
-    409,
-    "release_revoked_while_current",
-  );
-  refuse(
-    await put({ ...policy, pipelines: { ...pipelines, release, revoked: [b] } }),
-    409,
-    "release_revoked_while_current",
-  );
-  expect(versions()).toBe(1);
   expect(
-    await putPolicy(
-      h.env().DB,
-      ids.owner,
-      {
-        ...policy,
-        pipelines: { ...pipelines, release, revoked: [a] },
-      },
-      undefined,
-      "policy",
-      { releaseChange: true },
-    ),
-  ).toMatchObject({ ok: true, version: 2 });
+    await putPolicy(h.env().DB, ids.owner, { ...policy, pipelines }, undefined, "policy", {
+      releaseChange: true,
+    }),
+  ).toEqual({ ok: false, code: "release_revoked_while_current" });
+  expect(versions()).toBe(1);
+});
+
+test("only the owner revokes a digest and applying clears its candidate binding", async () => {
+  await admit();
+  await promote();
+  await admit(b, "engine-unseen", "9.9.9-test");
+  const { policy } = await current();
+  insertPolicy({ ...policy, pipelines: { ...policy.pipelines, canary } });
+  expect((await call(`/${b}/candidate`, { apply: true })).status).toBe(200);
+  const before = await current();
+  refuse(await call(`/${a}/revoke`, {}), 409, "release_revoked_while_current");
+  refuse(await call(`/${a}/revoke`, { apply: true }), 409, "release_revoked_while_current");
+  refuse(await call(`/${b}/revoke`, { apply: true }, "admin"), 403, "owner_only");
+  expect((await call(`/${b}/revoke`, {})).body).toMatchObject({
+    dry_run: true,
+    policy: { pipelines: { canary, revoked: [b] } },
+  });
+  expect(await current()).toEqual(before);
+  const applied = await call(`/${b}/revoke`, { apply: true });
+  expect(applied.status).toBe(200);
+  expect((await current()).policy.pipelines.canary).toEqual(canary);
+  expect((await current()).policy.pipelines.revoked).toEqual([b]);
+  refuse(await call(`/${b}/candidate`, { apply: true }), 409, "release_revoked");
+  refuse(await call("/promote", { cuda: b, accept: true, apply: true }), 409, "release_revoked");
+  expect(versions()).toBe(4);
+});
+
+test("revoke refuses a concurrent policy write through the compare-and-swap", async () => {
+  const before = await current();
+  const db = interceptingD1(
+    h.env().DB,
+    () => {},
+    () => insertPolicy(before.policy),
+  );
+  refuse(
+    await call(`/${b}/revoke`, { apply: true }, "owner", undefined, db),
+    409,
+    "policy_changed",
+  );
+  expect((await current()).policy.pipelines.revoked).toBeUndefined();
+  expect(policyAudits()).toEqual([]);
+});
+
+test("rollback refuses a revoked release after moving the pointer and then revoking", async () => {
+  await admit();
+  await promote();
+  await admit(b, "engine-unseen", "9.9.9-test");
+  await promote(b);
+  expect((await call(`/${a}/revoke`, { apply: true })).status).toBe(200);
   refuse(await call("/rollback", { apply: true }), 409, "release_revoked");
-  refuse(await call("/promote", { cuda: a, accept: true, apply: true }), 409, "release_revoked");
-  expect(versions()).toBe(2);
+  expect(versions()).toBe(3);
 });
 
 test("clear refuses waiting revoked jobs and removes every release key after cancellation", async () => {
   await admit();
   await promote();
   const { policy } = await current();
-  expect(
-    (await put({ ...policy, pipelines: { ...policy.pipelines, canary, revoked: [b] } })).status,
-  ).toBe(200);
+  insertPolicy({ ...policy, pipelines: { ...policy.pipelines, canary, revoked: [b] } });
   const waiting = insertJob(h.db, { state: "created", source: "pipeline", account_id: ids.owner });
   h.db.run("UPDATE compute_jobs SET image_digest = ? WHERE id = ?", [b, waiting]);
   const blocked = await call("/clear", { apply: true });
@@ -954,4 +979,28 @@ test("clear refuses waiting revoked jobs and removes every release key after can
   expect(oldSchema.parse((await call("/clear", {})).body.policy)).toEqual(DEFAULT_COMPUTE_POLICY);
   expect((await call("/clear", { apply: true })).body).toMatchObject({ pointer: null, version: 3 });
   expect(oldSchema.parse((await current()).policy)).toEqual(DEFAULT_COMPUTE_POLICY);
+});
+
+test("clear refuses a revoked job that starts waiting immediately before the guarded write", async () => {
+  insertPolicy({
+    ...DEFAULT_COMPUTE_POLICY,
+    pipelines: { ...DEFAULT_COMPUTE_POLICY.pipelines, revoked: [b] },
+  });
+  const db = interceptingD1(
+    h.env().DB,
+    () => {},
+    () => {
+      const waiting = insertJob(h.db, {
+        state: "created",
+        source: "pipeline",
+        account_id: ids.owner,
+      });
+      h.db.run("UPDATE compute_jobs SET image_digest = ? WHERE id = ?", [b, waiting]);
+    },
+  );
+  const result = await call("/clear", { apply: true }, "owner", undefined, db);
+  refuse(result, 409, "revoked_jobs_waiting");
+  expect(result.body.count).toBe(1);
+  expect(versions()).toBe(1);
+  expect(policyAudits()).toEqual([]);
 });

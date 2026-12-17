@@ -198,6 +198,9 @@ const diskTerm = (a: string): string => `
       AND (SELECT COALESCE(SUM(${boundOf("l")}), 0) FROM compute_jobs l
      WHERE l.runner_id = ?1 AND l.executor = 'runner' AND l.state IN (${LIVE_STATES_SQL})) + ${boundOf(a)} <= ?10`;
 
+const revokedImages = `SELECT value FROM json_each(
+  (SELECT policy_json FROM compute_policy ORDER BY version DESC LIMIT 1), '$.pipelines.revoked')`;
+
 /**
  * The terms that make a job claimable, over the alias `a` of `compute_jobs`: a waiting runner job
  * (`created`, unclaimed, records landed, no cancel recorded, claims left) of the runner's pool that fits what
@@ -215,7 +218,7 @@ const claimable = (
       AND ${a}.state = 'created' AND ${a}.runner_claimed_at IS NULL
       AND ${a}.records_written_at IS NOT NULL AND ${a}.cancel_requested_at IS NULL
       AND ${a}.claim_attempts < ?5
-      AND (${a}.image_digest IS NULL OR ${a}.image_digest NOT IN (SELECT value FROM json_each(?${disk ? 12 : 10})))
+      AND (${a}.image_digest IS NULL OR ${a}.image_digest NOT IN (${revokedImages}))
       AND ${a}.pool = ?6
       AND ${held("l.cores_per_node")} + ${a}.cores_per_node <= ?7
       AND ${held("COALESCE(l.memory_mb, 0)")} + COALESCE(${a}.memory_mb, 0) <= ?8
@@ -229,7 +232,8 @@ const claimable = (
  * minted from it), `?5` the most claims, `?6` pool, `?7` cores, `?8` memory in MB, `?9` GPUs.
  *
  * The WHERE clause, in words: the oldest waiting job that fits and whose dataset is still eligible (the
- * subselect), and that same row still waiting (the repeated terms), and ONLY WHILE the registration is
+ * subselect), and that same row still waiting (the repeated terms). Both read image revocations from the
+ * latest policy in the UPDATE itself. A claim wins ONLY WHILE the registration is
  * unrevoked and its registering owner is still an approved, undeleted owner (`compute_runners` joined to
  * `users`). So a claim that passed `runnerAccess` before a revoke, or before the owner was demoted or
  * deleted, and commits after, changes no row. `meta.changes = 1` is the winner test: D1 serialises two
@@ -261,7 +265,7 @@ export const CLAIM_RUNNER_JOB_SQL_NONPROD = claimSql(PIPELINE_ELIGIBLE_SQL_NONPR
 
 /**
  * The claim of a runner that states its disk: {@link CLAIM_RUNNER_JOB_SQL} with the free-disk term, `?10` the stated
- * bytes, `?11` the policy's `maxJobBytes`, and `?12` the revoked digests (in `?10` without disk).
+ * bytes and `?11` the policy's `maxJobBytes`.
  */
 export const CLAIM_RUNNER_JOB_DISK_SQL = claimSql(PIPELINE_ELIGIBLE_SQL, true);
 
@@ -427,7 +431,6 @@ export async function claimRunnerJobs(
     console.error(`[compute-runner-queue] claim_policy_unreadable class=${errorClassName(err)}`);
     return { jobs };
   }
-  const revoked = JSON.stringify(policy.pipelines.revoked ?? []);
   // The environment's own text: the production predicate unless ENVIRONMENT is recognized as not production.
   const claimStatement = claimRunnerJobSql(env, freeDiskBytes !== undefined);
   for (let i = 0; i < freeSlots; i++) {
@@ -447,7 +450,6 @@ export async function claimRunnerJobs(
           runner.memory_mb,
           runner.gpus,
           ...(freeDiskBytes === undefined ? [] : [freeDiskBytes, policy.resultLimits.maxJobBytes]),
-          revoked,
         )
         .run();
     } catch (err) {

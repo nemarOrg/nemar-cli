@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
 import { ComputeCanaryVerdictSchema } from "../../shared/contract/compute-admin.js";
 import { sifFileNameForDigest } from "../../shared/contract/compute-launch.js";
+import { PipelineCanarySettingsSchema } from "../../shared/contract/compute.js";
 import {
   FIRST_PARTY_SIF_REPOSITORY,
   MANIFEST_V0,
@@ -13,6 +14,7 @@ import {
   changeComputeRelease,
   listComputeReleases,
   promoteComputeRelease,
+  revokeComputeRelease,
   runComputeReleaseCanary,
   setComputeReleaseCandidate,
   showComputeRelease,
@@ -245,14 +247,52 @@ verb("list", "List admitted releases and policy history", "Admin or owner. Write
 
 verb("candidate", "Bind the candidate image for canary dispatch", "Owner only.", true)
   .argument("<digest>", "Candidate CUDA image digest")
+  .option("--dataset <ids...>", "Canary dataset IDs")
+  .option("--recipe <names...>", "Canary recipe names")
+  .option("--input <kind>", "Canary input, zarr or bids")
+  .action(
+    (
+      digest: string,
+      options: Options & { dataset?: string[]; recipe?: string[]; input?: string },
+    ) => {
+      const { dataset, recipe, input } = options;
+      const config =
+        dataset || recipe || input !== undefined
+          ? PipelineCanarySettingsSchema.safeParse({ datasets: dataset, recipes: recipe, input })
+          : undefined;
+      if (config && !config.success) {
+        return failMessage(
+          "Use --dataset, --recipe and --input together with valid canary settings.",
+          { answered: true, json: options.json },
+        );
+      }
+      return releaseAction(
+        options,
+        () => setComputeReleaseCandidate(digest, { apply: options.apply, canary: config?.data }),
+        (result) => {
+          console.log(terminal(`Canary candidate ${result.candidate.digest}`));
+          if (result.version !== undefined)
+            console.log(`Compute policy version ${result.version} set.`);
+        },
+      );
+    },
+  );
+
+verb(
+  "revoke",
+  "Withdraw an image digest",
+  "Owner only. Removes the candidate binding if it names this image.",
+  true,
+)
+  .argument("<digest>", "Image digest to revoke")
+  .option("--note <text>", "Policy version note")
   .action((digest: string, options: Options) =>
     releaseAction(
       options,
-      () => setComputeReleaseCandidate(digest, { apply: options.apply }),
+      () => revokeComputeRelease(digest, { apply: options.apply, note: options.note }),
       (result) => {
-        console.log(terminal(`Canary candidate ${result.candidate.digest}`));
-        if (result.version !== undefined)
-          console.log(`Compute policy version ${result.version} set.`);
+        console.log(terminal(`Revoked image ${digest}`));
+        printChange(result);
       },
     ),
   );
@@ -269,7 +309,7 @@ verb(
       options,
       () => runComputeReleaseCanary(digest, options.apply),
       (result) => {
-        console.log(terminal(`Image file: ${result.image_file ?? "unknown"}`));
+        console.log(terminal(`Image file: ${result.image_file}`));
         console.log(RUNNER_PLACEMENT);
         for (const pair of result.pairs)
           console.log(terminal(`${pair.dataset_id} ${pair.recipe} ${pair.result}`));

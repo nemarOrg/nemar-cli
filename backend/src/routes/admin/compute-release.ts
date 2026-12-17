@@ -3,6 +3,7 @@ import { sifFileNameForDigest } from "../../../../shared/contract/compute-launch
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   PIPELINE_RELEASE_LABEL_RE,
+  PipelineCanarySettingsSchema,
 } from "../../../../shared/contract/compute.js";
 import {
   MANIFEST_V1,
@@ -10,8 +11,13 @@ import {
   detectManifestFormat,
   releaseDiffView,
 } from "../../../../shared/contract/pipeline-release.js";
-import { dispatchPipelineJob, pipelineDryRun } from "../../services/compute-pipeline.js";
-import { POLICY_NOTE_MAX, getPolicy } from "../../services/compute-policy.js";
+import { AUDIT_LOG_INSERT_SQL } from "../../db/audit-log.js";
+import {
+  dispatchPipelineJob,
+  pipelineDryRun,
+  syncPipelineStamps,
+} from "../../services/compute-pipeline.js";
+import { POLICY_NOTE_MAX, getPolicy, waitingRevokedJobs } from "../../services/compute-policy.js";
 import { candidateRelease } from "../../services/pipeline-release-resolve.js";
 import {
   RELEASE_ERRORS,
@@ -25,9 +31,9 @@ import {
   promoteRelease,
   readReleaseObject,
   releaseBucket,
+  revokeRelease,
   rollbackRelease,
   setCandidate,
-  waitingRevokedJobs,
 } from "../../services/pipeline-release.js";
 import { type Ctx, fail, readJson, requireOwner } from "./compute.js";
 import type { AdminRouter } from "./shared.js";
@@ -60,6 +66,7 @@ const changeBody = z
   .object({ note: z.string().min(1).max(POLICY_NOTE_MAX).optional(), apply })
   .strict();
 const applyBody = z.object({ apply }).strict();
+const candidateBody = changeBody.extend({ canary: PipelineCanarySettingsSchema.optional() });
 const promoteBody = changeBody.extend({
   cuda: digest,
   cpu: digest.optional(),
@@ -129,12 +136,20 @@ function pathDigest(c: Ctx) {
 
 async function runCanary(c: Ctx, requested: { apply?: boolean }) {
   const id = pathDigest(c);
+  const image_file = sifFileNameForDigest(id);
+  if (image_file === null) throw new ReleaseRefusal("invalid_digest");
   const { policy } = await getPolicy(c.env.DB);
   const { canary } = policy.pipelines;
   if (!canary) throw new ReleaseRefusal("no_canary_policy");
   const release = await candidateRelease(c.env, policy, id);
   if (release.kind === "refused") throw new ReleaseRefusal(release.word);
   const actor = { kind: "admin", userId: c.get("user").id } as const;
+  if (requested.apply) {
+    await syncPipelineStamps(c.env);
+    await c.env.DB.prepare(AUDIT_LOG_INSERT_SQL)
+      .bind(actor.userId, "compute.release.canary", "compute_release", id, null)
+      .run();
+  }
   const pairs = [];
   for (const datasetId of new Set(canary.datasets)) {
     for (const recipe of new Set(canary.recipes)) {
@@ -150,9 +165,17 @@ async function runCanary(c: Ctx, requested: { apply?: boolean }) {
         } as const;
         if (requested.apply) {
           // The rerun claim atomically uses the latest success, or makes an ordinary claim if none exists.
-          const run = await dispatchPipelineJob(c.env, { ...input, actor, rerun: true });
-          result = run.ok ? run.submit : run.code;
-          if (run.ok) job_id = run.jobId;
+          try {
+            const run = await dispatchPipelineJob(c.env, { ...input, actor, rerun: true });
+            result = run.ok ? run.submit : run.code;
+            if (run.ok) job_id = run.jobId;
+          } catch (err) {
+            console.error(
+              `[admin/compute-release] canary_dispatch_failed class=${err instanceof Error ? err.name : typeof err}`,
+            );
+            pairs.push({ dataset_id: datasetId, recipe, result: "run_failed" });
+            return { dry_run: false, image_file, pairs };
+          }
         } else {
           const dry = await pipelineDryRun(c.env, input);
           result = !dry.ok ? dry.code : (dry.blocked?.code ?? "would_dispatch");
@@ -161,7 +184,7 @@ async function runCanary(c: Ctx, requested: { apply?: boolean }) {
       pairs.push({ dataset_id: datasetId, recipe, result, job_id });
     }
   }
-  return { dry_run: requested.apply !== true, image_file: sifFileNameForDigest(id), pairs };
+  return { dry_run: requested.apply !== true, image_file, pairs };
 }
 
 export function registerComputeReleaseRoutes(admin: AdminRouter): void {
@@ -240,9 +263,14 @@ export function registerComputeReleaseRoutes(admin: AdminRouter): void {
   admin.post(
     "/compute/releases/:digest/candidate",
     requireOwner,
-    write(changeBody, (c, input) => setCandidate(c.env, c.get("user").id, pathDigest(c), input)),
+    write(candidateBody, (c, input) => setCandidate(c.env, c.get("user").id, pathDigest(c), input)),
   );
   admin.post("/compute/releases/:digest/canary", write(applyBody, runCanary));
+  admin.post(
+    "/compute/releases/:digest/revoke",
+    requireOwner,
+    write(changeBody, (c, input) => revokeRelease(c.env, c.get("user").id, pathDigest(c), input)),
+  );
   admin.post(
     "/compute/releases/promote",
     requireOwner,

@@ -1,7 +1,7 @@
 /** CI TIER: unit-pure. Local migrated SQLite, Miniflare buckets and loopback stand-ins. */
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { RECIPE_TRAITS } from "../../shared/compute-recipes";
+import { NOTHING_TO_PROCESS_WORD, RECIPE_TRAITS } from "../../shared/compute-recipes";
 import {
   ComputePipelineCoverageResponseSchema,
   ComputePipelineRunDetailResponseSchema,
@@ -26,7 +26,10 @@ import {
   pipelineDryRun,
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
-import { runComputePipelineDispatchCron } from "../src/services/compute-pipeline-dispatch";
+import {
+  ENDS_THE_RUN,
+  runComputePipelineDispatchCron,
+} from "../src/services/compute-pipeline-dispatch";
 import { pipelineCoverage, pipelineGrid } from "../src/services/compute-pipeline-grid";
 import { RECONCILE_RUNS_PER_CALL, stampForJob } from "../src/services/compute-pipeline-progress";
 import { getPolicy, putPolicy } from "../src/services/compute-policy";
@@ -1039,6 +1042,13 @@ test("canary dispatch uses only its bound candidate, and other digests do not pa
   });
   expect(await snapshot()).toEqual(before);
   await bindCandidate();
+  await admit(D3, candidate.manifest_text);
+  const beforeOther = await snapshot();
+  expect(await post(`releases/${D3}/canary`, { apply: true })).toMatchObject({
+    status: 409,
+    body: { code: "release_not_candidate" },
+  });
+  expect(await snapshot()).toEqual(beforeOther);
   expect(await showCanary()).toMatchObject({
     verdict: "pending",
     pairs: [
@@ -1112,19 +1122,36 @@ test("a mismatching candidate rerun holds its digest and leaves the promoted tup
   const first = await dataset();
   const second = await dataset();
   const candidate = await admit(D2);
-  await admit(D1); // Same tuple, different images. The hold must distinguish them.
+  await admit(D1, await print("v0.1.12-cuda"));
   await pointer("promote", D1);
   await configureCanary([first, second]);
   await bindCandidate();
-  const baseline = await run(first);
-  await finish(baseline.jobId, first, offered(candidate));
+  const firstCanary = await applyCanary();
+  expect(firstCanary.status).toBe(200);
+  const baseline = firstCanary.body.pairs[0].job_id;
+  await finish(baseline, first, offered(candidate));
+  await finish(firstCanary.body.pairs[1].job_id, second, offered(candidate));
   await syncPipelineStamps(env);
+  const beforeDry = await snapshot();
+  const preview = await post(`releases/${D2}/canary`, {});
+  expect(preview.body.pairs).toMatchObject([
+    { dataset_id: first, result: "would_dispatch" },
+    { dataset_id: second, result: "would_dispatch" },
+  ]);
+  expect(await snapshot()).toEqual(beforeDry);
   const initial = await applyCanary();
   expect(initial.status).toBe(200);
   const [one, two] = initial.body.pairs;
   expect(
     await row("SELECT rerun_of FROM compute_pipeline_stamps WHERE job_id = ?1", one.job_id),
-  ).toEqual({ rerun_of: baseline.stampId });
+  ).toEqual({
+    rerun_of: (
+      await row<{ id: number }>(
+        "SELECT id FROM compute_pipeline_stamps WHERE job_id = ?1",
+        baseline,
+      )
+    )?.id,
+  });
   await finish(one.job_id, first, { ...offered(candidate), engine: floor.engine });
   await finish(two.job_id, second, offered(candidate));
   await syncPipelineStamps(env);
@@ -1136,6 +1163,161 @@ test("a mismatching candidate rerun holds its digest and leaves the promoted tup
   ]);
   const plain = await run(await dataset());
   expect(await job(plain.jobId)).toMatchObject({ image_digest: D1 });
+});
+
+test.each(["fallback", "pointer"] as const)(
+  "candidate binding refuses a tuple shared with the %s without writing",
+  async (baseline) => {
+    const id = await dataset();
+    const manifest =
+      baseline === "fallback"
+        ? (await print("v0.1.12-cuda")).replaceAll("1.0.0-b6", "1.0.0-b7")
+        : await print("engine-unseen");
+    if (baseline === "pointer") {
+      await admit(D1, manifest);
+      await pointer("promote", D1);
+    }
+    await admit(D2, manifest);
+    await configureCanary([id]);
+    const before = await getPolicy(env.DB);
+    const rows = await snapshot();
+    for (const apply of [false, true]) {
+      expect(await post(`releases/${D2}/candidate`, { apply }, env, "owner")).toMatchObject({
+        status: 409,
+        body: {
+          code: "release_tuple_shared",
+          error: expect.stringContaining("change a recipe version or the engine"),
+        },
+      });
+    }
+    expect(await getPolicy(env.DB)).toEqual(before);
+    expect(await snapshot()).toEqual(rows);
+  },
+);
+
+test("canary preview and apply refuse a tuple shared after the pointer moves", async () => {
+  const id = await dataset();
+  await admit(D2);
+  await configureCanary([id]);
+  await bindCandidate();
+  await admit(D1);
+  await pointer("promote", D1);
+  const before = await snapshot();
+  for (const apply of [false, true]) {
+    expect(await post(`releases/${D2}/canary`, { apply })).toMatchObject({
+      status: 409,
+      body: { code: "release_tuple_shared" },
+    });
+  }
+  expect(await snapshot()).toEqual(before);
+});
+
+test("canary syncs stamps, audits before dispatch and reports partial progress on a throw", async () => {
+  const datasets = [await dataset(), await dataset(), await dataset()];
+  const baseline = await run(datasets[0]);
+  await finish(baseline.jobId, datasets[0], floor);
+  await admit(D2);
+  await configureCanary(datasets);
+  await bindCandidate();
+  const real = env.DB;
+  const db = wrapD1(real, async (query, binds) => {
+    if (query.startsWith("INSERT INTO compute_pipeline_stamps") && binds[0] === datasets[0]) {
+      expect(await stamp(baseline.stampId)).toMatchObject({ state: "succeeded" });
+      expect(
+        await row("SELECT resource_id FROM audit_log WHERE action = 'compute.release.canary'"),
+      ).toEqual({ resource_id: D2 });
+    }
+    if (query.startsWith("INSERT INTO compute_pipeline_stamps") && binds[0] === datasets[1])
+      throw new Error("the database failed");
+  });
+  const result = await post(`releases/${D2}/canary`, { apply: true }, { ...env, DB: db });
+  expect(result.status).toBe(200);
+  expect(result.body.pairs).toEqual([
+    {
+      dataset_id: datasets[0],
+      recipe: FLOOR,
+      result: "waiting_for_runner",
+      job_id: expect.any(String),
+    },
+    { dataset_id: datasets[1], recipe: FLOOR, result: "run_failed" },
+  ]);
+  expect(await job(result.body.pairs[0].job_id)).toMatchObject({ image_digest: D2 });
+  expect(await row("SELECT count(*) AS n FROM compute_jobs WHERE image_digest = ?1", D2)).toEqual({
+    n: 1,
+  });
+});
+
+test.each(["refused", "failed"] as const)(
+  "canary verdict ignores old no-job stamps and fails a new %s stamp of its tuple",
+  async (state) => {
+    const id = await dataset();
+    const candidate = await admit(D2);
+    const { version, engine } = offered(candidate);
+    const insert = (attempt: number, recipeVersion = version) =>
+      sql(
+        `INSERT INTO compute_pipeline_stamps
+        (dataset_id, version, recipe, recipe_version, engine, input, attempt, state, refusal_code)
+        VALUES (?1, 'v1.0.0', ?2, ?3, ?4, 'zarr', ?5, ?6, 'create_failed')`,
+        id,
+        FLOOR,
+        recipeVersion,
+        engine,
+        attempt,
+        state,
+      );
+    await insert(1);
+    await configureCanary([id]);
+    await bindCandidate();
+    expect(await showCanary()).toMatchObject({ verdict: "pending", pairs: [{ stamp_id: null }] });
+    await insert(1, "other");
+    expect(await showCanary()).toMatchObject({ verdict: "pending", pairs: [{ stamp_id: null }] });
+    await insert(2);
+    expect(await showCanary()).toMatchObject({
+      verdict: "failed",
+      pairs: [{ state, refusal_code: "create_failed" }],
+    });
+  },
+);
+
+test("nothing_to_process passes and only the candidate digest's hold outside the pairs fails it", async () => {
+  const expected = await dataset();
+  const outsider = await dataset();
+  const current = await admit(D1, await print("v0.1.12-cuda"));
+  await pointer("promote", D1);
+  const other = await run(outsider);
+  await finish(other.jobId, outsider, { ...offered(current), engine: "bad@1" });
+  await syncPipelineStamps(env);
+  expect(await holds()).toEqual([{ job_id: other.jobId }]);
+  const candidate = await admit(D2);
+  await configureCanary([expected]);
+  await bindCandidate();
+  const dispatched = await applyCanary();
+  expect(dispatched.status).toBe(200);
+  const pair = dispatched.body.pairs[0];
+  await sql(
+    "UPDATE compute_pipeline_stamps SET state = 'failed', refusal_code = ?1 WHERE job_id = ?2",
+    NOTHING_TO_PROCESS_WORD,
+    pair.job_id,
+  );
+  expect(await showCanary()).toMatchObject({
+    verdict: "passed",
+    pairs: [{ refusal_code: NOTHING_TO_PROCESS_WORD }],
+  });
+  const outside = await dispatchPipelineJob(env, {
+    datasetId: outsider,
+    recipe: FLOOR,
+    executor: "runner",
+    releaseDigest: D2,
+    actor: { kind: "admin", userId: ids.admin },
+  });
+  if (!outside.ok) throw new Error(outside.code);
+  await finish(outside.jobId, outsider, { ...offered(candidate), engine: "bad@1" });
+  await syncPipelineStamps(env);
+  expect(await holds()).toContainEqual({ job_id: outside.jobId });
+  expect(await showCanary()).toMatchObject({
+    verdict: "failed",
+    pairs: [{ dataset_id: expected, refusal_code: NOTHING_TO_PROCESS_WORD }],
+  });
 });
 
 test("named releases are refused from the cron and eligible queue without writes", async () => {
@@ -1165,7 +1347,7 @@ test("named releases are refused from the cron and eligible queue without writes
   expect(await snapshot()).toEqual(before);
 });
 
-test("dispatch refuses a revoked configured image before making a stamp", async () => {
+test("a revoked fallback stops the cron, named and eligible runs without writes", async () => {
   const id = await dataset();
   const { policy } = await getPolicy(env.DB);
   expect(
@@ -1178,7 +1360,64 @@ test("dispatch refuses a revoked configured image before making a stamp", async 
   ).toBe(true);
   const before = await snapshot();
   expect(await dispatch(id)).toMatchObject({ ok: false, code: "release_revoked" });
+  expect(await cron(env)).toMatchObject({
+    dispatched: 0,
+    recipes: [{ recipe: FLOOR, stopped_by: "release_revoked" }],
+  });
+  expect(ENDS_THE_RUN.has("release_revoked")).toBe(true);
+  expect(
+    await dispatchEligible(env, {
+      recipe: FLOOR,
+      limit: 1,
+      actor: { kind: "admin", userId: ids.admin },
+    }),
+  ).toMatchObject({ dispatched: 0, stoppedBy: "release_revoked" });
+  for (const body of [{ dataset: id }, { dataset: id, executor: "runner" }, { eligible: true }]) {
+    expect(await post("pipeline/run", { recipe: FLOOR, ...body })).toMatchObject({
+      status: 409,
+      body: {
+        code: "release_revoked",
+        error: "This image digest is revoked. Nothing was dispatched.",
+      },
+    });
+  }
   expect(await snapshot()).toEqual(before);
+});
+
+test("a revocation during an eligible run stops it at the first refused pair", async () => {
+  await dataset();
+  await dataset();
+  const { policy } = await getPolicy(env.DB);
+  const sqlOfCandidates = pipelineCandidatesSql(env);
+  const before = await snapshot();
+  const db = wrapD1(env.DB, async (query) => {
+    if (query === sqlOfCandidates) {
+      expect(
+        (
+          await putPolicy(env.DB, ids.owner, {
+            ...policy,
+            pipelines: { ...policy.pipelines, revoked: [CUDA_DIGEST] },
+          })
+        ).ok,
+      ).toBe(true);
+    }
+  });
+  const result = await dispatchEligible(
+    { ...env, DB: db },
+    {
+      recipe: FLOOR,
+      limit: 2,
+      actor: { kind: "admin", userId: ids.admin },
+    },
+  );
+  expect(result).toMatchObject({
+    dispatched: 0,
+    stoppedBy: "release_revoked",
+    results: [{ code: "release_revoked" }],
+  });
+  // The only audit is the concurrent revocation; the run created no stamp, job or charge.
+  const [stamps, jobs, , ledger] = await snapshot();
+  expect([stamps, jobs, ledger]).toEqual([before[0], before[1], before[3]]);
 });
 
 test("a tampered release refuses direct, named and eligible dispatch without writes", async () => {

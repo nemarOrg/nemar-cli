@@ -51,9 +51,11 @@ The owner places the SIF on every runner and checks that runner doctor shows its
 Every write defaults to a dry run.
 Rollback restores the newest earlier different pointer, including the pointerless policy before the first promotion.
 
-The 0.10.77 rollback Worker already discards `pipelines.release`, `pipelines.canary` and `pipelines.revoked`.
+The 0.10.77 rollback Worker accepts and discards `pipelines.release`, `pipelines.canary` and `pipelines.revoked` in its policy reader.
+It uses the compiled recipes and configured runtime image, and its runner claims ignore later image revocations.
 Earlier Workers without that shim reject a policy with those keys because their schemas are strict.
-Run `release clear` before a Worker rollback past this release and save the policy from its dry run before deploying.
+Before a Worker rollback, save the dry-run policy, cancel waiting jobs of revoked images, and apply `release clear`.
+Otherwise 0.10.77 can claim those waiting jobs, and Workers older than its read shim refuse the policy.
 After clear, suspend `run --eligible` until the next promotion.
 Keep `COMPUTE_RUNTIME_IMAGE` at the image production runs until the cleanup release.
 
@@ -91,11 +93,19 @@ The recipe drift test no longer compares versions, engines or step maps with nem
 
 The optional `pipelines.canary` policy names 1 to 10 dataset IDs, 1 to 8 recipe names and one input (`zarr` or `bids`).
 The owner binds an admitted CUDA image and its manifest hash as `canary.candidate` with `release candidate`.
-Policy set can edit the datasets, recipes and input while carrying the existing candidate and release pointer.
+Use `--dataset`, `--recipe` and `--input` together to configure the pairs in that write.
+The HTTP policy PUT may carry the existing release pointer, canary and revoked list.
+Only the release writer can change them.
+Only `release clear` and `release revoke` unset a candidate.
 `release canary` lets an admin or owner preview or dispatch those pairs on runners using the bound candidate's image and tuple under the usual dispatch limits.
 Recipes absent from the candidate are skipped.
+The candidate must change a recipe version or the engine for each selected tuple shared with the current pointer or the fallback.
+The stamp and derivative keys have no image digest.
+A named `releaseDigest` is accepted only for an administrator's dispatch of a single named dataset.
 
 The verdict is derived from the newest stamp for each offered pair whose job ran the digest.
+For the bound candidate it also reads refused or failed stamps that have no job and match the candidate tuple.
+The candidate write records the current highest stamp id in its audit batch, so earlier stamps with no job cannot affect the candidate's verdict.
 Each pair must succeed or report `nothing_to_process` for a pass.
 A failed or refused pair, or a tuple-mismatch hold for that digest, fails the verdict.
 An incomplete set of results stays pending.
@@ -105,7 +115,13 @@ The public store lists them as unreviewed ([The public derivative host is the Za
 Production retains them under [In production a stored derivative is kept](0174-in-production-a-stored-derivative-is-kept.md).
 
 The optional `pipelines.revoked` list holds up to 64 image digests.
-A new policy cannot revoke a digest still named by its own release pointer or candidate.
+The owner uses `release revoke <digest> --apply` to append a digest and remove its candidate binding in the same policy version.
+A digest named by the current release pointer is refused.
+Move the pointer and then revoke the old digest in a separate write.
 Promotion, release rollback, dispatch and runner claim refuse revoked images.
-`release clear` removes the pointer, canary and revocation keys so earlier Workers can read the policy.
-The owner must cancel waiting jobs for revoked digests before clearing the policy.
+Runner claim reads the current revocations in the same statement that takes a waiting job.
+Claimed or running jobs of a revoked digest can finish.
+The tick still submits Tapis jobs created before revocation.
+Waiting revoked jobs count against `maxLiveJobs` until cancelled.
+`release clear` removes the pointer, canary and revocation keys.
+Its policy write refuses while any job of a revoked digest is waiting.

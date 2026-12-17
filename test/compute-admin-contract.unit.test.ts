@@ -197,6 +197,22 @@ const releaseDiff = {
   refusals: [],
 };
 
+test("canary responses reject unknown verdicts, unknown outcomes and null image files", () => {
+  expect(
+    admin.ComputeCanaryVerdictSchema.safeParse({ verdict: "unknown", pairs: [] }).success,
+  ).toBe(false);
+  const response = { dry_run: true, image_file: "image.sif", pairs: [] };
+  expect(
+    admin.ComputeReleaseCanaryResponseSchema.safeParse({ ...response, image_file: null }).success,
+  ).toBe(false);
+  expect(
+    admin.ComputeReleaseCanaryResponseSchema.safeParse({
+      ...response,
+      pairs: [{ dataset_id: "nm000901", recipe: "nemar-floor", result: "unknown" }],
+    }).success,
+  ).toBe(false);
+});
+
 const VALID: Record<string, unknown> = {
   ComputeCanaryVerdictSchema: {
     verdict: "pending",

@@ -621,6 +621,7 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   /** The promoted release could not be verified. Nothing was dispatched. */
   release_unavailable: 503,
   release_revoked: 409,
+  release_tuple_shared: 409,
   release_not_candidate: 409,
   release_unknown: 404,
   release_flavor: 409,
@@ -685,6 +686,8 @@ export const PIPELINE_RELEASE_REFUSAL_SENTENCES = {
   release_unavailable:
     "The promoted pipeline release cannot be read; nothing was dispatched. See nemar admin compute release show.",
   release_revoked: "This image digest is revoked. Nothing was dispatched.",
+  release_tuple_shared:
+    "The candidate must change a recipe version or the engine for each shared tuple.",
   release_not_candidate: "This digest is not the policy's canary candidate.",
   release_unknown: "No release object exists for that digest.",
   release_flavor: "The candidate release must be a CUDA image.",
@@ -1757,9 +1760,10 @@ const releaseDiffView = z
   })
   .passthrough();
 const releasePair = z.object({ dataset_id: z.string(), recipe: z.string() });
+const canaryVerdicts = ["no_canary_policy", "passed", "failed", "pending"] as const;
 export const ComputeCanaryVerdictSchema = z
   .object({
-    verdict: z.string(),
+    verdict: z.enum(canaryVerdicts),
     pairs: z.array(
       releasePair
         .extend({
@@ -1775,9 +1779,19 @@ export const ComputeCanaryVerdictSchema = z
 export const ComputeReleaseCanaryResponseSchema = z
   .object({
     dry_run: z.boolean(),
-    image_file: z.string().nullable(),
+    image_file: z.string(),
     pairs: z.array(
-      releasePair.extend({ result: z.string(), job_id: z.string().optional() }).passthrough(),
+      releasePair
+        .extend({
+          result: z.enum([
+            "would_dispatch",
+            "waiting_for_runner",
+            "records_not_written",
+            ...(Object.keys(COMPUTE_PIPELINE_REFUSAL_STATUS) as ComputePipelineRefusal[]),
+          ]),
+          job_id: z.string().optional(),
+        })
+        .passthrough(),
     ),
   })
   .passthrough();
@@ -1808,7 +1822,7 @@ export const ComputeReleaseListResponseSchema = z
           release: z.string(),
           flavor: z.string(),
           admitted_at: z.string(),
-          verdict: z.string().optional(),
+          verdict: z.enum([...canaryVerdicts, "not_read", "unavailable"]).optional(),
         })
         .passthrough(),
     ),

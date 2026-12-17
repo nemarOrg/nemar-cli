@@ -15,7 +15,7 @@
  *      every misspelling; an exemplar, a neighbor in the band and a sandbox that is not the fixture refused
  *      everywhere; every other term still holds for the fixture;
  *  (c) the SQL form and the TypeScript form agree, in both environments, over generated rows;
- *  (d) the statements: production's three texts match the pinned texts, character for character; the
+ *  (d) the SQL pins production eligibility and checks revocations inside the runner claim; the
  *      non-production texts differ only by the widened term; and each call picks its text by the environment
  *      it was handed;
  *  (e) the real statements, through a real dispatch, the real candidate listing and a real claim of a runner
@@ -398,7 +398,7 @@ describe("the statements", () => {
     expect(PIPELINE_ELIGIBLE_SQL).toBe(BASE_ELIGIBLE_SQL);
   });
 
-  test("production's claim statement matches the pinned text, character for character (MUTATION: touch the claim)", () => {
+  test("production's claim pins eligibility and current-policy revocations on both rows", () => {
     expect(CLAIM_RUNNER_JOB_SQL).toBe(BASE_CLAIM_SQL);
   });
 
@@ -849,7 +849,7 @@ const BASE_ELIGIBLE_SQL = `d.status = 'active'
 
 // Updated for "A pipeline release is a manifest stored under its image digest, and the owner policy names
 // the current one" (canary and revocation). The picked and written rows both exclude revoked digests
-// using the JSON list bound to ?10.
+// from the latest owner policy inside the claim statement.
 const BASE_CLAIM_SQL = `UPDATE compute_jobs SET
     runner_claimed_at = datetime('now'),
     runner_id = ?1,
@@ -863,7 +863,8 @@ const BASE_CLAIM_SQL = `UPDATE compute_jobs SET
       AND j.state = 'created' AND j.runner_claimed_at IS NULL
       AND j.records_written_at IS NOT NULL AND j.cancel_requested_at IS NULL
       AND j.claim_attempts < ?5
-      AND (j.image_digest IS NULL OR j.image_digest NOT IN (SELECT value FROM json_each(?10)))
+      AND (j.image_digest IS NULL OR j.image_digest NOT IN (SELECT value FROM json_each(
+  (SELECT policy_json FROM compute_policy ORDER BY version DESC LIMIT 1), '$.pipelines.revoked')))
       AND j.pool = ?6
       AND (SELECT COALESCE(SUM(l.cores_per_node), 0) FROM compute_jobs l
      WHERE l.runner_id = ?1 AND l.executor = 'runner' AND l.state IN ('created', 'uploading', 'submitted', 'queued', 'running', 'archiving', 'unreported')) + j.cores_per_node <= ?7
@@ -896,7 +897,8 @@ const BASE_CLAIM_SQL = `UPDATE compute_jobs SET
       AND compute_jobs.state = 'created' AND compute_jobs.runner_claimed_at IS NULL
       AND compute_jobs.records_written_at IS NOT NULL AND compute_jobs.cancel_requested_at IS NULL
       AND compute_jobs.claim_attempts < ?5
-      AND (compute_jobs.image_digest IS NULL OR compute_jobs.image_digest NOT IN (SELECT value FROM json_each(?10)))
+      AND (compute_jobs.image_digest IS NULL OR compute_jobs.image_digest NOT IN (SELECT value FROM json_each(
+  (SELECT policy_json FROM compute_policy ORDER BY version DESC LIMIT 1), '$.pipelines.revoked')))
       AND compute_jobs.pool = ?6
       AND (SELECT COALESCE(SUM(l.cores_per_node), 0) FROM compute_jobs l
      WHERE l.runner_id = ?1 AND l.executor = 'runner' AND l.state IN ('created', 'uploading', 'submitted', 'queued', 'running', 'archiving', 'unreported')) + compute_jobs.cores_per_node <= ?7

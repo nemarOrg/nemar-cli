@@ -1104,7 +1104,7 @@ const pipelineReleaseImage = z
     manifest_sha256: z.string().regex(PIPELINE_RELEASE_HASH_RE),
   })
   .strict();
-const pipelineCanary = z
+export const PipelineCanarySettingsSchema = z
   .object({
     datasets: z.array(z.string().regex(COMPUTE_DATASET_ID_RE)).min(1).max(10),
     recipes: z
@@ -1112,9 +1112,12 @@ const pipelineCanary = z
       .min(1)
       .max(8),
     input: z.enum(["zarr", "bids"]),
-    candidate: pipelineReleaseImage.optional(),
   })
   .strict();
+export type PipelineCanarySettings = z.infer<typeof PipelineCanarySettingsSchema>;
+const pipelineCanary = PipelineCanarySettingsSchema.extend({
+  candidate: pipelineReleaseImage.optional(),
+});
 const PipelineReleasePointerSchema = z
   .object({
     provider: z.literal("nemar"),

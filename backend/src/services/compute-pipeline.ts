@@ -264,6 +264,7 @@ export type PipelineRefusal =
   | "release_unknown"
   | "release_flavor"
   | "release_revoked"
+  | "release_tuple_shared"
   | "recipe_not_in_release"
   | "version_not_found"
   | "version_untagged"

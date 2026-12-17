@@ -107,7 +107,10 @@ import {
 } from "../../services/compute-pipeline.js";
 import { fieldPath } from "../../services/compute-policy.js";
 import { computeEnabled } from "../../services/compute-switches.js";
-import { currentRelease, effectiveRecipe } from "../../services/pipeline-release-resolve.js";
+import {
+  dispatchReleaseWithPolicy,
+  effectiveRecipe,
+} from "../../services/pipeline-release-resolve.js";
 import { isRecordingPath, runQuality } from "../../services/quality-admin.js";
 import type { Bindings, Variables } from "../../types/bindings.js";
 import { S3_UNAVAILABLE_HEADERS } from "../data.js";
@@ -544,7 +547,7 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
       const actor = { kind: "admin", userId: c.get("user").id } as const;
 
       if (body.dataset !== undefined) {
-        const release = await currentRelease(c.env);
+        const { release } = await dispatchReleaseWithPolicy(c.env);
         if (release.kind === "refused") return refuse(c, release.word);
         if (effectiveRecipe(body.recipe, release) === null)
           return refuse(c, "recipe_not_in_release");
@@ -598,9 +601,10 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
         actor,
       });
       if (
-        run.stoppedBy === "release_unavailable" ||
-        run.stoppedBy === "recipe_not_in_release" ||
-        run.stoppedBy === "release_revoked"
+        run.dispatched === 0 &&
+        (run.stoppedBy === "release_unavailable" ||
+          run.stoppedBy === "recipe_not_in_release" ||
+          run.stoppedBy === "release_revoked")
       ) {
         return refuse(c, run.stoppedBy);
       }

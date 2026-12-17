@@ -3,7 +3,9 @@ import {
   COMPUTE_IMAGE_DIGEST_RE,
   type ComputePolicy,
   ComputePolicyReadSchema,
+  ComputePolicySchema,
   PIPELINE_RELEASE_LABEL_RE,
+  type PipelineCanarySettings,
   type PipelineReleasePointer,
 } from "../../../shared/contract/compute.js";
 import {
@@ -27,11 +29,13 @@ import {
   POLICY_CHANGED_SENTENCE,
   type PolicyView,
   getPolicy,
+  issuesOf,
   putPolicy,
+  waitingRevokedJobs,
 } from "./compute-policy.js";
 import { putOnce } from "./compute-records.js";
 import { imageFacts } from "./compute-runtime-image.js";
-import { fallbackManifest } from "./pipeline-release-resolve.js";
+import { candidateTupleConflict, fallbackManifest } from "./pipeline-release-resolve.js";
 
 type ReleaseEnv = Pick<Bindings, "COMPUTE_RECORDS" | "DB">;
 
@@ -66,7 +70,11 @@ export const RELEASE_ERRORS = {
   release_revoked: [409, "This image digest is revoked."],
   release_revoked_while_current: [
     409,
-    "Clear or move the release or canary candidate before revoking it.",
+    "Move the current release pointer before revoking an image it names.",
+  ],
+  release_tuple_shared: [
+    409,
+    "The candidate must change a recipe version or the engine for each shared tuple.",
   ],
   release_not_candidate: [409, "This digest is not the policy's canary candidate."],
   no_canary_policy: [409, "The policy has no canary datasets and recipes."],
@@ -362,15 +370,23 @@ async function writeReleasePolicy(
   current: PolicyView,
   policy: ComputePolicy,
   { note, apply }: Change,
+  action: true | "candidate" | "clear" = true,
 ) {
   const pointer = pointerOf(policy);
-  if (!apply) return { pointer, policy, dry_run: true };
+  if (!apply) {
+    const parsed = ComputePolicySchema.safeParse(policy);
+    if (!parsed.success)
+      throw new ReleaseRefusal("invalid_policy", { issues: issuesOf(parsed.error, "policy") });
+    return { pointer, policy, dry_run: true };
+  }
   const result = await putPolicy(env.DB, ownerId, policy, note, "policy", {
-    releaseChange: true,
+    releaseChange: action,
     expectedVersion: current.version,
   });
   if (result.ok) return { pointer, version: result.version, dry_run: false };
   if (result.code === "not_owner") throw new ReleaseRefusal("owner_only");
+  if (result.code === "revoked_jobs_waiting")
+    throw new ReleaseRefusal(result.code, { count: result.count });
   if (
     result.code === "policy_changed" ||
     result.code === "invalid_note" ||
@@ -391,34 +407,70 @@ export async function setCandidate(
   env: ReleaseEnv,
   ownerId: number,
   digest: string,
-  input: Change,
+  input: Change & { canary?: PipelineCanarySettings },
 ) {
   const current = await getPolicy(env.DB);
   refuseRevoked(current.policy, digest);
-  const { canary } = current.policy.pipelines;
+  const canary = input.canary ?? current.policy.pipelines.canary;
   if (!canary) throw new ReleaseRefusal("no_canary_policy");
-  const { object } = await verifiedRelease(env, digest);
+  const { object, manifest } = await verifiedRelease(env, digest);
   if (object.flavor !== "cuda") throw new ReleaseRefusal("release_flavor");
   const candidate = entryOf(object);
   const policy = {
     ...current.policy,
     pipelines: { ...current.policy.pipelines, canary: { ...canary, candidate } },
   };
-  return { ...(await writeReleasePolicy(env, ownerId, current, policy, input)), candidate };
+  const conflict = await candidateTupleConflict(env, policy, manifest);
+  if (conflict) throw new ReleaseRefusal(conflict);
+  return {
+    ...(await writeReleasePolicy(env, ownerId, current, policy, input, "candidate")),
+    candidate,
+  };
+}
+
+export async function revokeRelease(
+  env: ReleaseEnv,
+  ownerId: number,
+  digest: string,
+  input: Change,
+) {
+  const current = await getPolicy(env.DB);
+  const { release, canary, revoked = [] } = current.policy.pipelines;
+  if (digest === release?.images.cuda.digest || digest === release?.images.cpu?.digest)
+    throw new ReleaseRefusal("release_revoked_while_current");
+  refuseRevoked(current.policy, digest);
+  const policy = {
+    ...current.policy,
+    pipelines: {
+      ...current.policy.pipelines,
+      ...(canary?.candidate?.digest === digest && { canary: { ...canary, candidate: undefined } }),
+      revoked: [...revoked, digest],
+    },
+  };
+  return writeReleasePolicy(env, ownerId, current, policy, input);
 }
 
 const CANARY_VERDICT_SQL = `WITH pairs AS (
-    SELECT d.value AS dataset_id, r.value AS recipe FROM json_each(?2) d CROSS JOIN json_each(?3) r
+    SELECT d.value AS dataset_id, json_extract(r.value, '$[0]') AS recipe,
+           json_extract(r.value, '$[1]') AS version, json_extract(r.value, '$[2]') AS engine
+    FROM json_each(?2) d CROSS JOIN json_each(?3) r
+  ), binding AS (
+    SELECT json_extract(details, '$.after_stamp_id') AS after_stamp_id FROM audit_log
+    WHERE resource_type = 'compute_release' AND resource_id = ?5 AND action = 'compute.release.candidate'
+    ORDER BY id DESC LIMIT 1
   ), holds AS (
     SELECT EXISTS (
       SELECT 1 FROM compute_pipeline_stamps h JOIN compute_jobs j ON j.id = h.job_id
       WHERE h.refusal_code = ?4 AND j.image_digest = ?1
     ) AS held
   )
-  SELECT p.dataset_id, p.recipe, s.id AS stamp_id, s.state, s.refusal_code, holds.held
+  SELECT p.dataset_id, p.recipe, s.id AS stamp_id, s.state, s.refusal_code, s.job_id, holds.held
   FROM holds LEFT JOIN pairs p ON TRUE LEFT JOIN compute_pipeline_stamps s ON s.id = (
-    SELECT newest.id FROM compute_pipeline_stamps newest JOIN compute_jobs j ON j.id = newest.job_id
-    WHERE newest.dataset_id = p.dataset_id AND newest.recipe = p.recipe AND j.image_digest = ?1
+    SELECT newest.id FROM compute_pipeline_stamps newest LEFT JOIN compute_jobs j ON j.id = newest.job_id
+    WHERE newest.dataset_id = p.dataset_id AND newest.recipe = p.recipe
+      AND (j.image_digest = ?1 OR (newest.job_id IS NULL AND newest.state IN ('refused', 'failed')
+        AND newest.id > (SELECT after_stamp_id FROM binding)
+        AND newest.recipe_version = p.version AND newest.engine = p.engine AND newest.input = ?6))
     ORDER BY newest.id DESC LIMIT 1
   )`;
 
@@ -431,23 +483,37 @@ export async function canaryVerdict(
 ) {
   const { canary } = policy.pipelines;
   if (!canary) return { verdict: "no_canary_policy" as const, pairs: [] };
-  const recipes = canary.recipes.filter((recipe) => Object.hasOwn(manifest.recipes, recipe));
+  const recipes = [...new Set(canary.recipes)].flatMap((recipe) => {
+    const entry = manifest.recipes[recipe];
+    return Object.hasOwn(manifest.recipes, recipe) && entry
+      ? [[recipe, entry.version, entry.engine]]
+      : [];
+  });
   // The hold applies even if the release offers none of the policy's recipes.
   const { results } = await env.DB.prepare(CANARY_VERDICT_SQL)
-    .bind(digest, JSON.stringify(canary.datasets), JSON.stringify(recipes), TUPLE_MISMATCH_WORD)
+    .bind(
+      digest,
+      JSON.stringify([...new Set(canary.datasets)]),
+      JSON.stringify(recipes),
+      TUPLE_MISMATCH_WORD,
+      canary.candidate?.digest === digest ? digest : null,
+      canary.input,
+    )
     .all<{
       dataset_id: string | null;
       recipe: string | null;
       stamp_id: number | null;
       state: string | null;
       refusal_code: string | null;
+      job_id: string | null;
       held: number;
     }>();
-  const pairs = results.flatMap(({ dataset_id, recipe, held: _held, ...pair }) =>
-    dataset_id === null || recipe === null ? [] : [{ ...pair, dataset_id, recipe }],
+  const pairs = results.flatMap(({ dataset_id, recipe, held: _held, job_id, ...pair }) =>
+    dataset_id === null || recipe === null ? [] : [{ ...pair, dataset_id, recipe, job_id }],
   );
-  const passed = ({ state, refusal_code }: (typeof pairs)[number]) =>
-    state === "succeeded" || (state === "failed" && refusal_code === NOTHING_TO_PROCESS_WORD);
+  const passed = ({ state, refusal_code, job_id }: (typeof pairs)[number]) =>
+    job_id !== null &&
+    (state === "succeeded" || (state === "failed" && refusal_code === NOTHING_TO_PROCESS_WORD));
   const failed =
     results.some(({ held }) => held !== 0) ||
     pairs.some((pair) => (pair.state === "failed" || pair.state === "refused") && !passed(pair));
@@ -456,18 +522,7 @@ export async function canaryVerdict(
     : pairs.length > 0 && pairs.every(passed)
       ? "passed"
       : "pending";
-  return { verdict, pairs };
-}
-
-export async function waitingRevokedJobs(db: D1Database, digests: readonly string[]) {
-  if (digests.length === 0) return 0;
-  const count = await db
-    .prepare(`SELECT COUNT(*) AS n FROM compute_jobs
-    WHERE state = 'created' AND runner_claimed_at IS NULL
-      AND image_digest IN (SELECT value FROM json_each(?1))`)
-    .bind(JSON.stringify(digests))
-    .first<{ n: number }>();
-  return count?.n ?? 0;
+  return { verdict, pairs: pairs.map(({ job_id: _job, ...pair }) => pair) };
 }
 
 export async function promoteRelease(
@@ -548,14 +603,23 @@ export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: C
 }
 
 /**
- * Drop the pointer, canary and revocation keys before rolling back to a Worker that rejects them.
+ * Drop the pointer, canary and revocation keys before rolling back to a Worker that ignores or rejects them.
  * Save the dry run's policy. After clear, suspend run --eligible until the next promotion.
  */
 export async function clearRelease(env: ReleaseEnv, ownerId: number, input: Change) {
   const current = await getPolicy(env.DB);
   const { release, canary, revoked, ...pipelines } = current.policy.pipelines;
   if (!release && !canary && !revoked) throw new ReleaseRefusal("no_release");
-  const count = await waitingRevokedJobs(env.DB, revoked ?? []);
-  if (count > 0) throw new ReleaseRefusal("revoked_jobs_waiting", { count });
-  return writeReleasePolicy(env, ownerId, current, { ...current.policy, pipelines }, input);
+  if (!input.apply) {
+    const count = await waitingRevokedJobs(env.DB, revoked ?? []);
+    if (count > 0) throw new ReleaseRefusal("revoked_jobs_waiting", { count });
+  }
+  return writeReleasePolicy(
+    env,
+    ownerId,
+    current,
+    { ...current.policy, pipelines },
+    input,
+    "clear",
+  );
 }

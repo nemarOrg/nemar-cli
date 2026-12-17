@@ -111,6 +111,7 @@ import {
   type ComputeUserJobsResponse,
   ComputeUserJobsResponseSchema,
 } from "../../../shared/contract/compute-user.js";
+import type { PipelineCanarySettings } from "../../../shared/contract/compute.js";
 import { type RequestOptions, request } from "./client.js";
 import { ApiError } from "./errors.js";
 
@@ -166,7 +167,18 @@ export const listComputeReleases = () =>
   request(RELEASE_PATH, {}, true, ComputeReleaseListResponseSchema);
 
 type ReleaseChange = { note?: string; apply?: boolean };
-export const setComputeReleaseCandidate = (digest: string, input: ReleaseChange) =>
+export const revokeComputeRelease = (digest: string, input: ReleaseChange) =>
+  request(
+    `${RELEASE_PATH}/${encodeURIComponent(digest)}/revoke`,
+    releasePost(input),
+    true,
+    ComputeReleaseChangeResponseSchema,
+  );
+
+export const setComputeReleaseCandidate = (
+  digest: string,
+  input: ReleaseChange & { canary?: PipelineCanarySettings },
+) =>
   request(
     `${RELEASE_PATH}/${encodeURIComponent(digest)}/candidate`,
     releasePost(input),
