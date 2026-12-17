@@ -66,7 +66,7 @@ async function call(
 ) {
   const response = await handle(
     new Request(
-      `http://api.test/admin/compute/${path.startsWith("policy") ? path : `releases${path}`}`,
+      `http://api.test/admin/compute/${path.startsWith("/") || path === "" ? `releases${path}` : path}`,
       {
         method: method ?? (body ? "POST" : "GET"),
         headers: {
@@ -584,7 +584,7 @@ test("promote previews the diff and writes only the pointer with one audit event
     pipelines: { ...original.pipelines, release: expected },
   });
   expect(h.db.query("SELECT note FROM compute_policy WHERE version = 2").get()).toEqual({
-    note: "release 0.1.12 promoted, recompute new",
+    note: "release 0.1.12 promoted; recompute new",
   });
   expect(
     h.db
@@ -609,6 +609,52 @@ test("promote rejects an invalid scope and records an explicitly selected scope"
   expect(applied.status).toBe(200);
   expect((await current()).policy.pipelines.release?.recompute).toBe("none");
 });
+
+test("promoting an added recipe records the recipe and default scope in the note", async () => {
+  await admit(a, "v0.1.12-import-cuda");
+  await promote();
+  expect(h.db.query("SELECT note FROM compute_policy").get()).toEqual({
+    note: "release 0.1.12 promoted; recipes added: nemar-import; recompute new",
+  });
+});
+
+test.each([false, true])(
+  "scope none refuses an eligible route run with dry_run=%s and writes nothing",
+  async (dry_run) => {
+    await admit();
+    const applied = await call("/promote", {
+      cuda: a,
+      recompute: "none",
+      apply: true,
+      accept: true,
+    });
+    expect(applied.status).toBe(200);
+    await seedEegDataset(h.env(), "nm040001", { owner: ids.owner });
+    const snapshot = () =>
+      h.db
+        .query(`SELECT (SELECT COUNT(*) FROM compute_policy) AS policy,
+      (SELECT COUNT(*) FROM compute_pipeline_stamps) AS stamps,
+      (SELECT COUNT(*) FROM compute_jobs) AS jobs,
+      (SELECT COUNT(*) FROM compute_ledger) AS ledger,
+      (SELECT COUNT(*) FROM audit_log) AS audit`)
+        .get();
+    const before = snapshot();
+    const result = await call(
+      "pipeline/run",
+      { recipe: "nemar-floor", eligible: true, dry_run },
+      "admin",
+    );
+    expect(result).toEqual({
+      status: 409,
+      body: {
+        code: "recompute_none",
+        error:
+          "The promoted release recomputes nothing (recompute none); run one dataset with --dataset, or promote with another scope.",
+      },
+    });
+    expect(snapshot()).toEqual(before);
+  },
+);
 
 test("an unseen engine promotes and rollback restores the newest different pointer", async () => {
   await admit();

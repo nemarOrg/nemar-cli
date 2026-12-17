@@ -15,6 +15,7 @@ import {
   startComputeHarness,
 } from "../backend/test/helpers/compute-harness";
 import {
+  fixtureRecipe,
   seedEegDataset,
   seedPipelinesAccount,
 } from "../backend/test/helpers/compute-pipeline-fixture";
@@ -154,7 +155,7 @@ test("release CLI previews admission and promotion, then reports committed polic
   expect(again.stderr).toContain("The policy has no release pointer to clear.");
 }, 30_000);
 
-test("release promote prints every recipe and input count and validates its scope", async () => {
+test("release promote prints distinct new and all counts for the Tapis queue and validates its scope", async () => {
   const invalid = await run(["release", "promote", digest, "--recompute", "some"], "owner", 1);
   expect(invalid.exitCode).toBe(1);
   expect(invalid.stdout).toContain("Use --recompute none, new or all.");
@@ -162,14 +163,32 @@ test("release promote prints every recipe and input count and validates its scop
   const created = await run(["release", ...admit, "--apply"]);
   expect(created.exitCode, created.stderr).toBe(0);
   await seedEegDataset(worker(), "nm040001");
+  const floor = fixtureRecipe("nemar-floor");
+  if (!floor) throw new Error("Missing the frozen floor recipe");
+  h.db.run(
+    `INSERT INTO compute_pipeline_stamps
+    (dataset_id, version, recipe, recipe_version, engine, attempt, state, refusal_code)
+    VALUES ('nm040001', 'v1.0.0', 'nemar-floor', ?, ?, 1, 'failed', 'nothing_to_process')`,
+    [floor.version, floor.engine],
+  );
   const result = await run(["release", "promote", digest, "--recompute", "all"]);
   expect(result.exitCode, result.stderr).toBe(0);
   expect(result.stdout.split("\n").filter((line) => line.includes("(chosen:"))).toEqual([
-    "nemar-floor on bids: none 0, new 1, all 1 (chosen: all)",
-    "nemar-floor on zarr: none 0, new 1, all 1 (chosen: all)",
+    "nemar-floor on bids: none 0, new 0, all 1 (chosen: all)",
     "nemar-ica on bids: none 0, new 1, all 1 (chosen: all)",
-    "nemar-ica on zarr: none 0, new 1, all 1 (chosen: all)",
   ]);
+  expect(result.stdout).toContain(
+    "Counts are an upper bound. Dispatch checks repository tags and available queue capacity.",
+  );
+  const byDefault = await run(["release", "promote", digest]);
+  expect(byDefault.exitCode, byDefault.stderr).toBe(0);
+  expect(byDefault.stdout.split("\n").filter((line) => line.includes("(chosen:"))).toEqual([
+    "nemar-floor on bids: none 0, new 0, all 1 (chosen: new)",
+    "nemar-ica on bids: none 0, new 1, all 1 (chosen: new)",
+  ]);
+  const help = await run(["release", "promote", "--help"]);
+  expect(help.exitCode, help.stderr).toBe(0);
+  expect(help.stdout.replace(/\s+/g, " ")).toContain("ignoring runs under revoked images");
   for (const scope of ["none", "all"]) {
     const applied = await run([
       "release",
@@ -185,6 +204,28 @@ test("release promote prints every recipe and input count and validates its scop
   const rollback = await run(["release", "rollback"]);
   expect(rollback.exitCode, rollback.stderr).toBe(0);
   expect(rollback.stdout).toContain("Recompute scope: none");
+}, 30_000);
+
+test("CLI explains scope none for eligible runs and dry runs", async () => {
+  const created = await run(["release", ...admit, "--apply"]);
+  expect(created.exitCode, created.stderr).toBe(0);
+  const promoted = await run([
+    "release",
+    "promote",
+    digest,
+    "--recompute",
+    "none",
+    "--apply",
+    "--accept",
+  ]);
+  expect(promoted.exitCode, promoted.stderr).toBe(0);
+  for (const option of [[], ["--dry-run"]]) {
+    const result = await run(["pipeline", "run", "nemar-floor", "--eligible", ...option], "admin");
+    expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+    expect(result.stdout).toContain(
+      "The promoted release recomputes nothing (recompute none); run one dataset with --dataset, or promote with another scope.",
+    );
+  }
 }, 30_000);
 
 test("admit refuses terminal escapes in recipe names and verified show prints image placement", async () => {

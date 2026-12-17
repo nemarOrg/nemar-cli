@@ -535,18 +535,17 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
           input,
         });
         if (!dry.ok) return refuse(c, dry.code);
+        if (dry.blocked?.code === "recompute_none") return refuse(c, "recompute_none");
         return c.json({ ...dry, ok: true, dry_run: true });
-      }
-      if (!computeEnabled(c.env)) return refuse(c, "compute_disabled");
-      // A Tapis run on a Worker that cannot submit to Tapis is refused here, as `compute_disabled` is, before
-      // the stamp sync, the dispatch and the audit row; `dispatchPipelineJob` holds the same line for every
-      // other caller. A runner run never asks, and a dry run is answered above.
-      if (executor === "tapis" && !tapisSubmitConfigured(c.env)) {
-        return refuse(c, "tapis_unconfigured");
       }
       const actor = { kind: "admin", userId: c.get("user").id } as const;
 
       if (body.dataset !== undefined) {
+        // Refuse before the stamp sync, dispatch and audit. The eligible queue checks its own switches.
+        if (!computeEnabled(c.env)) return refuse(c, "compute_disabled");
+        if (executor === "tapis" && !tapisSubmitConfigured(c.env)) {
+          return refuse(c, "tapis_unconfigured");
+        }
         const { release } = await dispatchReleaseWithPolicy(c.env);
         if (release.kind === "refused") return refuse(c, release.word);
         if (effectiveRecipe(body.recipe, release) === null)
@@ -605,7 +604,10 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
       });
       if (
         run.dispatched === 0 &&
-        (run.stoppedBy === "release_unavailable" ||
+        (run.stoppedBy === "recompute_none" ||
+          run.stoppedBy === "compute_disabled" ||
+          run.stoppedBy === "tapis_unconfigured" ||
+          run.stoppedBy === "release_unavailable" ||
           run.stoppedBy === "recipe_unknown" ||
           run.stoppedBy === "recipe_not_in_release" ||
           run.stoppedBy === "release_revoked")

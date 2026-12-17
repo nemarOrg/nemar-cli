@@ -1120,6 +1120,7 @@ const pipelineCanary = PipelineCanarySettingsSchema.extend({
 });
 export const PipelineRecomputeSchema = z.enum(["none", "new", "all"]);
 export type PipelineRecompute = z.infer<typeof PipelineRecomputeSchema>;
+export const DEFAULT_PIPELINE_RECOMPUTE = "new" satisfies PipelineRecompute;
 export const INVALID_PIPELINE_RECOMPUTE = "Use --recompute none, new or all.";
 
 const PipelineReleasePointerSchema = z

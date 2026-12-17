@@ -4,6 +4,7 @@ import {
   type ComputePolicy,
   ComputePolicyReadSchema,
   ComputePolicySchema,
+  DEFAULT_PIPELINE_RECOMPUTE,
   INVALID_PIPELINE_RECOMPUTE,
   PIPELINE_RELEASE_LABEL_RE,
   type PipelineCanarySettings,
@@ -285,8 +286,13 @@ export async function admitRelease(
 
 export const pointerOf = (policy: ComputePolicy): PipelineReleasePointer | null =>
   policy.pipelines.release ?? null;
-const samePointer = (a: PipelineReleasePointer | null, b: PipelineReleasePointer | null) =>
-  JSON.stringify(a) === JSON.stringify(b);
+function samePointer(a: PipelineReleasePointer | null, b: PipelineReleasePointer | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    JSON.stringify({ ...a, recompute: a.recompute ?? DEFAULT_PIPELINE_RECOMPUTE }) ===
+    JSON.stringify({ ...b, recompute: b.recompute ?? DEFAULT_PIPELINE_RECOMPUTE })
+  );
+}
 const historyLimit = 200;
 
 export async function pointerHistory(db: D1Database, limit = historyLimit, before?: number) {
@@ -574,7 +580,7 @@ export async function promoteRelease(
     throw new ReleaseRefusal("release_flavor");
   const release = cuda.object.release;
   if (cpu && cpu.object.release !== release) throw new ReleaseRefusal("release_mismatch");
-  const recompute = input.recompute ?? "new";
+  const recompute = input.recompute ?? DEFAULT_PIPELINE_RECOMPUTE;
   const pointer: PipelineReleasePointer = {
     provider: "nemar",
     release,
@@ -619,7 +625,7 @@ export async function promoteRelease(
     ...input,
     note:
       input.note ??
-      `release ${release} promoted${added.length ? `; recipes added: ${added.join(", ")}` : ""}, recompute ${recompute}`,
+      `release ${release} promoted${added.length ? `; recipes added: ${added.join(", ")}` : ""}; recompute ${recompute}`,
   });
   return {
     ...result,
@@ -627,7 +633,11 @@ export async function promoteRelease(
     canary,
     objects: cpu ? [cuda.object, cpu.object] : [cuda.object],
     ...(result.dry_run && {
-      recompute: { chosen: recompute, counts: await recomputeCounts(env, cuda.manifest) },
+      recompute: {
+        chosen: recompute,
+        upper_bound: true as const,
+        counts: await recomputeCounts(env, cuda.manifest, current.policy.pipelines.revoked ?? []),
+      },
     }),
   };
 }

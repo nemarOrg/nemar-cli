@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { ComputeCanaryVerdictSchema } from "../../shared/contract/compute-admin.js";
 import { sifFileNameForDigest } from "../../shared/contract/compute-launch.js";
 import {
+  DEFAULT_PIPELINE_RECOMPUTE,
   INVALID_PIPELINE_RECOMPUTE,
   PipelineCanarySettingsSchema,
   PipelineRecomputeSchema,
@@ -372,8 +373,8 @@ verb(
   .option("--note <text>", "Policy version note")
   .option(
     "--recompute <scope>",
-    "Which datasets this promotion makes eligible for the eligible queue: none, new (default: datasets whose newest version was never run to an end) or all (every dataset again). The dry run shows the counts; --apply records the scope in the policy.",
-    "new",
+    "Which datasets this promotion makes eligible for the queue: none, new (default: datasets whose newest version never succeeded or reported nothing_to_process, ignoring runs under revoked images), or all (the usual rules for the promoted tuple). The dry run shows counts. --apply records the scope in the policy.",
+    DEFAULT_PIPELINE_RECOMPUTE,
   )
   .action(
     (cuda: string, options: Options & { cpu?: string; accept?: boolean; recompute: string }) => {
@@ -398,7 +399,12 @@ verb(
           if (result.canary) printVerdict(result.canary);
           if (result.dry_run) {
             if (result.recompute) {
-              const { chosen, counts } = result.recompute;
+              const { chosen, counts, upper_bound } = result.recompute;
+              if (upper_bound && counts.length > 0) {
+                console.log(
+                  "Counts are an upper bound. Dispatch checks repository tags and available queue capacity.",
+                );
+              }
               for (const count of counts) {
                 console.log(
                   terminal(
@@ -445,7 +451,11 @@ for (const action of ["rollback", "clear"] as const) {
           }
           printChange(result);
           if (!clear && result.dry_run && result.pointer) {
-            console.log(terminal(`Recompute scope: ${result.pointer.recompute ?? "new"}`));
+            console.log(
+              terminal(
+                `Recompute scope: ${result.pointer.recompute ?? DEFAULT_PIPELINE_RECOMPUTE}`,
+              ),
+            );
           }
         },
         clear,

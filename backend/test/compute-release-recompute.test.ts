@@ -10,6 +10,7 @@ import {
   MAX_FAILED_ATTEMPTS,
   PIPELINE_CANDIDATES_SQL,
   PIPELINE_CANDIDATES_SQL_NONPROD,
+  PIPELINE_MANIFEST_MAX_ENTRIES,
   RETRY_COOLDOWN_DAYS,
   dispatchEligible,
   dispatchPipelineJob,
@@ -23,11 +24,16 @@ import {
   admitRelease,
   clearRelease,
   promoteRelease,
+  revokeRelease,
   rollbackRelease,
 } from "../src/services/pipeline-release";
 import { currentRelease } from "../src/services/pipeline-release-resolve";
 import type { Bindings } from "../src/types/bindings";
-import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
+import {
+  type LifecycleFixture,
+  RUNTIME_IMAGE_DIGEST,
+  startLifecycleFixture,
+} from "./helpers/compute-lifecycle-fixture";
 import {
   fixtureRecipe,
   fundPipelines,
@@ -125,8 +131,8 @@ test("new queue and promotion counts seek the existing stamp index", async () =>
   for (const environment of ["production", "test"]) {
     const settings = { ENVIRONMENT: environment };
     for (const [name, sql, params] of [
-      ["new", pipelineCandidatesSql(settings, "new"), pass("", 25)],
-      ["count", pipelineRecomputeCountSql(settings), pass(null, null)],
+      ["new", pipelineCandidatesSql(settings, "new"), [...pass("", 25), "[]"]],
+      ["count", pipelineRecomputeCountSql(settings), [...pass(null, null), "[]"]],
     ] as const) {
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
         .bind(...params)
@@ -136,6 +142,9 @@ test("new queue and promotion counts seek the existing stamp index", async () =>
       expect(details).toContain(
         "SEARCH r USING INDEX compute_pipeline_stamps_attempt (dataset_id=? AND version=? AND recipe=?)",
       );
+      expect(details).toContain(
+        "SEARCH j USING INDEX sqlite_autoindex_compute_jobs_1 (id=?) LEFT-JOIN",
+      );
       expect(
         details.filter((detail) => /^SCAN (?:r|s|n|f|c|compute_pipeline_stamps)\b/.test(detail)),
       ).toEqual([]);
@@ -143,15 +152,14 @@ test("new queue and promotion counts seek the existing stamp index", async () =>
   }
 });
 
-test("promotion previews each input and writes the default scope", async () => {
+test("promotion previews the Tapis inputs and writes the default scope", async () => {
   const preview = await promote(undefined, false);
   expect(preview.recompute).toEqual({
     chosen: "new",
+    upper_bound: true,
     counts: [
       { recipe: "nemar-floor", input: "bids", new: 2, all: 4 },
-      { recipe: "nemar-floor", input: "zarr", new: 4, all: 4 },
       { recipe: "nemar-ica", input: "bids", new: 4, all: 4 },
-      { recipe: "nemar-ica", input: "zarr", new: 4, all: 4 },
     ],
   });
   expect((await getPolicy(env.DB)).version).toBeNull();
@@ -163,6 +171,24 @@ test.each([
   ["new", [b, d]],
   ["all", [a, b, c, d]],
 ] as const)("%s scope previews and dispatches the same datasets", async (scope, ids) => {
+  await seedEegDataset(env, "nm040005", {
+    owner,
+    versions: [
+      ["1.0.0", "2026-01-01", PIPELINE_MANIFEST_MAX_ENTRIES],
+      ["1.1.0", "2026-02-01", PIPELINE_MANIFEST_MAX_ENTRIES + 1],
+    ],
+  });
+  await seedEegDataset(env, "nm040006", {
+    owner,
+    versions: [
+      ["1.0.0", "2026-01-01"],
+      ["1.1x.0", "2026-02-01"],
+    ],
+  });
+  await env.DB.prepare("UPDATE dataset_versions SET total_files = ? WHERE dataset_id = ?")
+    .bind(PIPELINE_MANIFEST_MAX_ENTRIES, d)
+    .run();
+  const preview = await promote(scope, false);
   await promote(scope);
   expect(await pipelineDryRun(env, queue)).toMatchObject({
     recompute: scope,
@@ -171,6 +197,46 @@ test.each([
   const run = await dispatchEligible(env, { ...queue, actor: actor() });
   expect(run.dispatched).toBe(ids.length);
   expect(run.results.map(({ datasetId }) => datasetId)).toEqual(ids);
+  expect(
+    preview.recompute?.counts.find(
+      ({ recipe, input }) => recipe === offered.name && input === "bids",
+    )?.[scope],
+  ).toBe(run.dispatched);
+});
+
+test("new queues successes and nothing_to_process from revoked images again", async () => {
+  for (const [datasetId, code] of [
+    [b, null],
+    [d, NOTHING_TO_PROCESS_WORD],
+  ] as const) {
+    const result = await dispatchPipelineJob(env, {
+      recipe: frozen.name,
+      datasetId,
+      actor: actor(),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.code);
+    await env.DB.prepare(
+      "UPDATE compute_jobs SET state = 'finished' WHERE id = ? AND image_digest = ?",
+    )
+      .bind(result.jobId, RUNTIME_IMAGE_DIGEST)
+      .run();
+    await env.DB.prepare(
+      "UPDATE compute_pipeline_stamps SET state = ?, refusal_code = ? WHERE job_id = ?",
+    )
+      .bind(code === null ? "succeeded" : "failed", code, result.jobId)
+      .run();
+  }
+  expect((await promote("new", false)).recompute?.counts[0]?.new).toBe(0);
+  await revokeRelease(env, owner, RUNTIME_IMAGE_DIGEST, { apply: true });
+  expect((await promote("new", false)).recompute?.counts[0]?.new).toBe(2);
+  await promote("new");
+  expect(await pipelineDryRun(env, queue)).toMatchObject({
+    would_dispatch: [{ dataset_id: b }, { dataset_id: d }],
+  });
+  const run = await dispatchEligible(env, { ...queue, actor: actor() });
+  expect(run.dispatched).toBe(2);
+  expect(run.results.map(({ datasetId }) => datasetId)).toEqual([b, d]);
 });
 
 test("none stops the eligible run and daily dispatcher without dispatch writes", async () => {
@@ -239,7 +305,7 @@ test("promotion counts match the queue to the end, including the retry cooldown"
     const ids: string[] = [];
     for (;;) {
       const row = await env.DB.prepare(pipelineCandidatesSql(env, scope))
-        .bind(...pass(cursor, 1))
+        .bind(...pass(cursor, 1), ...(scope === "new" ? ["[]"] : []))
         .first<{ dataset_id: string }>();
       if (!row) break;
       cursor = row.dataset_id;
@@ -260,6 +326,8 @@ test("fallback preserves both base SQL texts and uses the frozen queue after cle
     "432130188dc2cd5c89fda3e6e484d9d753253ddf5721af2c615483985283ed13",
   );
   expect(pipelineCandidatesSql(env)).toBe(PIPELINE_CANDIDATES_SQL);
+  // The frozen tuple has never run B, but another tuple did. "new" would exclude B.
+  await stamp(b, offered, "succeeded", null);
   const before = await pipelineDryRun(env, queue);
   expect(before).toMatchObject({
     recompute: "all",
@@ -273,19 +341,22 @@ test("fallback preserves both base SQL texts and uses the frozen queue after cle
   expect(await pipelineDryRun(env, queue)).toEqual(before);
 });
 
-test("rollback restores the previous scope and older pointers default to new", async () => {
-  const original = await promote("all");
-  await promote("none");
-  expect(await rollbackRelease(env, owner, {})).toMatchObject({ pointer: original.pointer });
-  await rollbackRelease(env, owner, { apply: true });
-  expect(await currentRelease(env)).toMatchObject({ kind: "release", recompute: "all" });
-
+test("scope-only re-promotion rolls back within the same release and missing scope equals new", async () => {
+  const original = await promote();
   // Model a policy version from before scope was stored.
   const { policy } = await getPolicy(env.DB);
   await env.DB.prepare(`INSERT INTO compute_policy (policy_json, set_by)
     VALUES (json_remove(?1, '$.pipelines.release.recompute'), ?2)`)
     .bind(JSON.stringify(policy), owner)
     .run();
+  expect(await currentRelease(env)).toMatchObject({ kind: "release", recompute: "new" });
+  await expect(promote("new")).rejects.toMatchObject({ code: "release_current" });
+  const changed = await promote("all");
+  expect(changed.pointer).toEqual({ ...original.pointer, recompute: "all" });
+  expect(await currentRelease(env)).toMatchObject({ kind: "release", recompute: "all" });
+  const { recompute: _scope, ...legacy } = original.pointer ?? {};
+  expect((await rollbackRelease(env, owner, {})).pointer).toEqual(legacy);
+  await rollbackRelease(env, owner, { apply: true });
   expect(await currentRelease(env)).toMatchObject({ kind: "release", recompute: "new" });
   expect(await pipelineDryRun(env, queue)).toMatchObject({
     recompute: "new",

@@ -142,7 +142,13 @@ The unreadable row stays in the append-only history.
 
 The owner decided on 2026-12-15 (Q3) that each promotion sets the scope of eligible-queue recomputation.
 `none` pauses the queue, `new` (the default, including for an older pointer without a scope) queues only datasets whose newest version has neither succeeded nor reported `nothing_to_process` for the same recipe and input under any tuple, and `all` retains the usual candidate rules for the promoted tuple.
+Under `new`, a success or `nothing_to_process` from a job whose image digest is in the current policy's revoked list does not count as a run to an end.
 The scope is part of the release pointer in the audited policy version, so rollback restores it and clear returns the queue to the compiled fallback.
+The owner can re-promote the same release with a different scope.
+Rollback after a scope-only re-promotion restores the earlier scope of that same release.
+An omitted scope compares equal to `new`.
 Only the eligible queue and its daily dispatcher apply the scope.
-The promotion preview counts candidates using the queue statement's own terms for each recipe and input common to the CUDA manifest and compiled traits.
-Under `new`, a dataset already run to an end under an earlier release stays as it was until the owner promotes with `all` or runs it by name.
+An eligible run and its dry run refuse with `recompute_none` while the queue is paused.
+The promotion preview counts candidates for runnable compiled recipes that offer the Tapis queue's input in the CUDA manifest.
+It applies the queue's terms, including the newest version's data-plane tag format and manifest entry bound.
+The counts are an upper bound because dispatch still checks repository tags and available queue capacity.

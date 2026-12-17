@@ -25,7 +25,7 @@ import {
   type ComputeRefusalCode,
   RUNNER_REFUSAL_STATUS,
 } from "../compute-state.js";
-import type { ComputePool } from "./compute.js";
+import { type ComputePool, PipelineRecomputeSchema } from "./compute.js";
 
 // --- Words -----------------------------------------------------------------------------------
 
@@ -787,7 +787,7 @@ export const ComputePipelineRunResponseSchema = z
     executor: z.string().optional(),
     /** What the run read (`bids` or `zarr`); absent from a Worker from before inputs, whose runs all read `bids`. */
     input: z.string().optional(),
-    recompute: z.string().optional(),
+    recompute: PipelineRecomputeSchema.optional(),
     /** For a runner run, live or dry: the room under the runners' live cap (there is no `room`). */
     runner_room: ComputePipelineRunnerRoomSchema.optional(),
     /** True when the run was made and the Worker could not write its audit row: nothing is lost but the row. */
@@ -1736,7 +1736,7 @@ export type DerivativeSyncResponse = z.infer<typeof DerivativeSyncResponseSchema
 const releasePointerView = z
   .object({
     release: z.string(),
-    recompute: z.string().optional(),
+    recompute: PipelineRecomputeSchema.optional(),
     images: z
       .object({
         cuda: z.object({ digest: z.string() }).passthrough(),
@@ -1860,7 +1860,8 @@ export const ComputeReleasePromoteResponseSchema = ComputeReleaseChangeResponseS
   canary: ComputeCanaryVerdictSchema.optional(),
   recompute: z
     .object({
-      chosen: z.string(),
+      chosen: PipelineRecomputeSchema,
+      upper_bound: z.literal(true).optional(),
       counts: z.array(
         z
           .object({

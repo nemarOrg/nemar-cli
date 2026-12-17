@@ -12,6 +12,7 @@ import {
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   type ComputePolicy,
+  DEFAULT_PIPELINE_RECOMPUTE,
   PIPELINE_RELEASE_HASH_RE,
   type PipelineRecompute,
 } from "../../../shared/contract/compute.js";
@@ -35,9 +36,11 @@ const fallbackBrand: unique symbol = Symbol("pipeline release fallback");
 const verifiedReleaseBrand: unique symbol = Symbol("verified policy-bound pipeline release");
 export type VerifiedRelease = ReleaseFacts & { readonly [verifiedReleaseBrand]: true };
 
+type FallbackRelease = { kind: "fallback"; readonly [fallbackBrand]: true };
+type SelectedRelease = { kind: "release" } & ReleaseFacts;
 export type CurrentRelease =
-  | { kind: "fallback"; readonly [fallbackBrand]: true }
-  | ({ kind: "release"; recompute?: PipelineRecompute } & ReleaseFacts)
+  | FallbackRelease
+  | (SelectedRelease & { recompute: PipelineRecompute })
   | { kind: "refused"; word: "release_unavailable" };
 
 type CandidateRefusal =
@@ -47,7 +50,7 @@ type CandidateRefusal =
   | "release_unknown"
   | "release_flavor";
 type CandidateRelease =
-  | Extract<CurrentRelease, { kind: "release" }>
+  | SelectedRelease
   | { kind: "refused"; word: CandidateRefusal | "release_unavailable" };
 type DispatchRelease = CurrentRelease | CandidateRelease;
 
@@ -97,7 +100,7 @@ async function resolveCurrentRelease(
   const { digest, manifest_sha256 } = pointer.images.cuda;
   const read = await verifiedObject(env, digest, (hash) => hash === manifest_sha256);
   if (read.kind === "refused") return { kind: "refused", word: "release_unavailable" };
-  return { ...read, kind: "release", recompute: pointer.recompute ?? "new" };
+  return { ...read, kind: "release", recompute: pointer.recompute ?? DEFAULT_PIPELINE_RECOMPUTE };
 }
 
 export async function currentRelease(env: ReleaseEnv): Promise<CurrentRelease> {
@@ -164,6 +167,19 @@ export async function candidateTupleConflict(
   return null;
 }
 
+export function dispatchReleaseWithPolicy(
+  env: ReleaseEnv & Pick<Bindings, "COMPUTE_RUNTIME_IMAGE">,
+  digest?: undefined,
+  snapshot?: CurrentRelease,
+): Promise<{
+  release: CurrentRelease | { kind: "refused"; word: "release_revoked" };
+  policy: ComputePolicy;
+}>;
+export function dispatchReleaseWithPolicy(
+  env: ReleaseEnv & Pick<Bindings, "COMPUTE_RUNTIME_IMAGE">,
+  digest: string | undefined,
+  snapshot?: CurrentRelease,
+): Promise<{ release: DispatchRelease; policy: ComputePolicy }>;
 export async function dispatchReleaseWithPolicy(
   env: ReleaseEnv & Pick<Bindings, "COMPUTE_RUNTIME_IMAGE">,
   digest?: string,
@@ -319,7 +335,7 @@ function frozenCheckpoints(map: readonly RecipeCheckpoint[]): readonly RecipeChe
 
 export function effectiveRecipe(
   name: string,
-  current: Exclude<CurrentRelease, { kind: "refused" }>,
+  current: FallbackRelease | SelectedRelease,
 ): ComputeRecipe | null {
   if (current.kind === "fallback") return fallbackRecipe(name);
   return manifestRecipe(name, current.manifest.recipes[name]);
@@ -340,7 +356,7 @@ function manifestRecipe(name: string, entry: ReleaseManifest["recipes"][string] 
 
 export function dispatchImage(
   env: Pick<Bindings, "COMPUTE_RUNTIME_IMAGE">,
-  current: Exclude<CurrentRelease, { kind: "refused" }>,
+  current: FallbackRelease | SelectedRelease,
 ): RuntimeImage {
   if (current.kind === "fallback") return readRuntimeImage(env);
   const facts = imageFacts(current.object.image.ref);

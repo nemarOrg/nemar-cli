@@ -262,6 +262,11 @@ const VALID: Record<string, unknown> = {
     dry_run: true,
     diff: releaseDiff,
     objects: [releaseObject],
+    recompute: {
+      chosen: "new",
+      upper_bound: true,
+      counts: [{ recipe: "nemar-floor", input: "bids", new: 1, all: 2 }],
+    },
   },
   ComputeJobsListResponseSchema: { jobs: [job, job], next_after: 41 },
   ComputeUnmatchedResponseSchema: {
@@ -652,6 +657,30 @@ describe("compute-admin: every exported schema is open", () => {
       admin.ComputePipelineRunResponseSchema.safeParse({
         ...dryRun,
         would_dispatch: [{ ...dataset, memory_basis: "estimated" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  test("pipeline run responses validate the recompute scope", () => {
+    const run = { ok: true, dry_run: true, recipe: "nemar-floor", recompute: "some" };
+    expect(admin.ComputePipelineRunResponseSchema.safeParse(run).success).toBe(false);
+  });
+
+  test("promotion previews validate the chosen scope", () => {
+    const preview = VALID.ComputeReleasePromoteResponseSchema;
+    expect(
+      admin.ComputeReleasePromoteResponseSchema.safeParse({
+        ...preview,
+        recompute: { ...preview.recompute, chosen: "some" },
+      }).success,
+    ).toBe(false);
+  });
+
+  test("release pointer responses validate the scope", () => {
+    expect(
+      admin.ComputeReleaseChangeResponseSchema.safeParse({
+        dry_run: true,
+        pointer: { ...releasePointer, recompute: "some" },
       }).success,
     ).toBe(false);
   });
