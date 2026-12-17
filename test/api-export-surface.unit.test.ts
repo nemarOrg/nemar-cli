@@ -326,7 +326,10 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "renewComputeResults",
     "requestComputeAccess",
     "requeueComputeAccessReport",
+    "revokeComputeRelease",
     "runComputePipeline",
+    "runComputeReleaseCanary",
+    "setComputeReleaseCandidate",
     "showComputeRelease",
     "submitComputeJob",
     "takedownComputeDerivative",
@@ -509,6 +512,9 @@ const POST_SPLIT_ADDITIONS = [
   "listComputeReleases",
   "promoteComputeRelease",
   "changeComputeRelease",
+  "revokeComputeRelease",
+  "runComputeReleaseCanary",
+  "setComputeReleaseCandidate",
   "getComputeStatus", // epic #2005 phase A4: GET /admin/compute/status
   "cancelComputeJobAsAdmin", // epic #2005 phase A5: POST /admin/compute/jobs/:id/cancel
   "advanceComputeJobAsAdmin", // epic #2005 phase A5: POST /admin/compute/jobs/:id/advance

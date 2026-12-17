@@ -86,7 +86,7 @@ export const RELEASE_ERRORS = {
     409,
     "The canary has not passed. Use --accept to promote this release anyway.",
   ],
-  revoked_jobs_waiting: [
+  release_clear_waiting_jobs: [
     409,
     "Cancel the waiting jobs of revoked images before clearing the release.",
   ],
@@ -397,7 +397,7 @@ async function writeReleasePolicy(
   });
   if (result.ok) return { pointer, version: result.version, dry_run: false };
   if (result.code === "not_owner") throw new ReleaseRefusal("owner_only");
-  if (result.code === "revoked_jobs_waiting")
+  if (result.code === "release_clear_waiting_jobs")
     throw new ReleaseRefusal(result.code, { count: result.count });
   if (
     result.code === "policy_changed" ||
@@ -626,7 +626,7 @@ export async function clearRelease(env: ReleaseEnv, ownerId: number, input: Chan
   if (!release && !canary && !revoked) throw new ReleaseRefusal("no_release");
   if (!input.apply) {
     const count = await waitingRevokedJobs(env.DB, revoked ?? []);
-    if (count > 0) throw new ReleaseRefusal("revoked_jobs_waiting", { count });
+    if (count > 0) throw new ReleaseRefusal("release_clear_waiting_jobs", { count });
   }
   return writeReleasePolicy(
     env,

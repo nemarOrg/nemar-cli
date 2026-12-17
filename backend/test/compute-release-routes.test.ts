@@ -1000,7 +1000,7 @@ test("clear refuses waiting revoked jobs and removes every release key after can
   const waiting = insertJob(h.db, { state: "created", source: "pipeline", account_id: ids.owner });
   h.db.run("UPDATE compute_jobs SET image_digest = ? WHERE id = ?", [b, waiting]);
   const blocked = await call("/clear", { apply: true });
-  refuse(blocked, 409, "revoked_jobs_waiting");
+  refuse(blocked, 409, "release_clear_waiting_jobs");
   expect(blocked.body.count).toBe(1);
   expect((await call(`/${b}`)).body.waiting_revoked_jobs).toBe(1);
   expect(versions()).toBe(2);
@@ -1035,7 +1035,7 @@ test("clear refuses a revoked job that starts waiting immediately before the gua
     },
   );
   const result = await call("/clear", { apply: true }, "owner", undefined, db);
-  refuse(result, 409, "revoked_jobs_waiting");
+  refuse(result, 409, "release_clear_waiting_jobs");
   expect(result.body.count).toBe(1);
   expect(versions()).toBe(1);
   expect(policyAudits()).toEqual([]);

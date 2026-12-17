@@ -225,7 +225,7 @@ export type PutPolicyResult =
   | { ok: false; code: "not_owner" }
   | { ok: false; code: "release_pointer_changed" }
   | { ok: false; code: "release_revoked_while_current" }
-  | { ok: false; code: "revoked_jobs_waiting"; count: number }
+  | { ok: false; code: "release_clear_waiting_jobs"; count: number }
   | { ok: false; code: "policy_changed" }
   | { ok: false; code: "partner_reservations_open"; open: number; bound: number }
   | { ok: false; code: "invalid_note" }
@@ -350,7 +350,7 @@ export async function putPolicy(
     const latest = await db.prepare(POLICY_CURRENT_SQL).first<PolicyRow>();
     if ((latest?.version ?? null) !== currentVersion) return { ok: false, code: "policy_changed" };
     const count = results[2]?.results[0]?.n ?? 0;
-    if (count > 0) return { ok: false, code: "revoked_jobs_waiting", count };
+    if (count > 0) return { ok: false, code: "release_clear_waiting_jobs", count };
     return { ok: false, code: "not_owner" };
   }
   const version = results[0]?.meta?.last_row_id;

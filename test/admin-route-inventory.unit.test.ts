@@ -56,13 +56,16 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // ones are two handlers (the owner check, then the handler); an admin's are one.
   "GET /compute/policy": 2,
   "PUT /compute/policy": 2,
-  // Pipeline release writes have an owner check and handler. Reads use the router's admin gate.
+  // Release changes have an owner check and handler. Reads and canary dispatch use the admin gate.
   "POST /compute/releases": 2,
   "GET /compute/releases": 1,
   "GET /compute/releases/:digest": 1,
   "POST /compute/releases/promote": 2,
   "POST /compute/releases/rollback": 2,
   "POST /compute/releases/clear": 2,
+  "POST /compute/releases/:digest/candidate": 2,
+  "POST /compute/releases/:digest/canary": 1,
+  "POST /compute/releases/:digest/revoke": 2,
   "GET /compute/pools": 1,
   "GET /compute/pools/by-id/:accountId": 1,
   "POST /compute/pools/by-id/:accountId/grant": 1,
@@ -492,7 +495,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(320);
+    expect(adminRoutes.routes.length).toBe(325);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

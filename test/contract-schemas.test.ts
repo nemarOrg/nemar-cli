@@ -708,6 +708,12 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
       side: "strict",
       valid: () => ({ ...computeModule.DEFAULT_COMPUTE_POLICY }),
     },
+    // The candidate command accepts owner policy settings. Refuse misspelled keys
+    // before writing a policy version that determines which runs a canary dispatches.
+    PipelineCanarySettingsSchema: {
+      side: "strict",
+      valid: () => ({ datasets: ["nm099996"], recipes: ["nemar-floor"], input: "zarr" }),
+    },
     ComputeCeilingSchema: {
       side: "strict",
       valid: () => ({ maxNodes: 1, maxCoresPerNode: 1, maxGpusPerNode: 0, maxMinutes: 1 }),
@@ -1523,10 +1529,16 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
       `import { PipelineReleaseObjectSchema } from "./pipeline-release.js";`,
       true,
     ],
+    [
+      "the candidate command's canary settings",
+      "x.ts",
+      `import { PipelineCanarySettingsSchema } from "./compute.js";`,
+      true,
+    ],
   ];
 
   test("the import guard flags every shape of taking a strict compute schema, and only those", () => {
-    expect(STRICT_NAMES).toHaveLength(40);
+    expect(STRICT_NAMES).toHaveLength(41);
     expect(IMPORT_PROBES.length).toBeGreaterThan(55);
     for (const [label, file, text, offends] of IMPORT_PROBES) {
       const found = strictComputeTakes(CONTRACT_DIR, file, text, STRICT_NAMES);

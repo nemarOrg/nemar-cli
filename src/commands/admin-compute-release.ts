@@ -77,7 +77,7 @@ function printRefusalDetails(err: unknown): void {
   const body = err.rawBody as Record<string, unknown> | undefined;
   if (body?.code === "invalid_manifest" && typeof body.field === "string")
     console.error(`Field: ${plain(body.field)}`);
-  if (body?.code === "revoked_jobs_waiting" && typeof body.count === "number")
+  if (body?.code === "release_clear_waiting_jobs" && typeof body.count === "number")
     console.error(`Waiting jobs of revoked images: ${body.count}.`);
   if (typeof body?.waiting_revoked_jobs === "number" && body.waiting_revoked_jobs > 0)
     console.error(`Waiting jobs of this revoked image: ${body.waiting_revoked_jobs}.`);
