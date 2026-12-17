@@ -246,7 +246,7 @@ test("release promote previews a new recipe and its dispatch constraints", async
   });
 });
 
-test("release candidate forwards --accept for a newly offered recipe", async () => {
+test("release candidate previews the new recipe and requires --accept to bind it", async () => {
   const path = join(root, "test", "fixtures", "pipeline-release", "v0.1.12-import-cuda.print.txt");
   const created = await run(["release", ...admit, "--print", path, "--apply"]);
   expect(created.exitCode, created.stderr).toBe(0);
@@ -260,12 +260,16 @@ test("release candidate forwards --accept for a newly offered recipe", async () 
     "nemar-import",
     "--input",
     "zarr",
-    "--apply",
   ];
-  const refused = await run(args);
+  const preview = await run(args);
+  expect(preview.exitCode, preview.stderr).toBe(0);
+  expect(preview.stdout).toContain(
+    "Recipes added: nemar-import. --accept will be required with --apply.",
+  );
+  const refused = await run([...args, "--apply"]);
   expect(refused.exitCode).toBe(1);
   expect(refused.stderr).toContain("nemar-import: recipe_added (owner)");
-  const accepted = await run([...args, "--accept"]);
+  const accepted = await run([...args, "--apply", "--accept"]);
   expect(accepted.exitCode, accepted.stderr).toBe(0);
   expect(accepted.stdout).toContain(`Canary candidate ${digest}`);
 }, 15_000);

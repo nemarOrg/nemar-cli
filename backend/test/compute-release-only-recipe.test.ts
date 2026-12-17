@@ -339,11 +339,16 @@ test("candidate needs owner acceptance before an admin can dispatch its new reci
   const admitted = await admit(digest, imported);
   expect(admitted.status).toBe(200);
   const candidate = `releases/${digest}/candidate`;
+  const added = expect.arrayContaining([{ recipe: name, change: "recipe_added", class: "owner" }]);
+  expect(await call(candidate, {})).toMatchObject({
+    status: 200,
+    body: { dry_run: true, changes: added },
+  });
   expect(await call(candidate, { apply: true })).toMatchObject({
     status: 409,
     body: {
       code: "owner_changes_need_accept",
-      changes: expect.arrayContaining([{ recipe: name, change: "recipe_added", class: "owner" }]),
+      changes: added,
     },
   });
   expect(await row("SELECT count(*) AS versions FROM compute_policy")).toEqual({ versions: 1 });
@@ -359,7 +364,12 @@ test("candidate needs owner acceptance before an admin can dispatch its new reci
     body: {
       candidate: { digest, manifest_sha256: admitted.body.object.manifest_sha256 },
       version: 2,
+      dry_run: false,
+      changes: added,
     },
+  });
+  expect(await row("SELECT note FROM compute_policy WHERE version = 2")).toEqual({
+    note: "candidate 0.1.12 bound; recipes added: nemar-import",
   });
   expect(await call(`releases/${digest}/canary`, { apply: true }, "admin")).toMatchObject({
     status: 200,

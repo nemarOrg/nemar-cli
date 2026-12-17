@@ -431,11 +431,10 @@ export async function setCandidate(
   const { classification: changes, refusals } = releaseDiffView(baseline, manifest);
   if (changes.some((entry) => entry.class === "release"))
     throw new ReleaseRefusal("release_incompatible", { changes, refusals });
-  if (
-    input.apply &&
-    input.accept !== true &&
-    changes.some(({ change }) => change === "recipe_added")
-  )
+  const added = changes
+    .filter(({ change }) => change === "recipe_added")
+    .map(({ recipe }) => recipe);
+  if (input.apply && input.accept !== true && added.length)
     throw new ReleaseRefusal(
       "owner_changes_need_accept",
       { changes },
@@ -448,9 +447,15 @@ export async function setCandidate(
   };
   const conflict = await candidateTupleConflict(env, policy, manifest);
   if (conflict) throw new ReleaseRefusal(conflict);
+  const note =
+    input.note ??
+    (added.length
+      ? `candidate ${object.release} bound; recipes added: ${added.join(", ")}`
+      : undefined);
   return {
-    ...(await writeReleasePolicy(env, ownerId, current, policy, input, "candidate")),
+    ...(await writeReleasePolicy(env, ownerId, current, policy, { ...input, note }, "candidate")),
     candidate,
+    changes,
   };
 }
 

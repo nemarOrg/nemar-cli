@@ -291,6 +291,17 @@ verb("candidate", "Bind the candidate image for canary dispatch", "Owner only.",
           }),
         (result) => {
           console.log(terminal(`Canary candidate ${result.candidate.digest}`));
+          if (result.dry_run) {
+            const added = result.changes
+              ?.filter(({ change }) => change === "recipe_added")
+              .map(({ recipe }) => recipe);
+            if (added?.length)
+              console.log(
+                terminal(
+                  `Recipes added: ${added.join(", ")}. --accept will be required with --apply.`,
+                ),
+              );
+          }
           if (result.version !== undefined)
             console.log(`Compute policy version ${result.version} set.`);
         },

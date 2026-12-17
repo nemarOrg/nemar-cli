@@ -1750,13 +1750,14 @@ const releaseObjectView = z
     sif_digest: z.string().optional(),
   })
   .passthrough();
+const releaseChanges = z.array(
+  z.object({ recipe: z.string(), change: z.string(), class: z.string() }).passthrough(),
+);
 const releaseDiffView = z
   .object({
     changes: z.array(z.object({ recipe: z.string(), fields: z.array(z.string()) }).passthrough()),
     refusals: z.array(z.string()),
-    classification: z
-      .array(z.object({ recipe: z.string(), change: z.string(), class: z.string() }).passthrough())
-      .optional(),
+    classification: releaseChanges.optional(),
   })
   .passthrough();
 const releasePair = z.object({ dataset_id: z.string(), recipe: z.string() });
@@ -1855,4 +1856,5 @@ export const ComputeReleasePromoteResponseSchema = ComputeReleaseChangeResponseS
 });
 export const ComputeReleaseCandidateResponseSchema = ComputeReleaseChangeResponseSchema.extend({
   candidate: z.object({ digest: z.string(), manifest_sha256: z.string() }).passthrough(),
+  changes: releaseChanges.optional(),
 });
