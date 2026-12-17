@@ -590,7 +590,6 @@ async function declaredOrder(
     console.warn(`[compute-pipeline-grid] release_recipe_mismatch stamp=${run.stamp_id}`);
     throw new PipelineGridRefusal("release_recipe_mismatch");
   }
-  if (resolved.kind === "refused") throw new PipelineGridRefusal("release_unavailable");
   if (run.declared !== null) {
     try {
       const list = JSON.parse(run.declared);
@@ -599,6 +598,7 @@ async function declaredOrder(
       /* fall through to the run's release */
     }
   }
+  if (resolved.kind === "refused") throw new PipelineGridRefusal("release_unavailable");
   return resolved.kind === "map"
     ? declaredCheckpoints({ checkpoints: resolved.map })
     : [...STANDARD_CHECKPOINTS];

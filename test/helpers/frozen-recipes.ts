@@ -2,11 +2,22 @@ import {
   currentRelease,
   effectiveRecipe,
 } from "../../backend/src/services/pipeline-release-resolve";
+import { freshDb, realD1 } from "../../backend/test/helpers/d1";
 import { RECIPE_TRAITS, checkpointMapAt } from "../../shared/compute-recipes";
-import { DEFAULT_COMPUTE_POLICY } from "../../shared/contract/compute";
 
-const fallback = await currentRelease({ policy: DEFAULT_COMPUTE_POLICY });
-if (fallback.kind !== "fallback") throw new Error("The default policy must select the fallback");
+async function readFallback() {
+  const db = freshDb();
+  try {
+    const release = await currentRelease({ DB: realD1(db) });
+    if (release.kind !== "fallback")
+      throw new Error("An empty policy table must select the fallback");
+    return release;
+  } finally {
+    db.close();
+  }
+}
+
+const fallback = await readFallback();
 
 export const frozenRecipe = (name: string) => effectiveRecipe(name, fallback);
 

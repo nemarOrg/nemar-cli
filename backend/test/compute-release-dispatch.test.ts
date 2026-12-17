@@ -2,7 +2,10 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import { RECIPE_TRAITS } from "../../shared/compute-recipes";
-import { ComputePipelineCoverageResponseSchema } from "../../shared/contract/compute-admin";
+import {
+  ComputePipelineCoverageResponseSchema,
+  ComputePipelineRunDetailResponseSchema,
+} from "../../shared/contract/compute-admin";
 import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/compute-launch";
 import { PROGRESS_FORMAT, type Progress } from "../../shared/contract/compute-progress";
 import { inputDigestV2 } from "../../shared/contract/derivatives";
@@ -1183,6 +1186,31 @@ test("coverage marks an omitted recipe as not offered and reports the offered re
     },
     { recipe: "nemar-ica", offered: false },
   ]);
+});
+
+test("run detail uses the stamp's declared order when its bound release is unavailable", async () => {
+  const release = await admit(D2);
+  await pointer("promote", D2);
+  const { stampId } = await run(await dataset());
+  const declared = offered(release)
+    .checkpoints.map(({ checkpoint }) => checkpoint)
+    .reverse();
+  await sql(
+    "UPDATE compute_pipeline_stamps SET declared = ?1 WHERE id = ?2",
+    JSON.stringify(declared),
+    stampId,
+  );
+  await fx.harness.records.delete(releaseObjectKey(D2));
+
+  const result = await get(`pipeline/runs/${stampId}`);
+  expect(result.status).toBe(200);
+  const detail = ComputePipelineRunDetailResponseSchema.parse(result.body);
+  expect(detail.checkpoints.map(({ checkpoint }) => checkpoint)).toEqual(declared);
+
+  await sql("UPDATE compute_pipeline_stamps SET declared = '[0]' WHERE id = ?1", stampId);
+  const withoutOrder = await get(`pipeline/runs/${stampId}`);
+  expect(withoutOrder.status).toBe(503);
+  expect(withoutOrder.body).toMatchObject({ code: "release_unavailable" });
 });
 
 test("run detail logs a permanent release_recipe_mismatch for an unoffered version", async () => {

@@ -152,6 +152,7 @@ import { isNonProductionEnv } from "./environment.js";
 import {
   type CurrentRelease,
   currentRelease,
+  currentReleaseWithPolicy,
   dispatchImage,
   effectiveRecipe,
 } from "./pipeline-release-resolve.js";
@@ -2169,8 +2170,7 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
     return { ok: false, code: "invalid_spec" };
   }
   const db = env.DB;
-  const policy = (await getPolicy(db)).policy;
-  const current = await currentRelease({ COMPUTE_RECORDS: env.COMPUTE_RECORDS, policy });
+  const { policy, release: current } = await currentReleaseWithPolicy(env);
   const recipe = current.kind === "refused" ? null : effectiveRecipe(input.recipe, current);
   // A runner job is never priced (`estimateSuMilli` is not called for it).
   const perJob = executor === "runner" || recipe === null ? 0 : recipeEstimateMilli(recipe);
@@ -2574,15 +2574,13 @@ export async function dispatchEligible(
   if (placeholder !== null) return stop(placeholder);
   if (!computeEnabled(env)) return stop("compute_disabled");
   if (!tapisSubmitConfigured(env)) return stop("tapis_unconfigured");
-  const policy =
-    release === undefined || input.room === undefined
-      ? (await getPolicy(env.DB)).policy
-      : undefined;
-  const current =
-    release ??
-    (await currentRelease(
-      policy === undefined ? env : { COMPUTE_RECORDS: env.COMPUTE_RECORDS, policy },
-    ));
+  const { release: current, policy } =
+    release === undefined
+      ? await currentReleaseWithPolicy(env)
+      : {
+          release,
+          policy: input.room === undefined ? (await getPolicy(env.DB)).policy : undefined,
+        };
   if (current.kind === "refused") return stop(current.word);
   const recipe = effectiveRecipe(input.recipe, current);
   if (recipe === null) return stop("recipe_not_in_release");

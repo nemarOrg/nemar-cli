@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   type ComputeRecipe,
   type DeclarableCheckpoint,
+  RECIPE_TRAITS,
   type RecipeCheckpoint,
   type RecipeRelease,
   checkpointMapAt,
@@ -13,9 +14,10 @@ import {
   PIPELINE_RELEASE_HASH_RE,
   type PipelineReleasePointer,
 } from "../../../shared/contract/compute.js";
-import type {
-  PipelineReleaseObject,
-  ReleaseManifest,
+import {
+  MANIFEST_V0,
+  type PipelineReleaseObject,
+  type ReleaseManifest,
 } from "../../../shared/contract/pipeline-release.js";
 import type { Bindings } from "../types/bindings.js";
 import { getPolicy } from "./compute-policy.js";
@@ -67,15 +69,28 @@ async function verifiedObject(
   return { kind: "verified", object: read.object, manifest: read.manifest };
 }
 
-export async function currentRelease(
-  env: Pick<ReleaseEnv, "COMPUTE_RECORDS"> & ({ DB: D1Database } | { policy: ComputePolicy }),
+async function resolveCurrentRelease(
+  env: Pick<ReleaseEnv, "COMPUTE_RECORDS">,
+  policy: ComputePolicy,
 ): Promise<CurrentRelease> {
-  const pointer = pointerOf("policy" in env ? env.policy : (await getPolicy(env.DB)).policy);
+  const pointer = pointerOf(policy);
   if (!pointer) return { kind: "fallback", [fallbackBrand]: true };
   const { digest, manifest_sha256 } = pointer.images.cuda;
   const read = await verifiedObject(env, digest, (hash) => hash === manifest_sha256);
   if (read.kind === "refused") return { kind: "refused", word: "release_unavailable" };
   return { ...read, kind: "release", pointer };
+}
+
+export async function currentRelease(env: ReleaseEnv): Promise<CurrentRelease> {
+  return (await currentReleaseWithPolicy(env)).release;
+}
+
+/** Read the release and dispatch limits from the same stored policy version. */
+export async function currentReleaseWithPolicy(
+  env: ReleaseEnv,
+): Promise<{ release: CurrentRelease; policy: ComputePolicy }> {
+  const { policy } = await getPolicy(env.DB);
+  return { release: await resolveCurrentRelease(env, policy), policy };
 }
 
 const FLOOR_PREPROCESS_STEPS = Object.freeze([
@@ -171,6 +186,19 @@ function fallbackRecipe(name: unknown): ComputeRecipe | null {
   if (!hasFrozenRecipe(name)) return null;
   const traits = findRecipe(name);
   return traits === null ? null : Object.freeze({ ...traits, ...FROZEN_RECIPE_RELEASES[name] });
+}
+
+/** The manifest-shaped comparison baseline before the first promotion. */
+export function fallbackManifest(): ReleaseManifest {
+  const recipes = Object.fromEntries(
+    RECIPE_TRAITS.map(({ name }) => {
+      const recipe = fallbackRecipe(name);
+      if (!recipe) throw new Error(`No frozen release for ${name}`);
+      const { version, engine, inputs, checkpoints } = recipe;
+      return [name, { version, engine, inputs, checkpoints }];
+    }),
+  );
+  return { format: MANIFEST_V0, flavor: "cpu", recipes };
 }
 
 function recipeCheckpointMap(name: string, version: string): readonly RecipeCheckpoint[] | null {
