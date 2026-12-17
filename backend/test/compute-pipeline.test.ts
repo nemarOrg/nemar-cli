@@ -27,6 +27,7 @@ import { JOB_BY_ID_SQL, JOB_BY_KEY_SQL, createJob } from "../src/services/comput
 import { advanceComputeJob } from "../src/services/compute-lifecycle";
 import {
   CLAIM_STAMP_SQL,
+  JOB_END_SQL,
   PIPELINES_ACCOUNT_USERNAME,
   PIPELINE_MANIFEST_MAX_ENTRIES,
   STAMP_NO_JOB_MINUTES,
@@ -956,11 +957,7 @@ describe("the stamp follows its job to the end", () => {
       get(target, prop) {
         if (prop === "prepare") {
           return (sql: string) => {
-            if (
-              sql.startsWith(
-                "SELECT id, state, failure_code, failure_detail, entry_exit_code FROM compute_jobs",
-              )
-            ) {
+            if (sql === JOB_END_SQL) {
               throw new Error("injected: database fault");
             }
             return target.prepare(sql);

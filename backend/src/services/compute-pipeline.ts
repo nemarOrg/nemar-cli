@@ -1501,7 +1501,7 @@ interface JobEnd {
 const TOUCH_STAMP_SQL = `UPDATE compute_pipeline_stamps SET updated_at = datetime('now')
  WHERE id = ?1 AND state = 'dispatched'`;
 
-const JOB_END_SQL =
+export const JOB_END_SQL =
   "SELECT id, state, failure_code, failure_detail, entry_exit_code, image_digest FROM compute_jobs WHERE id = ?1";
 
 /**
