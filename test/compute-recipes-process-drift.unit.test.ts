@@ -694,8 +694,21 @@ describe("Zarr source deltas match nemar-process", () => {
   const required = process.env.NEMAR_REQUIRE_PROCESS_RECIPES === "1";
   const path = dir ? join(dir, ZARR_INPUT) : null;
 
-  // A serving index ahead of its tag by NEMAR's own metadata is staged, as the tag's.
-  // The v0.1.14 runtime adds these paths to the deltas the Worker can attest to the recipe.
+  test("an empty Zarr path tuple compares as an empty list", () => {
+    expect(pathLiterals("", true)).toEqual(pathLiterals(""));
+    expect(pathLiterals("\n  # No neutral paths\n", true)).toEqual([]);
+    expect(pathLiterals(undefined, true)).toBeNull();
+  });
+
+  test("Zarr path literals preserve quoted hashes and ignore Python comments", () => {
+    expect(pathLiterals(`"root#one/", # "ignored/"\n'root#two/',`, true)).toEqual([
+      "root#one/",
+      "root#two/",
+    ]);
+  });
+
+  // These allow-lists identify changes that leave the Zarr input's signal and events intact,
+  // so the Worker and recipe can use a serving index built after the dataset tag.
   test.skipIf(!required && (path === null || !existsSync(path)))(
     "the Worker and recipe admit the same signal-neutral Zarr delta roots and root files",
     () => {
@@ -715,7 +728,7 @@ describe("Zarr source deltas match nemar-process", () => {
           `^export const ZARR_SOURCE_${name}\\s*=\\s*\\[([^\\]]*)\\]\\s+as const;`,
           "m",
         );
-        const pythonPaths = pathLiterals(pythonLiteral.exec(source)?.[1]?.replace(/#[^\n]*/g, ""));
+        const pythonPaths = pathLiterals(pythonLiteral.exec(source)?.[1], true);
         expect(pythonPaths, `zarr_input.${name} is declared`).not.toBeNull();
         expect(pathLiterals(tsLiteral.exec(worker)?.[1]), `ZARR_SOURCE_${name}`).toEqual(
           pythonPaths,
@@ -726,9 +739,11 @@ describe("Zarr source deltas match nemar-process", () => {
 });
 
 /** Read a comma-separated list of quoted paths. Fail if an entry is an expression. */
-function pathLiterals(body: string | undefined): string[] | null {
+function pathLiterals(body: string | undefined, python = false): string[] | null {
   if (body === undefined) return null;
-  const entries = body.trim().replace(/,$/, "").split(",");
+  const contents = python ? body.replace(/("[^"\n]*"|'[^'\n]*')|#[^\n]*/g, "$1") : body;
+  if (contents.trim() === "") return [];
+  const entries = contents.trim().replace(/,$/, "").split(",");
   return entries
     .map((entry) => {
       const quoted = /^(?:"([^"\n]+)"|'([^'\n]+)')$/.exec(entry.trim());

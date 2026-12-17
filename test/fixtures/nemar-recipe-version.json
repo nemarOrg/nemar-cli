@@ -1,5 +1,5 @@
 {
-  "provenance": "The owner posted this CPU image's nemar-recipe version output verbatim at https://github.com/nemarOrg/nemar-cli/issues/3203#issuecomment-7789908114. The nemar-process v0.1.14 CPU image was built and signed by workflow run 49890449988 from image-nemar-python-v0.1.14. image is the digest-only reference from the comment, source_commit is the workflow checkout, and version is the printed object, unedited.",
+  "provenance": "The owner posted the nemar-recipe version output from the v0.1.14 SIF verbatim at https://github.com/nemarOrg/nemar-cli/issues/3203#issuecomment-7789908114. The SIF was built from the nemar-process v0.1.14 CPU image, which workflow run 49890449988 built and signed from image-nemar-python-v0.1.14. image is the digest-only reference from the comment, source_commit is the workflow checkout, and version is the printed object, unedited.",
   "image": "ghcr.io/nemarorg/nemar-python@sha256:a83873071da18cc494a35f95808ebe9b242726a2a311779b74c719d42f843f93",
   "source_commit": "dd639cd5a82bdb21819ea4df07677ca7e39ec399",
   "version": {
