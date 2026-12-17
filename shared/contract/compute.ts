@@ -1246,7 +1246,11 @@ export const ComputePolicySchema = z
   })
   .strict();
 
-/** Reads the provider and publication settings written by 0.10.79's P10 and P8. */
+/**
+ * Reads provider and publication settings written by 0.10.79 and later Workers.
+ * A 0.10.78 policy write drops `pipelines.providers` and unknown members of `pipelines.release`
+ * written by a later Worker. Re-apply those settings after rolling forward.
+ */
 export const ComputePolicyReadSchema = ComputePolicySchema.extend({
   pipelines: ComputePolicySchema.shape.pipelines
     .extend({

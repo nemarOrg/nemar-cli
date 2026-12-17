@@ -193,7 +193,6 @@ import {
 import { readDoc, readRecordedSpec } from "./compute-verify.js";
 import { isValidDatasetId } from "./datasetId.js";
 import {
-  type VerifiedRelease,
   boundObject,
   legacyCheckpointMaps,
   resolveRunCheckpointMap,
@@ -793,19 +792,17 @@ export async function keyStamp(
   if (stamp.input_digest === null) return unkeyable("no_input_digest");
   const releaseEnv = { DB: db, COMPUTE_RECORDS: stores.records };
   try {
-    const binding =
-      stamp.image_digest === null ? undefined : await boundObject(releaseEnv, stamp.image_digest);
-    if (binding?.kind === "refused") return { kind: "later" };
-    const recipe = await runRecipe(
-      releaseEnv,
-      {
-        recipe: stamp.recipe,
-        version: stamp.recipe_version,
-        imageDigest: stamp.image_digest,
-      },
-      binding,
-    );
-    if (recipe === null) return unkeyable("recipe_unknown");
+    const lookup = await runRecipe(releaseEnv, {
+      recipe: stamp.recipe,
+      version: stamp.recipe_version,
+      imageDigest: stamp.image_digest,
+    });
+    if (lookup.kind === "later") return { kind: "later" };
+    if (lookup.kind === "unknown") {
+      // Leave the stamp eligible for keying if the bound object can be restored.
+      return lookup.word === undefined ? unkeyable("recipe_unknown") : { kind: "later" };
+    }
+    const { recipe } = lookup;
     // 0. Where the job's product is: a stamp signed direct reads its declaration once (card D2 decision 22).
     const product =
       stamp.product_signed_until === null ? null : await readJobProduct(stores.env, stamp.job_id);
@@ -1980,19 +1977,6 @@ async function dropLateObject(
   }
 }
 
-type DescriptionProvenance = { release: VerifiedRelease | null } | { priorDescription: string };
-
-async function releaseForDescription(
-  stores: Stores,
-  db: D1Database,
-  digest: string,
-): Promise<VerifiedRelease | null> {
-  const binding = await boundObject({ DB: db, COMPUTE_RECORDS: stores.records }, digest);
-  // A bucket read fault defers storage. Invalid stored objects were logged by the resolver.
-  if (binding.kind === "refused" && binding.retryable) throw new Error(binding.word);
-  return binding.kind === "bound" ? binding : null;
-}
-
 /**
  * `derivative.json`: what the derivative is, so it never stands without saying what it was made from. It names
  * where its files are (`location`: the public prefix of a row stored direct, else its row location), the source
@@ -2004,21 +1988,23 @@ async function describe(
   db: D1Database,
   row: DerivativeRow,
   files: ProductFile[],
-  provenance: DescriptionProvenance,
+  priorDescription: string | null,
   product: JobProduct | null = null,
-): Promise<string | null> {
-  const verified = "release" in provenance ? provenance.release : null;
-  const recipe = await runRecipe(
-    { DB: db, COMPUTE_RECORDS: stores.records },
+): Promise<string | null | "later"> {
+  const releaseEnv = { DB: db, COMPUTE_RECORDS: stores.records };
+  const binding = await boundObject(releaseEnv, row.image_digest);
+  const lookup = await runRecipe(
+    releaseEnv,
     {
       recipe: row.recipe,
       version: row.recipe_version,
       imageDigest: row.image_digest,
     },
-    verified ? { ...verified, kind: "bound" } : undefined,
+    binding,
   );
-  if (recipe === null) return null;
-  const wanted = recipeRequiredOutputs(recipe);
+  if (lookup.kind === "later") return "later";
+  if (lookup.kind === "unknown") return null;
+  const wanted = recipeRequiredOutputs(lookup.recipe);
   const recordDoc = await readJson(
     stores,
     outputRef(row.job_id, product, wanted.record),
@@ -2080,11 +2066,11 @@ async function describe(
   const location = row.location === null ? derivativePublicPrefixOf(row) : (row.location as string);
   // Relocation carries the provenance recorded when the derivative was stored.
   const release =
-    "priorDescription" in provenance
-      ? readDerivativeRelease(
-          asObject(JSON.parse(provenance.priorDescription).GeneratedBy)?.release,
-        )
-      : provenance.release?.object;
+    priorDescription === null
+      ? binding.kind === "bound"
+        ? binding.object
+        : null
+      : readDerivativeRelease(asObject(JSON.parse(priorDescription).GeneratedBy)?.release);
   const description: Record<string, unknown> = {
     format: DERIVATIVE_DESCRIPTION_FORMAT,
     key_text: derivativeKeyText(fields),
@@ -2199,8 +2185,11 @@ async function copyRow(
     counts.copied++;
   }
   if (copied < files.length) return;
-  const release = await releaseForDescription(stores, db, row.image_digest);
-  const text = await describe(stores, db, row, files, { release });
+  const text = await describe(stores, db, row, files, null);
+  if (text === "later") {
+    counts.later++;
+    return;
+  }
   if (text === null) return failRow(stores, db, row, "source_missing", budgets, counts);
   const description = derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, isPrivate);
   await bucketOf(stores, description).put(description.key, text, {
@@ -2392,8 +2381,11 @@ async function storeDirectRow(
   if (copied < files.length) return;
 
   // Publish: the full description beside the runner file, the public one in the folder, then the row.
-  const release = await releaseForDescription(stores, db, row.image_digest);
-  const text = await describe(stores, db, row, files, { release }, product);
+  const text = await describe(stores, db, row, files, null, product);
+  if (text === "later") {
+    counts.later++;
+    return;
+  }
   if (text === null) return failDirectRow(db, row, "source_missing", counts);
   await stores.records.put(derivativeRecordsRef(row, DERIVATIVE_DESCRIPTION_FILE).key, text, {
     httpMetadata: { contentType: "application/json" },
@@ -4009,7 +4001,8 @@ async function copyRelocated(
     source: `${RECIPE_PRODUCT_OUTPUT_PREFIX}${f.path}`,
     ...f,
   }));
-  const text = await describe(stores, db, folderRow, productFiles, { priorDescription }, product);
+  const text = await describe(stores, db, folderRow, productFiles, priorDescription, product);
+  if (text === "later") return refuseRelocate("relocate_unavailable");
   if (text === null) return mismatch("record_unreadable");
   await stores.records.put(derivativeRecordsRef(folderRow, DERIVATIVE_DESCRIPTION_FILE).key, text, {
     httpMetadata: { contentType: "application/json" },

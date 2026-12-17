@@ -8,9 +8,11 @@ import { LAUNCHER_EXIT_FIRST, LAUNCHER_FAILURE_CODES } from "../shared/compute-s
 import vectors from "../shared/contract/pipeline-manifest-vectors.v1.json";
 import schema from "../shared/contract/pipeline-manifest.v1.schema.json";
 import {
+  MANIFEST_V1,
   classifyReleaseDiff,
   detectManifestFormat,
   parseManifest,
+  parseManifestV1,
   parsePortableManifestV1,
 } from "../shared/contract/pipeline-release";
 import diffVectors from "../shared/contract/pipeline-release-diff-vectors.json";
@@ -70,6 +72,7 @@ test.each(vectors.valid)("$name passes schema validation and the parser", ({ tex
   expect(validate(raw), JSON.stringify(validate.errors)).toBe(true);
   expect(conformanceProblem(text, raw as Shape)).toBeNull();
   expect(parsePortableManifestV1(text).ok).toBe(true);
+  if (raw.provider === "nemar") expect(parseManifestV1(text).ok).toBe(true);
 });
 
 const semanticReasons = new Set([
@@ -90,7 +93,9 @@ test.each(vectors.invalid)("$name fails conformance and the parser", ({ text, re
 });
 
 function parsed(text: string) {
-  const result = parseManifest(detectManifestFormat(text), text);
+  const format = detectManifestFormat(text);
+  const result =
+    format === MANIFEST_V1 ? parsePortableManifestV1(text) : parseManifest(format, text);
   if (!result.ok) throw new Error(JSON.stringify(result));
   return result.manifest;
 }
@@ -98,17 +103,30 @@ function parsed(text: string) {
 test.each(diffVectors)("$name classifies the release diff in order", (vector) => {
   // Both current compiled recipes offer both inputs. Narrow the traits for the refusal vector.
   const overrides: Record<string, string[]> | undefined = vector.current.compiled_inputs;
-  const registry =
-    overrides &&
-    RECIPE_TRAITS.map((recipe) => {
-      const offered = overrides[recipe.name];
-      return offered
-        ? { ...recipe, inputs: recipe.inputs.filter((kind) => offered.includes(kind)) }
-        : recipe;
-    });
-  // Reuse the published inputs. Worker support for release-only recipes has its own verdict.
-  const expected = workerDiffExpected.find(({ name }) => name === vector.name)?.expected;
+  const registry = RECIPE_TRAITS.map((recipe) => {
+    const offered = overrides?.[recipe.name];
+    return offered
+      ? { ...recipe, inputs: recipe.inputs.filter((kind) => offered.includes(kind)) }
+      : recipe;
+  });
   expect(
-    classifyReleaseDiff(parsed(vector.current.text), parsed(vector.candidate), registry),
-  ).toEqual(expected ?? vector.expected);
+    classifyReleaseDiff(parsed(vector.current.text), parsed(vector.candidate), {
+      registry,
+      firstParty: false,
+    }),
+  ).toEqual(vector.expected);
 });
+
+test.each(workerDiffExpected)(
+  "$name also has a first-party Worker verdict",
+  ({ name, expected }) => {
+    const vector = diffVectors.find((entry) => entry.name === name);
+    if (!vector) throw new Error(`Missing published inputs for ${name}`);
+    expect(
+      classifyReleaseDiff(parsed(vector.current.text), parsed(vector.candidate), {
+        registry: RECIPE_TRAITS,
+        firstParty: true,
+      }),
+    ).toEqual(expected);
+  },
+);

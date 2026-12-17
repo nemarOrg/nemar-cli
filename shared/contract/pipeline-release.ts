@@ -7,7 +7,6 @@ import {
   type RecipeTraits,
   STANDARD_CHECKPOINTS,
   recipeLabel,
-  recipeTraits,
 } from "../compute-recipes.js";
 import { LAUNCHER_EXIT_FIRST, LAUNCHER_EXIT_OK, LAUNCHER_FAILURE_CODES } from "../compute-state.js";
 import { LAUNCH_SPEC_VERSION } from "./compute-launch.js";
@@ -168,10 +167,18 @@ function namesMatch(record: Record<string, unknown>, names: readonly string[]): 
 }
 
 /** The first-party namespace and the product labels it reserves for admitted recipes. */
-export function recipeNameProblem(name: string, others: readonly string[]): boolean {
-  if (!COMPUTE_RECIPE_NAME_RE.test(name) || !recipeTraits(name)) return true;
+export function recipeNameProblem(
+  name: string,
+  others: readonly string[],
+  registry: readonly Pick<RecipeTraits, "name">[] = RECIPE_TRAITS,
+): boolean {
+  if (!COMPUTE_RECIPE_NAME_RE.test(name) || !name.startsWith("nemar-") || name === "nemar-")
+    return true;
   const label = recipeLabel({ name });
-  return others.some((other) => other !== name && recipeLabel({ name: other }) === label);
+  return (
+    registry.some((entry) => entry.name !== name && recipeLabel(entry) === label) ||
+    others.some((other) => other !== name && recipeLabel({ name: other }) === label)
+  );
 }
 
 /** Read the image's own print without changing the bytes that were hashed. */
@@ -228,14 +235,14 @@ const invalidV1 = (reason: string) => ({ ok: false as const, reason });
 const launcherExits = new Set(LAUNCHER_FAILURE_CODES.map((_, i) => LAUNCHER_EXIT_FIRST + i));
 
 function readManifestV1(text: string, firstParty: boolean) {
-  const raw = readManifestJson(text);
-  if (!jsonObject(raw) || !manifestLine.safeParse(text).success) return invalidV1("manifest");
+  const raw = jsonObject(readManifestJson(text));
+  if (!raw || !manifestLine.safeParse(text).success) return invalidV1("manifest");
   const parsed = manifestV1.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     if (issue?.code === "unrecognized_keys") return invalidV1("unexpected_key");
     const path = issue?.path;
-    if (firstParty && path?.[0] === "pipelines" && path.at(-1) === "id")
+    if (firstParty && raw.provider === "nemar" && path?.[0] === "pipelines" && path.at(-1) === "id")
       return invalidV1("recipes");
     if (path?.includes("terminal_exits")) {
       if (path.at(-1) === String(LAUNCHER_EXIT_OK)) return invalidV1("exit_zero");
@@ -244,6 +251,7 @@ function readManifestV1(text: string, firstParty: boolean) {
     return invalidV1(path?.filter((key) => typeof key === "string").at(-1) ?? "manifest");
   }
   const { pipelines, ...header } = parsed.data;
+  if (firstParty && header.provider !== "nemar") return invalidV1("provider_not_first_party");
   const names = pipelines.map(({ id }) => id);
   if (firstParty && names.some((name) => recipeNameProblem(name, names)))
     return invalidV1("recipes");
@@ -349,7 +357,10 @@ const providerFields = [
 export function classifyReleaseDiff(
   current: ReleaseManifest,
   candidate: ReleaseManifest,
-  registry: readonly Pick<RecipeTraits, "name" | "inputs">[] = RECIPE_TRAITS,
+  {
+    registry,
+    firstParty,
+  }: { registry: readonly Pick<RecipeTraits, "name" | "inputs">[]; firstParty: boolean },
 ): ReleaseDiffEntry[] {
   const changes: ReleaseDiffEntry[] = [];
   if (candidate.format === MANIFEST_V1) {
@@ -361,7 +372,8 @@ export function classifyReleaseDiff(
   }
   const before = current.recipes;
   const after = candidate.recipes;
-  for (const recipe of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+  const names = Object.keys(after);
+  for (const recipe of [...new Set([...Object.keys(before), ...names])].sort()) {
     const add = (change: string, kind: ReleaseDiffEntry["class"]) =>
       changes.push({ recipe, change, class: kind });
     const prior = Object.hasOwn(before, recipe) ? before[recipe] : undefined;
@@ -371,15 +383,15 @@ export function classifyReleaseDiff(
       continue;
     }
     const compiled = registry.find((entry) => entry.name === recipe);
-    const traits = compiled ?? recipeTraits(recipe);
-    if (recipeNameProblem(recipe, Object.keys(after)) || !traits) {
+    if (firstParty ? recipeNameProblem(recipe, names, registry) : !compiled) {
       add("unknown_recipe", "release");
       continue;
     }
     if (!prior) add(compiled ? "pipeline_added" : "recipe_added", "owner");
+    const offered = compiled?.inputs ?? RECIPE_INPUTS;
     for (const input of RECIPE_INPUTS) {
       if (next.inputs.includes(input)) {
-        if (!traits.inputs.includes(input)) add(`input_not_offered:${input}`, "release");
+        if (!offered.includes(input)) add(`input_not_offered:${input}`, "release");
         else if (prior && !prior.inputs.includes(input)) add(`input_added:${input}`, "owner");
       } else if (prior?.inputs.includes(input)) add(`input_removed:${input}`, "owner");
     }
@@ -406,7 +418,10 @@ export function classifyReleaseDiff(
 
 // Keep the original display fields for CLIs that predate the classification.
 export function releaseDiffView(current: ReleaseManifest, candidate: ReleaseManifest) {
-  const classification = classifyReleaseDiff(current, candidate);
+  const classification = classifyReleaseDiff(current, candidate, {
+    registry: RECIPE_TRAITS,
+    firstParty: true,
+  });
   const { changes, refusals } = releaseDiff(current, candidate);
   return {
     changes,

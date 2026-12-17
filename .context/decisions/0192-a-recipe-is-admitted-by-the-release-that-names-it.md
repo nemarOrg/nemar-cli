@@ -19,20 +19,25 @@ Four D1 tables, the derivative folder grammar and the launch specification accep
 1. **A recipe id has one namespace, and its provider is its first token.**
    A recipe id matches `^[a-z][a-z0-9-]{0,63}$`; the text before its first hyphen is its provider, a provider id has no hyphen, and `nemar` is first party.
    No id contains a slash.
-   Two ids with one product label (the id without hyphens) are never both admitted.
+   Product labels (ids without hyphens) must be unique within a release and against the compiled entries.
    The manifest parser enforces all three at admission.
 2. **A first-party recipe that no compiled entry names is admitted by the owner's promote of a release that names it.**
    It is an owner-class change of the release diff, so the promote asks `--accept`, and the policy version the promote writes, with its note naming the added recipes, is the record.
+   Binding a canary candidate also requires the owner's `--accept` if its diff against the current release or the compiled fallback adds such a recipe.
+   A refusal writes no policy version, so an administrator cannot dispatch the unbound digest.
    No policy key, pointer member, table or migration is added for it.
 3. **NEMAR's traits for such a recipe are one fixed, compiled set.**
    It runs only when an administrator names one dataset (or on the eligible queue, which is an administrator's command), never from the daily dispatcher; it takes the floor's CPU grant, is never sized from the serving index, writes no derivative signal, and is held to the policy's result limits.
    A recipe that needs other traits waits for the manifest's `resources` under NEMAR's ceilings, or gets a compiled entry in a nemar-cli release.
 4. **A run reads its recipe from its own release.**
    Every reader of a run (the sync's record check, the runner's rebuild, progress, keying, result limits) resolves the recipe from the release its job's image digest is bound to, with the compiled traits or the fixed set of decision 3; a name-only lookup answers only the compiled traits.
+   A transient release read defers the decision until a later attempt.
 5. **Its products stay private until NEMAR publishes a version.**
    The public store takes only the recipe versions its rule lists, and moving that rule to the manifest, with the owner's consent recorded in a policy version, is a later release's.
 6. **A Worker reads the next release's keys.**
    The policy's read schema discards `pipelines.providers` and any unknown member of `pipelines.release`; the write schema stays strict.
+   A 0.10.78 policy write drops those settings when a later Worker wrote them.
+   Re-apply them after rolling forward.
 
 **Third party (proposed; each item waits on the owner's answer to the questions the design lists).**
 

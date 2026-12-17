@@ -479,6 +479,17 @@ export function findRecipe(name: unknown): RecipeTraits | null {
   return RECIPE_TRAITS.find((r) => r.name === name) ?? null;
 }
 
+type ReleaseOnlyTraits = Omit<
+  RecipeTraits,
+  "name" | "autoDispatch" | "placeholder" | "gpus" | "signals" | "resultLimits"
+> & {
+  autoDispatch: false;
+  placeholder: false;
+  gpus: 0;
+  signals?: never;
+  resultLimits?: never;
+};
+
 /**
  * Never automatic, never sized from the serving index, no signals. The policy's result limits apply,
  * and products remain private until NEMAR publishes a version.
@@ -498,7 +509,7 @@ const RELEASE_ONLY_TRAITS = Object.freeze({
   placeholder: false,
   eligibility: "eeg",
   terminalEntryExits: Object.freeze([]),
-} satisfies Omit<RecipeTraits, "name">);
+} satisfies ReleaseOnlyTraits);
 
 /** The traits a first-party release may use. The manifest determines whether it offers the name. */
 export function recipeTraits(name: string): RecipeTraits | null {

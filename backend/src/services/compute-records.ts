@@ -1148,8 +1148,8 @@ const JOB_PIPELINE_RECIPE_SQL = `SELECT s.recipe, s.recipe_version AS version,
  * by a pipeline stamp) whose recipe declares its own `resultLimits` may list up to the recipe's `maxFiles`,
  * which RAISES the limit and never lowers it (an owner's policy above the recipe's value still applies); every
  * other job, a person's and a partner's included, is held to the owner's policy `maxFiles`. Never above
- * `COMPUTE_MAX_OUTPUT_FILES`. A refused release grants no recipe-specific increase. A database fault
- * throws, so the caller answers as it does for a policy it cannot read.
+ * `COMPUTE_MAX_OUTPUT_FILES`. A non-retryable release refusal grants no recipe-specific increase.
+ * A transient release read or database fault throws, so the caller can defer the decision.
  */
 export async function resultMaxFilesFor(
   env: Pick<Bindings, "DB" | "COMPUTE_RECORDS">,
@@ -1163,8 +1163,9 @@ export async function resultMaxFilesFor(
   if (!row) return policyMaxFiles;
   // The resolver reads release objects stored through this module.
   const { runRecipe } = await import("./pipeline-release-resolve.js");
-  const recipe = await runRecipe(env, row);
-  const own = recipe?.resultLimits?.maxFiles;
+  const lookup = await runRecipe(env, row);
+  if (lookup.kind === "later") throw new Error(lookup.word);
+  const own = lookup.kind === "recipe" ? lookup.recipe.resultLimits?.maxFiles : undefined;
   return own === undefined
     ? policyMaxFiles
     : Math.max(policyMaxFiles, Math.min(own, COMPUTE_MAX_OUTPUT_FILES));

@@ -66,7 +66,10 @@ const changeBody = z
   .object({ note: z.string().min(1).max(POLICY_NOTE_MAX).optional(), apply })
   .strict();
 const applyBody = z.object({ apply }).strict();
-const candidateBody = changeBody.extend({ canary: PipelineCanarySettingsSchema.optional() });
+const candidateBody = changeBody.extend({
+  canary: PipelineCanarySettingsSchema.optional(),
+  accept: z.boolean().optional(),
+});
 const promoteBody = changeBody.extend({
   cuda: digest,
   cpu: digest.optional(),

@@ -259,10 +259,16 @@ verb("candidate", "Bind the candidate image for canary dispatch", "Owner only.",
   .option("--dataset <ids...>", "Canary dataset IDs")
   .option("--recipe <names...>", "Canary recipe names")
   .option("--input <kind>", "Canary input, zarr or bids")
+  .option("--accept", "Accept a new recipe before binding the candidate")
   .action(
     (
       digest: string,
-      options: Options & { dataset?: string[]; recipe?: string[]; input?: string },
+      options: Options & {
+        dataset?: string[];
+        recipe?: string[];
+        input?: string;
+        accept?: boolean;
+      },
     ) => {
       const { dataset, recipe, input } = options;
       const config =
@@ -277,7 +283,12 @@ verb("candidate", "Bind the candidate image for canary dispatch", "Owner only.",
       }
       return releaseAction(
         options,
-        () => setComputeReleaseCandidate(digest, { apply: options.apply, canary: config?.data }),
+        () =>
+          setComputeReleaseCandidate(digest, {
+            apply: options.apply,
+            canary: config?.data,
+            accept: options.accept,
+          }),
         (result) => {
           console.log(terminal(`Canary candidate ${result.candidate.digest}`));
           if (result.version !== undefined)

@@ -177,7 +177,7 @@ export const revokeComputeRelease = (digest: string, input: ReleaseChange) =>
 
 export const setComputeReleaseCandidate = (
   digest: string,
-  input: ReleaseChange & { canary?: PipelineCanarySettings },
+  input: ReleaseChange & { canary?: PipelineCanarySettings; accept?: boolean },
 ) =>
   request(
     `${RELEASE_PATH}/${encodeURIComponent(digest)}/candidate`,

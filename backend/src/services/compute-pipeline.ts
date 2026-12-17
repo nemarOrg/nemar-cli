@@ -1679,18 +1679,26 @@ export async function syncPipelineStamps(
         version: stamp.recipe_version,
         imageDigest: job.image_digest,
       };
-      const recipe = await runRecipe(env, run);
+      const lookup = await runRecipe(env, run);
+      if (lookup.kind === "later") {
+        console.error(
+          `[compute-pipeline] sync_later stamp=${stamp.id} dataset=${stamp.dataset_id} reason=${lookup.word}`,
+        );
+        result.later++;
+        continue;
+      }
       if (job.state === "failed" || job.state === "cancelled") {
+        const recipe = lookup.kind === "recipe" ? lookup.recipe : null;
         await finishStamp(db, stamp.id, "failed", failureWord(job, recipe));
         result.failed++;
         continue;
       }
-      if (recipe === null) {
+      if (lookup.kind === "unknown") {
         await finishStamp(db, stamp.id, "failed", "recipe_unknown");
         result.failed++;
         continue;
       }
-      const read = await readFinishedRecord(env, recipe, job.id, stamp.input);
+      const read = await readFinishedRecord(env, lookup.recipe, job.id, stamp.input);
       if (read.kind === "later") {
         // Nothing is decided from what could not be read; say so, with ids and the reason only.
         console.error(

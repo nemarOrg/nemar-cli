@@ -82,7 +82,12 @@ import {
   readStoreObject,
 } from "./compute-product-location.js";
 import { type PipelineExtensions, pipelineExtensions } from "./data-router.js";
-import { boundObject, resolveRunCheckpointMap, runRecipe } from "./pipeline-release-resolve.js";
+import {
+  type BoundObject,
+  boundObject,
+  resolveRunCheckpointMap,
+  runRecipe,
+} from "./pipeline-release-resolve.js";
 import {
   CURRENT_PUBLIC_DERIVATIVE_SQL,
   CURRENT_QUALITY_DOCUMENTS_SQL,
@@ -739,25 +744,36 @@ export async function resolveDecidedStored(
  *  - a failed stamp: null (the run ended without a record NEMAR shows; a failed run is never promoted);
  *  - a succeeded stamp of a known recipe: the `completed` link built from its record, which needs no
  *    checkpoint map; a record that cannot make one keeps none (`link_not_written reason=record_unlinkable`);
- *  - a succeeded stamp of a recipe the registry does not know: nothing to read, none kept
+ *  - a succeeded stamp of an unknown recipe: nothing to read, none kept
  *    (`link_not_written reason=recipe_unknown`).
+ *  - a transient release or record read: later, leaving reconciliation pending.
  */
 async function runLink(
   env: Bindings,
   stamp: CandidateRow,
+  binding: BoundObject | undefined,
   /** The record, when the caller has read it already. */
   read?: BytesRead,
 ): Promise<string | null | "later"> {
   if (stamp.state === "failed") return null;
-  const recipe = await runRecipe(env, {
-    recipe: stamp.recipe,
-    version: stamp.recipe_version,
-    imageDigest: stamp.image_digest,
-  });
-  if (!recipe) {
+  const lookup = await runRecipe(
+    env,
+    {
+      recipe: stamp.recipe,
+      version: stamp.recipe_version,
+      imageDigest: stamp.image_digest,
+    },
+    binding,
+  );
+  if (lookup.kind === "later") {
+    console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=${lookup.word}`);
+    return "later";
+  }
+  if (lookup.kind === "unknown") {
     console.log(`${LOG} link_not_written stamp=${stamp.id} reason=recipe_unknown`);
     return null;
   }
+  const { recipe } = lookup;
   const results = env.COMPUTE_RESULTS;
   if (!results) {
     console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=results_unbound`);
@@ -881,9 +897,10 @@ async function outcomeOnly(
   env: Bindings,
   stamp: CandidateRow,
   outcome: ReconcileOutcome,
+  binding: BoundObject | undefined,
 ): Promise<{ outcome: ReconcileOutcome; won: boolean } | "later"> {
   const db = env.DB;
-  const link = await runLink(env, stamp);
+  const link = await runLink(env, stamp, binding);
   if (link === "later") return "later";
   const done = await db.batch([
     db
@@ -912,9 +929,14 @@ async function reconcileRun(
     console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=${resolved.word}`);
     return "later";
   }
-  const recipe = await runRecipe(env, run, binding);
-  if (!recipe) return outcomeOnly(env, stamp, "recipe_unknown");
-  if (resolved.kind !== "map") return outcomeOnly(env, stamp, "no_checkpoint_map");
+  const lookup = await runRecipe(env, run, binding);
+  if (lookup.kind === "later") {
+    console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=${lookup.word}`);
+    return "later";
+  }
+  if (lookup.kind === "unknown") return outcomeOnly(env, stamp, "recipe_unknown", binding);
+  if (resolved.kind !== "map") return outcomeOnly(env, stamp, "no_checkpoint_map", binding);
+  const { recipe } = lookup;
   const checkpoints = resolved.map;
   const results = env.COMPUTE_RESULTS;
   if (!results) {
@@ -929,9 +951,9 @@ async function reconcileRun(
     console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=read_failed`);
     return "later";
   }
-  if (table.kind === "absent") return outcomeOnly(env, stamp, "table_missing");
+  if (table.kind === "absent") return outcomeOnly(env, stamp, "table_missing", binding);
   const parsed = table.kind === "ok" ? parseRecordingsTable(textOf(table.bytes)) : null;
-  if (!parsed || !parsed.ok) return outcomeOnly(env, stamp, "table_unreadable");
+  if (!parsed || !parsed.ok) return outcomeOnly(env, stamp, "table_unreadable", binding);
   const rows = parsed.rows;
 
   // The last live counts, kept beside the reconciled ones.
@@ -1003,7 +1025,7 @@ async function reconcileRun(
     if (read === "later") return "later";
     record = read;
   }
-  const link = await runLink(env, stamp, record);
+  const link = await runLink(env, stamp, binding, record);
   if (link === "later") return "later";
   if (record !== undefined) {
     const quality = await qualityDocumentStatement(

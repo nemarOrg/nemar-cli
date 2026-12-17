@@ -1141,8 +1141,7 @@ async function rebuiltSpec(
     }>();
   if (stamp === null) return { kind: "mismatch" };
   const release = job.image_digest === null ? undefined : await boundObject(env, job.image_digest);
-  if (release?.kind === "refused") return { kind: "unreachable" };
-  const recipe = await runRecipe(
+  const lookup = await runRecipe(
     env,
     {
       recipe: stamp.recipe,
@@ -1151,7 +1150,11 @@ async function rebuiltSpec(
     },
     release,
   );
-  if (recipe === null) return { kind: "mismatch" };
+  if (lookup.kind === "later") return { kind: "unreachable" };
+  // A missing or damaged bound object can be restored. It does not prove a spec mismatch.
+  if (lookup.kind === "unknown")
+    return { kind: lookup.word === undefined ? "mismatch" : "unreachable" };
+  const { recipe } = lookup;
   const configured = readRuntimeImage(env);
   let image: ImageFacts | null = configured.state === "ok" ? configured : null;
   let alternate: ImageFacts | null = null;

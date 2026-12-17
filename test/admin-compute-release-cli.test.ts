@@ -73,7 +73,7 @@ afterEach(() => {
   rmSync(configDir, { recursive: true, force: true });
 });
 
-async function run(args: string[], who: ComputeWho = "owner") {
+async function run(args: string[], who: ComputeWho = "owner", port = server.port) {
   writeFileSync(
     join(configDir, "config.json"),
     JSON.stringify({
@@ -86,7 +86,7 @@ async function run(args: string[], who: ComputeWho = "owner") {
     cwd: root,
     env: {
       NEMAR_CONFIG_DIR: configDir,
-      TEST_API_URL: `http://127.0.0.1:${server.port}`,
+      TEST_API_URL: `http://127.0.0.1:${port}`,
       NEMAR_NO_UPDATE_CHECK: "1",
       NO_COLOR: "1",
       TMPDIR: configDir,
@@ -180,6 +180,40 @@ test("admit refuses terminal escapes in recipe names and verified show prints im
   expect(shown.stdout).toContain(placement);
 }, 15_000);
 
+test("release show strips terminal escape sequences from a stored legacy response", async () => {
+  const admitted = await run(["release", ...admit, "--apply", "--json"]);
+  expect(admitted.exitCode, admitted.stderr).toBe(0);
+  const { object } = JSON.parse(admitted.stdout);
+  const key = releaseObjectKey(digest);
+  await h.records.put(key, JSON.stringify({ ...object, release: "\u001b[31m0.1.12\u001b[0m" }));
+
+  const unreadable = await run(["release", "show", digest], "admin");
+  expect(unreadable.exitCode, unreadable.stderr).toBe(0);
+  expect(unreadable.stdout).toContain("Verification: unreadable");
+  expect(unreadable.stdout).not.toContain("[31m");
+
+  // Exercise the CLI's own boundary with the older, loose response shape and the actual stored bytes.
+  const legacy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      if (new URL(req.url).pathname !== `/admin/compute/releases/${encodeURIComponent(digest)}`) {
+        return new Response(null, { status: 404 });
+      }
+      const stored = await h.records.get(key);
+      return Response.json({ object: await stored?.json(), verification: "unreadable" });
+    },
+  });
+  try {
+    const shown = await run(["release", "show", digest], "admin", legacy.port);
+    expect(shown.exitCode, shown.stderr).toBe(0);
+    expect(shown.stdout).toContain(`0.1.12 cuda ${digest}`);
+    for (const prefix of ["\u001b", "[31m", "[0m"]) expect(shown.stdout).not.toContain(prefix);
+  } finally {
+    legacy.stop(true);
+  }
+}, 15_000);
+
 test("release CLI prints the invalid manifest field on stderr", async () => {
   const path = join(configDir, "invalid.print.txt");
   writeFileSync(
@@ -211,6 +245,30 @@ test("release promote previews a new recipe and its dispatch constraints", async
     count: 0,
   });
 });
+
+test("release candidate forwards --accept for a newly offered recipe", async () => {
+  const path = join(root, "test", "fixtures", "pipeline-release", "v0.1.12-import-cuda.print.txt");
+  const created = await run(["release", ...admit, "--print", path, "--apply"]);
+  expect(created.exitCode, created.stderr).toBe(0);
+  const args = [
+    "release",
+    "candidate",
+    digest,
+    "--dataset",
+    "nm041001",
+    "--recipe",
+    "nemar-import",
+    "--input",
+    "zarr",
+    "--apply",
+  ];
+  const refused = await run(args);
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr).toContain("nemar-import: recipe_added (owner)");
+  const accepted = await run([...args, "--accept"]);
+  expect(accepted.exitCode, accepted.stderr).toBe(0);
+  expect(accepted.stdout).toContain(`Canary candidate ${digest}`);
+}, 15_000);
 
 test("release CLI prints every incompatible release refusal on stderr", async () => {
   const vector = vectors.valid.find(({ name }) => name === "v0.1.12_two_recipes");

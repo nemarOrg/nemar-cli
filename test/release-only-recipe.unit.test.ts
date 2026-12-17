@@ -1,6 +1,7 @@
 /** CI TIER: unit-pure. Parses local manifests and checks the first-party recipe traits. */
 import { expect, test } from "bun:test";
-import { findRecipe, recipeTraits } from "../shared/compute-recipes";
+import { RECIPE_TRAITS, findRecipe, recipeTraits } from "../shared/compute-recipes";
+import { COMPUTE_RECIPE_NAME_RE } from "../shared/contract/compute";
 import { parseManifestV0, parseManifestV1 } from "../shared/contract/pipeline-release";
 
 const fixture = await Bun.file(
@@ -15,12 +16,39 @@ test("the release owns nemar-import and the Worker bounds its traits", () => {
     inputs: ["bids", "zarr"],
     checkpoints: [{ checkpoint: "import", steps: ["load"] }],
   });
-  expect(recipeTraits("nemar-import")).toMatchObject({
+  expect(recipeTraits("nemar-import")).toEqual({
+    name: "nemar-import",
+    appId: "nemar-launch",
+    appVersion: "1.0.0",
+    partition: "shared",
+    nodes: 1,
+    gpus: 0,
+    cores: 4,
+    memoryMb: 16384,
+    minutes: 360,
+    inputs: ["bids", "zarr"],
     autoDispatch: false,
+    placeholder: false,
+    eligibility: "eeg",
+    terminalEntryExits: [],
     executors: ["tapis", "runner"],
   });
   expect(recipeTraits("acme-erp")).toBeNull();
   expect(findRecipe("nemar-import")).toBeNull();
+});
+
+test("every name accepted by recipeTraits fits COMPUTE_RECIPE_NAME_RE", () => {
+  const names = [...RECIPE_TRAITS.map(({ name }) => name), "nemar-import", "nemar-", "acme-x"];
+  for (let code = 0; code <= 255; code++) {
+    const char = String.fromCharCode(code);
+    for (const length of [0, 56, 57, 58]) {
+      names.push(`nemar-${"a".repeat(length)}${char}`);
+      names.push(`nemar-${char}${"a".repeat(length)}`);
+    }
+  }
+  for (const name of names) {
+    if (recipeTraits(name)) expect(name).toMatch(COMPUTE_RECIPE_NAME_RE);
+  }
 });
 
 test.each([
@@ -33,6 +61,12 @@ test.each([
   "nemar-fl-oor",
 ])("first-party manifest names refuse %s", (name) => {
   const data = JSON.parse(fixture);
+  if (name === "nemar-fl-oor") {
+    // Only the compiled entry reserves this label. The manifest does not offer nemar-floor.
+    delete data.recipes["nemar-floor"];
+    delete data.inputs["nemar-floor"];
+    delete data.checkpoints["nemar-floor"];
+  }
   data.recipes[name] = data.recipes["nemar-import"];
   data.inputs[name] = data.inputs["nemar-import"];
   data.checkpoints[name] = data.checkpoints["nemar-import"];

@@ -94,6 +94,18 @@ function current() {
   return getPolicy(h.env().DB);
 }
 
+test("admission refuses a third-party v1 provider before applying the first-party name rule", async () => {
+  const manifest = JSON.parse(v1Text);
+  manifest.provider = "acme";
+  for (const pipeline of manifest.pipelines) pipeline.id = pipeline.id.replace(/^nemar-/, "acme-");
+  refuse(
+    await call("", { ...v1Body, manifest: JSON.stringify(manifest), apply: true }),
+    400,
+    "provider_not_first_party",
+  );
+  expect(await h.records.head(releaseObjectKey(a))).toBeNull();
+});
+
 function insertPolicy(policy: object) {
   // Model a competing writer or a historical row outside the current write path.
   h.db
@@ -245,14 +257,6 @@ test("admit checks SIF digests, manifest identity and workflow provenance", asyn
   refuse(await call("", { ...v1Body, sif_digest: "not-a-digest" }), 400, "invalid_sif_digest");
   refuse(await call("", { ...v1Body, release: "0.1.13" }), 400, "release_label_differs");
   refuse(await call("", { ...v1Body, flavor: "cpu" }), 400, "flavor_differs");
-  const thirdParty = await call("", {
-    ...v1Body,
-    manifest: v1Text
-      .replace('"provider": "nemar"', '"provider": "other"')
-      .replaceAll('"id": "nemar-', '"id": "other-'),
-  });
-  refuse(thirdParty, 400, "invalid_manifest");
-  expect(thirdParty.body.field).toBe("recipes");
   refuse(await call("", { ...v1Body, admitted_by: "workflow" }, "admin"), 400, "invalid_body");
   refuse(await call("", { ...v1Body, run_id: 7 }, "admin"), 400, "invalid_body");
   const legacy = { ...v1Body, manifest: await print("v0.1.12-cuda"), release: "0.1.12" };
@@ -721,8 +725,12 @@ test("rollback re-verifies the previous release and refuses tampered bytes", asy
     releaseObjectKey(a),
     JSON.stringify({ ...object, manifest_sha256: "0".repeat(64) }),
   );
+  const before = await current();
+  const audits = policyAudits();
   refuse(await call("/rollback", { apply: true }), 409, "release_tampered");
   expect(versions()).toBe(2);
+  expect(await current()).toEqual(before);
+  expect(policyAudits()).toEqual(audits);
 });
 
 test("clear previews a policy an older Worker can read and removes the pointer on apply", async () => {

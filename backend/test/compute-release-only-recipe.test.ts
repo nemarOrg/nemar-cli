@@ -12,18 +12,29 @@ import {
 } from "../../shared/contract/pipeline-release";
 import { createDerivativesHostRoutes } from "../src/routes/derivatives-host";
 import { syncDerivatives } from "../src/services/compute-derivatives";
+import { getJob } from "../src/services/compute-jobs";
 import { launcherDocumentLimit } from "../src/services/compute-lifecycle";
-import { outputsBodyCap } from "../src/services/compute-outputs";
+import { handleOutputs, outputsBodyCap } from "../src/services/compute-outputs";
 import { syncPipelineStamps } from "../src/services/compute-pipeline";
 import { runComputePipelineDispatchCron } from "../src/services/compute-pipeline-dispatch";
+import { reconcilePipelineProgress } from "../src/services/compute-pipeline-progress";
 import { getPolicy } from "../src/services/compute-policy";
-import { outputsBodyLimitBytes, recordKey, sha256Hex } from "../src/services/compute-records";
+import {
+  OUTPUTS_BODY_CEILING_BYTES,
+  outputsBodyLimitBytes,
+  recordKey,
+  sha256Hex,
+} from "../src/services/compute-records";
 import { sweepRunnerLeases } from "../src/services/compute-runner-queue";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp } from "./helpers/compute-app";
 import { HARNESS_BUCKETS } from "./helpers/compute-harness";
-import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
+import {
+  type LifecycleFixture,
+  launchSpecTextSeenByTapis,
+  startLifecycleFixture,
+} from "./helpers/compute-lifecycle-fixture";
 import {
   floorTable,
   fundPipelines,
@@ -37,6 +48,7 @@ import {
   type GithubCompareStandin,
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
+import { logged } from "./helpers/logs";
 import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
 const name = "nemar-import";
@@ -70,7 +82,7 @@ beforeEach(async () => {
     NEMAR_GITHUB_API_URL: seams.NEMAR_GITHUB_API_URL,
     NEMAR_ZARR_INDEX_BASE: seams.NEMAR_ZARR_INDEX_BASE,
   };
-  fx = await startLifecycleFixture({ withD1: true });
+  fx = await startLifecycleFixture({ withD1: true, githubTags: true });
   const db = fx.harness.d1;
   if (!db) throw new Error("missing migrated D1");
   env = fx.env({ DB: db, ENVIRONMENT: "development", COMPUTE_RUNNERS_ENABLED: "1" });
@@ -158,6 +170,26 @@ async function launch(id: string): Promise<{ job_id: string; stamp_id: number }>
 
 const storedSpec = async (job: string) =>
   (await fx.harness.records.get(recordKey(job, "spec.json")))?.json();
+
+/** Fault one release read, with all other requests still going to the real Miniflare bucket. */
+function withReleaseReadFault(settings = env, failOn = 1) {
+  const bucket = settings.COMPUTE_RECORDS;
+  if (!bucket) throw new Error("missing records");
+  let reads = 0;
+  const records = new Proxy(bucket, {
+    get(target, property) {
+      if (property === "get") {
+        return async (key: string, options?: Parameters<R2Bucket["get"]>[1]) => {
+          if (key === releaseObjectKey(digest) && ++reads === failOn) throw new Error("R2 fault");
+          return target.get(key, options ?? {});
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { settings: { ...settings, COMPUTE_RECORDS: records }, reads: () => reads };
+}
 
 async function finish(job: string, id: string, recipe = name) {
   const entry = recipes[recipe];
@@ -282,13 +314,71 @@ test("named dispatch, grid and dry run use the promoted release and rollback rem
 
   expect((await call("releases/rollback", { apply: true })).status).toBe(200);
   expect(await run(id)).toMatchObject({ body: { code: "recipe_not_in_release" } });
+  expect(await row("SELECT count(*) AS stamps FROM compute_pipeline_stamps")).toEqual({
+    stamps: 1,
+  });
+  expect(await row("SELECT count(*) AS jobs FROM compute_jobs")).toEqual({ jobs: 1 });
   await fx.harness.records.delete(recordKey(launched.job_id, "spec.json"));
   await sql(
     "UPDATE compute_jobs SET records_written_at = NULL, examined_at = NULL, created_at = datetime('now', '-61 minutes') WHERE id = ?",
     launched.job_id,
   );
+  const fault = withReleaseReadFault();
+  expect(await sweepRunnerLeases(fault.settings)).toMatchObject({ replayed: 0, records_lost: 0 });
+  expect(fault.reads()).toBe(1);
+  await sql("UPDATE compute_jobs SET examined_at = NULL WHERE id = ?", launched.job_id);
   expect(await sweepRunnerLeases(env)).toMatchObject({ replayed: 1, records_lost: 0 });
   expect(await storedSpec(launched.job_id)).toMatchObject({ image: image(digest) });
+});
+
+test("candidate needs owner acceptance before an admin can dispatch its new recipe", async () => {
+  const id = await dataset();
+  const canary = { datasets: [id], recipes: [name], input: "zarr" } as const;
+  expect((await admit(earlier, await print("v0.1.12-cuda"), "0.1.11")).status).toBe(200);
+  expect((await call(`releases/${earlier}/candidate`, { canary, apply: true })).status).toBe(200);
+  const admitted = await admit(digest, imported);
+  expect(admitted.status).toBe(200);
+  const candidate = `releases/${digest}/candidate`;
+  expect(await call(candidate, { apply: true })).toMatchObject({
+    status: 409,
+    body: {
+      code: "owner_changes_need_accept",
+      changes: expect.arrayContaining([{ recipe: name, change: "recipe_added", class: "owner" }]),
+    },
+  });
+  expect(await row("SELECT count(*) AS versions FROM compute_policy")).toEqual({ versions: 1 });
+  expect(await call(`releases/${digest}/canary`, { apply: true }, "admin")).toMatchObject({
+    body: { code: "release_not_candidate" },
+  });
+  expect(await row("SELECT count(*) AS jobs FROM compute_jobs")).toEqual({ jobs: 0 });
+  expect(await row("SELECT count(*) AS stamps FROM compute_pipeline_stamps")).toEqual({
+    stamps: 0,
+  });
+  expect(await call(candidate, { apply: true, accept: true })).toMatchObject({
+    status: 200,
+    body: {
+      candidate: { digest, manifest_sha256: admitted.body.object.manifest_sha256 },
+      version: 2,
+    },
+  });
+  expect(await call(`releases/${digest}/canary`, { apply: true }, "admin")).toMatchObject({
+    status: 200,
+    body: { pairs: [{ recipe: name, result: "waiting_for_runner" }] },
+  });
+});
+
+test("candidate compares the recipe offer against the promoted release", async () => {
+  const id = await dataset();
+  await installImport();
+  expect(
+    (await admit(earlier, imported.replace('"1.0.0-b1"', '"1.0.0-b2"'), "0.1.13")).status,
+  ).toBe(200);
+  expect(
+    await call(`releases/${earlier}/candidate`, {
+      canary: { datasets: [id], recipes: [name], input: "zarr" },
+      apply: true,
+    }),
+  ).toMatchObject({ status: 200, body: { candidate: { digest: earlier } } });
 });
 
 test("the daily tick considers compiled recipes while an administrator can queue nemar-import", async () => {
@@ -308,12 +398,29 @@ test("the daily tick considers compiled recipes while an administrator can queue
     new URL("../src/services/compute-pipeline-dispatch.ts", import.meta.url),
   ).text();
   expect(source).toMatch(/for \(const recipe of RECIPE_TRAITS\)/);
+  const logFrom = fx.tapis.log.length;
   expect(
     await call("pipeline/run", { recipe: name, eligible: true, limit: 1 }, "admin"),
   ).toMatchObject({ status: 201, body: { dispatched: 1 } });
   expect(
     await row("SELECT input, recipe_version FROM compute_pipeline_stamps WHERE recipe = ?", name),
   ).toEqual({ input: "bids", recipe_version: offer.version });
+  const job = await row<{ id: string; executor: string; tapis_uuid: string }>(
+    "SELECT j.id, j.executor, j.tapis_uuid FROM compute_jobs j JOIN compute_pipeline_stamps s ON s.job_id = j.id WHERE s.recipe = ?",
+    name,
+  );
+  expect(job?.executor).toBe("tapis");
+  if (!job?.tapis_uuid) throw new Error("missing Tapis submission for the BIDS job");
+  expect(await storedSpec(job.id)).toMatchObject({ image: image(digest) });
+  const submitted = fx.tapis.log
+    .slice(logFrom)
+    .filter(({ route }) => route === "POST /v3/jobs/submit");
+  expect(submitted).toHaveLength(1);
+  expect(submitted[0].status).toBe(200);
+  expect(JSON.parse(launchSpecTextSeenByTapis(fx, job.tapis_uuid))).toMatchObject({
+    command: ["nemar-recipe", "run", name],
+    image: { uri: image(digest), digest },
+  });
 });
 
 test("sync finishes nemar-import and its bound checkpoints key a private derivative", async () => {
@@ -369,7 +476,22 @@ test("sync finishes nemar-import and its bound checkpoints key a private derivat
       AWS_SECRET_ACCESS_KEY: standin.secretAccessKey,
       DERIVATIVES_HOSTNAME: "derivatives.test",
     };
-    expect(await syncDerivatives(storage)).toMatchObject({ created: 1, stored: 1 });
+    const keyFault = withReleaseReadFault(storage);
+    expect(await syncDerivatives(keyFault.settings)).toMatchObject({
+      created: 0,
+      stored: 0,
+      later: 1,
+    });
+    expect(keyFault.reads()).toBe(1);
+    const descriptionFault = withReleaseReadFault(storage, 3);
+    expect(await syncDerivatives(descriptionFault.settings)).toMatchObject({
+      created: 1,
+      stored: 0,
+      failed: 0,
+      later: 1,
+    });
+    expect(descriptionFault.reads()).toBe(3);
+    expect(await syncDerivatives(storage)).toMatchObject({ created: 0, stored: 1 });
     const derivative = await row<{ key: string }>(
       "SELECT key, checkpoint_map, recipe, recipe_version FROM compute_derivatives WHERE job_id = ? AND state = 'stored'",
       launched.job_id,
@@ -420,6 +542,73 @@ test("a refused bound digest cannot finish a compiled recipe from fallback", asy
   ).toEqual({ state: "failed", refusal_code: "recipe_unknown" });
 });
 
+test("a transient release read leaves the finished job dispatched until the next sync", async () => {
+  const id = await dataset();
+  await installImport();
+  const launched = await launch(id);
+  await finish(launched.job_id, id);
+  const fault = withReleaseReadFault();
+  const logs = await logged(async () => {
+    expect(await syncPipelineStamps(fault.settings)).toMatchObject({ later: 1, failed: 0 });
+  });
+  expect(logs).toContain(
+    `[compute-pipeline] sync_later stamp=${launched.stamp_id} dataset=${id} reason=release_unreadable`,
+  );
+  expect(fault.reads()).toBe(1);
+  const stamp = () =>
+    row("SELECT state, refusal_code FROM compute_pipeline_stamps WHERE id = ?", launched.stamp_id);
+  expect(await stamp()).toEqual({ state: "dispatched", refusal_code: null });
+  expect(await syncPipelineStamps(env)).toMatchObject({ succeeded: 1, later: 0 });
+  expect(await stamp()).toEqual({ state: "succeeded", refusal_code: null });
+});
+
+test("a transient release read preserves a failed job's nothing_to_process exit on retry", async () => {
+  const id = await dataset();
+  await installImport();
+  const dispatched = await call(
+    "pipeline/run",
+    { recipe: "nemar-floor", executor: "runner", dataset: id },
+    "admin",
+  );
+  expect(dispatched.status).toBe(201);
+  const { job_id, stamp_id } = dispatched.body.results[0];
+  await sql(
+    "UPDATE compute_jobs SET state = 'failed', ended_at = datetime('now'), failure_code = 'runtime_error', failure_detail = 'entry_failed', entry_exit_code = 3 WHERE id = ?",
+    job_id,
+  );
+  expect(await syncPipelineStamps(withReleaseReadFault().settings)).toMatchObject({
+    later: 1,
+    failed: 0,
+  });
+  expect(await syncPipelineStamps(env)).toMatchObject({ failed: 1 });
+  expect(
+    await row("SELECT state, refusal_code FROM compute_pipeline_stamps WHERE id = ?", stamp_id),
+  ).toEqual({ state: "failed", refusal_code: "nothing_to_process" });
+});
+
+test("progress defers on a release read fault and shares the verified release with runLink", async () => {
+  const id = await dataset();
+  await installImport();
+  const launched = await launch(id);
+  await finish(launched.job_id, id);
+  const first = withReleaseReadFault(env, 2);
+  expect(await syncPipelineStamps(first.settings)).toMatchObject({
+    succeeded: 1,
+    reconciled: 0,
+    reconcile_later: 1,
+  });
+  expect(first.reads()).toBe(2);
+  const retry = withReleaseReadFault(env, 2);
+  expect(await reconcilePipelineProgress(retry.settings)).toMatchObject({
+    reconciled: 1,
+    later: 0,
+  });
+  expect(retry.reads()).toBe(1);
+  expect(
+    await row("SELECT outcome FROM compute_pipeline_stamps WHERE id = ?", launched.stamp_id),
+  ).toEqual({ outcome: "reconciled" });
+});
+
 test("a refused bound digest grants only the policy's output limit", async () => {
   const id = await dataset();
   await installImport();
@@ -440,6 +629,43 @@ test("a refused bound digest grants only the policy's output limit", async () =>
   expect(policyCap).toBeLessThan(recipeCap);
   expect(await outputsBodyCap(env, job)).toBe(policyCap);
   expect(await launcherDocumentLimit(env, job)).toBe(policyCap);
+});
+
+test("a transient release read cannot record an output refusal or shrink the launcher document bound", async () => {
+  const id = await dataset();
+  await installImport();
+  const dispatched = await call(
+    "pipeline/run",
+    { recipe: "nemar-floor", executor: "runner", dataset: id },
+    "admin",
+  );
+  expect(dispatched.status).toBe(201);
+  const job = await getJob(env.DB, dispatched.body.results[0].job_id);
+  if (!job) throw new Error("missing pipeline job");
+  await expect(outputsBodyCap(withReleaseReadFault().settings, job)).rejects.toThrow(
+    "release_unreadable",
+  );
+  const fault = withReleaseReadFault();
+  expect(await handleOutputs(fault.settings, job, "too_large")).toMatchObject({
+    ok: false,
+    code: "compute_disabled",
+  });
+  expect(fault.reads()).toBe(1);
+  expect((await getJob(env.DB, job.id))?.failure_detail).toBeNull();
+  expect(await launcherDocumentLimit(withReleaseReadFault().settings, job)).toBe(
+    OUTPUTS_BODY_CEILING_BYTES,
+  );
+  expect(await outputsBodyCap(env, job)).toBe(outputsBodyLimitBytes(25_000));
+});
+
+test("nemar-import uses the policy cap for the outputs request body", async () => {
+  const id = await dataset();
+  await installImport();
+  const launched = await launch(id);
+  const { policy } = await getPolicy(env.DB);
+  expect(await outputsBodyCap(env, { id: launched.job_id, source: "pipeline" })).toBe(
+    outputsBodyLimitBytes(policy.resultLimits.maxFiles),
+  );
 });
 
 test("the policy reader strips provider and publication keys while PUT refuses them", async () => {
@@ -470,4 +696,9 @@ test("the policy reader strips provider and publication keys while PUT refuses t
       },
     });
   }
+  expect(await call("policy", { policy }, "owner", "PUT")).toMatchObject({ status: 200 });
+  const written = await row<{ policy_json: string }>(
+    "SELECT policy_json FROM compute_policy ORDER BY version DESC LIMIT 1",
+  );
+  expect(JSON.parse(written?.policy_json ?? "null")).toEqual(policy);
 });

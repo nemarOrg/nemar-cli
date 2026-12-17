@@ -436,21 +436,28 @@ interface RunRelease {
   imageDigest: string | null;
 }
 
+type RunRecipe =
+  | { kind: "recipe"; recipe: ComputeRecipe }
+  | { kind: "unknown"; word?: ReadFailure }
+  | { kind: "later"; word: ReadFailure; retryable: true };
+
 /** Resolve a run against its job's bound release, including historical canaries. */
 export async function runRecipe(
   env: ReleaseEnv,
   run: RunRelease,
   binding?: BoundObject,
-): Promise<ComputeRecipe | null> {
-  if (run.imageDigest) {
-    const release = binding ?? (await boundObject(env, run.imageDigest));
-    if (release.kind === "refused") return null;
-    if (release.kind === "bound") {
-      const entry = release.manifest.recipes[run.recipe];
-      if (entry?.version === run.version) return manifestRecipe(run.recipe, entry);
-    }
+): Promise<RunRecipe> {
+  const release =
+    run.imageDigest === null ? undefined : (binding ?? (await boundObject(env, run.imageDigest)));
+  if (release?.kind === "refused") {
+    return release.retryable
+      ? { kind: "later", word: release.word, retryable: true }
+      : { kind: "unknown", word: release.word };
   }
-  return fallbackRecipe(run.recipe);
+  const entry = release?.kind === "bound" ? release.manifest.recipes[run.recipe] : undefined;
+  const recipe =
+    entry?.version === run.version ? manifestRecipe(run.recipe, entry) : fallbackRecipe(run.recipe);
+  return recipe === null ? { kind: "unknown" } : { kind: "recipe", recipe };
 }
 
 type RunCheckpointMap =
