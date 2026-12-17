@@ -9,7 +9,7 @@ const marker = /\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|\*\*\*NO
 
 test("dataset writer source contains no CI skip markers", () => {
   const violations: string[] = [];
-  for (const dir of ["backend/src", "scripts", "src"]) {
+  for (const dir of ["backend/src", "scripts", "shared", "src"]) {
     const relativePaths = [...sourceFiles.scanSync({ cwd: join(root, dir), dot: true })].sort();
     expect(relativePaths.length).toBeGreaterThan(0);
     for (const path of relativePaths) {
