@@ -865,7 +865,7 @@ test("promoted recipes supply the dispatch, grid, progress and derivative facts"
   // The eligible queue runs on Tapis. A Zarr-only offer refuses before it can select candidates.
   await fundPipelines(env);
   const candidateBinds: (readonly unknown[])[] = [];
-  const candidateSql = pipelineCandidatesSql(env);
+  const candidateSql = pipelineCandidatesSql(env, "new");
   const queueEnv = {
     ...env,
     DB: wrapD1(env.DB, (statement, binds) => {
