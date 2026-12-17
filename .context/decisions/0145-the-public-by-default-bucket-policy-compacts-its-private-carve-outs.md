@@ -85,9 +85,28 @@ A dataset whose license is NoDerivatives (`license_tier` `noderiv`) or unknown (
 
 This does not replace the lasting design owed above: a later lasting policy design replaces the deny-list before the catalog's signals.
 
+## Amendment of 2026-12-16: publication size preflight (#3187) and ten-thousand-level compaction (#3209)
+
+1. **Ten-thousand-level wildcard compaction (`????`).**
+   Owner decision (2026-12-16): replace the proposed thousand level with the ten-thousand level for 0.10.77 because the id space already exceeds 1,500.
+   When all 100 hundreds of a 10,000-id block (such as `nm000000` through `nm009999`) are private, `compactPrivateIds` replaces them with one entry `arn:aws:s3:::<bucket>/nm00????/*`, and `readCarveOut` expands it back into exactly those 10,000 ids.
+   The decade and hundred rules still apply, and a stored `???` entry is opaque and preserved verbatim on rewrite.
+   The same safety invariant holds: a wildcard is only emitted when every id it matches is private, and `*` is never used inside the id.
+   Removing one id from a covered 10,000-id block replaces its wildcard with 117 entries (99 hundred wildcards, 9 decade wildcards, and 9 explicit ids).
+2. **Read-only publication size preflight before entering `approving`.**
+   Before `runPublicationApproval` (`backend/src/services/publication-orchestrator.ts`) transitions a request into `approving`, if `s3_public_read` is in `stepsToRun`, it runs `preflightDatasetPublicPolicy` (`preflightPublicPolicySize` / `planVisibilityTransition` in `bucket-policy.ts`, using the exact same planner and `closedDerivativesArn` fallback as `markDatasetPublic`).
+   If the projected policy exceeds `MAX_BUCKET_POLICY_BYTES` (20,480), the approval stops immediately with HTTP `409` (`code: "bucket_policy_full"`), reporting `projected_bytes` vs `max_bytes`, logging `[bucket-policy:full]`, and alerting admins (`publication_full`, distinct daily stamp from `full` and `derivatives_full`). The preflight preserves the request's current state and the dataset's access controls, with no S3 write.
+   Because `409` is non-retryable (`isRetryablePublishError`), neither the CLI nor the orchestrator retries automatically; if `stepS3PublicRead` itself encounters `BucketPolicyFullError` (e.g., due to a concurrent write), it likewise answers `409`.
+3. **Reconciling an in-flight `approving` request stopped at `s3_public_read`.**
+   If an approval was already in `approving` and stopped at `s3_public_read` before this preflight (or due to a concurrent write):
+   - **Do not retry automatically and do not relax access controls** (never drop unrelated private carve-outs, `staging/*`, or restricted derivative carve-outs to make room).
+   - Inspect the live policy and D1 state read-only (`nemar admin storage policy rewrite --dry-run` and `nemar admin dataset publish status <id>`): verify `s3_public_read` is not in `steps_completed` and the dataset prefix is still private in S3.
+   - Free policy capacity through a verified capacity fix (e.g., deleting abandoned private drafts via the deletion path, compacting/rewriting stale entries, or landing an O(1) policy architecture under #3209) and verify headroom with a dry run so the projected candidate policy fits within 20,480 bytes.
+   - Only after capacity is verified, resume the approval explicitly (`nemar admin dataset publish approve <id> --resume`). The preflight re-checks projected size before re-entering the step loop and proceeds only when the write fits.
+
 ## Alternatives considered
 
-- **Compact to thousands (`???`) or with `*`:** a `*` inside the id would match ids of other lengths and is never safe; a thousand wildcard would be safe under the same all-private rule, but no hundred is even fully private today, so it would only add a reading path.
+- **Compact to thousands (`???`) or with `*`:** a `*` inside the id would match ids of other lengths and is never safe. The owner chose the ten-thousand level in the 2026-12-16 amendment above.
 - **Make published datasets' carve-outs public faster, or clean orphans:** necessary hygiene, but does not bound the policy.
 - **Return to an allow-list:** it hit the same cap at about 149 public datasets (#673).
 

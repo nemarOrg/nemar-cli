@@ -16,9 +16,11 @@ import {
   isDatasetPrivate,
   isPolicyNearCap,
   listPrivateDatasets,
+  planVisibilityTransition,
   policyByteSize,
   prefixArn,
   prefixIdFromArn,
+  preflightPublicPolicySize,
   removePrivateDataset,
 } from "../src/services/bucket-policy";
 
@@ -312,6 +314,10 @@ function decade(prefix: string): string[] {
   return Array.from({ length: 10 }, (_, d) => `${prefix}${d}`);
 }
 
+function tenThousandBlock(prefix: string): string[] {
+  return Array.from({ length: 10_000 }, (_, i) => `${prefix}${String(i).padStart(4, "0")}`);
+}
+
 function notResource(policy: BucketPolicy): string[] {
   const nr = publicStatement(policy).NotResource;
   return Array.isArray(nr) ? nr : [nr as string];
@@ -355,17 +361,34 @@ describe("compaction: the canonical form", () => {
     expect(compactPrivateIds(["abc", "nm00054"])).toEqual(["abc", "nm00054"]);
   });
 
+  test("a full 10,000-id block compacts to one ???? entry and round-trips", () => {
+    const ids = [...tenThousandBlock("nm00"), "nm010000"];
+    const policy = buildPublicAccessPolicy(BUCKET, ids);
+    expect(notResource(policy)).toEqual([
+      stagingArn(),
+      prefixArn(BUCKET, "nm00????"),
+      prefixArn(BUCKET, "nm010000"),
+    ]);
+    expect(listPrivateDatasets(policy, BUCKET)).toEqual(ids);
+  });
+
+  test("9,999 of 10,000 do not compact to a block wildcard", () => {
+    const ids = tenThousandBlock("nm00").filter((id) => id !== "nm001543");
+    const compacted = compactPrivateIds(ids);
+    expect(compacted.some((e) => e.endsWith("???"))).toBe(false);
+    // 99 full hundreds + 9 full decades + 9 explicit ids.
+    expect(compacted).toHaveLength(117);
+  });
+
   test("no wildcard is ever written with * inside the id", () => {
-    const ids: string[] = [];
-    for (let t = 0; t < 10; t++) ids.push(...decade(`nm0005${t}`));
-    for (const arn of notResource(buildPublicAccessPolicy(BUCKET, ids))) {
+    for (const arn of notResource(buildPublicAccessPolicy(BUCKET, tenThousandBlock("nm00")))) {
       const id = prefixIdFromArn(BUCKET, arn);
       expect(id?.includes("*")).toBe(false);
     }
   });
 });
 
-describe("compaction: reading both forms back", () => {
+describe("compaction: reading carve-outs back", () => {
   test("explicit and wildcard entries round-trip to the same id set", () => {
     const ids = [...decade("nm00054"), "nm000551", "on004350"];
     const explicit = rawPolicy(ids);
@@ -389,6 +412,25 @@ describe("compaction: reading both forms back", () => {
     expect(isDatasetPrivate(policy, BUCKET, "nm000599")).toBe(true);
     expect(isDatasetPrivate(policy, BUCKET, "nm000600")).toBe(false);
     expect(listPrivateDatasets(policy, BUCKET)).toHaveLength(100);
+  });
+
+  test("a stored 10,000-id wildcard covers exactly its block", () => {
+    const policy = rawPolicy(["nm09????"]);
+    expect(isDatasetPrivate(policy, BUCKET, "nm089999")).toBe(false);
+    expect(isDatasetPrivate(policy, BUCKET, "nm090000")).toBe(true);
+    expect(isDatasetPrivate(policy, BUCKET, "nm099999")).toBe(true);
+    expect(isDatasetPrivate(policy, BUCKET, "nm100000")).toBe(false);
+    expect(listPrivateDatasets(policy, BUCKET)).toEqual(tenThousandBlock("nm09"));
+  });
+
+  test("a three-question-mark wildcard is opaque and kept verbatim on rewrite", () => {
+    const policy = rawPolicy(["staging", "nm001???"]);
+    expect(listPrivateDatasets(policy, BUCKET)).toEqual([]);
+    const next = addPrivateDataset(policy, BUCKET, "nm000111");
+    expect(notResource(next)).toContain(prefixArn(BUCKET, "nm001???"));
+    const removed = removePrivateDataset(policy, BUCKET, "nm001543");
+    expect(notResource(removed)).toContain(prefixArn(BUCKET, "nm001???"));
+    expect(preflightPublicPolicySize(policy, BUCKET, "nm001543").noWriteNeeded).toBe(true);
   });
 
   test("derivePublicPrefixes (the migration audit) sees a covered id as private", () => {
@@ -416,6 +458,33 @@ describe("compaction: reading both forms back", () => {
 });
 
 describe("compaction: transitions", () => {
+  test.each([
+    { datasetId: "nm000543", noWriteNeeded: false },
+    { datasetId: "nm010000", noWriteNeeded: true },
+  ])(
+    "expands each stored wildcard once when publishing $datasetId",
+    ({ datasetId, noWriteNeeded }) => {
+      const policy = rawPolicy(["nm00????", "nm02????"]);
+      const expansionCounts = new Map<string, number>();
+      const plan = planVisibilityTransition(
+        policy,
+        BUCKET,
+        datasetId,
+        false,
+        undefined,
+        expansionCounts,
+      );
+      expect(plan.noWriteNeeded).toBe(noWriteNeeded);
+      expect(plan.expandedWildcard).toBe(!noWriteNeeded);
+      expect(expansionCounts).toEqual(
+        new Map([
+          ["nm00", 1],
+          ["nm02", 1],
+        ]),
+      );
+    },
+  );
+
   test("adding the tenth id of a decade compacts it", () => {
     const nine = rawPolicy(["staging", ...decade("nm00054").slice(0, 9)]);
     const next = addPrivateDataset(nine, BUCKET, "nm000549");
@@ -439,6 +508,15 @@ describe("compaction: transitions", () => {
     expect(isDatasetPrivate(next, BUCKET, "nm000543")).toBe(false);
     // Nine decades stay wildcards, the broken one is nine explicit ids.
     expect(notResource(next)).toHaveLength(1 + 9 + 9);
+  });
+
+  test("removing one id of a covered block keeps exactly the other 9,999 private", () => {
+    const next = removePrivateDataset(rawPolicy(["nm00????"]), BUCKET, "nm001543");
+    expect(listPrivateDatasets(next, BUCKET)).toEqual(
+      tenThousandBlock("nm00").filter((id) => id !== "nm001543"),
+    );
+    // staging + 99 hundred wildcards + 9 decade wildcards + 9 explicit ids.
+    expect(notResource(next)).toHaveLength(1 + 99 + 9 + 9);
   });
 
   test("a non-private id is never covered, whatever the set", () => {
@@ -511,5 +589,70 @@ describe("headroom and the near-cap guard", () => {
     const threshold = MAX_BUCKET_POLICY_BYTES * POLICY_WARN_FRACTION;
     expect(isPolicyNearCap(Math.floor(threshold))).toBe(false);
     expect(isPolicyNearCap(Math.floor(threshold) + 1)).toBe(true);
+  });
+
+  test("preflightPublicPolicySize reports the planned policy size and whether it fits", () => {
+    const build = (pad: string[]) => rawPolicy([STAGING_PREFIX, "nm00????", ...pad]);
+    const expandedBytes = (pad: string[]) =>
+      policyByteSize(removePrivateDataset(build(pad), BUCKET, "nm001543", []));
+    // Each padding id is explicit and contributes the same number of bytes.
+    const baseBytes = expandedBytes([]);
+    const bytesPerPadId = expandedBytes(["on000000"]) - baseBytes;
+    const padCount = Math.floor((MAX_BUCKET_POLICY_BYTES - baseBytes) / bytesPerPadId) + 1;
+    const pad = Array.from({ length: padCount }, (_, i) => `on${String(i * 10).padStart(6, "0")}`);
+    const over = build(pad);
+    const preflightOver = preflightPublicPolicySize(over, BUCKET, "nm001543", []);
+    const expectedOverBytes = policyByteSize(removePrivateDataset(over, BUCKET, "nm001543", []));
+    expect(preflightOver.ok).toBe(false);
+    expect(preflightOver.noWriteNeeded).toBe(false);
+    expect(preflightOver.bytes).toBe(expectedOverBytes);
+    expect(preflightOver.bytes).toBeGreaterThan(MAX_BUCKET_POLICY_BYTES);
+    expect(preflightOver.capBytes).toBe(MAX_BUCKET_POLICY_BYTES);
+
+    // Pop one pad id: now removing nm001543 fits right under the cap.
+    pad.pop();
+    const fits = build(pad);
+    const preflightFits = preflightPublicPolicySize(fits, BUCKET, "nm001543", []);
+    expect(preflightFits.ok).toBe(true);
+    expect(preflightFits.bytes).toBe(
+      policyByteSize(removePrivateDataset(fits, BUCKET, "nm001543", [])),
+    );
+    expect(preflightFits.bytes).toBeLessThanOrEqual(MAX_BUCKET_POLICY_BYTES);
+
+    // Already public with unchanged derivatives -> noWriteNeeded.
+    const alreadyPublic = preflightPublicPolicySize(over, BUCKET, "nm999999", []);
+    expect(alreadyPublic.ok).toBe(true);
+    expect(alreadyPublic.noWriteNeeded).toBe(true);
+    expect(alreadyPublic.expandedWildcard).toBe(false);
+
+    // Wildcard vs explicit detection.
+    expect(preflightOver.expandedWildcard).toBe(true);
+    const explicitOnly = preflightPublicPolicySize(
+      rawPolicy([STAGING_PREFIX, "nm000543"]),
+      BUCKET,
+      "nm000543",
+      [],
+    );
+    expect(explicitOnly.ok).toBe(true);
+    expect(explicitOnly.expandedWildcard).toBe(false);
+  });
+
+  test("preflightPublicPolicySize handles null policy with empty and non-empty derivativeIds", () => {
+    const empty = preflightPublicPolicySize(null, BUCKET, "nm000543", []);
+    expect(empty.ok).toBe(true);
+    expect(empty.noWriteNeeded).toBe(true);
+    expect(empty.bytes).toBe(0);
+    expect(empty.currentBytes).toBe(0);
+    expect(empty.expandedWildcard).toBe(false);
+
+    const withDerivs = preflightPublicPolicySize(null, BUCKET, "nm000543", ["nm000543"]);
+    expect(withDerivs.ok).toBe(true);
+    expect(withDerivs.noWriteNeeded).toBe(false);
+    expect(withDerivs.currentBytes).toBe(0);
+    expect(withDerivs.bytes).toBe(
+      policyByteSize(removePrivateDataset(null, BUCKET, "nm000543", ["nm000543"])),
+    );
+    expect(withDerivs.bytes).toBeGreaterThan(0);
+    expect(withDerivs.expandedWildcard).toBe(false);
   });
 });
