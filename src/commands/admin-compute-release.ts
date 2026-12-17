@@ -307,7 +307,12 @@ verb(
   .action((digest: string, options: Options) =>
     releaseAction(
       options,
-      () => runComputeReleaseCanary(digest, options.apply),
+      async () => {
+        const result = await runComputeReleaseCanary(digest, options.apply);
+        if (result.stopped || result.pairs.some((pair) => pair.result === "run_failed"))
+          process.exitCode = 1;
+        return result;
+      },
       (result) => {
         console.log(terminal(`Image file: ${result.image_file}`));
         console.log(RUNNER_PLACEMENT);

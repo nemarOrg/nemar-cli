@@ -151,8 +151,13 @@ async function runCanary(c: Ctx, requested: { apply?: boolean }) {
       .run();
   }
   const pairs = [];
+  let stopped = false;
   for (const datasetId of new Set(canary.datasets)) {
     for (const recipe of new Set(canary.recipes)) {
+      if (stopped) {
+        pairs.push({ dataset_id: datasetId, recipe, result: "not_tried" });
+        continue;
+      }
       let result = "recipe_not_in_release";
       let job_id: string | undefined;
       if (Object.hasOwn(release.manifest.recipes, recipe)) {
@@ -173,8 +178,8 @@ async function runCanary(c: Ctx, requested: { apply?: boolean }) {
             console.error(
               `[admin/compute-release] canary_dispatch_failed class=${err instanceof Error ? err.name : typeof err}`,
             );
-            pairs.push({ dataset_id: datasetId, recipe, result: "run_failed" });
-            return { dry_run: false, image_file, pairs };
+            result = "run_failed";
+            stopped = true;
           }
         } else {
           const dry = await pipelineDryRun(c.env, input);
@@ -184,7 +189,7 @@ async function runCanary(c: Ctx, requested: { apply?: boolean }) {
       pairs.push({ dataset_id: datasetId, recipe, result, job_id });
     }
   }
-  return { dry_run: requested.apply !== true, image_file, pairs };
+  return { dry_run: requested.apply !== true, image_file, stopped, pairs };
 }
 
 export function registerComputeReleaseRoutes(admin: AdminRouter): void {

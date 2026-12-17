@@ -349,6 +349,24 @@ test("canary previews both pairs without writes and show explains a pending prom
         [commit, id],
       );
     }
+    h.db.run(`CREATE TEMP TRIGGER fail_canary_stamp BEFORE INSERT ON compute_pipeline_stamps
+      BEGIN SELECT RAISE(ABORT, 'canary stamp write failed'); END`);
+    const appliedArgs = ["release", "canary", digest, "--apply"];
+    const stopped = await run([...appliedArgs, "--json"], "admin");
+    expect(stopped.exitCode, stopped.stderr).toBe(1);
+    expect(JSON.parse(stopped.stdout)).toMatchObject({
+      stopped: true,
+      pairs: [
+        { dataset_id: datasets[0], result: "run_failed" },
+        { dataset_id: datasets[1], result: "not_tried" },
+      ],
+    });
+    const text = await run(appliedArgs, "admin");
+    expect(text.exitCode, text.stderr).toBe(1);
+    expect(text.stdout).toContain(`${datasets[0]} nemar-floor run_failed`);
+    expect(text.stdout).toContain(`${datasets[1]} nemar-floor not_tried`);
+    h.db.run("DROP TRIGGER fail_canary_stamp");
+
     const applied = await run(["release", "canary", digest, "--apply", "--json"], "admin");
     expect(applied.exitCode, applied.stderr).toBe(0);
     const { pairs } = JSON.parse(applied.stdout);

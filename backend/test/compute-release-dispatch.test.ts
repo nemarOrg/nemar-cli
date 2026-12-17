@@ -1195,13 +1195,12 @@ test.each(["fallback", "pointer"] as const)(
   },
 );
 
-test("canary preview and apply refuse a tuple shared after the pointer moves", async () => {
+test("canary preview and apply refuse a tuple shared by a historical policy write", async () => {
   const id = await dataset();
   await admit(D2);
   await configureCanary([id]);
   await bindCandidate();
-  await admit(D1);
-  await pointer("promote", D1);
+  await installPointer(await admit(D1));
   const before = await snapshot();
   for (const apply of [false, true]) {
     expect(await post(`releases/${D2}/canary`, { apply })).toMatchObject({
@@ -1232,6 +1231,7 @@ test("canary syncs stamps, audits before dispatch and reports partial progress o
   });
   const result = await post(`releases/${D2}/canary`, { apply: true }, { ...env, DB: db });
   expect(result.status).toBe(200);
+  expect(result.body.stopped).toBe(true);
   expect(result.body.pairs).toEqual([
     {
       dataset_id: datasets[0],
@@ -1240,6 +1240,7 @@ test("canary syncs stamps, audits before dispatch and reports partial progress o
       job_id: expect.any(String),
     },
     { dataset_id: datasets[1], recipe: FLOOR, result: "run_failed" },
+    { dataset_id: datasets[2], recipe: FLOOR, result: "not_tried" },
   ]);
   expect(await job(result.body.pairs[0].job_id)).toMatchObject({ image_digest: D2 });
   expect(await row("SELECT count(*) AS n FROM compute_jobs WHERE image_digest = ?1", D2)).toEqual({

@@ -847,6 +847,33 @@ test("promotion previews and requires explicit acceptance for pending or absent 
   expect(versions()).toBe((before ?? 0) + 1);
 });
 
+test.each(["promote", "rollback"] as const)(
+  "%s refuses a pointer that shares the bound candidate's tuple without writing",
+  async (action) => {
+    const other = `sha256:${"e".repeat(64)}`;
+    await admit();
+    await admit(b, "engine-unseen", "9.9.9-test");
+    await admit(other, "engine-unseen", "9.9.9-test");
+    // Rollback would restore the earlier pointer, which shares the candidate's tuple.
+    if (action === "rollback") await promote(other);
+    await promote();
+    expect((await call(`/${b}/candidate`, { apply: true, canary })).status).toBe(200);
+    const before = await current();
+    const count = versions();
+    const audits = policyAudits();
+    const target = action === "promote" ? { cuda: other, accept: true } : {};
+    for (const apply of [true, false]) {
+      refuse(await call(`/${action}`, { ...target, apply }), 409, "release_tuple_shared");
+    }
+    if (action === "promote") {
+      refuse(await call("/promote", { cuda: other, apply: true }), 409, "release_tuple_shared");
+    }
+    expect(await current()).toEqual(before);
+    expect(versions()).toBe(count);
+    expect(policyAudits()).toEqual(audits);
+  },
+);
+
 test("candidate is owner-only and policy set cannot replace its bound digest", async () => {
   const object = await admit(a, "engine-unseen", "9.9.9-test");
   const { policy } = await current();
@@ -903,6 +930,15 @@ test("release writer checks the written pointer against revoked digests", async 
     }),
   ).toEqual({ ok: false, code: "release_revoked_while_current" });
   expect(versions()).toBe(1);
+
+  // A conflicting historical row lets both routes reach the same refusal.
+  insertPolicy({ ...policy, pipelines });
+  const revoked = await call(`/${b}/revoke`, {});
+  const policyPut = await put({ ...policy, pipelines });
+  refuse(revoked, 409, "release_revoked_while_current");
+  refuse(policyPut, 409, "release_revoked_while_current");
+  expect(policyPut.body.error).toBe(revoked.body.error);
+  expect(versions()).toBe(2);
 });
 
 test("only the owner revokes a digest and applying clears its candidate binding", async () => {

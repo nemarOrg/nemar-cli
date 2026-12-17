@@ -1780,6 +1780,7 @@ export const ComputeReleaseCanaryResponseSchema = z
   .object({
     dry_run: z.boolean(),
     image_file: z.string(),
+    stopped: z.boolean().optional(),
     pairs: z.array(
       releasePair
         .extend({
@@ -1787,6 +1788,7 @@ export const ComputeReleaseCanaryResponseSchema = z
             "would_dispatch",
             "waiting_for_runner",
             "records_not_written",
+            "not_tried",
             ...(Object.keys(COMPUTE_PIPELINE_REFUSAL_STATUS) as ComputePipelineRefusal[]),
           ]),
           job_id: z.string().optional(),

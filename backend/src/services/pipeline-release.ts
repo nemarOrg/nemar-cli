@@ -35,7 +35,11 @@ import {
 } from "./compute-policy.js";
 import { putOnce } from "./compute-records.js";
 import { imageFacts } from "./compute-runtime-image.js";
-import { candidateTupleConflict, fallbackManifest } from "./pipeline-release-resolve.js";
+import {
+  candidateRelease,
+  candidateTupleConflict,
+  fallbackManifest,
+} from "./pipeline-release-resolve.js";
 
 type ReleaseEnv = Pick<Bindings, "COMPUTE_RECORDS" | "DB">;
 
@@ -354,19 +358,22 @@ export async function currentManifest(
 
 type Change = { note?: string; apply?: boolean };
 
-async function setPointer(
+async function policyWithPointer(
   env: ReleaseEnv,
-  ownerId: number,
-  current: PolicyView,
+  current: ComputePolicy,
   pointer: PipelineReleasePointer | null,
-  { note, apply }: Change,
 ) {
-  const { release: _previous, ...pipelines } = current.policy.pipelines;
+  const { release: _previous, ...pipelines } = current.pipelines;
   const policy = {
-    ...current.policy,
+    ...current,
     pipelines: pointer === null ? pipelines : { ...pipelines, release: pointer },
   };
-  return writeReleasePolicy(env, ownerId, current, policy, { note, apply });
+  const candidate = pipelines.canary?.candidate;
+  if (candidate && candidate.digest !== pointer?.images.cuda.digest) {
+    const release = await candidateRelease(env, policy, candidate.digest);
+    if (release.kind === "refused") throw new ReleaseRefusal(release.word);
+  }
+  return policy;
 }
 
 async function writeReleasePolicy(
@@ -551,6 +558,7 @@ export async function promoteRelease(
     images: { cuda: entryOf(cuda.object), ...(cpu && { cpu: entryOf(cpu.object) }) },
   };
   if (samePointer(previous, pointer)) throw new ReleaseRefusal("release_current");
+  const policy = await policyWithPointer(env, current.policy, pointer);
   const cudaDiff = releaseDiffView(baseline.cuda, cuda.manifest);
   const diffs = cpu
     ? [cudaDiff, releaseDiffView(baseline.cpu ?? baseline.cuda, cpu.manifest)]
@@ -574,7 +582,7 @@ export async function promoteRelease(
     diff.classification.some((entry) => entry.class === "owner")
   )
     throw new ReleaseRefusal("owner_changes_need_accept", { changes: diff.classification, canary });
-  const result = await setPointer(env, ownerId, current, pointer, {
+  const result = await writeReleasePolicy(env, ownerId, current, policy, {
     ...input,
     note: input.note ?? `release ${release} promoted`,
   });
@@ -604,7 +612,8 @@ export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: C
   const target = previous ?? null;
   refuseRevoked(current.policy, target?.images.cuda.digest, target?.images.cpu?.digest);
   await pointerManifests(env, target, false);
-  return setPointer(env, ownerId, current, target, input);
+  const policy = await policyWithPointer(env, current.policy, target);
+  return writeReleasePolicy(env, ownerId, current, policy, input);
 }
 
 /**

@@ -80,6 +80,7 @@ import {
   putPolicy,
 } from "../../services/compute-policy";
 import { computeStatus } from "../../services/compute-status";
+import { RELEASE_ERRORS } from "../../services/pipeline-release";
 import type { Bindings, Variables } from "../../types/bindings";
 import type { AdminRouter } from "./shared";
 
@@ -117,8 +118,7 @@ export const SENTENCES: Record<ComputeAdminErrorCode, string> = {
   target_has_no_pool: "That account has no pool of the word the charge is in.",
   release_pointer_changed:
     "Change the pipeline release, canary or revocations through the release commands.",
-  release_revoked_while_current:
-    "Clear or move the release or canary candidate before revoking it.",
+  release_revoked_while_current: RELEASE_ERRORS.release_revoked_while_current[1],
   policy_changed: POLICY_CHANGED_SENTENCE,
   partner_reservations_open:
     "This policy turns the partner contract off (freezing the open reservations counted in `open`) or changes what bound jobs are verified against (the jobs counted in `bound`). Send force_partner_off to do it anyway.",

@@ -105,6 +105,7 @@ Only `release clear` and `release revoke` unset a candidate.
 `release canary` lets an admin or owner preview or dispatch those pairs on runners using the bound candidate's image and tuple under the usual dispatch limits.
 Recipes absent from the candidate are skipped.
 The candidate must change a recipe version or the engine for each selected tuple shared with the current pointer or the fallback.
+Promotion and rollback refuse a pointer that would share a tuple with a different bound candidate.
 The stamp and derivative keys have no image digest.
 A named `releaseDigest` is accepted only for an administrator's dispatch of a single named dataset.
 
@@ -130,3 +131,8 @@ The tick still submits Tapis jobs created before revocation.
 Waiting revoked jobs count against `maxLiveJobs` until cancelled.
 `release clear` removes the pointer, canary and revocation keys.
 Its policy write refuses while any job of a revoked digest is waiting.
+
+If the newest `compute_policy` row is unreadable and contains release settings, the API fails closed.
+It refuses to replace that row because doing so could silently drop revocations and let waiting jobs run on revoked images.
+The owner repairs it with a direct D1 write through `cfman`, replacing the newest policy version by inserting a corrected version into `compute_policy` with the intended revocations preserved.
+The unreadable row stays in the append-only history.
