@@ -354,6 +354,11 @@ describe("(e) the order of the refusals and the dry run", () => {
 
     expect(await asked(off, "nemar-floor", admin)).toMatchObject({ code: "compute_disabled" });
     expect(await asked(env, "nemar-nope", admin)).toMatchObject({ code: "recipe_unknown" });
+    expect(
+      await dispatchEligible(env, { recipe: "nemar-nope", actor: admin, limit: 1 }),
+    ).toMatchObject({
+      stoppedBy: "recipe_unknown",
+    });
     // The cron is the Tapis queue's: a runner run is an administrator's.
     expect(await asked(env, "nemar-floor", cron, "runner")).toMatchObject({
       code: "recipe_not_automatic",

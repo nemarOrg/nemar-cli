@@ -60,6 +60,7 @@ import {
   type RecipeTraits,
   type ZarrCommitAttestation,
   defaultInput,
+  findRecipe,
   isNothingToProcess,
   placeholderRefusal,
   readRecipeRecord,
@@ -1154,6 +1155,12 @@ export async function dispatchPipelineJob(
   const db = env.DB;
   const traits = recipeTraits(input.recipe);
   if (traits === null) return fail("recipe_unknown", datasetId);
+  // A name outside the registry needs a release before it can pass the unknown-recipe check.
+  const offer =
+    findRecipe(input.recipe) === null
+      ? await dispatchReleaseWithPolicy(env, input.releaseDigest, release)
+      : undefined;
+  if (offer?.release.kind === "fallback") return fail("recipe_unknown", datasetId);
   if (!computeEnabled(env)) return fail("compute_disabled", datasetId);
   if (input.actor.kind === "cron" && !traits.autoDispatch) {
     return fail("recipe_not_automatic", datasetId);
@@ -1195,7 +1202,8 @@ export async function dispatchPipelineJob(
   if (executor === "tapis" && !tapisSubmitConfigured(env)) {
     return fail("tapis_unconfigured", datasetId);
   }
-  const { release: current } = await dispatchReleaseWithPolicy(env, input.releaseDigest, release);
+  const { release: current } =
+    offer ?? (await dispatchReleaseWithPolicy(env, input.releaseDigest, release));
   if (current.kind === "refused") return fail(current.word, datasetId);
   const recipe = effectiveRecipe(input.recipe, current);
   if (recipe === null)
@@ -2621,7 +2629,7 @@ export async function dispatchEligible(
 ): Promise<EligibleRun> {
   const run: EligibleRun = { results: [], dispatched: 0, stoppedBy: null, room: null };
   const traits = recipeTraits(input.recipe);
-  // An unknown recipe or a placeholder is refused here, once, before any sync or read: the loop below never
+  // An unknown recipe or a placeholder is refused here, once, before any sync or dataset read: the loop below never
   // meets either, so neither is among the words that stop it (`STOPS_A_RUN`).
   const stop = (word: PipelineRefusal): EligibleRun => {
     run.results.push(fail(word, ""));
@@ -2633,11 +2641,17 @@ export async function dispatchEligible(
     return { ...run, stoppedBy: "invalid_spec" };
   }
   if (traits === null) return stop("recipe_unknown");
+  const offer =
+    findRecipe(input.recipe) === null
+      ? await dispatchReleaseWithPolicy(env, undefined, release)
+      : undefined;
+  if (offer?.release.kind === "fallback") return stop("recipe_unknown");
   const placeholder = placeholderRefusal(traits);
   if (placeholder !== null) return stop(placeholder);
   if (!computeEnabled(env)) return stop("compute_disabled");
   if (!tapisSubmitConfigured(env)) return stop("tapis_unconfigured");
-  const { release: current, policy } = await dispatchReleaseWithPolicy(env, undefined, release);
+  const { release: current, policy } =
+    offer ?? (await dispatchReleaseWithPolicy(env, undefined, release));
   if (current.kind === "refused") return stop(current.word);
   const recipe = effectiveRecipe(input.recipe, current);
   if (recipe === null)

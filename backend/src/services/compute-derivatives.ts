@@ -1990,21 +1990,14 @@ async function describe(
   files: ProductFile[],
   priorDescription: string | null,
   product: JobProduct | null = null,
-): Promise<string | null | "later"> {
-  const releaseEnv = { DB: db, COMPUTE_RECORDS: stores.records };
-  const binding = await boundObject(releaseEnv, row.image_digest);
-  const lookup = await runRecipe(
-    releaseEnv,
-    {
-      recipe: row.recipe,
-      version: row.recipe_version,
-      imageDigest: row.image_digest,
-    },
-    binding,
-  );
-  if (lookup.kind === "later") return "later";
-  if (lookup.kind === "unknown") return null;
-  const wanted = recipeRequiredOutputs(lookup.recipe);
+): Promise<string | null> {
+  // A keyed row already names its recipe's outputs. Only a new description reads release provenance.
+  const binding =
+    priorDescription === null
+      ? await boundObject({ DB: db, COMPUTE_RECORDS: stores.records }, row.image_digest)
+      : null;
+  if (binding?.kind === "refused" && binding.retryable) throw new Error(binding.word);
+  const wanted = recipeRequiredOutputs({ name: row.recipe });
   const recordDoc = await readJson(
     stores,
     outputRef(row.job_id, product, wanted.record),
@@ -2067,7 +2060,7 @@ async function describe(
   // Relocation carries the provenance recorded when the derivative was stored.
   const release =
     priorDescription === null
-      ? binding.kind === "bound"
+      ? binding?.kind === "bound"
         ? binding.object
         : null
       : readDerivativeRelease(asObject(JSON.parse(priorDescription).GeneratedBy)?.release);
@@ -2186,10 +2179,6 @@ async function copyRow(
   }
   if (copied < files.length) return;
   const text = await describe(stores, db, row, files, null);
-  if (text === "later") {
-    counts.later++;
-    return;
-  }
   if (text === null) return failRow(stores, db, row, "source_missing", budgets, counts);
   const description = derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, isPrivate);
   await bucketOf(stores, description).put(description.key, text, {
@@ -2382,10 +2371,6 @@ async function storeDirectRow(
 
   // Publish: the full description beside the runner file, the public one in the folder, then the row.
   const text = await describe(stores, db, row, files, null, product);
-  if (text === "later") {
-    counts.later++;
-    return;
-  }
   if (text === null) return failDirectRow(db, row, "source_missing", counts);
   await stores.records.put(derivativeRecordsRef(row, DERIVATIVE_DESCRIPTION_FILE).key, text, {
     httpMetadata: { contentType: "application/json" },
@@ -4002,7 +3987,6 @@ async function copyRelocated(
     ...f,
   }));
   const text = await describe(stores, db, folderRow, productFiles, priorDescription, product);
-  if (text === "later") return refuseRelocate("relocate_unavailable");
   if (text === null) return mismatch("record_unreadable");
   await stores.records.put(derivativeRecordsRef(folderRow, DERIVATIVE_DESCRIPTION_FILE).key, text, {
     httpMetadata: { contentType: "application/json" },

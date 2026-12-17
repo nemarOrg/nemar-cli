@@ -1,6 +1,5 @@
 /** CI TIER: process. Drives the admin routes with migrated local D1, R2 and loopback services. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
 import { recipeRequiredOutputs } from "../../shared/compute-recipes";
 import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/compute-launch";
 import { DERIVATIVE_HOST_PROXY_MOUNT } from "../../shared/contract/derivative-host";
@@ -49,6 +48,7 @@ import {
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
 import { logged } from "./helpers/logs";
+import { r2ForFile } from "./helpers/miniflare-r2";
 import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
 const name = "nemar-import";
@@ -64,6 +64,9 @@ const parsed = parseManifestV0(imported);
 if (!parsed.ok) throw new Error(parsed.field);
 const { recipes } = parsed.manifest;
 const offer = recipes[name];
+const privateName = "private-import-derivatives";
+const publicName = "public-import-derivatives";
+const derivativeBuckets = r2ForFile(privateName, publicName);
 
 const app = makeComputeApp();
 const seams = globalThis as {
@@ -450,19 +453,11 @@ test("sync finishes nemar-import and its bound checkpoints key a private derivat
     ),
   ).toEqual({ passed: 1, failed: 1, reconciled: 1 });
 
-  const privateName = "private-import-derivatives";
-  const publicName = "public-import-derivatives";
-  const mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2024-12-01",
-    r2Buckets: [privateName, publicName],
-  });
   const savedS3 = seams.NEMAR_COMPUTE_S3_URL;
   let standin: ReturnType<typeof startComputeS3Standin> | undefined;
   try {
-    const bucket = (await mf.getR2Bucket(privateName)) as unknown as R2Bucket;
-    const publicBucket = (await mf.getR2Bucket(publicName)) as unknown as R2Bucket;
+    const bucket = derivativeBuckets.get(privateName) as unknown as R2Bucket;
+    const publicBucket = derivativeBuckets.get(publicName) as unknown as R2Bucket;
     standin = startComputeS3Standin({
       accessKeyId: fx.harness.standin.accessKeyId,
       secretAccessKey: fx.harness.standin.secretAccessKey,
@@ -498,7 +493,7 @@ test("sync finishes nemar-import and its bound checkpoints key a private derivat
       created: 1,
       stored: 0,
       failed: 0,
-      later: 1,
+      errored: 1,
     });
     expect(descriptionFault.reads()).toBe(3);
     expect(await syncDerivatives(storage)).toMatchObject({ created: 0, stored: 1 });
@@ -526,7 +521,6 @@ test("sync finishes nemar-import and its bound checkpoints key a private derivat
   } finally {
     seams.NEMAR_COMPUTE_S3_URL = savedS3;
     standin?.stop();
-    await mf.dispose();
   }
 }, 30_000);
 
