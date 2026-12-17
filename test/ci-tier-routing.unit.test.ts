@@ -37,7 +37,7 @@ const ROOT = new URL("..", import.meta.url).pathname;
 type Tier = "unit-pure" | "integration" | "process";
 
 interface Job {
-  steps?: { run?: string }[];
+  steps?: { run?: string; uses?: string }[];
   strategy?: unknown;
 }
 
@@ -266,6 +266,26 @@ describe("the process tier is its own job and no unit-pure shard runs a process 
     expect(runners.length).toBe(1);
     expect(runners[0]).toMatch(/\$\{#files\[@\]\}" -gt 0/);
     expect(runners[0]).toMatch(/bun test "\$\{files\[@\]\}"/);
+  });
+
+  test("both jobs that run the process list install git-annex before it", () => {
+    // A spawned `dataset` command runs git-annex; without it the deploy gate failed every
+    // dev deploy from 2026-12-17 on "git: 'annex' is not a git command".
+    const deploy = parse(readFileSync(`${ROOT}.github/workflows/deploy-backend.yml`, "utf8")) as {
+      jobs: Record<string, Job>;
+    };
+    const cases: [string, Job | undefined][] = [
+      ["test.yml process-tier", workflow.jobs["process-tier"]],
+      ["deploy-backend.yml test-gate-static", deploy.jobs["test-gate-static"]],
+    ];
+    for (const [label, job] of cases) {
+      const steps = job?.steps ?? [];
+      const install = steps.findIndex((s) => s.uses === "./.github/actions/install-git-annex");
+      const runner = steps.findIndex((s) => s.run?.includes("scripts/ci/process-files.sh"));
+      expect(runner, label).toBeGreaterThanOrEqual(0);
+      expect(install, label).toBeGreaterThanOrEqual(0);
+      expect(install, label).toBeLessThan(runner);
+    }
   });
 
   test("no unit-pure shard runs the process lister, and the process job is not a shard", () => {
