@@ -15,7 +15,7 @@
  *      every misspelling; an exemplar, a neighbor in the band and a sandbox that is not the fixture refused
  *      everywhere; every other term still holds for the fixture;
  *  (c) the SQL form and the TypeScript form agree, in both environments, over generated rows;
- *  (d) the statements: production's three texts are the base commit's texts, character for character; the
+ *  (d) the statements: production's three texts match the pinned base texts, character for character; the
  *      non-production texts differ only by the widened term; and each call picks its text by the environment
  *      it was handed;
  *  (e) the real statements, through a real dispatch, the real candidate listing and a real claim of a runner
@@ -25,7 +25,7 @@
  *      production host for production, an unset binding and a value that is not a bare lower-case host name.
  *
  * The predicate and the statements are imported, never retyped (.rules/testing.md). Only the texts of
- * section (d) are literals, copied from the base commit so a change to production's text cannot pass.
+ * section (d) are literals, copied from the base commit with deliberate changes recorded above each pin.
  */
 
 import type { Database } from "bun:sqlite";
@@ -398,7 +398,7 @@ describe("the statements", () => {
     expect(CLAIM_RUNNER_JOB_SQL).toBe(BASE_CLAIM_SQL);
   });
 
-  test("production's candidate statement is the base commit's, character for character (MUTATION: touch the candidates)", () => {
+  test("production's candidate statement matches the pinned text, character for character (MUTATION: touch the candidates)", () => {
     expect(PIPELINE_CANDIDATES_SQL).toBe(BASE_CANDIDATES_SQL);
   });
 
@@ -920,6 +920,7 @@ const BASE_CLAIM_SQL = `UPDATE compute_jobs SET
 
 // Updated for #2065: the `nothing_to_process` term and its exclusion from the counted failures (ADR 0118,
 // amendment of 2026-12-02). The predicate inside is unchanged.
+// Updated for #3218: `image_missing` and `image_unverified` do not count toward dataset cooldown or attempts.
 const BASE_CANDIDATES_SQL = `SELECT d.dataset_id, d.status, d.visibility, d.anonymous,
     d.first_published_at, d.withdrawn_at, d.ezid_status, d.is_sandbox, d.is_exemplar, d.modalities,
     EXISTS (SELECT 1 FROM dataset_versions dv WHERE dv.dataset_id = d.dataset_id) AS has_version,
@@ -970,7 +971,7 @@ const BASE_CANDIDATES_SQL = `SELECT d.dataset_id, d.status, d.visibility, d.anon
                  WHERE f.dataset_id = d.dataset_id AND f.recipe = ?2 AND f.recipe_version = ?3
                    AND f.engine = ?4 AND f.input = ?8 AND f.state = 'failed'
                    AND (f.refusal_code IS NOT 'nothing_to_process'
-    AND (f.refusal_code NOT IN ('code_fetch_failed', 'dataset_fetch_failed', 'tapis_submit_failed', 'submit_timeout', 'staging_failed', 'launch_failed', 'archive_failed', 'tapis_error', 'records_unavailable', 'runner_lost', 'job_cancelled', 'no_job', 'job_missing', 'create_failed', 'recipe_unknown', 'tuple_mismatch', 'tuple_already_stamped', 'tuple_attempt_taken', 'zarr_source_unverifiable')
+    AND (f.refusal_code NOT IN ('code_fetch_failed', 'dataset_fetch_failed', 'tapis_submit_failed', 'submit_timeout', 'staging_failed', 'launch_failed', 'archive_failed', 'tapis_error', 'records_unavailable', 'runner_lost', 'job_cancelled', 'no_job', 'job_missing', 'create_failed', 'recipe_unknown', 'tuple_mismatch', 'tuple_already_stamped', 'tuple_attempt_taken', 'zarr_source_unverifiable', 'image_missing', 'image_unverified')
       OR EXISTS (SELECT 1 FROM compute_jobs cj
                   WHERE cj.id = f.job_id AND cj.state = 'failed' AND cj.charged_milli > 0)))
                    AND f.updated_at >= datetime('now', ?6)
@@ -983,7 +984,7 @@ const BASE_CANDIDATES_SQL = `SELECT d.dataset_id, d.status, d.visibility, d.anon
                  WHERE c.dataset_id = d.dataset_id AND c.recipe = ?2 AND c.recipe_version = ?3
                    AND c.engine = ?4 AND c.input = ?8 AND c.state = 'failed'
                    AND (c.refusal_code IS NOT 'nothing_to_process'
-    AND (c.refusal_code NOT IN ('code_fetch_failed', 'dataset_fetch_failed', 'tapis_submit_failed', 'submit_timeout', 'staging_failed', 'launch_failed', 'archive_failed', 'tapis_error', 'records_unavailable', 'runner_lost', 'job_cancelled', 'no_job', 'job_missing', 'create_failed', 'recipe_unknown', 'tuple_mismatch', 'tuple_already_stamped', 'tuple_attempt_taken', 'zarr_source_unverifiable')
+    AND (c.refusal_code NOT IN ('code_fetch_failed', 'dataset_fetch_failed', 'tapis_submit_failed', 'submit_timeout', 'staging_failed', 'launch_failed', 'archive_failed', 'tapis_error', 'records_unavailable', 'runner_lost', 'job_cancelled', 'no_job', 'job_missing', 'create_failed', 'recipe_unknown', 'tuple_mismatch', 'tuple_already_stamped', 'tuple_attempt_taken', 'zarr_source_unverifiable', 'image_missing', 'image_unverified')
       OR EXISTS (SELECT 1 FROM compute_jobs cj
                   WHERE cj.id = c.job_id AND cj.state = 'failed' AND cj.charged_milli > 0)))
                    AND c.version = (CASE WHEN substr((SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = c.dataset_id

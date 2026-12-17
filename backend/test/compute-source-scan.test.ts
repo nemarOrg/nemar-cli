@@ -198,6 +198,8 @@ describe("the compute switch is read in one place that gates", () => {
         "services/compute-jobs.ts:createJob",
         "services/compute-lifecycle.ts:submitLeased",
         "services/compute-partner.ts:reserveHold",
+        // Eligible dispatch refuses new work with compute off before it resolves the promoted release.
+        "services/compute-pipeline.ts:dispatchEligible",
         "services/compute-pipeline.ts:dispatchPipelineJob",
         "services/compute-pipeline.ts:pipelineDryRun",
         "services/compute-status.ts:computeStatus",

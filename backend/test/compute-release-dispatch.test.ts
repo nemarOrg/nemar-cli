@@ -57,7 +57,7 @@ import {
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
 import { logged } from "./helpers/logs";
-import { startMiniflare } from "./helpers/miniflare-lifecycle";
+import { MiniflareKeeper, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { CUDA_DIGEST, CUDA_REF } from "./helpers/recipe-version-fixture";
 import { sizedServingIndex } from "./helpers/serving-index-fixture";
 
@@ -679,18 +679,22 @@ test("the progress callback asks for a retry when the bound release is unavailab
 });
 
 async function derivatives() {
-  const { mf, bucket } = await startMiniflare(
-    () =>
-      new Miniflare({
-        modules: true,
-        script: "export default { fetch() { return new Response('ok') } }",
-        compatibilityDate: "2024-12-01",
-        r2Buckets: [DERIVATIVES_BUCKET],
-      }),
-    async (instance) => ({
-      bucket: (await instance.getR2Bucket(DERIVATIVES_BUCKET)) as unknown as R2Bucket,
-    }),
-  );
+  const keeper = await MiniflareKeeper.start({
+    file: import.meta.path,
+    start: () =>
+      startMiniflare(
+        () =>
+          new Miniflare({
+            modules: true,
+            script: "export default { fetch() { return new Response('ok') } }",
+            compatibilityDate: "2024-12-01",
+            r2Buckets: [DERIVATIVES_BUCKET],
+          }),
+        async (mf) => ({ bucket: await mf.getR2Bucket(DERIVATIVES_BUCKET) }),
+      ),
+    probe: ({ bucket }) => bucket.list({ limit: 1 }),
+  });
+  const bucket = keeper.current.bucket as unknown as R2Bucket;
   const original = seams.NEMAR_COMPUTE_S3_URL;
   const standin: ComputeS3Standin = startComputeS3Standin({
     accessKeyId: fx.harness.standin.accessKeyId,
@@ -711,7 +715,7 @@ async function derivatives() {
     async dispose() {
       seams.NEMAR_COMPUTE_S3_URL = original;
       standin.stop();
-      await mf.dispose();
+      await keeper.dispose();
     },
   };
 }
