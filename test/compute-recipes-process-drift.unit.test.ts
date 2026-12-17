@@ -688,3 +688,52 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
     },
   );
 });
+
+describe("Zarr source deltas match nemar-process", () => {
+  const dir = process.env.NEMAR_PROCESS_DIR;
+  const required = process.env.NEMAR_REQUIRE_PROCESS_RECIPES === "1";
+  const path = dir ? join(dir, ZARR_INPUT) : null;
+
+  // A serving index ahead of its tag by NEMAR's own metadata is staged, as the tag's.
+  // The v0.1.14 runtime adds these paths to the deltas the Worker can attest to the recipe.
+  test.skipIf(!required && (path === null || !existsSync(path)))(
+    "the Worker and recipe admit the same signal-neutral Zarr delta roots and root files",
+    () => {
+      if (path === null) throw new Error("NEMAR_PROCESS_DIR must name a nemar-process checkout");
+      const source = readFileSync(path, "utf8");
+      // Read the exported literals without pulling the Worker's bindings into the root typecheck.
+      const worker = readFileSync(
+        join(import.meta.dir, "../backend/src/services/zarr-source-check.ts"),
+        "utf8",
+      );
+      const declarations = [
+        ["NEUTRAL_ROOTS", /^NEUTRAL_ROOTS[ \t]*=[ \t]*\(([^)]*)\)/m],
+        ["NEUTRAL_ROOT_FILES", /^NEUTRAL_ROOT_FILES[ \t]*=[ \t]*frozenset\(\s*\{([^}]*)\}\s*\)/m],
+      ] as const;
+      for (const [name, pythonLiteral] of declarations) {
+        const tsLiteral = new RegExp(
+          `^export const ZARR_SOURCE_${name}\\s*=\\s*\\[([^\\]]*)\\]\\s+as const;`,
+          "m",
+        );
+        const pythonPaths = pathLiterals(pythonLiteral.exec(source)?.[1]?.replace(/#[^\n]*/g, ""));
+        expect(pythonPaths, `zarr_input.${name} is declared`).not.toBeNull();
+        expect(pathLiterals(tsLiteral.exec(worker)?.[1]), `ZARR_SOURCE_${name}`).toEqual(
+          pythonPaths,
+        );
+      }
+    },
+  );
+});
+
+/** Read a comma-separated list of quoted paths. Fail if an entry is an expression. */
+function pathLiterals(body: string | undefined): string[] | null {
+  if (body === undefined) return null;
+  const entries = body.trim().replace(/,$/, "").split(",");
+  return entries
+    .map((entry) => {
+      const quoted = /^(?:"([^"\n]+)"|'([^'\n]+)')$/.exec(entry.trim());
+      if (quoted === null) throw new Error(`Expected a quoted path, got ${entry.trim()}`);
+      return (quoted[1] ?? quoted[2]) as string;
+    })
+    .sort();
+}

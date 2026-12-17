@@ -235,7 +235,7 @@ describe("the registry", () => {
 });
 
 /**
- * What the nemar-process v0.1.12 CPU image reports as `nemar-recipe version`, as
+ * What the released nemar-process CPU image reports as `nemar-recipe version`, as
  * `test/fixtures/nemar-recipe-version.json` records it. The registry copies its recipe tuples, inputs and
  * checkpoints. The device is chosen at runtime and is outside the recipe tuple.
  */
@@ -255,12 +255,10 @@ const IMAGE_VERSION = JSON.parse(
 /**
  * The recipe versions the pinned image still prints while the registry has moved past them, or null when the
  * registry and the image agree. During a version transition, the fixture may record a retired recipe version
- * and its checkpoint map. Refresh the fixture from the v0.1.13 CPU image's output and clear the allowance
+ * and its checkpoint map. Refresh the fixture from the released CPU image's output and clear the allowance
  * when that image reports the registry's versions.
  */
-const IMAGE_BEHIND_REGISTRY = { "nemar-floor": "1.0.0-b6", "nemar-ica": "1.0.0-b6" } as Readonly<
-  Record<string, string>
-> | null;
+const IMAGE_BEHIND_REGISTRY = null as Readonly<Record<string, string>> | null;
 
 describe("the registry's tuple is the image's (portable compute card Q1z)", () => {
   test("every recipe's version and engine equal the image's version output, and its inputs the image's (MUTATION: nemar-ica's version one step off)", () => {
