@@ -139,6 +139,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+      - name: Deny production hosts
+        run: scripts/ci/deny-production-hosts.sh
       - run: bun install --frozen-lockfile --ignore-scripts
       - uses: actions/download-artifact@v4
         with:
