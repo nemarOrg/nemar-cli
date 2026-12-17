@@ -17,7 +17,7 @@ earlier releases are described only by their generated notes.
 
 Release 0.10.77.
 The epic's changes landed through `feature/epic-0.10.76`, merged into `dev` as #3239.
-The epic also carries the 0.10.76 hotfix through #3196, and one pull request went directly to `dev`: #3143 restores the Prepare workflow pair held back for 0.10.75 (nemarDatasets/.github#181).
+The epic also carries the 0.10.76 hotfix through #3196, and one pull request went directly to `dev`: #3143 adds the tests for the Prepare workflow pair restored with nemarDatasets/.github#181; the authoring copy itself reached `main` in 0.10.76.
 
 **Compute and the processing image.**
 
@@ -116,7 +116,8 @@ Only migration 0206 changes existing data, and the D1 time-travel bookmark taken
 Right after the Worker deploy, the owner repins production `COMPUTE_RUNTIME_IMAGE` to the signed nemar-process v0.1.15 CUDA image by digest only, `ghcr.io/nemarorg/nemar-python@sha256:fb0d89c9be3b6fd0e574cfe85824a8deca10f1e806b7b3eb1372af4f5604516c` (nemarOrg/nemar-process#214); `readRuntimeImage` refuses a `:tag@sha256` reference, and repinning before the deploy holds the `1.0.0-b6` tuple the same way.
 Its SIF, `sha256:aa67aed13bf6fe4807cccc1533f340c7ce62fe56940295b357b547c4f5dec0f0`, is placed on both runner hosts before the deploy.
 v0.1.15 changes no recipe output from v0.1.14 and prints the same `1.0.0-b7` tuple; it exists because the v0.1.14 CUDA image was never signed.
-Dispatch no `nemar-floor` or `nemar-ica` job between the Worker deploy and the repin: keep administrator `queue` runs, registered-runner dispatch and the production 03:00 UTC daily pipeline dispatch out of that interval.
+Dispatch no `nemar-floor` or `nemar-ica` job between the Worker deploy and the repin: keep administrator `queue` runs and registered-runner dispatch out of that interval.
+The production 03:00 UTC daily pipeline dispatch cannot run in it, because `COMPUTE_PIPELINES_DISPATCH_ENABLED` is not set in production.
 A job that finishes on the old image records a `tuple_mismatch` hold on the claimed `1.0.0-b7` tuple; the hold does not clear by time, and every later dispatch of that recipe fails with `registry_drift` until the hold's rows are deleted.
 After the repin, verify this production query returns no rows: `SELECT id, dataset_id, version, input, job_id FROM compute_pipeline_stamps WHERE refusal_code = 'tuple_mismatch' AND recipe_version = '1.0.0-b7';`.
 
@@ -126,6 +127,10 @@ An older recipe still accepts only `.nemar/` and `.github/`, so it refuses a del
 
 Ship the Worker's `CURRENT_PLANNER_VERSION` and the CLI's `PLANNER_VERSION` together: a Worker rolled back past this release refuses an automatic re-pull create from this CLI with `auto-planner-version`, and writes nothing (#3202).
 For a Worker rollback past this release, revert the `fifShortKeys: true` line in `scripts/identifier-screen-ci-lib.ts` on `main` at once; until then the older Worker refuses identifier screen reports for publication requests, mirror imports and re-pulls (#3188, ADR 0188).
+Between the release merge and `/health` reporting 0.10.77, dataset CI already runs the identifier screen from `main`, so a screen of a dataset with FIF files emits `fif_short_keys` and the 0.10.76 Worker refuses it;
+avoid dispatching publications, imports or re-pulls of FIF datasets in that interval and re-run any screen refused in it (#3188, ADR 0188).
+A Worker rolled back past this release treats the `nm00????` entries that cover fully private 10,000-id blocks as opaque:
+the data stays private, but that Worker cannot publish an id in such a block until the entry is expanded by hand (#3233, ADR 0145).
 After nemarDatasets/.github#188 has merged, a Worker rollback past this release makes the Version-bump gate get 404, so merges on published datasets stop tagging until #188 is reverted (#3191, ADR 0189).
 The summary drift check now reads `PROD_ADMIN_API_KEY` from the `production` environment (#3200).
 
@@ -171,7 +176,7 @@ Release 0.10.76, a hotfix released from `main` through #3190.
 - `nemar-floor` and `nemar-ica` align with the released nemar-process v0.1.12 engine, `eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51` (#3190, fixes #3146).
   Both recipes report `1.0.0-b6` and the common package reports `1.0.0-b3`.
   The version fixture records the owner's version print of the v0.1.12 CPU image, the ICA views fixture is copied from nemar-process v0.1.12, and the recipe drift check returns to nemar-process `dev`.
-- The onboarding workflow authoring copy is synced byte for byte with the deployed nemarDatasets/.github copy, because the parity check failed every pull request into `main` (#3154).
+- The onboarding workflow authoring copy, carrying the Prepare workflow pair, is synced byte for byte with the deployed nemarDatasets/.github copy, because the parity check failed every pull request into `main` (#3190, refs #3154).
   Nothing deploys this file from `main`.
 
 **Deploy note.**
