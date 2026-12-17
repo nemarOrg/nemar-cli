@@ -1,11 +1,11 @@
 import { z } from "zod";
 import {
-  COMPUTE_RECIPES,
   type ComputeRecipe,
   type DeclarableCheckpoint,
   RECIPE_INPUTS,
+  RECIPE_TRAITS,
+  type RecipeTraits,
   STANDARD_CHECKPOINTS,
-  findRecipe,
 } from "../compute-recipes.js";
 import { LAUNCHER_EXIT_FIRST, LAUNCHER_EXIT_OK, LAUNCHER_FAILURE_CODES } from "../compute-state.js";
 import { LAUNCH_SPEC_VERSION } from "./compute-launch.js";
@@ -277,19 +277,15 @@ type Refusal = "unknown_recipe" | "missing_recipe" | "input_not_offered";
 
 /** Compare the facts the Worker consumes. Input compatibility is always against the compiled registry. */
 export function releaseDiff(
-  current: ReleaseManifest | readonly ComputeRecipe[],
+  current: ReleaseManifest,
   candidate: ReleaseManifest,
-  registry: readonly ComputeRecipe[] = COMPUTE_RECIPES,
+  registry: readonly Pick<RecipeTraits, "name" | "inputs">[] = RECIPE_TRAITS,
 ) {
   const changes: { recipe: string; fields: (typeof fields)[number][] }[] = [];
   const refusals = new Set<Refusal>();
-  const before =
-    "recipes" in current
-      ? current.recipes
-      : Object.fromEntries(current.map((recipe) => [recipe.name, recipe]));
+  const before = current.recipes;
   for (const [recipe, entry] of Object.entries(candidate.recipes)) {
-    const compiled =
-      registry === COMPUTE_RECIPES ? findRecipe(recipe) : registry.find((r) => r.name === recipe);
+    const compiled = registry.find((entry) => entry.name === recipe);
     if (!compiled) refusals.add("unknown_recipe");
     else if (entry.inputs.some((kind) => !compiled.inputs.includes(kind))) {
       refusals.add("input_not_offered");
@@ -324,9 +320,9 @@ const providerFields = [
 
 /** Classify an image manifest against the current release and the Worker's compiled capabilities. */
 export function classifyReleaseDiff(
-  current: ReleaseManifest | readonly ComputeRecipe[],
+  current: ReleaseManifest,
   candidate: ReleaseManifest,
-  registry: readonly ComputeRecipe[] = COMPUTE_RECIPES,
+  registry: readonly Pick<RecipeTraits, "name" | "inputs">[] = RECIPE_TRAITS,
 ): ReleaseDiffEntry[] {
   const changes: ReleaseDiffEntry[] = [];
   if (candidate.format === MANIFEST_V1) {
@@ -336,10 +332,7 @@ export function classifyReleaseDiff(
     if (progress !== Number(PROGRESS_FORMAT.split(".v")[1]))
       changes.push({ recipe: "contract", change: "progress", class: "release" });
   }
-  const before =
-    "recipes" in current
-      ? current.recipes
-      : Object.fromEntries(current.map((recipe): [string, ReleaseRecipe] => [recipe.name, recipe]));
+  const before = current.recipes;
   const after = candidate.recipes;
   for (const recipe of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
     const add = (change: string, kind: ReleaseDiffEntry["class"]) =>
@@ -350,10 +343,7 @@ export function classifyReleaseDiff(
       add("pipeline_removed", "owner");
       continue;
     }
-    const compiled =
-      registry === COMPUTE_RECIPES
-        ? findRecipe(recipe)
-        : registry.find((entry) => entry.name === recipe);
+    const compiled = registry.find((entry) => entry.name === recipe);
     if (!compiled) {
       add("unknown_recipe", "release");
       continue;
@@ -387,10 +377,7 @@ export function classifyReleaseDiff(
 }
 
 // Keep the original display fields for CLIs that predate the classification.
-export function releaseDiffView(
-  current: ReleaseManifest | readonly ComputeRecipe[],
-  candidate: ReleaseManifest,
-) {
+export function releaseDiffView(current: ReleaseManifest, candidate: ReleaseManifest) {
   const classification = classifyReleaseDiff(current, candidate);
   return { ...releaseDiff(current, candidate), classification };
 }

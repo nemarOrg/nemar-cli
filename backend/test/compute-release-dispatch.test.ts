@@ -1,7 +1,7 @@
 /** CI TIER: unit-pure. Local migrated SQLite, Miniflare buckets and loopback stand-ins. */
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { findRecipe } from "../../shared/compute-recipes";
+import { FROZEN_RECIPE_RELEASES, RECIPE_TRAITS } from "../../shared/compute-recipes";
 import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/compute-launch";
 import { PROGRESS_FORMAT, type Progress } from "../../shared/contract/compute-progress";
 import { inputDigestV2 } from "../../shared/contract/derivatives";
@@ -16,6 +16,7 @@ import { syncDerivatives } from "../src/services/compute-derivatives";
 import {
   dispatchEligible,
   dispatchPipelineJob,
+  pipelineCandidatesSql,
   pipelineDryRun,
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
@@ -44,6 +45,7 @@ import {
   startLifecycleFixture,
 } from "./helpers/compute-lifecycle-fixture";
 import {
+  fixtureRecipe,
   floorOutputs,
   fundPipelines,
   recipeRecord,
@@ -52,6 +54,7 @@ import {
 } from "./helpers/compute-pipeline-fixture";
 import { makeRoutesApp } from "./helpers/compute-routes-app";
 import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
+import { wrapD1 } from "./helpers/d1";
 import {
   type GithubCompareStandin,
   startGithubCompareStandin,
@@ -65,7 +68,7 @@ const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const D2 = `sha256:${"a".repeat(64)}`;
 const D3 = `sha256:${"b".repeat(64)}`;
 const FLOOR = "nemar-floor";
-const floor = findRecipe(FLOOR);
+const floor = fixtureRecipe(FLOOR);
 if (!floor) throw new Error("missing compiled floor recipe");
 const DERIVATIVES_BUCKET = "release-dispatch-derivatives";
 const handle = makeComputeApp();
@@ -725,6 +728,118 @@ const derivativeMap = (id: string) =>
     "SELECT checkpoint_map FROM compute_derivatives WHERE job_id = ?1 AND state = 'stored'",
     id,
   ).then((result) => (result ? JSON.parse(result.checkpoint_map) : null));
+
+test("promoted recipes supply the dispatch, grid, progress and derivative facts", async () => {
+  const manifest = JSON.parse(await print("map-changed"));
+  for (const { name } of RECIPE_TRAITS) {
+    manifest.inputs[name] = ["zarr"];
+    manifest.checkpoints[name][0].steps.push("manifest_probe");
+  }
+  const release = await admit(D2, JSON.stringify(manifest));
+  await pointer("promote", D2);
+  const parsed = parseManifestV0(release.manifest_text);
+  if (!parsed.ok) throw new Error("invalid fixture print");
+  for (const traits of RECIPE_TRAITS) {
+    const frozen = FROZEN_RECIPE_RELEASES[traits.name];
+    const entry = parsed.manifest.recipes[traits.name];
+    expect(entry.version).not.toBe(frozen.version);
+    expect(entry.engine).not.toBe(frozen.engine);
+    expect(entry.inputs).toEqual(["zarr"]);
+    expect(entry.inputs).not.toEqual(traits.inputs);
+    expect(entry.checkpoints).not.toEqual(frozen.checkpoints);
+    expect((await pipelineGrid(env, { recipe: traits, limit: 1 })).summary).toMatchObject({
+      recipe_version: entry.version,
+      columns: [...entry.checkpoints.map(({ checkpoint }) => checkpoint), "stored"],
+    });
+  }
+
+  const id = await dataset();
+  const actual = offered(release);
+  const dryBinds: (readonly unknown[])[] = [];
+  const dryEnv = {
+    ...env,
+    COMPUTE_RUNTIME_IMAGE: undefined,
+    DB: wrapD1(env.DB, (statement, binds) => {
+      if (statement.includes("state IN ('dispatched', 'succeeded')")) dryBinds.push(binds);
+    }),
+  };
+  expect(
+    await pipelineDryRun(dryEnv, { recipe: FLOOR, datasetId: id, executor: "runner" }),
+  ).toMatchObject({
+    recipe: FLOOR,
+    input: "zarr",
+    config: { runtime_image: false, release: "ok", runners_enabled: true },
+    would_dispatch: [{ dataset_id: id }],
+  });
+  expect(dryBinds).toEqual([[id, "v1.0.0", FLOOR, actual.version, actual.engine, "zarr"]]);
+  expect(await pipelineDryRun(env, { recipe: FLOOR, datasetId: id, executor: "tapis" })).toEqual({
+    ok: false,
+    code: "invalid_spec",
+    field: "input",
+  });
+
+  const claimed = await run(id);
+  expect(await stamp(claimed.stampId)).toMatchObject({
+    recipe: FLOOR,
+    input: "zarr",
+    recipe_version: actual.version,
+    engine: actual.engine,
+  });
+  expect(await stampForJob(env, claimed.jobId)).toMatchObject({
+    ok: true,
+    stamp: { checkpoints: actual.checkpoints },
+  });
+  await finish(claimed.jobId, id, actual);
+  expect(await syncPipelineStamps(env)).toMatchObject({ succeeded: 1 });
+  const store = await derivatives();
+  try {
+    expect(await syncDerivatives(store.env)).toMatchObject({ created: 1, stored: 1 });
+    expect(await derivativeMap(claimed.jobId)).toEqual(actual.checkpoints);
+
+    // A result claiming a frozen version on a bound image cannot acquire a legacy map.
+    const wrongDataset = await dataset();
+    const wrong = await run(wrongDataset);
+    await finish(wrong.jobId, wrongDataset, { ...actual, version: floor.version });
+    expect(await syncPipelineStamps(env)).toMatchObject({ succeeded: 1 });
+    expect(await syncDerivatives(store.env)).toMatchObject({
+      created: 0,
+      derivative_unkeyable: { key_invalid: 1 },
+    });
+    expect(await derivativeMap(wrong.jobId)).toBeNull();
+  } finally {
+    await store.dispose();
+  }
+
+  // The eligible queue runs on Tapis. A Zarr-only offer refuses before it can select candidates.
+  await fundPipelines(env);
+  const candidateBinds: (readonly unknown[])[] = [];
+  const candidateSql = pipelineCandidatesSql(env);
+  const queueEnv = {
+    ...env,
+    DB: wrapD1(env.DB, (statement, binds) => {
+      if (statement === candidateSql) candidateBinds.push(binds);
+    }),
+  };
+  const queueInput = {
+    recipe: FLOOR,
+    limit: 1,
+    actor: { kind: "admin", userId: ids.admin },
+  } as const;
+  expect(await dispatchEligible(queueEnv, queueInput)).toMatchObject({
+    dispatched: 0,
+    stoppedBy: "invalid_spec",
+  });
+  expect(candidateBinds).toEqual([]);
+
+  // Promote the same tuple and maps on a second digest whose offer includes the Tapis input.
+  manifest.inputs[FLOOR] = ["bids", "zarr"];
+  await admit(D3, JSON.stringify(manifest));
+  await pointer("promote", D3);
+  expect(await dispatchEligible(queueEnv, queueInput)).toMatchObject({ dispatched: 1 });
+  expect(candidateBinds.map((binds) => binds.slice(1, 4))).toEqual([
+    [FLOOR, actual.version, actual.engine],
+  ]);
+});
 
 test("derivative keying waits for the bound object and stores its checkpoint map", async () => {
   const release = await admit(D2, await print("map-changed"));

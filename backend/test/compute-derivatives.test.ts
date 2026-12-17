@@ -102,6 +102,7 @@ import {
 import {
   FLOOR_TUPLE,
   GRANDFATHERED_FLOOR_VERSION,
+  fixtureRecipe,
   fundPipelines,
   pinGrandfatheredFloor,
   recipeRecord,
@@ -2357,7 +2358,7 @@ describe("a run of a retired recipe version keyed after the registry moved on (n
     expect(await syncAll(env)).toMatchObject({ created: 1, derivative_unkeyable: {} });
     const row = await one(env);
     expect(row.recipe_version).toBe("1.0.0-b3");
-    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    const floor = fixtureRecipe("nemar-floor") as NonNullable<ReturnType<typeof fixtureRecipe>>;
     expect(floor.version).not.toBe("1.0.0-b3");
     // b3's own map, which is not the current one since 1.0.0-b6 counts the Zarr input's signal step
     expect(JSON.parse(row.checkpoint_map as string)).toEqual(
@@ -3316,8 +3317,8 @@ async function icaBidsJob(
 ): Promise<Made> {
   const made = await bidsJob({ id: o.id, sourceCommit: o.sourceCommit });
   const env = envOf();
-  const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
-  const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+  const floor = fixtureRecipe("nemar-floor") as NonNullable<ReturnType<typeof fixtureRecipe>>;
+  const ica = fixtureRecipe("nemar-ica") as NonNullable<ReturnType<typeof fixtureRecipe>>;
   await sql(
     env,
     "UPDATE compute_pipeline_stamps SET recipe = 'nemar-ica', recipe_version = ?1, engine = ?2 WHERE id = ?3",
@@ -3381,7 +3382,7 @@ describe("a nemar-ica run of a retired version keyed after the registry moved on
     };
     expect(row.recipe).toBe("nemar-ica");
     expect(row.recipe_version).toBe("1.0.0-b3");
-    const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+    const ica = fixtureRecipe("nemar-ica") as NonNullable<ReturnType<typeof fixtureRecipe>>;
     expect(ica.version).not.toBe("1.0.0-b3");
     expect(row.checkpoint_map).not.toBeNull();
     expect(JSON.parse(row.checkpoint_map as string)).toEqual(
@@ -3405,7 +3406,7 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
     // The recipe version's quality plugins are recorded with the row, for the quality route (review of #2383).
     expect(JSON.parse(row.quality_plugins as string)).toEqual(["nemar-quality", "nemar-spectrum"]);
     // Its checkpoint map too, for a recording's outcomes (migration 0160).
-    const ica = findRecipe("nemar-ica");
+    const ica = fixtureRecipe("nemar-ica");
     expect(JSON.parse(row.checkpoint_map as string)).toEqual(
       ica?.checkpoints.map((c) => ({ checkpoint: c.checkpoint, steps: [...c.steps] })),
     );
@@ -3503,7 +3504,7 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
 
   test("a run the dispatcher staged no index for is handed the tag's commit, so its stamp keys none and is stored (on007823 in the local run of 2026-11-27; MUTATION: hand --source-commit only with a staged index)", async () => {
     const env = envOf();
-    const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+    const ica = fixtureRecipe("nemar-ica") as NonNullable<ReturnType<typeof fixtureRecipe>>;
     const id = await dataset();
     // The serving index was built from another commit than the tag's: the dispatcher stages none.
     github.index(id, { source_commit: SOURCE, store_count: 0, stores: [] });
@@ -3571,7 +3572,7 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
 
   test("a run handed an index admitted ahead of its tag (ADR 0144) is still handed the tag's commit, and is keyed by git: and the TAG's commit and the index's digest; the index's commit is provenance (MUTATION: hand the index's commit)", async () => {
     const env = envOf();
-    const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+    const ica = fixtureRecipe("nemar-ica") as NonNullable<ReturnType<typeof fixtureRecipe>>;
     const id = await dataset();
     // Built from SOURCE, ahead of the tag (COMMIT) by NEMAR's own metadata only.
     github.index(id, { source_commit: SOURCE, store_count: 0, stores: [] });
@@ -3824,7 +3825,7 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
     expect(await mapOf()).toBeNull();
     // Of the version the registry holds: that version's map (the row was made at the pinned 1.0.0-b5, whose map
     // the row recorded; the current one counts the Zarr input's signal step too).
-    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    const floor = fixtureRecipe("nemar-floor") as NonNullable<ReturnType<typeof fixtureRecipe>>;
     await sql(env, "UPDATE compute_derivatives SET recipe_version = ?1", floor.version);
     await syncAll(env);
     expect(JSON.parse((await mapOf()) as string)).toEqual(

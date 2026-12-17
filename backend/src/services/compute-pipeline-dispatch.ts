@@ -75,7 +75,7 @@
  * NO MAIL. Nothing here imports a mail service; the other network is Tapis, through the gateway's own submit.
  */
 
-import { COMPUTE_RECIPES, type ComputeRecipe } from "../../../shared/compute-recipes.js";
+import { RECIPE_TRAITS } from "../../../shared/compute-recipes.js";
 import { COMPUTE_PIPELINE_RUN_PER_INVOCATION } from "../../../shared/contract/compute-admin.js";
 import type { Bindings } from "../types/bindings.js";
 import {
@@ -176,7 +176,7 @@ export async function runComputePipelineDispatchCron(
     const refusedPools = new Set<string>();
     let ended = false;
 
-    for (const recipe of COMPUTE_RECIPES) {
+    for (const recipe of RECIPE_TRAITS) {
       if (!recipe.autoDispatch) continue;
       const outcome: RecipeOutcome = {
         recipe: recipe.name,

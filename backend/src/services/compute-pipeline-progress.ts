@@ -146,7 +146,7 @@ export async function stampForJob(
     imageDigest: row.image_digest,
   });
   if (resolved.kind === "refused") return { ok: false, reason: "release_unavailable" };
-  if (resolved.kind === "none") return { ok: false, reason: "no_checkpoint_map" };
+  if (resolved.kind !== "map") return { ok: false, reason: "no_checkpoint_map" };
   return {
     ok: true,
     stamp: {
@@ -827,7 +827,7 @@ async function qualityDocumentStatement(
   db: D1Database,
   env: StoreEnv,
   stamp: CandidateRow,
-  recipe: ComputeRecipe,
+  recipe: Pick<ComputeRecipe, "name">,
   checkpoints: readonly RecipeCheckpoint[],
   writeId: string,
   rows: readonly RecordingRow[],
@@ -909,7 +909,7 @@ async function reconcileRun(
     return "later";
   }
   if (!recipe) return outcomeOnly(env, stamp, "recipe_unknown");
-  if (resolved.kind === "none") return outcomeOnly(env, stamp, "no_checkpoint_map");
+  if (resolved.kind !== "map") return outcomeOnly(env, stamp, "no_checkpoint_map");
   const checkpoints = resolved.map;
   const results = env.COMPUTE_RESULTS;
   if (!results) {

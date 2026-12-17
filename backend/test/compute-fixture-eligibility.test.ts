@@ -88,7 +88,11 @@ import {
   RUNTIME_IMAGE_DIGEST,
   startLifecycleFixture,
 } from "./helpers/compute-lifecycle-fixture";
-import { seedEegDataset, seedPipelinesAccount } from "./helpers/compute-pipeline-fixture";
+import {
+  fixtureRecipe,
+  seedEegDataset,
+  seedPipelinesAccount,
+} from "./helpers/compute-pipeline-fixture";
 import { freshDb, realD1 } from "./helpers/d1";
 import {
   type GithubCompareStandin,
@@ -577,7 +581,7 @@ describe("a real dispatch, listing and claim", () => {
   test("the candidate listing offers the fixture outside production and never in production (MUTATION: use the widened text for every environment)", async () => {
     await dataset(FIXTURE, { sandbox: true });
     await dataset("nm000501");
-    const recipe = findRecipe("nemar-floor");
+    const recipe = fixtureRecipe("nemar-floor");
     if (recipe === null) throw new Error("no recipe");
     expect((await pipelineCandidates(env, recipe, 10)).map((c) => c.dataset_id)).toEqual([
       "nm000501",

@@ -33,8 +33,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
 import {
-  COMPUTE_RECIPES,
   RECIPE_INPUTS,
+  RECIPE_TRAITS,
   findRecipe,
   jobByteBound,
   recipeRunsInput,
@@ -3132,7 +3132,7 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
       // the records bucket. Every input a runner runs, of every recipe, is checked through the dispatch's own
       // builder: the members `buildLaunch` copies into the launch must stage nothing.
       let checked = 0;
-      for (const recipe of COMPUTE_RECIPES) {
+      for (const recipe of RECIPE_TRAITS) {
         for (const input of RECIPE_INPUTS) {
           if (!recipeRunsInput(recipe, input, "runner")) continue;
           const spec = recipeJobSpec(recipe, {

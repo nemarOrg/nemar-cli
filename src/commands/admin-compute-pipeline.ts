@@ -21,7 +21,7 @@
 
 import { Command } from "commander";
 import { PIPELINE_STALLED_SECONDS } from "../../shared/compute-checkpoints.js";
-import { COMPUTE_RECIPES, RECIPE_INPUTS } from "../../shared/compute-recipes.js";
+import { RECIPE_INPUTS, RECIPE_TRAITS } from "../../shared/compute-recipes.js";
 import {
   COMPUTE_PIPELINE_GRID_PAGE_DEFAULT,
   COMPUTE_PIPELINE_GRID_PAGE_MAX,
@@ -499,7 +499,7 @@ pipelineCommand
 // --- The grid (ADR 0134 decision 5, epic #2324 phase 4a) ----------------------------------------------------
 
 /** The recipe `status` shows when none is named: the first the Worker runs automatically. */
-const DEFAULT_GRID_RECIPE = COMPUTE_RECIPES.find((r) => r.autoDispatch)?.name ?? "nemar-floor";
+const DEFAULT_GRID_RECIPE = RECIPE_TRAITS.find((r) => r.autoDispatch)?.name ?? "nemar-floor";
 
 /** A cell's mark as one or two characters after its counts. */
 const MARK_SUFFIX: Record<string, string> = {

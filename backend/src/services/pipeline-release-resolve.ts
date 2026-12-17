@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
   type ComputeRecipe,
+  RECIPE_TRAITS,
   type RecipeCheckpoint,
+  fallbackRecipe,
   findRecipe,
   recipeCheckpointMap,
 } from "../../../shared/compute-recipes.js";
@@ -11,9 +13,10 @@ import {
   PIPELINE_RELEASE_HASH_RE,
   type PipelineReleasePointer,
 } from "../../../shared/contract/compute.js";
-import type {
-  PipelineReleaseObject,
-  ReleaseManifest,
+import {
+  MANIFEST_V0,
+  type PipelineReleaseObject,
+  type ReleaseManifest,
 } from "../../../shared/contract/pipeline-release.js";
 import type { Bindings } from "../types/bindings.js";
 import { getPolicy } from "./compute-policy.js";
@@ -87,18 +90,31 @@ export function effectiveRecipe(
   name: string,
   current: Exclude<CurrentRelease, { kind: "refused" }>,
 ): ComputeRecipe | null {
-  const compiled = findRecipe(name);
-  if (compiled === null) return null;
-  if (current.kind === "fallback") return compiled;
+  if (current.kind === "fallback") return fallbackRecipe(name);
+  const traits = findRecipe(name);
+  if (traits === null) return null;
   const entry = current.manifest.recipes[name];
   if (!entry) return null;
   return {
-    ...compiled,
+    ...traits,
     version: entry.version,
     engine: entry.engine,
     checkpoints: frozenCheckpoints(entry.checkpoints),
-    inputs: compiled.inputs.filter((input) => entry.inputs.includes(input)),
+    inputs: traits.inputs.filter((input) => entry.inputs.includes(input)),
   };
+}
+
+/** The manifest-shaped comparison baseline before the first promotion. */
+export function fallbackManifest(): ReleaseManifest {
+  const recipes = Object.fromEntries(
+    RECIPE_TRAITS.map(({ name }) => {
+      const recipe = fallbackRecipe(name);
+      if (!recipe) throw new Error(`No frozen release for ${name}`);
+      const { version, engine, inputs, checkpoints } = recipe;
+      return [name, { version, engine, inputs, checkpoints }];
+    }),
+  );
+  return { format: MANIFEST_V0, flavor: "cpu", recipes };
 }
 
 export function dispatchImage(
@@ -204,6 +220,7 @@ interface RunRelease {
 type RunCheckpointMap =
   | { kind: "map"; map: readonly RecipeCheckpoint[] }
   | { kind: "none" }
+  | { kind: "release_recipe_mismatch" }
   | { kind: "refused"; word: ReadFailure };
 
 /** A release read failure is retryable even when an unknown historical recipe version is final. */
@@ -219,6 +236,7 @@ export async function resolveRunCheckpointMap(
       if (entry?.version === run.version) {
         return { kind: "map", map: frozenCheckpoints(entry.checkpoints) };
       }
+      return { kind: "release_recipe_mismatch" };
     }
   }
   const map = recipeCheckpointMap(run.recipe, run.version);

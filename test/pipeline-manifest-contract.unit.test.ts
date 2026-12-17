@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020";
-import { COMPUTE_RECIPES } from "../shared/compute-recipes";
+import { RECIPE_TRAITS } from "../shared/compute-recipes";
 import { LAUNCHER_EXIT_FIRST, LAUNCHER_FAILURE_CODES } from "../shared/compute-state";
 import vectors from "../shared/contract/pipeline-manifest-vectors.v1.json";
 import schema from "../shared/contract/pipeline-manifest.v1.schema.json";
@@ -92,7 +92,7 @@ test.each(diffVectors)("$name classifies the release diff in order", (vector) =>
   const overrides: Record<string, string[]> | undefined = vector.current.compiled_inputs;
   const registry =
     overrides &&
-    COMPUTE_RECIPES.map((recipe) => {
+    RECIPE_TRAITS.map((recipe) => {
       const offered = overrides[recipe.name];
       return offered
         ? { ...recipe, inputs: recipe.inputs.filter((kind) => offered.includes(kind)) }

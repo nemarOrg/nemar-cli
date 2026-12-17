@@ -1,4 +1,3 @@
-import { COMPUTE_RECIPES } from "../../../shared/compute-recipes.js";
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   type ComputePolicy,
@@ -30,6 +29,7 @@ import {
 } from "./compute-policy.js";
 import { putOnce } from "./compute-records.js";
 import { imageFacts } from "./compute-runtime-image.js";
+import { fallbackManifest } from "./pipeline-release-resolve.js";
 
 type ReleaseEnv = Pick<Bindings, "COMPUTE_RECORDS" | "DB">;
 
@@ -293,7 +293,7 @@ async function pointerManifests(
   pointer: PipelineReleasePointer | null,
   current: boolean,
 ) {
-  if (!pointer) return { cuda: COMPUTE_RECIPES };
+  if (!pointer) return { cuda: fallbackManifest() };
   const { images, release } = pointer;
   async function verify(flavor: "cpu" | "cuda", entry: PipelineReleasePointer["images"]["cuda"]) {
     const result = await readReleaseObject(env, entry.digest, true);

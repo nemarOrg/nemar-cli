@@ -16,7 +16,6 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { findRecipe } from "../../shared/compute-recipes";
 import { runComputeAdvanceCron } from "../src/services/compute-advance";
 import {
   type TerminalPlan,
@@ -49,6 +48,7 @@ import {
 import {
   drive,
   finishAtTapis,
+  fixtureRecipe,
   floorOutputs,
   fundPipelines,
   seedEegDataset,
@@ -71,9 +71,9 @@ beforeEach(async () => {
   await fx.reset();
 }, COMPUTE_RESET_BUDGET_MS);
 
-const floor = findRecipe("nemar-floor");
+const floor = fixtureRecipe("nemar-floor");
 if (!floor) throw new Error("no nemar-floor");
-const ica = findRecipe("nemar-ica");
+const ica = fixtureRecipe("nemar-ica");
 if (!ica) throw new Error("no nemar-ica");
 const ADMIN = { kind: "admin", userId: 1 } as const;
 

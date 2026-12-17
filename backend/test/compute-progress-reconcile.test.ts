@@ -26,7 +26,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { pipelineRunStatus } from "../../shared/compute-checkpoints";
-import { findRecipe, recipeRequiredOutputs } from "../../shared/compute-recipes";
+import { recipeRequiredOutputs } from "../../shared/compute-recipes";
 import type { ComputeState } from "../../shared/compute-state";
 import { resultsOutputKey } from "../../shared/contract/compute-launch";
 import { PROGRESS_FORMAT, type Progress } from "../../shared/contract/compute-progress";
@@ -55,6 +55,7 @@ import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   finishAtTapis,
+  fixtureRecipe,
   floorOutputs,
   floorTable,
   fundPipelines,
@@ -87,7 +88,7 @@ afterAll(async () => {
 // biome-ignore lint/suspicious/noExplicitAny: rows are read field by field
 type Loose = Record<string, any>;
 
-const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+const floor = fixtureRecipe("nemar-floor") as NonNullable<ReturnType<typeof fixtureRecipe>>;
 const wanted = recipeRequiredOutputs(floor);
 const ENGINE_VERSION = floor.engine.split("@")[1];
 let seq = 0;

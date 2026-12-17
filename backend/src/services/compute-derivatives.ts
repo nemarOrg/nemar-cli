@@ -86,7 +86,7 @@
 
 import { createHash } from "node:crypto";
 import {
-  COMPUTE_RECIPES,
+  FROZEN_RECIPE_RELEASES,
   INPUT_DIGEST_SCHEME_V3,
   RECIPE_PRODUCT_OUTPUT_PREFIX,
   RECIPE_SERVING_INDEX_COMMIT_FLAG,
@@ -1788,6 +1788,10 @@ async function keyNewStamps(
         counts.later++;
         continue;
       }
+      if (resolved.kind === "release_recipe_mismatch") {
+        await skipStamp(db, stamp, "key_invalid", counts, "recipe_version");
+        continue;
+      }
       const map = resolved.kind === "map" ? resolved.map : null;
       let inserted: D1Result;
       try {
@@ -2417,6 +2421,18 @@ const bounded = (requested: number | undefined, fallback: number, most: number):
   return Math.max(1, Math.min(most, Number.isFinite(value) ? Math.floor(value) : 1));
 };
 
+/** Rows made before migration 0160 use the frozen versions' maps. */
+async function backfillCheckpointMaps(db: D1Database): Promise<void> {
+  let filled = 0;
+  for (const [name, recipe] of Object.entries(FROZEN_RECIPE_RELEASES)) {
+    const map = checkpointMapOf(recipeCheckpointMap(name, recipe.version));
+    if (map === null) continue;
+    const done = await db.prepare(FILL_CHECKPOINT_MAP_SQL).bind(map, name, recipe.version).run();
+    filled += done.meta?.changes ?? 0;
+  }
+  if (filled > 0) console.log(`[compute-derivatives] checkpoint_maps_filled rows=${filled}`);
+}
+
 /**
  * One bounded pass over the store: mark what is due `expired` and delete the objects of failed and expired rows,
  * decide the stamps that have no derivative (a row for each keyable one), copy, and resolve the `stored`
@@ -2501,20 +2517,8 @@ export async function syncDerivatives(
       counts.errored++;
     }
 
-    // 1b. A row made before migration 0160 has no checkpoint map: one whose recipe version the registry still
-    //     holds gets that version's map, so its recordings' outcomes are read after the registry moves on.
     try {
-      let filled = 0;
-      for (const recipe of COMPUTE_RECIPES) {
-        const map = checkpointMapOf(recipeCheckpointMap(recipe.name, recipe.version));
-        if (map === null) continue;
-        const done = await db
-          .prepare(FILL_CHECKPOINT_MAP_SQL)
-          .bind(map, recipe.name, recipe.version)
-          .run();
-        filled += done.meta?.changes ?? 0;
-      }
-      if (filled > 0) console.log(`[compute-derivatives] checkpoint_maps_filled rows=${filled}`);
+      await backfillCheckpointMaps(db);
     } catch (err) {
       console.error(`[compute-derivatives] checkpoint_map_fill_failed error=${errorName(err)}`);
       counts.errored++;

@@ -57,6 +57,7 @@ import {
   type RecipeExecutor,
   type RecipeInput,
   type RecipeRecord,
+  type RecipeTraits,
   type ZarrCommitAttestation,
   defaultInput,
   findRecipe,
@@ -585,7 +586,7 @@ const partitionOf = (recipe: ComputeRecipe) => recipe.partition as PartitionName
  * commit is the tag's, is a programming error here.
  */
 export function recipeJobSpec(
-  recipe: ComputeRecipe,
+  recipe: RecipeTraits,
   input: {
     datasetId: string;
     tag: string;
@@ -1536,7 +1537,7 @@ type RecordRead =
  */
 async function readFinishedRecord(
   env: Bindings,
-  recipe: ComputeRecipe,
+  recipe: Pick<RecipeTraits, "name">,
   jobId: string,
   input: RecipeInput,
 ): Promise<RecordRead> {
@@ -2325,7 +2326,7 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
 // --- The room a run has --------------------------------------------------------------------------------------
 
 /** The pool a recipe's jobs are held in, from the partition its job asks for. */
-export const poolOfRecipe = (recipe: ComputeRecipe): ComputePool =>
+export const poolOfRecipe = (recipe: Pick<RecipeTraits, "partition">): ComputePool =>
   PARTITIONS[recipe.partition as PartitionName].pool;
 
 /**

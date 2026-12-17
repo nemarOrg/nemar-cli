@@ -16,7 +16,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { pipelineRunStatus } from "../../shared/compute-checkpoints";
-import { PIPELINE_STAMP_STATES, findRecipe } from "../../shared/compute-recipes";
+import { PIPELINE_STAMP_STATES } from "../../shared/compute-recipes";
 import { COMPUTE_STATES, type ComputeState } from "../../shared/compute-state";
 import {
   COMPUTE_PIPELINE_RUN_OUTCOMES,
@@ -44,6 +44,7 @@ import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   finishAtTapis,
+  fixtureRecipe,
   floorOutputs,
   floorTable,
   fundPipelines,
@@ -76,7 +77,7 @@ afterAll(async () => {
   await fx?.dispose();
 }, 30_000);
 
-const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+const floor = fixtureRecipe("nemar-floor") as NonNullable<ReturnType<typeof fixtureRecipe>>;
 const ENGINE_VERSION = floor.engine.split("@")[1];
 
 async function get(path: string, who: ComputeWho | null = "admin") {

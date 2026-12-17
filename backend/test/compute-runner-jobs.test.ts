@@ -35,8 +35,8 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import {
-  COMPUTE_RECIPES,
   RECIPE_INPUTS,
+  RECIPE_TRAITS,
   RECIPE_ZARR_BASE,
   findRecipe,
   recipeArguments,
@@ -130,6 +130,7 @@ import {
 } from "./helpers/compute-lifecycle-fixture";
 import {
   FLOOR_TUPLE,
+  fixtureRecipe,
   fundPipelines,
   seedEegDataset,
   seedPipelinesAccount,
@@ -376,7 +377,7 @@ const capOf = (cpu: number, gpu = 8) => ({ runners: { maxLiveJobs: { cpu, gpu } 
 
 describe("the recipe registry", () => {
   test("nemar-floor reads BIDS and Zarr, runs on Tapis and on a runner, and is the shared label sized inside its ceilings (MUTATION: executors [tapis])", () => {
-    const r = findRecipe("nemar-floor");
+    const r = fixtureRecipe("nemar-floor");
     expect(r).toMatchObject({
       name: "nemar-floor",
       version: "1.0.0-b7",
@@ -415,7 +416,7 @@ describe("the recipe registry", () => {
   });
 
   test("every executor a recipe lists is a word of the contract, and every recipe lists one", () => {
-    for (const r of COMPUTE_RECIPES) {
+    for (const r of RECIPE_TRAITS) {
       expect(r.executors.length).toBeGreaterThan(0);
       for (const e of r.executors) expect(COMPUTE_EXECUTORS as readonly string[]).toContain(e);
       expect(r.inputs.length).toBeGreaterThan(0);

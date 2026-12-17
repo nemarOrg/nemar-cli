@@ -31,7 +31,7 @@ import {
   writerRuleBroken,
 } from "../backend/src/services/quality-documents";
 import { ICA, wideEdgesDocument } from "../backend/test/helpers/quality-fixture";
-import { findRecipe, recipeQualityPlugins } from "../shared/compute-recipes";
+import { FROZEN_RECIPE_RELEASES, recipeQualityPlugins } from "../shared/compute-recipes";
 import {
   DATA_QUALITY_MAX_BYTES,
   RECORD_CHECK_WORDS,
@@ -65,7 +65,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const FLOOR = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+const FLOOR = FROZEN_RECIPE_RELEASES["nemar-floor"];
 
 /** What the fixture's run is checked against: its stamp, its dataset record and its recordings table. */
 async function fixtureContext(): Promise<QualityDocumentContext> {

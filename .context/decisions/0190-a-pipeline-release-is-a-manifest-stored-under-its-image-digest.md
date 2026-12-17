@@ -80,3 +80,9 @@ Admission verifies the first-party provider and matching release metadata, and r
 The release diff classifies provider changes, owner changes and changes requiring a NEMAR release for both supplied images.
 Promotion refuses unsupported pipelines, inputs and protocol versions, and requires explicit owner acceptance for changes to the supported pipeline, input or checkpoint offer.
 The CPU artifact is recorded alongside CUDA for the same release.
+
+## Amendment (frozen fallback)
+
+The compiled release values are frozen and read only while no release is promoted and for older runs.
+The recipe traits and release types, together with a source scan, restrict access to those values.
+The recipe drift test no longer compares versions, engines or step maps with nemar-process, and the terminal-exit comparison stays until version 1 manifests carry them.

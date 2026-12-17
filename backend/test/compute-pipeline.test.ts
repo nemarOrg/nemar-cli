@@ -20,7 +20,7 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { findRecipe, recipeImageDigestArg } from "../../shared/compute-recipes";
+import { recipeImageDigestArg } from "../../shared/compute-recipes";
 import { LAUNCHER_FILES } from "../../shared/contract/compute";
 import { MAX_MANIFEST_JSON_ENTRIES } from "../src/routes/data";
 import { JOB_BY_ID_SQL, JOB_BY_KEY_SQL, createJob } from "../src/services/compute-jobs";
@@ -55,6 +55,7 @@ import {
 import {
   drive,
   finishAtTapis,
+  fixtureRecipe,
   floorOutputs,
   fundPipelines,
   recipeRecord,
@@ -90,7 +91,7 @@ beforeEach(async () => {
   await fx.reset();
 }, COMPUTE_RESET_BUDGET_MS);
 
-const floor = findRecipe("nemar-floor");
+const floor = fixtureRecipe("nemar-floor");
 
 const run = (env: Bindings, over: Partial<Parameters<typeof dispatchPipelineJob>[1]> = {}) =>
   dispatchPipelineJob(env, {
@@ -1398,7 +1399,7 @@ describe("an administrator's rerun (ADR 0118, amendment of 2026-11-30)", () => {
 
   test("a rerun whose serving index faults is deferred, not refused as live (MUTATION: drop rerun from the servingIndexForRun call)", async () => {
     const { env } = await world();
-    const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+    const ica = fixtureRecipe("nemar-ica") as NonNullable<ReturnType<typeof fixtureRecipe>>;
     // A finished nemar-ica run of the tuple, as the stamp sync leaves one.
     await env.DB.prepare(
       `INSERT INTO compute_pipeline_stamps (dataset_id, version, recipe, recipe_version, engine, input, attempt, state, job_id)

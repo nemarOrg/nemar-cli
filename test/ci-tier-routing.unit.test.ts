@@ -28,7 +28,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { basename } from "node:path";
 import { parse } from "yaml";
-import { COMPUTE_RECIPES } from "../shared/compute-recipes";
+import { FROZEN_RECIPE_RELEASES } from "../shared/compute-recipes";
 import { SEPARATED_RECIPES } from "../shared/contract/derivative-public-view";
 import recipeImage from "./fixtures/nemar-recipe-version.json";
 
@@ -513,8 +513,8 @@ describe("the nemar-process checkout follows the registry during an image transi
     const imageRecipes: Record<string, string> = recipeImage.version.recipes;
     // Recipe versions use b<N>. Compare the beta number numerically, including b9 to b10.
     const numberedBeta = /-b(\d+)$/;
-    const imageBehind = COMPUTE_RECIPES.some((recipe) => {
-      const printed = imageRecipes[recipe.name];
+    const imageBehind = Object.entries(FROZEN_RECIPE_RELEASES).some(([name, recipe]) => {
+      const printed = imageRecipes[name];
       return (
         printed !== undefined &&
         Bun.semver.order(

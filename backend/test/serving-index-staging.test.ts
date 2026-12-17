@@ -25,7 +25,6 @@ import { createHash } from "node:crypto";
 import {
   RECIPE_SERVING_INDEX_FLAG,
   RECIPE_SOURCE_COMMIT_FLAG,
-  findRecipe,
   recipeArguments,
 } from "../../shared/compute-recipes";
 import {
@@ -75,6 +74,7 @@ import {
   startLifecycleFixture,
 } from "./helpers/compute-lifecycle-fixture";
 import {
+  fixtureRecipe,
   fundPipelines,
   seedEegDataset,
   seedPipelinesAccount,
@@ -862,8 +862,8 @@ describe("every run of the archive reads its tag's commit first: a fault defers 
 
 // --- (d): the job --------------------------------------------------------------------------------------------
 
-const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
-const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+const ica = fixtureRecipe("nemar-ica") as NonNullable<ReturnType<typeof fixtureRecipe>>;
+const floor = fixtureRecipe("nemar-floor") as NonNullable<ReturnType<typeof fixtureRecipe>>;
 const image = { ref: RUNTIME_IMAGE, digest: RUNTIME_IMAGE_DIGEST };
 const HEX = "7".repeat(64);
 const STAGED = { staged: true as const, sha256: HEX, size: 812 };

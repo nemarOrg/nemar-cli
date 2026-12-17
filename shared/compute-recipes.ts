@@ -122,16 +122,12 @@ export interface RetiredRecipeVersion {
   checkpoints: readonly RecipeCheckpoint[];
 }
 
-export interface ComputeRecipe {
+export interface RecipeTraits {
   /** The recipe's name, as `nemar-recipe run <name>` takes it. */
   name: string;
-  /** The version the Worker expects the recipe to report in its own record. */
-  version: string;
   /** The Tapis application that runs a recipe job, and its version. */
   appId: string;
   appVersion: string;
-  /** The engine the Worker expects the record to name, as `<package>@<version>`. */
-  engine: string;
   partition: string;
   nodes: number;
   cores: number;
@@ -154,21 +150,6 @@ export interface ComputeRecipe {
    */
   placeholder?: boolean;
   eligibility: RecipeEligibility;
-  /**
-   * The checkpoints this recipe version declares, in order, each with the steps that map to it (ADR 0134
-   * decision 2). Every step of the recipe's step order maps to exactly one checkpoint; `stored` is never
-   * here, because the backend sets it when the derivatives are copied. `nemar-recipe version` prints
-   * the same map, and a recipe version that changes it changes this entry.
-   */
-  checkpoints: readonly RecipeCheckpoint[];
-  /**
-   * Earlier versions of this recipe whose runs may still be stamped, keyed or read after the registry moved
-   * on, each with the checkpoint map it declared: a stamp of a retired version is read with its own map (and
-   * its quality plugins, which come from the map), never with the current one and never with none. Only the
-   * map is kept: a retired version is never dispatched, and its record's tuple is checked against its stamp.
-   * The move that retires a version adds it here, with the map it had (nemar-cli #2864).
-   */
-  retired?: readonly RetiredRecipeVersion[];
   /**
    * The result limits of this recipe's pipeline jobs (owner decision of 2026-11-23): a NEMAR pipeline job,
    * the one a pipeline stamp names, is held to these instead of the owner's policy `resultLimits`; a
@@ -193,6 +174,20 @@ export interface ComputeRecipe {
    */
   terminalEntryExits: readonly number[];
 }
+
+export interface RecipeRelease {
+  /** The version the Worker expects the recipe to report in its own record. */
+  version: string;
+  /** The engine the Worker expects the record to name, as `<package>@<version>`. */
+  engine: string;
+  /** The release's declared checkpoints, in order, with the steps that count toward each. */
+  checkpoints: readonly RecipeCheckpoint[];
+  /** Historical maps kept for runs that were stamped before this release. */
+  retired?: readonly RetiredRecipeVersion[];
+}
+
+/** The NEMAR traits and the release values used together for an effective recipe. */
+export type ComputeRecipe = RecipeTraits & RecipeRelease;
 
 /**
  * The word a pipeline stamp ends with when its job's entry exited with one of its recipe's
@@ -343,14 +338,7 @@ const FLOOR_PREPROCESS_STEPS = Object.freeze([
 const checkpoint = (name: DeclarableCheckpoint, steps: readonly string[]): RecipeCheckpoint =>
   Object.freeze({ checkpoint: name, steps: Object.freeze([...steps]) });
 
-/**
- * The engine every recipe reports: `eegprep@<version>+<commit>`, the version and the resolved git commit of
- * eegprep's block in nemar-process `uv.lock`, which is what the image installs from the pin in its
- * `pyproject.toml` (the suffix is added by `recipes/nemar_process/common/versions.py`). It moves with that
- * pin, and the `+<commit>` suffix goes when the images move to an eegprep release installed from an index.
- * An eegprep pin move changes the engine in the derivative key. The recipe versions follow nemar-process's
- * separate recipe versioning rule (docs/recipes.md, "What a change stands for", nemarOrg/nemar-cli#3146).
- */
+/** The frozen engine, kept for pointerless dispatch and historical runs under the pipeline release ADR. */
 const RECIPE_ENGINE = "eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51";
 
 /** nemar-floor's checkpoint map from 1.0.0-b3 to 1.0.0-b5, kept for those retired versions. */
@@ -388,69 +376,46 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
 ]);
 
 /**
- * The recipes. `nemar-floor` annotates every EEG recording of a dataset and runs on a CPU partition: on
- * Tapis over the dataset's files (`bids`) and on a runner over its Zarr serving copy (`zarr`), one entry for
- * both (plan D12). On a runner the partition is a SIZING LABEL only (ADR 0121, decision 6): `shared`'s
- * ceilings apply, nothing is submitted to it and no service unit is estimated. `nemar-ica` reads both inputs
- * the same way, on a GPU partition, and stays out of the daily dispatcher until the 20-dataset pilot has run.
- *
- * 1.0.0-b4, of both recipes, writes a Zarr record's unread stores as rows of `nemar.input-digest.v3` (ADR 0123,
- * amendment 2026-12-04; nemarOrg/nemar-process#164).
- *
- * 1.0.0-b5, of both recipes, cleans line noise at one mains per dataset, decided by the recordings' survey or
- * else the declared value with its basis recorded, only where a line stands and only in chunks with a detected
- * peak, undoing a round that does not lower the line by 1.0 dB, with nine status words; annotates stretches flat
- * in every channel instead of failing the recording; runs the window step at the pipeline's defaults
- * (nemarOrg/nemar-process#175); and `nemar-ica` scales each component to a mixing column of RMS 1 before
- * ICLabel (nemarOrg/nemar-process#177). The checkpoint maps do not change.
- *
- * 1.0.0-b6, of both recipes, writes every runner fact of a job (thread counts and pins, GPU facts, widths) to the
- * job's private runner file `desc-{label}_runner.json` and to no other product file, so nemar-ica's plan no longer
- * states its thread count (nemarOrg/nemar-process#182); and `nemar-floor` on the Zarr input writes each recording's
- * cleaned EEG as one `.bzx` in a last step `signal` (ADR 0176, nemarOrg/nemar-process#186), which its map counts at
- * `quality` ({@link RECIPE_ZARR_STEPS}), and the floor declares `signals`. nemar-ica's map does not change, and
- * each recipe's `1.0.0-b5` map is kept under `retired`.
- *
- * 1.0.0-b7, of both recipes, bounds each recording by the job's own memory: a recording within it runs (a
- * large one at width one), one above it fails `out_of_memory` before its read, never `too_large`; nemar-ica
- * refuses no run for memory; the load step records no bound (nemarOrg/nemar-process#200). The checkpoint
- * maps do not change, and each recipe's `1.0.0-b6` map is kept under `retired`.
- *
- * THE VERSIONS AND THE ENGINE ARE COPIES. Their authoritative sources are in nemarOrg/nemar-process:
- * each recipe's `RECIPE_VERSION` in `recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py` (a
- * pre-release `1.0.0-b<N>` until that layer's first release, `docs/recipes.md`), and for the engine the
- * eegprep pin described at {@link RECIPE_ENGINE}. These values must match the image `COMPUTE_RUNTIME_IMAGE`
- * pins: a record that differs holds the tuple (`tuple_mismatch`, then `registry_drift`), and a hold of a
- * tuple the registry still declares never clears. `nemar-ica`'s version moves on its own pins (pamica, torch,
- * `amica15`), independently of the floor's. `test/compute-recipes-process-drift.unit.test.ts` compares them
- * with a nemar-process checkout.
- *
- * MOVING A VERSION OR THE ENGINE. A stamp claims the registry's tuple when its job is dispatched, and the same
- * dispatch records the image `COMPUTE_RUNTIME_IMAGE` names then in the job's specification: the job runs on
- * that image whenever it starts, and its record names that image's tuple. Both are fixed at dispatch, so a job
- * must never be DISPATCHED while the deployed registry and the pinned image disagree. Staging and production
- * each have their own Worker and their own `COMPUTE_RUNTIME_IMAGE` secret, so the procedure runs once in each
- * environment (merging to `dev` deploys staging's Worker; the release deploys production's):
- *  1. Before anything moves: the new image is released and `nemar-recipe version` on its digest prints these
- *     values.
- *  2. Deploy the Worker that carries the new values.
- *  3. Right after, repin that environment's `COMPUTE_RUNTIME_IMAGE` to the new image's digest.
- * Between 2 and 3, in that environment: no administrator `queue` run, no registered-runner dispatch, and, in
- * production, not the daily pipeline dispatch (03:00 UTC; compute crons are production-only). A job
- * dispatched in that window claims the new tuple and runs on the old image, which holds the NEW tuple: every
- * later dispatch of the recipe on that input is skipped until the hold's stamp rows are deleted by hand.
- * Repinning before the deploy is not a safe order either: a job dispatched in between claims the old tuple
- * on the new image, so its run is a mismatch too, and the old tuple is held until the deploy declares the new
- * one. A job dispatched before the move is unaffected, whether it is queued or running: it runs on the image
- * and with the tuple it was dispatched with, and `retired` keeps that version's checkpoint map.
+ * FROZEN. These are the values the registry held when releases were introduced
+ * (“A pipeline release is a manifest stored under its image digest, and the owner policy names the current one”).
+ * They are never edited: a new image is admitted and promoted with `nemar admin compute release`.
+ * They are read only while no release is promoted, and for runs made before any release.
  */
-export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
+export const FROZEN_RECIPE_RELEASES: Readonly<Record<string, RecipeRelease>> = Object.freeze({
+  "nemar-floor": Object.freeze({
+    version: "1.0.0-b7",
+    engine: RECIPE_ENGINE,
+    checkpoints: FLOOR_CHECKPOINTS,
+    // 1.0.0-b3 to 1.0.0-b5 declared the map without `signal`, kept under `retired` (the mechanism of nemar-cli
+    // #2864): a b3, b4 or b5 run stamped or keyed after the move reads it.
+    retired: Object.freeze([
+      { version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
+      { version: "1.0.0-b4", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
+      { version: "1.0.0-b5", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
+      { version: "1.0.0-b6", checkpoints: FLOOR_CHECKPOINTS },
+    ]),
+  }),
+  "nemar-ica": Object.freeze({
+    version: "1.0.0-b7",
+    engine: RECIPE_ENGINE,
+    checkpoints: ICA_CHECKPOINTS,
+    // Versions 1.0.0-b3 through 1.0.0-b6 declared the same map, kept under `retired` for runs stamped or keyed
+    // after the move (nemar-cli #2864).
+    retired: Object.freeze([
+      { version: "1.0.0-b3", checkpoints: ICA_CHECKPOINTS },
+      { version: "1.0.0-b4", checkpoints: ICA_CHECKPOINTS },
+      { version: "1.0.0-b5", checkpoints: ICA_CHECKPOINTS },
+      { version: "1.0.0-b6", checkpoints: ICA_CHECKPOINTS },
+    ]),
+  }),
+});
+
+/** The pipeline traits NEMAR owns, including the input ceiling and dispatch policy. */
+export const RECIPE_TRAITS: readonly RecipeTraits[] = Object.freeze([
   Object.freeze({
     name: "nemar-floor",
-    version: "1.0.0-b7",
     appId: "nemar-launch",
     appVersion: "1.0.0",
-    engine: RECIPE_ENGINE,
     partition: "shared",
     nodes: 1,
     cores: 4,
@@ -467,15 +432,6 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     executors: Object.freeze(["tapis", "runner"] as const),
     autoDispatch: true,
     eligibility: "eeg",
-    checkpoints: FLOOR_CHECKPOINTS,
-    // 1.0.0-b3 to 1.0.0-b5 declared the map without `signal`, kept under `retired` (the mechanism of nemar-cli
-    // #2864): a b3, b4 or b5 run stamped or keyed after the move reads it.
-    retired: Object.freeze([
-      { version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
-      { version: "1.0.0-b4", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
-      { version: "1.0.0-b5", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
-      { version: "1.0.0-b6", checkpoints: FLOOR_CHECKPOINTS },
-    ]),
     // From 1.0.0-b6 on its Zarr jobs write derivative signals (ADR 0176), so a Zarr job's bound adds its stores'
     // int16 level-0 bytes; the archive input writes none.
     signals: true,
@@ -489,10 +445,8 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     name: "nemar-ica",
     // From 1.0.0-b3 on it starts from the floor as it is (floor-then-ica, #2584): the floor's own values, run in the job
     // or replayed from the stored floor's decisions file (`--floor-decisions`), in place of legacy NEMAR's.
-    version: "1.0.0-b7",
     appId: "nemar-launch",
     appVersion: "1.0.0",
-    engine: RECIPE_ENGINE,
     partition: "gpu-shared",
     nodes: 1,
     // One job fits up to K = 5 recordings at once on its GPU, each in a worker process (ADR 0147). Sized by card R0
@@ -534,15 +488,6 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     eligibility: "eeg",
     // The floor steps it re-runs as preparation map as in the floor, except its re-run `qc` (ADR 0134); its
     // quality plugins follow the decomposition at `quality` (ADR 0137).
-    checkpoints: ICA_CHECKPOINTS,
-    // Versions 1.0.0-b3 through 1.0.0-b6 declared the same map, kept under `retired` for runs stamped or keyed
-    // after the move (nemar-cli #2864).
-    retired: Object.freeze([
-      { version: "1.0.0-b3", checkpoints: ICA_CHECKPOINTS },
-      { version: "1.0.0-b4", checkpoints: ICA_CHECKPOINTS },
-      { version: "1.0.0-b5", checkpoints: ICA_CHECKPOINTS },
-      { version: "1.0.0-b6", checkpoints: ICA_CHECKPOINTS },
-    ]),
     // 17 files per recording with its views, the record included (the floor's five, the recipe's nine, the
     // two plugin views `_icclasses.json` and `_spectrum.tsv`, and the record; ADR 0137, nemar-process P7),
     // plus the dataset's four (the recordings table, the dataset record, the dataQuality document and the data
@@ -551,7 +496,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
     terminalEntryExits: NEMAR_ICA_TERMINAL_EXITS,
   }),
-]) as readonly ComputeRecipe[];
+]) as readonly RecipeTraits[];
 
 // --- Derivative signals (ADR 0176) ------------------------------------------------------------------------------
 
@@ -614,9 +559,17 @@ export function jobByteBound(policyMaxJobBytes: number, signalBytes: number | nu
 }
 
 /** The recipe of a name, or null. Exact: no case fold, no trim. */
-export function findRecipe(name: unknown): ComputeRecipe | null {
+export function findRecipe(name: unknown): RecipeTraits | null {
   if (typeof name !== "string") return null;
-  return COMPUTE_RECIPES.find((r) => r.name === name) ?? null;
+  return RECIPE_TRAITS.find((r) => r.name === name) ?? null;
+}
+
+/** The effective recipe for pointerless dispatch. */
+export function fallbackRecipe(name: unknown): ComputeRecipe | null {
+  const traits = findRecipe(name);
+  return traits === null
+    ? null
+    : Object.freeze({ ...traits, ...FROZEN_RECIPE_RELEASES[traits.name] });
 }
 
 /**
@@ -660,8 +613,8 @@ export function recipeCheckpointMap(
   name: unknown,
   version: unknown,
 ): readonly RecipeCheckpoint[] | null {
-  const recipe = findRecipe(name);
-  return recipe ? checkpointMapAt(recipe, version) : null;
+  if (typeof name !== "string" || !Object.hasOwn(FROZEN_RECIPE_RELEASES, name)) return null;
+  return checkpointMapAt(FROZEN_RECIPE_RELEASES[name], version);
 }
 
 /** The label a recipe puts in its product file names: its name without hyphens (`nemarfloor`). */
