@@ -129,7 +129,7 @@ Ship the Worker's `CURRENT_PLANNER_VERSION` and the CLI's `PLANNER_VERSION` toge
 For a Worker rollback past this release, revert the `fifShortKeys: true` line in `scripts/identifier-screen-ci-lib.ts` on `main` at once; until then the older Worker refuses identifier screen reports for publication requests, mirror imports and re-pulls (#3188, ADR 0188).
 Between the release merge and `/health` reporting 0.10.77, dataset CI already runs the identifier screen from `main`, so a screen of a dataset with FIF files emits `fif_short_keys` and the 0.10.76 Worker refuses it;
 avoid dispatching publications, imports or re-pulls of FIF datasets in that interval and re-run any screen refused in it (#3188, ADR 0188).
-A Worker rolled back past this release treats the `nm00????` entries that cover fully private 10,000-id blocks as opaque:
+A Worker rolled back past this release treats the `nm00????` entries that cover fully private 10,000-ID blocks as opaque:
 the data stays private, but that Worker cannot publish an id in such a block until the entry is expanded by hand (#3233, ADR 0145).
 After nemarDatasets/.github#188 has merged, a Worker rollback past this release makes the Version-bump gate get 404, so merges on published datasets stop tagging until #188 is reverted (#3191, ADR 0189).
 The summary drift check now reads `PROD_ADMIN_API_KEY` from the `production` environment (#3200).
