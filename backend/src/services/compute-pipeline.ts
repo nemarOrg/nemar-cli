@@ -2170,7 +2170,7 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
   }
   const db = env.DB;
   const policy = (await getPolicy(db)).policy;
-  const current = await currentRelease(env, policy);
+  const current = await currentRelease({ COMPUTE_RECORDS: env.COMPUTE_RECORDS, policy });
   const recipe = current.kind === "refused" ? null : effectiveRecipe(input.recipe, current);
   // A runner job is never priced (`estimateSuMilli` is not called for it).
   const perJob = executor === "runner" || recipe === null ? 0 : recipeEstimateMilli(recipe);
@@ -2578,7 +2578,11 @@ export async function dispatchEligible(
     release === undefined || input.room === undefined
       ? (await getPolicy(env.DB)).policy
       : undefined;
-  const current = release ?? (await currentRelease(env, policy));
+  const current =
+    release ??
+    (await currentRelease(
+      policy === undefined ? env : { COMPUTE_RECORDS: env.COMPUTE_RECORDS, policy },
+    ));
   if (current.kind === "refused") return stop(current.word);
   const recipe = effectiveRecipe(input.recipe, current);
   if (recipe === null) return stop("recipe_not_in_release");

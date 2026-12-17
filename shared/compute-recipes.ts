@@ -325,91 +325,6 @@ export const RECIPE_PLUGIN_STEPS = ["nemar-quality", "nemar-spectrum"] as const;
  */
 export const RECIPE_ZARR_STEPS = ["signal"] as const;
 
-const FLOOR_PREPROCESS_STEPS = Object.freeze([
-  "flatline",
-  "drift",
-  "line_noise_measure",
-  "line_noise",
-  "qc_amplitude",
-  "bad_channels",
-  "bad_windows",
-] as const);
-
-const checkpoint = (name: DeclarableCheckpoint, steps: readonly string[]): RecipeCheckpoint =>
-  Object.freeze({ checkpoint: name, steps: Object.freeze([...steps]) });
-
-/** The frozen engine, kept for pointerless dispatch and historical runs under the pipeline release ADR. */
-const RECIPE_ENGINE = "eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51";
-
-/** nemar-floor's checkpoint map from 1.0.0-b3 to 1.0.0-b5, kept for those retired versions. */
-const FLOOR_CHECKPOINTS_TO_B5: readonly RecipeCheckpoint[] = Object.freeze([
-  checkpoint("import", ["load", "signal_channels"]),
-  checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
-  checkpoint("quality", ["qc"]),
-]);
-
-/**
- * nemar-floor's checkpoint map from 1.0.0-b6 on: the earlier map, with the Zarr input's own steps
- * ({@link RECIPE_ZARR_STEPS}: `signal`, ADR 0176) counted at `quality` after `qc`.
- */
-const FLOOR_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
-  checkpoint("import", ["load", "signal_channels"]),
-  checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
-  checkpoint("quality", ["qc", ...RECIPE_ZARR_STEPS]),
-]);
-
-/** nemar-ica's checkpoint map, declared once for its current version and the retired ones that share it. */
-const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
-  checkpoint("import", ["load", "signal_channels"]),
-  checkpoint("preprocess", [
-    "floor_decisions",
-    ...FLOOR_PREPROCESS_STEPS,
-    "qc",
-    "ica_eligibility",
-    "iclabel_locations",
-    "asr",
-    "reref",
-  ]),
-  checkpoint("ica", ["ica"]),
-  checkpoint("iclabel", ["iclabel"]),
-  checkpoint("quality", ["nemar-quality", "nemar-spectrum"]),
-]);
-
-/**
- * FROZEN. These are the values the registry held when releases were introduced
- * (“A pipeline release is a manifest stored under its image digest, and the owner policy names the current one”).
- * They are never edited: a new image is admitted and promoted with `nemar admin compute release`.
- * They are read only while no release is promoted, and for runs made before any release.
- */
-export const FROZEN_RECIPE_RELEASES: Readonly<Record<string, RecipeRelease>> = Object.freeze({
-  "nemar-floor": Object.freeze({
-    version: "1.0.0-b7",
-    engine: RECIPE_ENGINE,
-    checkpoints: FLOOR_CHECKPOINTS,
-    // 1.0.0-b3 to 1.0.0-b5 declared the map without `signal`, kept under `retired` (the mechanism of nemar-cli
-    // #2864): a b3, b4 or b5 run stamped or keyed after the move reads it.
-    retired: Object.freeze([
-      { version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
-      { version: "1.0.0-b4", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
-      { version: "1.0.0-b5", checkpoints: FLOOR_CHECKPOINTS_TO_B5 },
-      { version: "1.0.0-b6", checkpoints: FLOOR_CHECKPOINTS },
-    ]),
-  }),
-  "nemar-ica": Object.freeze({
-    version: "1.0.0-b7",
-    engine: RECIPE_ENGINE,
-    checkpoints: ICA_CHECKPOINTS,
-    // Versions 1.0.0-b3 through 1.0.0-b6 declared the same map, kept under `retired` for runs stamped or keyed
-    // after the move (nemar-cli #2864).
-    retired: Object.freeze([
-      { version: "1.0.0-b3", checkpoints: ICA_CHECKPOINTS },
-      { version: "1.0.0-b4", checkpoints: ICA_CHECKPOINTS },
-      { version: "1.0.0-b5", checkpoints: ICA_CHECKPOINTS },
-      { version: "1.0.0-b6", checkpoints: ICA_CHECKPOINTS },
-    ]),
-  }),
-});
-
 /** The pipeline traits NEMAR owns, including the input ceiling and dispatch policy. */
 export const RECIPE_TRAITS: readonly RecipeTraits[] = Object.freeze([
   Object.freeze({
@@ -564,14 +479,6 @@ export function findRecipe(name: unknown): RecipeTraits | null {
   return RECIPE_TRAITS.find((r) => r.name === name) ?? null;
 }
 
-/** The effective recipe for pointerless dispatch. */
-export function fallbackRecipe(name: unknown): ComputeRecipe | null {
-  const traits = findRecipe(name);
-  return traits === null
-    ? null
-    : Object.freeze({ ...traits, ...FROZEN_RECIPE_RELEASES[traits.name] });
-}
-
 /**
  * The checkpoints a recipe declares, in order, followed by `stored`: the columns of its progress rows
  * and the `declared_checkpoints` of its neuroschema `processing` entry.
@@ -603,18 +510,6 @@ export function checkpointMapAt(
 ): readonly RecipeCheckpoint[] | null {
   if (recipe.version === version) return recipe.checkpoints;
   return recipe.retired?.find((r) => r.version === version)?.checkpoints ?? null;
-}
-
-/**
- * The checkpoint map of a recipe at a version, or null when the recipe is unknown or the registry holds no
- * map for that version (the current version's, or a retired one's: {@link checkpointMapAt}).
- */
-export function recipeCheckpointMap(
-  name: unknown,
-  version: unknown,
-): readonly RecipeCheckpoint[] | null {
-  if (typeof name !== "string" || !Object.hasOwn(FROZEN_RECIPE_RELEASES, name)) return null;
-  return checkpointMapAt(FROZEN_RECIPE_RELEASES[name], version);
 }
 
 /** The label a recipe puts in its product file names: its name without hyphens (`nemarfloor`). */

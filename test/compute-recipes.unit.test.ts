@@ -12,9 +12,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { legacyCheckpointMaps } from "../backend/src/services/pipeline-release-resolve";
 import {
   type ComputeRecipe,
-  FROZEN_RECIPE_RELEASES,
   INPUT_DIGEST_SCHEME_V3,
   INPUT_STORES_FILE_LISTS,
   NEMAR_ICA_GATED_EXITS,
@@ -46,7 +46,6 @@ import {
   placeholderRefusal,
   readRecipeRecord,
   recipeArguments,
-  recipeCheckpointMap,
   recipeCommand,
   recipeImageDigestArg,
   recipeLabel,
@@ -76,15 +75,15 @@ import { PROGRESS_STEP_RE } from "../shared/contract/compute-progress";
 import { INPUT_DIGEST_V3_FORMAT } from "../shared/contract/derivatives";
 import { parseManifestV0 } from "../shared/contract/pipeline-release";
 import { PLUGIN_CHECKPOINTS, PLUGIN_NAME_RE } from "../shared/contract/plugin-manifest";
+import {
+  frozenCheckpointMap,
+  frozenRecipe,
+  frozenRecipes,
+  requiredFrozenRecipe,
+} from "./helpers/frozen-recipes";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
 const IMAGE = `ghcr.io/example/nemar-python@${DIGEST}`;
-
-const frozenRecipes: readonly ComputeRecipe[] = RECIPE_TRAITS.map((traits) => ({
-  ...traits,
-  ...FROZEN_RECIPE_RELEASES[traits.name],
-}));
-const frozenRecipe = (name: string) => frozenRecipes.find((recipe) => recipe.name === name) ?? null;
 
 function specOf(recipe: (typeof RECIPE_TRAITS)[number], over: Record<string, unknown> = {}) {
   return JobSpecSchema.parse({
@@ -246,15 +245,16 @@ describe("the registry", () => {
 /** The recorded image print, retained as a version 0 manifest fixture. */
 const IMAGE_VERSION = JSON.parse(
   readFileSync(join(import.meta.dir, "fixtures", "nemar-recipe-version.json"), "utf8"),
-) as { image: string; version: unknown };
+) as { provenance: string; image: string; version: unknown };
 const V012_CPU_DIGEST = "8fd1328b6454dbb6d3d9fc334808a5f9617165c92c82db91a03bad6ba19217ef";
 
-function expectFrozenManifest(text: string, retiredVersion?: string) {
+function expectFrozenManifest(text: string) {
   const parsed = parseManifestV0(text);
   if (!parsed.ok) throw new Error(`Invalid version 0 print: ${parsed.field}`);
   const expected = Object.fromEntries(
-    Object.entries(FROZEN_RECIPE_RELEASES).map(([name, release]) => {
-      const version = retiredVersion ?? release.version;
+    frozenRecipes.map((release) => {
+      const { name } = release;
+      const version = "1.0.0-b6";
       return [
         name,
         {
@@ -273,13 +273,350 @@ function expectFrozenManifest(text: string, retiredVersion?: string) {
   });
 }
 
+test("the entire frozen release table matches the epic base", () => {
+  const table = Object.fromEntries(
+    legacyCheckpointMaps().map(({ name }) => {
+      const { version, engine, checkpoints, retired } = requiredFrozenRecipe(name);
+      return [name, { version, engine, checkpoints, retired }];
+    }),
+  );
+  expect(table).toEqual({
+    "nemar-floor": {
+      version: "1.0.0-b7",
+      engine: "eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51",
+      checkpoints: [
+        {
+          checkpoint: "import",
+          steps: ["load", "signal_channels"],
+        },
+        {
+          checkpoint: "preprocess",
+          steps: [
+            "flatline",
+            "drift",
+            "line_noise_measure",
+            "line_noise",
+            "qc_amplitude",
+            "bad_channels",
+            "bad_windows",
+          ],
+        },
+        {
+          checkpoint: "quality",
+          steps: ["qc", "signal"],
+        },
+      ],
+      retired: [
+        {
+          version: "1.0.0-b3",
+          checkpoints: [
+            {
+              checkpoint: "import",
+              steps: ["load", "signal_channels"],
+            },
+            {
+              checkpoint: "preprocess",
+              steps: [
+                "flatline",
+                "drift",
+                "line_noise_measure",
+                "line_noise",
+                "qc_amplitude",
+                "bad_channels",
+                "bad_windows",
+              ],
+            },
+            {
+              checkpoint: "quality",
+              steps: ["qc"],
+            },
+          ],
+        },
+        {
+          version: "1.0.0-b4",
+          checkpoints: [
+            {
+              checkpoint: "import",
+              steps: ["load", "signal_channels"],
+            },
+            {
+              checkpoint: "preprocess",
+              steps: [
+                "flatline",
+                "drift",
+                "line_noise_measure",
+                "line_noise",
+                "qc_amplitude",
+                "bad_channels",
+                "bad_windows",
+              ],
+            },
+            {
+              checkpoint: "quality",
+              steps: ["qc"],
+            },
+          ],
+        },
+        {
+          version: "1.0.0-b5",
+          checkpoints: [
+            {
+              checkpoint: "import",
+              steps: ["load", "signal_channels"],
+            },
+            {
+              checkpoint: "preprocess",
+              steps: [
+                "flatline",
+                "drift",
+                "line_noise_measure",
+                "line_noise",
+                "qc_amplitude",
+                "bad_channels",
+                "bad_windows",
+              ],
+            },
+            {
+              checkpoint: "quality",
+              steps: ["qc"],
+            },
+          ],
+        },
+        {
+          version: "1.0.0-b6",
+          checkpoints: [
+            {
+              checkpoint: "import",
+              steps: ["load", "signal_channels"],
+            },
+            {
+              checkpoint: "preprocess",
+              steps: [
+                "flatline",
+                "drift",
+                "line_noise_measure",
+                "line_noise",
+                "qc_amplitude",
+                "bad_channels",
+                "bad_windows",
+              ],
+            },
+            {
+              checkpoint: "quality",
+              steps: ["qc", "signal"],
+            },
+          ],
+        },
+      ],
+    },
+    "nemar-ica": {
+      version: "1.0.0-b7",
+      engine: "eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51",
+      checkpoints: [
+        {
+          checkpoint: "import",
+          steps: ["load", "signal_channels"],
+        },
+        {
+          checkpoint: "preprocess",
+          steps: [
+            "floor_decisions",
+            "flatline",
+            "drift",
+            "line_noise_measure",
+            "line_noise",
+            "qc_amplitude",
+            "bad_channels",
+            "bad_windows",
+            "qc",
+            "ica_eligibility",
+            "iclabel_locations",
+            "asr",
+            "reref",
+          ],
+        },
+        {
+          checkpoint: "ica",
+          steps: ["ica"],
+        },
+        {
+          checkpoint: "iclabel",
+          steps: ["iclabel"],
+        },
+        {
+          checkpoint: "quality",
+          steps: ["nemar-quality", "nemar-spectrum"],
+        },
+      ],
+      retired: [
+        {
+          version: "1.0.0-b3",
+          checkpoints: [
+            {
+              checkpoint: "import",
+              steps: ["load", "signal_channels"],
+            },
+            {
+              checkpoint: "preprocess",
+              steps: [
+                "floor_decisions",
+                "flatline",
+                "drift",
+                "line_noise_measure",
+                "line_noise",
+                "qc_amplitude",
+                "bad_channels",
+                "bad_windows",
+                "qc",
+                "ica_eligibility",
+                "iclabel_locations",
+                "asr",
+                "reref",
+              ],
+            },
+            {
+              checkpoint: "ica",
+              steps: ["ica"],
+            },
+            {
+              checkpoint: "iclabel",
+              steps: ["iclabel"],
+            },
+            {
+              checkpoint: "quality",
+              steps: ["nemar-quality", "nemar-spectrum"],
+            },
+          ],
+        },
+        {
+          version: "1.0.0-b4",
+          checkpoints: [
+            {
+              checkpoint: "import",
+              steps: ["load", "signal_channels"],
+            },
+            {
+              checkpoint: "preprocess",
+              steps: [
+                "floor_decisions",
+                "flatline",
+                "drift",
+                "line_noise_measure",
+                "line_noise",
+                "qc_amplitude",
+                "bad_channels",
+                "bad_windows",
+                "qc",
+                "ica_eligibility",
+                "iclabel_locations",
+                "asr",
+                "reref",
+              ],
+            },
+            {
+              checkpoint: "ica",
+              steps: ["ica"],
+            },
+            {
+              checkpoint: "iclabel",
+              steps: ["iclabel"],
+            },
+            {
+              checkpoint: "quality",
+              steps: ["nemar-quality", "nemar-spectrum"],
+            },
+          ],
+        },
+        {
+          version: "1.0.0-b5",
+          checkpoints: [
+            {
+              checkpoint: "import",
+              steps: ["load", "signal_channels"],
+            },
+            {
+              checkpoint: "preprocess",
+              steps: [
+                "floor_decisions",
+                "flatline",
+                "drift",
+                "line_noise_measure",
+                "line_noise",
+                "qc_amplitude",
+                "bad_channels",
+                "bad_windows",
+                "qc",
+                "ica_eligibility",
+                "iclabel_locations",
+                "asr",
+                "reref",
+              ],
+            },
+            {
+              checkpoint: "ica",
+              steps: ["ica"],
+            },
+            {
+              checkpoint: "iclabel",
+              steps: ["iclabel"],
+            },
+            {
+              checkpoint: "quality",
+              steps: ["nemar-quality", "nemar-spectrum"],
+            },
+          ],
+        },
+        {
+          version: "1.0.0-b6",
+          checkpoints: [
+            {
+              checkpoint: "import",
+              steps: ["load", "signal_channels"],
+            },
+            {
+              checkpoint: "preprocess",
+              steps: [
+                "floor_decisions",
+                "flatline",
+                "drift",
+                "line_noise_measure",
+                "line_noise",
+                "qc_amplitude",
+                "bad_channels",
+                "bad_windows",
+                "qc",
+                "ica_eligibility",
+                "iclabel_locations",
+                "asr",
+                "reref",
+              ],
+            },
+            {
+              checkpoint: "ica",
+              steps: ["ica"],
+            },
+            {
+              checkpoint: "iclabel",
+              steps: ["iclabel"],
+            },
+            {
+              checkpoint: "quality",
+              steps: ["nemar-quality", "nemar-spectrum"],
+            },
+          ],
+        },
+      ],
+    },
+  });
+});
+
 describe("the frozen release values match the image prints", () => {
   test("the recorded image prints frozen versions, engine, inputs and checkpoint maps", () => {
-    expect(IMAGE_VERSION.image).toMatch(/@sha256:[0-9a-f]{64}$/);
-    expectFrozenManifest(
-      JSON.stringify(IMAGE_VERSION.version),
-      IMAGE_VERSION.image.endsWith(`@sha256:${V012_CPU_DIGEST}`) ? "1.0.0-b6" : undefined,
+    expect(IMAGE_VERSION.provenance).toContain(
+      "the v0.1.12 print, whose b6 tuples are the frozen table's retired entries",
     );
+    expect(IMAGE_VERSION.image).toMatch(new RegExp(`@sha256:${V012_CPU_DIGEST}$`));
+    expectFrozenManifest(JSON.stringify(IMAGE_VERSION.version));
   });
 
   test("the captured v0.1.12 print matches the frozen maps for its retired b6 recipes", () => {
@@ -287,11 +624,11 @@ describe("the frozen release values match the image prints", () => {
       join(import.meta.dir, "fixtures/pipeline-release/v0.1.12-cpu.print.txt"),
       "utf8",
     );
-    expectFrozenManifest(text, "1.0.0-b6");
+    expectFrozenManifest(text);
   });
 
   test("nemar-ica's engine names no device: the device is the run's", () => {
-    const engine = FROZEN_RECIPE_RELEASES["nemar-ica"].engine;
+    const engine = requiredFrozenRecipe("nemar-ica").engine;
     expect(engine).not.toContain("device");
     expect(engine).not.toMatch(/\b(cuda|gpu)\b/i);
   });
@@ -1121,10 +1458,10 @@ describe("checkpoint maps (ADR 0134)", () => {
 
   test("the map belongs to the registry's version only", () => {
     const floor = frozenRecipe("nemar-floor");
-    expect(recipeCheckpointMap("nemar-floor", floor?.version)).toBe(floor?.checkpoints ?? null);
-    expect(recipeCheckpointMap("nemar-floor", `${floor?.version}-other`)).toBeNull();
-    expect(recipeCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
-    expect(recipeCheckpointMap(undefined, undefined)).toBeNull();
+    expect(frozenCheckpointMap("nemar-floor", floor?.version)).toBe(floor?.checkpoints ?? null);
+    expect(frozenCheckpointMap("nemar-floor", `${floor?.version}-other`)).toBeNull();
+    expect(frozenCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
+    expect(frozenCheckpointMap(undefined, undefined)).toBeNull();
   });
 });
 
@@ -1168,13 +1505,13 @@ describe("a retired recipe version keeps its checkpoint map (nemar-cli #2864)", 
 
   test("the registry resolves its current versions, and every retired version it lists is not the current one", () => {
     for (const recipe of frozenRecipes) {
-      expect(recipeCheckpointMap(recipe.name, recipe.version)).toBe(recipe.checkpoints);
+      expect(frozenCheckpointMap(recipe.name, recipe.version)).toBe(recipe.checkpoints);
       for (const old of recipe.retired ?? []) {
         expect(old.version).not.toBe(recipe.version);
-        expect(recipeCheckpointMap(recipe.name, old.version)).toBe(old.checkpoints);
+        expect(frozenCheckpointMap(recipe.name, old.version)).toBe(old.checkpoints);
       }
     }
-    expect(recipeCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
+    expect(frozenCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
   });
 
   /**
@@ -1195,7 +1532,7 @@ describe("a retired recipe version keeps its checkpoint map (nemar-cli #2864)", 
       for (const name of ["nemar-floor", "nemar-ica"]) {
         const recipe = frozenRecipes.find((r) => r.name === name) as (typeof frozenRecipes)[number];
         expect([name, recipe.version]).not.toEqual([name, old]);
-        const map = recipeCheckpointMap(name, old);
+        const map = frozenCheckpointMap(name, old);
         expect([name, map]).not.toEqual([name, null]);
         // it declared the current map without `signal`, so a stamp of it never counts a step it did not have
         expect([name, map]).toEqual([name, beforeSignals(recipe)]);
@@ -1208,12 +1545,12 @@ describe("a retired recipe version keeps its checkpoint map (nemar-cli #2864)", 
     const floor = frozenRecipe("nemar-floor") as (typeof frozenRecipes)[number];
     const ica = frozenRecipe("nemar-ica") as (typeof frozenRecipes)[number];
     expect([floor.version, ica.version]).toEqual(["1.0.0-b7", "1.0.0-b7"]);
-    expect(recipeCheckpointMap("nemar-floor", "1.0.0-b6")).toEqual(floor.checkpoints);
-    expect(recipeCheckpointMap("nemar-ica", "1.0.0-b6")).toEqual(ica.checkpoints);
-    expect(recipeCheckpointMap("nemar-floor", "1.0.0-b5")).not.toEqual(floor.checkpoints);
-    expect(recipeCheckpointMap("nemar-ica", "1.0.0-b5")).toEqual(ica.checkpoints);
+    expect(frozenCheckpointMap("nemar-floor", "1.0.0-b6")).toEqual(floor.checkpoints);
+    expect(frozenCheckpointMap("nemar-ica", "1.0.0-b6")).toEqual(ica.checkpoints);
+    expect(frozenCheckpointMap("nemar-floor", "1.0.0-b5")).not.toEqual(floor.checkpoints);
+    expect(frozenCheckpointMap("nemar-ica", "1.0.0-b5")).toEqual(ica.checkpoints);
     // a b5 floor recording that failed in qc counts where it did before the move, and b6 counts signal after it
-    const b5 = { checkpoints: recipeCheckpointMap("nemar-floor", "1.0.0-b5") ?? [] };
+    const b5 = { checkpoints: frozenCheckpointMap("nemar-floor", "1.0.0-b5") ?? [] };
     expect(checkpointOfStep(b5, "qc")).toBe("quality");
     expect(checkpointOfStep(b5, "signal")).toBeNull();
     expect(checkpointOfStep(floor, "signal")).toBe("quality");

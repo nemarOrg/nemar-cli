@@ -1,7 +1,8 @@
 /** CI TIER: unit-pure. Local migrated SQLite, Miniflare buckets and loopback stand-ins. */
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { FROZEN_RECIPE_RELEASES, RECIPE_TRAITS } from "../../shared/compute-recipes";
+import { RECIPE_TRAITS } from "../../shared/compute-recipes";
+import { ComputePipelineCoverageResponseSchema } from "../../shared/contract/compute-admin";
 import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/compute-launch";
 import { PROGRESS_FORMAT, type Progress } from "../../shared/contract/compute-progress";
 import { inputDigestV2 } from "../../shared/contract/derivatives";
@@ -175,6 +176,16 @@ async function post(path: string, body: object, settings = env, who: "admin" | "
       body: JSON.stringify(body),
     }),
     settings,
+  );
+  return { status: response.status, body: await response.json() };
+}
+
+async function get(path: string) {
+  const response = await handle(
+    new Request(`http://api.test/admin/compute/${path}`, {
+      headers: { Authorization: `Bearer ${COMPUTE_KEYS.admin}` },
+    }),
+    env,
   );
   return { status: response.status, body: await response.json() };
 }
@@ -740,7 +751,8 @@ test("promoted recipes supply the dispatch, grid, progress and derivative facts"
   const parsed = parseManifestV0(release.manifest_text);
   if (!parsed.ok) throw new Error("invalid fixture print");
   for (const traits of RECIPE_TRAITS) {
-    const frozen = FROZEN_RECIPE_RELEASES[traits.name];
+    const frozen = fixtureRecipe(traits.name);
+    if (!frozen) throw new Error(`No frozen recipe for ${traits.name}`);
     const entry = parsed.manifest.recipes[traits.name];
     expect(entry.version).not.toBe(frozen.version);
     expect(entry.engine).not.toBe(frozen.engine);
@@ -801,10 +813,15 @@ test("promoted recipes supply the dispatch, grid, progress and derivative facts"
     const wrong = await run(wrongDataset);
     await finish(wrong.jobId, wrongDataset, { ...actual, version: floor.version });
     expect(await syncPipelineStamps(env)).toMatchObject({ succeeded: 1 });
-    expect(await syncDerivatives(store.env)).toMatchObject({
-      created: 0,
-      derivative_unkeyable: { key_invalid: 1 },
+    const logs = await logged(async () => {
+      expect(await syncDerivatives(store.env)).toMatchObject({
+        created: 0,
+        derivative_unkeyable: { key_invalid: 1 },
+      });
     });
+    expect(logs).toContain(
+      `[compute-derivatives] derivative_unkeyable stamp=${wrong.stampId} dataset=${wrongDataset} word=key_invalid field=recipe_version`,
+    );
     expect(await derivativeMap(wrong.jobId)).toBeNull();
   } finally {
     await store.dispose();
@@ -1124,12 +1141,17 @@ test("a verified object with a different policy hash still refuses dispatch", as
   expect(await dispatch(await dataset())).toMatchObject({ ok: false, code: "release_unavailable" });
 });
 
-test("a recipe absent from a verified release is refused without a sync or audit", async () => {
+async function installFloorOnlyRelease() {
   const manifest = JSON.parse(await print("engine-unseen"));
   for (const entries of [manifest.recipes, manifest.inputs, manifest.checkpoints])
     delete entries["nemar-ica"];
   const release = await admit(D2, JSON.stringify(manifest));
   await installPointer(release);
+  return release;
+}
+
+test("a recipe absent from a verified release is refused without a sync or audit", async () => {
+  const release = await installFloorOnlyRelease();
   const pending = await dataset();
   const open = await run(pending);
   await finish(open.jobId, pending, offered(release));
@@ -1143,6 +1165,49 @@ test("a recipe absent from a verified release is refused without a sync or audit
     body: { code: "recipe_not_in_release" },
   });
   expect(await snapshot()).toEqual(before);
+});
+
+test("coverage marks an omitted recipe as not offered and reports the offered recipe", async () => {
+  const release = await installFloorOnlyRelease();
+  await dataset();
+  const result = await get("pipeline/coverage?days=1");
+  expect(result.status).toBe(200);
+  const coverage = ComputePipelineCoverageResponseSchema.parse(result.body);
+  expect(coverage.recipes).toMatchObject([
+    {
+      recipe: FLOOR,
+      offered: true,
+      recipe_version: offered(release).version,
+      eligible: 1,
+      trend: [{ value: 0, total: 0 }],
+    },
+    { recipe: "nemar-ica", offered: false },
+  ]);
+});
+
+test("run detail logs a permanent release_recipe_mismatch for an unoffered version", async () => {
+  const release = await admit(D2);
+  await pointer("promote", D2);
+  const id = await dataset();
+  const { stampId } = await run(id);
+  expect((await get(`pipeline/runs/${stampId}`)).status).toBe(200);
+  await sql(
+    "UPDATE compute_pipeline_stamps SET recipe_version = ?1, declared = ?2 WHERE id = ?3",
+    floor.version,
+    JSON.stringify(offered(release).checkpoints.map(({ checkpoint }) => checkpoint)),
+    stampId,
+  );
+  const logs = await logged(async () => {
+    expect(await get(`pipeline/runs/${stampId}`)).toEqual({
+      status: 409,
+      body: {
+        code: "release_recipe_mismatch",
+        error:
+          "The run's bound release does not offer its recorded recipe version. This mismatch is permanent.",
+      },
+    });
+  });
+  expect(logs).toContain(`[compute-pipeline-grid] release_recipe_mismatch stamp=${stampId}`);
 });
 
 test("missing or unverified images spend no dataset cooldown or attempts", async () => {

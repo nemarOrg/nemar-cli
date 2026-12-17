@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { fallbackManifest } from "../backend/src/services/pipeline-release-resolve";
+import { currentManifest } from "../backend/src/services/pipeline-release";
 import { RECIPE_TRAITS } from "../shared/compute-recipes";
 import vectors from "../shared/contract/pipeline-manifest-vectors.v1.json";
 import {
@@ -16,6 +16,8 @@ import {
   parseManifestV0,
   releaseDiff,
 } from "../shared/contract/pipeline-release";
+
+const baseline = await currentManifest({}, null);
 
 const print = (name: string) =>
   readFileSync(new URL(`./fixtures/pipeline-release/${name}.print.txt`, import.meta.url), "utf8");
@@ -171,14 +173,14 @@ test.each([
 });
 
 test("diffs the captured print and an unseen engine against the compiled registry", () => {
-  const actual = releaseDiff(fallbackManifest(), parsed(cpu));
+  const actual = releaseDiff(baseline, parsed(cpu));
   expect(actual.refusals).toEqual([]);
   // The epic's repin already matches the v0.1.12 CPU engine.
   expect(actual.changes.every((change) => !change.fields.includes("engine"))).toBe(true);
   expect(actual.changes).toContainEqual(
     expect.objectContaining({ recipe: "nemar-floor", fields: expect.arrayContaining(["version"]) }),
   );
-  const changed = releaseDiff(fallbackManifest(), parsed(unseen));
+  const changed = releaseDiff(baseline, parsed(unseen));
   expect(changed.refusals).toEqual([]);
   for (const recipe of ["nemar-ica", "nemar-floor"]) {
     expect(changed.changes).toContainEqual(
@@ -192,12 +194,9 @@ test("refuses unknown and missing recipes and inputs outside the compiled offer"
   const { "nemar-ica": ica, ...recipes } = good.recipes;
   if (!ica) throw new Error("fixture lacks nemar-ica");
   expect(
-    releaseDiff(fallbackManifest(), { ...good, recipes: { ...good.recipes, "nemar-x": ica } })
-      .refusals,
+    releaseDiff(baseline, { ...good, recipes: { ...good.recipes, "nemar-x": ica } }).refusals,
   ).toEqual(["unknown_recipe"]);
-  expect(releaseDiff(fallbackManifest(), { ...good, recipes }).refusals).toEqual([
-    "missing_recipe",
-  ]);
+  expect(releaseDiff(baseline, { ...good, recipes }).refusals).toEqual(["missing_recipe"]);
   const narrow = RECIPE_TRAITS.map((recipe) =>
     recipe.name === "nemar-ica" ? { ...recipe, inputs: ["bids"] as const } : recipe,
   );

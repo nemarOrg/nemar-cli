@@ -86,7 +86,6 @@
 
 import { createHash } from "node:crypto";
 import {
-  FROZEN_RECIPE_RELEASES,
   INPUT_DIGEST_SCHEME_V3,
   RECIPE_PRODUCT_OUTPUT_PREFIX,
   RECIPE_SERVING_INDEX_COMMIT_FLAG,
@@ -98,7 +97,6 @@ import {
   findRecipe,
   inputBlockWithStores,
   isSignalFile,
-  recipeCheckpointMap,
   recipeImageDigestArg,
   recipeKeysServingIndex,
   recipeQualityPlugins,
@@ -194,7 +192,7 @@ import {
 } from "./compute-s3.js";
 import { readDoc, readRecordedSpec } from "./compute-verify.js";
 import { isValidDatasetId } from "./datasetId.js";
-import { resolveRunCheckpointMap } from "./pipeline-release-resolve.js";
+import { legacyCheckpointMaps, resolveRunCheckpointMap } from "./pipeline-release-resolve.js";
 import { isExactProduction } from "./repull-switches.js";
 import {
   createS3Client,
@@ -2424,10 +2422,10 @@ const bounded = (requested: number | undefined, fallback: number, most: number):
 /** Rows made before migration 0160 use the frozen versions' maps. */
 async function backfillCheckpointMaps(db: D1Database): Promise<void> {
   let filled = 0;
-  for (const [name, recipe] of Object.entries(FROZEN_RECIPE_RELEASES)) {
-    const map = checkpointMapOf(recipeCheckpointMap(name, recipe.version));
+  for (const { name, version, checkpoints } of legacyCheckpointMaps()) {
+    const map = checkpointMapOf(checkpoints);
     if (map === null) continue;
-    const done = await db.prepare(FILL_CHECKPOINT_MAP_SQL).bind(map, name, recipe.version).run();
+    const done = await db.prepare(FILL_CHECKPOINT_MAP_SQL).bind(map, name, version).run();
     filled += done.meta?.changes ?? 0;
   }
   if (filled > 0) console.log(`[compute-derivatives] checkpoint_maps_filled rows=${filled}`);

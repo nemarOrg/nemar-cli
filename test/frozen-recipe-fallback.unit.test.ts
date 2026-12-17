@@ -4,31 +4,58 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { RECIPE_TRAITS, findRecipe } from "../shared/compute-recipes";
+import { frozenRecipe } from "./helpers/frozen-recipes";
 
 const root = join(import.meta.dir, "..");
 const registry = "shared/compute-recipes.ts";
+const resolver = "backend/src/services/pipeline-release-resolve.ts";
+const promotion = "backend/src/services/pipeline-release.ts";
 const backfill = "backend/src/services/compute-derivatives.ts";
 const allowed = [
-  // Declares the frozen table and implements the two lookups.
-  registry,
-  // Resolves pointerless dispatch, promotion diffs and historical checkpoint maps.
-  "backend/src/services/pipeline-release-resolve.ts",
+  // Owns the frozen table and resolves recipes and historical checkpoint maps.
+  resolver,
+  // Compares the incoming manifest against the pointerless baseline on the first promotion.
+  promotion,
   // Fills in legacy derivative rows created before they carried a checkpoint map.
   backfill,
 ].sort();
-const reader = /\b(?:fallbackRecipe|recipeCheckpointMap|FROZEN_RECIPE_RELEASES)\b/;
+const reader =
+  /\b(?:fallbackRecipe|fallbackManifest|recipeCheckpointMap|FROZEN_RECIPE_RELEASES|legacyCheckpointMaps)\b/;
 const source = (path: string) => readFileSync(join(root, path), "utf8");
+const glob = new Bun.Glob("**/*.ts");
+const files = ["backend/src", "shared", "src"].flatMap((dir) =>
+  [...glob.scanSync({ cwd: join(root, dir) })].map((file) => `${dir}/${file}`),
+);
 
-function parse(path: string) {
-  return ts.createSourceFile(path, source(path), ts.ScriptTarget.Latest, true);
+function parse(path: string, text = source(path)) {
+  return ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
 }
 
-test("only the recipe registry, release resolver and legacy backfill read frozen values", () => {
-  const glob = new Bun.Glob("**/*.ts");
-  const files = ["backend/src", "shared", "src"].flatMap((dir) =>
-    [...glob.scanSync({ cwd: join(root, dir) })].map((file) => `${dir}/${file}`),
-  );
+function containsFallbackLiteral(node: ts.Node): boolean {
+  if (ts.isPropertyAssignment(node) || ts.isPropertySignature(node)) {
+    const name = node.name;
+    if ((ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === "kind") {
+      const value = ts.isPropertyAssignment(node)
+        ? node.initializer
+        : node.type && ts.isLiteralTypeNode(node.type)
+          ? node.type.literal
+          : undefined;
+      if (value && ts.isStringLiteralLike(value) && value.text === "fallback") return true;
+    }
+  }
+  return ts.forEachChild(node, (child) => containsFallbackLiteral(child) || undefined) === true;
+}
+
+test("only the release resolver, promotion and legacy backfill access frozen internals", () => {
   expect(files.filter((file) => reader.test(source(file))).sort()).toEqual(allowed);
+});
+
+test("only the release resolver declares or constructs a fallback state", () => {
+  const literals = files.filter((file) => {
+    const text = source(file);
+    return text.includes("fallback") && containsFallbackLiteral(parse(file, text));
+  });
+  expect(literals).toEqual([resolver]);
 });
 
 test("the legacy backfill takes its versions directly from the frozen table", () => {
@@ -44,7 +71,18 @@ test("the legacy backfill takes its versions directly from the frozen table", ()
     (statement) =>
       ts.isFunctionDeclaration(statement) && statement.name?.text === "backfillCheckpointMaps",
   );
-  expect(fill?.getText(file)).toMatch(/Object\.entries\(FROZEN_RECIPE_RELEASES\)/);
+  expect(fill?.getText(file)).toMatch(/of legacyCheckpointMaps\(\)/);
+});
+
+test("fallback resolution requires an own recipe key", () => {
+  expect(frozenRecipe("constructor")).toBeNull();
+  expect(frozenRecipe("__proto__")).toBeNull();
+  const file = parse(resolver);
+  const guard = file.statements.find(
+    (statement) =>
+      ts.isFunctionDeclaration(statement) && statement.name?.text === "hasFrozenRecipe",
+  );
+  expect(guard?.getText(file)).toContain("Object.hasOwn(FROZEN_RECIPE_RELEASES, name)");
 });
 
 test("findRecipe exposes only traits", () => {

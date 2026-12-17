@@ -62,7 +62,9 @@ import {
 } from "./pipeline-release-resolve.js";
 
 export class PipelineGridRefusal extends Error {
-  constructor(readonly code: "release_unavailable" | "recipe_not_in_release") {
+  constructor(
+    readonly code: "release_unavailable" | "recipe_not_in_release" | "release_recipe_mismatch",
+  ) {
     super(code);
   }
 }
@@ -513,9 +515,11 @@ export async function pipelineCoverage(
   const span = trendDays(today, days);
   const from = span[0] ?? today;
   const current = await currentRelease(env);
+  if (current.kind === "refused") throw new PipelineGridRefusal(current.word);
   const recipes = await Promise.all(
     RECIPE_TRAITS.map(async ({ name }) => {
-      const recipe = gridRecipe(name, current);
+      const recipe = effectiveRecipe(name, current);
+      if (recipe === null) return { recipe: name, offered: false as const };
       const [summary, trend] = await Promise.all([
         recipeSummary(env, recipe),
         env.DB.prepare(TREND_SQL)
@@ -525,6 +529,7 @@ export async function pipelineCoverage(
       const byDay = new Map(trend.results.map((t) => [t.day, t]));
       return {
         ...summary,
+        offered: true as const,
         trend: span.map((at) => {
           const t = byDay.get(at);
           return { at, value: t?.failed ?? 0, total: t?.ended ?? 0 };
@@ -576,6 +581,16 @@ async function declaredOrder(
   env: Pick<Bindings, "DB" | "COMPUTE_RECORDS">,
   run: RunDetailRead,
 ): Promise<string[]> {
+  const resolved = await resolveRunCheckpointMap(env, {
+    recipe: run.recipe,
+    version: run.recipe_version ?? "",
+    imageDigest: run.image_digest,
+  });
+  if (resolved.kind === "release_recipe_mismatch") {
+    console.warn(`[compute-pipeline-grid] release_recipe_mismatch stamp=${run.stamp_id}`);
+    throw new PipelineGridRefusal("release_recipe_mismatch");
+  }
+  if (resolved.kind === "refused") throw new PipelineGridRefusal("release_unavailable");
   if (run.declared !== null) {
     try {
       const list = JSON.parse(run.declared);
@@ -583,14 +598,6 @@ async function declaredOrder(
     } catch {
       /* fall through to the run's release */
     }
-  }
-  const resolved = await resolveRunCheckpointMap(env, {
-    recipe: run.recipe,
-    version: run.recipe_version ?? "",
-    imageDigest: run.image_digest,
-  });
-  if (resolved.kind === "refused" || resolved.kind === "release_recipe_mismatch") {
-    throw new PipelineGridRefusal("release_unavailable");
   }
   return resolved.kind === "map"
     ? declaredCheckpoints({ checkpoints: resolved.map })

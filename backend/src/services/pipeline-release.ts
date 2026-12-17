@@ -1,7 +1,9 @@
+import { RECIPE_TRAITS } from "../../../shared/compute-recipes.js";
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   type ComputePolicy,
   ComputePolicyReadSchema,
+  DEFAULT_COMPUTE_POLICY,
   PIPELINE_RELEASE_LABEL_RE,
   type PipelineReleasePointer,
 } from "../../../shared/contract/compute.js";
@@ -29,7 +31,7 @@ import {
 } from "./compute-policy.js";
 import { putOnce } from "./compute-records.js";
 import { imageFacts } from "./compute-runtime-image.js";
-import { fallbackManifest } from "./pipeline-release-resolve.js";
+import { currentRelease, effectiveRecipe } from "./pipeline-release-resolve.js";
 
 type ReleaseEnv = Pick<Bindings, "COMPUTE_RECORDS" | "DB">;
 
@@ -288,12 +290,27 @@ function entryOf({ image, manifest_sha256 }: PipelineReleaseObject) {
   return { digest: image.digest, manifest_sha256 };
 }
 
+/** The manifest-shaped comparison baseline before the first promotion. */
+async function fallbackManifest(): Promise<ReleaseManifest> {
+  const fallback = await currentRelease({ policy: DEFAULT_COMPUTE_POLICY });
+  if (fallback.kind !== "fallback") throw new Error("The default policy names a release");
+  const recipes = Object.fromEntries(
+    RECIPE_TRAITS.map(({ name }) => {
+      const recipe = effectiveRecipe(name, fallback);
+      if (!recipe) throw new Error(`No frozen release for ${name}`);
+      const { version, engine, inputs, checkpoints } = recipe;
+      return [name, { version, engine, inputs, checkpoints }];
+    }),
+  );
+  return { format: MANIFEST_V0, flavor: "cpu", recipes };
+}
+
 async function pointerManifests(
-  env: ReleaseEnv,
+  env: Pick<ReleaseEnv, "COMPUTE_RECORDS">,
   pointer: PipelineReleasePointer | null,
   current: boolean,
 ) {
-  if (!pointer) return { cuda: fallbackManifest() };
+  if (!pointer) return { cuda: await fallbackManifest() };
   const { images, release } = pointer;
   async function verify(flavor: "cpu" | "cuda", entry: PipelineReleasePointer["images"]["cuda"]) {
     const result = await readReleaseObject(env, entry.digest, true);
@@ -315,7 +332,10 @@ async function pointerManifests(
   return { cuda, cpu };
 }
 
-export async function currentManifest(env: ReleaseEnv, pointer: PipelineReleasePointer | null) {
+export async function currentManifest(
+  env: Pick<ReleaseEnv, "COMPUTE_RECORDS">,
+  pointer: PipelineReleasePointer | null,
+) {
   return (await pointerManifests(env, pointer, true)).cuda;
 }
 

@@ -620,6 +620,8 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   release_unavailable: 503,
   /** The promoted release does not offer this recipe. */
   recipe_not_in_release: 422,
+  /** The run's bound manifest does not offer the version recorded on its stamp. */
+  release_recipe_mismatch: 409,
   /** A Zarr recipe over a version older than the newest, whose copy the row does not describe (DM-06). */
   zarr_version_not_newest: 422,
   /** A Zarr recipe over a dataset whose copy is not `ready` with a store. */
@@ -678,6 +680,8 @@ export const PIPELINE_RELEASE_REFUSAL_SENTENCES = {
     "The promoted pipeline release cannot be read; nothing was dispatched. See nemar admin compute release show.",
   recipe_not_in_release:
     "The promoted pipeline release does not include this recipe; nothing was dispatched.",
+  release_recipe_mismatch:
+    "The run's bound release does not offer its recorded recipe version. This mismatch is permanent.",
 } as const;
 
 /**
@@ -1056,9 +1060,13 @@ export const ComputePipelineCoverageResponseSchema = z
     as_of: z.string(),
     days: z.number().int(),
     recipes: z.array(
-      ComputePipelineRecipeSummarySchema.extend({
-        trend: z.array(ComputePipelineTrendPointSchema),
-      }).passthrough(),
+      z.discriminatedUnion("offered", [
+        ComputePipelineRecipeSummarySchema.extend({
+          offered: z.literal(true),
+          trend: z.array(ComputePipelineTrendPointSchema),
+        }),
+        z.object({ recipe: z.string(), offered: z.literal(false) }).passthrough(),
+      ]),
     ),
   })
   .passthrough();

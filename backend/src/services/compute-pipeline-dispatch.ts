@@ -168,7 +168,7 @@ export async function runComputePipelineDispatchCron(
   try {
     result.synced = await syncPipelineStamps(env);
     const policy = (await getPolicy(db)).policy;
-    const release = await currentRelease(env, policy);
+    const release = await currentRelease({ COMPUTE_RECORDS: env.COMPUTE_RECORDS, policy });
     // The one scan of the day's count in a tick (`PIPELINE_JOBS_TODAY_SQL` is a full table scan): every
     // recipe's room adds what this tick has dispatched to it, and `dispatchEligible` is handed the room.
     result.today = await pipelineJobsToday(db);

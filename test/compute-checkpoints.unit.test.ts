@@ -35,11 +35,7 @@ import {
   signalJourneyLink,
   storedCounts,
 } from "../shared/compute-checkpoints";
-import {
-  FROZEN_RECIPE_RELEASES,
-  RECORD_STEP,
-  declaredCheckpoints,
-} from "../shared/compute-recipes";
+import { RECORD_STEP, declaredCheckpoints } from "../shared/compute-recipes";
 import { PROGRESS_FORMAT, type Progress } from "../shared/contract/compute-progress";
 import { NEUROSCHEMA_VERSION } from "../shared/contract/index";
 import {
@@ -47,9 +43,10 @@ import {
   compileNeuroschemaValidator,
   formatAjvErrors,
 } from "./contract/neuroschema-validator.js";
+import { requiredFrozenRecipe } from "./helpers/frozen-recipes";
 
-const floor = { name: "nemar-floor", ...FROZEN_RECIPE_RELEASES["nemar-floor"] };
-const ica = { name: "nemar-ica", ...FROZEN_RECIPE_RELEASES["nemar-ica"] };
+const floor = requiredFrozenRecipe("nemar-floor");
+const ica = requiredFrozenRecipe("nemar-ica");
 const F = floor.checkpoints;
 const I = ica.checkpoints;
 

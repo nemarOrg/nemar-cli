@@ -11,9 +11,9 @@
 import { findRecipe, recipeRequiredOutputs } from "../../../shared/compute-recipes";
 import { PIPELINES_TAPIS_OWNER } from "../../../shared/contract/compute";
 import { GRANDFATHERED_RECIPES } from "../../../shared/contract/derivative-public-view";
+import { frozenRecipe } from "../../../test/helpers/frozen-recipes";
 import { advanceComputeJob } from "../../src/services/compute-lifecycle";
 import { pipelineKey } from "../../src/services/compute-pipeline";
-import { effectiveRecipe } from "../../src/services/pipeline-release-resolve";
 import type { Bindings } from "../../src/types/bindings";
 import {
   type LifecycleFixture,
@@ -125,7 +125,7 @@ export function setTapisExit(fx: LifecycleFixture, uuid: string, exit: number): 
 }
 
 /** The effective recipe used by the pipeline tests with no release pointer. */
-export const fixtureRecipe = (name: string) => effectiveRecipe(name, { kind: "fallback" });
+export const fixtureRecipe = frozenRecipe;
 
 /**
  * The registry's current `nemar-floor` tuple: its version and engine, and the engine split as a record states

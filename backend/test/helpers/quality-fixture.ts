@@ -10,7 +10,8 @@
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { recipeCheckpointMap, recipeQualityPlugins } from "../../../shared/compute-recipes";
+import { recipeQualityPlugins } from "../../../shared/compute-recipes";
+import { frozenCheckpointMap } from "../../../test/helpers/frozen-recipes";
 
 export const QUALITY_FIXTURE = join(import.meta.dir, "../../../test/fixtures/quality/ica-views");
 export const QUALITY_PRODUCT = join(QUALITY_FIXTURE, "product");
@@ -25,7 +26,7 @@ const { recipe, engine } = (
     };
   }
 ).extensions.nemar;
-const checkpoints = recipeCheckpointMap(recipe.id, recipe.version);
+const checkpoints = frozenCheckpointMap(recipe.id, recipe.version);
 if (checkpoints === null) {
   throw new Error(`No checkpoint map for the quality fixture's ${recipe.id} ${recipe.version}`);
 }

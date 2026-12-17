@@ -16,9 +16,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { PIPELINE_CELL_MARKS, PIPELINE_RUN_STATUSES } from "../shared/compute-checkpoints";
-import { FROZEN_RECIPE_RELEASES, PIPELINE_STAMP_STATES } from "../shared/compute-recipes";
+import { PIPELINE_STAMP_STATES } from "../shared/compute-recipes";
 import { COMPUTE_REFUSAL_CODES, COMPUTE_REFUSAL_STATUS } from "../shared/compute-state";
 import * as admin from "../shared/contract/compute-admin";
+import { frozenRecipes } from "./helpers/frozen-recipes";
 
 const pool = {
   id: 7,
@@ -371,7 +372,10 @@ const VALID: Record<string, unknown> = {
   ComputePipelineCoverageResponseSchema: {
     as_of: "2026-11-23 10:00:00",
     days: 30,
-    recipes: [{ ...pipelineSummary, trend: [{ at: "2026-11-22", value: 1, total: 4 }] }],
+    recipes: [
+      { ...pipelineSummary, offered: true, trend: [{ at: "2026-11-22", value: 1, total: 4 }] },
+      { recipe: "nemar-ica", offered: false },
+    ],
   },
   ComputePipelineRunDetailResponseSchema: {
     status: "finished",
@@ -802,7 +806,7 @@ describe("the pipeline grid's words and bounds", () => {
   });
 
   test("the recipe version pattern takes the registry's versions and refuses others", () => {
-    for (const r of Object.values(FROZEN_RECIPE_RELEASES)) {
+    for (const r of frozenRecipes) {
       expect(admin.COMPUTE_PIPELINE_RECIPE_VERSION_RE.test(r.version)).toBe(true);
     }
     for (const bad of ["", "1.0 0", "a/b", "x".repeat(65)]) {
