@@ -21,8 +21,8 @@ nemar-process used a row of the index only when the index's `source_commit` was 
 
 1. **An index ahead of its tag by NEMAR-owned metadata only is staged.**
    When the index's commit S is not the tag's commit T, the Worker asks GitHub for one compare of `T...S` (the Zarr check's request, timeout and bound).
-   It stages the index only when the compare answers `ahead`, `behind_by` 0 and fewer than 300 files, and every changed path, and a renamed file's previous path, is NEMAR-owned metadata (`isNemarOwnedMetadataPath`): anything under `.nemar/` or `.github/`, or a `.gitattributes` file at any depth.
-   `.bidsignore` is not (the dataset's authors own it, and it is BIDS configuration), nor is any other `.datalad/` file (amended 2026-12-16, see below), a data file, a BIDS file or a path that is not a plain path.
+   It stages the index only when the compare answers `ahead`, `behind_by` 0 and fewer than 300 files, and every changed path, and a renamed file's previous path, is NEMAR-owned metadata (`isNemarOwnedMetadataPath`): anything under `.nemar/` or `.github/`, or a `.gitattributes` file at any depth (amended 2026-12-16, see below).
+   `.bidsignore` is not (the dataset's authors own it, and it is BIDS configuration), nor is any other `.datalad/` file, a data file, a BIDS file or a path that is not a plain path (amended 2026-12-16, see below).
 2. **A `.gitattributes` edit is admitted only when it cannot change the bytes of a checkout.**
    Git attributes can change those bytes: `eol=crlf` writes line endings as CR LF, `working-tree-encoding` re-encodes text, `ident` expands `$Id$`, a smudge `filter` other than git-annex's rewrites the file, and unsetting `text` or `eol` turns a CR LF conversion off.
    So the Worker reads each `.gitattributes` file's patch from the compare (`gitattributesPatchProblem`) and admits an edit only by an allow-list over every attribute of every line it adds or removes, the definition of a macro (`[attr]name`) included, and a line that starts `+++` or `---` is such a line (a compare's patch holds hunk lines only).
@@ -37,7 +37,7 @@ nemar-process used a row of the index only when the index's `source_commit` was 
      24 because each file is one request, and a dataset carries one or two (the root's and `.datalad/`'s; none of the 396 repositories GitHub's code search indexed on 2026-11-27 carried more than two).
      A listing or file that cannot be read is `github_unreadable`: the run is deferred as for the compare, and nothing is admitted blind.
    A `.gitattributes` change whose patch GitHub leaves out (a large or binary diff) is `index_delta_unlisted`.
-   This rule differs from the Zarr input's delta roots (`ZARR_SOURCE_DELTA_ROOTS`, `.nemar/` and `.github/` only, amended 2026-12-16, see below) because the two prove different things to different readers.
+   This rule differs from the Zarr input's delta roots (`ZARR_SOURCE_DELTA_ROOTS`, `.nemar/` and `.github/` only) because the two prove different things to different readers (amended 2026-12-16, see below).
    The Zarr recipe is handed every changed path and validates them against its own roots.
    Here the Worker alone decides, from the patches and the `.gitattributes` files at S, that the files the archive run reads at T and the files the copy was converted from at S are the same.
 3. **Anything else is refused with the word that says why, and the run goes ahead without the index at once.**

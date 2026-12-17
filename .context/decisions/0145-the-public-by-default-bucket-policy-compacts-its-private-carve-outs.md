@@ -27,9 +27,10 @@ The carve-out list is written in a canonical compacted form, computed from the s
    When all ten decades of a hundred are covered, one entry `.../<id minus its last two digits>??/*` replaces them.
    A wildcard is never written over an id that is not itself private, and never with `*` inside the id.
    Only ids of the allocator's shape (two lowercase letters and six digits) are grouped.
-2. `readCarveOut` keeps explicit ids and the wildcard prefixes for decades, hundreds and ten-thousand-id blocks.
+2. `readCarveOut` keeps explicit ids and the wildcard prefixes for decades, hundreds and ten-thousand-id blocks (amended 2026-12-16, see below).
    `coversPrivateId` checks membership against both the explicit ids and the prefixes.
    `expandPrivateIds` enumerates covered ids only for listing and writes.
+   `listPrivateDatasets`, `isDatasetPrivate` and `derivePublicPrefixes`, through which every reader in this repository goes (`hasPublicRead`, the visibility transitions, the migration script), see a covered id as private.
    Removing one id of a covered decade expands the wildcard, drops that id, and recompacts, so the other nine stay private.
    Removal can therefore grow the policy: publishing one id of a covered decade adds 8 entries, and of a covered hundred up to about 17 (nine decade wildcards and nine explicit ids replace one entry).
    Every transition prices the policy it would write before writing it; one that would exceed the cap fails with an error naming the cause and sends the full alert.

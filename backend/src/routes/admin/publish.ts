@@ -591,9 +591,9 @@ export function registerPublishRoutes(admin: AdminRouter): void {
    * in its body, and answers 403 origin_not_allowed for an override sent with a cookie, and the
    * 409s `request_blocked`, `request_changed`, `approval_closed_during_run`,
    * `dispatch_superseded`, `dispatch_expired`, `decision_with_dispatch_token`,
-   * `publication_review_not_clear` and `bucket_policy_full`, besides the identifier screen's own (see its docblock). The
-   * executor sends no override: its run rides on the clicker's, recorded here before the
-   * dispatch. The token is never logged, audited, listed or answered.
+   * `publication_review_not_clear` and `bucket_policy_full`, besides the identifier screen's own
+   * (see its docblock). The executor sends no override: its run rides on the clicker's,
+   * recorded here before the dispatch. The token is never logged, audited, listed or answered.
    *
    * A cookie request must come from a NEMAR origin and a bearer key is not asked: the admin
    * router's `cookieOriginGuard` decides that for every write, before this handler runs.
