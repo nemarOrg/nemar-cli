@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import chalk from "chalk";
 import { Command } from "commander";
 import { formatBytesCli } from "../../shared/bytes.js";
@@ -44,7 +45,9 @@ import {
   derivativeHostDatasetPath,
   derivativeHostFilePath,
   derivativeHostFolderPath,
+  derivativeMadeBy,
   isReviewedRetention,
+  readDerivativeHostProvenance,
 } from "../../shared/contract/derivative-host.js";
 import {
   DERIVATIVE_FOLDER_RE,
@@ -272,8 +275,16 @@ async function readJson<T>(store: string, path: string, notFound: string): Promi
   }
 }
 
-function isFolder(value: unknown): value is DerivativeHostFolder {
-  const f = value as Partial<DerivativeHostFolder> | null;
+type ReadableFolder = Omit<DerivativeHostFolder, "generated_by"> & { generated_by?: unknown };
+type ReadableDatasetAnswer = Omit<DerivativeHostDatasetAnswer, "folders"> & {
+  folders: ReadableFolder[];
+};
+type ReadableFolderAnswer = Omit<DerivativeHostFolderAnswer, "folder"> & {
+  folder: ReadableFolder;
+};
+
+function isFolder(value: unknown): value is ReadableFolder {
+  const f = value as Partial<ReadableFolder> | null;
   return (
     typeof f === "object" &&
     f !== null &&
@@ -329,8 +340,8 @@ async function readRoot(store: string): Promise<DerivativeHostDatasetsAnswer> {
   return answer;
 }
 
-async function readDataset(store: string, dataset: string): Promise<DerivativeHostDatasetAnswer> {
-  const answer = await readJson<DerivativeHostDatasetAnswer>(
+async function readDataset(store: string, dataset: string): Promise<ReadableDatasetAnswer> {
+  const answer = await readJson<ReadableDatasetAnswer>(
     store,
     derivativeHostDatasetPath(dataset),
     `${dataset} has no public derivatives at ${store}.`,
@@ -349,8 +360,8 @@ async function readFolder(
   store: string,
   dataset: string,
   folder: string,
-): Promise<DerivativeHostFolderAnswer> {
-  const answer = await readJson<DerivativeHostFolderAnswer>(
+): Promise<ReadableFolderAnswer> {
+  const answer = await readJson<ReadableFolderAnswer>(
     store,
     derivativeHostFolderPath(dataset, folder),
     `${dataset} has no public derivative ${folder} at ${store}.`,
@@ -378,7 +389,7 @@ export function classLabel(folder: Pick<DerivativeHostFolder, "retention" | "rev
 
 const day = (iso: string): string => plain(iso).slice(0, 10);
 
-function printFolder(f: DerivativeHostFolder): void {
+function printFolder(f: ReadableFolder): void {
   const row = (label: string, value: string) => console.log(`    ${label.padEnd(9)} ${value}`);
   console.log(`  ${chalk.bold(plain(f.folder))}`);
   row("recipe", `${plain(f.recipe)} ${plain(f.recipe_version)}`);
@@ -454,6 +465,12 @@ async function filesAction(
     console.log(
       `${dataset}/${folder}: ${answer.files.length} files, ${formatBytesCli(total)} (${classLabel(answer.folder)})`,
     );
+    const generated = readDerivativeHostProvenance(answer.folder.generated_by);
+    if (generated !== null) {
+      console.log(
+        `  Made by ${derivativeMadeBy(generated, (value) => plain(stripVTControlCharacters(value)))}`,
+      );
+    }
     const width = Math.max(0, ...answer.files.map((f) => formatBytesCli(f.size).length));
     for (const f of answer.files) {
       console.log(`  ${formatBytesCli(f.size).padStart(width)}  ${f.sha256}  ${plain(f.path)}`);

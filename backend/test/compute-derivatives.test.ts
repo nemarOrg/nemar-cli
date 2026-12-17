@@ -37,10 +37,21 @@ import {
   derivativeKey,
   derivativeKeyText,
   derivativePublicPrefix,
+  derivativeRecordsPrefix,
   inputDigest,
   inputDigestV2,
   inputDigestV3,
 } from "../../shared/contract/derivatives";
+import {
+  FIRST_PARTY_IMAGE_REPOSITORY,
+  MANIFEST_V0,
+  PIPELINE_RELEASE_FORMAT,
+  type PipelineReleaseObject,
+  manifestSha256,
+  manifestText,
+  parseManifest,
+  releaseObjectKey,
+} from "../../shared/contract/pipeline-release";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../src/db/audit-log";
 import {
   ADVANCE_COPIED_SQL,
@@ -76,6 +87,7 @@ import {
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
 import { pipelineEligibleSql } from "../src/services/compute-pipeline-eligibility";
+import { getPolicy, putPolicy } from "../src/services/compute-policy";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
 import {
   ComputeS3Error,
@@ -85,6 +97,7 @@ import {
   presignPut,
 } from "../src/services/compute-s3";
 import { deleteDatasetCascade } from "../src/services/deletion";
+import type { VerifiedRelease } from "../src/services/pipeline-release-resolve";
 import type { Bindings } from "../src/types/bindings";
 import {
   COMPUTE_KEYS,
@@ -146,6 +159,7 @@ let fx: LifecycleFixture;
 let derivatives: R2Bucket;
 let publicBucket: R2Bucket;
 let standin: ComputeS3Standin;
+let computeUsers: Record<ComputeWho, number>;
 let github: GithubCompareStandin;
 const handle = makeComputeApp();
 /**
@@ -279,7 +293,7 @@ beforeEach(async () => {
   standin.clearFailures();
   standin.resetVersions();
   resetLossy();
-  await seedComputeUsers(fx.harness.db);
+  computeUsers = await seedComputeUsers(fx.harness.db);
 }, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
@@ -802,7 +816,163 @@ const publicKeysUnder = async (row: Der): Promise<string[]> => {
 
 // --- A first derivative -------------------------------------------------------------------------------------------
 
+async function keyedReleaseDerivative() {
+  const env = envOf();
+  await zarrJob();
+  // Key the finished run before changing the policy, so this exercises the description reader.
+  expect(await syncAll(env, { maxObjects: 1 })).toMatchObject({ created: 1, stored: 0 });
+  const row = await one(env);
+  const text = manifestText(
+    await Bun.file(
+      new URL("../../test/fixtures/pipeline-release/engine-unseen.print.txt", import.meta.url),
+    ).text(),
+  );
+  const object: PipelineReleaseObject = {
+    format: PIPELINE_RELEASE_FORMAT,
+    manifest_format: MANIFEST_V0,
+    provider: "nemar",
+    release: "0.1.12",
+    flavor: "cuda",
+    image: {
+      ref: `${FIRST_PARTY_IMAGE_REPOSITORY}@${row.image_digest}`,
+      digest: row.image_digest,
+    },
+    admitted: { at: "2026-12-15T00:00:00.000Z", by: "person", user_id: computeUsers.owner },
+    manifest_text: text,
+    manifest_sha256: await manifestSha256(text),
+  };
+  return { env, row, object, key: releaseObjectKey(row.image_digest) };
+}
+
+async function bindFixtureRelease(env: Bindings, object: PipelineReleaseObject) {
+  const { policy, version } = await getPolicy(env.DB);
+  const { provider, release, manifest_sha256 } = object;
+  const result = await putPolicy(
+    env.DB,
+    computeUsers.owner,
+    {
+      ...policy,
+      pipelines: {
+        ...policy.pipelines,
+        release: {
+          provider,
+          release,
+          images: { cuda: { digest: object.image.digest, manifest_sha256 } },
+        },
+      },
+    },
+    undefined,
+    "policy",
+    { releaseChange: true, expectedVersion: version },
+  );
+  expect(result.ok).toBe(true);
+}
+
 describe("a finished Zarr job becomes a stored derivative", () => {
+  test("a release bucket get fault leaves the row copying without a description until retry", async () => {
+    const { env, row, object, key } = await keyedReleaseDerivative();
+    const parsed = parseManifest(object.manifest_format, object.manifest_text);
+    if (!parsed.ok) throw new Error("expected a valid fixture manifest");
+    // @ts-expect-error Parsed release facts alone lack the verified policy-binding brand.
+    const unverified: VerifiedRelease = { object, manifest: parsed.manifest };
+    void unverified;
+    const records = fx.harness.records;
+    await records.put(key, JSON.stringify(object));
+    await bindFixtureRelease(env, object);
+    const faulting = envOf({
+      COMPUTE_RECORDS: new Proxy(records, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (...args: Parameters<typeof target.get>) => {
+              if (args[0] === key) throw new Error("release fixture read failed");
+              return target.get(...args);
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }),
+    });
+    const description = `d/${row.key}/derivative.json`;
+    const logs = await logged(async () => {
+      expect(await syncAll(faulting)).toMatchObject({ stored: 0, errored: 1 });
+    });
+    expect(logs).toContain(
+      `[pipeline-release] release_unreadable digest=${row.image_digest} class=Error`,
+    );
+    expect(await one(env)).toMatchObject({ state: "copying", stored_at: null });
+    expect(await derivatives.get(description)).toBeNull();
+    expect(await syncAll(env)).toMatchObject({ stored: 1, errored: 0 });
+    const doc = await (await derivatives.get(description))?.json();
+    expect(doc.GeneratedBy.release).toEqual({
+      provider: object.provider,
+      release: object.release,
+      manifest_sha256: object.manifest_sha256,
+    });
+  });
+
+  test.each([
+    "bound then tampered",
+    "absent",
+    "unbound",
+    "unbound then bound",
+    "tampered",
+    "invalid schema",
+    "invalid manifest",
+  ] as const)("records storage-time release provenance (%s)", async (case_) => {
+    const { env, row, object, key } = await keyedReleaseDerivative();
+    if (case_ === "invalid manifest") {
+      object.manifest_text = "{}";
+      object.manifest_sha256 = await manifestSha256(object.manifest_text);
+    }
+    const { provider, release, manifest_sha256 } = object;
+    if (case_ !== "unbound" && case_ !== "unbound then bound") {
+      await bindFixtureRelease(env, object);
+    }
+    const records = fx.harness.records;
+    const tampered = JSON.stringify({ ...object, manifest_text: `${object.manifest_text} ` });
+    if (case_ === "tampered") await records.put(key, tampered);
+    else if (case_ === "invalid schema") await records.put(key, JSON.stringify({ provider }));
+    else if (case_ !== "absent") await records.put(key, JSON.stringify(object));
+
+    const logs = await logged(async () => {
+      expect(await syncAll(env)).toMatchObject({ stored: 1, errored: 0 });
+    });
+    if (case_ === "tampered") {
+      expect(logs).toContain(`[pipeline-release] release_tampered digest=${row.image_digest}`);
+    }
+    if (case_ === "invalid schema" || case_ === "invalid manifest") {
+      expect(logs).toContain(
+        `[pipeline-release] release_unreadable digest=${row.image_digest} class=InvalidReleaseObject`,
+      );
+    }
+    const full = await (await derivatives.get(`d/${row.key}/derivative.json`))?.json();
+    if (case_ === "unbound then bound") await bindFixtureRelease(env, object);
+    if (case_ === "bound then tampered") await records.put(key, tampered);
+    const expected =
+      case_ === "bound then tampered" ? { provider, release, manifest_sha256 } : undefined;
+    await relocated(row.key, env);
+    const fields = {
+      dataset: row.dataset_id,
+      recipe: row.recipe,
+      recipe_version: row.recipe_version,
+      version: row.version,
+      input: row.input,
+      job_id: row.job_id,
+    };
+    const publicDoc = await (
+      await publicBucket.get(`${derivativePublicPrefix(fields)}derivative.json`)
+    )?.json();
+    const relocatedFull = await (
+      await fx.harness.records.get(`${derivativeRecordsPrefix(fields)}derivative.json`)
+    )?.json();
+    for (const doc of [full, publicDoc, relocatedFull]) {
+      expect(doc.GeneratedBy.image_digest).toBe(row.image_digest);
+      if (expected === undefined) expect(doc.GeneratedBy).not.toHaveProperty("release");
+      else expect(doc.GeneratedBy.release).toEqual(expected);
+    }
+  });
+
   test("its key is derivativeKey of its stamp, its objects match the manifest, and it says what it is", async () => {
     const env = envOf();
     const made = await zarrJob();

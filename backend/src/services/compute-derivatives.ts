@@ -115,6 +115,7 @@ import {
   isPrivate,
   publicDescription,
   publicDescriptionText,
+  readDerivativeRelease,
   runnerFactProblems,
 } from "../../../shared/contract/derivative-public-view.js";
 import {
@@ -192,7 +193,12 @@ import {
 } from "./compute-s3.js";
 import { readDoc, readRecordedSpec } from "./compute-verify.js";
 import { isValidDatasetId } from "./datasetId.js";
-import { legacyCheckpointMaps, resolveRunCheckpointMap } from "./pipeline-release-resolve.js";
+import {
+  type VerifiedRelease,
+  boundObject,
+  legacyCheckpointMaps,
+  resolveRunCheckpointMap,
+} from "./pipeline-release-resolve.js";
 import { isExactProduction } from "./repull-switches.js";
 import {
   createS3Client,
@@ -1958,6 +1964,19 @@ async function dropLateObject(
   }
 }
 
+type DescriptionProvenance = { release: VerifiedRelease | null } | { priorDescription: string };
+
+async function releaseForDescription(
+  stores: Stores,
+  db: D1Database,
+  digest: string,
+): Promise<VerifiedRelease | null> {
+  const binding = await boundObject({ DB: db, COMPUTE_RECORDS: stores.records }, digest);
+  // A bucket read fault defers storage. Invalid stored objects were logged by the resolver.
+  if (binding.kind === "refused" && binding.retryable) throw new Error(binding.word);
+  return binding.kind === "bound" ? binding : null;
+}
+
 /**
  * `derivative.json`: what the derivative is, so it never stands without saying what it was made from. It names
  * where its files are (`location`: the public prefix of a row stored direct, else its row location), the source
@@ -1969,6 +1988,7 @@ async function describe(
   db: D1Database,
   row: DerivativeRow,
   files: ProductFile[],
+  provenance: DescriptionProvenance,
   product: JobProduct | null = null,
 ): Promise<string | null> {
   const recipe = findRecipe(row.recipe);
@@ -2033,6 +2053,13 @@ async function describe(
     row.version
   }${doi === null ? "" : `, DOI ${doi}`}, licensed ${license ?? "under an unknown license"}.`;
   const location = row.location === null ? derivativePublicPrefixOf(row) : (row.location as string);
+  // Relocation carries the provenance recorded when the derivative was stored.
+  const release =
+    "priorDescription" in provenance
+      ? readDerivativeRelease(
+          asObject(JSON.parse(provenance.priorDescription).GeneratedBy)?.release,
+        )
+      : provenance.release?.object;
   const description: Record<string, unknown> = {
     format: DERIVATIVE_DESCRIPTION_FORMAT,
     key_text: derivativeKeyText(fields),
@@ -2042,6 +2069,15 @@ async function describe(
       recipe_version: row.recipe_version,
       engine: row.engine,
       image_digest: row.image_digest,
+      ...(release == null
+        ? {}
+        : {
+            release: {
+              provider: release.provider,
+              release: release.release,
+              manifest_sha256: release.manifest_sha256,
+            },
+          }),
       job_id: row.job_id,
       process: processBlock,
     },
@@ -2138,7 +2174,8 @@ async function copyRow(
     counts.copied++;
   }
   if (copied < files.length) return;
-  const text = await describe(stores, db, row, files);
+  const release = await releaseForDescription(stores, db, row.image_digest);
+  const text = await describe(stores, db, row, files, { release });
   if (text === null) return failRow(stores, db, row, "source_missing", budgets, counts);
   const description = derivativeFileRef(row, DERIVATIVE_DESCRIPTION_FILE, isPrivate);
   await bucketOf(stores, description).put(description.key, text, {
@@ -2330,7 +2367,8 @@ async function storeDirectRow(
   if (copied < files.length) return;
 
   // Publish: the full description beside the runner file, the public one in the folder, then the row.
-  const text = await describe(stores, db, row, files, product);
+  const release = await releaseForDescription(stores, db, row.image_digest);
+  const text = await describe(stores, db, row, files, { release }, product);
   if (text === null) return failDirectRow(db, row, "source_missing", counts);
   await stores.records.put(derivativeRecordsRef(row, DERIVATIVE_DESCRIPTION_FILE).key, text, {
     httpMetadata: { contentType: "application/json" },
@@ -3810,7 +3848,8 @@ async function copyRelocated(
   );
   if (described.kind === "later") return refuseRelocate("relocate_unavailable");
   if (described.kind !== "ok") return mismatch(`description_${described.kind}`);
-  const files = describedFiles(new TextDecoder().decode(described.bytes), row);
+  const priorDescription = new TextDecoder().decode(described.bytes);
+  const files = describedFiles(priorDescription, row);
   if (files === null) return mismatch("description_invalid");
   // Every file must fit one read before any is written, so no call stops on one after copying the others.
   if (files.some((f) => f.size > RELOCATE_FILE_MAX_BYTES)) {
@@ -3945,7 +3984,7 @@ async function copyRelocated(
     source: `${RECIPE_PRODUCT_OUTPUT_PREFIX}${f.path}`,
     ...f,
   }));
-  const text = await describe(stores, db, folderRow, productFiles, product);
+  const text = await describe(stores, db, folderRow, productFiles, { priorDescription }, product);
   if (text === null) return mismatch("record_unreadable");
   await stores.records.put(derivativeRecordsRef(folderRow, DERIVATIVE_DESCRIPTION_FILE).key, text, {
     httpMetadata: { contentType: "application/json" },

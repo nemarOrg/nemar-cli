@@ -24,17 +24,18 @@ import { type RuntimeImage, imageFacts, readRuntimeImage } from "./compute-runti
 import { pointerOf, readReleaseObject } from "./pipeline-release.js";
 
 type ReleaseEnv = Pick<Bindings, "DB" | "COMPUTE_RECORDS">;
-type VerifiedRelease = { object: PipelineReleaseObject; manifest: ReleaseManifest };
+type ReleaseFacts = { object: PipelineReleaseObject; manifest: ReleaseManifest };
 type ReadFailure = "release_absent" | "release_unreadable" | "release_tampered";
-type ReleaseRead =
-  | ({ kind: "verified" } & VerifiedRelease)
-  | { kind: "refused"; word: ReadFailure };
+type RefusedRead = { kind: "refused"; word: ReadFailure; retryable: boolean };
+type ReleaseRead = ({ kind: "verified" } & ReleaseFacts) | RefusedRead;
 
 const fallbackBrand: unique symbol = Symbol("pipeline release fallback");
+const verifiedReleaseBrand: unique symbol = Symbol("verified policy-bound pipeline release");
+export type VerifiedRelease = ReleaseFacts & { readonly [verifiedReleaseBrand]: true };
 
 export type CurrentRelease =
   | { kind: "fallback"; readonly [fallbackBrand]: true }
-  | ({ kind: "release" } & VerifiedRelease)
+  | ({ kind: "release" } & ReleaseFacts)
   | { kind: "refused"; word: "release_unavailable" };
 
 type CandidateRefusal =
@@ -52,11 +53,12 @@ function refused(
   digest: string,
   word: ReadFailure,
   errorClass?: string,
-): { kind: "refused"; word: ReadFailure } {
+  retryable = false,
+): RefusedRead {
   console.error(
     `[pipeline-release] ${word} digest=${digest}${errorClass ? ` class=${errorClass}` : ""}`,
   );
-  return { kind: "refused", word };
+  return { kind: "refused", word, retryable };
 }
 
 async function verifiedObject(
@@ -68,7 +70,12 @@ async function verifiedObject(
   try {
     read = await readReleaseObject(env, digest, true);
   } catch (err) {
-    return refused(digest, "release_unreadable", err instanceof Error ? err.name : typeof err);
+    return refused(
+      digest,
+      "release_unreadable",
+      err instanceof Error ? err.name : typeof err,
+      true,
+    );
   }
   if (!read) return refused(digest, "release_absent");
   if (!read.ok && read.word === "release_unreadable") {
@@ -409,17 +416,14 @@ async function bindingsOf(db: D1Database): Promise<ReleaseBindings> {
   }
 }
 
-export type BoundObject =
-  | { kind: "unbound" }
-  | ({ kind: "bound" } & VerifiedRelease)
-  | { kind: "refused"; word: ReadFailure };
+export type BoundObject = { kind: "unbound" } | ({ kind: "bound" } & VerifiedRelease) | RefusedRead;
 
 /** Admission is inert under “A pipeline release is a manifest stored under its image digest, and the owner policy names the current one”. */
 export async function boundObject(env: ReleaseEnv, digest: string): Promise<BoundObject> {
   const hashes = (await bindingsOf(env.DB)).pairs.get(digest);
   if (!hashes) return { kind: "unbound" };
   const read = await verifiedObject(env, digest, (hash) => hashes.has(hash));
-  return read.kind === "verified" ? { ...read, kind: "bound" } : read;
+  return read.kind === "verified" ? { ...read, kind: "bound", [verifiedReleaseBrand]: true } : read;
 }
 
 interface RunRelease {
