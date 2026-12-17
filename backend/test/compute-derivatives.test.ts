@@ -49,6 +49,7 @@ import {
   type PipelineReleaseObject,
   manifestSha256,
   manifestText,
+  parseManifest,
   releaseObjectKey,
 } from "../../shared/contract/pipeline-release";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../src/db/audit-log";
@@ -96,6 +97,7 @@ import {
   presignPut,
 } from "../src/services/compute-s3";
 import { deleteDatasetCascade } from "../src/services/deletion";
+import type { VerifiedRelease } from "../src/services/pipeline-release-resolve";
 import type { Bindings } from "../src/types/bindings";
 import {
   COMPUTE_KEYS,
@@ -869,6 +871,11 @@ async function bindFixtureRelease(env: Bindings, object: PipelineReleaseObject) 
 describe("a finished Zarr job becomes a stored derivative", () => {
   test("a release bucket get fault leaves the row copying without a description until retry", async () => {
     const { env, row, object, key } = await keyedReleaseDerivative();
+    const parsed = parseManifest(object.manifest_format, object.manifest_text);
+    if (!parsed.ok) throw new Error("expected a valid fixture manifest");
+    // @ts-expect-error Parsed release facts alone lack the verified policy-binding brand.
+    const unverified: VerifiedRelease = { object, manifest: parsed.manifest };
+    void unverified;
     const records = fx.harness.records;
     await records.put(key, JSON.stringify(object));
     await bindFixtureRelease(env, object);
