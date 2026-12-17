@@ -34,13 +34,22 @@ type Change = Awaited<ReturnType<typeof changeComputeRelease>>;
 
 const terminal = (text: string) => plain(stripVTControlCharacters(text));
 
-function printObject(object: ReleaseObject, placement = false): void {
+function printObject(object: ReleaseObject, placement = false, added?: ReadonlySet<string>): void {
   const { release, flavor, image, manifest_text } = object;
   console.log(terminal(`${release} ${flavor} ${image.digest}`));
   const parsed = parseManifest(object.manifest_format ?? MANIFEST_V0, manifest_text);
   if (parsed.ok) {
     for (const [name, recipe] of Object.entries(parsed.manifest.recipes)) {
       console.log(terminal(`${name} ${recipe.version} (${recipe.engine})`));
+      if (added?.has(name)) {
+        console.log(terminal(`Inputs: ${recipe.inputs.join(", ")}`));
+        for (const { checkpoint, steps } of recipe.checkpoints) {
+          console.log(terminal(`${checkpoint}: ${steps.join(", ")}`));
+        }
+        console.log(
+          "New recipe: an administrator's run of one named dataset only, never automatic, products private.",
+        );
+      }
     }
   }
   if (placement) {
@@ -330,7 +339,10 @@ verb(
 )
   .argument("<cuda-digest>", "CUDA image digest")
   .option("--cpu <digest>", "CPU image digest to record")
-  .option("--accept", "Accept the owner-class changes and an unpassed or unconfigured canary")
+  .option(
+    "--accept",
+    "Accept owner changes (including a new recipe) and an unpassed or unconfigured canary",
+  )
   .option("--note <text>", "Policy version note")
   .action((cuda: string, options: Options & { cpu?: string; accept?: boolean }) =>
     releaseAction(
@@ -347,7 +359,14 @@ verb(
         printChange(result);
         printDiff(result.diff);
         if (result.canary) printVerdict(result.canary);
-        if (result.dry_run) for (const object of result.objects) printObject(object, true);
+        if (result.dry_run) {
+          const added = new Set(
+            result.diff.classification
+              ?.filter(({ change }) => change === "recipe_added")
+              .map(({ recipe }) => recipe),
+          );
+          for (const object of result.objects) printObject(object, true, added);
+        }
       },
     ),
   );

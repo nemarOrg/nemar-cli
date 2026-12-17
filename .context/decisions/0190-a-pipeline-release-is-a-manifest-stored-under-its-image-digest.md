@@ -5,6 +5,7 @@
 **Owner:** Seyed Yahya Shirazi
 **Amends:** ADR 0118 and ADR 0122
 **Refined by:** [ADR 0191: nemar-process is the pipeline and nemar-compute is whatever runs it; they meet only at the result contract](0191-nemar-process-is-the-pipeline-and-nemar-compute-runs-it.md). The provider and release terms are defined in relation to the result contract.
+**Amended by:** [ADR 0192: A recipe is admitted by the release that names it, and a third-party provider is an entry of trust settings in the owner policy](0192-a-recipe-is-admitted-by-the-release-that-names-it.md).
 
 ## Context
 

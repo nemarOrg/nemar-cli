@@ -574,6 +574,15 @@ export async function promoteRelease(
       refusals: diff.refusals,
     });
   const canary = await canaryVerdict(env, input.cuda, current.policy, cuda.manifest);
+  const added = [
+    ...new Set(
+      diff.classification
+        .filter(({ change, class: kind }) => change === "recipe_added" && kind === "owner")
+        .map(({ recipe }) => recipe),
+    ),
+  ];
+  if (input.apply && input.accept !== true && added.length)
+    throw new ReleaseRefusal("owner_changes_need_accept", { changes: diff.classification, canary });
   if (input.apply && input.accept !== true && canary.verdict !== "passed")
     throw new ReleaseRefusal("canary_not_passed", { canary, changes: diff.classification });
   if (
@@ -584,7 +593,9 @@ export async function promoteRelease(
     throw new ReleaseRefusal("owner_changes_need_accept", { changes: diff.classification, canary });
   const result = await writeReleasePolicy(env, ownerId, current, policy, {
     ...input,
-    note: input.note ?? `release ${release} promoted`,
+    note:
+      input.note ??
+      `release ${release} promoted${added.length ? `; recipes added: ${added.join(", ")}` : ""}`,
   });
   return { ...result, diff, canary, objects: cpu ? [cuda.object, cpu.object] : [cuda.object] };
 }

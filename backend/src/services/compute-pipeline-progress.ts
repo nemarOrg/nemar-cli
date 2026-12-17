@@ -61,7 +61,6 @@ import {
   type RecipeCheckpoint,
   STORED_CHECKPOINT,
   declaredCheckpoints,
-  findRecipe,
   recipeQualityDocumentPath,
   recipeQualityPlugins,
   recipeRequiredOutputs,
@@ -83,7 +82,7 @@ import {
   readStoreObject,
 } from "./compute-product-location.js";
 import { type PipelineExtensions, pipelineExtensions } from "./data-router.js";
-import { resolveRunCheckpointMap } from "./pipeline-release-resolve.js";
+import { boundObject, resolveRunCheckpointMap, runRecipe } from "./pipeline-release-resolve.js";
 import {
   CURRENT_PUBLIC_DERIVATIVE_SQL,
   CURRENT_QUALITY_DOCUMENTS_SQL,
@@ -750,7 +749,11 @@ async function runLink(
   read?: BytesRead,
 ): Promise<string | null | "later"> {
   if (stamp.state === "failed") return null;
-  const recipe = findRecipe(stamp.recipe);
+  const recipe = await runRecipe(env, {
+    recipe: stamp.recipe,
+    version: stamp.recipe_version,
+    imageDigest: stamp.image_digest,
+  });
   if (!recipe) {
     console.log(`${LOG} link_not_written stamp=${stamp.id} reason=recipe_unknown`);
     return null;
@@ -897,17 +900,19 @@ async function reconcileRun(
   refusedDigests: Set<string>,
 ): Promise<{ outcome: ReconcileOutcome; won: boolean } | "later"> {
   const db = env.DB;
-  const recipe = findRecipe(stamp.recipe);
-  const resolved = await resolveRunCheckpointMap(env, {
+  const run = {
     recipe: stamp.recipe,
     version: stamp.recipe_version,
     imageDigest: stamp.image_digest,
-  });
+  };
+  const binding = run.imageDigest === null ? undefined : await boundObject(env, run.imageDigest);
+  const resolved = await resolveRunCheckpointMap(env, run, binding);
   if (resolved.kind === "refused") {
     if (stamp.image_digest !== null) refusedDigests.add(stamp.image_digest);
     console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=${resolved.word}`);
     return "later";
   }
+  const recipe = await runRecipe(env, run, binding);
   if (!recipe) return outcomeOnly(env, stamp, "recipe_unknown");
   if (resolved.kind !== "map") return outcomeOnly(env, stamp, "no_checkpoint_map");
   const checkpoints = resolved.map;

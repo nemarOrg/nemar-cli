@@ -6,6 +6,8 @@ import {
   RECIPE_TRAITS,
   type RecipeTraits,
   STANDARD_CHECKPOINTS,
+  recipeLabel,
+  recipeTraits,
 } from "../compute-recipes.js";
 import { LAUNCHER_EXIT_FIRST, LAUNCHER_EXIT_OK, LAUNCHER_FAILURE_CODES } from "../compute-state.js";
 import { LAUNCH_SPEC_VERSION } from "./compute-launch.js";
@@ -13,6 +15,7 @@ import { PROGRESS_FORMAT } from "./compute-progress.js";
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   COMPUTE_IMAGE_REF_RE,
+  COMPUTE_RECIPE_NAME_RE,
   PIPELINE_RELEASE_HASH_RE,
   PIPELINE_RELEASE_LABEL_RE,
 } from "./compute.js";
@@ -164,6 +167,13 @@ function namesMatch(record: Record<string, unknown>, names: readonly string[]): 
   );
 }
 
+/** The first-party namespace and the product labels it reserves for admitted recipes. */
+export function recipeNameProblem(name: string, others: readonly string[]): boolean {
+  if (!COMPUTE_RECIPE_NAME_RE.test(name) || !recipeTraits(name)) return true;
+  const label = recipeLabel({ name });
+  return others.some((other) => other !== name && recipeLabel({ name: other }) === label);
+}
+
 /** Read the image's own print without changing the bytes that were hashed. */
 export function parseManifestV0(
   text: string,
@@ -178,7 +188,8 @@ export function parseManifestV0(
   if (/[^ -~]/.test(raw.eegprep)) return invalid("eegprep");
   const versions = jsonObject(raw.recipes);
   const names = Object.keys(versions ?? {});
-  if (!versions || !names.length) return invalid("recipes");
+  if (!versions || !names.length || names.some((name) => recipeNameProblem(name, names)))
+    return invalid("recipes");
   const offered = jsonObject(raw.inputs);
   if (!offered || !namesMatch(offered, names)) return invalid("inputs");
   const declared = jsonObject(raw.checkpoints);
@@ -224,6 +235,7 @@ export function parseManifestV1(text: string) {
     const issue = parsed.error.issues[0];
     if (issue?.code === "unrecognized_keys") return invalidV1("unexpected_key");
     const path = issue?.path;
+    if (path?.[0] === "pipelines" && path.at(-1) === "id") return invalidV1("recipes");
     if (path?.includes("terminal_exits")) {
       if (path.at(-1) === String(LAUNCHER_EXIT_OK)) return invalidV1("exit_zero");
       return invalidV1("terminal_exits");
@@ -231,6 +243,8 @@ export function parseManifestV1(text: string) {
     return invalidV1(path?.filter((key) => typeof key === "string").at(-1) ?? "manifest");
   }
   const { pipelines, ...header } = parsed.data;
+  const names = pipelines.map(({ id }) => id);
+  if (names.some((name) => recipeNameProblem(name, names))) return invalidV1("recipes");
   const recipes: Record<string, ReleaseRecipe> = Object.create(null);
   for (const { id, terminal_exits, ...recipe } of pipelines) {
     if (id.split("-")[0] !== header.provider) return invalidV1("pipeline_provider_differs");
@@ -345,14 +359,15 @@ export function classifyReleaseDiff(
       continue;
     }
     const compiled = registry.find((entry) => entry.name === recipe);
-    if (!compiled) {
+    const traits = compiled ?? recipeTraits(recipe);
+    if (recipeNameProblem(recipe, Object.keys(after)) || !traits) {
       add("unknown_recipe", "release");
       continue;
     }
-    if (!prior) add("pipeline_added", "owner");
+    if (!prior) add(compiled ? "pipeline_added" : "recipe_added", "owner");
     for (const input of RECIPE_INPUTS) {
       if (next.inputs.includes(input)) {
-        if (!compiled.inputs.includes(input)) add(`input_not_offered:${input}`, "release");
+        if (!traits.inputs.includes(input)) add(`input_not_offered:${input}`, "release");
         else if (prior && !prior.inputs.includes(input)) add(`input_added:${input}`, "owner");
       } else if (prior?.inputs.includes(input)) add(`input_removed:${input}`, "owner");
     }
@@ -380,7 +395,14 @@ export function classifyReleaseDiff(
 // Keep the original display fields for CLIs that predate the classification.
 export function releaseDiffView(current: ReleaseManifest, candidate: ReleaseManifest) {
   const classification = classifyReleaseDiff(current, candidate);
-  return { ...releaseDiff(current, candidate), classification };
+  const { changes, refusals } = releaseDiff(current, candidate);
+  return {
+    changes,
+    refusals: refusals.filter(
+      (word) => word !== "unknown_recipe" || classification.some(({ change }) => change === word),
+    ),
+    classification,
+  };
 }
 
 const personAdmission = z

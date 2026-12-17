@@ -1246,7 +1246,15 @@ export const ComputePolicySchema = z
   })
   .strict();
 
-export const ComputePolicyReadSchema = ComputePolicySchema;
+/** Reads the provider and publication settings written by 0.10.79's P10 and P8. */
+export const ComputePolicyReadSchema = ComputePolicySchema.extend({
+  pipelines: ComputePolicySchema.shape.pipelines
+    .extend({
+      providers: z.unknown().optional(),
+      release: PipelineReleasePointerSchema.strip().optional(),
+    })
+    .transform(({ providers: _providers, ...pipelines }) => pipelines),
+});
 
 export type ComputePolicy = z.infer<typeof ComputePolicySchema>;
 

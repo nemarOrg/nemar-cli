@@ -480,6 +480,38 @@ export function findRecipe(name: unknown): RecipeTraits | null {
 }
 
 /**
+ * Never automatic, never sized from the serving index, no signals. The policy's result limits apply,
+ * and products remain private until NEMAR publishes a version.
+ */
+const RELEASE_ONLY_TRAITS = Object.freeze({
+  appId: "nemar-launch",
+  appVersion: "1.0.0",
+  partition: "shared",
+  nodes: 1,
+  gpus: 0,
+  cores: 4,
+  memoryMb: 16384,
+  minutes: 360,
+  inputs: RECIPE_INPUTS,
+  executors: Object.freeze(["tapis", "runner"] as const),
+  autoDispatch: false,
+  placeholder: false,
+  eligibility: "eeg",
+  terminalEntryExits: Object.freeze([]),
+} satisfies Omit<RecipeTraits, "name">);
+
+/** The traits a first-party release may use. The manifest determines whether it offers the name. */
+export function recipeTraits(name: string): RecipeTraits | null {
+  const compiled = findRecipe(name);
+  if (compiled) return compiled;
+  // The first-party subset of COMPUTE_RECIPE_NAME_RE. Keep the registry import-free.
+  if (!/^nemar-[a-z0-9-]{1,58}$/.test(name)) return null;
+  const label = recipeLabel({ name });
+  if (RECIPE_TRAITS.some((entry) => recipeLabel(entry) === label)) return null;
+  return { name, ...RELEASE_ONLY_TRAITS };
+}
+
+/**
  * The checkpoints a recipe declares, in order, followed by `stored`: the columns of its progress rows
  * and the `declared_checkpoints` of its neuroschema `processing` entry.
  */

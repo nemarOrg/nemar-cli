@@ -66,7 +66,6 @@
 import {
   type RecipeInput,
   type ZarrCommitAttestation,
-  findRecipe,
   jobByteBound,
 } from "../../../shared/compute-recipes.js";
 import {
@@ -128,7 +127,7 @@ import { type ImageFacts, imageFacts, readRuntimeImage } from "./compute-runtime
 import { LIVE_STATES_SQL, TERMINAL_STATES_SQL } from "./compute-state-sql.js";
 import { readLauncherDocs, verifyResults } from "./compute-verify.js";
 import { isNonProductionEnv } from "./environment.js";
-import { boundObject } from "./pipeline-release-resolve.js";
+import { boundObject, runRecipe } from "./pipeline-release-resolve.js";
 import type { TapisJob } from "./tapis/client.js";
 import { checkZarrSource } from "./zarr-source-check.js";
 
@@ -1130,20 +1129,34 @@ async function rebuiltSpec(
   job: Pick<ComputeJobRow, "id" | "memory_mb" | "image_digest" | "spec_digest">,
 ): Promise<{ kind: "spec"; text: string } | { kind: "mismatch" | "unreachable" }> {
   const stamp = await env.DB.prepare(
-    "SELECT dataset_id, version, recipe, input FROM compute_pipeline_stamps WHERE job_id = ?1",
+    "SELECT dataset_id, version, recipe, recipe_version, input FROM compute_pipeline_stamps WHERE job_id = ?1",
   )
     .bind(job.id)
-    .first<{ dataset_id: string; version: string; recipe: string; input: RecipeInput }>();
-  const recipe = stamp === null ? null : findRecipe(stamp.recipe);
-  // A job no stamp names, or a recipe the registry lost, can never be rebuilt: a real mismatch.
-  if (stamp === null || recipe === null) return { kind: "mismatch" };
+    .first<{
+      dataset_id: string;
+      version: string;
+      recipe: string;
+      recipe_version: string;
+      input: RecipeInput;
+    }>();
+  if (stamp === null) return { kind: "mismatch" };
+  const release = job.image_digest === null ? undefined : await boundObject(env, job.image_digest);
+  if (release?.kind === "refused") return { kind: "unreachable" };
+  const recipe = await runRecipe(
+    env,
+    {
+      recipe: stamp.recipe,
+      version: stamp.recipe_version,
+      imageDigest: job.image_digest,
+    },
+    release,
+  );
+  if (recipe === null) return { kind: "mismatch" };
   const configured = readRuntimeImage(env);
   let image: ImageFacts | null = configured.state === "ok" ? configured : null;
   let alternate: ImageFacts | null = null;
   if (job.image_digest !== null) {
-    const release = await boundObject(env, job.image_digest);
-    if (release.kind === "refused") return { kind: "unreachable" };
-    if (release.kind === "bound") {
+    if (release?.kind === "bound") {
       image = imageFacts(release.object.image.ref);
       if (
         configured.state === "ok" &&

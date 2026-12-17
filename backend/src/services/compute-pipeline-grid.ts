@@ -63,7 +63,11 @@ import {
 
 export class PipelineGridRefusal extends Error {
   constructor(
-    readonly code: "release_unavailable" | "recipe_not_in_release" | "release_recipe_mismatch",
+    readonly code:
+      | "recipe_unknown"
+      | "release_unavailable"
+      | "recipe_not_in_release"
+      | "release_recipe_mismatch",
   ) {
     super(code);
   }
@@ -72,7 +76,10 @@ export class PipelineGridRefusal extends Error {
 function gridRecipe(name: string, current: CurrentRelease): ComputeRecipe {
   if (current.kind === "refused") throw new PipelineGridRefusal(current.word);
   const recipe = effectiveRecipe(name, current);
-  if (recipe === null) throw new PipelineGridRefusal("recipe_not_in_release");
+  if (recipe === null)
+    throw new PipelineGridRefusal(
+      current.kind === "fallback" ? "recipe_unknown" : "recipe_not_in_release",
+    );
   return recipe;
 }
 
@@ -516,8 +523,11 @@ export async function pipelineCoverage(
   const from = span[0] ?? today;
   const current = await currentRelease(env);
   if (current.kind === "refused") throw new PipelineGridRefusal(current.word);
+  const names = new Set(RECIPE_TRAITS.map(({ name }) => name));
+  if (current.kind === "release")
+    for (const name of Object.keys(current.manifest.recipes)) names.add(name);
   const recipes = await Promise.all(
-    RECIPE_TRAITS.map(async ({ name }) => {
+    Array.from(names, async (name) => {
       const recipe = effectiveRecipe(name, current);
       if (recipe === null) return { recipe: name, offered: false as const };
       const [summary, trend] = await Promise.all([

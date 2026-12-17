@@ -94,7 +94,6 @@ import {
   RECIPE_SOURCE_COMMIT_FLAG,
   type RecipeCheckpoint,
   type RecipeInput,
-  findRecipe,
   inputBlockWithStores,
   isSignalFile,
   recipeImageDigestArg,
@@ -198,6 +197,7 @@ import {
   boundObject,
   legacyCheckpointMaps,
   resolveRunCheckpointMap,
+  runRecipe,
 } from "./pipeline-release-resolve.js";
 import { isExactProduction } from "./repull-switches.js";
 import {
@@ -785,11 +785,27 @@ const handedSourceCommits = (args: readonly string[]): string[] =>
  * `DerivativeContractError`, and here that is one stamp's `undigestable` or `key_invalid`, never the sync's.
  * A bucket that throws is `later`: nothing is decided from what could not be read.
  */
-export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<Keying> {
+export async function keyStamp(
+  stores: Stores,
+  db: D1Database,
+  stamp: CandidateStamp,
+): Promise<Keying> {
   if (stamp.input_digest === null) return unkeyable("no_input_digest");
-  const recipe = findRecipe(stamp.recipe);
-  if (recipe === null) return unkeyable("recipe_unknown");
+  const releaseEnv = { DB: db, COMPUTE_RECORDS: stores.records };
   try {
+    const binding =
+      stamp.image_digest === null ? undefined : await boundObject(releaseEnv, stamp.image_digest);
+    if (binding?.kind === "refused") return { kind: "later" };
+    const recipe = await runRecipe(
+      releaseEnv,
+      {
+        recipe: stamp.recipe,
+        version: stamp.recipe_version,
+        imageDigest: stamp.image_digest,
+      },
+      binding,
+    );
+    if (recipe === null) return unkeyable("recipe_unknown");
     // 0. Where the job's product is: a stamp signed direct reads its declaration once (card D2 decision 22).
     const product =
       stamp.product_signed_until === null ? null : await readJobProduct(stores.env, stamp.job_id);
@@ -1773,7 +1789,7 @@ async function keyNewStamps(
   for (const stamp of candidates) {
     counts.examined++;
     try {
-      const decision = await keyStamp(stores, stamp);
+      const decision = await keyStamp(stores, db, stamp);
       if (decision.kind === "later") {
         counts.later++;
         continue;
@@ -1991,7 +2007,16 @@ async function describe(
   provenance: DescriptionProvenance,
   product: JobProduct | null = null,
 ): Promise<string | null> {
-  const recipe = findRecipe(row.recipe);
+  const verified = "release" in provenance ? provenance.release : null;
+  const recipe = await runRecipe(
+    { DB: db, COMPUTE_RECORDS: stores.records },
+    {
+      recipe: row.recipe,
+      version: row.recipe_version,
+      imageDigest: row.image_digest,
+    },
+    verified ? { ...verified, kind: "bound" } : undefined,
+  );
   if (recipe === null) return null;
   const wanted = recipeRequiredOutputs(recipe);
   const recordDoc = await readJson(

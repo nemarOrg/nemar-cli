@@ -56,10 +56,10 @@ import { z } from "zod";
 import {
   RECIPE_INPUTS,
   defaultInput,
-  findRecipe,
   placeholderRefusal,
   recipeRunsInput,
   recipeRunsOn,
+  recipeTraits,
 } from "../../../../shared/compute-recipes.js";
 import { COMPUTE_EXECUTORS, COMPUTE_ROUTE_SENTENCES } from "../../../../shared/compute-state.js";
 import {
@@ -502,7 +502,7 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
     const parsed = runBody.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, "invalid_body", parsed.error);
     const body = parsed.data;
-    const recipe = findRecipe(body.recipe);
+    const recipe = recipeTraits(body.recipe);
     if (recipe === null) return refuse(c, "recipe_unknown");
     // The executor is part of the request's validity, decided from the registry before anything is read:
     // a recipe is dispatched only to an executor it lists, and a runner run names ONE dataset (the queue's
@@ -550,7 +550,10 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
         const { release } = await dispatchReleaseWithPolicy(c.env);
         if (release.kind === "refused") return refuse(c, release.word);
         if (effectiveRecipe(body.recipe, release) === null)
-          return refuse(c, "recipe_not_in_release");
+          return refuse(
+            c,
+            release.kind === "fallback" ? "recipe_unknown" : "recipe_not_in_release",
+          );
         await syncPipelineStamps(c.env);
         const result = await dispatchPipelineJob(
           c.env,
@@ -603,6 +606,7 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
       if (
         run.dispatched === 0 &&
         (run.stoppedBy === "release_unavailable" ||
+          run.stoppedBy === "recipe_unknown" ||
           run.stoppedBy === "recipe_not_in_release" ||
           run.stoppedBy === "release_revoked")
       ) {
@@ -649,7 +653,7 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
     const query = gridQuery.safeParse(c.req.query());
     if (!query.success) return invalid(c, "invalid_query", query.error);
     const q = query.data;
-    const recipe = findRecipe(q.recipe);
+    const recipe = recipeTraits(q.recipe);
     if (recipe === null) return refuse(c, "recipe_unknown");
     try {
       if (q.sync === "1") await syncPipelineStamps(c.env);

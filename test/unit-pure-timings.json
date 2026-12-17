@@ -1350,7 +1350,8 @@
     "test/pipeline-manifest-contract.unit.test.ts": 135,
     "test/dataset-commit-markers.unit.test.ts": 302,
     "backend/test/compute-release-dispatch.test.ts": 1603,
-    "test/frozen-recipe-fallback.unit.test.ts": 566
+    "test/frozen-recipe-fallback.unit.test.ts": 566,
+    "test/release-only-recipe.unit.test.ts": 133
   },
   "version": 1
 }

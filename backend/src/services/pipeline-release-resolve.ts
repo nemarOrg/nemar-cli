@@ -7,6 +7,7 @@ import {
   type RecipeRelease,
   checkpointMapAt,
   findRecipe,
+  recipeTraits,
 } from "../../../shared/compute-recipes.js";
 import {
   COMPUTE_IMAGE_DIGEST_RE,
@@ -320,10 +321,13 @@ export function effectiveRecipe(
   current: Exclude<CurrentRelease, { kind: "refused" }>,
 ): ComputeRecipe | null {
   if (current.kind === "fallback") return fallbackRecipe(name);
-  const traits = findRecipe(name);
-  if (traits === null) return null;
-  const entry = current.manifest.recipes[name];
+  return manifestRecipe(name, current.manifest.recipes[name]);
+}
+
+function manifestRecipe(name: string, entry: ReleaseManifest["recipes"][string] | undefined) {
   if (!entry) return null;
+  const traits = recipeTraits(name);
+  if (!traits) return null;
   return {
     ...traits,
     version: entry.version,
@@ -432,6 +436,23 @@ interface RunRelease {
   imageDigest: string | null;
 }
 
+/** Resolve a run against its job's bound release, including historical canaries. */
+export async function runRecipe(
+  env: ReleaseEnv,
+  run: RunRelease,
+  binding?: BoundObject,
+): Promise<ComputeRecipe | null> {
+  if (run.imageDigest) {
+    const release = binding ?? (await boundObject(env, run.imageDigest));
+    if (release.kind === "refused") return null;
+    if (release.kind === "bound") {
+      const entry = release.manifest.recipes[run.recipe];
+      if (entry?.version === run.version) return manifestRecipe(run.recipe, entry);
+    }
+  }
+  return fallbackRecipe(run.recipe);
+}
+
 type RunCheckpointMap =
   | { kind: "map"; map: readonly RecipeCheckpoint[] }
   | { kind: "none" }
@@ -442,9 +463,10 @@ type RunCheckpointMap =
 export async function resolveRunCheckpointMap(
   env: ReleaseEnv,
   run: RunRelease,
+  binding?: BoundObject,
 ): Promise<RunCheckpointMap> {
   if (run.imageDigest) {
-    const release = await boundObject(env, run.imageDigest);
+    const release = binding ?? (await boundObject(env, run.imageDigest));
     if (release.kind === "refused") return release;
     if (release.kind === "bound") {
       const entry = release.manifest.recipes[run.recipe];
