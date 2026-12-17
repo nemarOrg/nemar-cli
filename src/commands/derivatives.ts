@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import chalk from "chalk";
 import { Command } from "commander";
 import { formatBytesCli } from "../../shared/bytes.js";
@@ -44,7 +45,9 @@ import {
   derivativeHostDatasetPath,
   derivativeHostFilePath,
   derivativeHostFolderPath,
+  derivativeMadeBy,
   isReviewedRetention,
+  readDerivativeHostProvenance,
 } from "../../shared/contract/derivative-host.js";
 import {
   DERIVATIVE_FOLDER_RE,
@@ -286,7 +289,8 @@ function isFolder(value: unknown): value is DerivativeHostFolder {
     typeof f.reviewed === "boolean" &&
     typeof f.stored_at === "string" &&
     typeof f.object_count === "number" &&
-    typeof f.bytes === "number"
+    typeof f.bytes === "number" &&
+    (f.generated_by == null || readDerivativeHostProvenance(f.generated_by) !== null)
   );
 }
 
@@ -454,6 +458,11 @@ async function filesAction(
     console.log(
       `${dataset}/${folder}: ${answer.files.length} files, ${formatBytesCli(total)} (${classLabel(answer.folder)})`,
     );
+    if (answer.folder.generated_by) {
+      console.log(
+        `  Made by ${derivativeMadeBy(answer.folder.generated_by, (value) => plain(stripVTControlCharacters(value)))}`,
+      );
+    }
     const width = Math.max(0, ...answer.files.map((f) => formatBytesCli(f.size).length));
     for (const f of answer.files) {
       console.log(`  ${formatBytesCli(f.size).padStart(width)}  ${f.sha256}  ${plain(f.path)}`);

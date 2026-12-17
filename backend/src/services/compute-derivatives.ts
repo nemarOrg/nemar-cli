@@ -111,10 +111,12 @@ import {
 } from "../../../shared/contract/compute-launch.js";
 import { LAUNCHER_FILES, ResultManifestSchema } from "../../../shared/contract/compute.js";
 import {
+  type DerivativeRelease,
   type DirectRule,
   isPrivate,
   publicDescription,
   publicDescriptionText,
+  readDerivativeRelease,
   runnerFactProblems,
 } from "../../../shared/contract/derivative-public-view.js";
 import {
@@ -192,7 +194,11 @@ import {
 } from "./compute-s3.js";
 import { readDoc, readRecordedSpec } from "./compute-verify.js";
 import { isValidDatasetId } from "./datasetId.js";
-import { legacyCheckpointMaps, resolveRunCheckpointMap } from "./pipeline-release-resolve.js";
+import {
+  boundObject,
+  legacyCheckpointMaps,
+  resolveRunCheckpointMap,
+} from "./pipeline-release-resolve.js";
 import { isExactProduction } from "./repull-switches.js";
 import {
   createS3Client,
@@ -1970,6 +1976,7 @@ async function describe(
   row: DerivativeRow,
   files: ProductFile[],
   product: JobProduct | null = null,
+  priorDescription?: string,
 ): Promise<string | null> {
   const recipe = findRecipe(row.recipe);
   if (recipe === null) return null;
@@ -2033,6 +2040,23 @@ async function describe(
     row.version
   }${doi === null ? "" : `, DOI ${doi}`}, licensed ${license ?? "under an unknown license"}.`;
   const location = row.location === null ? derivativePublicPrefixOf(row) : (row.location as string);
+  let release: DerivativeRelease | null = null;
+  if (priorDescription !== undefined) {
+    // Relocation carries the provenance recorded when the derivative was stored.
+    release = readDerivativeRelease(asObject(JSON.parse(priorDescription).GeneratedBy)?.release);
+  } else {
+    const binding = await boundObject(
+      { DB: db, COMPUTE_RECORDS: stores.records },
+      row.image_digest,
+    );
+    if (binding.kind === "refused" && binding.word === "release_unreadable") {
+      throw new Error(binding.word);
+    }
+    if (binding.kind === "bound") {
+      const { provider, release: label, manifest_sha256 } = binding.object;
+      release = { provider, release: label, manifest_sha256 };
+    }
+  }
   const description: Record<string, unknown> = {
     format: DERIVATIVE_DESCRIPTION_FORMAT,
     key_text: derivativeKeyText(fields),
@@ -2042,6 +2066,7 @@ async function describe(
       recipe_version: row.recipe_version,
       engine: row.engine,
       image_digest: row.image_digest,
+      ...(release === null ? {} : { release }),
       job_id: row.job_id,
       process: processBlock,
     },
@@ -3810,7 +3835,8 @@ async function copyRelocated(
   );
   if (described.kind === "later") return refuseRelocate("relocate_unavailable");
   if (described.kind !== "ok") return mismatch(`description_${described.kind}`);
-  const files = describedFiles(new TextDecoder().decode(described.bytes), row);
+  const priorDescription = new TextDecoder().decode(described.bytes);
+  const files = describedFiles(priorDescription, row);
   if (files === null) return mismatch("description_invalid");
   // Every file must fit one read before any is written, so no call stops on one after copying the others.
   if (files.some((f) => f.size > RELOCATE_FILE_MAX_BYTES)) {
@@ -3945,7 +3971,7 @@ async function copyRelocated(
     source: `${RECIPE_PRODUCT_OUTPUT_PREFIX}${f.path}`,
     ...f,
   }));
-  const text = await describe(stores, db, folderRow, productFiles, product);
+  const text = await describe(stores, db, folderRow, productFiles, product, priorDescription);
   if (text === null) return mismatch("record_unreadable");
   await stores.records.put(derivativeRecordsRef(folderRow, DERIVATIVE_DESCRIPTION_FILE).key, text, {
     httpMetadata: { contentType: "application/json" },

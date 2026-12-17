@@ -86,3 +86,8 @@ The CPU artifact is recorded alongside CUDA for the same release.
 The compiled release values are frozen and read only while no release is promoted and for older runs.
 The recipe traits and release types, together with a source scan, restrict access to those values.
 The recipe drift test no longer compares versions, engines or step maps with nemar-process, and the terminal-exit comparison stays until version 1 manifests carry them.
+
+## Amendment (provenance)
+
+[A pipeline product is uploaded once, straight into a public store beside its dataset's Zarr copy](0175-a-pipeline-product-is-uploaded-once-into-a-public-store-beside-its-datasets-zarr-copy.md) records the verified, policy-bound release when a derivative is stored.
+[The public derivative host is the Zarr host's twin, and lists only stored derivatives](0178-the-public-derivative-host-is-the-zarr-hosts-twin-and-lists-only-stored-derivatives.md) exposes that provenance alongside the image digest.

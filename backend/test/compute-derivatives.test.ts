@@ -37,10 +37,16 @@ import {
   derivativeKey,
   derivativeKeyText,
   derivativePublicPrefix,
+  derivativeRecordsPrefix,
   inputDigest,
   inputDigestV2,
   inputDigestV3,
 } from "../../shared/contract/derivatives";
+import {
+  FIRST_PARTY_IMAGE_REPOSITORY,
+  PipelineReleaseObjectSchema,
+  releaseObjectKey,
+} from "../../shared/contract/pipeline-release";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../src/db/audit-log";
 import {
   ADVANCE_COPIED_SQL,
@@ -76,6 +82,7 @@ import {
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
 import { pipelineEligibleSql } from "../src/services/compute-pipeline-eligibility";
+import { getPolicy, putPolicy } from "../src/services/compute-policy";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
 import {
   ComputeS3Error,
@@ -146,6 +153,7 @@ let fx: LifecycleFixture;
 let derivatives: R2Bucket;
 let publicBucket: R2Bucket;
 let standin: ComputeS3Standin;
+let computeUsers: Record<ComputeWho, number>;
 let github: GithubCompareStandin;
 const handle = makeComputeApp();
 /**
@@ -279,7 +287,7 @@ beforeEach(async () => {
   standin.clearFailures();
   standin.resetVersions();
   resetLossy();
-  await seedComputeUsers(fx.harness.db);
+  computeUsers = await seedComputeUsers(fx.harness.db);
 }, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
@@ -803,6 +811,100 @@ const publicKeysUnder = async (row: Der): Promise<string[]> => {
 // --- A first derivative -------------------------------------------------------------------------------------------
 
 describe("a finished Zarr job becomes a stored derivative", () => {
+  test.each(["bound", "absent", "unbound", "tampered"] as const)(
+    "stores release provenance only from a verified binding (%s)",
+    async (case_) => {
+      const env = envOf();
+      await zarrJob();
+      // Key the finished run before changing the policy, so this exercises the description reader.
+      expect(await syncAll(env, { maxObjects: 1 })).toMatchObject({ created: 1, stored: 0 });
+      const row = await one(env);
+      let expected: { provider: string; release: string; manifest_sha256: string } | undefined;
+      if (case_ !== "absent") {
+        const admitted = await call(
+          "POST",
+          "/compute/releases",
+          "owner",
+          {
+            image: `${FIRST_PARTY_IMAGE_REPOSITORY}@${row.image_digest}`,
+            manifest: await Bun.file(
+              new URL(
+                "../../test/fixtures/pipeline-release/engine-unseen.print.txt",
+                import.meta.url,
+              ),
+            ).text(),
+            release: "0.1.12",
+            apply: true,
+          },
+          env,
+        );
+        expect(admitted.status).toBe(200);
+        const object = PipelineReleaseObjectSchema.parse(admitted.body.object);
+        const { provider, release, manifest_sha256 } = object;
+        if (case_ !== "unbound") {
+          const { policy, version } = await getPolicy(env.DB);
+          const result = await putPolicy(
+            env.DB,
+            computeUsers.owner,
+            {
+              ...policy,
+              pipelines: {
+                ...policy.pipelines,
+                release: {
+                  provider,
+                  release,
+                  images: { cuda: { digest: row.image_digest, manifest_sha256 } },
+                },
+              },
+            },
+            undefined,
+            "policy",
+            { releaseChange: true, expectedVersion: version },
+          );
+          expect(result.ok).toBe(true);
+        }
+        if (case_ === "bound") expected = { provider, release, manifest_sha256 };
+        if (case_ === "tampered") {
+          await fx.harness.records.put(
+            releaseObjectKey(row.image_digest),
+            JSON.stringify({
+              ...object,
+              manifest_text: `${object.manifest_text} `,
+            }),
+          );
+        }
+      }
+
+      const logs = await logged(async () => {
+        expect(await syncAll(env)).toMatchObject({ stored: 1 });
+      });
+      if (case_ === "tampered") {
+        expect(logs).toContain(`[pipeline-release] release_tampered digest=${row.image_digest}`);
+      }
+      const full = await (await derivatives.get(`d/${row.key}/derivative.json`))?.json();
+      await relocated(row.key, env);
+      const fields = {
+        dataset: row.dataset_id,
+        recipe: row.recipe,
+        recipe_version: row.recipe_version,
+        version: row.version,
+        input: row.input,
+        job_id: row.job_id,
+      };
+      const publicDoc = await (
+        await publicBucket.get(`${derivativePublicPrefix(fields)}derivative.json`)
+      )?.json();
+      const relocatedFull = await (
+        await fx.harness.records.get(`${derivativeRecordsPrefix(fields)}derivative.json`)
+      )?.json();
+      for (const doc of [full, publicDoc, relocatedFull]) {
+        expect(doc.GeneratedBy.image_digest).toBe(row.image_digest);
+        if (expected === undefined) expect(doc.GeneratedBy).not.toHaveProperty("release");
+        else expect(doc.GeneratedBy.release).toEqual(expected);
+      }
+    },
+  );
+
   test("its key is derivativeKey of its stamp, its objects match the manifest, and it says what it is", async () => {
     const env = envOf();
     const made = await zarrJob();
