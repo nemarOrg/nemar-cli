@@ -538,7 +538,7 @@ export type ReconcileOutcome = (typeof RECONCILE_OUTCOMES)[number];
 export interface ReconcileResult {
   /** Ended runs given an outcome, and `stored` rows resolved, by this call. */
   reconciled: number;
-  /** Runs left for a later call because their release or results could not be read. */
+  /** Examined runs left for a later call because their release or results could not be read. */
   later: number;
   /** Runs or `stored` rows whose reconciliation threw: left as they were. */
   errored: number;
@@ -547,6 +547,7 @@ export interface ReconcileResult {
 /**
  * Ended stamps with a job whose run is not reconciled, oldest end first. A hold stamp (failed
  * `tuple_mismatch` whose job belongs to another stamp) is not a run of its own and is never a candidate.
+ * Refills skip the stamp IDs already examined and every run of a digest already refused in this call.
  */
 export const RECONCILE_CANDIDATES_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version,
     s.input, s.state, s.job_id, j.image_digest
@@ -554,6 +555,8 @@ export const RECONCILE_CANDIDATES_SQL = `SELECT s.id, s.dataset_id, s.version, s
   WHERE s.state IN ('succeeded', 'failed') AND s.job_id IS NOT NULL
     AND s.reconciled_at IS NULL
     AND ${NOT_HOLD_STAMP_SQL("s")}
+    AND s.id NOT IN (SELECT value FROM json_each(?2))
+    AND (j.image_digest IS NULL OR j.image_digest NOT IN (SELECT value FROM json_each(?3)))
   ORDER BY s.updated_at ASC, s.id ASC LIMIT ?1`;
 
 /**
@@ -662,8 +665,9 @@ function sjVersionOf(text: string): string | null {
 
 /**
  * Reconcile the ended runs and the pending `stored` rows, at most `limit` of each, each in its own
- * try/catch. Never changes a stamp; once a run is reconciled no report moves a count. Idempotent: a second
- * caller's gate finds the run reconciled and writes nothing, and is not counted.
+ * try/catch. A release refusal spends one attempt for its digest, and refills the window if siblings
+ * took slots. The next call retries the digest. Once a run is reconciled no report moves a count.
+ * Idempotent: a second caller's gate finds the run reconciled and writes nothing, and is not counted.
  */
 export async function reconcilePipelineProgress(
   env: Bindings,
@@ -671,17 +675,27 @@ export async function reconcilePipelineProgress(
 ): Promise<ReconcileResult> {
   const result: ReconcileResult = { reconciled: 0, later: 0, errored: 0 };
   const db = env.DB;
-  const candidates = (await db.prepare(RECONCILE_CANDIDATES_SQL).bind(limit).all<CandidateRow>())
-    .results;
-  for (const stamp of candidates) {
-    try {
-      const outcome = await reconcileRun(env, stamp);
-      if (outcome === "later") result.later++;
-      else if (outcome.won) result.reconciled++;
-    } catch (err) {
-      console.error(`${LOG} reconcile_failed stamp=${stamp.id} class=${errClass(err)}`);
-      result.errored++;
+  const examined: number[] = [];
+  const refusedDigests = new Set<string>();
+  while (examined.length < limit) {
+    const remaining = limit - examined.length;
+    const { results: candidates } = await db
+      .prepare(RECONCILE_CANDIDATES_SQL)
+      .bind(remaining, JSON.stringify(examined), JSON.stringify([...refusedDigests]))
+      .all<CandidateRow>();
+    for (const stamp of candidates) {
+      if (stamp.image_digest !== null && refusedDigests.has(stamp.image_digest)) continue;
+      examined.push(stamp.id);
+      try {
+        const outcome = await reconcileRun(env, stamp, refusedDigests);
+        if (outcome === "later") result.later++;
+        else if (outcome.won) result.reconciled++;
+      } catch (err) {
+        console.error(`${LOG} reconcile_failed stamp=${stamp.id} class=${errClass(err)}`);
+        result.errored++;
+      }
     }
+    if (candidates.length < remaining) break;
   }
   const stored = await resolveDecidedStored(db, limit);
   result.reconciled += stored.resolved;
@@ -880,6 +894,7 @@ async function outcomeOnly(
 async function reconcileRun(
   env: Bindings,
   stamp: CandidateRow,
+  refusedDigests: Set<string>,
 ): Promise<{ outcome: ReconcileOutcome; won: boolean } | "later"> {
   const db = env.DB;
   const recipe = findRecipe(stamp.recipe);
@@ -889,6 +904,7 @@ async function reconcileRun(
     imageDigest: stamp.image_digest,
   });
   if (resolved.kind === "refused") {
+    if (stamp.image_digest !== null) refusedDigests.add(stamp.image_digest);
     console.log(`${LOG} reconcile_later stamp=${stamp.id} reason=${resolved.word}`);
     return "later";
   }

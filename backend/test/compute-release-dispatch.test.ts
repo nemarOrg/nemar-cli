@@ -21,7 +21,7 @@ import {
 } from "../src/services/compute-pipeline";
 import { runComputePipelineDispatchCron } from "../src/services/compute-pipeline-dispatch";
 import { pipelineCoverage, pipelineGrid } from "../src/services/compute-pipeline-grid";
-import { stampForJob } from "../src/services/compute-pipeline-progress";
+import { RECONCILE_RUNS_PER_CALL, stampForJob } from "../src/services/compute-pipeline-progress";
 import { getPolicy, putPolicy } from "../src/services/compute-policy";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
 import {
@@ -594,6 +594,44 @@ test.each(["absent", "tampered"] as const)(
     expect(await syncPipelineStamps(env)).toMatchObject({ reconciled: 1, reconcile_later: 0 });
   },
 );
+
+test("an absent release cannot starve a readable release beyond the reconcile window", async () => {
+  const absent = await admit(D2, await print("map-changed"));
+  await pointer("promote", D2);
+  const refusedStamps = [];
+  for (let i = 0; i < RECONCILE_RUNS_PER_CALL + 1; i++) {
+    const id = await dataset();
+    const completed = await run(id);
+    await finish(completed.jobId, id, offered(absent));
+    refusedStamps.push(completed.stampId);
+  }
+  const good = await admit(D3, await print("map-changed"));
+  await pointer("promote", D3);
+  const id = await dataset();
+  const completed = await run(id);
+  await finish(completed.jobId, id, offered(good));
+  await fx.harness.records.delete(releaseObjectKey(D2));
+
+  expect(await syncPipelineStamps(env)).toMatchObject({
+    succeeded: RECONCILE_RUNS_PER_CALL + 2,
+    reconciled: 1,
+    reconcile_later: 1,
+  });
+  const runOutcome = (stampId: number) =>
+    row("SELECT state, outcome, reconciled_at FROM compute_pipeline_stamps WHERE id = ?1", stampId);
+  expect(await runOutcome(completed.stampId)).toMatchObject({
+    state: "succeeded",
+    outcome: "reconciled",
+    reconciled_at: expect.any(String),
+  });
+  for (const stampId of refusedStamps) {
+    expect(await runOutcome(stampId)).toEqual({
+      state: "succeeded",
+      outcome: null,
+      reconciled_at: null,
+    });
+  }
+});
 
 test("a heartbeat drops progress with release_unavailable while renewing its lease", async () => {
   const release = await admit(D2, await print("map-changed"));
