@@ -56,6 +56,12 @@ jobs:
           # the same as a release with no digest records. Any other API error fails the job.
           if ! release=$(gh api "repos/$GH_REPO/releases/tags/$tag" 2> "$RUNNER_TEMP/release.err"); then
             if grep -q 'HTTP 404' "$RUNNER_TEMP/release.err"; then
+              # A named version must at least be a tag, so a mistyped one does not end green.
+              if [[ "$EVENT" != schedule ]] &&
+                ! gh api "repos/$GH_REPO/git/ref/tags/$tag" > /dev/null; then
+                echo "::error::$tag is not a tag of $GH_REPO"
+                exit 1
+              fi
               echo "::notice::$tag has no GitHub release yet"
               exit 0
             fi

@@ -133,6 +133,9 @@ describe("the resolve step against a gh stand-in", () => {
 echo "$*" >> "$STANDIN_LOG"
 if [[ "$1 $2" == "api --paginate" ]]; then
   printf '%s\\n' image-nemar-python-v0.1.9 image-nemar-python-v0.1.10 image-nemar-python-v0.1.10-rc1
+elif [[ "$1" == api && "$2" == */git/ref/tags/* ]]; then
+  [[ "$STANDIN_TAG" == present ]] && echo '{"ref":"refs/tags/x"}' && exit 0
+  echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1
 elif [[ "$1" == api ]]; then
   case "$STANDIN_RELEASE" in
     missing) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
@@ -154,7 +157,7 @@ fi
   const release = (...names: string[]) =>
     JSON.stringify({ assets: names.map((name) => ({ name })) });
 
-  const run = (event: string, standin: string, version = "") => {
+  const run = (event: string, standin: string, version = "", tag = "present") => {
     const dir = mkdtempSync(join(root, "run-"));
     const log = join(dir, "gh.log");
     const output = join(dir, "output");
@@ -170,6 +173,7 @@ fi
         GITHUB_OUTPUT: output,
         STANDIN_LOG: log,
         STANDIN_RELEASE: standin,
+        STANDIN_TAG: tag,
       },
     });
     return {
@@ -191,10 +195,22 @@ fi
     expect(r.output).toBe("");
   });
 
-  test("a dispatched version whose release is missing is the same notice", () => {
+  test("a dispatched version whose tag exists but release does not is the same notice", () => {
     const r = run("workflow_dispatch", "missing", "0.2.0");
+    expect(r.calls).toContain(
+      "api repos/nemarOrg/nemar-process/git/ref/tags/image-nemar-python-v0.2.0",
+    );
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("::notice::image-nemar-python-v0.2.0 has no GitHub release yet");
+    expect(r.output).toBe("");
+  });
+
+  test("a dispatched version that is not a tag fails", () => {
+    const r = run("workflow_dispatch", "missing", "0.2.1", "absent");
+    expect(r.code).not.toBe(0);
+    expect(r.stdout).toContain(
+      "::error::image-nemar-python-v0.2.1 is not a tag of nemarOrg/nemar-process",
+    );
     expect(r.output).toBe("");
   });
 
