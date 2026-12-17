@@ -51,8 +51,19 @@ jobs:
           version=${tag#image-nemar-python-v}
           cpu="nemar-python-$version-cpu-digests.json"
           cuda="nemar-python-$version-cuda-digests.json"
-          records=$(gh api "repos/$GH_REPO/releases/tags/$tag" |
-            jq -r --arg cpu "$cpu" --arg cuda "$cuda" '[.assets[].name | select(. == $cpu or . == $cuda)] | length')
+          # nemar-process creates the release only when its image build ends, so a tag can be
+          # polled before its release exists, or after a build that failed for good: a 404 is
+          # the same as a release with no digest records. Any other API error fails the job.
+          if ! release=$(gh api "repos/$GH_REPO/releases/tags/$tag" 2> "$RUNNER_TEMP/release.err"); then
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/release.err"; then
+              echo "::notice::$tag has no GitHub release yet"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/release.err" >&2
+            exit 1
+          fi
+          records=$(jq -r --arg cpu "$cpu" --arg cuda "$cuda" \
+            '[.assets[].name | select(. == $cpu or . == $cuda)] | length' <<< "$release")
           if [[ "$records" == 0 ]]; then
             echo "::notice::$tag has no image digest records"
             exit 0

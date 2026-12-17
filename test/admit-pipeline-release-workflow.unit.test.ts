@@ -1,6 +1,11 @@
-/** CI TIER: unit-pure. Pin the release workflow and its trust boundaries. */
-import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+/**
+ * CI TIER: unit-pure. Pin the release workflow and its trust boundaries.
+ * Offline: the resolve step's own `run:` text runs in bash against a `gh` stand-in on PATH.
+ */
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parse } from "yaml";
 import { HEARTBEAT_REGISTRY } from "../backend/src/services/heartbeat-registry";
 import {
@@ -13,7 +18,7 @@ interface Job {
   if?: string;
   permissions?: Record<string, string>;
   "timeout-minutes": number;
-  steps: { run?: string; uses?: string; with?: Record<string, string> }[];
+  steps: { name?: string; run?: string; uses?: string; with?: Record<string, string> }[];
 }
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -113,4 +118,112 @@ test("only the conflict reporter can write issues, and all jobs have a deadline"
   ).toEqual([["report-conflict", { issues: "write" }]]);
   expect(commands("report-conflict")).toContain("gh issue create");
   for (const job of Object.values(jobs)) expect(job["timeout-minutes"]).toBe(20);
+});
+
+describe("the resolve step against a gh stand-in", () => {
+  const root = mkdtempSync(join(tmpdir(), "admit-resolve-"));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const digest = (c: string) => `sha256:${c.repeat(64)}`;
+  // The stand-in answers the three gh calls the step makes and logs each one.
+  const gh = join(root, "bin", "gh");
+  Bun.spawnSync(["mkdir", "-p", join(root, "bin")]);
+  writeFileSync(
+    gh,
+    `#!/usr/bin/env bash
+echo "$*" >> "$STANDIN_LOG"
+if [[ "$1 $2" == "api --paginate" ]]; then
+  printf '%s\\n' image-nemar-python-v0.1.9 image-nemar-python-v0.1.10 image-nemar-python-v0.1.10-rc1
+elif [[ "$1" == api ]]; then
+  case "$STANDIN_RELEASE" in
+    missing) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+    error) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+    *) printf '%s' "$STANDIN_RELEASE" ;;
+  esac
+elif [[ "$1 $2" == "release download" ]]; then
+  dir=\${@: -1}
+  version=\${3#image-nemar-python-v}
+  echo '{"image":{"digest":"${digest("c")}"}}' > "$dir/nemar-python-$version-cpu-digests.json"
+  echo '{"image":{"digest":"${digest("a")}"}}' > "$dir/nemar-python-$version-cuda-digests.json"
+fi
+`,
+  );
+  chmodSync(gh, 0o755);
+  const step = jobs.resolve?.steps.find(
+    ({ name }) => name === "Read the release's two digest records",
+  );
+  const release = (...names: string[]) =>
+    JSON.stringify({ assets: names.map((name) => ({ name })) });
+
+  const run = (event: string, standin: string, version = "") => {
+    const dir = mkdtempSync(join(root, "run-"));
+    const log = join(dir, "gh.log");
+    const output = join(dir, "output");
+    writeFileSync(log, "");
+    writeFileSync(output, "");
+    const r = Bun.spawnSync(["bash", "-c", step?.run ?? "exit 99"], {
+      env: {
+        PATH: `${join(root, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        EVENT: event,
+        VERSION: version,
+        GH_REPO: "nemarOrg/nemar-process",
+        RUNNER_TEMP: dir,
+        GITHUB_OUTPUT: output,
+        STANDIN_LOG: log,
+        STANDIN_RELEASE: standin,
+      },
+    });
+    return {
+      code: r.exitCode,
+      stdout: r.stdout.toString(),
+      stderr: r.stderr.toString(),
+      output: readFileSync(output, "utf8"),
+      calls: readFileSync(log, "utf8"),
+    };
+  };
+
+  test("a polled tag whose release does not exist yet is a notice and an empty version", () => {
+    const r = run("schedule", "missing");
+    expect(r.calls).toContain(
+      "api repos/nemarOrg/nemar-process/releases/tags/image-nemar-python-v0.1.10",
+    );
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("::notice::image-nemar-python-v0.1.10 has no GitHub release yet");
+    expect(r.output).toBe("");
+  });
+
+  test("a dispatched version whose release is missing is the same notice", () => {
+    const r = run("workflow_dispatch", "missing", "0.2.0");
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("::notice::image-nemar-python-v0.2.0 has no GitHub release yet");
+    expect(r.output).toBe("");
+  });
+
+  test("any other API error still fails the job", () => {
+    const r = run("schedule", "error");
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain("HTTP 502");
+    expect(r.output).toBe("");
+  });
+
+  test("a release without digest records is a notice and an empty version", () => {
+    const r = run("repository_dispatch", release("other.txt"), "0.1.10");
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("::notice::image-nemar-python-v0.1.10 has no image digest records");
+    expect(r.output).toBe("");
+  });
+
+  test("a release with one digest record fails", () => {
+    const r = run("schedule", release("nemar-python-0.1.10-cpu-digests.json"));
+    expect(r.code).not.toBe(0);
+    expect(r.output).toBe("");
+  });
+
+  test("a release with both records outputs the version and both digests", () => {
+    const r = run(
+      "schedule",
+      release("nemar-python-0.1.10-cpu-digests.json", "nemar-python-0.1.10-cuda-digests.json"),
+    );
+    expect(r.code).toBe(0);
+    expect(r.output).toBe(`cuda=${digest("a")}\ncpu=${digest("c")}\nversion=0.1.10\n`);
+  });
 });
