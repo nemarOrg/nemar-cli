@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sifFileNameForDigest } from "../../../../shared/contract/compute-launch.js";
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   PIPELINE_RELEASE_LABEL_RE,
@@ -9,11 +10,14 @@ import {
   detectManifestFormat,
   releaseDiffView,
 } from "../../../../shared/contract/pipeline-release.js";
+import { dispatchPipelineJob, pipelineDryRun } from "../../services/compute-pipeline.js";
 import { POLICY_NOTE_MAX, getPolicy } from "../../services/compute-policy.js";
+import { candidateRelease } from "../../services/pipeline-release-resolve.js";
 import {
   RELEASE_ERRORS,
   ReleaseRefusal,
   admitRelease,
+  canaryVerdict,
   clearRelease,
   currentManifest,
   pointerHistory,
@@ -22,6 +26,8 @@ import {
   readReleaseObject,
   releaseBucket,
   rollbackRelease,
+  setCandidate,
+  waitingRevokedJobs,
 } from "../../services/pipeline-release.js";
 import { type Ctx, fail, readJson, requireOwner } from "./compute.js";
 import type { AdminRouter } from "./shared.js";
@@ -53,6 +59,7 @@ const requireOwnerForLegacy: typeof requireOwner = async (c, next) => {
 const changeBody = z
   .object({ note: z.string().min(1).max(POLICY_NOTE_MAX).optional(), apply })
   .strict();
+const applyBody = z.object({ apply }).strict();
 const promoteBody = changeBody.extend({
   cuda: digest,
   cpu: digest.optional(),
@@ -69,6 +76,27 @@ const listOptions = {
   include: ["customMetadata"],
   limit: 1000,
 };
+async function listReleases(bucket: R2Bucket) {
+  const releases = [];
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ ...listOptions, cursor });
+    for (const { key, customMetadata } of page.objects) {
+      const id = digest.safeParse(`sha256:${key.slice(PIPELINE_RELEASE_PREFIX.length, -5)}`);
+      const metadata = listMetadata.safeParse(customMetadata);
+      if (id.success && key.endsWith(".json") && metadata.success)
+        releases.push({ digest: id.data, ...metadata.data });
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor !== undefined);
+  releases.sort(
+    (a, b) => b.admitted_at.localeCompare(a.admitted_at) || a.digest.localeCompare(b.digest),
+  );
+  return {
+    releases: releases.slice(0, listOptions.limit),
+    truncated: releases.length > listOptions.limit,
+  };
+}
 
 async function answer(c: Ctx, run: () => Promise<object>) {
   try {
@@ -93,6 +121,49 @@ function write<T>(schema: z.ZodType<T>, run: (c: Ctx, input: T) => Promise<objec
     });
 }
 
+function pathDigest(c: Ctx) {
+  const id = digest.safeParse(c.req.param("digest"));
+  if (!id.success) throw new ReleaseRefusal("invalid_digest");
+  return id.data;
+}
+
+async function runCanary(c: Ctx, requested: { apply?: boolean }) {
+  const id = pathDigest(c);
+  const { policy } = await getPolicy(c.env.DB);
+  const { canary } = policy.pipelines;
+  if (!canary) throw new ReleaseRefusal("no_canary_policy");
+  const release = await candidateRelease(c.env, policy, id);
+  if (release.kind === "refused") throw new ReleaseRefusal(release.word);
+  const actor = { kind: "admin", userId: c.get("user").id } as const;
+  const pairs = [];
+  for (const datasetId of new Set(canary.datasets)) {
+    for (const recipe of new Set(canary.recipes)) {
+      let result = "recipe_not_in_release";
+      let job_id: string | undefined;
+      if (Object.hasOwn(release.manifest.recipes, recipe)) {
+        const input = {
+          datasetId,
+          recipe,
+          input: canary.input,
+          executor: "runner",
+          releaseDigest: id,
+        } as const;
+        if (requested.apply) {
+          // The rerun claim atomically uses the latest success, or makes an ordinary claim if none exists.
+          const run = await dispatchPipelineJob(c.env, { ...input, actor, rerun: true });
+          result = run.ok ? run.submit : run.code;
+          if (run.ok) job_id = run.jobId;
+        } else {
+          const dry = await pipelineDryRun(c.env, input);
+          result = !dry.ok ? dry.code : (dry.blocked?.code ?? "would_dispatch");
+        }
+      }
+      pairs.push({ dataset_id: datasetId, recipe, result, job_id });
+    }
+  }
+  return { dry_run: requested.apply !== true, image_file: sifFileNameForDigest(id), pairs };
+}
+
 export function registerComputeReleaseRoutes(admin: AdminRouter): void {
   admin.post(
     "/compute/releases",
@@ -112,40 +183,66 @@ export function registerComputeReleaseRoutes(admin: AdminRouter): void {
   );
   admin.get("/compute/releases", (c) =>
     answer(c, async () => {
-      const [current, history, page] = await Promise.all([
+      const [current, history, { releases, truncated }] = await Promise.all([
         getPolicy(c.env.DB),
         pointerHistory(c.env.DB),
-        releaseBucket(c.env).list(listOptions),
+        listReleases(releaseBucket(c.env)),
       ]);
-      const releases = page.objects.flatMap(({ key, customMetadata }) => {
-        const id = digest.safeParse(`sha256:${key.slice(PIPELINE_RELEASE_PREFIX.length, -5)}`);
-        const metadata = listMetadata.safeParse(customMetadata);
-        return id.success && key.endsWith(".json") && metadata.success
-          ? [{ digest: id.data, ...metadata.data }]
-          : [];
-      });
-      return { current: pointerOf(current.policy), releases, history, truncated: page.truncated };
+      const withVerdicts = await Promise.all(
+        releases.map(async (entry, index) => {
+          if (index >= 20) return { ...entry, verdict: "not_read" };
+          const reading = await readReleaseObject(c.env, entry.digest, true);
+          if (!reading?.ok) return { ...entry, verdict: "unavailable" };
+          const { verdict } = await canaryVerdict(
+            c.env,
+            entry.digest,
+            current.policy,
+            reading.manifest,
+          );
+          return { ...entry, verdict };
+        }),
+      );
+      return {
+        current: pointerOf(current.policy),
+        releases: withVerdicts,
+        history,
+        truncated,
+      };
     }),
   );
   admin.get("/compute/releases/:digest", (c) =>
     answer(c, async () => {
-      const id = digest.safeParse(c.req.param("digest"));
-      if (!id.success) throw new ReleaseRefusal("invalid_digest");
-      const reading = await readReleaseObject(c.env, id.data, true);
-      if (reading === null) throw new ReleaseRefusal("release_unknown");
+      const id = pathDigest(c);
+      const [reading, { policy }] = await Promise.all([
+        readReleaseObject(c.env, id, true),
+        getPolicy(c.env.DB),
+      ]);
+      const waiting_revoked_jobs = await waitingRevokedJobs(
+        c.env.DB,
+        policy.pipelines.revoked?.includes(id) ? [id] : [],
+      );
+      if (reading === null) throw new ReleaseRefusal("release_unknown", { waiting_revoked_jobs });
       if (!reading.ok)
         return {
           object: reading.object,
           verification: reading.word === "release_tampered" ? "tampered" : "unreadable",
+          waiting_revoked_jobs,
         };
-      const current = pointerOf((await getPolicy(c.env.DB)).policy);
       return {
         object: reading.object,
         verification: "verified",
-        diff: releaseDiffView(await currentManifest(c.env, current), reading.manifest),
+        diff: releaseDiffView(await currentManifest(c.env, pointerOf(policy)), reading.manifest),
+        canary: await canaryVerdict(c.env, id, policy, reading.manifest),
+        waiting_revoked_jobs,
       };
     }),
   );
+  admin.post(
+    "/compute/releases/:digest/candidate",
+    requireOwner,
+    write(changeBody, (c, input) => setCandidate(c.env, c.get("user").id, pathDigest(c), input)),
+  );
+  admin.post("/compute/releases/:digest/canary", write(applyBody, runCanary));
   admin.post(
     "/compute/releases/promote",
     requireOwner,

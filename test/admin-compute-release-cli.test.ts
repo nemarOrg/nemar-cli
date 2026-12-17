@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { putPolicy } from "../backend/src/services/compute-policy";
 import {
   COMPUTE_KEYS,
   type ComputeWho,
@@ -117,7 +118,7 @@ test("release CLI previews admission and promotion, then reports committed polic
   expect(preview.stdout).toContain(placement);
   expect(preview.stdout).toContain(dryRun);
 
-  const promoted = await run(["release", "promote", digest, "--apply"]);
+  const promoted = await run(["release", "promote", digest, "--apply", "--accept"]);
   expect(promoted.exitCode, promoted.stderr).toBe(0);
   expect(promoted.stdout).toContain("Compute policy version 1 set.");
 
@@ -222,7 +223,7 @@ test("admit --sif prints the manifest release and show prints the signed SIF ref
   expect(preview.stdout).toContain(`${hex}.sif`);
 }, 15_000);
 
-test("promote --accept --apply writes a policy after an owner-class refusal", async () => {
+test("promote --accept --apply accepts the canary and owner-class changes", async () => {
   const vector = vectors.valid.find(({ name }) => name === "v0.1.12_two_recipes");
   if (!vector) throw new Error("two-recipe vector missing");
   const path = join(configDir, "floor-only.json");
@@ -244,7 +245,7 @@ test("promote --accept --apply writes a policy after an owner-class refusal", as
   const refused = await run(["release", "promote", digest, "--apply"]);
   expect(refused.exitCode).toBe(1);
   expect(refused.stderr).toContain(
-    "Accept the owner-class changes with --accept to promote this release.",
+    "The canary has not passed. Use --accept to promote this release anyway.",
   );
   expect(refused.stderr).toContain("nemar-ica: pipeline_removed (owner)");
   const accepted = await run(["release", "promote", digest, "--accept", "--apply"]);
@@ -255,7 +256,7 @@ test("promote --accept --apply writes a policy after an owner-class refusal", as
 test("release clear in text mode saves only policy JSON to stdout", async () => {
   const created = await run(["release", ...admit, "--apply"]);
   expect(created.exitCode, created.stderr).toBe(0);
-  const promoted = await run(["release", "promote", digest, "--apply"]);
+  const promoted = await run(["release", "promote", digest, "--apply", "--accept"]);
   expect(promoted.exitCode, promoted.stderr).toBe(0);
   const preview = await run(["release", "clear"]);
   expect(preview.exitCode, preview.stderr).toBe(0);
@@ -269,4 +270,43 @@ test("release clear in text mode saves only policy JSON to stdout", async () => 
   const set = await run(["policy", "set", "--file", path]);
   expect(set.exitCode, set.stderr).toBe(0);
   expect(set.stdout).toContain("version 3");
+}, 30_000);
+
+test("canary previews both pairs without writes and show explains a pending promotion", async () => {
+  const created = await run(["release", ...admit, "--apply"]);
+  expect(created.exitCode, created.stderr).toBe(0);
+  const owner = h.db.query<{ id: number }, []>("SELECT id FROM users WHERE role = 'owner'").get();
+  if (!owner) throw new Error("missing fixture owner");
+  const datasets = ["nm000901", "nm000902"];
+  const policy = {
+    ...DEFAULT_COMPUTE_POLICY,
+    pipelines: {
+      ...DEFAULT_COMPUTE_POLICY.pipelines,
+      canary: { datasets, recipes: ["nemar-floor"], input: "zarr" },
+    },
+  };
+  expect((await putPolicy(h.env().DB, owner.id, policy)).ok).toBe(true);
+  const bound = await run(["release", "candidate", digest, "--apply"]);
+  expect(bound.exitCode, bound.stderr).toBe(0);
+  const preview = await run(["release", "canary", digest], "admin");
+  expect(preview.exitCode, preview.stderr).toBe(0);
+  expect(preview.stdout).toContain(`${hex}.sif`);
+  expect(preview.stdout).toContain(placement);
+  expect(preview.stdout).toContain(dryRun);
+  for (const id of datasets) expect(preview.stdout).toContain(`${id} nemar-floor`);
+  expect(h.db.query("SELECT id FROM compute_pipeline_stamps").all()).toEqual([]);
+  expect(h.db.query("SELECT id FROM compute_jobs").all()).toEqual([]);
+  const shown = await run(["release", "show", digest], "admin");
+  expect(shown.exitCode, shown.stderr).toBe(0);
+  expect(shown.stdout).toContain("Canary: pending");
+  for (const id of datasets) expect(shown.stdout).toContain(`${id} nemar-floor no stamp`);
+  const refused = await run(["release", "promote", digest, "--apply"]);
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr).toContain(
+    "The canary has not passed. Use --accept to promote this release anyway.",
+  );
+  expect(h.db.query("SELECT version FROM compute_policy").all()).toEqual([
+    { version: 1 },
+    { version: 2 },
+  ]);
 }, 30_000);

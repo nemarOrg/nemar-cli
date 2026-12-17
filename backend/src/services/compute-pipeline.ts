@@ -136,7 +136,6 @@ import {
   pipelineTermsFor,
 } from "./compute-pipeline-eligibility.js";
 import { reconcilePipelineProgress } from "./compute-pipeline-progress.js";
-import { getPolicy } from "./compute-policy.js";
 import {
   headStoreObject,
   jobOutputRef,
@@ -151,9 +150,8 @@ import { tenantFacts, tenantRoom } from "./compute-tenant.js";
 import { isNonProductionEnv } from "./environment.js";
 import {
   type CurrentRelease,
-  currentRelease,
-  currentReleaseWithPolicy,
   dispatchImage,
+  dispatchReleaseWithPolicy,
   effectiveRecipe,
 } from "./pipeline-release-resolve.js";
 import {
@@ -262,6 +260,10 @@ export type PipelineRefusal =
   | "live_attempt_exists"
   | "runtime_unavailable"
   | "release_unavailable"
+  | "release_not_candidate"
+  | "release_unknown"
+  | "release_flavor"
+  | "release_revoked"
   | "recipe_not_in_release"
   | "version_not_found"
   | "version_untagged"
@@ -314,6 +316,8 @@ export interface DispatchInput {
    * is `invalid_spec` naming `rerun`, before anything is read.
    */
   rerun?: boolean;
+  /** One administrator-selected dataset under the owner-bound canary candidate. */
+  releaseDigest?: string;
 }
 
 export type DispatchResult =
@@ -1143,6 +1147,8 @@ export async function dispatchPipelineJob(
   release?: CurrentRelease,
 ): Promise<DispatchResult> {
   const { datasetId } = input;
+  if (input.releaseDigest !== undefined && input.actor.kind !== "admin")
+    return fail("invalid_spec", datasetId, { field: "release" });
   const db = env.DB;
   const compiled = findRecipe(input.recipe);
   if (compiled === null) return fail("recipe_unknown", datasetId);
@@ -1187,7 +1193,7 @@ export async function dispatchPipelineJob(
   if (executor === "tapis" && !tapisSubmitConfigured(env)) {
     return fail("tapis_unconfigured", datasetId);
   }
-  const current = release ?? (await currentRelease(env));
+  const { release: current } = await dispatchReleaseWithPolicy(env, input.releaseDigest, release);
   if (current.kind === "refused") return fail(current.word, datasetId);
   const recipe = effectiveRecipe(input.recipe, current);
   if (recipe === null) return fail("recipe_not_in_release", datasetId);
@@ -1977,6 +1983,7 @@ export interface DryRunInput {
   executor?: RecipeExecutor;
   /** What the run would read; the executor's default when absent (`defaultInput`). */
   input?: RecipeInput;
+  releaseDigest?: string;
 }
 
 export interface DryRunConfig {
@@ -2060,12 +2067,13 @@ const liveStamp = (
   tag: string,
   recipe: ComputeRecipe,
   input: RecipeInput,
+  rerun = false,
 ) =>
   db
     .prepare(
       `SELECT 1 FROM compute_pipeline_stamps
         WHERE dataset_id = ?1 AND version = ?2 AND recipe = ?3 AND recipe_version = ?4
-          AND engine = ?5 AND input = ?6 AND state IN ('dispatched', 'succeeded')`,
+          AND engine = ?5 AND input = ?6 AND state IN ('dispatched'${rerun ? "" : ", 'succeeded'"})`,
     )
     .bind(datasetId, tag, recipe.name, recipe.version, recipe.engine, input)
     .first();
@@ -2115,7 +2123,16 @@ async function runnerDryRun(
       ...(memoryMb === undefined ? {} : { memory_mb: memoryMb }),
     },
   });
-  if (await liveStamp(db, datasetId, resolved.tag, recipe, base.input)) {
+  if (
+    await liveStamp(
+      db,
+      datasetId,
+      resolved.tag,
+      recipe,
+      base.input,
+      input.releaseDigest !== undefined,
+    )
+  ) {
     return blocked("live_attempt_exists");
   }
   if (room.live_left <= 0) return blocked("over_concurrency");
@@ -2152,6 +2169,8 @@ const DRY_RUN_SCAN_ROWS = 5000;
  * candidates and, for the datasets that are not candidates, how many fail each term.
  */
 export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise<DryRunResult> {
+  if (input.releaseDigest !== undefined && input.datasetId === undefined)
+    return { ok: false, code: "invalid_spec", field: "release" };
   const compiled = findRecipe(input.recipe);
   if (compiled === null) return { ok: false, code: "recipe_unknown" };
   const executor = input.executor ?? "tapis";
@@ -2170,13 +2189,16 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
     return { ok: false, code: "invalid_spec" };
   }
   const db = env.DB;
-  const { policy, release: current } = await currentReleaseWithPolicy(env);
+  const { policy, release: current } = await dispatchReleaseWithPolicy(env, input.releaseDigest);
   const recipe = current.kind === "refused" ? null : effectiveRecipe(input.recipe, current);
   // A runner job is never priced (`estimateSuMilli` is not called for it).
   const perJob = executor === "runner" || recipe === null ? 0 : recipeEstimateMilli(recipe);
   const config: DryRunConfig = {
     compute_enabled: computeEnabled(env),
-    runtime_image: readRuntimeImage(env).state === "ok",
+    runtime_image:
+      input.releaseDigest === undefined
+        ? readRuntimeImage(env).state === "ok"
+        : current.kind === "release",
     release:
       current.kind === "fallback" ? "none" : current.kind === "release" ? "ok" : "unavailable",
     pipelines_account: (await pipelinesAccountId(db)) !== null,
@@ -2203,6 +2225,22 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
         blocked_by: [],
       },
     };
+  }
+  if (input.releaseDigest !== undefined) {
+    const code = !config.compute_enabled
+      ? "compute_disabled"
+      : config.runners_enabled === false
+        ? "runners_disabled"
+        : !config.pipelines_account
+          ? "pipelines_account_missing"
+          : null;
+    if (code)
+      return {
+        ...base,
+        estimate_milli_total: 0,
+        would_dispatch: [],
+        blocked: { code, blocked_by: [] },
+      };
   }
   if (!recipeRunsInput(recipe, recipeInput, executor)) {
     return { ok: false, code: "invalid_spec", field: "input" };
@@ -2467,6 +2505,7 @@ const STOPS_A_RUN: ReadonlySet<PipelineRefusal> = new Set<PipelineRefusal>([
   "compute_disabled",
   "runtime_unavailable",
   "release_unavailable",
+  "release_revoked",
   "recipe_not_in_release",
   "pipelines_account_missing",
   // The same for every dataset: no Tapis job can be submitted from this Worker.
@@ -2557,6 +2596,7 @@ export async function dispatchEligible(
      * day's count is not scanned a second time. Without it the run reads its own.
      */
     room?: PipelineRoom;
+    releaseDigest?: string;
   },
   release?: CurrentRelease,
 ): Promise<EligibleRun> {
@@ -2569,18 +2609,16 @@ export async function dispatchEligible(
     run.stoppedBy = word;
     return run;
   };
+  if (input.releaseDigest !== undefined) {
+    run.results.push(fail("invalid_spec", "", { field: "release" }));
+    return { ...run, stoppedBy: "invalid_spec" };
+  }
   if (compiled === null) return stop("recipe_unknown");
   const placeholder = placeholderRefusal(compiled);
   if (placeholder !== null) return stop(placeholder);
   if (!computeEnabled(env)) return stop("compute_disabled");
   if (!tapisSubmitConfigured(env)) return stop("tapis_unconfigured");
-  const { release: current, policy } =
-    release === undefined
-      ? await currentReleaseWithPolicy(env)
-      : {
-          release,
-          policy: input.room === undefined ? (await getPolicy(env.DB)).policy : undefined,
-        };
+  const { release: current, policy } = await dispatchReleaseWithPolicy(env, undefined, release);
   if (current.kind === "refused") return stop(current.word);
   const recipe = effectiveRecipe(input.recipe, current);
   if (recipe === null) return stop("recipe_not_in_release");
@@ -2592,9 +2630,7 @@ export async function dispatchEligible(
   if (input.sync !== false) await syncPipelineStamps(env);
   const releaseDigest = current.kind === "release" ? current.object.image.digest : null;
   if (await tupleHeld(env.DB, recipe, recipeInput, releaseDigest)) return stop("registry_drift");
-  const caps =
-    input.room ??
-    (await pipelineRoom(env.DB, policy ?? (await getPolicy(env.DB)).policy, poolOfRecipe(recipe)));
+  const caps = input.room ?? (await pipelineRoom(env.DB, policy, poolOfRecipe(recipe)));
   const room = clampRun(input.limit, caps);
   run.room = room;
   if (room.attempts <= 0) {

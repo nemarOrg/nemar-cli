@@ -104,6 +104,7 @@ export const ENDS_THE_RUN: ReadonlySet<PipelineRefusal> = new Set<PipelineRefusa
   "compute_disabled",
   "runtime_unavailable",
   "release_unavailable",
+  "release_revoked",
   "recipe_not_in_release",
   "pipelines_account_missing",
   // No Tapis job can be submitted from this Worker, whatever the recipe or the pool.

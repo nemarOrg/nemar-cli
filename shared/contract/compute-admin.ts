@@ -106,6 +106,7 @@ export const COMPUTE_ADMIN_ERROR_CODES = [
   "owner_not_proven",
   "partner_reservations_open",
   "release_pointer_changed",
+  "release_revoked_while_current",
   "policy_changed",
   // ADR 0134 phase 4a (#2326): the pipeline grid's drill-down names a stamp that does not exist.
   "stamp_not_found",
@@ -145,6 +146,7 @@ export const COMPUTE_ADMIN_ERROR_STATUS = {
   owner_not_proven: 409,
   partner_reservations_open: 409,
   release_pointer_changed: 409,
+  release_revoked_while_current: 409,
   policy_changed: 409,
   stamp_not_found: 404,
 } as const satisfies Record<ComputeAdminErrorCode, number>;
@@ -618,6 +620,10 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   registry_drift: 409,
   /** The promoted release could not be verified. Nothing was dispatched. */
   release_unavailable: 503,
+  release_revoked: 409,
+  release_not_candidate: 409,
+  release_unknown: 404,
+  release_flavor: 409,
   /** The promoted release does not offer this recipe. */
   recipe_not_in_release: 422,
   /** The run's bound manifest does not offer the version recorded on its stamp. */
@@ -678,6 +684,10 @@ export type ComputePipelineRefusal =
 export const PIPELINE_RELEASE_REFUSAL_SENTENCES = {
   release_unavailable:
     "The promoted pipeline release cannot be read; nothing was dispatched. See nemar admin compute release show.",
+  release_revoked: "This image digest is revoked. Nothing was dispatched.",
+  release_not_candidate: "This digest is not the policy's canary candidate.",
+  release_unknown: "No release object exists for that digest.",
+  release_flavor: "The candidate release must be a CUDA image.",
   recipe_not_in_release:
     "The promoted pipeline release does not include this recipe; nothing was dispatched.",
   release_recipe_mismatch:
@@ -1746,6 +1756,31 @@ const releaseDiffView = z
       .optional(),
   })
   .passthrough();
+const releasePair = z.object({ dataset_id: z.string(), recipe: z.string() });
+export const ComputeCanaryVerdictSchema = z
+  .object({
+    verdict: z.string(),
+    pairs: z.array(
+      releasePair
+        .extend({
+          stamp_id: z.number().nullable(),
+          state: z.string().nullable(),
+          refusal_code: z.string().nullable(),
+        })
+        .passthrough(),
+    ),
+  })
+  .passthrough();
+
+export const ComputeReleaseCanaryResponseSchema = z
+  .object({
+    dry_run: z.boolean(),
+    image_file: z.string().nullable(),
+    pairs: z.array(
+      releasePair.extend({ result: z.string(), job_id: z.string().optional() }).passthrough(),
+    ),
+  })
+  .passthrough();
 
 export const ComputeReleaseAdmitResponseSchema = z
   .object({
@@ -1759,6 +1794,8 @@ export const ComputeReleaseShowResponseSchema = z
     object: releaseObjectView.nullable(),
     verification: z.enum(["verified", "tampered", "unreadable"]),
     diff: releaseDiffView.optional(),
+    canary: ComputeCanaryVerdictSchema.optional(),
+    waiting_revoked_jobs: z.number().optional(),
   })
   .passthrough();
 export const ComputeReleaseListResponseSchema = z
@@ -1771,6 +1808,7 @@ export const ComputeReleaseListResponseSchema = z
           release: z.string(),
           flavor: z.string(),
           admitted_at: z.string(),
+          verdict: z.string().optional(),
         })
         .passthrough(),
     ),
@@ -1797,4 +1835,8 @@ export const ComputeReleaseChangeResponseSchema = z
 export const ComputeReleasePromoteResponseSchema = ComputeReleaseChangeResponseSchema.extend({
   diff: releaseDiffView,
   objects: z.array(releaseObjectView),
+  canary: ComputeCanaryVerdictSchema.optional(),
+});
+export const ComputeReleaseCandidateResponseSchema = ComputeReleaseChangeResponseSchema.extend({
+  candidate: z.object({ digest: z.string(), manifest_sha256: z.string() }).passthrough(),
 });

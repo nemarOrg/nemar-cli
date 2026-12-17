@@ -597,7 +597,11 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
         limit: body.limit ?? COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT,
         actor,
       });
-      if (run.stoppedBy === "release_unavailable" || run.stoppedBy === "recipe_not_in_release") {
+      if (
+        run.stoppedBy === "release_unavailable" ||
+        run.stoppedBy === "recipe_not_in_release" ||
+        run.stoppedBy === "release_revoked"
+      ) {
         return refuse(c, run.stoppedBy);
       }
       const audited = await audit(

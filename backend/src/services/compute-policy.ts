@@ -81,11 +81,10 @@ function view(row: PolicyRow): PolicyView {
     throw new ComputePolicyUnreadable(row.version);
   }
   if (!parsed.success) throw new ComputePolicyUnreadable(row.version);
-  const { canary: _canary, revoked: _revoked, ...pipelines } = parsed.data.pipelines;
   return {
     version: row.version,
     is_default: false,
-    policy: { ...parsed.data, pipelines },
+    policy: parsed.data,
     set_by: row.set_by,
     note: row.note,
     created_at: row.created_at,
@@ -194,6 +193,7 @@ export type PutPolicyResult =
     }
   | { ok: false; code: "not_owner" }
   | { ok: false; code: "release_pointer_changed" }
+  | { ok: false; code: "release_revoked_while_current" }
   | { ok: false; code: "policy_changed" }
   | { ok: false; code: "partner_reservations_open"; open: number; bound: number }
   | { ok: false; code: "invalid_note" }
@@ -256,10 +256,16 @@ export async function putPolicy(
   if (options.expectedVersion !== undefined && options.expectedVersion !== currentVersion) {
     return { ok: false, code: "policy_changed" };
   }
+  const { release, canary, revoked = [] } = parsed.data.pipelines;
+  const bound = [release?.images.cuda, release?.images.cpu, canary?.candidate];
+  if (bound.some((image) => image && revoked.includes(image.digest))) {
+    return { ok: false, code: "release_revoked_while_current" };
+  }
+  const prior = current?.policy.pipelines;
   if (
     options.releaseChange !== true &&
-    JSON.stringify(current?.policy.pipelines.release) !==
-      JSON.stringify(parsed.data.pipelines.release)
+    (JSON.stringify(prior?.release) !== JSON.stringify(release) ||
+      JSON.stringify(prior?.canary?.candidate) !== JSON.stringify(canary?.candidate))
   )
     return { ok: false, code: "release_pointer_changed" };
   const before = current?.policy.partner;

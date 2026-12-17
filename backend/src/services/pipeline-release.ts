@@ -1,3 +1,4 @@
+import { NOTHING_TO_PROCESS_WORD } from "../../../shared/compute-recipes.js";
 import {
   COMPUTE_IMAGE_DIGEST_RE,
   type ComputePolicy,
@@ -21,6 +22,7 @@ import {
   releaseObjectKey,
 } from "../../../shared/contract/pipeline-release.js";
 import type { Bindings } from "../types/bindings.js";
+import { TUPLE_MISMATCH_WORD } from "./compute-pipeline.js";
 import {
   POLICY_CHANGED_SENTENCE,
   type PolicyView,
@@ -61,6 +63,21 @@ export const RELEASE_ERRORS = {
     "The policy's current release object is missing or altered; run release clear.",
   ],
   release_flavor: [409, "The release object's flavor does not match its slot."],
+  release_revoked: [409, "This image digest is revoked."],
+  release_revoked_while_current: [
+    409,
+    "Clear or move the release or canary candidate before revoking it.",
+  ],
+  release_not_candidate: [409, "This digest is not the policy's canary candidate."],
+  no_canary_policy: [409, "The policy has no canary datasets and recipes."],
+  canary_not_passed: [
+    409,
+    "The canary has not passed. Use --accept to promote this release anyway.",
+  ],
+  revoked_jobs_waiting: [
+    409,
+    "Cancel the waiting jobs of revoked images before clearing the release.",
+  ],
   release_mismatch: [409, "The CUDA and CPU images must name the same release."],
   release_incompatible: [409, "The release is incompatible with the compiled recipe offer."],
   owner_changes_need_accept: [
@@ -336,6 +353,17 @@ async function setPointer(
     ...current.policy,
     pipelines: pointer === null ? pipelines : { ...pipelines, release: pointer },
   };
+  return writeReleasePolicy(env, ownerId, current, policy, { note, apply });
+}
+
+async function writeReleasePolicy(
+  env: ReleaseEnv,
+  ownerId: number,
+  current: PolicyView,
+  policy: ComputePolicy,
+  { note, apply }: Change,
+) {
+  const pointer = pointerOf(policy);
   if (!apply) return { pointer, policy, dry_run: true };
   const result = await putPolicy(env.DB, ownerId, policy, note, "policy", {
     releaseChange: true,
@@ -343,11 +371,103 @@ async function setPointer(
   });
   if (result.ok) return { pointer, version: result.version, dry_run: false };
   if (result.code === "not_owner") throw new ReleaseRefusal("owner_only");
-  if (result.code === "policy_changed" || result.code === "invalid_note")
+  if (
+    result.code === "policy_changed" ||
+    result.code === "invalid_note" ||
+    result.code === "release_revoked_while_current"
+  )
     throw new ReleaseRefusal(result.code);
   if (result.code === "invalid_policy")
     throw new ReleaseRefusal(result.code, { issues: result.issues });
   throw new ReleaseRefusal("invalid_policy");
+}
+
+function refuseRevoked(policy: ComputePolicy, ...digests: (string | undefined)[]) {
+  if (policy.pipelines.revoked?.some((digest) => digests.includes(digest)))
+    throw new ReleaseRefusal("release_revoked");
+}
+
+export async function setCandidate(
+  env: ReleaseEnv,
+  ownerId: number,
+  digest: string,
+  input: Change,
+) {
+  const current = await getPolicy(env.DB);
+  refuseRevoked(current.policy, digest);
+  const { canary } = current.policy.pipelines;
+  if (!canary) throw new ReleaseRefusal("no_canary_policy");
+  const { object } = await verifiedRelease(env, digest);
+  if (object.flavor !== "cuda") throw new ReleaseRefusal("release_flavor");
+  const candidate = entryOf(object);
+  const policy = {
+    ...current.policy,
+    pipelines: { ...current.policy.pipelines, canary: { ...canary, candidate } },
+  };
+  return { ...(await writeReleasePolicy(env, ownerId, current, policy, input)), candidate };
+}
+
+const CANARY_VERDICT_SQL = `WITH pairs AS (
+    SELECT d.value AS dataset_id, r.value AS recipe FROM json_each(?2) d CROSS JOIN json_each(?3) r
+  ), holds AS (
+    SELECT EXISTS (
+      SELECT 1 FROM compute_pipeline_stamps h JOIN compute_jobs j ON j.id = h.job_id
+      WHERE h.refusal_code = ?4 AND j.image_digest = ?1
+    ) AS held
+  )
+  SELECT p.dataset_id, p.recipe, s.id AS stamp_id, s.state, s.refusal_code, holds.held
+  FROM holds LEFT JOIN pairs p ON TRUE LEFT JOIN compute_pipeline_stamps s ON s.id = (
+    SELECT newest.id FROM compute_pipeline_stamps newest JOIN compute_jobs j ON j.id = newest.job_id
+    WHERE newest.dataset_id = p.dataset_id AND newest.recipe = p.recipe AND j.image_digest = ?1
+    ORDER BY newest.id DESC LIMIT 1
+  )`;
+
+/** One read, returning at most the policy's 80 pairs and the digest's hold flag. */
+export async function canaryVerdict(
+  env: ReleaseEnv,
+  digest: string,
+  policy: ComputePolicy,
+  manifest: ReleaseManifest,
+) {
+  const { canary } = policy.pipelines;
+  if (!canary) return { verdict: "no_canary_policy" as const, pairs: [] };
+  const recipes = canary.recipes.filter((recipe) => Object.hasOwn(manifest.recipes, recipe));
+  // The hold applies even if the release offers none of the policy's recipes.
+  const { results } = await env.DB.prepare(CANARY_VERDICT_SQL)
+    .bind(digest, JSON.stringify(canary.datasets), JSON.stringify(recipes), TUPLE_MISMATCH_WORD)
+    .all<{
+      dataset_id: string | null;
+      recipe: string | null;
+      stamp_id: number | null;
+      state: string | null;
+      refusal_code: string | null;
+      held: number;
+    }>();
+  const pairs = results.flatMap(({ dataset_id, recipe, held: _held, ...pair }) =>
+    dataset_id === null || recipe === null ? [] : [{ ...pair, dataset_id, recipe }],
+  );
+  const passed = ({ state, refusal_code }: (typeof pairs)[number]) =>
+    state === "succeeded" || (state === "failed" && refusal_code === NOTHING_TO_PROCESS_WORD);
+  const failed =
+    results.some(({ held }) => held !== 0) ||
+    pairs.some((pair) => (pair.state === "failed" || pair.state === "refused") && !passed(pair));
+  const verdict = failed
+    ? "failed"
+    : pairs.length > 0 && pairs.every(passed)
+      ? "passed"
+      : "pending";
+  return { verdict, pairs };
+}
+
+export async function waitingRevokedJobs(db: D1Database, digests: readonly string[]) {
+  if (digests.length === 0) return 0;
+  const count = await db
+    .prepare(`SELECT COUNT(*) AS n FROM compute_jobs
+    WHERE state = 'created' AND runner_claimed_at IS NULL
+      AND image_digest IN (SELECT value FROM json_each(?1))`)
+    .bind(JSON.stringify(digests))
+    .first<{ n: number }>();
+  return count?.n ?? 0;
 }
 
 export async function promoteRelease(
@@ -356,6 +476,7 @@ export async function promoteRelease(
   input: Change & { cuda: string; cpu?: string; accept?: boolean },
 ) {
   const current = await getPolicy(env.DB);
+  refuseRevoked(current.policy, input.cuda, input.cpu);
   const previous = pointerOf(current.policy);
   const baseline = await pointerManifests(env, previous, true);
   const cuda = await verifiedRelease(env, input.cuda);
@@ -384,13 +505,20 @@ export async function promoteRelease(
       changes: diff.classification,
       refusals: diff.refusals,
     });
-  if (input.accept !== true && diff.classification.some((entry) => entry.class === "owner"))
-    throw new ReleaseRefusal("owner_changes_need_accept", { changes: diff.classification });
+  const canary = await canaryVerdict(env, input.cuda, current.policy, cuda.manifest);
+  if (input.apply && input.accept !== true && canary.verdict !== "passed")
+    throw new ReleaseRefusal("canary_not_passed", { canary, changes: diff.classification });
+  if (
+    input.apply &&
+    input.accept !== true &&
+    diff.classification.some((entry) => entry.class === "owner")
+  )
+    throw new ReleaseRefusal("owner_changes_need_accept", { changes: diff.classification, canary });
   const result = await setPointer(env, ownerId, current, pointer, {
     ...input,
     note: input.note ?? `release ${release} promoted`,
   });
-  return { ...result, diff, objects: cpu ? [cuda.object, cpu.object] : [cuda.object] };
+  return { ...result, diff, canary, objects: cpu ? [cuda.object, cpu.object] : [cuda.object] };
 }
 
 export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: Change) {
@@ -414,17 +542,20 @@ export async function rollbackRelease(env: ReleaseEnv, ownerId: number, input: C
   }
   if (previous === undefined && pointer === null) throw new ReleaseRefusal("no_previous_release");
   const target = previous ?? null;
+  refuseRevoked(current.policy, target?.images.cuda.digest, target?.images.cpu?.digest);
   await pointerManifests(env, target, false);
   return setPointer(env, ownerId, current, target, input);
 }
 
 /**
- * Clear before rolling back to a Worker that cannot read these keys. The dry run supplies the policy
- * to save. After clear, no run --eligible until the next promotion. Extend this to clear the
- * canary and revocation keys when the policy gains them.
+ * Drop the pointer, canary and revocation keys before rolling back to a Worker that rejects them.
+ * Save the dry run's policy. After clear, suspend run --eligible until the next promotion.
  */
 export async function clearRelease(env: ReleaseEnv, ownerId: number, input: Change) {
   const current = await getPolicy(env.DB);
-  if (!pointerOf(current.policy)) throw new ReleaseRefusal("no_release");
-  return setPointer(env, ownerId, current, null, input);
+  const { release, canary, revoked, ...pipelines } = current.policy.pipelines;
+  if (!release && !canary && !revoked) throw new ReleaseRefusal("no_release");
+  const count = await waitingRevokedJobs(env.DB, revoked ?? []);
+  if (count > 0) throw new ReleaseRefusal("revoked_jobs_waiting", { count });
+  return writeReleasePolicy(env, ownerId, current, { ...current.policy, pipelines }, input);
 }

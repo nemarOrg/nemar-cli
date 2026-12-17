@@ -86,3 +86,26 @@ The CPU artifact is recorded alongside CUDA for the same release.
 The compiled release values are frozen and read only while no release is promoted and for older runs.
 The recipe traits and release types, together with a source scan, restrict access to those values.
 The recipe drift test no longer compares versions, engines or step maps with nemar-process, and the terminal-exit comparison stays until version 1 manifests carry them.
+
+## Amendment (canary and revocation)
+
+The optional `pipelines.canary` policy names 1 to 10 dataset IDs, 1 to 8 recipe names and one input (`zarr` or `bids`).
+The owner binds an admitted CUDA image and its manifest hash as `canary.candidate` with `release candidate`.
+Policy set can edit the datasets, recipes and input while carrying the existing candidate and release pointer.
+`release canary` lets an admin or owner preview or dispatch those pairs on runners using the bound candidate's image and tuple under the usual dispatch limits.
+Recipes absent from the candidate are skipped.
+
+The verdict is derived from the newest stamp for each offered pair whose job ran the digest.
+Each pair must succeed or report `nothing_to_process` for a pass.
+A failed or refused pair, or a tuple-mismatch hold for that digest, fails the verdict.
+An incomplete set of results stays pending.
+`release promote --accept` accepts owner-class manifest changes and a verdict other than passed, including an absent canary policy.
+Canary runs store their derivatives as `canary`.
+The public store lists them as unreviewed ([The public derivative host is the Zarr host's twin, and lists only stored derivatives](0178-the-public-derivative-host-is-the-zarr-hosts-twin-and-lists-only-stored-derivatives.md), owner decision 2026-12-15).
+Production retains them under [In production a stored derivative is kept](0174-in-production-a-stored-derivative-is-kept.md).
+
+The optional `pipelines.revoked` list holds up to 64 image digests.
+A new policy cannot revoke a digest still named by its own release pointer or candidate.
+Promotion, release rollback, dispatch and runner claim refuse revoked images.
+`release clear` removes the pointer, canary and revocation keys so earlier Workers can read the policy.
+The owner must cancel waiting jobs for revoked digests before clearing the policy.

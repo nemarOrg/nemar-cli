@@ -39,7 +39,7 @@ import {
   jobByteBound,
   recipeRunsInput,
 } from "../../shared/compute-recipes";
-import { LAUNCHER_FILES } from "../../shared/contract/compute";
+import { DEFAULT_COMPUTE_POLICY, LAUNCHER_FILES } from "../../shared/contract/compute";
 import { ComputeStatusResponseSchema } from "../../shared/contract/compute-admin";
 import {
   LaunchSpecSchema,
@@ -509,6 +509,54 @@ const failing = (n: number): R2Bucket => {
 // --- (a) The claim -----------------------------------------------------------------------------------------
 
 describe("the claim", () => {
+  test.each([{}, { free_disk_bytes: 100 * 1024 ** 3 }])(
+    "a revoked waiting digest is skipped without reordering other jobs (%j)",
+    async (disk) => {
+      const revoked = await dispatch();
+      const alternative = `sha256:${"f".repeat(64)}`;
+      const nonRevoked = {
+        ...env,
+        COMPUTE_RUNTIME_IMAGE: CUDA_REF.replace(CUDA_DIGEST, alternative),
+      };
+      const first = await dispatch(nonRevoked);
+      const second = await dispatch(nonRevoked);
+      await age(revoked, "created_at", "-3 minutes");
+      await age(first, "created_at", "-2 minutes");
+      await age(second, "created_at", "-1 minutes");
+      const by = await runner();
+      const policy = (revoked: string[]) => ({
+        pipelines: { ...DEFAULT_COMPUTE_POLICY.pipelines, revoked },
+      });
+      await setPolicy(env.DB, ids.owner, policy([RUNTIME_IMAGE_DIGEST]));
+      const picked = RunnerClaimResponseSchema.parse((await claim(by, 3, disk)).body);
+      expect(picked.jobs.map(({ id }) => id)).toEqual([first, second]);
+      expect(await row(revoked)).toMatchObject({
+        state: "created",
+        runner_claimed_at: null,
+        claim_attempts: 0,
+      });
+      await setPolicy(env.DB, ids.owner, policy([]));
+      const next = RunnerClaimResponseSchema.parse((await claim(by, 1, disk)).body);
+      expect(next.jobs.map(({ id }) => id)).toEqual([revoked]);
+    },
+  );
+
+  test("an unreadable policy leaves every job unclaimed even without a free-disk figure", async () => {
+    const by = await runner();
+    const id = await dispatch();
+    await env.DB.prepare("INSERT INTO compute_policy (policy_json, set_by) VALUES ('{}', ?1)")
+      .bind(ids.owner)
+      .run();
+    const result = await claim(by);
+    expect(result.status).toBe(200);
+    expect(RunnerClaimResponseSchema.parse(result.body).jobs).toEqual([]);
+    expect(await row(id)).toMatchObject({
+      state: "created",
+      runner_claimed_at: null,
+      claim_attempts: 0,
+    });
+  });
+
   test("answers the lease, the specification and the image, and records the claim (MUTATION: drop the launch digest write)", async () => {
     const r = await runner();
     const jobId = await dispatch();
@@ -2952,7 +3000,9 @@ describe("a signal recipe's job is bounded by its dataset's stores, and a runner
     expect(claimRunnerJobSql({ ENVIRONMENT: "production" } as Bindings, true)).toBe(
       CLAIM_RUNNER_JOB_DISK_SQL,
     );
-    expect(CLAIM_RUNNER_JOB_SQL).not.toContain("?10");
+    expect(CLAIM_RUNNER_JOB_SQL).not.toContain("<= ?10");
+    expect(CLAIM_RUNNER_JOB_SQL).toContain("json_each(?10)");
+    expect(CLAIM_RUNNER_JOB_DISK_SQL).toContain("json_each(?12)");
     expect(CLAIM_RUNNER_JOB_DISK_SQL).toContain("<= ?10");
     // The job's own bound and the held jobs' bounds, over the picked row and the written row.
     expect(CLAIM_RUNNER_JOB_DISK_SQL.split("?11 + COALESCE")).toHaveLength(5);

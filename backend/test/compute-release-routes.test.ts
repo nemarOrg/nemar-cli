@@ -28,6 +28,8 @@ import {
   type ComputeHarness,
   startComputeHarness,
 } from "./helpers/compute-harness";
+import { seedEegDataset } from "./helpers/compute-pipeline-fixture";
+import { insertJob } from "./helpers/compute-user-seed";
 import { interceptingD1 } from "./helpers/d1";
 
 const handle = makeComputeApp();
@@ -123,7 +125,7 @@ async function admit(
 }
 
 async function promote(cuda = a) {
-  const result = await call("/promote", { cuda, apply: true });
+  const result = await call("/promote", { cuda, apply: true, accept: true });
   expect(result.status).toBe(200);
   return result.body.pointer;
 }
@@ -185,7 +187,13 @@ test("R2 honors the conditional put and includes custom metadata in release list
   const result = await call("", undefined, "admin");
   expect(result.status).toBe(200);
   expect(result.body.releases).toEqual([
-    { digest: a, release: "0.1.12", flavor: "cuda", admitted_at: object.admitted.at },
+    {
+      digest: a,
+      release: "0.1.12",
+      flavor: "cuda",
+      admitted_at: object.admitted.at,
+      verdict: "no_canary_policy",
+    },
   ]);
 });
 
@@ -335,6 +343,27 @@ test.each(["cuda", "cpu"] as const)(
     expect(
       (await call("", { ...v1Body, image, manifest: JSON.stringify(doc), apply: true })).status,
     ).toBe(200);
+    const floorDataset = "nm000901";
+    await seedEegDataset(h.env(), floorDataset);
+    const job = insertJob(h.db, { source: "pipeline", account_id: ids.owner });
+    h.db.run("UPDATE compute_jobs SET image_digest = ? WHERE id = ?", [a, job]);
+    h.db.run(
+      `INSERT INTO compute_pipeline_stamps
+      (dataset_id, version, recipe, recipe_version, engine, input, attempt, state, job_id)
+      VALUES (?, 'v1.0.0', 'nemar-floor', '1.0.0-b6', 'eegprep', 'zarr', 1, 'succeeded', ?)`,
+      [floorDataset, job],
+    );
+    expect(
+      (
+        await put({
+          ...DEFAULT_COMPUTE_POLICY,
+          pipelines: {
+            ...DEFAULT_COMPUTE_POLICY.pipelines,
+            canary: { ...canary, datasets: [floorDataset] },
+          },
+        })
+      ).status,
+    ).toBe(200);
     const input = { cuda: a, [flavor]: digest, apply: true };
     const result = await call("/promote", input);
     refuse(result, 409, "owner_changes_need_accept");
@@ -343,11 +372,11 @@ test.each(["cuda", "cpu"] as const)(
       change: "pipeline_removed",
       class: "owner",
     });
-    expect(versions()).toBe(0);
+    expect(versions()).toBe(1);
     const accepted = await call("/promote", { ...input, accept: true });
     expect(accepted.status).toBe(200);
-    expect(accepted.body.version).toBe(1);
-    expect(versions()).toBe(1);
+    expect(accepted.body.version).toBe(2);
+    expect(versions()).toBe(2);
   },
 );
 
@@ -406,14 +435,18 @@ test("show returns an existing tampered object and its verification word", async
   await h.records.put(releaseObjectKey(a), JSON.stringify(object));
   const result = await call(`/${a}`, undefined, "admin");
   expect(result.status).toBe(200);
-  expect(result.body).toEqual({ object, verification: "tampered" });
+  expect(result.body).toEqual({ object, verification: "tampered", waiting_revoked_jobs: 0 });
 });
 
 test("show returns unreadable for an object without JSON bytes", async () => {
   await h.records.put(releaseObjectKey(a), "not JSON");
   const result = await call(`/${a}`, undefined, "admin");
   expect(result.status).toBe(200);
-  expect(result.body).toEqual({ object: null, verification: "unreadable" });
+  expect(result.body).toEqual({
+    object: null,
+    verification: "unreadable",
+    waiting_revoked_jobs: 0,
+  });
 });
 
 test.each(["absent", "refused"])("an %s object is read again without fresh", async (state) => {
@@ -470,7 +503,13 @@ test("promote refuses a policy version superseded after its read", async () => {
   const db = interceptingD1(h.env().DB, (sql) => {
     if (sql === POLICY_CURRENT_SQL && ++reads === 2) insertPolicy(DEFAULT_COMPUTE_POLICY);
   });
-  const result = await call("/promote", { cuda: a, apply: true }, "owner", undefined, db);
+  const result = await call(
+    "/promote",
+    { cuda: a, apply: true, accept: true },
+    "owner",
+    undefined,
+    db,
+  );
   refuse(result, 409, "policy_changed");
   expect(result.body.error).toBe(
     "The policy changed during this request. Retry with the current policy.",
@@ -510,7 +549,7 @@ test("promote returns the policy issues when the pointer exceeds the policy size
     break;
   }
   insertPolicy(ComputePolicySchema.parse(policy));
-  const result = await call("/promote", { cuda: a, apply: true });
+  const result = await call("/promote", { cuda: a, apply: true, accept: true });
   refuse(result, 400, "invalid_policy");
   expect(result.body.issues).toEqual([{ path: "policy", code: "too_large" }]);
   expect(versions()).toBe(1);
@@ -594,7 +633,7 @@ test.each([false, true])(
   },
 );
 
-test("history and rollback read an older release with reserved policy keys", async () => {
+test("history and rollback read an older release with canary and revocation policy", async () => {
   const object = await admit();
   const earlier = {
     provider: "nemar",
@@ -606,7 +645,7 @@ test("history and rollback read an older release with reserved policy keys", asy
     pipelines: {
       ...DEFAULT_COMPUTE_POLICY.pipelines,
       release: earlier,
-      canary: {},
+      canary,
       revoked: [],
     },
   });
@@ -723,7 +762,7 @@ test("policy set refuses to remove a release pointer and accepts the unchanged p
 test("list shows both flavors, the current pointer and newest-first history", async () => {
   await admit();
   await admit(cpuDigest, "v0.1.12-cpu");
-  const promoted = await call("/promote", { cuda: a, cpu: cpuDigest, apply: true });
+  const promoted = await call("/promote", { cuda: a, cpu: cpuDigest, apply: true, accept: true });
   expect(promoted.status).toBe(200);
   expect(promoted.body.pointer.images.cpu.digest).toBe(cpuDigest);
   expect((await call("policy", { policy: (await current()).policy }, "owner", "PUT")).status).toBe(
@@ -739,8 +778,180 @@ test("list shows both flavors, the current pointer and newest-first history", as
       { version: 1, pointer: promoted.body.pointer },
     ],
   });
-  expect(listing.body.releases).toEqual([
-    expect.objectContaining({ digest: a, release: "0.1.12", flavor: "cuda" }),
-    expect.objectContaining({ digest: cpuDigest, release: "0.1.12", flavor: "cpu" }),
-  ]);
+  expect(listing.body.releases).toHaveLength(2);
+  expect(listing.body.releases).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ digest: a, release: "0.1.12", flavor: "cuda" }),
+      expect.objectContaining({ digest: cpuDigest, release: "0.1.12", flavor: "cpu" }),
+    ]),
+  );
+});
+
+const canary = {
+  datasets: ["nm000901", "nm000902"],
+  recipes: ["nemar-floor"],
+  input: "zarr",
+} as const;
+const put = (policy: object) => call("policy", { policy }, "owner", "PUT");
+
+test("list evaluates the newest twenty releases by admission time", async () => {
+  const original = await admit();
+  const objects = await Promise.all(
+    Array.from({ length: 21 }, async (_, index) => {
+      // Admission time runs opposite to R2's key order.
+      const digest = `sha256:${(21 - index).toString(16).padStart(64, "0")}`;
+      const at = new Date(Date.UTC(2026, 11, 16, 0, 0, index)).toISOString();
+      const object = {
+        ...original,
+        image: { digest, ref: `${FIRST_PARTY_IMAGE_REPOSITORY}@${digest}` },
+        admitted: { ...original.admitted, at },
+      };
+      await h.records.put(releaseObjectKey(digest), JSON.stringify(object), {
+        customMetadata: { admitted_at: at, release: object.release, flavor: object.flavor },
+      });
+      return digest;
+    }),
+  );
+  const listing = await call();
+  expect(listing.status).toBe(200);
+  const releases = listing.body.releases as { digest: string; verdict: string }[];
+  expect(releases.filter(({ verdict }) => verdict === "no_canary_policy")).toHaveLength(20);
+  expect(releases.find(({ digest }) => digest === objects[0])?.verdict).toBe("not_read");
+  expect(releases.find(({ digest }) => digest === objects.at(-1))?.verdict).toBe(
+    "no_canary_policy",
+  );
+});
+
+test("promotion previews and requires explicit acceptance for pending or absent canaries", async () => {
+  await admit();
+  const noPolicy = await call("/promote", { cuda: a, apply: true });
+  refuse(noPolicy, 409, "canary_not_passed");
+  expect(noPolicy.body.canary).toEqual({ verdict: "no_canary_policy", pairs: [] });
+  expect(versions()).toBe(0);
+  await promote();
+  await admit(b, "engine-unseen", "9.9.9-test");
+  const { policy } = await current();
+  expect((await put({ ...policy, pipelines: { ...policy.pipelines, canary } })).status).toBe(200);
+  expect((await call(`/${b}/candidate`, { apply: true })).status).toBe(200);
+  const preview = await call("/promote", { cuda: b });
+  expect(preview.body).toMatchObject({ dry_run: true, canary: { verdict: "pending" } });
+  const before = versions();
+  const pending = await call("/promote", { cuda: b, apply: true });
+  refuse(pending, 409, "canary_not_passed");
+  expect(pending.body.canary).toMatchObject({
+    verdict: "pending",
+    pairs: canary.datasets.map((dataset_id) => ({
+      dataset_id,
+      recipe: "nemar-floor",
+      stamp_id: null,
+    })),
+  });
+  expect(versions()).toBe(before);
+  await promote(b);
+  expect(versions()).toBe((before ?? 0) + 1);
+});
+
+test("candidate is owner-only and policy set cannot replace its bound digest", async () => {
+  const object = await admit();
+  const { policy } = await current();
+  refuse(await call(`/${a}/canary`, {}, "admin"), 409, "no_canary_policy");
+  expect((await put({ ...policy, pipelines: { ...policy.pipelines, canary } })).status).toBe(200);
+  refuse(await call(`/${a}/candidate`, { apply: true }, "admin"), 403, "owner_only");
+  expect(versions()).toBe(1);
+  expect((await call(`/${a}/candidate`, {})).body).toMatchObject({
+    dry_run: true,
+    candidate: {
+      digest: a,
+      manifest_sha256: object.manifest_sha256,
+    },
+  });
+  expect(versions()).toBe(1);
+  expect((await call(`/${a}/candidate`, { apply: true })).status).toBe(200);
+  const boundPolicy = (await current()).policy;
+  refuse(
+    await put({
+      ...boundPolicy,
+      pipelines: {
+        ...boundPolicy.pipelines,
+        canary: { ...canary, candidate: { digest: b, manifest_sha256: object.manifest_sha256 } },
+      },
+    }),
+    409,
+    "release_pointer_changed",
+  );
+  refuse(
+    await put({ ...boundPolicy, pipelines: { ...boundPolicy.pipelines, revoked: [a] } }),
+    409,
+    "release_revoked_while_current",
+  );
+  expect(versions()).toBe(2);
+});
+
+test("release writer checks the written pointer against revoked digests", async () => {
+  await admit();
+  await promote();
+  const object = await admit(b, "engine-unseen", "9.9.9-test");
+  const { policy } = await current();
+  const { pipelines } = policy;
+  const release = {
+    provider: "nemar",
+    release: object.release,
+    images: {
+      cuda: { digest: b, manifest_sha256: object.manifest_sha256 },
+    },
+  };
+  refuse(
+    await put({ ...policy, pipelines: { ...pipelines, revoked: [a] } }),
+    409,
+    "release_revoked_while_current",
+  );
+  refuse(
+    await put({ ...policy, pipelines: { ...pipelines, release, revoked: [b] } }),
+    409,
+    "release_revoked_while_current",
+  );
+  expect(versions()).toBe(1);
+  expect(
+    await putPolicy(
+      h.env().DB,
+      ids.owner,
+      {
+        ...policy,
+        pipelines: { ...pipelines, release, revoked: [a] },
+      },
+      undefined,
+      "policy",
+      { releaseChange: true },
+    ),
+  ).toMatchObject({ ok: true, version: 2 });
+  refuse(await call("/rollback", { apply: true }), 409, "release_revoked");
+  refuse(await call("/promote", { cuda: a, accept: true, apply: true }), 409, "release_revoked");
+  expect(versions()).toBe(2);
+});
+
+test("clear refuses waiting revoked jobs and removes every release key after cancellation", async () => {
+  await admit();
+  await promote();
+  const { policy } = await current();
+  expect(
+    (await put({ ...policy, pipelines: { ...policy.pipelines, canary, revoked: [b] } })).status,
+  ).toBe(200);
+  const waiting = insertJob(h.db, { state: "created", source: "pipeline", account_id: ids.owner });
+  h.db.run("UPDATE compute_jobs SET image_digest = ? WHERE id = ?", [b, waiting]);
+  const blocked = await call("/clear", { apply: true });
+  refuse(blocked, 409, "revoked_jobs_waiting");
+  expect(blocked.body.count).toBe(1);
+  expect((await call(`/${b}`)).body.waiting_revoked_jobs).toBe(1);
+  expect(versions()).toBe(2);
+  h.db.run("DELETE FROM compute_jobs WHERE id = ?", [waiting]);
+  const oldSchema = ComputePolicySchema.extend({
+    pipelines: ComputePolicySchema.shape.pipelines.omit({
+      release: true,
+      canary: true,
+      revoked: true,
+    }),
+  });
+  expect(oldSchema.parse((await call("/clear", {})).body.policy)).toEqual(DEFAULT_COMPUTE_POLICY);
+  expect((await call("/clear", { apply: true })).body).toMatchObject({ pointer: null, version: 3 });
+  expect(oldSchema.parse((await current()).policy)).toEqual(DEFAULT_COMPUTE_POLICY);
 });

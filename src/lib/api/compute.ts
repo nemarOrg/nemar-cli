@@ -59,6 +59,8 @@ import {
   type ComputeRecordResponse,
   ComputeRecordResponseSchema,
   ComputeReleaseAdmitResponseSchema,
+  ComputeReleaseCanaryResponseSchema,
+  ComputeReleaseCandidateResponseSchema,
   ComputeReleaseChangeResponseSchema,
   ComputeReleaseListResponseSchema,
   ComputeReleasePromoteResponseSchema,
@@ -164,6 +166,21 @@ export const listComputeReleases = () =>
   request(RELEASE_PATH, {}, true, ComputeReleaseListResponseSchema);
 
 type ReleaseChange = { note?: string; apply?: boolean };
+export const setComputeReleaseCandidate = (digest: string, input: ReleaseChange) =>
+  request(
+    `${RELEASE_PATH}/${encodeURIComponent(digest)}/candidate`,
+    releasePost(input),
+    true,
+    ComputeReleaseCandidateResponseSchema,
+  );
+
+export const runComputeReleaseCanary = (digest: string, apply?: boolean) =>
+  request(
+    `${RELEASE_PATH}/${encodeURIComponent(digest)}/canary`,
+    releasePost({ apply }),
+    true,
+    ComputeReleaseCanaryResponseSchema,
+  );
 export const promoteComputeRelease = (
   input: ReleaseChange & { cuda: string; cpu?: string; accept?: boolean },
 ) =>

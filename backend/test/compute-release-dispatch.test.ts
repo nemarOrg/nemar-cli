@@ -8,6 +8,7 @@ import {
 } from "../../shared/contract/compute-admin";
 import { resultsLauncherKey, resultsOutputKey } from "../../shared/contract/compute-launch";
 import { PROGRESS_FORMAT, type Progress } from "../../shared/contract/compute-progress";
+import { DERIVATIVE_HOST_PROXY_MOUNT } from "../../shared/contract/derivative-host";
 import { inputDigestV2 } from "../../shared/contract/derivatives";
 import {
   FIRST_PARTY_IMAGE_REPOSITORY,
@@ -16,6 +17,7 @@ import {
   parseManifestV0,
   releaseObjectKey,
 } from "../../shared/contract/pipeline-release";
+import { createDerivativesHostRoutes } from "../src/routes/derivatives-host";
 import { syncDerivatives } from "../src/services/compute-derivatives";
 import {
   dispatchEligible,
@@ -71,10 +73,12 @@ import { sizedServingIndex } from "./helpers/serving-index-fixture";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const D2 = `sha256:${"a".repeat(64)}`;
 const D3 = `sha256:${"b".repeat(64)}`;
+const D1 = `sha256:${"c".repeat(64)}`;
 const FLOOR = "nemar-floor";
 const floor = fixtureRecipe(FLOOR);
 if (!floor) throw new Error("missing compiled floor recipe");
 const DERIVATIVES_BUCKET = "release-dispatch-derivatives";
+const PUBLIC_BUCKET = "release-dispatch-public";
 const handle = makeComputeApp();
 const cron = (settings: Bindings) =>
   runComputePipelineDispatchCron({
@@ -695,7 +699,7 @@ test("the progress callback asks for a retry when the bound release is unavailab
   expect((await respond()).status).toBe(200);
 });
 
-async function derivatives() {
+async function derivatives(publicListing = false) {
   const keeper = await MiniflareKeeper.start({
     file: import.meta.path,
     start: () =>
@@ -705,13 +709,17 @@ async function derivatives() {
             modules: true,
             script: "export default { fetch() { return new Response('ok') } }",
             compatibilityDate: "2024-12-01",
-            r2Buckets: [DERIVATIVES_BUCKET],
+            r2Buckets: publicListing ? [DERIVATIVES_BUCKET, PUBLIC_BUCKET] : [DERIVATIVES_BUCKET],
           }),
-        async (mf) => ({ bucket: await mf.getR2Bucket(DERIVATIVES_BUCKET) }),
+        async (mf) => ({
+          bucket: await mf.getR2Bucket(DERIVATIVES_BUCKET),
+          publicBucket: publicListing ? await mf.getR2Bucket(PUBLIC_BUCKET) : null,
+        }),
       ),
     probe: ({ bucket }) => bucket.list({ limit: 1 }),
   });
   const bucket = keeper.current.bucket as unknown as R2Bucket;
+  const publicBucket = keeper.current.publicBucket as unknown as R2Bucket | null;
   const original = seams.NEMAR_COMPUTE_S3_URL;
   const standin: ComputeS3Standin = startComputeS3Standin({
     accessKeyId: fx.harness.standin.accessKeyId,
@@ -720,7 +728,9 @@ async function derivatives() {
       [HARNESS_BUCKETS.records]: fx.harness.records,
       [HARNESS_BUCKETS.results]: fx.harness.results,
       [DERIVATIVES_BUCKET]: bucket,
+      ...(publicBucket ? { [PUBLIC_BUCKET]: publicBucket } : {}),
     },
+    versioned: publicBucket ? [PUBLIC_BUCKET] : [],
   });
   seams.NEMAR_COMPUTE_S3_URL = standin.url;
   return {
@@ -728,6 +738,14 @@ async function derivatives() {
       ...env,
       COMPUTE_DERIVATIVES: bucket,
       COMPUTE_DERIVATIVES_BUCKET_NAME: DERIVATIVES_BUCKET,
+      ...(publicBucket && {
+        S3_BUCKET: PUBLIC_BUCKET,
+        S3_ENDPOINT_URL: `${standin.url}/${PUBLIC_BUCKET}`,
+        AWS_REGION: "auto",
+        AWS_ACCESS_KEY_ID: standin.accessKeyId,
+        AWS_SECRET_ACCESS_KEY: standin.secretAccessKey,
+        DERIVATIVES_HOSTNAME: "derivatives.test",
+      }),
     },
     async dispose() {
       seams.NEMAR_COMPUTE_S3_URL = original;
@@ -976,6 +994,192 @@ async function snapshot() {
     ),
   );
 }
+
+async function configureCanary(datasets: string[]) {
+  const { policy } = await getPolicy(env.DB);
+  const saved = await putPolicy(env.DB, ids.owner, {
+    ...policy,
+    pipelines: { ...policy.pipelines, canary: { datasets, recipes: [FLOOR], input: "zarr" } },
+  });
+  expect(saved.ok).toBe(true);
+}
+
+async function bindCandidate() {
+  const bound = await post(`releases/${D2}/candidate`, { apply: true }, env, "owner");
+  expect(bound.status).toBe(200);
+}
+
+const applyCanary = () => post(`releases/${D2}/canary`, { apply: true });
+const showCanary = async () => (await get(`releases/${D2}`)).body.canary;
+
+test("canary dispatch uses only its bound candidate, and other digests do not pass its verdict", async () => {
+  const datasets = [await dataset(), await dataset()];
+  const baseline = await print("v0.1.12-cuda");
+  const current = await admit(D1, baseline);
+  // This earlier floor output format can be placed in the public store under the grandfathered rule.
+  const candidate = await admit(
+    D2,
+    baseline
+      .replace('"nemar-floor": "1.0.0-b6"', '"nemar-floor": "1.0.0-b5"')
+      .replace('"qc", "signal"', '"qc"'),
+  );
+  await pointer("promote", D1);
+  await configureCanary(datasets);
+  for (const id of datasets) {
+    const plain = await run(id);
+    expect(await job(plain.jobId)).toMatchObject({ image_digest: D1 });
+    expect(await stamp(plain.stampId)).toMatchObject({ recipe_version: offered(current).version });
+    await finish(plain.jobId, id, offered(current));
+  }
+  expect(await syncPipelineStamps(env)).toMatchObject({ succeeded: 2 });
+  const before = await snapshot();
+  expect(await applyCanary()).toMatchObject({
+    status: 409,
+    body: { code: "release_not_candidate" },
+  });
+  expect(await snapshot()).toEqual(before);
+  await bindCandidate();
+  expect(await showCanary()).toMatchObject({
+    verdict: "pending",
+    pairs: [
+      { dataset_id: datasets[0], stamp_id: null },
+      { dataset_id: datasets[1], stamp_id: null },
+    ],
+  });
+  const launched = await applyCanary();
+  expect(launched.status).toBe(200);
+  expect(launched.body.pairs).toEqual(
+    datasets.map((dataset_id) => ({
+      dataset_id,
+      recipe: FLOOR,
+      result: "waiting_for_runner",
+      job_id: expect.any(String),
+    })),
+  );
+  for (const { dataset_id, job_id } of launched.body.pairs) {
+    expect(await job(job_id)).toMatchObject({ image_digest: D2 });
+    expect(
+      await row(
+        "SELECT recipe_version, engine, state FROM compute_pipeline_stamps WHERE job_id = ?1",
+        job_id,
+      ),
+    ).toMatchObject({
+      recipe_version: offered(candidate).version,
+      engine: offered(candidate).engine,
+      state: "dispatched",
+    });
+  }
+  expect(await showCanary()).toMatchObject({ verdict: "pending" });
+  for (const { dataset_id, job_id } of launched.body.pairs) {
+    await finish(job_id, dataset_id, offered(candidate));
+  }
+  expect(await syncPipelineStamps(env)).toMatchObject({ succeeded: 2 });
+  expect(await showCanary()).toMatchObject({ verdict: "passed" });
+  const store = await derivatives(true);
+  try {
+    expect(await syncDerivatives(store.env)).toMatchObject({ stored: 4 });
+    for (const { dataset_id, job_id } of launched.body.pairs) {
+      const stored = await row<{ key: string; retention: string; state: string }>(
+        "SELECT key, retention, state FROM compute_derivatives WHERE job_id = ?1",
+        job_id,
+      );
+      expect(stored).toMatchObject({ retention: "canary", state: "stored" });
+      if (!stored) throw new Error("missing canary derivative");
+      await sql(
+        "UPDATE datasets SET license = 'CC-BY-4.0', license_tier = 'attribution' WHERE dataset_id = ?1",
+        dataset_id,
+      );
+      const moved = await post(`derivatives/${stored.key}/relocate`, {}, store.env);
+      expect(moved.status).toBe(200);
+      const host = createDerivativesHostRoutes({ cache: () => null });
+      const listing = await host.request(
+        `http://api.test${DERIVATIVE_HOST_PROXY_MOUNT}/${dataset_id}/`,
+        {},
+        store.env,
+      );
+      expect(listing.status).toBe(200);
+      expect(await listing.json()).toMatchObject({
+        dataset_id,
+        folders: [{ key: stored.key, retention: "canary", reviewed: false }],
+      });
+    }
+  } finally {
+    await store.dispose();
+  }
+});
+
+test("a mismatching candidate rerun holds its digest and leaves the promoted tuple free", async () => {
+  const first = await dataset();
+  const second = await dataset();
+  const candidate = await admit(D2);
+  await admit(D1); // Same tuple, different images. The hold must distinguish them.
+  await pointer("promote", D1);
+  await configureCanary([first, second]);
+  await bindCandidate();
+  const baseline = await run(first);
+  await finish(baseline.jobId, first, offered(candidate));
+  await syncPipelineStamps(env);
+  const initial = await applyCanary();
+  expect(initial.status).toBe(200);
+  const [one, two] = initial.body.pairs;
+  expect(
+    await row("SELECT rerun_of FROM compute_pipeline_stamps WHERE job_id = ?1", one.job_id),
+  ).toEqual({ rerun_of: baseline.stampId });
+  await finish(one.job_id, first, { ...offered(candidate), engine: floor.engine });
+  await finish(two.job_id, second, offered(candidate));
+  await syncPipelineStamps(env);
+  expect(await holds()).toEqual([{ job_id: one.job_id }]);
+  expect(await showCanary()).toMatchObject({ verdict: "failed" });
+  expect((await applyCanary()).body.pairs).toEqual([
+    { dataset_id: first, recipe: FLOOR, result: "registry_drift" },
+    { dataset_id: second, recipe: FLOOR, result: "registry_drift" },
+  ]);
+  const plain = await run(await dataset());
+  expect(await job(plain.jobId)).toMatchObject({ image_digest: D1 });
+});
+
+test("named releases are refused from the cron and eligible queue without writes", async () => {
+  const id = await dataset();
+  const before = await snapshot();
+  expect(
+    await dispatchPipelineJob(env, {
+      datasetId: id,
+      recipe: FLOOR,
+      releaseDigest: D2,
+      actor: { kind: "cron" },
+    }),
+  ).toMatchObject({ ok: false, code: "invalid_spec", field: "release" });
+  expect(
+    await dispatchEligible(env, {
+      recipe: FLOOR,
+      limit: 1,
+      releaseDigest: D2,
+      actor: { kind: "admin", userId: ids.admin },
+    }),
+  ).toMatchObject({ dispatched: 0, results: [{ code: "invalid_spec", field: "release" }] });
+  expect(await pipelineDryRun(env, { recipe: FLOOR, releaseDigest: D2 })).toMatchObject({
+    ok: false,
+    code: "invalid_spec",
+    field: "release",
+  });
+  expect(await snapshot()).toEqual(before);
+});
+
+test("dispatch refuses a revoked configured image before making a stamp", async () => {
+  const id = await dataset();
+  const { policy } = await getPolicy(env.DB);
+  expect(
+    (
+      await putPolicy(env.DB, ids.owner, {
+        ...policy,
+        pipelines: { ...policy.pipelines, revoked: [CUDA_DIGEST] },
+      })
+    ).ok,
+  ).toBe(true);
+  const before = await snapshot();
+  expect(await dispatch(id)).toMatchObject({ ok: false, code: "release_revoked" });
+  expect(await snapshot()).toEqual(before);
+});
 
 test("a tampered release refuses direct, named and eligible dispatch without writes", async () => {
   const release = await admit(D2);

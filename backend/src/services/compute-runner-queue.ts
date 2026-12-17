@@ -215,6 +215,7 @@ const claimable = (
       AND ${a}.state = 'created' AND ${a}.runner_claimed_at IS NULL
       AND ${a}.records_written_at IS NOT NULL AND ${a}.cancel_requested_at IS NULL
       AND ${a}.claim_attempts < ?5
+      AND (${a}.image_digest IS NULL OR ${a}.image_digest NOT IN (SELECT value FROM json_each(?${disk ? 12 : 10})))
       AND ${a}.pool = ?6
       AND ${held("l.cores_per_node")} + ${a}.cores_per_node <= ?7
       AND ${held("COALESCE(l.memory_mb, 0)")} + COALESCE(${a}.memory_mb, 0) <= ?8
@@ -260,7 +261,7 @@ export const CLAIM_RUNNER_JOB_SQL_NONPROD = claimSql(PIPELINE_ELIGIBLE_SQL_NONPR
 
 /**
  * The claim of a runner that states its disk: {@link CLAIM_RUNNER_JOB_SQL} with the free-disk term, `?10` the stated
- * bytes and `?11` the policy's `maxJobBytes` (card SIG1c).
+ * bytes, `?11` the policy's `maxJobBytes`, and `?12` the revoked digests (in `?10` without disk).
  */
 export const CLAIM_RUNNER_JOB_DISK_SQL = claimSql(PIPELINE_ELIGIBLE_SQL, true);
 
@@ -419,19 +420,16 @@ export async function claimRunnerJobs(
     console.error("[compute-runner-queue] launch_unconfigured");
     return { jobs };
   }
-  // The runner's disk for products, and the policy's bound a job adds its signal bytes to: read once a claim.
-  let disk: { bytes: number; policyMaxJobBytes: number } | null = null;
-  if (freeDiskBytes !== undefined) {
-    try {
-      const { policy } = await getPolicy(db);
-      disk = { bytes: freeDiskBytes, policyMaxJobBytes: policy.resultLimits.maxJobBytes };
-    } catch (err) {
-      console.error(`[compute-runner-queue] claim_policy_unreadable class=${errorClassName(err)}`);
-      return { jobs };
-    }
+  let policy: Awaited<ReturnType<typeof getPolicy>>["policy"];
+  try {
+    ({ policy } = await getPolicy(db));
+  } catch (err) {
+    console.error(`[compute-runner-queue] claim_policy_unreadable class=${errorClassName(err)}`);
+    return { jobs };
   }
+  const revoked = JSON.stringify(policy.pipelines.revoked ?? []);
   // The environment's own text: the production predicate unless ENVIRONMENT is recognized as not production.
-  const claimStatement = claimRunnerJobSql(env, disk !== null);
+  const claimStatement = claimRunnerJobSql(env, freeDiskBytes !== undefined);
   for (let i = 0; i < freeSlots; i++) {
     const leaseId = randomHex(16);
     let won: Awaited<ReturnType<D1PreparedStatement["run"]>>;
@@ -448,7 +446,8 @@ export async function claimRunnerJobs(
           runner.cores,
           runner.memory_mb,
           runner.gpus,
-          ...(disk === null ? [] : [disk.bytes, disk.policyMaxJobBytes]),
+          ...(freeDiskBytes === undefined ? [] : [freeDiskBytes, policy.resultLimits.maxJobBytes]),
+          revoked,
         )
         .run();
     } catch (err) {
@@ -488,17 +487,17 @@ export async function claimRunnerJobs(
       // A launch that stages bytes on the runner's disk, for a claim that states its disk: the statement admitted it
       // on its bound alone and counts no staged bytes for the jobs held, so the job is given back uncounted and
       // nothing more is handed in this answer (card NP4, fail closed).
-      if (disk !== null && built.launch.stagedBytes > 0) {
+      if (freeDiskBytes !== undefined && built.launch.stagedBytes > 0) {
         await db.prepare(RELEASE_CLAIM_SQL).bind(job.id, leaseId).run();
         console.error("[compute-runner-queue] claim_disk_staged_uncounted");
         break;
       }
       // Read before the launch's digest is written, so a read that throws leaves no launch recorded.
       const diskBytes =
-        disk === null
+        freeDiskBytes === undefined
           ? null
           : jobDiskBytes(
-              disk.policyMaxJobBytes,
+              policy.resultLimits.maxJobBytes,
               await jobSignalBytes(db, job),
               built.launch.stagedBytes,
             );

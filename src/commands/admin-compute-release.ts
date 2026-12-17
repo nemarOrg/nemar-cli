@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
+import { ComputeCanaryVerdictSchema } from "../../shared/contract/compute-admin.js";
 import { sifFileNameForDigest } from "../../shared/contract/compute-launch.js";
 import {
   FIRST_PARTY_SIF_REPOSITORY,
@@ -12,6 +13,8 @@ import {
   changeComputeRelease,
   listComputeReleases,
   promoteComputeRelease,
+  runComputeReleaseCanary,
+  setComputeReleaseCandidate,
   showComputeRelease,
 } from "../lib/api/compute.js";
 import { ApiError } from "../lib/api/errors.js";
@@ -72,7 +75,19 @@ function printRefusalDetails(err: unknown): void {
   const body = err.rawBody as Record<string, unknown> | undefined;
   if (body?.code === "invalid_manifest" && typeof body.field === "string")
     console.error(`Field: ${plain(body.field)}`);
-  if (body?.code === "release_incompatible" || body?.code === "owner_changes_need_accept") {
+  if (body?.code === "revoked_jobs_waiting" && typeof body.count === "number")
+    console.error(`Waiting jobs of revoked images: ${body.count}.`);
+  if (typeof body?.waiting_revoked_jobs === "number" && body.waiting_revoked_jobs > 0)
+    console.error(`Waiting jobs of this revoked image: ${body.waiting_revoked_jobs}.`);
+  if (body?.code === "canary_not_passed") {
+    const canary = ComputeCanaryVerdictSchema.safeParse(body.canary);
+    if (canary.success) printVerdict(canary.data, console.error);
+  }
+  if (
+    body?.code === "release_incompatible" ||
+    body?.code === "owner_changes_need_accept" ||
+    body?.code === "canary_not_passed"
+  ) {
     if (Array.isArray(body.changes)) {
       for (const change of body.changes) {
         if (
@@ -86,6 +101,19 @@ function printRefusalDetails(err: unknown): void {
       for (const word of body.refusals) if (typeof word === "string") console.error(plain(word));
     }
   }
+}
+
+function printVerdict(
+  canary: NonNullable<Awaited<ReturnType<typeof showComputeRelease>>["canary"]>,
+  out = console.log,
+): void {
+  out(terminal(`Canary: ${canary.verdict}`));
+  for (const { dataset_id, recipe, state, refusal_code } of canary.pairs)
+    out(
+      terminal(
+        `${dataset_id} ${recipe} ${state ?? "no stamp"}${refusal_code ? ` (${refusal_code})` : ""}`,
+      ),
+    );
 }
 
 async function releaseAction<T extends object>(
@@ -179,6 +207,11 @@ verb("show", "Verify and show one release", "Admin or owner. Writes nothing.")
         console.log(`Verification: ${plain(result.verification)}`);
         if (result.object) printObject(result.object, result.verification === "verified");
         if (result.diff) printDiff(result.diff);
+        if (result.canary) printVerdict(result.canary);
+        if (result.waiting_revoked_jobs)
+          console.log(
+            `Waiting jobs of this revoked image: ${result.waiting_revoked_jobs}. Cancel them with nemar admin compute jobs cancel.`,
+          );
       },
     ),
   );
@@ -194,7 +227,9 @@ verb("list", "List admitted releases and policy history", "Admin or owner. Write
       );
       for (const entry of result.releases)
         console.log(
-          terminal(`${entry.digest} ${entry.release} ${entry.flavor} ${entry.admitted_at}`),
+          terminal(
+            `${entry.digest} ${entry.release} ${entry.flavor} ${entry.admitted_at}${entry.verdict ? ` ${entry.verdict}` : ""}`,
+          ),
         );
       if (result.truncated) console.log("The release listing is truncated.");
       for (const row of result.history) {
@@ -208,6 +243,40 @@ verb("list", "List admitted releases and policy history", "Admin or owner. Write
     }),
 );
 
+verb("candidate", "Bind the candidate image for canary dispatch", "Owner only.", true)
+  .argument("<digest>", "Candidate CUDA image digest")
+  .action((digest: string, options: Options) =>
+    releaseAction(
+      options,
+      () => setComputeReleaseCandidate(digest, { apply: options.apply }),
+      (result) => {
+        console.log(terminal(`Canary candidate ${result.candidate.digest}`));
+        if (result.version !== undefined)
+          console.log(`Compute policy version ${result.version} set.`);
+      },
+    ),
+  );
+
+verb(
+  "canary",
+  "Dispatch the policy's canary datasets",
+  "Admin or owner. Uses the candidate on registered runners.",
+  true,
+)
+  .argument("<digest>", "Candidate CUDA image digest")
+  .action((digest: string, options: Options) =>
+    releaseAction(
+      options,
+      () => runComputeReleaseCanary(digest, options.apply),
+      (result) => {
+        console.log(terminal(`Image file: ${result.image_file ?? "unknown"}`));
+        console.log(RUNNER_PLACEMENT);
+        for (const pair of result.pairs)
+          console.log(terminal(`${pair.dataset_id} ${pair.recipe} ${pair.result}`));
+      },
+    ),
+  );
+
 verb(
   "promote",
   "Set the current release",
@@ -216,7 +285,7 @@ verb(
 )
   .argument("<cuda-digest>", "CUDA image digest")
   .option("--cpu <digest>", "CPU image digest to record")
-  .option("--accept", "Accept the owner-class changes listed by the dry run")
+  .option("--accept", "Accept the owner-class changes and an unpassed or unconfigured canary")
   .option("--note <text>", "Policy version note")
   .action((cuda: string, options: Options & { cpu?: string; accept?: boolean }) =>
     releaseAction(
@@ -232,6 +301,7 @@ verb(
       (result) => {
         printChange(result);
         printDiff(result.diff);
+        if (result.canary) printVerdict(result.canary);
         if (result.dry_run) for (const object of result.objects) printObject(object, true);
       },
     ),
@@ -243,7 +313,7 @@ for (const action of ["rollback", "clear"] as const) {
     action,
     clear ? "Clear the release pointer" : "Restore the previous release pointer",
     clear
-      ? "Owner only. Writes a policy version without a release pointer. Save the dry run's policy before a Worker rollback."
+      ? "Owner only. Clears the release pointer, canary and revoked digests. Save the dry run's policy before a Worker rollback."
       : "Owner only. Writes a policy version restoring the most recent different pointer.",
     true,
   )
