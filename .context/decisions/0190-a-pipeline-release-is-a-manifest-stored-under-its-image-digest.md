@@ -143,6 +143,9 @@ The unreadable row stays in the append-only history.
 The owner decided on 2026-12-15 (Q3) that each promotion sets the scope of eligible-queue recomputation.
 `none` pauses the queue, `new` (the default, including for an older pointer without a scope) queues only datasets whose newest version has neither succeeded nor reported `nothing_to_process` for the same recipe and input under any tuple, and `all` retains the usual candidate rules for the promoted tuple.
 Under `new`, a success or `nothing_to_process` from a job whose image digest is in the current policy's revoked list does not count as a run to an end.
+This can requeue the dataset when the promoted release changes the recipe tuple (recipe version or engine).
+No scope requeues it after a same-tuple rebuild of a revoked image because the shared tuple filter still excludes the dataset.
+Bump the recipe version or run the dataset by name.
 The scope is part of the release pointer in the audited policy version, so rollback restores it and clear returns the queue to the compiled fallback.
 The owner can re-promote the same release with a different scope.
 Rollback after a scope-only re-promotion restores the earlier scope of that same release.

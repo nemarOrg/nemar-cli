@@ -373,7 +373,7 @@ verb(
   .option("--note <text>", "Policy version note")
   .option(
     "--recompute <scope>",
-    "Which datasets this promotion makes eligible for the queue: none, new (default: datasets whose newest version never succeeded or reported nothing_to_process, ignoring runs under revoked images), or all (the usual rules for the promoted tuple). The dry run shows counts. --apply records the scope in the policy.",
+    "Which datasets this promotion makes eligible for the queue: none, new (default: datasets whose newest version never succeeded or reported nothing_to_process, ignoring runs under revoked images), or all (the usual rules for the promoted tuple). Requeueing those runs requires a change to the promoted recipe tuple (recipe version or engine). No scope requeues them after a same-tuple rebuild of a revoked image because the shared tuple filter still excludes them. Bump the recipe version or run the dataset by name. The dry run shows counts. --apply records the scope in the policy.",
     DEFAULT_PIPELINE_RECOMPUTE,
   )
   .action(

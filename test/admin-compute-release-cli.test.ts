@@ -188,7 +188,9 @@ test("release promote prints distinct new and all counts for the Tapis queue and
   ]);
   const help = await run(["release", "promote", "--help"]);
   expect(help.exitCode, help.stderr).toBe(0);
-  expect(help.stdout.replace(/\s+/g, " ")).toContain("ignoring runs under revoked images");
+  expect(help.stdout.replace(/\s+/g, " ")).toContain(
+    "ignoring runs under revoked images), or all (the usual rules for the promoted tuple). Requeueing those runs requires a change to the promoted recipe tuple (recipe version or engine). No scope requeues them after a same-tuple rebuild of a revoked image because the shared tuple filter still excludes them. Bump the recipe version or run the dataset by name.",
+  );
   for (const scope of ["none", "all"]) {
     const applied = await run([
       "release",
