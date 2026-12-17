@@ -711,6 +711,18 @@ describe("the gated index", () => {
     },
   );
 
+  test("a malformed stored release omits folder provenance and the Made by row", async () => {
+    seedDataset(DS);
+    const { folder } = await derivative(DS, { release: { ...RELEASE, manifest_sha256: "short" } });
+    const path = `/${DS}/${folder}/`;
+    const json = await ask(path);
+    expect(json.status).toBe(200);
+    expect((await json.json()).folder.generated_by).toBeNull();
+    const html = await ask(path, { headers: { Accept: "text/html" } });
+    expect(html.status).toBe(200);
+    expect(await html.text()).not.toContain("Made by");
+  });
+
   test("HTML when Accept prefers it: no script, every name escaped, the canary labeled, the CSP sent", async () => {
     seedDataset(DS);
     const odd = "sub-01/<img src=x onerror=alert(1)>&\"'.tsv";

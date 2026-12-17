@@ -275,8 +275,16 @@ async function readJson<T>(store: string, path: string, notFound: string): Promi
   }
 }
 
-function isFolder(value: unknown): value is DerivativeHostFolder {
-  const f = value as Partial<DerivativeHostFolder> | null;
+type ReadableFolder = Omit<DerivativeHostFolder, "generated_by"> & { generated_by?: unknown };
+type ReadableDatasetAnswer = Omit<DerivativeHostDatasetAnswer, "folders"> & {
+  folders: ReadableFolder[];
+};
+type ReadableFolderAnswer = Omit<DerivativeHostFolderAnswer, "folder"> & {
+  folder: ReadableFolder;
+};
+
+function isFolder(value: unknown): value is ReadableFolder {
+  const f = value as Partial<ReadableFolder> | null;
   return (
     typeof f === "object" &&
     f !== null &&
@@ -289,8 +297,7 @@ function isFolder(value: unknown): value is DerivativeHostFolder {
     typeof f.reviewed === "boolean" &&
     typeof f.stored_at === "string" &&
     typeof f.object_count === "number" &&
-    typeof f.bytes === "number" &&
-    (f.generated_by == null || readDerivativeHostProvenance(f.generated_by) !== null)
+    typeof f.bytes === "number"
   );
 }
 
@@ -333,8 +340,8 @@ async function readRoot(store: string): Promise<DerivativeHostDatasetsAnswer> {
   return answer;
 }
 
-async function readDataset(store: string, dataset: string): Promise<DerivativeHostDatasetAnswer> {
-  const answer = await readJson<DerivativeHostDatasetAnswer>(
+async function readDataset(store: string, dataset: string): Promise<ReadableDatasetAnswer> {
+  const answer = await readJson<ReadableDatasetAnswer>(
     store,
     derivativeHostDatasetPath(dataset),
     `${dataset} has no public derivatives at ${store}.`,
@@ -353,8 +360,8 @@ async function readFolder(
   store: string,
   dataset: string,
   folder: string,
-): Promise<DerivativeHostFolderAnswer> {
-  const answer = await readJson<DerivativeHostFolderAnswer>(
+): Promise<ReadableFolderAnswer> {
+  const answer = await readJson<ReadableFolderAnswer>(
     store,
     derivativeHostFolderPath(dataset, folder),
     `${dataset} has no public derivative ${folder} at ${store}.`,
@@ -382,7 +389,7 @@ export function classLabel(folder: Pick<DerivativeHostFolder, "retention" | "rev
 
 const day = (iso: string): string => plain(iso).slice(0, 10);
 
-function printFolder(f: DerivativeHostFolder): void {
+function printFolder(f: ReadableFolder): void {
   const row = (label: string, value: string) => console.log(`    ${label.padEnd(9)} ${value}`);
   console.log(`  ${chalk.bold(plain(f.folder))}`);
   row("recipe", `${plain(f.recipe)} ${plain(f.recipe_version)}`);
@@ -458,9 +465,10 @@ async function filesAction(
     console.log(
       `${dataset}/${folder}: ${answer.files.length} files, ${formatBytesCli(total)} (${classLabel(answer.folder)})`,
     );
-    if (answer.folder.generated_by) {
+    const generated = readDerivativeHostProvenance(answer.folder.generated_by);
+    if (generated !== null) {
       console.log(
-        `  Made by ${derivativeMadeBy(answer.folder.generated_by, (value) => plain(stripVTControlCharacters(value)))}`,
+        `  Made by ${derivativeMadeBy(generated, (value) => plain(stripVTControlCharacters(value)))}`,
       );
     }
     const width = Math.max(0, ...answer.files.map((f) => formatBytesCli(f.size).length));

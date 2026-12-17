@@ -72,6 +72,7 @@ const GENERATED = {
   engine: "\u001b[31meegprep@0.6.0\u202e",
   image_digest: `sha256:${"07024ff88265".padEnd(64, "a")}`,
 };
+const MALFORMED_GENERATED = { ...GENERATED, release: { ...RELEASE, manifest_sha256: "short" } };
 /** A `store` the stand-in puts in every listing, which must never replace the CLI's own. */
 const FORGED_STORE = "https://forged.example";
 const TRAVERSAL: Record<string, string> = {
@@ -214,7 +215,10 @@ beforeAll(() => {
           format: DERIVATIVE_HOST_DATASET_FORMAT,
           store: FORGED_STORE,
           dataset_id: DATASET,
-          folders: [folderRow(GOOD, "catalog"), folderRow(CANARY, "canary")],
+          folders: [
+            folderRow(GOOD, "catalog"),
+            { ...folderRow(CANARY, "canary"), generated_by: MALFORMED_GENERATED },
+          ],
         });
       }
       // The public object, where a file read is redirected: /s3/<folder>/<path>.
@@ -236,7 +240,10 @@ beforeAll(() => {
           format: DERIVATIVE_HOST_FOLDER_FORMAT,
           store: FORGED_STORE,
           dataset_id: DATASET,
-          folder: folderRow(folder, folder === CANARY ? "canary" : "catalog"),
+          folder:
+            folder === EMPTY_ENCODING
+              ? { ...folderRow(folder, "catalog"), generated_by: MALFORMED_GENERATED }
+              : folderRow(folder, folder === CANARY ? "canary" : "catalog"),
           description: derivativeHostFilePath(DATASET, folder, "derivative.json"),
           files: Object.keys(files).map((p) => ({
             path: p,
@@ -387,6 +394,21 @@ describe("nemar derivatives files", () => {
     const older = await nemar(["derivatives", "files", DATASET, BAD]);
     expect(older.exitCode).toBe(0);
     expect(older.stdout).not.toContain("Made by");
+  });
+
+  test("malformed generated_by leaves files and the dataset listing readable", async () => {
+    const files = await nemar(["derivatives", "files", DATASET, EMPTY_ENCODING]);
+    expect(files.exitCode).toBe(0);
+    expect(files.stdout).toContain("data.tsv");
+    expect(files.stdout).not.toContain("Made by");
+
+    const list = await nemar(["derivatives", "list", DATASET]);
+    expect(list.exitCode).toBe(0);
+    expect(list.stdout).toContain(CANARY);
+
+    const json = await nemar(["derivatives", "files", DATASET, EMPTY_ENCODING, "--json"]);
+    expect(json.exitCode).toBe(0);
+    expect(JSON.parse(json.stdout).folder.generated_by).toEqual(MALFORMED_GENERATED);
   });
   test("prints every file with its size and SHA-256", async () => {
     const run = await nemar(["derivatives", "files", DATASET, GOOD]);

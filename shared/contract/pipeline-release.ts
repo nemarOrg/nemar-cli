@@ -20,6 +20,7 @@ import {
 export const PIPELINE_RELEASE_FORMAT = "nemar.pipeline-release.v1";
 export const MANIFEST_V0 = "nemar.recipe-version.v0";
 export const MANIFEST_V1 = "nemar.pipeline-manifest.v1";
+export const PIPELINE_MANIFEST_PROVIDER_RE = /^[a-z0-9]{1,32}$/;
 export const PIPELINE_MANIFEST_PREDICATE_TYPE =
   "https://nemar.org/attestations/pipeline-manifest/v1";
 export const FIRST_PARTY_IMAGE_REPOSITORY = "ghcr.io/nemarorg/nemar-python";
@@ -108,7 +109,7 @@ const pipelineV1 = strict({
 
 const manifestV1 = strict({
   format: z.literal(MANIFEST_V1),
-  provider: matching(/^[a-z0-9]{1,32}$/),
+  provider: matching(PIPELINE_MANIFEST_PROVIDER_RE),
   release: versionLabel,
   source: strict({
     repository: matching(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/),

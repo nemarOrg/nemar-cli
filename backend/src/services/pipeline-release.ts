@@ -109,9 +109,14 @@ export async function readReleaseObject(
   verified.delete(digest);
   const body = await releaseBucket(env).get(releaseObjectKey(digest));
   if (body === null) return null;
-  const parsed = PipelineReleaseObjectSchema.safeParse(
-    await body.json<unknown>().catch(() => null),
-  );
+  const text = await body.text();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+  }
+  const parsed = PipelineReleaseObjectSchema.safeParse(raw);
   if (!parsed.success) return { ok: false, word: "release_unreadable", object: null };
   const object = parsed.data;
   if (

@@ -277,6 +277,10 @@ export const PUBLIC_GENERATED_BY = Object.freeze([
 
 export const PUBLIC_GENERATED_BY_OPTIONAL = Object.freeze(["release"] as const);
 
+// Keep this vendored module import-free. The contract test checks both source patterns.
+export const DERIVATIVE_RELEASE_PROVIDER_RE = /^[a-z0-9]{1,32}$/;
+export const DERIVATIVE_RELEASE_LABEL_RE = /^[0-9A-Za-z._+-]{1,64}$/;
+
 export interface DerivativeRelease {
   provider: string;
   release: string;
@@ -305,9 +309,9 @@ export function readDerivativeRelease(value: unknown): DerivativeRelease | null 
   const { provider, release, manifest_sha256 } = entry;
   if (
     typeof provider !== "string" ||
-    !/^[a-z0-9-]{1,32}$/.test(provider) ||
+    !DERIVATIVE_RELEASE_PROVIDER_RE.test(provider) ||
     typeof release !== "string" ||
-    !/^[0-9A-Za-z._+-]{1,64}$/.test(release) ||
+    !DERIVATIVE_RELEASE_LABEL_RE.test(release) ||
     typeof manifest_sha256 !== "string" ||
     !SHA256.test(manifest_sha256)
   ) {
