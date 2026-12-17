@@ -337,7 +337,9 @@ test.each(["tampered", "unreadable", "unknown"])(
       promote: true,
     });
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain(`release_conflict digest=${digest} status=409 code=release_exists`);
+    expect(result.stderr).toContain(
+      `release_conflict digest=${digest} status=409 code=release_exists`,
+    );
     expect(calls.some(({ path }) => path.endsWith("/promote"))).toBe(false);
     const hash = recorded.predicate.manifest_sha256;
     expect(conflicts).toBe(
