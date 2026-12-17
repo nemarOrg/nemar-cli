@@ -47,7 +47,9 @@ Until the owner promotes a release, every run uses the frozen `1.0.0-b7` values 
 
 **The admission workflow.**
 
-- `admit-pipeline-release.yml` admits each nemar-process image release on a provider dispatch, a manual dispatch or a daily poll at 06:17 UTC, and the poll has an entry in the heartbeat registry (#3258, ADR 0193).
+- `admit-pipeline-release.yml` admits nemar-process image releases: it runs daily at 06:17 UTC on the newest image tag and by hand for a named version, and the daily poll has an entry in the heartbeat registry (#3258, ADR 0193).
+  It also accepts a `repository_dispatch` of type `nemar-process-release`, which nemar-process does not send yet.
+  A tag whose GitHub release does not exist yet, or holds no digest records, is a notice and admits nothing; any other API error fails the run.
   Before any admission, cosign 3.1.4 verifies both images' signatures and keyless manifest attestations under the issuer and identity pinned in nemar-cli's shared contract, and the verifier checks the attested manifest's bytes, flavor and release.
   Production admission runs only from `main`, in the `production` environment that holds `PROD_ADMIN_API_KEY` and admits only `main`, and it never promotes there.
   Staging admits and promotes the pair (accepted, recompute `new`), so each daily poll re-promotes the newest release in staging and undoes a manual staging rollback.
@@ -70,7 +72,7 @@ Until the owner promotes a release, every run uses the frozen `1.0.0-b7` values 
 **Deploy note.**
 
 No migration and no `wrangler-sccn.toml` change: the compute switches are unchanged.
-Merge #3252 into `dev` with a merge commit, never a squash: nemar-process pins nemar-cli commit `ccecfe49` (#3229) in `tests/contract/nemar-cli-manifest-pin.json`, and a squash would leave that commit unreachable once the epic branch is deleted, failing nemar-process's required `launcher` check.
+The epic was merged into `dev` with a merge commit, not a squash, because nemar-process pins nemar-cli commit `ccecfe49` (#3229) in `tests/contract/nemar-cli-manifest-pin.json`, and that commit has to stay reachable.
 Nothing dispatches from a release until the owner promotes one: with no pointer, dispatch uses the frozen `1.0.0-b7` values and `COMPUTE_RUNTIME_IMAGE` (the v0.1.15 CUDA image since 0.10.77), which stays set.
 The first scheduled run of `admit-pipeline-release.yml` after the release reaches `main` admits the newest nemar-process release in production; the admitted object is inert until a policy version binds it.
 
@@ -82,13 +84,14 @@ Admitted release objects and policy versions are permanent.
 
 - For every release, place its SIF as `$NEMAR_SIF_ROOT/<64 hex>.sif` on every runner host and confirm that the runner doctor shows its signature before a canary or a promote (ADR 0190); runners do not pull it themselves yet (#3261).
 - The first production promotion is an identity promote of a `1.0.0-b7` image: v0.1.16 once the admission workflow admits it (its SIFs are already on every runner host), or the current v0.1.15 pin (SIFs also placed), admitted from its print with `release admit`.
-  Read `release show` and the promote dry run, confirm both name the same `1.0.0-b7` tuple, then apply `nemar admin compute release promote <cuda-digest> --recompute all --accept --apply`, so the queue keeps 0.10.77's eligibility rules.
+  Read `release show <cuda-digest>` and the promote dry run, confirm both name the same `1.0.0-b7` tuple, then apply `nemar admin compute release promote <cuda-digest> --cpu <cpu-digest> --recompute all --accept --apply`, where `<cpu-digest>` is the CPU image of the same release, so the queue keeps 0.10.77's eligibility rules.
+  Dispatch uses the CUDA image.
   Never promote the v0.1.12 image, which prints `1.0.0-b6`.
   Staging likewise, until the admission workflow promotes there from `main`.
 
 **Decisions.**
 
-This release adds ADR 0190 (a pipeline release is a manifest stored under its image digest, and the owner policy names the current one), ADR 0191 (nemar-process is the pipeline and nemar-compute is whatever runs it; they meet only at the result contract), ADR 0192 (a recipe is admitted by the release that names it; its third-party provider model is proposed) and ADR 0193 (releases are admitted by a verifying workflow, promoted by the owner and verified again by runners).
+This release adds ADR 0190 (a pipeline release is a manifest stored under its image digest, and the owner policy names the current one), ADR 0191 (#3231; nemar-process is the pipeline and nemar-compute is whatever runs it; they meet only at the result contract), ADR 0192 (a recipe is admitted by the release that names it; its third-party provider model is proposed) and ADR 0193 (releases are admitted by a verifying workflow, promoted by the owner and verified again by runners).
 ADR 0190 amends ADRs 0118 and 0122 and carries its own amendments for the manifest contract, the frozen fallback, provenance, canary and revocation, and the recompute scope; ADR 0191 refines ADRs 0118 and 0190.
 ADRs 0175 and 0178 record release provenance, and ADR 0182 records that dataset commits carry no CI skip marker.
 
@@ -96,7 +99,7 @@ ADRs 0175 and 0178 record release provenance, and ADR 0182 records that dataset 
 
 - Internal: the nemar-process drift test compares only the floor's memory sizing and the Zarr input's delta paths, since terminal exits now come from the release (#3258), and CI checks nemar-process out at `dev` for it (#3238).
 - Internal: #3248 merges 0.10.77 into the epic, keeping `test/fixtures/nemar-recipe-version.json` as the frozen v0.1.12 CPU print and adding the signed v0.1.14 print beside it.
-- Internal: the release refusal words, with their statuses and sentences, are declared once in `shared/contract/compute-admin.ts`, and the Worker's release routes, a pipeline run's release refusals and the CLI read them from there.
+- Internal: the release refusal words, with their statuses and sentences, are declared once in `shared/contract/compute-admin.ts`, and the Worker's release routes, a pipeline run's release refusals and the CLI read them from there (#3262).
 
 ### Known limits
 
