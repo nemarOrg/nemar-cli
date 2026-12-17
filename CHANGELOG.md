@@ -99,7 +99,7 @@ Who receives mail, and when, is unchanged.
 
 **Public contract.**
 
-The MCP server (`mcp.nemar.org`) refuses a request body over 256 KiB with 413 and a tool call whose arguments hold more than 4,160 array elements and object keys (#3164, fixes #2129).
+The Model Context Protocol (MCP) server (`mcp.nemar.org`) refuses a request body over 256 KiB with 413 and a tool call whose arguments hold more than 4,160 array elements and object keys (#3164, fixes #2129).
 A 2026-07-28 protocol request without the `MCP-Protocol-Version` header is refused, following the specification.
 It runs `@modelcontextprotocol/server` 2.3.1, zod 4.6.7 and hono 4.13.27.
 Readers to tell: MCP client authors.
@@ -107,17 +107,17 @@ Readers to tell: MCP client authors.
 **Deploy note.**
 
 Migration `0205_pr_check_redispatches.sql` creates the `pr_check_redispatches` table.
-Migration `0206_compute_stamp_merge_drop.sql` drops the ten `compute_stamp_merge_*` triggers and the three tables merged into the pipeline stamp in 0.10.75: `compute_pipeline_progress_runs`, `compute_quality_documents` and `compute_derivative_skips` (#3176, fixes #3038).
+Migration `0206_compute_stamp_merge_drop.sql` drops the ten `compute_stamp_merge_*` triggers and the three tables merged into the pipeline stamp in 0.10.75: `compute_pipeline_progress_runs`, `compute_quality_documents` and `compute_derivative_skips` (#3176, fixes #3038, ADR 0177); the owner's production row-parity read of 2026-12-15 found no disagreement.
 It runs at the release deploy and removes rollback compatibility for Workers at 0.10.74 and earlier; Workers at 0.10.75 already use the stamp.
 Migration `0207_publication_minimums_head.sql` adds nullable `min_requirements_head` to `publication_requests`.
 Migration `0208_import_scrub_unchecked_key_set.sql` adds nullable `scrub_unchecked_keys` and `scrub_unchecked_digest` to `import_jobs`.
 Only migration 0206 changes existing data, and the D1 time-travel bookmark taken before the release merge is the rollback point for it.
 
-The deploy repins production `COMPUTE_RUNTIME_IMAGE` to the signed nemar-process v0.1.15 CUDA image, `ghcr.io/nemarorg/nemar-python@sha256:fb0d89c9be3b6fd0e574cfe85824a8deca10f1e806b7b3eb1372af4f5604516c` (nemarOrg/nemar-process#214).
+Right after the Worker deploy, the owner repins production `COMPUTE_RUNTIME_IMAGE` to the signed nemar-process v0.1.15 CUDA image by digest only, `ghcr.io/nemarorg/nemar-python@sha256:fb0d89c9be3b6fd0e574cfe85824a8deca10f1e806b7b3eb1372af4f5604516c` (nemarOrg/nemar-process#214); `readRuntimeImage` refuses a `:tag@sha256` reference, and repinning before the deploy holds the `1.0.0-b6` tuple the same way.
 Its SIF, `sha256:aa67aed13bf6fe4807cccc1533f340c7ce62fe56940295b357b547c4f5dec0f0`, is placed on both runner hosts before the deploy.
 v0.1.15 changes no recipe output from v0.1.14 and prints the same `1.0.0-b7` tuple; it exists because the v0.1.14 CUDA image was never signed.
 Dispatch no `nemar-floor` or `nemar-ica` job between the Worker deploy and the repin: keep administrator `queue` runs, registered-runner dispatch and the production 03:00 UTC daily pipeline dispatch out of that interval.
-A job that finishes on the old image records a `tuple_mismatch` hold.
+A job that finishes on the old image records a `tuple_mismatch` hold on the claimed `1.0.0-b7` tuple; the hold does not clear by time, and every later dispatch of that recipe fails with `registry_drift` until the hold's rows are deleted.
 After the repin, verify this production query returns no rows: `SELECT id, dataset_id, version, input, job_id FROM compute_pipeline_stamps WHERE refusal_code = 'tuple_mismatch' AND recipe_version = '1.0.0-b7';`.
 
 Images older than v0.1.14 fail on the widened Zarr delta paths.
@@ -126,17 +126,18 @@ An older recipe still accepts only `.nemar/` and `.github/`, so it refuses a del
 
 Ship the Worker's `CURRENT_PLANNER_VERSION` and the CLI's `PLANNER_VERSION` together: a Worker rolled back past this release refuses an automatic re-pull create from this CLI with `auto-planner-version`, and writes nothing (#3202).
 For a Worker rollback past this release, revert the `fifShortKeys: true` line in `scripts/identifier-screen-ci-lib.ts` on `main` at once; until then the older Worker refuses identifier screen reports for publication requests, mirror imports and re-pulls (#3188, ADR 0188).
+After nemarDatasets/.github#188 has merged, a Worker rollback past this release makes the Version-bump gate get 404, so merges on published datasets stop tagging until #188 is reverted (#3191, ADR 0189).
 The summary drift check now reads `PROD_ADMIN_API_KEY` from the `production` environment (#3200).
 
 **Owner and operator steps after the release.**
 
-- Right after the production deploy is confirmed, merge nemarDatasets/.github#188, the workflow half of #3191, so both Version-bump dispatch paths ask the Worker before tagging.
+- Once the production deploy is confirmed (`/health` reports 0.10.77), merge nemarDatasets/.github#188, the workflow half of #3191, so both Version-bump dispatch paths ask the Worker before tagging; merged earlier, the gate gets 404 and merges on published datasets stop tagging.
   Then reconcile the private datasets that were tagged before first publication with `nemar admin rework delete-version-tag` per dataset, and close #3151.
 - After 0.10.77 has settled, delete `RESEND_API_KEY` on production and staging, and move the secrets manager's SMTP off Resend before closing the account.
   Deleting the key changes nothing from 0.10.77 on, but a Worker rollback past 0.10.77 after the deletion stops mail from every sender that checks the key, including sign-in codes and admin notices (ADR 0110 amended).
-- Move `nm000103`, `nm000105`, `nm000106` and `nm000107` from classic branch protection to the published ruleset with the `c2_move` function in #3171's description, one repository at a time.
+- After the deploy, move `nm000103`, `nm000105`, `nm000106` and `nm000107` from classic branch protection to the published ruleset with the `c2_move` function in #3171's description, one repository at a time, reading each dry run before typing `apply`; if a repository's revalidated check is not a success, stop: its classic protection stays.
 - Confirm a successful manual run of the summary drift check from `main` (#3200).
-- The operator re-dispatches the floor runs refused before #3208 (#3207).
+- After the repin, the operator re-dispatches the floor runs refused before #3208 (#3207).
 
 **Decisions.**
 
@@ -158,7 +159,7 @@ ADRs 0024, 0026, 0110, 0118, 0139, 0153, 0163 and 0182 carry the amendments name
 
 - `CENTRAL_CHECK_DISPATCH` stays `"0"`, so the pull-request head sweep is inert until the owner enables it.
 - ADR 0186 is proposed, not accepted.
-- zod 3.25.76 remains affected by GHSA-mrhx-c7xc-m3w5; the migration is tracked in #1316 for 0.10.79.
+- zod 3.25.76 remains affected by GitHub Security Advisory GHSA-mrhx-c7xc-m3w5; the migration is tracked in #1316 for 0.10.79.
 - A legacy `min_requirements_failed` block without a recorded commit is not re-evaluated by the sweep.
 
 ## 0.10.76 - 2026-12-16
