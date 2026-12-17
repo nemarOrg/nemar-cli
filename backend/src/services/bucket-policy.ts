@@ -39,9 +39,9 @@
  *    `.../nm00????/*` replaces them.
  *
  * A wildcard is only ever written over ids that are themselves all private,
- * and never with `*` inside the id. Reading expands all three forms back into the
- * id set, so every reader (`listPrivateDatasets`, `isDatasetPrivate`,
- * `derivePublicPrefixes`) sees a covered id as private. Every write goes
+ * and never with `*` inside the id. Reads recognize all three forms as private.
+ * Membership checks use the stored wildcard prefixes directly, while enumeration
+ * and writes expand them into ids. Every write goes
  * through `buildPublicAccessStatement`, so the first write after deploy
  * compacts the whole list. See “The public-by-default bucket policy compacts
  * its private carve-outs” for the numbers and the capacity.
@@ -178,6 +178,7 @@ function toArray(value: string | string[] | undefined): string[] {
  * still carved out, but only ever as an explicit entry.
  */
 const COMPACTABLE_ID = /^[a-z]{2}\d{6}$/;
+const DATASET_ID_LENGTH = 8;
 /** `nm00054?`: the ten ids `nm000540`..`nm000549`. */
 const DECADE_WILDCARD = /^([a-z]{2}\d{5})\?$/;
 /** `nm0005??`: the hundred ids `nm000500`..`nm000599`. */
@@ -185,12 +186,12 @@ const HUNDRED_WILDCARD = /^([a-z]{2}\d{4})\?\?$/;
 /** `nm00????`: the 10,000 ids `nm000000`..`nm009999`. */
 const TEN_THOUSAND_WILDCARD = /^([a-z]{2}\d{2})\?\?\?\?$/;
 
-const DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
-
-/** The carve-out of a public-read statement, read back into an id set. */
+/** The carve-out of a public-read statement, with wildcards still packed. */
 interface CarveOut {
-  /** Every private dataset id, with wildcard entries expanded. */
+  /** Dataset ids with explicit entries. */
   ids: Set<string>;
+  /** Prefixes of the stored dataset wildcards, without their question marks. */
+  wildcardPrefixes: Set<string>;
   /** Every dataset id whose derivative folder has an entry of its own. */
   derivativeIds: Set<string>;
   /** Whether the closed derivative entry is present (every derivative folder private). */
@@ -205,14 +206,13 @@ interface CarveOut {
 
 function readCarveOut(policy: BucketPolicy | null, bucket: string): CarveOut {
   const ids = new Set<string>();
+  const wildcardPrefixes = new Set<string>();
   const derivativeIds = new Set<string>();
   const opaque: string[] = [];
   let derivativesClosed = false;
-  if (!policy) return { ids, derivativeIds, derivativesClosed, opaque };
-  const stmt = policy.Statement.find((s) => s.Sid === PUBLIC_ACCESS_SID);
-  if (!stmt) return { ids, derivativeIds, derivativesClosed, opaque };
+  const stmt = policy?.Statement.find((s) => s.Sid === PUBLIC_ACCESS_SID);
   const closedArn = closedDerivativesArn(bucket);
-  for (const arn of toArray(stmt.NotResource)) {
+  for (const arn of toArray(stmt?.NotResource)) {
     if (arn === closedArn) {
       derivativesClosed = true;
       continue;
@@ -228,21 +228,11 @@ function readCarveOut(policy: BucketPolicy | null, bucket: string): CarveOut {
       opaque.push(arn);
       continue;
     }
-    const decade = DECADE_WILDCARD.exec(id);
-    if (decade) {
-      for (const d of DIGITS) ids.add(`${decade[1]}${d}`);
-      continue;
-    }
-    const hundred = HUNDRED_WILDCARD.exec(id);
-    if (hundred) {
-      for (const d1 of DIGITS) for (const d2 of DIGITS) ids.add(`${hundred[1]}${d1}${d2}`);
-      continue;
-    }
-    const tenThousand = TEN_THOUSAND_WILDCARD.exec(id);
-    if (tenThousand) {
-      for (let offset = 0; offset < 10_000; offset++) {
-        ids.add(`${tenThousand[1]}${String(offset).padStart(4, "0")}`);
-      }
+    const wildcardPrefix = (DECADE_WILDCARD.exec(id) ??
+      HUNDRED_WILDCARD.exec(id) ??
+      TEN_THOUSAND_WILDCARD.exec(id))?.[1];
+    if (wildcardPrefix !== undefined) {
+      wildcardPrefixes.add(wildcardPrefix);
       continue;
     }
     if (id.includes("?") || id.includes("*")) {
@@ -251,7 +241,29 @@ function readCarveOut(policy: BucketPolicy | null, bucket: string): CarveOut {
     }
     ids.add(id);
   }
-  return { ids, derivativeIds, derivativesClosed, opaque };
+  return { ids, wildcardPrefixes, derivativeIds, derivativesClosed, opaque };
+}
+
+function coversPrivateId({ ids, wildcardPrefixes }: CarveOut, datasetId: string): boolean {
+  return (
+    ids.has(datasetId) ||
+    (COMPACTABLE_ID.test(datasetId) &&
+      (wildcardPrefixes.has(datasetId.slice(0, -1)) ||
+        wildcardPrefixes.has(datasetId.slice(0, -2)) ||
+        wildcardPrefixes.has(datasetId.slice(0, -4))))
+  );
+}
+
+function expandPrivateIds({ ids, wildcardPrefixes }: CarveOut): Set<string> {
+  const expanded = new Set(ids);
+  for (const prefix of wildcardPrefixes) {
+    const width = DATASET_ID_LENGTH - prefix.length;
+    const count = 10 ** width;
+    for (let offset = 0; offset < count; offset++) {
+      expanded.add(`${prefix}${String(offset).padStart(width, "0")}`);
+    }
+  }
+  return expanded;
 }
 
 /**
@@ -383,7 +395,7 @@ export function buildPublicAccessPolicy(
  * the next transition.
  */
 export function listPrivateDatasets(policy: BucketPolicy | null, bucket: string): string[] {
-  return [...readCarveOut(policy, bucket).ids].sort();
+  return [...expandPrivateIds(readCarveOut(policy, bucket))].sort();
 }
 
 /**
@@ -438,7 +450,7 @@ export function isDatasetPrivate(
   bucket: string,
   datasetId: string,
 ): boolean {
-  return readCarveOut(policy, bucket).ids.has(datasetId);
+  return coversPrivateId(readCarveOut(policy, bucket), datasetId);
 }
 
 /**
@@ -451,8 +463,12 @@ export function isDerivativesPrivate(
   bucket: string,
   datasetId: string,
 ): boolean {
-  const { ids, derivativeIds, derivativesClosed } = readCarveOut(policy, bucket);
-  return derivativesClosed || ids.has(datasetId) || derivativeIds.has(datasetId);
+  const carveOut = readCarveOut(policy, bucket);
+  return (
+    carveOut.derivativesClosed ||
+    carveOut.derivativeIds.has(datasetId) ||
+    coversPrivateId(carveOut, datasetId)
+  );
 }
 
 /** The ids whose derivative folder has an entry of its own in the policy, sorted. */
@@ -465,13 +481,16 @@ export function areDerivativesClosed(policy: BucketPolicy | null, bucket: string
   return readCarveOut(policy, bucket).derivativesClosed;
 }
 
+function carveOutDerivativeKey({ derivativeIds, derivativesClosed }: CarveOut): string {
+  return derivativesClosed ? "closed" : [...derivativeIds].sort().join(",");
+}
+
 /**
  * The derivative state of a policy as one comparable value: `closed`, or its
  * exact entries. Two policies with equal keys keep the same folders private.
  */
 export function derivativeStateKey(policy: BucketPolicy | null, bucket: string): string {
-  const { derivativeIds, derivativesClosed } = readCarveOut(policy, bucket);
-  return derivativesClosed ? "closed" : [...derivativeIds].sort().join(",");
+  return carveOutDerivativeKey(readCarveOut(policy, bucket));
 }
 
 /**
@@ -491,10 +510,10 @@ export function derivativeStateKey(policy: BucketPolicy | null, bucket: string):
 function withPrivateSet(
   policy: BucketPolicy | null,
   bucket: string,
+  carveOut: CarveOut,
   privateIds: Iterable<string>,
   derivativeIds?: Iterable<string>,
 ): BucketPolicy {
-  const carveOut = readCarveOut(policy, bucket);
   const priv = [...privateIds];
   const assemble = (derivatives: DerivativeEntries): BucketPolicy => {
     const statement = buildPublicAccessStatement(bucket, priv, carveOut.opaque, derivatives);
@@ -522,7 +541,8 @@ export function ensurePublicAccessStatement(
   policy: BucketPolicy | null,
   bucket: string,
 ): BucketPolicy {
-  return withPrivateSet(policy, bucket, listPrivateDatasets(policy, bucket));
+  const carveOut = readCarveOut(policy, bucket);
+  return withPrivateSet(policy, bucket, carveOut, expandPrivateIds(carveOut));
 }
 
 /**
@@ -537,20 +557,33 @@ export function buildMigratedPolicy(
   privateIds: Iterable<string>,
   preserved: PolicyStatement[],
 ): BucketPolicy {
+  const carveOut = readCarveOut(current, bucket);
   return {
     Version: current?.Version ?? POLICY_VERSION,
     Statement: [
       buildPublicAccessStatement(
         bucket,
         privateIds,
-        readCarveOut(current, bucket).opaque,
-        readCarveOut(current, bucket).derivativesClosed
-          ? "closed"
-          : readCarveOut(current, bucket).derivativeIds,
+        carveOut.opaque,
+        carveOut.derivativesClosed ? "closed" : carveOut.derivativeIds,
       ),
       ...preserved,
     ],
   };
+}
+
+function withDatasetVisibility(
+  policy: BucketPolicy | null,
+  bucket: string,
+  carveOut: CarveOut,
+  datasetId: string,
+  makePrivate: boolean,
+  derivativeIds?: Iterable<string>,
+): BucketPolicy {
+  const ids = expandPrivateIds(carveOut);
+  if (makePrivate) ids.add(datasetId);
+  else ids.delete(datasetId);
+  return withPrivateSet(policy, bucket, carveOut, ids, derivativeIds);
 }
 
 /**
@@ -564,9 +597,14 @@ export function addPrivateDataset(
   datasetId: string,
   derivativeIds?: Iterable<string>,
 ): BucketPolicy {
-  const { ids } = readCarveOut(policy, bucket);
-  ids.add(datasetId);
-  return withPrivateSet(policy, bucket, ids, derivativeIds);
+  return withDatasetVisibility(
+    policy,
+    bucket,
+    readCarveOut(policy, bucket),
+    datasetId,
+    true,
+    derivativeIds,
+  );
 }
 
 /**
@@ -583,9 +621,14 @@ export function removePrivateDataset(
   datasetId: string,
   derivativeIds?: Iterable<string>,
 ): BucketPolicy {
-  const { ids } = readCarveOut(policy, bucket);
-  ids.delete(datasetId);
-  return withPrivateSet(policy, bucket, ids, derivativeIds);
+  return withDatasetVisibility(
+    policy,
+    bucket,
+    readCarveOut(policy, bucket),
+    datasetId,
+    false,
+    derivativeIds,
+  );
 }
 
 /**
@@ -601,7 +644,7 @@ export function withExactDerivativeCarveOuts(
   const carveOut = readCarveOut(policy, bucket);
   const statement = buildPublicAccessStatement(
     bucket,
-    carveOut.ids,
+    expandPrivateIds(carveOut),
     carveOut.opaque,
     derivativeIds,
   );
@@ -618,7 +661,8 @@ export function withDerivativeCarveOuts(
   bucket: string,
   derivativeIds: Iterable<string>,
 ): BucketPolicy {
-  return withPrivateSet(policy, bucket, readCarveOut(policy, bucket).ids, derivativeIds);
+  const carveOut = readCarveOut(policy, bucket);
+  return withPrivateSet(policy, bucket, carveOut, expandPrivateIds(carveOut), derivativeIds);
 }
 
 /** Serialized byte size of a policy document (UTF-8), for the 20KB cap check. */
@@ -634,12 +678,6 @@ export const POLICY_NEAR_CAP_TAG = "[bucket-policy:near-cap]";
 
 /** Stable log tag for a dataset creation refused because the policy is full. */
 export const POLICY_FULL_TAG = "[bucket-policy:full]";
-
-/**
- * Length of the id used to price one more carve-out: the allocator's ids are
- * two letters and six digits.
- */
-const NEW_ID_LENGTH = 8;
 
 /**
  * Whether one more private dataset fits under the cap, checked before a new
@@ -660,7 +698,7 @@ export function hasHeadroomForNewDataset(
   policy: BucketPolicy | null,
   bucket: string,
 ): { ok: boolean; bytes: number } {
-  const next = addPrivateDataset(policy, bucket, "~".repeat(NEW_ID_LENGTH));
+  const next = addPrivateDataset(policy, bucket, "~".repeat(DATASET_ID_LENGTH));
   const bytes = policyByteSize(next);
   return { ok: bytes <= MAX_BUCKET_POLICY_BYTES, bytes };
 }
@@ -699,25 +737,28 @@ export function planVisibilityTransition(
   derivativeIds?: Iterable<string>,
 ): VisibilityTransitionPlan {
   const currentBytes = policy ? policyByteSize(policy) : 0;
-  const currentlyPrivate = isDatasetPrivate(policy, bucket, datasetId);
-  const next = makePrivate
-    ? addPrivateDataset(policy, bucket, datasetId, derivativeIds)
-    : removePrivateDataset(policy, bucket, datasetId, derivativeIds);
+  const current = readCarveOut(policy, bucket);
+  const currentlyPrivate = coversPrivateId(current, datasetId);
+  const next = withDatasetVisibility(
+    policy,
+    bucket,
+    current,
+    datasetId,
+    makePrivate,
+    derivativeIds,
+  );
+  const nextCarveOut = readCarveOut(next, bucket);
   const noWriteNeeded =
     currentlyPrivate === makePrivate &&
-    derivativeStateKey(policy, bucket) === derivativeStateKey(next, bucket);
+    carveOutDerivativeKey(current) === carveOutDerivativeKey(nextCarveOut);
   const bytes = noWriteNeeded ? currentBytes : policyByteSize(next);
-  const stmt = policy?.Statement.find((s) => s.Sid === PUBLIC_ACCESS_SID);
-  const hasExplicitArn = stmt
-    ? toArray(stmt.NotResource).includes(prefixArn(bucket, datasetId))
-    : false;
   return {
     next,
     noWriteNeeded,
     bytes,
     currentBytes,
-    derivativesClosed: areDerivativesClosed(next, bucket),
-    expandedWildcard: !makePrivate && currentlyPrivate && !hasExplicitArn,
+    derivativesClosed: nextCarveOut.derivativesClosed,
+    expandedWildcard: !makePrivate && currentlyPrivate && !current.ids.has(datasetId),
   };
 }
 

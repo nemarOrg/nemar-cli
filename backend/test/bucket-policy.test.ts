@@ -16,6 +16,7 @@ import {
   isDatasetPrivate,
   isPolicyNearCap,
   listPrivateDatasets,
+  planVisibilityTransition,
   policyByteSize,
   prefixArn,
   prefixIdFromArn,
@@ -457,6 +458,32 @@ describe("compaction: reading carve-outs back", () => {
 });
 
 describe("compaction: transitions", () => {
+  test.each([
+    { datasetId: "nm000543", noWriteNeeded: false },
+    { datasetId: "nm010000", noWriteNeeded: true },
+  ])(
+    "reads the stored 10,000-id wildcard once when publishing $datasetId",
+    ({ datasetId, noWriteNeeded }) => {
+      const policy = rawPolicy(["nm00????"]);
+      const resources = notResource(policy);
+      const wildcard = resources[0];
+      let wildcardReads = 0;
+      Object.defineProperty(resources, 0, {
+        get() {
+          wildcardReads++;
+          return wildcard;
+        },
+      });
+
+      const plan = planVisibilityTransition(policy, BUCKET, datasetId, false);
+      expect(plan.noWriteNeeded).toBe(noWriteNeeded);
+      expect(plan.expandedWildcard).toBe(!noWriteNeeded);
+      // The stored entry is visited once by JSON.stringify for currentBytes and
+      // once by the parser. Membership and mutation share that parsed carve-out.
+      expect(wildcardReads).toBe(2);
+    },
+  );
+
   test("adding the tenth id of a decade compacts it", () => {
     const nine = rawPolicy(["staging", ...decade("nm00054").slice(0, 9)]);
     const next = addPrivateDataset(nine, BUCKET, "nm000549");

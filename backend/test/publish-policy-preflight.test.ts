@@ -285,24 +285,25 @@ describe("publication S3 bucket-policy size preflight (#3187)", () => {
                datetime('now', '-1 hour'), ?)`,
       ).run(TARGET_DATASET, ownerId, JSON.stringify(allExceptS3));
 
-      // Pad the policy until the publication write is just under the cap.
-      const pad: string[] = [];
+      // Find the largest padding that fits without repricing the wildcard for
+      // every added ARN. The spaced ids stay explicit, and once even the
+      // closed derivative entry no longer fits, no larger padding can fit.
+      const pad = Array.from({ length: 1_000 }, (_, i) => `on${String(i * 10).padStart(6, "0")}`);
       const derivativeIds = [TARGET_DATASET, otherPublic];
-      const build = () =>
+      const build = (padCount: number) =>
         rawPolicy(
-          [STAGING_PREFIX, wildcard, OTHER_PRIVATE, ...pad],
+          [STAGING_PREFIX, wildcard, OTHER_PRIVATE, ...pad.slice(0, padCount)],
           [derivativesArn(BUCKET, otherPublic)],
         );
-      while (
-        policyByteSize(removePrivateDataset(build(), BUCKET, TARGET_DATASET, derivativeIds)) <=
-        MAX_BUCKET_POLICY_BYTES
-      ) {
-        pad.push(`on${String(pad.length * 10).padStart(6, "0")}`);
+      let fits = 0;
+      let over = pad.length;
+      while (fits + 1 < over) {
+        const mid = Math.floor((fits + over) / 2);
+        const candidate = removePrivateDataset(build(mid), BUCKET, TARGET_DATASET, derivativeIds);
+        if (policyByteSize(candidate) <= MAX_BUCKET_POLICY_BYTES) fits = mid;
+        else over = mid;
       }
-      // Step back one pad entry so the candidate policy fits right near 20,480 bytes.
-      pad.pop();
-      const nearCapPolicy = build();
-      s3.setBucketPolicy(nearCapPolicy);
+      s3.setBucketPolicy(build(fits));
 
       // Read-only preflight: fits, zero PUTs.
       const preflight = await preflightDatasetPublicPolicy(s3Opts(), TARGET_DATASET, realD1(db));
@@ -352,7 +353,7 @@ describe("publication S3 bucket-policy size preflight (#3187)", () => {
         expect(privateIds.has(sibling)).toBe(true);
       }
       expect(privateIds.has(OTHER_PRIVATE)).toBe(true);
-      for (const id of pad) {
+      for (const id of pad.slice(0, fits)) {
         expect(privateIds.has(id)).toBe(true);
       }
 
