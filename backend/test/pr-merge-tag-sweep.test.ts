@@ -3,10 +3,13 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { Server } from "bun";
+import { guardD1Handlers } from "../src/lib/d1-guard";
 import { __resetRateLimitStateForTests } from "../src/services/github/transport";
+import { type JobHeartbeatRow, beat, heartbeatHandlers } from "../src/services/heartbeat";
 import { sweepUntaggedMerges } from "../src/services/pr-merge-tag-sweep";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { logged } from "./helpers/logs";
 import { SHA_A, SHA_B } from "./helpers/pr-queue-fixtures";
 import { seedUser } from "./helpers/publication-review";
 
@@ -38,8 +41,9 @@ let db: Database;
 let owner: number;
 let server: Server;
 let previousOrigin: string | undefined;
-let items: ReturnType<typeof searchItem>[];
+let items: { number: number; closed_at: string; repository_url: string }[];
 let searchTotal: number | undefined;
+let incompleteResults: boolean;
 let dispatchStatus: number;
 let requests: { method: string; path: string }[];
 let dispatches: unknown[];
@@ -65,6 +69,7 @@ beforeEach(async () => {
   seedDataset(DATASET);
   items = [searchItem()];
   searchTotal = undefined;
+  incompleteResults = false;
   dispatchStatus = 204;
   requests = [];
   dispatches = [];
@@ -83,13 +88,18 @@ beforeEach(async () => {
         return new Response(null, { status: dispatchStatus });
       }
       if (request.method !== "GET") return new Response(null, { status: 405 });
-      if (pathname === SEARCH) {
-        return Response.json({ total_count: searchTotal ?? items.length, items });
-      }
       const answer = responses.get(pathname);
       if (answer) return answer();
+      if (pathname === SEARCH) {
+        return Response.json({
+          total_count: searchTotal ?? items.length,
+          incomplete_results: incompleteResults,
+          items,
+        });
+      }
       if (pathname.endsWith("/contents/dataset_description.json")) {
-        if (url.searchParams.get("ref") !== "main") return new Response(null, { status: 422 });
+        // Read at the merge commit the pull request names, never at a moving branch.
+        if (url.searchParams.get("ref") !== SHA_A) return new Response(null, { status: 422 });
         if (request.headers.get("Accept") !== "application/vnd.github.raw+json")
           return new Response(null, { status: 406 });
         return Response.json({ Version: VERSION });
@@ -112,19 +122,20 @@ afterEach(() => {
   __resetRateLimitStateForTests();
 });
 
+function bindings(dispatchEnabled?: string, environment = "production"): Bindings {
+  return {
+    DB: realD1(db),
+    ENVIRONMENT: environment,
+    CENTRAL_CHECK_DISPATCH: "0",
+    GITHUB_ADMIN_PAT: "test-merge-sweep-token",
+    ...(dispatchEnabled === undefined
+      ? {}
+      : { PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED: dispatchEnabled }),
+  } as Bindings;
+}
+
 function run(dispatchEnabled?: string, environment = "production") {
-  return sweepUntaggedMerges(
-    {
-      DB: realD1(db),
-      ENVIRONMENT: environment,
-      CENTRAL_CHECK_DISPATCH: "0",
-      GITHUB_ADMIN_PAT: "test-merge-sweep-token",
-      ...(dispatchEnabled === undefined
-        ? {}
-        : { PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED: dispatchEnabled }),
-    } as Bindings,
-    NOW,
-  );
+  return sweepUntaggedMerges(bindings(dispatchEnabled, environment), NOW);
 }
 
 function audits() {
@@ -170,11 +181,13 @@ test("reports an untagged merge without dispatch when the owner switch is absent
     "org:nemarDatasets is:pr is:merged base:main merged:>=2026-12-14T12:00:00+00:00",
   );
   expect(url.searchParams.get("per_page")).toBe("100");
+  expect(url.searchParams.get("sort")).toBe("updated");
+  expect(url.searchParams.get("order")).toBe("desc");
   expect(requests.slice(1)).toEqual(
     [
-      `${repo()}/contents/dataset_description.json?ref=main`,
-      `${repo()}/git/ref/tags/v${VERSION}`,
       `${repo()}/pulls/${PR}`,
+      `${repo()}/contents/dataset_description.json?ref=${SHA_A}`,
+      `${repo()}/git/ref/tags/v${VERSION}`,
       `${repo()}/commits/main`,
     ].map((path) => ({ method: "GET", path })),
   );
@@ -305,13 +318,20 @@ test("defers an unexpected response even when GitHub returns HTTP 200", async ()
   expectNoDispatch();
 });
 
-test("never reads dev repositories, the shared fixture, or invalid dataset IDs", async () => {
-  addCandidate("nm099999");
-  addCandidate("xx099901");
-  addCandidate("nm900001");
-  expect(await run("1")).toMatchObject({ merged: 4, candidates: 1, dispatched: 1 });
-  for (const id of ["nm099999", "xx099901", "nm900001"])
-    expect(requests.some(({ path }) => path.startsWith(`${repo(id)}/`))).toBe(false);
+test("never reads dev repositories, the shared fixtures, other orgs, or invalid dataset IDs", async () => {
+  for (const id of ["nm099999", "nm099998", "xx099901", "nm900001", "nm000903", "nm000904"])
+    seedDataset(id);
+  items.push(
+    searchItem("nm099999"),
+    searchItem("nm099998"),
+    searchItem("xx099901"),
+    searchItem("nm900001"),
+    { ...searchItem(), repository_url: "https://api.github.com/repos/otherOrg/nm000903" },
+    { ...searchItem(), repository_url: "https://api.github.com/repos/nemarDatasets/../x/nm000904" },
+  );
+  expect(await run("1")).toMatchObject({ merged: 7, candidates: 1, dispatched: 1 });
+  for (const id of ["nm099999", "nm099998", "xx099901", "nm900001", "nm000903", "nm000904"])
+    expect(requests.some(({ path }) => path.includes(`/${id}`))).toBe(false);
   expect(dispatches).toHaveLength(1);
 });
 
@@ -344,8 +364,133 @@ test("caps candidate reads at forty and reports truncation", async () => {
   expect(requests).toHaveLength(1 + 4 * 40);
 });
 
+test("reports a page GitHub calls incomplete as truncated", async () => {
+  incompleteResults = true;
+  expect(await run()).toMatchObject({ merged: 1, candidates: 1, untagged: 1, truncated: true });
+});
+
 test("reports search truncation without asking GitHub for a second page", async () => {
   searchTotal = 101;
   expect(await run()).toMatchObject({ merged: 101, candidates: 1, untagged: 1, truncated: true });
   expect(requests.filter(({ path }) => path.startsWith(SEARCH))).toHaveLength(1);
+});
+
+test.each([500, 403])(
+  "a search answered HTTP %d rethrows after logging, and nothing is read or sent",
+  async (status) => {
+    responses.set(SEARCH, () => new Response(null, { status }));
+    let thrown: unknown;
+    const lines = await logged(async () => {
+      thrown = await run("1").catch((error: unknown) => error);
+    });
+    expect(thrown).toBeInstanceOf(Error);
+    expect(requests).toHaveLength(1);
+    expect(lines).toContain(
+      "[pr-merge-tag-sweep] merged=0 candidates=0 tagged=0 moved=0 untagged=0 dispatched=0 capped=0 deferred=0 not_published=0 errors=1 truncated=false dispatch_enabled=true",
+    );
+    expect(audits()).toEqual([]);
+    expectNoDispatch();
+  },
+);
+
+test("an invalid search page rethrows", async () => {
+  responses.set(SEARCH, () => Response.json({ total_count: 0, items: {} }));
+  await expect(run("1")).rejects.toThrow("Merge search: invalid result page");
+  expectNoDispatch();
+});
+
+test("a token that cannot be had rethrows before any request", async () => {
+  const env = { ...bindings("1"), GITHUB_ADMIN_PAT: undefined } as Bindings;
+  await expect(sweepUntaggedMerges(env, NOW)).rejects.toThrow("No GitHub auth configured");
+  expect(requests).toEqual([]);
+});
+
+test("a failed search makes the scheduled job's heartbeat read failed", async () => {
+  responses.set(SEARCH, () => new Response(null, { status: 500 }));
+  const waits: Promise<unknown>[] = [];
+  const ctx = {
+    waitUntil: (p: Promise<unknown>) => void waits.push(p),
+    passThroughOnException: () => {},
+  } as unknown as ExecutionContext;
+  const handlers = guardD1Handlers(
+    heartbeatHandlers({
+      fetch: () => new Response(null),
+      queue: async () => {},
+      email: async () => {},
+      scheduled: async (_event, env, c) => {
+        // The production wiring's shape: the raw job inside beat, its own catch outside.
+        c.waitUntil(
+          beat("pr-merge-tag-sweep", () => sweepUntaggedMerges(env, NOW)).catch(() => {}),
+        );
+      },
+    }),
+  );
+  await logged(async () => {
+    await handlers.scheduled(
+      { cron: "0 3 * * *", scheduledTime: NOW.getTime() } as unknown as ScheduledEvent,
+      bindings("1"),
+      ctx,
+    );
+    for (let done = 0; done < waits.length; ) {
+      const batch = waits.slice(done);
+      done = waits.length;
+      await Promise.all(batch);
+    }
+  });
+  const row = db
+    .query<JobHeartbeatRow, [string]>("SELECT * FROM job_heartbeats WHERE job_id = ?")
+    .get("pr-merge-tag-sweep");
+  expect(row).toMatchObject({
+    last_outcome: "failed",
+    consecutive_failures: 1,
+    last_error: "Error",
+  });
+  expectNoDispatch();
+});
+
+test("every GitHub read refuses to follow a redirect in a way workerd accepts", async () => {
+  const modes: (RequestRedirect | undefined)[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if ((init?.method ?? "GET") === "GET") modes.push(init?.redirect);
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    expect(await run()).toMatchObject({ untagged: 1 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  expect(modes).toEqual(["manual", "manual", "manual", "manual", "manual"]);
+});
+
+test("a redirected read is deferred, not followed", async () => {
+  addCandidate(NEXT_DATASET);
+  const moved = `${repo()}/moved-elsewhere`;
+  responses.set(`${repo()}/pulls/${PR}`, () =>
+    Response.redirect(`${globals.NEMAR_GITHUB_API_URL}${moved}`, 301),
+  );
+  expect(await run("1")).toMatchObject({ errors: 1, deferred: 1, untagged: 1, dispatched: 1 });
+  expect(requests.map(({ path }) => path)).not.toContain(moved);
+  expect(dispatches).toHaveLength(1);
+});
+
+test("a dispatch the transport throttles before sending writes no redispatch row", async () => {
+  // main's read reports the core bucket nearly spent, so the dispatch is refused before it leaves.
+  const reset = String(Math.ceil(Date.now() / 1000) + 3_600);
+  responses.set(`${repo()}/commits/main`, () =>
+    Response.json(
+      { sha: SHA_A },
+      {
+        headers: {
+          "X-RateLimit-Remaining": "3",
+          "X-RateLimit-Reset": reset,
+          "X-RateLimit-Resource": "core",
+        },
+      },
+    ),
+  );
+  expect(await run("1")).toMatchObject({ untagged: 1, dispatched: 0, deferred: 1, errors: 1 });
+  expect(requests.filter(({ method }) => method === "POST")).toEqual([]);
+  expectNoDispatch();
+  expect(audits().map((row) => row.action)).toEqual([REPORT]);
 });
