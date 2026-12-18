@@ -13,6 +13,7 @@ import { startIsolatedCli } from "./helpers/isolated-cli";
 setDefaultTimeout(30_000);
 
 const FINDING = { dataset_id: "nm000213", version: "1.0.0" };
+let fixStatus: "fixed" | "failed" = "fixed";
 
 const cli = startIsolatedCli(({ path, body }) => {
   if (path === "/admin/doctor/scan") {
@@ -33,17 +34,20 @@ const cli = startIsolatedCli(({ path, body }) => {
     return Response.json({
       check: "missing-manifest",
       total: 1,
-      fixed: 1,
+      fixed: fixStatus === "fixed" ? 1 : 0,
       skipped: 0,
-      failed: 0,
-      results: [{ ...FINDING, status: "fixed" }],
+      failed: fixStatus === "failed" ? 1 : 0,
+      results: [{ ...FINDING, status: fixStatus }],
     });
   }
   return Response.json({ error: "not stood in" }, { status: 500 });
 });
 
 afterAll(() => cli.stop());
-beforeEach(() => cli.reset());
+beforeEach(() => {
+  cli.reset();
+  fixStatus = "fixed";
+});
 
 const fix = (...extra: string[]) =>
   cli.run(["admin", "dataset", "doctor", "fix", "missing-manifest", ...extra]);
@@ -72,6 +76,8 @@ describe("admin dataset doctor fix", () => {
   test("--apply scans, then fixes each dataset", async () => {
     const r = await fix("--apply");
     expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("1 finding(s) to fix");
+    expect(r.stdout).toContain("fixed   nm000213");
     expect(r.stdout).toContain("1 fixed");
     expect(cli.requests).toEqual([
       { method: "POST", path: "/admin/doctor/scan", body: { check: "missing-manifest" } },
@@ -81,6 +87,27 @@ describe("admin dataset doctor fix", () => {
         body: { check: "missing-manifest", dataset_id: "nm000213" },
       },
     ]);
+  });
+
+  test("--apply --json writes only one JSON document to stdout", async () => {
+    const r = await fix("--apply", "--json");
+    expect(r.exitCode).toBe(0);
+    const document = JSON.parse(r.stdout);
+    expect(document).toMatchObject({ check: "missing-manifest", total: 1, fixed: 1 });
+    expect(document.results).toHaveLength(1);
+    expect(document.results[0]).toMatchObject({ status: "fixed" });
+    expect(r.stdout).not.toContain("finding(s) to fix");
+    expect(r.stdout).not.toContain("fixed   nm000213");
+  });
+
+  test("--apply --json prints one document and exits non-zero when a fix fails", async () => {
+    fixStatus = "failed";
+    const r = await fix("--apply", "--json");
+    expect(r.exitCode).toBe(1);
+    const document = JSON.parse(r.stdout);
+    expect(document).toMatchObject({ check: "missing-manifest", total: 1, fixed: 0, failed: 1 });
+    expect(document.results).toHaveLength(1);
+    expect(document.results[0]).toMatchObject({ status: "failed" });
   });
 
   test("--apply with --dry-run is refused before any request", async () => {

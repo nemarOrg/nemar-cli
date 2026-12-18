@@ -8932,7 +8932,9 @@ addApplyOption(
         return;
       }
       spinner.stop();
-      console.log(`${chalk.bold(check)}: ${findings.length} finding(s) to fix`);
+      if (!options.json) {
+        console.log(`${chalk.bold(check)}: ${findings.length} finding(s) to fix`);
+      }
 
       const datasetIds = [...new Set(findings.map((f) => f.dataset_id))];
       spinner.start();
@@ -8949,16 +8951,16 @@ addApplyOption(
         {
           onDataset: (id, perDataset) => {
             spinner.stop();
-            if (perDataset.length === 0) {
+            if (!options.json && perDataset.length === 0) {
               console.log(`  resolved ${id}: healed between the scan and its fix turn`);
             }
             for (const r of perDataset) {
               const label = `${r.dataset_id}${r.version ? `@v${r.version}` : ""}`;
-              if (r.status === "fixed") {
+              if (!options.json && r.status === "fixed") {
                 console.log(`  ${chalk.green("fixed")}   ${label}`);
-              } else if (r.status === "skipped") {
+              } else if (!options.json && r.status === "skipped") {
                 console.log(`  skipped ${label}: ${r.message ?? "already healthy"}`);
-              } else {
+              } else if (!options.json) {
                 console.log(`  ${chalk.red("FAILED")}  ${label}: ${r.message ?? "unknown error"}`);
               }
             }
