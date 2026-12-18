@@ -457,7 +457,7 @@ describe("the wire", () => {
       expect(answer).toEqual({
         error: "The post is not valid.",
         code: "invalid_post",
-        fields: ["schema: invalid_literal"],
+        fields: ["schema: invalid_value"],
       });
     }
     const { schema: _omitted, ...none } = daily([acct(nextSlurm())]);
@@ -548,7 +548,7 @@ describe("the wire", () => {
       [
         "a partition name",
         bad({ ...quickFixture, partitions: { [`bad key ${secret}`]: queue(1, 1) } }),
-        "partitions.<key>: invalid_string",
+        "partitions.<key>: invalid_key",
       ],
       [
         "a job state key",
