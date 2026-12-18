@@ -1568,7 +1568,9 @@ async function fileOrIndexHandler(
     // first one that contained this exact path. Cheap when the path
     // never existed (caps out at TOMBSTONE_LOOKBACK fetches) and useful
     // when the path was removed in a recent version.
-    const versionTags = (await loadVersionRows(env, datasetId)).map((r) => toVersionTag(r.version));
+    const versionTags: string[] = (await loadVersionRows(env, datasetId)).map((r) =>
+      toVersionTag(r.version),
+    );
     const currentIdx = versionTags.indexOf(resolved.version);
     const olderVersions =
       currentIdx === -1 ? versionTags.slice(1) : versionTags.slice(currentIdx + 1);
@@ -1742,7 +1744,9 @@ async function fileOrIndexHandler(
       });
     }
 
-    const versionTags = (await loadVersionRows(env, datasetId)).map((r) => toVersionTag(r.version));
+    const versionTags: string[] = (await loadVersionRows(env, datasetId)).map((r) =>
+      toVersionTag(r.version),
+    );
     const availableVersions: VersionPickerEntry[] = versionTags.map((tag) => ({
       version: tag,
       isCurrent: tag === resolved.version,
