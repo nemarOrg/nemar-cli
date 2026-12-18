@@ -1373,7 +1373,8 @@
     "test/version-brand.unit.test.ts": 20,
     "backend/test/page-bundle.unit.test.ts": 90,
     "backend/test/s3-version-keys.test.ts": 60,
-    "backend/test/zod4-wire.test.ts": 120
+    "backend/test/zod4-wire.test.ts": 120,
+    "test/zod-call-sites.unit.test.ts": 150
   },
   "version": 1
 }
