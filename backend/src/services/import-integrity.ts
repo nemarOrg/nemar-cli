@@ -279,13 +279,18 @@ export function versionReadS3Options(env: VersionReadS3Env): PresignedUrlOptions
  * `expected: null` path in {@link compareManifestToListing} -- and to
  * `version: null` here, signaling callers to keep the S3-sum fallback rather
  * than trust a zero.
+ *
+ * `limits` caps the manifest and bounds each read in time; every scheduled caller passes
+ * {@link SCHEDULED_VERSION_READ} (#3300), and a manifest over its cap throws
+ * {@link ManifestTooLargeError}.
  */
 export async function verifyDatasetVersionS3(
   env: Pick<Bindings, "DB"> & VersionReadS3Env,
   datasetId: string,
   version?: string,
+  limits?: VersionReadLimits,
 ): Promise<DatasetVersionIntegrityResult> {
-  return (await verifyDatasetVersionS3WithManifest(env, datasetId, version)).integrity;
+  return (await verifyDatasetVersionS3WithManifest(env, datasetId, version, limits)).integrity;
 }
 
 /**
@@ -310,7 +315,9 @@ export function manifestLookupFilter(
 
 /**
  * The version manifest is larger than the caller's `manifestMaxBytes`: it was not read or parsed, and
- * nothing was listed (#3300). `bytes` is its `Content-Length`, or null when S3 sent none.
+ * nothing was listed (#3300). `bytes` is its `Content-Length`, or null when S3 sent none. A caller
+ * reads it as unknown, never as complete or incomplete, and reports it with this message, which
+ * starts with `manifest_too_large` and carries the byte size when S3 sent one.
  */
 export class ManifestTooLargeError extends Error {
   constructor(
@@ -327,26 +334,111 @@ export class ManifestTooLargeError extends Error {
 }
 
 /**
+ * The largest version manifest a scheduled job reads, in bytes (#3300). Every manifest read of the
+ * daily invocation and of the availability report's own invocation passes it (through
+ * {@link SCHEDULED_VERSION_READ}): the import retry engine's three lanes, the import-failure issue
+ * sweep, and the availability report. A larger manifest is not read, parsed or listed: the read
+ * throws {@link ManifestTooLargeError}, and the caller reads that as unknown.
+ *
+ * Why 12 MiB: one dataset's read holds the manifest's text and its parsed `files` at once, plus the
+ * kept part of the listing, and one invocation has 128 MB. At about 258 bytes of manifest per file
+ * that is about 48,700 files; on 2026-12-18 eight production datasets had at least 48,700 files
+ * (the largest 110,201), and each is refused here rather than ending the invocation it shares.
+ * Measured in workerd under Miniflare, as the isolate's V8 heap (JS heap, embedder memory and
+ * ArrayBuffer backing stores, from the inspector's `Runtime.getHeapUsage` every 5 ms) with the
+ * whole backend bundle loaded, against a local S3 stand-in with production-shaped entries; three
+ * runs each. The bundle alone, after a collection: 37.0 MB. One dataset of 48,600 files (an
+ * 11.97 MiB manifest, just under this cap), every file present, read and report written:
+ * 73.4 to 74.3 MB. The same manifest with every file missing: 77.8 to 78.4 MB (its report is over
+ * the availability report's bound and is not written). 110,201 files (27.2 MiB): refused unread,
+ * 37.0 MB, where the same read before the cap grew by about 299 MB. The availability report's own
+ * write bound (AVAILABILITY_REPORT_MAX_BYTES) holds its worst case, a manifest at this cap with a
+ * report at that bound, to 96.0 to 99.5 MB.
+ */
+export const SCHEDULED_MANIFEST_MAX_BYTES = 12 * 1024 * 1024;
+
+/**
+ * The most one S3 read of a scheduled version check may take, response body included: the
+ * manifest GET (with its signed retry) and each page of the `<id>/objects/` listing (#3300). A read
+ * that never answers would otherwise hold its job, and the invocation it shares, until the platform
+ * ends it. Thirty seconds is far above a normal read: a 12 MiB manifest or a 1,000-key list page
+ * answers in about a second.
+ */
+export const SCHEDULED_VERSION_READ_TIMEOUT_MS = 30_000;
+
+/** The limits a version read takes ({@link verifyDatasetVersionS3WithManifest}). */
+export interface VersionReadLimits {
+  /** Refuse a manifest over this many bytes with {@link ManifestTooLargeError}, unread. */
+  manifestMaxBytes?: number;
+  /** Abort each S3 read (manifest and list pages, bodies included) after this many ms. */
+  readTimeoutMs?: number;
+}
+
+/** The limits every scheduled version read passes: one cap and one timeout (#3300). */
+export const SCHEDULED_VERSION_READ: Readonly<Required<VersionReadLimits>> = Object.freeze({
+  manifestMaxBytes: SCHEDULED_MANIFEST_MAX_BYTES,
+  readTimeoutMs: SCHEDULED_VERSION_READ_TIMEOUT_MS,
+});
+
+/** {@link verifyDatasetVersionS3WithManifest}'s answer. */
+export interface VersionReadResult {
+  integrity: DatasetVersionIntegrityResult;
+  /** The manifest's parsed files, or null when there is no usable manifest. */
+  files: Record<string, ExpectedManifestFile> | null;
+  /** How many listing entries were held in memory: the manifest's annex keys (and their chunks)
+   *  that are in S3, never the rest of the listing, and 0 with no manifest (#3300). */
+  listingHeld: number;
+}
+
+/**
+ * The parsed files of `datasetId@version`'s manifest, or null when it is absent or unusable. A
+ * function of its own so the manifest's text is unreachable once it returns: the listing that
+ * follows never runs beside it (#3300).
+ */
+async function readManifestFiles(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  version: string,
+  limits: VersionReadLimits | undefined,
+): Promise<Record<string, ExpectedManifestFile> | null> {
+  const maxBytes = limits?.manifestMaxBytes;
+  let manifestJson: string | null;
+  if (maxBytes === undefined) {
+    manifestJson = await getManifest(options, datasetId, version);
+  } else {
+    const signal =
+      limits?.readTimeoutMs === undefined ? undefined : AbortSignal.timeout(limits.readTimeoutMs);
+    const read = await getManifestCapped(options, datasetId, version, maxBytes, signal);
+    if (read !== null && typeof read === "object") {
+      throw new ManifestTooLargeError(datasetId, version, read.bytes, maxBytes);
+    }
+    manifestJson = read;
+  }
+  if (!manifestJson) return null;
+  const parsedFiles = parseManifestFiles(manifestJson);
+  if (!parsedFiles) {
+    console.error(
+      `[import-integrity] manifest for ${datasetId}@${version} is unparseable or missing "files"`,
+    );
+  }
+  return parsedFiles;
+}
+
+/**
  * {@link verifyDatasetVersionS3}, also handing back the manifest's parsed files (null when there
  * is no usable manifest), so a caller that needs them, the availability report, does not read and
  * parse the same manifest a second time (#3300).
  *
  * Memory: the manifest is read once, and of the `<id>/objects/` listing only the objects the
- * comparison looks up are held, plus the count and bytes of the rest. A large deposit's listing is
- * never held whole (`listObjectSizeTally`).
+ * comparison looks up are held (`listingHeld`), plus the count and bytes of the rest. A large
+ * deposit's listing is never held whole (`listObjectSizeTally`).
  */
 export async function verifyDatasetVersionS3WithManifest(
   env: Pick<Bindings, "DB"> & VersionReadS3Env,
   datasetId: string,
   version?: string,
-  opts?: {
-    /** Refuse a manifest over this many bytes with {@link ManifestTooLargeError}, unread. */
-    manifestMaxBytes?: number;
-  },
-): Promise<{
-  integrity: DatasetVersionIntegrityResult;
-  files: Record<string, ExpectedManifestFile> | null;
-}> {
+  limits?: VersionReadLimits,
+): Promise<VersionReadResult> {
   const options = versionReadS3Options(env);
 
   let resolvedVersion = version ?? null;
@@ -370,28 +462,9 @@ export async function verifyDatasetVersionS3WithManifest(
     resolvedVersion = row ? resolveCurrentVersion(row) : null;
   }
 
-  let expected: Record<string, ExpectedManifestFile> | null = null;
-  if (resolvedVersion) {
-    const maxBytes = opts?.manifestMaxBytes;
-    const read =
-      maxBytes === undefined
-        ? await getManifest(options, datasetId, resolvedVersion)
-        : await getManifestCapped(options, datasetId, resolvedVersion, maxBytes);
-    if (read !== null && typeof read === "object") {
-      throw new ManifestTooLargeError(datasetId, resolvedVersion, read.bytes, maxBytes ?? 0);
-    }
-    const manifestJson = read;
-    if (manifestJson) {
-      const parsedFiles = parseManifestFiles(manifestJson);
-      if (parsedFiles) {
-        expected = parsedFiles;
-      } else {
-        console.error(
-          `[import-integrity] manifest for ${datasetId}@${resolvedVersion} is unparseable or missing "files"`,
-        );
-      }
-    }
-  }
+  const expected = resolvedVersion
+    ? await readManifestFiles(options, datasetId, resolvedVersion, limits)
+    : null;
 
   const manifest =
     expected && resolvedVersion ? { version: resolvedVersion, files: expected } : null;
@@ -399,9 +472,11 @@ export async function verifyDatasetVersionS3WithManifest(
     options,
     `${datasetId}/objects/`,
     manifestLookupFilter(manifest?.files ?? null),
+    limits?.readTimeoutMs,
   );
   return {
     integrity: computeVersionIntegrity(manifest, listing.sizes, listing),
     files: manifest?.files ?? null,
+    listingHeld: listing.sizes.size,
   };
 }
