@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { DERIVATIVE_FOLDER_RE } from "../../../shared/contract/derivatives.js";
+import { type VersionTag, toVersionTag } from "../../../shared/contract/version.js";
 import { readCappedText } from "../lib/capped-read.js";
 import { escapeXml, unescapeXml } from "../lib/escape.js";
 import type { Bindings } from "../types/bindings.js";
@@ -742,12 +743,12 @@ export function extractExtensions(paths: string[]): string[] {
 export async function uploadManifest(
   options: PresignedUrlOptions,
   datasetId: string,
-  version: string,
+  version: VersionTag,
   manifestJson: string,
 ): Promise<void> {
   const { bucket, region } = options;
   const aws = createS3Client(options);
-  const versionTag = version.startsWith("v") ? version : `v${version}`;
+  const versionTag = toVersionTag(version);
   const key = `${datasetId}/version/${versionTag}.json`;
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
@@ -799,7 +800,13 @@ async function fetchManifestOrThrow(
   version: string,
   signal?: AbortSignal,
 ): Promise<Exclude<ManifestObjectFetch, ManifestUnavailable>> {
-  const fetched = await fetchManifestObject(options, datasetId, version, undefined, signal);
+  const fetched = await fetchManifestObject(
+    options,
+    datasetId,
+    toVersionTag(version),
+    undefined,
+    signal,
+  );
   if (fetched.kind === "unavailable") {
     if (fetched.reason === "signed-fallback-refused") {
       throw new S3ReadError(
@@ -904,13 +911,13 @@ export type ManifestObjectFetch =
 export async function fetchManifestObject(
   options: PresignedUrlOptions,
   datasetId: string,
-  version: string,
+  version: VersionTag,
   conditional?: { ifNoneMatch: string },
   /** Bounds both requests and the caller's body read (#3300). */
   signal?: AbortSignal,
 ): Promise<ManifestObjectFetch> {
   const { bucket, region, endpointUrl } = options;
-  const versionTag = version.startsWith("v") ? version : `v${version}`;
+  const versionTag = toVersionTag(version);
   const key = `${datasetId}/version/${versionTag}.json`;
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
@@ -985,7 +992,7 @@ export async function headManifestObject(
   version: string,
 ): Promise<ManifestHead> {
   const { bucket, region, endpointUrl } = options;
-  const key = versionArtifactKey(datasetId, version, "");
+  const key = versionArtifactKey(datasetId, toVersionTag(version), "");
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
@@ -1021,10 +1028,10 @@ export async function headManifestObject(
  */
 export function versionArtifactKey(
   datasetId: string,
-  version: string,
+  version: VersionTag,
   suffix: "" | "-summary" | "-records",
 ): string {
-  const versionTag = version.startsWith("v") ? version : `v${version}`;
+  const versionTag = toVersionTag(version);
   return `${datasetId}/version/${versionTag}${suffix}.json`;
 }
 
@@ -1076,7 +1083,7 @@ async function fetchVersionJson(
   label: string,
 ): Promise<Response | null> {
   const { bucket, region, endpointUrl } = options;
-  const key = versionArtifactKey(datasetId, version, suffix);
+  const key = versionArtifactKey(datasetId, toVersionTag(version), suffix);
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
@@ -1220,7 +1227,7 @@ export async function headVersionArtifact(
 ): Promise<boolean> {
   const { bucket, region } = options;
   const aws = createS3Client(options);
-  const key = versionArtifactKey(datasetId, version, suffix);
+  const key = versionArtifactKey(datasetId, toVersionTag(version), suffix);
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
 
@@ -2392,8 +2399,8 @@ export async function hasPublicRead(
  * instead of the pre-#1491 bare `v1.0.0.zip` -- no
  * `response-content-disposition` header involved, by owner decision (#1491).
  */
-export function archiveKey(datasetId: string, version: string): string {
-  const versionTag = version.startsWith("v") ? version : `v${version}`;
+export function archiveKey(datasetId: string, version: VersionTag): string {
+  const versionTag = toVersionTag(version);
   return `${datasetId}/archives/${datasetId}_${versionTag}.zip`;
 }
 
@@ -2407,8 +2414,8 @@ export function archiveKey(datasetId: string, version: string): string {
  * and its one call site in `resolveArchiveKey` once the sweep has run
  * against every pre-#1491 archive -- that is the whole removal.
  */
-export function legacyArchiveKey(datasetId: string, version: string): string {
-  const versionTag = version.startsWith("v") ? version : `v${version}`;
+export function legacyArchiveKey(datasetId: string, version: VersionTag): string {
+  const versionTag = toVersionTag(version);
   return `${datasetId}/archives/${versionTag}.zip`;
 }
 
@@ -2488,11 +2495,11 @@ export async function resolveArchiveKey(
   datasetId: string,
   version: string,
 ): Promise<string | null> {
-  const newKey = archiveKey(datasetId, version);
+  const newKey = archiveKey(datasetId, toVersionTag(version));
   if (await headArchiveKey(options, newKey)) return newKey;
   // #1491 TRANSITION FALLBACK: remove this branch (and legacyArchiveKey)
   // once the lead confirms the rename sweep has reached every archive.
-  const oldKey = legacyArchiveKey(datasetId, version);
+  const oldKey = legacyArchiveKey(datasetId, toVersionTag(version));
   if (await headArchiveKey(options, oldKey)) return oldKey;
   return null;
 }

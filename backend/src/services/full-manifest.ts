@@ -471,7 +471,7 @@ export async function ensureFullList(args: {
     fetched = await fetchManifestObject(
       s3,
       datasetId,
-      version,
+      toVersionTag(version),
       reusable !== null ? { ifNoneMatch: reusable } : undefined,
     );
   } catch (err) {

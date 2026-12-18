@@ -15,6 +15,7 @@
  * so this check carries no new manifest-generation logic.
  */
 
+import { toVersionTag } from "../../../../../shared/contract/version.js";
 import { type VersionManifest, generateManifest } from "../../manifest";
 import { extractRepoName } from "../../repo-metadata";
 import { getManifest, uploadManifest } from "../../s3";
@@ -142,7 +143,7 @@ export const missingManifestCheck: DoctorCheck = {
       await uploadManifest(
         ctx.s3,
         finding.dataset_id,
-        finding.version,
+        toVersionTag(finding.version),
         JSON.stringify(manifest, null, 2),
       );
     } catch (err) {

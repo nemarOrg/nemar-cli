@@ -839,7 +839,7 @@ export async function readManifest<T>(
       return fromS3(
         source,
         key,
-        await fetchManifestObject(source.s3, datasetId, version),
+        await fetchManifestObject(source.s3, datasetId, toVersionTag(version)),
         makeQuery,
         { datasetId, version, queryDescriptor, pathLayer },
         now,
@@ -848,7 +848,7 @@ export async function readManifest<T>(
 
     let fetched: ManifestObjectFetch;
     try {
-      fetched = await fetchManifestObject(source.s3, datasetId, version, {
+      fetched = await fetchManifestObject(source.s3, datasetId, toVersionTag(version), {
         ifNoneMatch: cached.etag,
       });
     } catch (err) {
@@ -946,7 +946,7 @@ export async function readManifest<T>(
       return fromS3(
         source,
         key,
-        await fetchManifestObject(source.s3, datasetId, version),
+        await fetchManifestObject(source.s3, datasetId, toVersionTag(version)),
         makeQuery,
         { datasetId, version, queryDescriptor, pathLayer },
         now,
@@ -978,7 +978,7 @@ export async function readManifest<T>(
   return fromS3(
     source,
     key,
-    await fetchManifestObject(source.s3, datasetId, version),
+    await fetchManifestObject(source.s3, datasetId, toVersionTag(version)),
     makeQuery,
     { datasetId, version, queryDescriptor, pathLayer },
     now,

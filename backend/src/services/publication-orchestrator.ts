@@ -10,6 +10,7 @@
  */
 
 import { z } from "zod";
+import { toVersionTag } from "../../../shared/contract/version.js";
 import {
   ANONYMOUS_RELEASE_STEPS,
   OWNER_NAME_MISSING_REASON,
@@ -2079,7 +2080,7 @@ async function stepVersionDoi(c: ApproveStepContext): Promise<RespondOutcome | u
                   secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
                 },
                 datasetId,
-                version,
+                toVersionTag(version),
                 JSON.stringify(manifest, null, 2),
               );
               c.manifestResult = { manifest_generated: true };

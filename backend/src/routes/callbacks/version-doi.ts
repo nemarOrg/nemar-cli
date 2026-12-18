@@ -9,7 +9,7 @@
  * The mint/dispatch machinery lives in services/central-manifest.ts.
  */
 
-import { toBareVersionAnyCase } from "../../../../shared/contract/version.js";
+import { toBareVersionAnyCase, toVersionTag } from "../../../../shared/contract/version.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { isAnonymous } from "../../services/anonymity";
 import {
@@ -749,7 +749,7 @@ async function handleEzidVersionDoiLegacy(
             secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
           },
           dataset.dataset_id,
-          version,
+          toVersionTag(version),
           JSON.stringify(manifest, null, 2),
         );
         manifestGenerated = true;
@@ -1015,7 +1015,7 @@ async function handleZenodoVersionDoi(
             secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
           },
           dataset.dataset_id,
-          version,
+          toVersionTag(version),
           JSON.stringify(manifest, null, 2),
         );
         manifestGenerated = true;

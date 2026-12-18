@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { toVersionTag } from "../../../shared/contract/version.js";
 import { auditLogStatement } from "../db/audit-log";
 import type { Bindings } from "../types/bindings";
 import { getDatasetsToken } from "./github-auth";
@@ -100,7 +101,7 @@ export async function deleteVersionTag(env: Bindings, datasetId: string, options
   let archive: Archive | null = null;
   const s3 = s3OptionsFromEnv(env);
   if (options.tag) {
-    const key = archiveKey(datasetId, options.tag.slice(1));
+    const key = archiveKey(datasetId, toVersionTag(options.tag.slice(1)));
     try {
       archive = { key, present: await headArchiveKey(s3, key) };
     } catch (error) {
