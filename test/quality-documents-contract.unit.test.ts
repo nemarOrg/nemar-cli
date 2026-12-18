@@ -710,6 +710,20 @@ describe("checkDatasetQualityDocument, against the fixture's run", () => {
     }
   });
 
+  // zod 4 skips a record's own `__proto__` member without running the key schema on it, so each
+  // name-keyed record states the refusal itself (MUTATION: one namedRecord back to z.record).
+  test("a __proto__ member of distributions or recipes is refused by the schema too", async () => {
+    const text = readFileSync(join(PRODUCT, "desc-nemarica_dataquality.json"), "utf8");
+    const enc = new TextEncoder();
+    for (const at of ['"distributions": {', '"recipes": {']) {
+      expect(text.split(at).length, at).toBe(2);
+      for (const value of ["7", '{"max": 1, "min": 0}']) {
+        const proto = text.replace(at, `${at}"__proto__": ${value},`);
+        expect([at, await refusal(enc.encode(proto))]).toEqual([at, "document_invalid"]);
+      }
+    }
+  });
+
   test("the recipe's plugins are its quality checkpoint's plugin steps", () => {
     expect(recipeQualityPlugins(ICA)).toEqual(["nemar-quality", "nemar-spectrum"]);
     expect(recipeQualityPlugins(FLOOR)).toEqual([]);
@@ -1148,4 +1162,15 @@ describe("the record entry mirror agrees with Ajv (identity, metrics, views skip
       );
     });
   }
+
+  // The reader refuses such a name before it builds the entry; the schema refuses it on its own as
+  // well, because zod 4 would otherwise drop the member unchecked (MUTATION: metrics back to z.record).
+  test("an own __proto__ member of metrics is refused by the schema", async () => {
+    const text = JSON.stringify(await BASE);
+    expect(text.split('"metrics":{').length).toBe(2);
+    const own = JSON.parse(text.replace('"metrics":{', '"metrics":{"__proto__":7,'));
+    expect(Object.hasOwn(own.metrics, "__proto__")).toBe(true);
+    expect(RecordRecipeResultsSchema.safeParse(own).success).toBe(false);
+    expect(RecordRecipeResultsSchema.safeParse(JSON.parse(text)).success).toBe(true);
+  });
 });
