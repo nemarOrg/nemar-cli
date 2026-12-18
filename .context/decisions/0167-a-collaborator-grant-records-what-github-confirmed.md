@@ -150,8 +150,9 @@ Receipts of this amendment: `backend/src/db/migrations/0191_github_removals_owed
 - **Delete a row whose invitation is gone:** it would let a failed renewal or a GitHub outage remove an owner's decision and the upload permission with it.
 - **A lock per dataset and invitee:** prevents the double mail of two simultaneous calls at the price of a lease table for a double click.
 
-## Amendment (2026-12, attestation and collaborator tiers)
+## Amendment, 2026-12-17: attestation and collaborator tiers
 
+On 2026-12-17 the owner required attestation and separate read and write collaborator tiers (#1016).
 A dataset owner or acting administrator attests when inviting a collaborator, approving a request, or changing a tier.
 The attestation text lives in `shared/contract/account-copy.ts`.
 Changing it requires a new `COLLABORATOR_ATTESTATION_VERSION` and a matching SHA-256 entry in the account-copy test.

@@ -325,6 +325,15 @@ function answer(
   };
 }
 
+function accessConflict(
+  githubState: CollaboratorGithubState | null,
+  access: CollaboratorAccess | null,
+): CollaboratorGrantAnswer {
+  const refusal = answer("collaborator_access_differs", githubState);
+  if (access === null) refusal.message = accountCopy("collaborator.access.missing");
+  return { ...refusal, access };
+}
+
 function unavailable(
   reason: UnavailableReason | null,
   githubState: CollaboratorGithubState | null = null,
@@ -400,7 +409,7 @@ export async function ensureCollaboratorGrant(
   };
   if (req.attestation === null && !hadRow) return answer("grant_removed", null);
   if (req.attestation !== null && row && tier(row.permission) !== req.access) {
-    return { ...answer("collaborator_access_differs", null), access: tier(row.permission) };
+    return accessConflict(null, tier(row.permission));
   }
   const who = { githubUserId: row?.github_user_id ?? null, login: req.granteeGithubUsername };
   const where = `${req.repoName} login=${req.granteeGithubUsername} user=${req.granteeUserId}`;
@@ -428,6 +437,7 @@ export async function ensureCollaboratorGrant(
   const pending = `SELECT 1 FROM access_requests
                     WHERE dataset_id = ?1 AND user_id = ?2 AND status = 'pending'`;
   const eligible = needsPendingRequest ? `AND EXISTS (${pending})` : "";
+  const nonOwner = "AND NOT EXISTS (SELECT 1 FROM datasets WHERE id = ?1 AND owner_user_id = ?2)";
 
   /** Record a confirmed grant, or withdraw an invitation that lost its NEMAR-side grant. */
   const record = async (
@@ -436,6 +446,7 @@ export async function ensureCollaboratorGrant(
   ): Promise<CollaboratorGrantAnswer | undefined> => {
     let removed = false;
     let noPendingRequest = false;
+    let approvalStillPending = false;
     try {
       const supersede = supersedeOnGrantStatement(db, {
         datasetPk: req.datasetPk,
@@ -458,9 +469,9 @@ export async function ensureCollaboratorGrant(
               `INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by)
                SELECT ?2, ?3, ?4, ?5 WHERE NOT EXISTS (
                  SELECT 1 FROM dataset_collaborators WHERE dataset_id = ?1 AND user_id = ?2
-               ) ${eligible}
+               ) ${nonOwner} ${eligible}
                ON CONFLICT (user_id, s3_prefix) DO UPDATE SET
-                 permission = excluded.permission, granted_by = excluded.granted_by`,
+                 permission = excluded.permission, granted_by = excluded.granted_by, granted_at = datetime('now')`,
             )
             .bind(
               req.datasetPk,
@@ -477,7 +488,7 @@ export async function ensureCollaboratorGrant(
                WHERE EXISTS (
                  SELECT 1 FROM user_s3_permissions WHERE user_id = ?2 AND s3_prefix = ?6
                    AND CASE permission WHEN 'read' THEN 'read' ELSE 'write' END = ?7
-               ) ${eligible}
+               ) ${nonOwner} ${eligible}
                ON CONFLICT (dataset_id, user_id) DO UPDATE SET
                  granted_by = excluded.granted_by, attested_at = excluded.attested_at,
                  attestation_version = excluded.attestation_version`,
@@ -506,13 +517,10 @@ export async function ensureCollaboratorGrant(
         if (!decision?.meta.changes) {
           noPendingRequest = needsPendingRequest && !stillPending?.results.length;
           if (!noPendingRequest) {
-            return {
-              ...answer("collaborator_access_differs", seen.state),
-              access: tier((await readGrant())?.permission),
-            };
+            return accessConflict(seen.state, tier((await readGrant())?.permission));
           }
         } else if (needsPendingRequest && !resolved?.meta.changes) {
-          throw new Error("the confirmed grant did not resolve its pending request");
+          approvalStillPending = true;
         }
       }
     } catch (e) {
@@ -520,6 +528,10 @@ export async function ensureCollaboratorGrant(
         `${TAG} CRITICAL ${where}: GitHub shows ${seen.state} but the grant could not be recorded: ${errText(e)}`,
       );
       throw new GrantRecordError(e);
+    }
+    if (approvalStillPending) {
+      console.error(`${TAG} CRITICAL ${where}: grant recorded, request still pending`);
+      throw new GrantRecordError("the confirmed grant did not resolve its pending request");
     }
     if (removed || noPendingRequest) {
       const reason = removed ? "the grant was removed" : "the access request stopped being pending";

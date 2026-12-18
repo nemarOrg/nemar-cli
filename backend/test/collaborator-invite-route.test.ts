@@ -305,16 +305,65 @@ describe("POST /datasets/:id/invite, a first invitation", () => {
     expectAttestedGrant("write");
   });
 
-  test("a first grant replaces a stale permission for the same dataset and user", async () => {
+  test("a first grant replaces a stale permission and refreshes its timestamp", async () => {
     db.query(
-      "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, 'read_write', ?)",
-    ).run(inviteeId, dataset, ownerId);
+      "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by, granted_at) VALUES (?, ?, 'read_write', ?, ?)",
+    ).run(inviteeId, dataset, ownerId, SEEDED_AT);
 
     const res = await invite();
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ access: "read" });
     expectAttestedGrant("read");
+    const permission = db
+      .query<{ granted_at: string }, [number, string]>(
+        "SELECT granted_at FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?",
+      )
+      .get(inviteeId, dataset);
+    const grantedAt = Date.parse(`${permission?.granted_at.replace(" ", "T")}Z`);
+    expect(Math.abs(Date.now() - grantedAt)).toBeLessThan(60_000);
   });
+
+  test.each(["read", "write"] as const)(
+    "the grant service cannot set a collaborator tier of %s for the creator",
+    async (access) => {
+      const datasetPk = db
+        .query<{ id: number }, [string]>("SELECT id FROM datasets WHERE dataset_id = ?")
+        .get(dataset)?.id;
+      if (datasetPk === undefined) throw new Error("seed: no dataset");
+      const permission = db.query(
+        "SELECT * FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?",
+      );
+      db.query(
+        "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by, granted_at) VALUES (?, ?, 'read_write', ?, ?)",
+      ).run(ownerId, dataset, ownerId, SEEDED_AT);
+      const before = permission.get(ownerId, dataset);
+      github.addUser(OWNER_LOGIN, INVITEE_GITHUB_ID + 1);
+      const invitation = github.addInvitation(dataset, OWNER_LOGIN);
+
+      const result = await ensureCollaboratorGrant(
+        { GITHUB_ADMIN_PAT: PAT, ENVIRONMENT: "test" } as Bindings,
+        realD1(db),
+        {
+          repoName: dataset,
+          datasetPk,
+          datasetId: dataset,
+          granteeUserId: ownerId,
+          granteeGithubUsername: OWNER_LOGIN,
+          grantedBy: ownerId,
+          accessType: "invited",
+          access,
+          attestation: ATTESTATION,
+        },
+      );
+
+      expect(permission.get(ownerId, dataset)).toEqual(before);
+      expect(result.granted).toBe(false);
+      expect(github.invitations(dataset).map(({ id }) => id)).toEqual([invitation]);
+      expect(
+        db.query("SELECT 1 FROM dataset_collaborators WHERE user_id = ?").get(ownerId),
+      ).toBeNull();
+    },
+  );
 
   test("GitHub creates the invitation: the grant is recorded as pending, with what GitHub showed", async () => {
     const res = await invite();
@@ -659,7 +708,10 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
     const res = await invite();
     expect(res.status).toBe(409);
     const body = await res.json();
-    expect(body).toMatchObject({ code: "collaborator_access_differs" });
+    expect(body).toMatchObject({
+      code: "collaborator_access_differs",
+      error: accountCopy("collaborator.access.missing"),
+    });
     expect(body).not.toHaveProperty("access");
     expect(github.requests).toEqual([]);
   });
@@ -1283,6 +1335,27 @@ describe("POST /datasets/:id/access-requests/:username/approve", () => {
     expect(body).toMatchObject({ code: "sent", github_state: "pending", username: "c1-invitee" });
     expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
     expect(requestStatus()).toBe("approved");
+  });
+
+  test("a recorded grant with an unresolved approval logs that the request is still pending", async () => {
+    seedAccessRequest();
+    // Force only the request update to affect zero rows, after the database records the grant.
+    db.exec(`CREATE TRIGGER leave_approval_pending BEFORE UPDATE OF status ON access_requests
+             WHEN NEW.status = 'approved' BEGIN SELECT RAISE(IGNORE); END`);
+    const errors: string[] = [];
+    const priorError = console.error;
+    console.error = (...args) => errors.push(args.join(" "));
+    try {
+      expect((await approve()).status).toBe(500);
+    } finally {
+      console.error = priorError;
+    }
+
+    expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
+    expect(requestStatus()).toBe("pending");
+    expect(errors).toContainEqual(
+      expect.stringMatching(/CRITICAL .*grant recorded, request still pending/),
+    );
   });
 
   test("a grant GitHub refuses leaves the request pending and records nothing", async () => {

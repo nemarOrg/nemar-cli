@@ -374,6 +374,43 @@ describe("collaborator grant attestation", () => {
     ]);
   });
 
+  test("declining attestation at the terminal exits without sending a grant", async () => {
+    const decoder = new TextDecoder();
+    let transcript = "";
+    let answered = false;
+    const { promise: closed, resolve: closeTerminal } = Promise.withResolvers<void>();
+    const proc = Bun.spawn({
+      cmd: [process.execPath, "--no-env-file", "run", cli.entry, "dataset", ...inviteArgs],
+      env: cli.env({ TERM: "xterm-256color" }),
+      terminal: {
+        cols: 160,
+        data(terminal, data) {
+          transcript += decoder.decode(data, { stream: true });
+          if (!answered && transcript.includes("Do you attest to this?")) {
+            answered = true;
+            terminal.write("n\r");
+          }
+        },
+        exit: () => closeTerminal(),
+      },
+    });
+    const timeout = setTimeout(() => proc.kill(), 10_000);
+    try {
+      expect(await proc.exited).toBe(1);
+      await Promise.race([closed, Bun.sleep(500)]);
+      const output = stripAnsi(transcript);
+      expect(answered).toBe(true);
+      expect(output).toContain(text);
+      expect(output).toContain(accountCopy("cli.collaborator.attest_declined"));
+      expect(output).not.toContain("--yes");
+      expect(output).not.toContain("--no");
+      expect(cli.requests).toEqual([]);
+    } finally {
+      clearTimeout(timeout);
+      proc.terminal?.close();
+    }
+  });
+
   for (const args of [inviteArgs, approveArgs, changeArgs]) {
     test(`${args[0]} refuses non-interactive use without --attest`, async () => {
       const r = await run(["dataset", ...args]);

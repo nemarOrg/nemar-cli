@@ -610,11 +610,13 @@ export const ACCOUNT_COPY = {
     "Adding or changing a collaborator needs the dataset owner's attestation, which this client did not send. Update your NEMAR client, then confirm the attestation.",
   "collaborator.access.differs":
     "This collaborator already holds a different tier. Use `nemar dataset collaborator-access` to change it.",
+  "collaborator.access.missing":
+    "This collaborator has no dataset tier recorded. Set one with `nemar dataset collaborator-access`.",
   "collaborator.access.read_only":
     "Your access to this dataset is read-only. Ask the dataset owner to grant write access (`nemar dataset collaborator-access`).",
-  "collaborator.access.owner_fixed": "The dataset owner's access cannot be changed",
+  "collaborator.access.owner_fixed": "The dataset owner's access cannot be changed.",
   "collaborator.access.change_forbidden":
-    "Only dataset owner or admin can change collaborator access",
+    "Only the dataset owner or an administrator can change collaborator access.",
   // What an invite (or a repeated invite) did, one sentence per outcome. Each
   // says whether anything was sent, because GitHub mails the invitee and the
   // owner needs to know whether that happened. `github_unavailable` (GitHub
