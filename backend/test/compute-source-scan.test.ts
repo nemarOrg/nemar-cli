@@ -6,10 +6,12 @@
  *  1. A TOKEN IS COMPARED IN CONSTANT TIME. `verifyComputeToken` ends in `timingSafeEqual(token,
  *     expected)`; nothing in it compares either with `===`, `!==`, `==` or `!=`. A run cannot tell the two
  *     apart: both answer true for the same token. (MUTATION: write `token === expected`.)
- *  2. THE COMPUTE SWITCH IS READ IN ONE PLACE THAT GATES. `computeEnabled(` is called by `submitLeased`
+ *  2. THE COMPUTE SWITCH HAS AN EXACT LIST OF READERS. `computeEnabled(` is called by `submitLeased`
  *     (the one place that refuses to put a job on a cluster), by `createJob` (the one place that refuses a
  *     new hold, ADR 0118 amendment of 2026-11-22), and by `computeStatus` (which only REPORTS it), with the
- *     later readers the test names. Nowhere else, and never by a reference that is not a call and never as `.COMPUTE_ENABLED`: a switch
+ *     later readers the test names. `dispatchRunnerEligible` refuses new runner queue work with compute
+ *     off, and `pipelineDryRunConfig` only reports the switch. Nowhere else, and never by a reference
+ *     that is not a call and never as `.COMPUTE_ENABLED`: a switch
  *     read in `applyTapisJob`'s terminal path would strand a running job's settlement the moment compute
  *     was turned off. The behaviour twin is `compute-lifecycle-money.test.ts`: a job that ends with
  *     compute off is settled. (MUTATION: call `computeEnabled(env)` in `commitTerminal`.)
@@ -168,12 +170,13 @@ function switchFindings(tree: Tree) {
   return { calls: calls.sort(), otherMentions: otherMentions.sort() };
 }
 
-describe("the compute switch is read in one place that gates", () => {
+describe("the compute switch is read only by its designated callers", () => {
   // The lifecycle gates in ONE place, `submitLeased`: a job already on a cluster is never stranded by
   // turning compute off. Phase A6 (#2011) adds the reads that stop NEW pipeline work being started with
   // compute off, each before anything is written: the dispatch refuses before it claims a stamp or takes
   // a hold (a hold taken with compute off would sit on a job `submitLeased` would then refuse to submit),
-  // the admin route refuses a live run with `compute_disabled`, and the dry run only REPORTS the switch.
+  // the admin route refuses a live run with `compute_disabled`, and `pipelineDryRunConfig` only reports
+  // the switch. `dispatchRunnerEligible` refuses new runner queue work while compute is off.
   // Phase A7 (#2012) adds the tenant sweep: it cancels jobs in the tenant and charges the partner pool, so
   // it acts only while the owner has switched compute on, and refuses before it lists anything. It moves
   // no job that is bound to a row (a job a row owns is left alone), but it does cancel a duplicate of a
@@ -190,7 +193,7 @@ describe("the compute switch is read in one place that gates", () => {
   // `compute_disabled` (from `createJob`) while it is off. Neither moves or writes anything on either word.
   // #2080 and #2090 add `computeOpenState`, a non-gating reader: it only REPORTS the switch as
   // `submissions_open` on `GET /compute/me` and the public `GET /compute/open`, and refuses nothing.
-  test("only submitLeased gates the lifecycle on it; createJob refuses new holds, the pipeline dispatch and its route refuse new work, the progress route refuses new reports, the tenant sweep acts only while it is on, the two reports only report it, the person submit and the partner reserve read it only to order their refusals, and nothing else reads it", () => {
+  test("only submitLeased gates the lifecycle on it; createJob refuses new holds, the pipeline dispatch, runner queue, and admin route refuse new work, the progress route refuses new reports, the tenant sweep acts only while it is on, the status, open state, and pipeline dry-run configuration only report it, the person submit and the partner reserve read it only to order their refusals, and nothing else reads it", () => {
     expect(switchFindings(real)).toEqual({
       calls: [
         "routes/admin/compute-pipeline.ts:registerComputePipelineAdminRoutes",
@@ -198,10 +201,11 @@ describe("the compute switch is read in one place that gates", () => {
         "services/compute-jobs.ts:createJob",
         "services/compute-lifecycle.ts:submitLeased",
         "services/compute-partner.ts:reserveHold",
-        // Eligible dispatch refuses new work with compute off before it resolves the promoted release.
+        "services/compute-pipeline-runner-queue.ts:dispatchRunnerEligible",
+        // Eligible Tapis dispatch refuses new work with compute off before it resolves the promoted release.
         "services/compute-pipeline.ts:dispatchEligible",
         "services/compute-pipeline.ts:dispatchPipelineJob",
-        "services/compute-pipeline.ts:pipelineDryRun",
+        "services/compute-pipeline.ts:pipelineDryRunConfig",
         "services/compute-status.ts:computeStatus",
         "services/compute-submit.ts:submitPersonJob",
         "services/compute-tenant-sweep.ts:sweepTenantJobs",
