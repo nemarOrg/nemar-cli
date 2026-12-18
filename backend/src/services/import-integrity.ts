@@ -344,16 +344,19 @@ export class ManifestTooLargeError extends Error {
  * kept part of the listing, and one invocation has 128 MB. At about 258 bytes of manifest per file
  * that is about 48,700 files; on 2026-12-18 eight production datasets had at least 48,700 files
  * (the largest 110,201), and each is refused here rather than ending the invocation it shares.
- * Measured in workerd under Miniflare, as the isolate's V8 heap (JS heap, embedder memory and
- * ArrayBuffer backing stores, from the inspector's `Runtime.getHeapUsage` every 5 ms) with the
- * whole backend bundle loaded, against a local S3 stand-in with production-shaped entries; three
- * runs each. The bundle alone, after a collection: 37.0 MB. One dataset of 48,600 files (an
- * 11.97 MiB manifest, just under this cap), every file present, read and report written:
- * 73.4 to 74.3 MB. The same manifest with every file missing: 77.8 to 78.4 MB (its report is over
- * the availability report's bound and is not written). 110,201 files (27.2 MiB): refused unread,
- * 37.0 MB, where the same read before the cap grew by about 299 MB. The availability report's own
- * write bound (AVAILABILITY_REPORT_MAX_BYTES) holds its worst case, a manifest at this cap with a
- * report at that bound, to 96.0 to 99.5 MB.
+ * Measured in workerd under Miniflare with the whole backend bundle loaded, against a local S3
+ * stand-in with production-shaped entries, three runs each. The metric is the isolate's committed
+ * V8 heap (`totalSize + backingStorageSize` from the inspector's `Runtime.getHeapUsage`), read only
+ * at the isolate's yield points, where the inspector is answered: 2 to 14 samples per request, so
+ * a peak inside a synchronous stretch can be missed. The bundle alone, after a collection: 45.4 to
+ * 46.1 MB committed (37.0 MB used). One dataset of 48,600 files (an 11.97 MiB manifest, just under
+ * this cap), every file present, read and report written: 80.5 to 82.4 MB committed. The same
+ * manifest with every file missing: 91.2 to 91.7 MB (its 12.1 MB report is over the availability
+ * report's bound and is not written). 110,201 files (27.2 MiB): refused unread, no growth. The
+ * availability report's write bound (AVAILABILITY_REPORT_MAX_BYTES) holds its worst case, a
+ * manifest at this cap with a report at that bound, to 104.4 to 104.9 MB committed. The workerd
+ * process's resident memory grew by up to 123.7 MB in that case; it also counts the runtime's own
+ * allocations, which the isolate limit does not.
  */
 export const SCHEDULED_MANIFEST_MAX_BYTES = 12 * 1024 * 1024;
 

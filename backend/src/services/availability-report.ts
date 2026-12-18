@@ -166,19 +166,23 @@ const REPORT_BRANCH = "main";
  * `manifest_too_large` and never stamped as reported. The report's format is unchanged: every
  * missing path is still listed in a report that is written.
  *
- * Why 6 MiB: the write holds the report, its JSON text, the text's UTF-8 bytes and their base64
+ * Why 4 MiB: the write holds the report, its JSON text, the text's UTF-8 bytes and their base64
  * (built 32 KiB at a time, `base64OfBytes`), and the request body at once, on top of what the read
- * left, in an invocation of 128 MB. A report is about 250 bytes per missing path, so this is about
- * 25,000 missing paths. Measured in workerd under Miniflare as the isolate's V8 heap (JS heap,
- * embedder memory and ArrayBuffer backing stores, sampled every 5 ms through the inspector), with
- * the whole backend bundle loaded (37.0 MB after a collection), against local S3 and GitHub
- * stand-ins, for one dataset whose manifest is just under SCHEDULED_MANIFEST_MAX_BYTES (48,600
- * files): with 25,150 files missing, a 6.28 MB report just under this bound, written, 96.0 to
- * 99.5 MB over three runs; with an 8.37 MB report and an 8 MiB bound, 117.8 MB, over the 110 MB
- * this job keeps to; with every file missing, a 12.1 MB report refused here, 77.8 to 78.4 MB.
- * Below SUMMARY_READ_MAX_BYTES, so the summary backfill can always read a committed report back.
+ * left, in an isolate of 128 MB. A report is about 250 bytes per missing path, so this is about
+ * 16,800 missing paths. Measured in workerd under Miniflare with the whole backend bundle loaded
+ * (45.4 to 46.1 MB committed after a collection), against local S3 and GitHub stand-ins, for one
+ * dataset whose manifest is just under SCHEDULED_MANIFEST_MAX_BYTES (48,600 files). The metric is
+ * the isolate's committed V8 heap (`totalSize + backingStorageSize`, inspector
+ * `Runtime.getHeapUsage`), read only at the isolate's yield points (8 to 14 samples per request),
+ * so a peak inside a synchronous stretch can be missed. With 16,770 files missing, a 4.19 MB
+ * report just under this bound, written: 104.4 to 104.9 MB committed (92.0 MB used) over three
+ * runs, at or under the 110 MB this job keeps to; the workerd process's resident memory grew by
+ * 119.5 to 123.7 MB, which also counts the runtime's own allocations. A bound of 6 MiB measured
+ * 96.0 to 99.5 MB used and an 8 MiB bound 117.8 MB used (committed heap not recorded then). With
+ * every file missing, a 12.1 MB report refused here: 91.2 to 91.7 MB committed. Below
+ * SUMMARY_READ_MAX_BYTES, so the summary backfill can always read a committed report back.
  */
-export const AVAILABILITY_REPORT_MAX_BYTES = 6 * 1024 * 1024;
+export const AVAILABILITY_REPORT_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * Thrown by {@link writeAvailabilityReport} for failures the admin route maps
@@ -972,8 +976,9 @@ export async function runAvailabilitySummaryPasses(
  * The availability report sweep's own trigger (production's `[triggers]` in wrangler-sccn.toml),
  * daily at 03:50 UTC (#3300). It ran in the shared 03:00 invocation until that invocation died of
  * `exceededMemory` (128 MB): its manifest read and report write are the heaviest of the daily jobs,
- * so it gets an invocation, and a memory allowance, to itself. Fifty minutes after the daily tick,
- * which is done by then, and on a minute no other trigger uses.
+ * so it runs in its own invocation. The 128 MB limit is per isolate, not per invocation, so what
+ * keeps the daily jobs' memory out of its way is time: fifty minutes after the daily tick, which is
+ * done by then, and on a minute no other trigger uses.
  */
 export const AVAILABILITY_REPORT_SWEEP_CRON = "50 3 * * *";
 
