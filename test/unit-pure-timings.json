@@ -1366,7 +1366,10 @@
     "test/nemar-process-pin.unit.test.ts": 597,
     "test/identifier-screen-imports.unit.test.ts": 309,
     "backend/test/pr-merge-tag-sweep.test.ts": 819,
-    "backend/test/pr-merge-tag-sweep-switch-flag.test.ts": 65
+    "backend/test/pr-merge-tag-sweep-switch-flag.test.ts": 65,
+    "backend/test/import-retry-manifest-cap.test.ts": 590,
+    "backend/test/availability-report-read-bounds.test.ts": 1390,
+    "backend/test/contents-base64.test.ts": 130
   },
   "version": 1
 }

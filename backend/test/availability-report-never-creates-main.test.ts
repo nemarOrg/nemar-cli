@@ -46,12 +46,13 @@ import type { Server } from "bun";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin";
 import {
-  AVAILABILITY_MANIFEST_MAX_BYTES,
+  AVAILABILITY_REPORT_MAX_BYTES,
   AvailabilityReportError,
   SUMMARY_READ_MAX_BYTES,
   availabilityReportSweepCandidateQuery,
   writeAvailabilityReport,
 } from "../src/services/availability-report";
+import { SCHEDULED_MANIFEST_MAX_BYTES } from "../src/services/import-integrity";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -1117,12 +1118,12 @@ test("a timestamp change cannot reselect the same judged version", async () => {
 // #3300: a manifest over the cap is never read whole, never parsed, and never reported
 // ---------------------------------------------------------------------------
 
-describe("a version manifest over AVAILABILITY_MANIFEST_MAX_BYTES", () => {
+describe("a version manifest over SCHEDULED_MANIFEST_MAX_BYTES", () => {
   /** A VALID manifest (whitespace pads it) one byte over the cap: were it parsed, the report would
    *  find its one file present and be written. */
   const overCap = () =>
     `{"files":{"sub-01/eeg/a.edf":{"key":"${ANNEX_KEY}","size":5}}}`.padEnd(
-      AVAILABILITY_MANIFEST_MAX_BYTES + 1,
+      SCHEDULED_MANIFEST_MAX_BYTES + 1,
       " ",
     );
   const attempted = (id: string) =>
@@ -1156,7 +1157,7 @@ describe("a version manifest over AVAILABILITY_MANIFEST_MAX_BYTES", () => {
     expect(pass.errors).toEqual([
       {
         dataset_id: "nm000358",
-        error: `manifest_too_large: nm000358@1.0.0 manifest is ${AVAILABILITY_MANIFEST_MAX_BYTES + 1} bytes, over the ${AVAILABILITY_MANIFEST_MAX_BYTES}-byte cap; not read`,
+        error: `manifest_too_large: nm000358@1.0.0 manifest is ${SCHEDULED_MANIFEST_MAX_BYTES + 1} bytes, over the ${SCHEDULED_MANIFEST_MAX_BYTES}-byte cap; not read`,
         status: 413,
       },
     ]);
@@ -1190,7 +1191,52 @@ describe("a version manifest over AVAILABILITY_MANIFEST_MAX_BYTES", () => {
 
     expect(res.status).toBe(413);
     expect(((await res.json()) as { error: string }).error).toBe(
-      `manifest_too_large: nm000360@1.0.0 manifest is over the ${AVAILABILITY_MANIFEST_MAX_BYTES}-byte cap; not read`,
+      `manifest_too_large: nm000360@1.0.0 manifest is over the ${SCHEDULED_MANIFEST_MAX_BYTES}-byte cap; not read`,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #3300: a report over AVAILABILITY_REPORT_MAX_BYTES is never written
+// ---------------------------------------------------------------------------
+
+describe("a report over AVAILABILITY_REPORT_MAX_BYTES", () => {
+  test("the sweep refuses it unwritten as report_too_large (413), with its size, and never stamps it reported", async () => {
+    seedDataset("nm000361");
+    refState.set("nm000361", "present");
+    // Every file missing, with long paths: the report outgrows the bound while the manifest stays
+    // under the manifest cap.
+    const pad = "x".repeat(1800);
+    const n = Math.ceil(AVAILABILITY_REPORT_MAX_BYTES / 1900) + 50;
+    const files: Record<string, { key: string; size: number }> = {};
+    for (let i = 0; i < n; i++) {
+      files[`sub-${i}/${pad}.edf`] = { key: `SHA256E-s5--missing${i}.edf`, size: 5 };
+    }
+    const body = JSON.stringify({ files });
+    expect(body.length).toBeLessThan(SCHEDULED_MANIFEST_MAX_BYTES);
+    manifestOverride = () => new Response(body);
+
+    const pass = await sweep();
+
+    expect(pass.processed).toBe(1);
+    expect(pass.written).toBe(0);
+    expect(pass.errors).toHaveLength(1);
+    const [error] = pass.errors;
+    expect(error?.status).toBe(413);
+    const match =
+      /^report_too_large: nm000361@1\.0\.0 report is (\d+) bytes, over the (\d+)-byte bound; not written$/.exec(
+        error?.error ?? "",
+      );
+    expect(match).not.toBeNull();
+    expect(Number(match?.[1])).toBeGreaterThan(AVAILABILITY_REPORT_MAX_BYTES);
+    expect(Number(match?.[2])).toBe(AVAILABILITY_REPORT_MAX_BYTES);
+    expect(puts()).toHaveLength(0);
+    expect(stamp("nm000361")).toBeNull();
+    const attempted = db
+      .query(
+        "SELECT json_extract(sweep_stamps, '$.availability_report_attempted_at') AS at FROM datasets WHERE dataset_id = 'nm000361'",
+      )
+      .get() as { at: string | null };
+    expect(attempted.at).not.toBeNull();
   });
 });
