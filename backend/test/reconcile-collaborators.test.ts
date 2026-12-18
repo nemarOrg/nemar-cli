@@ -117,6 +117,7 @@ describe("computeCollaboratorActions", () => {
       current: [
         cur("reader", "write"),
         cur("legacy-reader", "push"),
+        cur("triager", "triage"),
         cur("writer", "read"),
         cur("maintainer", "maintain"),
         cur("admin", "admin"),
@@ -127,6 +128,7 @@ describe("computeCollaboratorActions", () => {
       approvedWriters: [
         { login: "reader", role: "pull" },
         { login: "legacy-reader", role: "pull" },
+        { login: "triager", role: "pull" },
         { login: "writer", role: "push" },
         { login: "maintainer", role: "pull" },
         { login: "admin", role: "pull" },

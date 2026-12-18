@@ -214,7 +214,7 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
         invitee: { login: found[0], id: found[1] },
         created_at: opts.createdAt ?? "2026-11-01T00:00:00Z",
         expired: opts.expired ?? false,
-        permissions: opts.permissions ?? "read",
+        permissions: opts.permissions ?? "write",
       });
       return id;
     },
@@ -405,6 +405,9 @@ export function startCollaboratorStandIn(token: string): CollaboratorStandIn {
       if (req.method === "PUT" && kind === "collaborators" && tail) {
         const login = decodeURIComponent(tail);
         const { permission = "push" } = (recorded.body ?? {}) as { permission?: string };
+        if (!["pull", "triage", "push", "maintain", "admin"].includes(permission)) {
+          return json({ message: "Invalid collaborator permission" }, 422);
+        }
         const roleName =
           permission === "pull" ? "read" : permission === "push" ? "write" : permission;
         const behavior = standIn.put;

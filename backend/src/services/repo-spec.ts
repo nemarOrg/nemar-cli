@@ -25,7 +25,7 @@ export interface RepoCollaborators {
   approvedWriters: Array<{
     login: string;
     githubUserId: number | null;
-    role: CollaboratorRepoRole;
+    role: CollaboratorRepoRole | null;
   }>;
 }
 
@@ -40,7 +40,7 @@ export interface RepoCollaborators {
  * may belong to another account by now. That covers the row the invite route stamped `absent`
  * after refusing a changed handle, without leaving the row out of the list: left out, the same
  * person back on the repository under their own account would be removed as a stranger. A writer
- * with no recorded id (every row from before the columns existed) is still invited by handle.
+ * with a tier but no recorded id (every row from before the columns existed) is still invited by handle.
  */
 export async function resolveRepoCollaborators(
   db: D1Database,
@@ -91,7 +91,7 @@ export async function resolveApprovedWriters(
     .map((r) => ({
       login: r.gh,
       githubUserId: r.gh_id ?? null,
-      role: githubRoleForTier(r.permission ?? "read"),
+      role: r.permission === null ? null : githubRoleForTier(r.permission),
     }));
 }
 

@@ -14,14 +14,12 @@
  * call finished, and `next_after` is that last one's id, the `after` of the next call. So a pass
  * advances by its cursor, never by what it wrote: a dry run, which writes nothing, moves on as an
  * apply does. A call that stops early reports the last dataset it finished, and the next call
- * resumes after it. A dataset GitHub could not be read for is finished (reported in
- * `unavailable`, nothing recorded) and is not read again by the same pass; it is repaired with
- * `dataset_id`. The scheduled sweep (services/collaborator-reconcile.ts) keeps its own order: it
+ * resumes after it. An unreadable repository leaves the dataset unfinished. The scheduled sweep
+ * (services/collaborator-reconcile.ts) keeps its own order: it
  * shares the reading and stamping of a dataset with this route, not the choice of datasets.
  *
  * WHAT IT WRITES, by what it is told:
- *  - nothing without `apply`: it reads GitHub and reports each matching grant's state (a dry run;
- *    no column, no audit row);
+ *  - nothing without `apply`: it reports grant states and planned role changes;
  *  - with `apply`, the `github_*` columns of every collaborator row of each dataset it read (one
  *    read of a repository decides all of its rows, so all are stamped, not only the matching one);
  *    the role of a matching direct collaborator is reconciled to the stored tier;
@@ -42,25 +40,17 @@
  * BOUNDS. One deadline of {@link RECONCILE_CALL_DEADLINE_MS} over the call and at most
  * COLLABORATOR_RECONCILE_MAX_RENEWALS renewal ATTEMPTS: every call of `ensureCollaboratorGrant`
  * counts, whatever it came to, because an attempt can send the PUT and still end as a refusal.
- * Past either bound, or at the first renewal GitHub could not be asked about
- * (`github_unavailable`), the call stops and reports `remaining` and `next_after`, and the same
- * call with `after` set to `next_after` resumes at the first dataset it did not finish. The deadline is checked before each dataset and each
- * renewal; a renewal already started runs to the end of its own 12 s deadline.
+ * At most 50 role PUTs are attempted per call. A cap, deadline or GitHub failure leaves the
+ * unfinished dataset on the next page.
  *
- * GitHub requests, with each list on one page: 2 for a dataset's read, 1 for the organization's
- * owners per call, and 6 for a renewal (ensure's two reads of both lists, the delete or the
- * lookup, the PUT), so a renewed grant costs 8 with its dataset's read. The most, 100 datasets and
- * 50 attempts: 200 + 1 + 300 = 501. Every read may be retried once by the transport (a write never
- * is): 400 + 2 + 50 x 11 = 952 at the very most, of the 10,000 subrequests
- * (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts) of one invocation.
+ * With one page per list: 2 reads per dataset (the role check reuses the direct list), 1 read
+ * for org owners, 6 requests per renewal, and 1 PUT per role change. For 100 datasets, 50 renewals
+ * and 50 role PUTs, that is 200 + 1 + 300 + 50 = 551 requests. With one retry per read and none
+ * per write, it is 400 + 2 + 550 + 50 = 1002 requests. D1 supplies the current tiers in one read
+ * per dataset checked for roles, and rechecks an individual tier before each renewal write.
  *
- * ENVIRONMENTS. The datasets organization is shared with development, whose database holds real
- * people's rows. Outside exact production `dataset_id` is required (one named dataset, never an
- * account's whole list), and `apply` with `reinvite` is refused unless the dataset is one the
- * development Worker owns (`isDevOwnedDatasetId`): no invitation leaves for a repository that is
- * not development's. A dry run and a stamp only read GitHub and are allowed there.
- *
- * The audit row carries counts and dataset ids, never a login.
+ * ENVIRONMENTS. Outside exact production, a dataset_id is required. Role PUTs and invitation
+ * renewals are allowed only for dev-owned datasets. Other datasets can be read and stamped.
  *
  * ANONYMOUS DEPOSITS. Nothing here reads a dataset's owner: the queries select collaborator rows
  * and the accounts of those collaborators, and the answer, the log lines and the audit row name
@@ -81,10 +71,12 @@ import {
 } from "../../../../shared/contract/collaborators.js";
 import { GrantRecordError, ensureCollaboratorGrant } from "../../services/collaborator-grants";
 import {
+  type DatasetReconcile,
   type ReconcileSession,
   type ReconcileTarget,
   loadGrantRows,
   openReconcileSession,
+  ownersOf,
   reconcileGrantRows,
 } from "../../services/collaborator-reconcile";
 import { isDevOwnedDatasetId } from "../../services/datasetId";
@@ -92,8 +84,6 @@ import {
   computeCollaboratorActions,
   isOrgOwnerRefusal,
   putCollaborator,
-  readDirectCollaborators,
-  readOrgOwners,
 } from "../../services/github/collaborators";
 import { errText } from "../../services/github/shared";
 import { resolveApprovedWriters } from "../../services/repo-spec";
@@ -105,72 +95,82 @@ export const RECONCILE_CALL_DEADLINE_MS = 60_000;
 
 const TAG = "[collaborator-reconcile]";
 
-type RoleCounts = { demoted: number; promoted: number; untouched: number; role_errors: number };
+const MAX_ROLE_WRITES = 50;
+type ReconcileReport = CollaboratorReconcileResponse &
+  Required<
+    Pick<
+      CollaboratorReconcileResponse,
+      "demoted" | "promoted" | "untouched" | "role_errors" | "role_changes"
+    >
+  >;
 
-/** Apply role changes only to existing direct collaborators in the requested scope. */
+/** Report planned or applied changes to existing direct collaborators in the requested scope. */
 async function reconcileDirectRoles(
   db: D1Database,
   session: ReconcileSession,
   dataset: ReconcileTarget,
+  current: Extract<DatasetReconcile, { available: true }>["collaborators"],
   userId: number | null,
-  counts: RoleCounts,
+  response: ReconcileReport,
+  budget: { remaining: number },
 ): Promise<void> {
-  const current = await readDirectCollaborators(dataset.repo, session.auth, session.deadline);
-  session.pages += current.pages;
-  if (!current.complete) {
-    counts.role_errors++;
-    return;
-  }
-  // Reuse the session's owner list when the grant-state read already needed it.
-  if (session.owners === undefined) {
-    const owners = await readOrgOwners(session.auth, session.deadline);
-    session.pages += owners.pages;
-    session.owners = owners.complete
-      ? {
-          ids: new Set(owners.items.map((o) => o.id)),
-          logins: new Set(owners.items.map((o) => o.login.toLowerCase())),
-        }
-      : "unavailable";
-  }
-  const owners = session.owners;
-  if (owners === "unavailable") {
-    counts.role_errors++;
+  const owners = await ownersOf(session);
+  if (owners === "unavailable" || session.deadline.aborted) {
+    response.role_errors++;
+    response.stopped = "github_unavailable";
     return;
   }
   const approvedWriters = await resolveApprovedWriters(db, dataset.datasetId, { userId });
   const actions = computeCollaboratorActions({
-    current: current.items.filter(({ id }) => !owners.ids.has(id)),
+    current: current.filter(({ id }) => id === undefined || !owners.ids.has(id)),
     visibility: "private",
     ownerLogin: null,
     approvedWriters,
     orgAdmins: [...owners.logins],
   });
-
-  counts.untouched += actions.untouched.length;
-  for (const [name, changes] of [
+  response.untouched += actions.untouched.length;
+  const changes = {
+    dataset_id: dataset.datasetId,
+    demoted: [] as string[],
+    promoted: [] as string[],
+  };
+  for (const [name, planned] of [
     ["demoted", actions.toDemote],
     ["promoted", actions.toPromote],
   ] as const) {
-    for (const { login, role } of changes) {
-      // There is no owner in this diff, so only collaborator roles can be requested.
+    for (const { login, role } of planned) {
       if (role === "maintain") continue;
-      try {
-        const write = await putCollaborator(
-          dataset.repo,
-          login,
-          role,
-          session.auth,
-          session.deadline,
-        );
-        if (isOrgOwnerRefusal(write)) continue;
-        if (write.answered && write.status === 204) {
-          counts[name]++;
-        } else {
-          counts.role_errors++;
+      if (response.apply) {
+        if (budget.remaining === 0) {
+          response.stopped = "role_cap";
+          return;
         }
-      } catch {
-        counts.role_errors++;
+        budget.remaining--;
+        try {
+          const write = await putCollaborator(
+            dataset.repo,
+            login,
+            role,
+            session.auth,
+            session.deadline,
+          );
+          if (isOrgOwnerRefusal(write)) {
+            response.untouched++;
+            continue;
+          }
+          if (!write.answered || write.status !== 204) {
+            throw new Error(write.answered ? `HTTP ${write.status}` : write.detail);
+          }
+        } catch (e) {
+          console.warn(`${TAG} role update for ${dataset.datasetId}: ${errText(e)}`);
+          response.role_errors++;
+          response.stopped = "github_unavailable";
+          return;
+        }
       }
+      if (!changes.demoted.length && !changes.promoted.length) response.role_changes.push(changes);
+      response[name]++;
+      changes[name].push(login);
     }
   }
 }
@@ -192,6 +192,7 @@ const reconcileBodySchema = collaboratorReconcileRequestFields
  */
 export interface ReconcileCallBounds {
   maxRenewals: number;
+  maxRoleWrites?: number;
   deadlineMs: number;
 }
 
@@ -274,7 +275,9 @@ export function registerCollaboratorAdminRoutes(
     const pkOf = new Map(all.map((m) => [m.datasetId, m.pk]));
     const ids = [...pkOf.keys()];
 
-    const response: CollaboratorReconcileResponse & RoleCounts = {
+    const roleBudget = { remaining: bounds.maxRoleWrites ?? MAX_ROLE_WRITES };
+    const belowTier = { count: 0, dataset_ids: [] as string[] };
+    const response: ReconcileReport = {
       apply,
       reinvite,
       grants: [],
@@ -289,7 +292,9 @@ export function registerCollaboratorAdminRoutes(
       next_after: null,
       stopped: null,
       unavailable: [],
-      accepted_without_push: { count: 0, dataset_ids: [] },
+      accepted_below_tier: belowTier,
+      accepted_without_push: belowTier,
+      role_changes: [],
       stray_invitations: 0,
       demoted: 0,
       promoted: 0,
@@ -345,20 +350,23 @@ export function registerCollaboratorAdminRoutes(
           break;
         }
 
+        const reconcileRoles =
+          !apply || isExactProduction(c.env) || isDevOwnedDatasetId(dataset.datasetId);
         const result = await reconcileGrantRows(db, session, dataset, rows, { apply });
-        if (!result.available && session.deadline.aborted) {
-          // The call's own deadline cut the read short: that is not GitHub being unreadable, and
-          // the dataset is not finished, so the next call reads it.
-          for (const row of mine) response.grants.push(entry(row, null, "not_reached"));
-          response.stopped = "deadline";
-          break;
-        }
         if (!result.available) {
-          console.error(`${TAG} admin: ${dataset.datasetId} unavailable (${result.detail})`);
-          response.unavailable.push(dataset.datasetId);
-          for (const row of mine) response.grants.push(entry(row, null, "github_unavailable"));
-          finished.add(dataset.datasetId);
-          continue;
+          const readTimedOut = session.deadline.aborted && !apply;
+          response.stopped = readTimedOut ? "deadline" : "github_unavailable";
+          if (!readTimedOut) {
+            console.error(`${TAG} admin: ${dataset.datasetId} unavailable (${result.detail})`);
+            response.unavailable.push(dataset.datasetId);
+            if (reconcileRoles) response.role_errors++;
+          }
+          for (const row of mine) {
+            response.grants.push(
+              entry(row, null, readTimedOut ? "not_reached" : "github_unavailable"),
+            );
+          }
+          break;
         }
         if (apply) stamped.push(dataset.datasetId);
         response.stray_invitations += result.strayInvitations;
@@ -380,21 +388,29 @@ export function registerCollaboratorAdminRoutes(
             );
           }
           response.stopped = "github_unavailable";
+          response.role_errors++;
           break;
         }
 
         if (
-          apply &&
-          (isExactProduction(c.env) || isDevOwnedDatasetId(dataset.datasetId)) &&
+          reconcileRoles &&
           result.findings.some(
             (f) => f.state === "accepted" && mine.some((r) => r.userId === f.userId),
           )
         ) {
-          await reconcileDirectRoles(db, session, dataset, target?.id ?? null, response);
+          await reconcileDirectRoles(
+            db,
+            session,
+            dataset,
+            result.collaborators,
+            target?.id ?? null,
+            response,
+            roleBudget,
+          );
         }
 
-        let withoutPush = false;
-        let finishedHere = true;
+        let datasetBelowTier = false;
+        let finishedHere = response.stopped === null;
         for (const row of mine) {
           const finding = result.findings.find((f) => f.userId === row.userId);
           if (!finding || finding.state === null) {
@@ -408,7 +424,7 @@ export function registerCollaboratorAdminRoutes(
             continue;
           }
           response.states[finding.state] = (response.states[finding.state] ?? 0) + 1;
-          withoutPush ||= finding.withoutPush;
+          datasetBelowTier ||= finding.belowTier;
           const dead = finding.state === "expired" || finding.state === "absent";
           if (!reinvite || !dead || !row.handle) {
             response.grants.push(entry(row, finding.state, apply ? "stamped" : "read"));
@@ -465,9 +481,9 @@ export function registerCollaboratorAdminRoutes(
             finishedHere = false;
           }
         }
-        if (withoutPush) {
-          response.accepted_without_push.count++;
-          response.accepted_without_push.dataset_ids.push(dataset.datasetId);
+        if (datasetBelowTier) {
+          belowTier.count++;
+          belowTier.dataset_ids.push(dataset.datasetId);
         }
         if (finishedHere) finished.add(dataset.datasetId);
       }
@@ -499,7 +515,8 @@ export function registerCollaboratorAdminRoutes(
                 renewals_attempted: response.renewals_attempted,
                 remaining: response.remaining,
                 stopped: response.stopped,
-                accepted_without_push: response.accepted_without_push.count,
+                accepted_below_tier: belowTier.count,
+                role_changes: response.role_changes,
                 stray_invitations: response.stray_invitations,
                 demoted: response.demoted,
                 promoted: response.promoted,

@@ -18,6 +18,7 @@ import {
   COLLABORATOR_INVITE_COPY,
   COLLABORATOR_INVITE_REFUSAL_STATUS,
   type CollaboratorAttestation,
+  type CollaboratorGithubRoleUpdate,
   collaboratorAccessSchema,
   collaboratorGrantSchema,
 } from "../../../../shared/contract/collaborators.js";
@@ -48,7 +49,7 @@ import {
   githubRoleForTier,
   invitationPermission,
   isOrgOwnerRefusal,
-  isProtectedCollaboratorRole,
+  needsCollaboratorRoleChange,
   patchRepoInvitationPermission,
   putCollaborator,
 } from "../../services/github/collaborators";
@@ -118,7 +119,7 @@ async function setCollaboratorGithubRole(
   target: { id: number; github_username: string | null },
   actorId: number,
   permission: "read" | "read_write",
-): Promise<"updated" | "unchanged" | "owed"> {
+): Promise<CollaboratorGithubRoleUpdate> {
   if (!dataset.github_repo) return "unchanged";
   const want = githubRoleForTier(permission);
   const db = env.DB;
@@ -176,15 +177,8 @@ async function setCollaboratorGithubRole(
     let write: () => ReturnType<typeof putCollaborator>;
     let expectedStatus: number;
     if (seen.state === "accepted") {
-      from = seen.roleName ?? null;
-      if (
-        !from ||
-        isProtectedCollaboratorRole(from) ||
-        from === want ||
-        from === invitationPermission(want)
-      ) {
-        return "unchanged";
-      }
+      from = seen.roleName;
+      if (!needsCollaboratorRoleChange(from, want)) return "unchanged";
       write = () => putCollaborator(repo, login, want, auth, deadline);
       expectedStatus = 204;
     } else if (seen.state === "pending") {

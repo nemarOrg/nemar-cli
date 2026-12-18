@@ -1200,7 +1200,7 @@ export async function ensureRepoToSpec(
       });
       steps.collaborators = {
         status: "ok",
-        detail: `+${a.toAdd.length} ^${a.toPromote.length} -${a.toRemove.length}`,
+        detail: `+${a.toAdd.length} ^${a.toPromote.length} v${a.toDemote.length} -${a.toRemove.length}`,
       };
     }
     return { repo, visibility: opts.visibility, defaultBranch, steps };
@@ -1333,7 +1333,7 @@ export async function ensureRepoToSpec(
     );
     steps.collaborators = {
       status: reconcile.errors.length ? "failed" : "ok",
-      detail: `+${reconcile.added.length} ^${reconcile.promoted.length} -${reconcile.removed.length}${reconcile.errors.length ? ` errors:${reconcile.errors.length}` : ""}`,
+      detail: `+${reconcile.added.length} ^${reconcile.promoted.length} v${reconcile.demoted.length} -${reconcile.removed.length}${reconcile.errors.length ? ` errors:${reconcile.errors.length}` : ""}`,
     };
   }
 

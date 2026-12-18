@@ -23,6 +23,7 @@ export const COLLABORATOR_ATTESTATION_VERSION = "2026-12-1";
 export const COLLABORATOR_ATTESTATION_REQUIRED = "attestation_required";
 export const COLLABORATOR_ACCESS = ["read", "write"] as const;
 export type CollaboratorAccess = (typeof COLLABORATOR_ACCESS)[number];
+export type CollaboratorGithubRoleUpdate = "updated" | "unchanged" | "owed";
 
 export const collaboratorGrantSchema = z.object({
   access: z.enum(COLLABORATOR_ACCESS).optional(),
@@ -357,14 +358,34 @@ export const collaboratorReconcileResponseSchema = z.object({
    */
   next_after: z.string().nullable(),
   /** Why the call ended before the limit, when it did. */
-  stopped: z.enum(["github_unavailable", "renewal_cap", "deadline", "record_failed"]).nullable(),
+  stopped: z
+    .enum(["github_unavailable", "renewal_cap", "role_cap", "deadline", "record_failed"])
+    .nullable(),
   /** Datasets whose repository could not be read; nothing was stamped on them. */
   unavailable: z.array(z.string()),
-  /**
-   * Datasets with a grant stamped `accepted` whose collaborator is on the repository without push.
-   * `reinvite` does not act on these.
-   */
-  accepted_without_push: z.object({ count: z.number().int(), dataset_ids: z.array(z.string()) }),
+  /** Datasets with a direct collaborator whose GitHub role was below their recorded tier. */
+  accepted_below_tier: z
+    .object({ count: z.number().int(), dataset_ids: z.array(z.string()) })
+    .optional(),
+  /** Kept for older CLIs; the server reports the same below-tier datasets. */
+  accepted_without_push: z
+    .object({ count: z.number().int(), dataset_ids: z.array(z.string()) })
+    .optional(),
+  /** Role fields are absent on servers released before tier-aware reconcile. */
+  demoted: z.number().int().optional(),
+  promoted: z.number().int().optional(),
+  untouched: z.number().int().optional(),
+  role_errors: z.number().int().optional(),
+  /** Planned logins on a dry run, updated logins on apply. */
+  role_changes: z
+    .array(
+      z.object({
+        dataset_id: z.string(),
+        demoted: z.array(z.string()),
+        promoted: z.array(z.string()),
+      }),
+    )
+    .optional(),
   /** Invitations on the repositories read that match no collaborator row. Never deleted. */
   stray_invitations: z.number().int(),
 });

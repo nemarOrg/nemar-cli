@@ -91,6 +91,7 @@ const ROWS: CollaboratorListItem[] = [
 /** What the stand-in answers next; each test sets what it needs. */
 let listBody: Record<string, unknown>;
 let inviteAnswer: () => Response;
+let githubRoleUpdate: "updated" | "unchanged" | "owed";
 let deleteAnswer: () => Response;
 
 function inviteBody(code: CollaboratorInviteCode, values: Record<string, string> = {}) {
@@ -113,7 +114,12 @@ function answer(req: RecordedRequest): Response {
     req.method === "PUT" &&
     req.path === `/datasets/${DATASET}/collaborators/invitee-one/access`
   ) {
-    return Response.json({ dataset_id: DATASET, user_id: 42, access: "write" });
+    return Response.json({
+      dataset_id: DATASET,
+      user_id: 42,
+      access: "write",
+      github: githubRoleUpdate,
+    });
   }
   if (req.method === "DELETE" && req.path.startsWith(`/datasets/${DATASET}/collaborators/`)) {
     return deleteAnswer();
@@ -168,6 +174,7 @@ function configDir(name: string, account: { apiUrl: string; apiKey?: string }): 
 beforeEach(() => {
   cli.reset();
   listBody = { dataset_id: DATASET, collaborators: ROWS, count: ROWS.length };
+  githubRoleUpdate = "updated";
   inviteAnswer = () => Response.json({ error: "not stood in" }, { status: 500 });
   deleteAnswer = () => Response.json({ error: "not stood in" }, { status: 500 });
 });
@@ -365,6 +372,7 @@ describe("collaborator grant attestation", () => {
     const r = await run(["dataset", ...changeArgs, "--attest"]);
     expect(r.exitCode).toBe(0);
     expect(r.stdout).toContain(text);
+    expect(r.stdout).toContain("GitHub role: updated");
     expect(cli.requests).toEqual([
       {
         method: "PUT",
@@ -372,6 +380,14 @@ describe("collaborator grant attestation", () => {
         body: { access: "write", attestation },
       },
     ]);
+  });
+
+  test("collaborator-access prints the owed role and the account-copy warning", async () => {
+    githubRoleUpdate = "owed";
+    const r = await run(["dataset", ...changeArgs, "--attest"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("GitHub role: owed");
+    expect(r.stderr).toContain(accountCopy("collaborator.access.github_owed"));
   });
 
   test("declining attestation at the terminal exits without sending a grant", async () => {

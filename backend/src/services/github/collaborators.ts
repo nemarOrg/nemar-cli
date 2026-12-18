@@ -152,7 +152,18 @@ export function githubRoleForTier(permission: string): CollaboratorRepoRole {
   return permission === "read" ? "pull" : "push";
 }
 
-export function isProtectedCollaboratorRole(role: string): boolean {
+/** Lower only push/write, and raise roles that rank below the requested tier. */
+export function needsCollaboratorRoleChange(
+  current: string,
+  desired: DesiredCollaboratorRole,
+): boolean {
+  return (
+    roleRank(current) < roleRank(desired) ||
+    (desired === "pull" && (current === "push" || current === "write"))
+  );
+}
+
+function isProtectedCollaboratorRole(role: string): boolean {
   return role === "maintain" || role === "admin";
 }
 
@@ -170,10 +181,11 @@ export interface DirectCollaborator {
  * One approved writer from the ledger. A bare string is a profile handle with no recorded account.
  * `githubUserId` is the account id GitHub showed when the grant was confirmed (ADR "A collaborator
  * grant records what GitHub confirmed"): with one, the writer is matched by that id and ONLY by it.
+ * A null role means the ledger showed no tier.
  */
 export type ApprovedWriter =
   | string
-  | { login: string; githubUserId?: number | null; role: CollaboratorRepoRole };
+  | { login: string; githubUserId?: number | null; role: CollaboratorRepoRole | null };
 
 type DesiredCollaboratorRole = CollaboratorRepoRole | "maintain";
 
@@ -188,6 +200,7 @@ export interface CollaboratorActions {
 /**
  * Pure diff of a repo's CURRENT direct collaborators against the desired set
  * derived from the D1 ledger: maintain for the owner, pull or push for collaborators.
+ * A collaborator without a recorded tier keeps their current access.
  *
  * - Owner always retained (never removed/demoted).
  * - Collaborators below their tier are promoted. Only push is lowered to pull.
@@ -223,7 +236,7 @@ export function computeCollaboratorActions(opts: {
   // Org owners/admins are excluded outright: they already have admin via org
   // membership, so a collaborator grant is both redundant and rejected by
   // GitHub with a 422.
-  const desired = new Map<string, { login: string; role: DesiredCollaboratorRole }>();
+  const desired = new Map<string, { login: string; role: DesiredCollaboratorRole | null }>();
   if (opts.ownerLogin && ownerLogin && !orgAdmins.has(ownerLogin))
     desired.set(ownerLogin, { login: opts.ownerLogin, role: "maintain" });
   // The account ids the listing carries. An entry without one (never GitHub's own answer, only a
@@ -256,12 +269,13 @@ export function computeCollaboratorActions(opts: {
   const untouched: string[] = [];
   for (const [key, { login, role }] of desired) {
     const cur = currentByLogin.get(key);
-    if (!cur) {
+    if (role === null) {
+      untouched.push(login);
+    } else if (!cur) {
       toAdd.push({ login, role });
-    } else if (roleRank(cur.role_name) < roleRank(role)) {
-      toPromote.push({ login, role });
-    } else if (role === "pull" && roleRank(cur.role_name) === ROLE_RANK.push) {
-      toDemote.push({ login, role });
+    } else if (needsCollaboratorRoleChange(cur.role_name, role)) {
+      if (role === "pull") toDemote.push({ login, role });
+      else toPromote.push({ login, role });
     } else if (role !== "maintain" && isProtectedCollaboratorRole(cur.role_name)) {
       untouched.push(login);
     }
@@ -653,11 +667,6 @@ async function readWholeList<Raw, T>(
     tooLong: true,
     pages: GRANT_LIST_MAX_PAGES,
   };
-}
-
-/** True when a direct collaborator's role lets them push (write, maintain or admin). */
-export function roleCanPush(roleName: string): boolean {
-  return roleRank(roleName) >= ROLE_RANK.push;
 }
 
 /** A repository's direct collaborators with their account ids, read to the last page or not at all. */

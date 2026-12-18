@@ -47,13 +47,12 @@ import {
   githubRoleForTier,
   invitationPermission,
   isOrgOwnerRefusal,
-  isProtectedCollaboratorRole,
   listRepoInvitations,
   lookupGitHubUserId,
+  needsCollaboratorRoleChange,
   patchRepoInvitationPermission,
   putCollaborator,
   readDirectCollaborators,
-  roleCanPush,
   roleRank,
 } from "./github/collaborators";
 import { errText } from "./github/shared";
@@ -86,12 +85,8 @@ export type GrantGithubSeen = {
   | {
       state: "accepted";
       invitation: null;
-      /**
-       * False for a direct collaborator whose role is below write (`read`, `triage`).
-       */
-      canPush: boolean;
-      /** The listed role, omitted when an organization owner is recognized outside the lists. */
-      roleName?: string;
+      /** The listed role, or admin for an organization owner recognized outside the lists. */
+      roleName: string;
     }
   | { state: "pending" | "expired"; invitation: RepoInvitation }
   | { state: "absent"; invitation: null }
@@ -106,18 +101,13 @@ export type GrantGithubRead =
 function confirms(seen: GrantGithubSeen, desired: CollaboratorRepoRole): boolean {
   return (
     seen.state === "pending" ||
-    (seen.state === "accepted" && roleRank(seen.roleName ?? "admin") >= roleRank(desired))
+    (seen.state === "accepted" && roleRank(seen.roleName) >= roleRank(desired))
   );
 }
 
 function needsRoleCorrection(seen: GrantGithubSeen, desired: CollaboratorRepoRole): boolean {
   if (seen.state === "pending") return seen.invitation.permission !== invitationPermission(desired);
-  return (
-    seen.state === "accepted" &&
-    seen.roleName !== undefined &&
-    !isProtectedCollaboratorRole(seen.roleName) &&
-    roleRank(seen.roleName) !== roleRank(desired)
-  );
+  return seen.state === "accepted" && needsCollaboratorRoleChange(seen.roleName, desired);
 }
 
 /**
@@ -195,7 +185,6 @@ export function matchGrant(
   if (collaborator) {
     return {
       state: "accepted",
-      canPush: roleCanPush(collaborator.role_name),
       roleName: collaborator.role_name,
       invitation: null,
       userId: collaborator.id,
@@ -370,22 +359,17 @@ function unavailable(
  *
  * In order:
  *  1. Read GitHub. Unavailable: 503, nothing written, an existing row untouched.
- *  2. A collaborator who can push, or an open invitation: record (the row, its stamp, the upload
- *     permission, a pending access request), and send nothing. This is also the recovery of a call
- *     that died between GitHub's answer and the database write, and it adopts an invitation someone
- *     made by hand on GitHub: the owner is granting this person either way.
+ *  2. GitHub shows the requested access: record the grant, its stamp, the upload permission and
+ *     the resolution of a pending access request. This also recovers a call that died before the
+ *     database write or adopts an invitation someone made on GitHub.
  *  3. A recorded account id that GitHub shows nowhere: look the profile's handle up. Gone (404) or
  *     held by another id: 409, the row stamped `absent`, no invitation sent.
  *  4. `expired`: delete that invitation.
- *  5. PUT the collaborator with push, once, and read GitHub again. (For a collaborator whose role
- *     is below write this raises the role and mails nobody.) That second read is the verdict: an
- *     open invitation or a collaborator who can push is recorded, whatever the PUT answered (a 500
- *     or a timeout whose invitation exists is a grant).
- *  6. Otherwise nothing new is recorded. The PUT's answer picks the refusal: 404 is the handle,
- *     401, 403, 429, 5xx and no answer are `github_unavailable`, anything else is
- *     `github_refused`. An existing row is kept, since it is the owner's decision, and stamped with
- *     what the second read showed (not when that is a collaborator who still cannot push, which
- *     none of the four states describes).
+ *  5. Re-read the stored tier before writing. PUT the collaborator or PATCH the open invitation
+ *     at the requested tier once. Read GitHub again to confirm the access.
+ *  6. If the read does not confirm the access, keep the existing NEMAR decision and record
+ *     nothing new. The write's answer picks the refusal: 404 is the handle; 401, 403, 429, 5xx and
+ *     no answer are `github_unavailable`; anything else is `github_refused`.
  *
  * GitHub requests, with each list on one page: 2 when nothing is sent, 5 for a first invitation
  * (two reads, the PUT, two reads), and 6 for a renewal (the delete) or a takeover check that passes
@@ -693,7 +677,15 @@ export async function ensureCollaboratorGrant(
     }
   }
 
-  // 5. Ask once, then read back. An open invitation has its own permission endpoint.
+  // 5. A tier change may have committed during the GitHub reads. Check before writing.
+  const current = await readGrant();
+  if (hadRow && !current) return answer("grant_removed", first.state);
+  if (
+    current &&
+    (row ? current.permission !== row.permission : tier(current.permission) !== req.access)
+  ) {
+    return accessConflict(first.state, tier(current.permission));
+  }
   const correctingInvitation = first.state === "pending";
   let write: GrantWriteOutcome;
   try {
@@ -715,7 +707,7 @@ export async function ensureCollaboratorGrant(
 
   if (isOrgOwnerRefusal(write)) {
     const refusal = await record(
-      { state: "accepted", canPush: true, invitation: null, userId: null, login: target },
+      { state: "accepted", roleName: "admin", invitation: null, userId: null, login: target },
       true,
     );
     return refusal ?? { ...answer("already_accepted", "accepted"), ...recorded };

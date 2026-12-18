@@ -2747,10 +2747,9 @@ export async function clearIdentityConflict(id: number): Promise<ClearIdentityCo
 // ============================================================================
 
 /**
- * Read, and on command stamp or renew, one account's or one dataset's collaborator grants. Without
- * `apply` it is a dry run that writes nothing; `reinvite` sends invitations only together with
- * `apply`, and each one makes GitHub mail a person. The body is sent as given: no field is defaulted
- * here, so what the caller did not ask for is never asked for.
+ * Read one account's or one dataset's grants and plan role changes. With `apply`, record the grant
+ * states and update direct collaborator roles on eligible dataset repositories. `reinvite` and
+ * `apply` together also renew expired or absent invitations, which makes GitHub mail the invitee.
  */
 export async function reconcileCollaborators(
   body: CollaboratorReconcileRequest,

@@ -1047,7 +1047,7 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
     expect(WRANGLER.env?.dev?.triggers?.crons).toEqual(["0 4 * * *"]);
   });
 
-  test("the service imports only readers, the stamp statement and its own plumbing", () => {
+  test("the service imports only readers, pure role checks and the stamp statement", () => {
     // An allowlist, not a list of forbidden names: a writer exported under a new name, or a new
     // module with one, fails here until someone adds it to this list on purpose.
     const ALLOWED: Record<string, string[]> = {
@@ -1061,7 +1061,14 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
         "stampStatement",
       ],
       "./github-auth": ["getDatasetsTokenWithRefresher"],
-      "./github/collaborators": ["GRANT_LIST_MAX_PAGES", "GrantAuth", "readOrgOwners"],
+      "./github/collaborators": [
+        "DirectCollaborator",
+        "GRANT_LIST_MAX_PAGES",
+        "GrantAuth",
+        "githubRoleForTier",
+        "readOrgOwners",
+        "roleRank",
+      ],
       "./github/shared": ["errText"],
       "./repull-switches": ["isExactProduction"],
     };
@@ -1086,23 +1093,27 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
     expect(codeLines(source.split("\n")).join("\n")).not.toMatch(/\bfetch\s*\(/);
   });
 
-  test("the service sends GitHub no write and no mail, and touches no upload permission", () => {
+  test("the service sends GitHub no write or mail and never changes upload permissions", () => {
     const code = serviceFileCodeLinesDefining(NAME)?.join("\n") ?? "";
     expect(code).not.toBe("");
     for (const forbidden of [
-      "putPushCollaborator",
+      "putCollaborator",
+      "patchRepoInvitationPermission",
       "deleteRepoInvitation",
       "addCollaborator",
       "removeCollaborator",
       "ensureCollaboratorGrant",
       "sendEmail",
-      "user_s3_permissions",
       'method: "PUT"',
+      'method: "PATCH"',
       'method: "DELETE"',
       'method: "POST"',
     ]) {
       expect(code).not.toContain(forbidden);
     }
+    expect(code).not.toMatch(
+      /\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+["`[]?user_s3_permissions\b/i,
+    );
   });
 });
 

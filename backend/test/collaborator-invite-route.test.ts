@@ -33,7 +33,7 @@ import {
 } from "../../shared/contract/collaborators";
 import { datasetRoutes } from "../src/routes/datasets";
 import { ensureCollaboratorGrant } from "../src/services/collaborator-grants";
-import { GRANT_LIST_MAX_PAGES } from "../src/services/github/collaborators";
+import { GRANT_LIST_MAX_PAGES, putCollaborator } from "../src/services/github/collaborators";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -560,7 +560,10 @@ describe("POST /datasets/:id/invite, a first invitation", () => {
   });
 
   test("GitHub already shows an open invitation and NEMAR has no record (a call that died after the PUT): recorded, nothing sent", async () => {
-    const id = github.addInvitation(dataset, INVITEE_LOGIN, { createdAt: "2026-11-30T08:15:00Z" });
+    const id = github.addInvitation(dataset, INVITEE_LOGIN, {
+      createdAt: "2026-11-30T08:15:00Z",
+      permissions: "read",
+    });
     const res = await invite();
     const body = (await res.json()) as Answer;
 
@@ -696,7 +699,10 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
     db.query(
       "UPDATE dataset_collaborators SET granted_by = ?, attested_at = ?, attestation_version = 'old' WHERE user_id = ?",
     ).run(inviteeId, SEEDED_AT, inviteeId);
-    const id = github.addInvitation(dataset, INVITEE_LOGIN, { createdAt: "2026-12-01T09:30:00Z" });
+    const id = github.addInvitation(dataset, INVITEE_LOGIN, {
+      createdAt: "2026-12-01T09:30:00Z",
+      permissions: "read",
+    });
 
     const res = await invite();
     const body = (await res.json()) as Answer;
@@ -764,6 +770,18 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
     expect(github.requests).toEqual([]);
   });
 
+  test("the stand-in rejects invalid collaborator permissions and defaults fixture invitations to write", async () => {
+    github.addInvitation(dataset, INVITEE_LOGIN);
+    const response = await putCollaborator(
+      dataset,
+      INVITEE_LOGIN,
+      "invalid" as Parameters<typeof putCollaborator>[2],
+      { token: PAT },
+    );
+    expect(response).toMatchObject({ answered: true, status: 422 });
+    expect(github.invitations(dataset)[0]?.permissions).toBe("write");
+  });
+
   test("a concurrent tier change wins over a re-invite that already read the old tier", async () => {
     seedExistingGrant();
     github.addInvitation(dataset, INVITEE_LOGIN);
@@ -779,29 +797,36 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
       code: "collaborator_access_differs",
       access: "write",
     });
+    expect(writes()).toEqual([]);
     expect(grant().rows[0]).toMatchObject({ attested_at: null, github_state: null });
     expect(
       db.query("SELECT 1 FROM audit_log WHERE action = 'dataset_access_granted'").get(),
     ).toBeNull();
   });
 
-  test("an accepted read collaborator is reconfirmed without a write", async () => {
-    seedExistingGrant();
-    github.addCollaborator(dataset, INVITEE_LOGIN, "read");
+  test.each(["read", "triage"])(
+    "an accepted %s collaborator at the read tier is reconfirmed without a write",
+    async (role) => {
+      seedExistingGrant();
+      github.addCollaborator(dataset, INVITEE_LOGIN, role);
 
-    const res = await invite();
-    const body = (await res.json()) as Answer;
+      const res = await invite();
+      const body = (await res.json()) as Answer;
 
-    expect(res.status).toBe(409);
-    expect(body).toMatchObject({
-      error: accountCopy("collaborator.invite.already_accepted"),
-      code: "already_accepted",
-      message: accountCopy("collaborator.invite.already_accepted"),
-      github_state: "accepted",
-    });
-    expect(writes()).toEqual([]);
-    expect(grant().rows[0]).toMatchObject({ github_state: "accepted", github_invitation_id: null });
-  });
+      expect(res.status).toBe(409);
+      expect(body).toMatchObject({
+        error: accountCopy("collaborator.invite.already_accepted"),
+        code: "already_accepted",
+        message: accountCopy("collaborator.invite.already_accepted"),
+        github_state: "accepted",
+      });
+      expect(writes()).toEqual([]);
+      expect(grant().rows[0]).toMatchObject({
+        github_state: "accepted",
+        github_invitation_id: null,
+      });
+    },
+  );
 
   test("GitHub shows nothing, as after a decline: the invitation is sent again", async () => {
     seedExistingGrant();
@@ -1361,7 +1386,7 @@ describe("POST /datasets/:id/access-requests/:username/approve", () => {
 
   test("the request is denied while GitHub is being read, and an invitation was already there: it is not this call's, and stays", async () => {
     seedAccessRequest();
-    const existing = github.addInvitation(dataset, INVITEE_LOGIN);
+    const existing = github.addInvitation(dataset, INVITEE_LOGIN, { permissions: "read" });
     let denied: Response | undefined;
     github.onRequest = async () => {
       if (!denied) {

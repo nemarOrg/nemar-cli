@@ -228,6 +228,24 @@ describe("changing an existing collaborator's access tier", () => {
     });
   }
 
+  test("a concurrent tier change during the GitHub read skips the invitation PATCH", async () => {
+    github.addInvitation(datasetId, LOGIN, { permissions: "write" });
+    github.onRequest = (request) => {
+      if (request.method === "GET" && request.path.includes("/invitations?")) {
+        db.query(
+          "UPDATE user_s3_permissions SET permission = 'read_write' WHERE user_id = ? AND s3_prefix = ?",
+        ).run(personId, datasetId);
+      }
+    };
+
+    const res = await change("tier-person", "read");
+
+    expect(await res.json()).toMatchObject({ access: "read", github: "unchanged" });
+    expect(permission()).toEqual({ permission: "read_write" });
+    expect(github.writes()).toEqual([]);
+    expect(githubAudits()).toEqual([]);
+  });
+
   test("an unreadable GitHub grant records owed and keeps the requested tier", async () => {
     github.listStatus.invitations = 403;
     const res = await change("tier-person", "write");
@@ -262,14 +280,17 @@ describe("changing an existing collaborator's access tier", () => {
     expect(githubAudits()).toEqual([]);
   });
 
-  test("changing a maintainer's tier leaves their GitHub role untouched", async () => {
-    github.addCollaborator(datasetId, LOGIN, "maintain");
-    const res = await change("tier-person", "read");
+  test.each(["maintain", "admin", "triage"])(
+    "changing to read preserves the %s direct role",
+    async (role) => {
+      github.addCollaborator(datasetId, LOGIN, role);
+      const res = await change("tier-person", "read");
 
-    expect(await res.json()).toMatchObject({ github: "unchanged" });
-    expect(github.writes()).toEqual([]);
-    expect(githubAudits()).toEqual([]);
-  });
+      expect(await res.json()).toMatchObject({ github: "unchanged" });
+      expect(github.writes()).toEqual([]);
+      expect(githubAudits()).toEqual([]);
+    },
+  );
   test("read to write and back records the current attestation and one audit record per request", async () => {
     const upgraded = await change("tier-person", "write");
     expect(upgraded.status).toBe(200);
