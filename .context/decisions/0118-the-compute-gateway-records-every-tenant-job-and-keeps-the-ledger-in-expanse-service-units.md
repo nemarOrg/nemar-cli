@@ -1365,3 +1365,8 @@ Nothing bounds first-party result bytes in total now; the results retention stil
 No job is refused before it runs for its expected result bytes: no request states one.
 
 The daily dispatcher remains Tapis-only. See [A job names its executor and its accounting class, and a workstation runner pulls its work](0121-a-job-names-its-executor-and-its-accounting-class-and-a-workstation-runner-pulls-its-work.md#amendment-the-runner-queue-2026-12-owner-2026-12-17-3268) for the separately switched production runner feed.
+
+## Amendment 2026-12-17: pin the provider contract in CI
+
+`test/fixtures/nemar-process-pin.json` now names the nemar-process commit CI checks out for the observer contract, execution-system template and recipe sources.
+`NEMAR_REQUIRE_PROCESS_PIN=1` requires the checkout at that commit and verifies the vendored contracts against its Git blobs.
