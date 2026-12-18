@@ -58,7 +58,8 @@
  *   back-channel logout retry               unstated
  *
  * Sum of the stated bounds (computed, not measured): 20 + 181 + 800 + 100 = 1,101, against
- * D1_QUERIES_PER_INVOCATION (1,000), with 13 of the 17 jobs unstated. The 800 is a subrequest figure and so
+ * D1_QUERIES_PER_INVOCATION (1,000), with 13 of the 17 jobs unstated. The 800 is a subrequest figure (the
+ * compute advance's own estimate, not D1_TICK_STATEMENT_THRESHOLD's 800 statements) and so
  * an upper bound on that job's D1 share, not its D1 count, and statements sent in one batch count as one
  * query. So the sum says only that the stated bounds do not, on their own, show the tick inside the D1
  * allowance (#2776). The observer's settle pass runs in the observer POST and on the daily tick through the
@@ -104,7 +105,8 @@
  * 0.10.79 (`scheduled_tick_runs`, the daily ticks of 2026-12-10 to 2026-12-13 that finished): 465 to 740
  * D1 calls a tick and 1,012 to 1,692 D1 statements. The allowance is counted in calls, because
  * D1_QUERIES_PER_INVOCATION counts a batch as one query however many statements it holds. The 800 in
- * `services/heartbeat-check.ts` is D1_TICK_STATEMENT_THRESHOLD, an alert on statements, not an allowance.
+ * `services/heartbeat-check.ts` (D1_TICK_STATEMENT_THRESHOLD) is an alert on statements, not an
+ * allowance, and not the compute advance's 800 subrequests on the 30-minute tick above.
  * Those ticks still ran the availability report sweep, which has had its own invocation since #3300 (below).
  * The jobs that state a D1 bound of their own:
  *
@@ -117,9 +119,13 @@
  *   untagged-merge sweep                   at most 80 with `PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED` off, about 90
  *   (`sweepUntaggedMerges`)                with it on and 125 at the theoretical worst (computed,
  *                                          `services/pr-merge-tag-sweep.ts`); about 300 subrequests at worst
+ *   collaborator reconcile                 105 for a run with up to 90 people and 108 at most (computed,
+ *                                          `services/collaborator-reconcile.ts`)
+ *   GitHub removals owed                   105: one select, two writes for each of 50 records and four bulk
+ *                                          statements (computed, `services/github-removals-owed.ts`)
  *
- * Sum of the stated worst cases (computed, not measured): 673 + 300 + 125 = 1,098, before the extra
- * tries, against D1_QUERIES_PER_INVOCATION (1,000), with every other daily job unstated. As on the
+ * Sum of the stated worst cases (computed, not measured): 673 + 300 + 125 + 108 + 105 = 1,311, before
+ * the extra tries, against D1_QUERIES_PER_INVOCATION (1,000). As on the
  * 30-minute tick, the stated bounds do not show the daily tick inside the D1 allowance; the measured
  * 740 calls is the evidence that it has fitted, and the untagged-merge sweep's share is new to it.
  *
@@ -131,7 +137,7 @@
  * reconciliation up to 52 D1 queries and 90 subrequests; 4 ledger statements; per recipe, up to 6 D1
  * queries and 8 subrequests of release, policy, account, tuple and room checks; 20 D1 reads per candidate
  * page; at most 10 dispatches and 16 candidates, at 24 D1 queries and 26 subrequests each before source
- * checks, which add up to 30 GitHub calls a candidate. That totals 937 D1 queries and 1,505 subrequests.
+ * checks, which add one serving-index read and up to 30 GitHub calls a candidate. That totals 937 D1 queries and 1,505 subrequests.
  * The 937 of D1_QUERIES_PER_INVOCATION (1,000) is for ONE automatic runner recipe, the current one: every
  * further recipe adds its own checks and candidate pages, so making a second recipe automatic on the
  * runners needs its own budget decision first.
