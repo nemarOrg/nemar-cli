@@ -567,9 +567,14 @@ async function metadataOnlyDelta(
   if (paths.length === 0) return mismatch("no_delta_path");
   if (attributesProblem !== null) return mismatch(attributesProblem);
   if (attributesAtSource !== null) {
+    // A complete listing or compare beyond our attribute-file limit is a mismatch.
+    // A truncated or oversized listing is unverifiable with the same reason, `index_delta_unlisted`.
     const problem = await gitattributesFilesProblem(repo, source, access, attributesAtSource);
-    if (problem === "github_unreadable") return unverifiable(problem);
-    if (problem !== null) return mismatch(problem);
+    if (problem !== null) {
+      if (problem.unchecked || problem.reason === "github_unreadable")
+        return unverifiable(problem.reason);
+      return mismatch(problem.reason);
+    }
   }
   return { ok: true, deltaPaths: paths };
 }
@@ -731,10 +736,10 @@ async function gitattributesFileProblem(
 }
 
 /**
- * Every `.gitattributes` file in the tree at `refCommit`, from ONE recursive tree listing (bounded by
- * {@link ZARR_SOURCE_TREE_MAX_BYTES}), or why there is no full list: a listing GitHub truncates, or one over the bound,
- * cannot show every file (`index_delta_unlisted`); a listing GitHub could not answer, or answered in another shape,
- * is `github_unreadable`. Only a file (`blob`) counts: a directory or a submodule of that name holds no attributes.
+ * Every `.gitattributes` file in the tree at `refCommit`, from one recursive listing bounded by
+ * {@link ZARR_SOURCE_TREE_MAX_BYTES}. A truncated or oversized listing returns `index_delta_unlisted`
+ * with `unchecked: true`, per “A repository tree read is complete or unchecked, never a partial list.”
+ * An unavailable or malformed listing returns `github_unreadable`. Only blobs count.
  */
 async function gitattributesPathsAt(
   repo: string,
@@ -742,7 +747,7 @@ async function gitattributesPathsAt(
   access: GithubAccess & { ok: true },
 ): Promise<
   | { ok: true; paths: string[] }
-  | { ok: false; reason: "index_delta_unlisted" | "github_unreadable" }
+  | { ok: false; reason: "index_delta_unlisted" | "github_unreadable"; unchecked?: true }
 > {
   const got = await getJson(
     `${GITHUB_API()}/repos/${ORG_NAME}/${ref(repo)}/git/trees/${refCommit}?recursive=1`,
@@ -752,10 +757,11 @@ async function gitattributesPathsAt(
     true,
     access.onUnauthorized,
   );
-  if (got.kind === "too_large") return { ok: false, reason: "index_delta_unlisted" };
+  if (got.kind === "too_large")
+    return { ok: false, reason: "index_delta_unlisted", unchecked: true };
   if (got.kind !== "ok" || !isRecord(got.body)) return { ok: false, reason: "github_unreadable" };
   const { truncated, tree } = got.body;
-  if (truncated === true) return { ok: false, reason: "index_delta_unlisted" };
+  if (truncated === true) return { ok: false, reason: "index_delta_unlisted", unchecked: true };
   if (truncated !== false || !Array.isArray(tree))
     return { ok: false, reason: "github_unreadable" };
   const paths: string[] = [];
@@ -774,14 +780,18 @@ async function gitattributesFilesProblem(
   commit: string,
   access: GithubAccess & { ok: true },
   changedFilesStillPresent: string[],
-): Promise<"index_content_changed" | "index_delta_unlisted" | "github_unreadable" | null> {
+): Promise<{
+  reason: "index_content_changed" | "index_delta_unlisted" | "github_unreadable";
+  unchecked?: true;
+} | null> {
   const listed = await gitattributesPathsAt(repo, commit, access);
-  if (!listed.ok) return listed.reason;
+  if (!listed.ok) return listed;
   const toRead = new Set([...listed.paths, ...changedFilesStillPresent]);
-  if (toRead.size > SERVING_INDEX_MAX_GITATTRIBUTES_FILES) return "index_delta_unlisted";
+  if (toRead.size > SERVING_INDEX_MAX_GITATTRIBUTES_FILES)
+    return { reason: "index_delta_unlisted" };
   for (const path of [...toRead].sort(compareCodeUnits)) {
     const problem = await gitattributesFileProblem(repo, commit, path, access);
-    if (problem !== null) return problem;
+    if (problem !== null) return { reason: problem };
   }
   return null;
 }
@@ -887,7 +897,7 @@ export async function servingIndexAheadOfTag(
     // patch, no `.gitattributes` at the index's commit may turn CR LF conversion on anywhere.
     if (attributesChanged) {
       const problem = await gitattributesFilesProblem(repo, indexCommit, access, attributesAtIndex);
-      if (problem !== null) return { ok: false, reason: problem };
+      if (problem !== null) return { ok: false, reason: problem.reason };
     }
     return { ok: true, deltaPaths: [...paths].sort(compareCodeUnits) };
   } catch {

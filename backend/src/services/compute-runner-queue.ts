@@ -1053,9 +1053,11 @@ export const RUNNER_COPY_ABANDONED_SQL = `SELECT COUNT(*) AS n FROM compute_jobs
     AND ended_at < datetime('now', '-${RECORDS_COPY_RETRY_DAYS} days')`;
 
 /**
- * Waiting runner rows whose records never landed and are still not repaired well past the give-up window: the
- * sweep replays them and then ends them, so a positive count says the sweep is not running or is starved. The
- * count of `runner_records_unwritten`.
+ * The count of `runner_records_unwritten` covers waiting runner rows whose records are still unwritten well
+ * past the give-up window. A positive count can mean the sweep is stalled or starved, or a Zarr source stays
+ * unverifiable. A truncated or oversized tree at a pinned commit can keep every replay unreachable and its
+ * stamp dispatched. We accept the load of retrying every five minutes because few rows are affected and
+ * each read is bounded.
  */
 export const RUNNER_RECORDS_UNWRITTEN_SQL = `SELECT COUNT(*) AS n FROM compute_jobs
   WHERE executor = 'runner' AND state = 'created' AND runner_claimed_at IS NULL
@@ -1349,6 +1351,7 @@ export async function sweepRunnerLeases(
           if (outcome === "written") {
             r.replayed++;
           } else if (outcome === "mismatch" && stale.get(job.id) === true) {
+            // An unverifiable Zarr tree yields "unreachable", so even a stale replay keeps its dispatched stamp.
             const plan = await endRunnerJob(env, job, { kind: "records_unavailable" });
             if (plan !== null) {
               r.records_lost++;
