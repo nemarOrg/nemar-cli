@@ -65,8 +65,11 @@ const REPO_ROOT = join(import.meta.dir, "..");
 const CONTRACT_PATH = "shared/contract/account-copy.ts";
 const CONTRACT_FILE = join(REPO_ROOT, CONTRACT_PATH);
 const DEV_COPY = `origin/dev:${CONTRACT_PATH}`;
-const STRICT =
-  process.env.GITHUB_BASE_REF === "main" || process.env.NEMAR_ACCOUNT_COPY_STRICT === "1";
+function isStrict(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env.GITHUB_BASE_REF === "main" || env.NEMAR_ACCOUNT_COPY_STRICT === "1";
+}
+
+const STRICT = isStrict(process.env);
 
 /**
  * Where a website checkout is expected to sit relative to this one.
@@ -116,19 +119,25 @@ function extractCopy(source: string): Map<string, string> {
   return entries;
 }
 
-function readDevCopy(directory: string): Map<string, string> {
-  const result = spawnSync("git", ["-C", directory, "show", DEV_COPY], {
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, LC_ALL: "C", GIT_NO_LAZY_FETCH: "1" },
-  });
-  if (result.status !== 0) {
-    throw new Error(
-      `Could not read ${DEV_COPY}. Fetch origin/dev before running parity. Git: ${result.error?.message ?? result.stderr.trim()}`,
-    );
+function readDevCopy(directory: string): { revision: string; copy: Map<string, string> } {
+  function git(...args: string[]): string {
+    const result = spawnSync("git", ["-C", directory, ...args], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, LC_ALL: "C", GIT_NO_LAZY_FETCH: "1" },
+    });
+    if (result.status !== 0) {
+      throw new Error(
+        `Could not read ${DEV_COPY}. Fetch origin/dev before running parity. Git: ${result.error?.message ?? result.stderr.trim()}`,
+      );
+    }
+    return result.stdout;
   }
-  const copy = extractCopy(result.stdout);
-  if (copy.size === 0) throw new Error(`No account copy entries found in ${DEV_COPY}.`);
-  return copy;
+
+  const revision = git("rev-parse", "--short", "origin/dev").trim();
+  const copy = extractCopy(git("show", `${revision}:${CONTRACT_PATH}`));
+  if (copy.size === 0)
+    throw new Error(`No account copy entries found in ${DEV_COPY} at ${revision}.`);
+  return { revision, copy };
 }
 
 function compareSharedCopy(
@@ -152,6 +161,27 @@ function compareSharedCopy(
   return { drifted, missing, pending };
 }
 
+function parityFailures(
+  { drifted, missing, pending }: ReturnType<typeof compareSharedCopy>,
+  strict: boolean,
+): string[] {
+  const failures: string[] = [];
+  if (drifted.length > 0) {
+    failures.push(
+      `Account copy differs from the website. Update the website:\n${drifted.join("\n")}`,
+    );
+  }
+  if (missing.length > 0) {
+    failures.push(`Shared keys on origin/dev are missing from the website: ${missing.join(", ")}`);
+  }
+  if (strict && pending.length > 0) {
+    failures.push(
+      `Strict account-copy parity requires these keys on the website: ${pending.join(", ")}`,
+    );
+  }
+  return failures;
+}
+
 describe("pending account-copy mirrors", () => {
   const key = "tier.base.label";
   const current = { [key]: "Base access" };
@@ -164,22 +194,47 @@ describe("pending account-copy mirrors", () => {
     });
   });
 
+  test.each([
+    ["main base", { GITHUB_BASE_REF: "main" }, true],
+    ["explicit flag", { NEMAR_ACCOUNT_COPY_STRICT: "1" }, true],
+    ["dev base", { GITHUB_BASE_REF: "dev" }, false],
+    ["flag set to true", { NEMAR_ACCOUNT_COPY_STRICT: "true" }, false],
+  ] as const)("strict mode for %s", (_name, env, strict) => {
+    expect(isStrict(env)).toBe(strict);
+  });
+
+  test("strict mode fails on a pending mirror", () => {
+    const comparison = compareSharedCopy(current, new Map(), new Map());
+    expect(parityFailures(comparison, true)).toEqual([
+      `Strict account-copy parity requires these keys on the website: ${key}`,
+    ]);
+    expect(parityFailures(comparison, false)).toEqual([]);
+  });
+
   test("a new key with different website text is drift", () => {
     const website = new Map([[key, "Basic access"]]);
-    expect(compareSharedCopy(current, website, new Map())).toEqual({
+    const comparison = compareSharedCopy(current, website, new Map());
+    expect(comparison).toEqual({
       drifted: [`${key}\n    nemar-cli: Base access\n    website:   Basic access`],
       missing: [],
       pending: [],
     });
+    expect(parityFailures(comparison, false)).toEqual([
+      `Account copy differs from the website. Update the website:\n${comparison.drifted[0]}`,
+    ]);
   });
 
   test("a key already on dev is required on the website", () => {
     const dev = new Map([[key, "Base access"]]);
-    expect(compareSharedCopy(current, new Map(), dev)).toEqual({
+    const comparison = compareSharedCopy(current, new Map(), dev);
+    expect(comparison).toEqual({
       drifted: [],
       missing: [key],
       pending: [],
     });
+    expect(parityFailures(comparison, false)).toEqual([
+      `Shared keys on origin/dev are missing from the website: ${key}`,
+    ]);
   });
 
   test("an unreadable dev copy fails with the Git reason", () => {
@@ -393,28 +448,17 @@ function websiteCopy(): Map<string, string> {
 
 describe.skipIf(SKIP_PARITY)("website parity", () => {
   test("every shared key matches the website or is pending", () => {
-    const { drifted, missing, pending } = compareSharedCopy(
-      ACCOUNT_COPY,
-      websiteCopy(),
-      readDevCopy(REPO_ROOT),
-    );
-    if (pending.length > 0) {
-      console.info(`[account-copy parity] pending website mirrors: ${pending.join(", ")}`);
+    const website = websiteCopy();
+    const { revision, copy } = readDevCopy(REPO_ROOT);
+    const comparison = compareSharedCopy(ACCOUNT_COPY, website, copy);
+    if (comparison.pending.length > 0) {
+      console.info(
+        `[account-copy parity] pending website mirrors against origin/dev (${revision}): ${comparison.pending.join(", ")}`,
+      );
     }
-    expect(
-      drifted,
-      `Copy drifted from ${FOUND}. This contract is the source of truth; update the website.`,
-    ).toEqual([]);
-    expect(
-      missing,
-      `Shared keys on origin/dev are missing from ${FOUND}. Restore them on the website.`,
-    ).toEqual([]);
-    if (STRICT) {
-      expect(
-        pending,
-        `Strict account-copy parity requires these keys on the website: ${pending.join(", ")}`,
-      ).toEqual([]);
-    }
+    const failures = parityFailures(comparison, STRICT);
+    if (failures.length > 0)
+      throw new Error(`Account-copy parity with ${FOUND}:\n${failures.join("\n")}`);
   });
 
   test("nothing the website carries is missing here", () => {

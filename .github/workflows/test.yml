@@ -1006,9 +1006,13 @@ jobs:
           locale -a | grep -ix 'de_DE.utf8'
 
 
-      # The offline account-copy check needs the integration tip to classify pending mirrors.
+      # Each shard has its own checkout and the timing-based test routing can put
+      # account-copy parity on any shard. The offline test needs the integration tip.
       - name: Fetch dev for account-copy parity
-        run: git fetch --no-tags --depth=1 origin refs/heads/dev:refs/remotes/origin/dev
+        run: |
+          if ! git rev-parse --verify --quiet refs/remotes/origin/dev >/dev/null; then
+            git fetch --no-tags --depth=1 origin refs/heads/dev:refs/remotes/origin/dev
+          fi
 
       # The website's transcriptions of shared/contract/account-copy.ts and
       # shared/contract/publication-review-copy.ts, so test/account-copy-parity.test.ts
