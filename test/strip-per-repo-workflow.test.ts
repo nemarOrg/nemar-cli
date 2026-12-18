@@ -3,7 +3,7 @@
  */
 import { expect, test } from "bun:test";
 import { getWorkflowTemplates } from "../backend/src/services/github/workflows";
-import { runShimSweep } from "../scripts/strip-per-repo-workflow";
+import { listAllDatasetIds, runShimSweep } from "../scripts/strip-per-repo-workflow";
 import { BIDS_CHECK_NAME } from "../shared/dataset-checks";
 import { NEMAR_APP_BOT_LOGIN, NEMAR_APP_ID } from "../shared/nemar-app";
 
@@ -209,6 +209,148 @@ async function withGitHub(
     github.stop();
   }
 }
+
+interface CatalogResponse {
+  datasets: Array<{ dataset_id: string }>;
+  total_count?: unknown;
+}
+
+function catalogStandIn(
+  respond: (offset: number, requestCount: number) => CatalogResponse,
+  options: { failAfterRequests?: number } = {},
+) {
+  const requests: Array<{ limit: string | null; offset: number }> = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname !== "/datasets") return new Response(null, { status: 404 });
+      const offset = Number(url.searchParams.get("offset"));
+      requests.push({ limit: url.searchParams.get("limit"), offset });
+      if (options.failAfterRequests !== undefined && requests.length > options.failAfterRequests) {
+        return Response.json({ error: "stand-in request safety limit" }, { status: 599 });
+      }
+      return Response.json(respond(offset, requests.length));
+    },
+  });
+  return {
+    url: server.url.origin,
+    requests,
+    stop: () => server.stop(true),
+  };
+}
+
+function catalogRows(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    dataset_id: `nm${String(index + 1).padStart(6, "0")}`,
+  }));
+}
+
+test("legacy catalog listing pages through all datasets in order", async () => {
+  const rows = catalogRows(450);
+  const catalog = catalogStandIn((offset) => ({
+    datasets: rows.slice(offset, offset + 200),
+    total_count: rows.length,
+  }));
+  try {
+    expect(await listAllDatasetIds(catalog.url)).toEqual(rows.map(({ dataset_id }) => dataset_id));
+    expect(catalog.requests).toEqual([
+      { limit: "200", offset: 0 },
+      { limit: "200", offset: 200 },
+      { limit: "200", offset: 400 },
+    ]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing fails when a page ends before total_count", async () => {
+  const rows = catalogRows(450);
+  const catalog = catalogStandIn((offset) => ({
+    datasets: offset === 400 ? [] : rows.slice(offset, offset + 200),
+    total_count: rows.length,
+  }));
+  try {
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      "catalog listing short: read 400 of 450 datasets",
+    );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200, 400]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing rejects a changed total_count", async () => {
+  const rows = catalogRows(450);
+  const catalog = catalogStandIn((offset) => ({
+    datasets: rows.slice(offset, offset + 200),
+    total_count: offset === 200 ? 451 : rows.length,
+  }));
+  try {
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      "catalog changed while listing: total_count 450 then 451; rerun",
+    );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing stops after 100 full pages", async () => {
+  const catalog = catalogStandIn(
+    (offset) => ({
+      datasets: Array.from({ length: 200 }, (_, index) => ({
+        dataset_id: `nm${String(offset + index + 1).padStart(6, "0")}`,
+      })),
+      total_count: 1_000_000,
+    }),
+    { failAfterRequests: 100 },
+  );
+  try {
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      "catalog listing did not end after 100 pages",
+    );
+    expect(catalog.requests).toHaveLength(100);
+  } finally {
+    catalog.stop();
+  }
+}, 10_000);
+
+test("filtered and duplicate catalog ids still count toward total_count", async () => {
+  const rows = catalogRows(450);
+  rows[31] = { dataset_id: "ds000001" };
+  rows[201] = { dataset_id: rows[0].dataset_id };
+  const catalog = catalogStandIn((offset) => ({
+    datasets: rows.slice(offset, offset + 200),
+    total_count: rows.length,
+  }));
+  try {
+    const ids = await listAllDatasetIds(catalog.url);
+    expect(ids).toEqual(
+      Array.from(
+        new Set(rows.map(({ dataset_id }) => dataset_id).filter((id) => id !== "ds000001")),
+      ),
+    );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200, 400]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test.each([
+  ["missing", undefined],
+  ["not numeric", "450"],
+])("legacy catalog listing rejects a %s total_count", async (_label, total_count) => {
+  const catalog = catalogStandIn(() => ({ datasets: [], total_count }));
+  try {
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      `catalog listing short: read 0 of ${String(total_count)} datasets`,
+    );
+  } finally {
+    catalog.stop();
+  }
+});
 
 test("all three current shims are removed in one commit before disabling Actions", async () => {
   await withGitHub({ [repo]: {} }, async (github) => {
