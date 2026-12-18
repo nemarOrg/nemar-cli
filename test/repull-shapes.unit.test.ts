@@ -8,13 +8,17 @@
  * versions). Each is checked at its read, and a value that is not the shape it must be is refused
  * with words that name the field and the shape and never the value.
  *
- * The properties, each with a test that fails when its line is changed:
- *  - the predicates accept what the system produces and refuse what could name another host, a
- *    ref range, an option or a path;
+ * The properties were each mutated at the line that carries them and failed by a test below
+ * (audit of #2666). Two clauses are narrowed to what the tests exercise: the predicates clause
+ * names the five predicates and their valid and malformed shapes, and the plan facts clause names
+ * the four field kinds it refuses and reads.
+ *  - the bucket, region, dataset ID, commit ID and version predicates accept valid shapes and
+ *    refuse malformed ones;
  *  - `nemarRemoteOf` reports a bucket or a datacenter S3 cannot have, and its words do not echo it;
  *  - the annex-uuid read makes NO request for such a bucket or region, and the right request for a
  *    valid one (the host it builds is the one S3 serves the bucket at);
- *  - `planFacts` refuses each malformed scalar of a plan, by field, and passes a valid plan.
+ *  - `planFacts` refuses malformed dataset IDs, tag strings, version strings and commit IDs by
+ *    field, and reads those fields from a valid plan.
  *
  * The annex-uuid read goes through the loopback S3 stand-in. The fixture checks the URL
  * before routing it and exercises the marker's 502, 404 and 403 responses over HTTP.
