@@ -18,6 +18,13 @@
  * reason. The test that timed out still fails; only the tests after it are spared. Nothing is skipped
  * or retried, and no test body runs twice.
  *
+ * The line also says when the probe failed (wall-clock, to line it up with the other file a
+ * `--parallel` run prints beside it) and how the instance's workerd ended: its PID and exit code or
+ * signal, or "still alive", when the probe failed and workerd had not (#2332). Measured with bun 1.4.3
+ * and 1.4.5: after bun's dangling-process kill at a timeout in the same file, workerd exits with code
+ * 0, not a signal; that kill reaches only the children of the worker whose test timed out, never a
+ * workerd of the file beside it. An exit status does not name its sender.
+ *
  * Anything a file captured from the old instance (a bucket, a D1 binding) is dead after a replacement:
  * read it from `current` in the test or in a `beforeEach` registered after this helper's.
  */
