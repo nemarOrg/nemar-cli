@@ -172,3 +172,8 @@ Each entry names its evidence and the issue that fixes its class, and the pull r
 
 ---
 *NO MOCKS. Real tests build real confidence. When in doubt, ask for real data.*
+
+## nemar-process contract fixtures
+
+CI reads the nemar-process contract and recipe sources at the commit in `test/fixtures/nemar-process-pin.json`.
+When the provider contract changes, open one PR that updates `ref`, all vendored copies, and their recorded sizes and SHA-256 digests together.
