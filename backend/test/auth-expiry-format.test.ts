@@ -141,6 +141,14 @@ test("both code lookups refuse rows one second past expiry", async () => {
   db.run("UPDATE auth_codes SET expires_at = datetime('now', '-1 seconds')");
   expect(await signin.first()).toBeNull();
   expect(await change.first()).toBeNull();
+
+  // Keep the ISO control on today's UTC date during the first second after midnight.
+  db.run(`UPDATE auth_codes SET expires_at = MAX(
+    strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 seconds'),
+    strftime('%Y-%m-%dT%H:%M:%fZ', 'now', 'start of day')
+  )`);
+  expect(await signin.first()).not.toBeNull();
+  expect(await change.first()).not.toBeNull();
 });
 
 test("SQLite compares equal instants differently when one uses ISO text", () => {

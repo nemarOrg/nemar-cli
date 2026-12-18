@@ -175,13 +175,6 @@ describe("migration 0192: auth_codes.purpose", () => {
     ]);
   });
 
-  test("the guarded INSERT adds the TTL in seconds to the database clock", () => {
-    expect(guardedInsert(db, "self@lab.org", 7, EMAIL_VERIFY_PURPOSE)).toBe(1);
-    expect(
-      db.query("SELECT unixepoch(expires_at) - unixepoch(created_at) AS ttl FROM auth_codes").get(),
-    ).toEqual({ ttl: CODE_TTL_MINUTES * 60 });
-  });
-
   test("a misspelled purpose is refused at the INSERT", () => {
     expect(() =>
       insertCode(db, {
@@ -224,6 +217,20 @@ describe("migration 0192: auth_codes.purpose", () => {
     }
     // Sign-in codes are untouched by the purpose: still found by their own lookup.
     expect(old.prepare(SIGNIN_CODE_LOOKUP_SQL).get("signin@lab.org")).toBeTruthy();
+  });
+});
+
+describe("account-bound code expiry", () => {
+  let db: Database;
+  beforeEach(() => {
+    db = freshDb();
+  });
+
+  test("the guarded INSERT adds the TTL in seconds to the database clock", () => {
+    expect(guardedInsert(db, "self@lab.org", 7, EMAIL_VERIFY_PURPOSE)).toBe(1);
+    expect(
+      db.query("SELECT unixepoch(expires_at) - unixepoch(created_at) AS ttl FROM auth_codes").get(),
+    ).toEqual({ ttl: CODE_TTL_MINUTES * 60 });
   });
 });
 
