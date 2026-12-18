@@ -1364,6 +1364,7 @@
     "backend/test/upload-gate-permission.test.ts": 1900,
     "backend/test/data-records-etag.test.ts": 2590,
     "test/nemar-process-pin.unit.test.ts": 597,
+    "test/identifier-screen-imports.unit.test.ts": 309,
     "backend/test/pr-merge-tag-sweep.test.ts": 819,
     "backend/test/pr-merge-tag-sweep-switch-flag.test.ts": 65
   },

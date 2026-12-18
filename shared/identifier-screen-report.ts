@@ -15,7 +15,6 @@
  * own state with its own answer, never "clean" and never "no findings".
  */
 
-import { KEY_SET_DIGEST_RE, type KeySet } from "./content-recovery-report";
 import { READER_IDS, READER_INCOMPLETE_REASONS, type ReaderId } from "./identifier-readers";
 import {
   DATE_KINDS,
@@ -35,6 +34,7 @@ import {
   STATUS_COPY,
   remedyLines,
 } from "./identifier-screen-copy";
+import { KEY_SET_DIGEST_RE, type KeySet } from "./key-set-digest";
 
 /**
  * The version a screen writes. Version 2 counts recordings per format reader (`read_by_format`);

@@ -2,6 +2,10 @@
  * Library behind `scripts/identifier-screen-ci.ts`: the identifier screen a publication request
  * triggers (ADR 0086), run by `run-identifier-screen.yml` in `nemarDatasets/.github`.
  *
+ * The `nemarDatasets/.github` workflow `run-identifier-screen.yml` uses `bun run --no-install`,
+ * so the import graph allows only local modules and Bun and Node built-ins, as enforced by
+ * `identifier-screen-bootstrap.test.ts` and `identifier-screen-imports.unit.test.ts`.
+ *
  * It screens the dataset's `main` for identifying information and posts a report to the Worker.
  * The decisions live here so a test can drive the real script against real git repositories and
  * HTTP stand-ins; the script is a thin CLI over this file.
