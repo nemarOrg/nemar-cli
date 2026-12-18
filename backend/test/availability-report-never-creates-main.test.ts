@@ -48,6 +48,7 @@ import { adminRoutes } from "../src/routes/admin";
 import {
   AvailabilityReportError,
   SUMMARY_READ_MAX_BYTES,
+  availabilityReportSweepCandidateQuery,
   writeAvailabilityReport,
 } from "../src/services/availability-report";
 import { hashApiKey } from "../src/services/token";
@@ -768,31 +769,62 @@ describe("sweep candidacy through the route", () => {
     expect(events).toEqual([]);
   });
 
-  // Characterizes the KNOWN LIMITATION documented on
-  // AVAILABILITY_REPORT_SWEEP_BASE_WHERE (tracked as a follow-up to #1643), so
-  // it is a decision and not an accident. If this test fails because refused
-  // rows are now stamped, skipped or ordered last, that is the fix landing:
-  // update it, that doc, and the `remaining` doc on AvailabilityReportSweepResult.
-  test("KNOWN LIMITATION: a refused row sorted first holds the only LIMIT slot, so the valid row behind it is never reached", async () => {
+  // Was the KNOWN LIMITATION on AVAILABILITY_REPORT_SWEEP_BASE_WHERE (a follow-up to #1643): the
+  // refused row, sorted first by dataset_id, held the only LIMIT slot on every pass. The attempt
+  // stamp (#3300) moves it behind the rows not yet tried.
+  test("a refused row tried first moves behind the others, so the next pass reaches the valid row", async () => {
     seedDataset("nm000358"); // sorts first, main absent: refused every pass
     seedDataset("nm000360"); // valid
     refState.set("nm000358", "absent");
     refState.set("nm000360", "present");
 
     const first = await sweep("?limit=1");
-    const second = await sweep("?limit=1");
+    expect(first.processed).toBe(1);
+    expect(first.written).toBe(0);
+    expect(first.errors.map((e) => e.dataset_id)).toEqual(["nm000358"]);
+    expect(first.remaining).toBe(2);
 
-    for (const pass of [first, second]) {
-      expect(pass.processed).toBe(1);
-      expect(pass.written).toBe(0);
-      expect(pass.errors.map((e) => e.dataset_id)).toEqual(["nm000358"]);
-      // Both rows are still unstamped, so both still count as remaining.
-      expect(pass.remaining).toBe(2);
-    }
-    expect(puts()).toEqual([]);
-    expect(stamp("nm000360")).toBeNull();
-    // The valid row was never even looked at.
-    expect(githubEvents().some((e) => e.path.includes("/nm000360/"))).toBe(false);
+    const second = await sweep("?limit=1");
+    expect(second.processed).toBe(1);
+    expect(second.written).toBe(1);
+    expect(second.errors).toEqual([]);
+    // The refused row is still unstamped, so it still counts as remaining.
+    expect(second.remaining).toBe(1);
+    expect(stamp("nm000358")).toBeNull();
+    expect(stamp("nm000360")).not.toBeNull();
+  });
+
+  // #3300: the daily invocation can be ended by the platform in the middle of a dataset. Stamped
+  // after the reads, that dataset would be tried first again on every pass; stamped before, it
+  // moves behind the rows not yet tried.
+  test("the attempt is stamped before the S3 reads, and orders the next pass", async () => {
+    seedDataset("nm000358");
+    seedDataset("nm000360");
+    refState.set("nm000358", "present");
+    refState.set("nm000360", "present");
+    const attempted = (id: string) =>
+      (
+        db
+          .query(
+            "SELECT json_extract(sweep_stamps, '$.availability_report_attempted_at') AS at FROM datasets WHERE dataset_id = ?",
+          )
+          .get(id) as { at: string | null }
+      ).at;
+    let atManifestRead: { first: string | null; order: string[] } | null = null;
+    onManifestRead = () => {
+      const order = (
+        db.query(availabilityReportSweepCandidateQuery(false)).all(30) as { dataset_id: string }[]
+      ).map((r) => r.dataset_id);
+      atManifestRead = { first: attempted("nm000358"), order };
+    };
+
+    const pass = await sweep("?limit=1");
+
+    expect(pass.processed).toBe(1);
+    // At its first S3 read, nm000358 already carried its attempt stamp and sorted behind nm000360.
+    expect(atManifestRead).not.toBeNull();
+    expect(atManifestRead?.first).not.toBeNull();
+    expect(atManifestRead?.order).toEqual(["nm000360", "nm000358"]);
   });
 });
 
@@ -834,7 +866,7 @@ describe("S3_ENDPOINT_URL is honored outside production only", () => {
 
   // The positive control: without it, "never addressed the stand-in" could be
   // true because the probe saw nothing at all.
-  test("development: the LIST and both manifest reads address the stand-in directly", async () => {
+  test("development: the LIST and the one manifest read address the stand-in directly", async () => {
     seedDataset("nm000360");
 
     const res = await post("/admin/datasets/nm000360/availability-report?dry_run=1");
@@ -842,7 +874,8 @@ describe("S3_ENDPOINT_URL is honored outside production only", () => {
     expect(res.status).toBe(200);
     expect(aws).toEqual([]);
     expect(direct.filter((p) => p.includes("list-type=2"))).toHaveLength(1);
-    expect(direct.filter((p) => p.includes("/version/v1.0.0.json"))).toHaveLength(2);
+    // One manifest read, not two: the integrity check hands the report the files it parsed (#3300).
+    expect(direct.filter((p) => p.includes("/version/v1.0.0.json"))).toHaveLength(1);
   });
 
   test("production with S3_ENDPOINT_URL set: every S3 read addresses the AWS host, none the override", async () => {
@@ -853,10 +886,9 @@ describe("S3_ENDPOINT_URL is honored outside production only", () => {
     });
 
     expect(res.status).toBe(200);
-    // LIST + manifest in verifyDatasetVersionS3, and the report's own manifest
-    // read: three reads, at the two sites the override is fenced at.
+    // LIST + manifest in verifyDatasetVersionS3, the report's only reads (#3300).
     expect(direct).toEqual([]);
-    expect(aws).toHaveLength(3);
+    expect(aws).toHaveLength(2);
     expect(new Set(aws)).toEqual(new Set(["nemar.s3.us-east-2.amazonaws.com"]));
   });
 });

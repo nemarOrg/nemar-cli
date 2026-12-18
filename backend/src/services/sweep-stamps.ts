@@ -155,6 +155,13 @@ export const DATA_CHECKED_AT_PATH = "$.data_checked_at";
 export const AVAILABILITY_REPORT_AT_PATH = "$.availability_report_at";
 
 /**
+ * When the availability report sweep last started on the dataset, written before its reads, whatever
+ * came of it. Orders the sweep's candidates, never-tried first, so a dataset that fails or cuts its
+ * run off cannot hold the front of the queue (#3300). Never a verdict.
+ */
+export const AVAILABILITY_REPORT_ATTEMPTED_AT_PATH = "$.availability_report_attempted_at";
+
+/**
  * When the availability summary backfill last read a stamped dataset's committed report and got no
  * summary from it (no report, a report about another dataset, an older report than the stamp, a
  * read that failed). Orders the backfill's candidates, never-tried first, so a block of datasets

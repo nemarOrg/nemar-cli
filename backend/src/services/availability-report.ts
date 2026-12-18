@@ -25,13 +25,14 @@ import { GITHUB_RAW_ORIGIN, rawContentUrl } from "./github/shared.js";
 import {
   type DatasetVersionIntegrityResult,
   type ExpectedManifestFile,
-  parseManifestFiles,
-  verifyDatasetVersionS3,
-  versionReadS3Options,
+  verifyDatasetVersionS3WithManifest,
 } from "./import-integrity.js";
 import { errorMessage } from "./repo-metadata.js";
-import { getManifest } from "./s3.js";
-import { AVAILABILITY_REPORT_AT_PATH, AVAILABILITY_SUMMARY_TRIED_AT_PATH } from "./sweep-stamps.js";
+import {
+  AVAILABILITY_REPORT_ATTEMPTED_AT_PATH,
+  AVAILABILITY_REPORT_AT_PATH,
+  AVAILABILITY_SUMMARY_TRIED_AT_PATH,
+} from "./sweep-stamps.js";
 
 /** One manifest PATH whose declared annex key is not present in S3 at its
  *  declared size. Entries are built by walking manifest PATHS (not annex
@@ -310,23 +311,14 @@ export async function writeAvailabilityReportDetailed(
     .first<{ source: string; source_id: string; blocklist_reason: string | null }>();
 
   const versionSource = dataset.version_source;
-  const integrity = await verifyDatasetVersionS3(
+  // One manifest read: the integrity check hands back the files it parsed, which carry the
+  // path <-> key mapping buildAvailabilityReport needs. A second read and parse of the same
+  // manifest doubled this job's peak memory on a large dataset (#3300).
+  const { integrity, files: manifest } = await verifyDatasetVersionS3WithManifest(
     env,
     datasetId,
     resolveCurrentVersion(dataset) ?? undefined,
   );
-
-  // Re-fetch + re-parse the same manifest verifyDatasetVersionS3 already
-  // resolved (integrity.version) so the path <-> key mapping is available for
-  // buildAvailabilityReport -- verifyDatasetVersionS3 only returns the
-  // comparison result, not the parsed files map itself.
-  let manifest: Record<string, ExpectedManifestFile> | null = null;
-  if (integrity.version) {
-    const manifestJson = await getManifest(versionReadS3Options(env), datasetId, integrity.version);
-    if (manifestJson) {
-      manifest = parseManifestFiles(manifestJson);
-    }
-  }
 
   const generatedAt = opts?.generatedAt ?? new Date().toISOString();
   const report = buildAvailabilityReport({
@@ -417,16 +409,14 @@ export function datasetAvailabilityParams(
  *
  *  A dataset with no version yet (no version DOI, no dataset_versions row) is
  *  not a candidate: its report has nothing to compare against, and its
- *  repository may still be empty mid-upload. A never-versioned row would hold
- *  one of the LIMIT slots on every pass (ORDER BY dataset_id), as it would in
- *  ARCHIVE_RETRY_SWEEP_QUERY. This predicate removes only that case.
+ *  repository may still be empty mid-upload. This predicate removes that case.
  *
- *  KNOWN LIMITATION (tracked as a follow-up to #1643): a row the write REFUSES
- *  (the repository has no `main`, or is not visible to NEMAR) stays a candidate
- *  and unstamped, so it is retried on every pass and holds a LIMIT slot, and
- *  because candidates are ordered by dataset_id it starves the valid rows behind
- *  it. The version rule is `datasetHasVersionSql`, which that query also builds
- *  from. */
+ *  A row the write REFUSES (the repository has no `main`, or is not visible to
+ *  NEMAR) stays a candidate and unstamped, so `remaining` keeps counting it. It
+ *  no longer starves the rows behind it: candidates are ordered never-tried
+ *  first, then by the attempt stamp (AVAILABILITY_REPORT_ATTEMPT_SQL, #3300),
+ *  so a refused row is tried again only after every other candidate. The
+ *  version rule is `datasetHasVersionSql`, which that query also builds from. */
 // Compare version identity, never updated_at: writing a stamp advances that timestamp.
 // Capture both version sources so anonymous releases (which have no DOI) are covered too.
 const AVAILABILITY_VERSION_SOURCE_SQL = `json_array(latest_version_doi,
@@ -468,9 +458,20 @@ export function availabilityReportSweepWhere(missingOnly: boolean): string {
 export function availabilityReportSweepCandidateQuery(missingOnly: boolean): string {
   return `SELECT dataset_id FROM datasets
      WHERE ${availabilityReportSweepWhere(missingOnly)}
-     ORDER BY dataset_id
+     ORDER BY json_extract(sweep_stamps, '${AVAILABILITY_REPORT_ATTEMPTED_AT_PATH}') IS NOT NULL,
+              json_extract(sweep_stamps, '${AVAILABILITY_REPORT_ATTEMPTED_AT_PATH}') ASC,
+              dataset_id
      LIMIT ?`;
 }
+
+/**
+ * Stamp that the sweep is about to try a candidate, written BEFORE its reads (#3300). Candidates
+ * are ordered never-tried first, then by this stamp, oldest first, so a dataset that fails every
+ * pass, or whose run is cut off (the daily invocation ended by the platform), moves behind the
+ * others instead of being tried first on every pass. Never a verdict: candidacy is unchanged.
+ * Bind: the dataset id. The COALESCE is load-bearing (#1183).
+ */
+export const AVAILABILITY_REPORT_ATTEMPT_SQL = `UPDATE datasets SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), '${AVAILABILITY_REPORT_ATTEMPTED_AT_PATH}', datetime('now')) WHERE dataset_id = ?`;
 
 /**
  * The stamp write on a successful report commit. Exported so a test can
@@ -566,6 +567,14 @@ export async function runAvailabilityReportSweep(
   let written = 0;
   const errors: AvailabilityReportSweepError[] = [];
   for (const { dataset_id } of candidates) {
+    // Before the reads, so that a pass cut off inside this dataset still moves it to the back of
+    // the queue (AVAILABILITY_REPORT_ATTEMPT_SQL). Best-effort: a failed stamp costs one unfair
+    // pass, never a report.
+    try {
+      await env.DB.prepare(AVAILABILITY_REPORT_ATTEMPT_SQL).bind(dataset_id).run();
+    } catch (err) {
+      console.error(`[availability-report-sweep] attempt stamp failed for ${dataset_id}:`, err);
+    }
     try {
       const { summaryError, report, versionSource } = await writeAvailabilityReportDetailed(
         env,
