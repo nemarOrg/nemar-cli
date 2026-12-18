@@ -96,6 +96,10 @@ function attestationRequired() {
   };
 }
 
+function ownerAccessFixed() {
+  return { code: "owner_access_fixed", error: accountCopy("collaborator.access.owner_fixed") };
+}
+
 /**
  * Shared owner/admin guard + dataset/requester/pending-request resolution for
  * the approve and deny endpoints. Returns a typed error response or the
@@ -106,7 +110,13 @@ async function resolveAccessRequest(
 ): Promise<
   | { error: Response }
   | {
-      dataset: { id: number; dataset_id: string; name: string; github_repo: string | null };
+      dataset: {
+        id: number;
+        dataset_id: string;
+        name: string;
+        github_repo: string | null;
+        owner_user_id: number;
+      };
       requester: { id: number; username: string; github_username: string | null; status: string };
     }
 > {
@@ -530,6 +540,8 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     const { access = "read", attestation } = decision.data;
     if (!hasCurrentAttestation(attestation)) return c.json(attestationRequired(), 400);
 
+    if (requester.id === dataset.owner_user_id) return c.json(ownerAccessFixed(), 409);
+
     // The requester must be a usable grant target: approved + a linked GitHub
     // account. Web-only signups (migration 0026) can have a NULL github_username;
     // granting to an empty username would make a phantom GitHub collaborator that
@@ -732,12 +744,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
         .bind(username)
         .first<{ id: number }>();
       if (!target) return c.json({ error: "User is not a collaborator on this dataset" }, 404);
-      if (target.id === dataset.owner_user_id) {
-        return c.json(
-          { code: "owner_access_fixed", error: accountCopy("collaborator.access.owner_fixed") },
-          409,
-        );
-      }
+      if (target.id === dataset.owner_user_id) return c.json(ownerAccessFixed(), 409);
 
       // Read the previous tier inside the batch. If removal won the race, all three
       // statements select no collaborator and the request cannot restore permission.

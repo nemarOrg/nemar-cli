@@ -1181,6 +1181,27 @@ describe("POST /datasets/:id/access-requests/:username/approve", () => {
     expect(requestStatus()).toBe("pending");
   });
 
+  test("approval cannot replace the owner's permission even if an old request is pending", async () => {
+    db.query(
+      "INSERT INTO access_requests (dataset_id, user_id, status) SELECT id, ?, 'pending' FROM datasets WHERE dataset_id = ?",
+    ).run(ownerId, dataset);
+    db.query(
+      "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, 'read_write', ?)",
+    ).run(ownerId, dataset, ownerId);
+
+    const res = await call("POST", "/access-requests/c1-owner/approve", {
+      attestation: ATTESTATION,
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "owner_access_fixed" });
+    expect(github.requests).toEqual([]);
+    expect(
+      db
+        .query("SELECT permission FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+        .get(ownerId, dataset),
+    ).toEqual({ permission: "read_write" });
+  });
+
   test("attested approval defaults to read and resolves the access request", async () => {
     seedAccessRequest();
     const res = await approve();
