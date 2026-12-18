@@ -32,6 +32,10 @@
 
 /** The HKDF `info` label. Never shared with another use of the secret. */
 export const LOG_PSEUDONYM_INFO = "nemar/log-pseudonym/v1";
+/**
+ * The HKDF `info` label for stored session and device-sign-in address hashes.
+ * Never shared with another use of the secret.
+ */
 export const SESSION_IP_INFO = "nemar/session-ip/v1";
 
 // One derived key per label per isolate. The secret is stable for a deploy.
@@ -88,6 +92,7 @@ export async function keyedPseudonym(
   return out;
 }
 
+/** The keyed log pseudonym of `value`, or null without a secret. */
 export function logPseudonym(secret: string | undefined, value: string): Promise<string | null> {
   return keyedPseudonym(secret, LOG_PSEUDONYM_INFO, value);
 }

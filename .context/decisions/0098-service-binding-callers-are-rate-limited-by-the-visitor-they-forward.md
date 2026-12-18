@@ -355,6 +355,7 @@ The follow-up "#1717: send forwarded non-public addresses to the unattributed bu
 ## Amendment (2026-12, stored address hashes are keyed)
 
 On 2026-12-17 the owner decided to key stored address hashes and clear the existing unkeyed values (#1733).
+The `hashIp` paragraph of the #1713 amendment (#1733) is settled by this amendment; its text is left as written.
 App, docs and private sessions and the `device_auth_started` audit details store an HMAC-SHA-256 under a key derived from `ENCRYPTION_KEY` with HKDF-SHA-256 and the separate label `nemar/session-ip/v1`.
 A missing address or secret stores SQL NULL in the session row and JSON null in the audit details.
 Someone holding `ENCRYPTION_KEY` can still enumerate addresses.
@@ -362,4 +363,5 @@ The secret is the boundary, as it is for the sign-in code hashes.
 
 No lookup reads these hashes.
 The migration ending in `_clear_unkeyed_ip_hashes.sql` clears the earlier, reversible values from `web_sessions.ip_hash` and the audit details' `ip_hash` field while keeping that JSON key.
-Migrations run before the Worker deploys, so the owner runs the migration header's cutoff statements after deploy to clear hashes the old Worker wrote in the gap.
+Migrations run before the Worker deploys, and old isolates can still write briefly after deployment ends.
+The owner runs the migration header's statements a few minutes after deployment ends, using the UTC time they run them as the cutoff.

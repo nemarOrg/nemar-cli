@@ -66,6 +66,7 @@ describe("stored address hashes", () => {
   test("use a dedicated HKDF label and need both an address and a secret", async () => {
     const stored = await hashIp(SECRET, ADDRESS);
     expect(stored).toMatch(/^[0-9a-f]{64}$/);
+    expect(stored).toBe("611c35f7f9bc969c6501a342497ac78bb0e3896296b85c5bc4253c08f918f1c3");
     expect(SESSION_IP_INFO).toBe("nemar/session-ip/v1");
     expect(stored).toBe(await keyedPseudonym(SECRET, SESSION_IP_INFO, ADDRESS));
     expect(stored).not.toBe(createHash("sha256").update(ADDRESS).digest("hex"));
@@ -184,34 +185,39 @@ describe("the address hash migration", () => {
       machine_name: "laptop",
       cli_version: "0.10.78",
     });
+    const nullDetails = '{"ip_hash": null, "machine_name": "x"}';
     await db
       .prepare(
         `INSERT INTO web_sessions (user_id, cookie_id_hash, remember, expires_at, user_agent, ip_hash)
-         VALUES (?, 'cookie-hash', 1, '2027-01-01 00:00:00', 'test-agent', ?)`,
+         VALUES (?, 'cookie-hash', 1, '2027-01-01 00:00:00', 'test-agent', ?),
+                (?, 'null-ip-hash', 0, '2027-01-01 00:00:00', 'test-agent', NULL)`,
       )
-      .bind(user, plain)
+      .bind(user, plain, user)
       .run();
     await db
       .prepare(
         `INSERT INTO audit_log (action, details)
          VALUES ('device_auth_started', ?), ('another_action', ?),
-                ('device_auth_started', '{"machine_name":"no address"}')`,
+                ('device_auth_started', '{"machine_name":"no address"}'),
+                ('device_auth_started', ?)`,
       )
-      .bind(details, details)
+      .bind(details, details, nullDetails)
       .run();
 
-    const session = () =>
-      db.prepare("SELECT * FROM web_sessions").first<{ ip_hash: string | null }>();
-    const before = await session();
-    expect(before?.ip_hash).toBe(plain);
+    const sessions = async () =>
+      (await db.prepare("SELECT * FROM web_sessions ORDER BY id").all<{ ip_hash: string | null }>())
+        .results;
+    const [before, alreadyNull] = await sessions();
+    expect(before.ip_hash).toBe(plain);
+    expect(alreadyNull.ip_hash).toBeNull();
     expect((await clearOldHashes(db)).meta.changes).toBe(2);
-    expect(await session()).toEqual({ ...before, ip_hash: null });
+    expect(await sessions()).toEqual([{ ...before, ip_hash: null }, alreadyNull]);
     const { results } = await db
       .prepare(
         "SELECT details, json_type(details, '$.ip_hash') AS hash_type FROM audit_log ORDER BY id",
       )
       .all<{ details: string; hash_type: string | null }>();
-    expect(results.map((row) => row.hash_type)).toEqual(["null", "text", null]);
+    expect(results.map((row) => row.hash_type)).toEqual(["null", "text", null, "null"]);
     expect(JSON.parse(results[0].details)).toEqual({
       ip_hash: null,
       machine_name: "laptop",
@@ -219,6 +225,7 @@ describe("the address hash migration", () => {
     });
     expect(results[1].details).toBe(details);
     expect(results[2].details).toBe('{"machine_name":"no address"}');
+    expect(results[3].details).toBe(nullDetails);
     expect((await clearOldHashes(db)).meta.changes).toBe(0);
   });
 
