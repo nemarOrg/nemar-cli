@@ -7,12 +7,12 @@
  * the bare origin's `main`). No mocks.
  *
  * Each property was mutated at the line that carries it and failed by a test below (audit of
- * #2666). The merge-state and review claims cover the blocked and running cases exercised here.
+ * #2666). The merge-state claim covers the blocked case exercised here.
  *  - the merge is a squash at the screened `sha`, sent after the claim, with a message whose last
  *    paragraph is both of the re-pull commit's trailers as git reads them, and is recorded;
  *  - a cap that is used up sends no merge. A foreign change to `main` and GitHub's `blocked` state
- *    are refused before the claim. A running review of the re-pull's recorded head is waived and
- *    the merge needs no `--force`;
+ *    are refused before the claim. A running or failed review of the re-pull's recorded head is
+ *    waived (ADR 0117) and the merge needs no `--force`;
  *  - a pull request whose head or base repository is not `nemarDatasets/<dataset_id>` (a fork's, a
  *    deleted fork's, another base) is refused before the claim, the name compared without case;
  *  - a squash message without both trailers as its last paragraph is refused at the gate;
@@ -182,7 +182,7 @@ describe.skipIf(!awsInstalled)("the merge", () => {
     expect(merges()).toEqual([]);
   });
 
-  test("the review of the re-pull's own head is waived at the merge: one still running or failed needs no --force", async () => {
+  test("a running review of the re-pull's own head is waived at the merge and needs no --force", async () => {
     const head = await toGates();
     // A review of the head that ran before NEMAR recorded it, and failed, as the contributor review
     // fails an upstream delta; then one restarted on the same head. Neither holds the merge (ADR
@@ -197,6 +197,24 @@ describe.skipIf(!awsInstalled)("the merge", () => {
     w.db().run(
       "UPDATE pr_reviews SET state = 'dispatched', verdict = NULL, report = NULL, decided_at = NULL, created_at = datetime('now')",
     );
+    const run = await merge();
+    expect(run.exitCode, run.all).toBe(0);
+    expect(run.all).toContain("The automated review is waived for this commit");
+    expect(run.all).not.toContain("(review)");
+    expect(w.row().status).toBe("merged");
+  });
+
+  test("a failed review of the re-pull's own head is waived at the merge and needs no --force", async () => {
+    const head = await toGates();
+    // The contributor review fails an upstream delta; the re-pull's recorded head does not hold
+    // the merge on it (ADR 0117), and the confirmation says why instead.
+    seedReview(w.db(), {
+      ds: w.fx.datasetId,
+      n: w.row().pr_number as number,
+      sha: head,
+      state: "reported",
+      verdict: "fail",
+    });
     const run = await merge();
     expect(run.exitCode, run.all).toBe(0);
     expect(run.all).toContain("The automated review is waived for this commit");
