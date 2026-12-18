@@ -351,3 +351,15 @@ A marked internal request that carries such an address has no usable address, so
 Development needs no exception, because the development Worker bypasses the limiter.
 The text of decisions 2 and 4 above is left as written; this amendment extends them.
 The follow-up "#1717: send forwarded non-public addresses to the unattributed bucket" under "Open follow-ups" is settled by it.
+
+## Amendment (2026-12, stored address hashes are keyed)
+
+On 2026-12-17 the owner decided to key stored address hashes and clear the existing unkeyed values (#1733).
+App, docs and private sessions and the `device_auth_started` audit details store an HMAC-SHA-256 under a key derived from `ENCRYPTION_KEY` with HKDF-SHA-256 and the separate label `nemar/session-ip/v1`.
+A missing address or secret stores SQL NULL in the session row and JSON null in the audit details.
+Someone holding `ENCRYPTION_KEY` can still enumerate addresses.
+The secret is the boundary, as it is for the sign-in code hashes.
+
+No lookup reads these hashes.
+The migration ending in `_clear_unkeyed_ip_hashes.sql` clears the earlier, reversible values from `web_sessions.ip_hash` and the audit details' `ip_hash` field while keeping that JSON key.
+Migrations run before the Worker deploys, so the owner runs the migration header's cutoff statements after deploy to clear hashes the old Worker wrote in the gap.
