@@ -97,6 +97,7 @@ Tiers: simple, implement, hard, lead. Cards in `cards/`. Depends are enforced by
 | A3 | #1329 | A device login and the key lists surface several live keys sharing one name; nothing revoked that is not provably the machine's own | implement | - | nemar-cli |
 | A4 | #1354 | ADR 0098 records why the strict bucket stays keyed on the visitor's address; #1354 closes | simple | A2 | nemar-cli |
 | A5 | #1016 | A collaborator grant records the owner's attestation and is read (default) or write; upload needs write plus service access | hard | - | nemar-cli |
+| A6 | #1016 | A collaborator's GitHub role follows the tier: read -> pull, write and legacy read_write -> push (grant, tier change, reconcile) | hard | A5 | nemar-cli |
 | F1a | #3268 | An administrator's `--eligible` fills the runners from the eligible queue (dry run lists memory) | hard | - | nemar-cli |
 | F1b | #3268 | A production tick on its own trigger feeds the runners under the owner's new switch | hard | F1a | nemar-cli |
 | F2 | #3260 | The observation schema and queue template are vendored at a pinned nemar-process commit with a drift check | implement | T4 | nemar-cli |
@@ -117,7 +118,7 @@ Tiers: simple, implement, hard, lead. Cards in `cards/`. Depends are enforced by
 | D5 | #1533 | Every 0.10.8 review item is already done, declined or split (union merged in #3173): the lead verifies, comments and closes | lead | - | - |
 | D6 | #3157 | Versions get a branded type (bare against tag) at measured call sites | implement | D4, E1, E2a | nemar-cli |
 | D7 | #1515 | The fix shipped in #1517 and #2865: the lead reads nm000284's stored finding (read-only) and closes | lead | - | - |
-| D8 | #1316 | zod 4 across the repository with the OpenAPI generator working; runs alone, last | hard | A1, A2, A3, A4, A5, F1a, F1b, F2, F4, T1, T2, T3, T4, T5, D1, D2, D3, D4, D6, E1, E2a, E4, E6 | nemar-cli |
+| D8 | #1316 | zod 4 across the repository with the OpenAPI generator working; runs alone, last | hard | A1, A2, A3, A4, A5, F1a, F1b, F2, F4, T1, T2, T3, T4, T5, D1, D2, D3, D4, D6, E1, E2a, E4, E6, A6 | nemar-cli |
 | E1 | #2975 | A parallel downloader of one dataset no longer overloads D1 for everyone (partly landed as ADR 0173; dropped if L3 shows the bursts gone) | hard (outline until C1) | C1, E2a | nemar-cli |
 | E2a | #3155 | records.json served with an ETag and edge cache | implement | - | nemar-cli |
 | E2b | #3155 | The records emitter fills the three neuroschema 0.8.1 fields and pins 0.8.1; backfill `--missing` (owner merges and runs) | implement | N1 | nemarDatasets/.github |
@@ -138,7 +139,7 @@ Tiers: simple, implement, hard, lead. Cards in `cards/`. Depends are enforced by
 | O1 | #3267 | Delete `RESEND_API_KEY` on production and staging; SMTP off Resend (section O1) | owner | - | - |
 | M1 | - | Merge `dev` into the epic (dispatched when `dev` moves, and before GATE) | simple | - | nemar-cli |
 | C1 | - | Checkpoint: outline cards E1, E4, E6 completed from L3-L5; anticipation pass | lead | L3, L4, L5 | - |
-| GATE | - | Merge `dev` in (M1), seam review, epic PR into `dev`, full CI, owner merge | owner | A1, A2, A3, A4, A5, F1a, F1b, F2, F4, T1, T2, T3, T4, T5, D1, D2, D3, D4, D6, D8, E1, E2a, E4, E6, M1 | nemar-cli |
+| GATE | - | Merge `dev` in (M1), seam review, epic PR into `dev`, full CI, owner merge | owner | A1, A2, A3, A4, A5, F1a, F1b, F2, F4, T1, T2, T3, T4, T5, D1, D2, D3, D4, D6, D8, E1, E2a, E4, E6, M1, A6 | nemar-cli |
 | REL | - | Release PR `dev` to `main`, release review, owner merge; precondition: the website release with W2 in production (owner; check: the invite form on nemar.org shows the attestation and the access choice) | owner | GATE, W2 | nemar-cli |
 | POST | - | Close issues with evidence; the post-release owner steps (F1b switch PR, D1 switch decision, A2-post clearing, L6 conversion, E2b merge and backfill, E2c, N1 tag, B5-B7, O1, E5) on the board | lead | REL | - |
 

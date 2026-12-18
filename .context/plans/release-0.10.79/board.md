@@ -16,11 +16,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Plan | /Volumes/S1/nemar-work/worktrees/plan-0.10.79/.context/plans/release-0.10.79/plan.md |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/epic-0.10.79 |
-| Manager id | - |
-| State | paused |
+| Manager id | mba-claude-opus |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | - |
-| Next tick | - |
+| Last tick | 2026-12-17T19:13-08:00 |
+| Next tick | 2026-12-17T19:43-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-17T17:29-08:00 |
 
@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 120 | 0 | daily | implementers and advisors spawned; PR reviews and review-fix rounds do not count (owner standing rule 2026-12-12) |
+| Agents today | 120 | 10 | daily | implementers and advisors spawned; PR reviews and review-fix rounds do not count (owner standing rule 2026-12-12) |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 10 | 0 | never | lead tier; limit carried from 0.10.75 (owner, 2026-12-13); plan approved 2026-12-14 |
 
@@ -63,20 +63,20 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | O1 | #3267 Delete `RESEND_API_KEY` on production and staging; SMTP off Resend (section O1) |  | owner |  |  | owner |  |  |  |  | - |  |
-| A1 | #1286, #1359 One SQL time module; every expiry written and compared SQL-side; one migration normalizes stored ISO-Z expiries (not `tokens`) |  | hard |  |  | todo |  |  |  |  | 1d |  |
-| A2 | #1733 Address hashes keyed by HMAC under their own HKDF label; a migration clears the unkeyed ones |  | hard |  |  | todo |  |  |  |  | 1d |  |
-| A3 | #1329 A device login and the key lists surface several live keys sharing one name; nothing revoked that is not provably the machine's own |  | implement |  |  | todo |  |  |  |  | 1d |  |
+| A1 | #1286, #1359 One SQL time module; every expiry written and compared SQL-side; one migration normalizes stored ISO-Z expiries (not `tokens`) |  | hard |  |  | done |  | 3270 | r1 code+errors+security+tests+comments: 4 Mod, 3 Sug fixed (a8c855b4), 1 Mod (0209 order) ruled; no r2 (tests/comment only) | 2026-12-17T17:33 | 1d | merged 0efd2481c; #1286 #1359 closed |
+| A2 | #1733 Address hashes keyed by HMAC under their own HKDF label; a migration clears the unkeyed ones |  | hard |  |  | done |  | 3271 | r1 code+security+tests+comments: 1 Imp, 3 Min, 1 Nit, 1 Sug fixed (3acda9e6); r2 delta clean | 2026-12-17T17:33 | 1d | merged ; #1733 closed; owner post-deploy clearing step goes to POST |
+| A3 | #1329 A device login and the key lists surface several live keys sharing one name; nothing revoked that is not provably the machine's own |  | implement |  |  | done |  | 3275 | r1 panel (1 Imp, 2 Mod, 3 Low) fixed; r2 delta: 1 Low fixed (8064bf82, 3 lines), 1 Nit rejected | 2026-12-17T17:45 | 1d | merged f11192b14; #1329 closed |
 | A4 | #1354 ADR 0098 records why the strict bucket stays keyed on the visitor's address; #1354 closes |  | simple |  |  | todo | A2 |  |  |  | 2h |  |
-| A5 | #1016 A collaborator grant records the owner's attestation and is read (default) or write; upload needs write plus service access |  | hard |  |  | todo |  |  |  |  | 2d |  |
-| F1a | #3268 An administrator's `--eligible` fills the runners from the eligible queue (dry run lists memory) |  | hard |  |  | todo |  |  |  |  | 12h |  |
+| A5 | #1016 A collaborator grant records the owner's attestation and is read (default) or write; upload needs write plus service access |  | hard |  |  | done |  | 3274 | r1 security+errors/types+tests: 5 Imp, ~15 Mod/Low fixed (1a53a6b3); r2 delta (2): all resolved; 2 Low, 1 Sug, 3 Nit to fix (no r3) | 2026-12-17T17:33 | 2d | merged f079457bb (parity red per Q1); #1016 open for A6 + W2; owner step L6 (convert old rows) at POST |
+| F1a | #3268 An administrator's `--eligible` fills the runners from the eligible queue (dry run lists memory) |  | hard |  |  | done |  | 3272 | r1 panel (1 Crit, 5 Imp, 10 Mod, 4 Sug) fixed; r2 delta: 2 Mod, 4 Low fixed (e48f20ba), verified by manager (463/0) | 2026-12-17T17:33 | 12h | merged 2be81f43a; #3268 stays open for F1b |
 | F1b | #3268 A production tick on its own trigger feeds the runners under the owner's new switch |  | hard |  |  | todo | F1a |  |  |  | 12h |  |
-| F3 | #3261 `nemar-runner image pull/check` stages a release's SIF by digest with the job's verified path |  | hard |  |  | todo |  |  |  |  | 12h |  |
-| F4 | #3251 A signed CUDA image's recipe-version print is a fixture asserted like the CPU print |  | simple |  |  | todo |  |  |  |  | 4h |  |
-| W1 | website#658 The admin coverage view accepts `offered: false` entries |  | implement |  |  | todo |  |  |  |  | 4h |  |
-| N1 | #3155 neuroschema 0.8.1: `signal_summary.channel_names`, `provenance.version`, `provenance.source_commit` (owner merges and tags) |  | implement |  |  | todo |  |  |  |  | 1d |  |
-| T1 | #3245 The ledger concurrency failures are reproduced under load and fixed at their cause, or proven test timing and made deterministic |  | hard |  |  | todo |  |  |  |  | 1d |  |
-| T2 | #3244 `compute-derivatives.test.ts` is inside the default typecheck with its errors fixed |  | implement |  |  | todo |  |  |  |  | 4h |  |
-| T4 | #3154 The onboarding workflow parity check compares a PR against the deployed copy at its base, strict on pushes |  | implement |  |  | todo |  |  |  |  | 1d |  |
+| F3 | #3261 `nemar-runner image pull/check` stages a release's SIF by digest with the job's verified path |  | hard |  |  | review |  |  | r1 panel: 2 Imp, ~8 Mod/Minor fixed; r2 delta: 1 Mod, 2 Minor fixed (356ff732), verified by manager | 2026-12-17T18:04 | 12h | merge to nemar-process dev on green |
+| F4 | #3251 A signed CUDA image's recipe-version print is a fixture asserted like the CPU print |  | simple |  |  | review |  | 3276 | r1 tests: 3 Minor, 2 Nit fixed (a436528a) | 2026-12-17T18:04 | 4h | merge on green |
+| W1 | website#658 The admin coverage view accepts `offered: false` entries |  | implement |  |  | done |  | website#659 | r1 code+tests: 1 Imp, 7 Mod/Low fixed (bcc6b58b), verified by manager | 2026-12-17T18:26 | 4h | merged website staging 8478b1dd; website#658 closed |
+| N1 | #3155 neuroschema 0.8.1: `signal_summary.channel_names`, `provenance.version`, `provenance.source_commit` (owner merges and tags) |  | implement |  |  | done |  | neuroschema#53 | r1 code+types+tests+docs: 2 Imp, 1 Mod, 2 Low fixed (82420f13); no r2 (docs/rules/test) | 2026-12-17T17:55 | 1d | neuroschema#53 merged 398da07d; v0.8.1 tagged (dab481ca) by lead at owner request |
+| T1 | #3245 The ledger concurrency failures are reproduced under load and fixed at their cause, or proven test timing and made deterministic |  | hard |  | codex | active |  |  |  | 2026-12-17T19:13-08:00 | 1d | worker r1 running |
+| T2 | #3244 `compute-derivatives.test.ts` is inside the default typecheck with its errors fixed |  | implement |  |  | review |  | 3277 |  | 2026-12-17T19:09-08:00 | 4h | r1 types review (src type-only check) |
+| T4 | #3154 The onboarding workflow parity check compares a PR against the deployed copy at its base, strict on pushes |  | implement |  |  | done |  | 3273 | r1 panel: 1 Imp (redesign), 8 Mod/Minor fixed (a270debc); r2 delta: 1 Mod, 1 Minor fixed (ef49e08f), verified by manager | 2026-12-17T17:43 | 1d | merged ; #3154 closed; F2 unblocked |
 | T5 | #2666 Eight re-pull test headers are proven by mutation or narrowed |  | implement |  |  | todo |  |  |  |  | 20h |  |
 | D1 | #3228 A daily sweep reports a merged dataset PR left untagged; re-dispatch only under a new owner switch and only on an unmoved `main` |  | hard |  |  | todo | F1b |  |  |  | 12h |  |
 | D2 | #3236 The strip script pages the whole catalog and fails loudly on truncation |  | simple |  |  | todo |  |  |  |  | 2h |  |
@@ -93,29 +93,31 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | L3 | #2975 Measure the data host's D1 overloads since ADR 0173 (read-only) |  | lead |  |  | todo |  |  |  |  | 2h |  |
 | L4 | #1806 Break down the NULL-verdict cohort by reason (read-only) |  | lead |  |  | todo |  |  |  |  | 2h |  |
 | L5 | #3104 Count unchecked mirror files by reason word and dataset (read-only) |  | lead |  |  | todo |  |  |  |  | 2h |  |
-| L7 | #1286, #3228 Read ISO-shaped expiry counts (before A1 merges) and the dataset merge rate (before D1 merges) |  | lead |  |  | todo |  |  |  |  | 2h |  |
+| L7 | #1286, #3228 Read ISO-shaped expiry counts (before A1 merges) and the dataset merge rate (before D1 merges) |  | lead |  |  | active |  |  |  | 2026-12-17T17:43-08:00 | 2h | expiry shapes done (auth_codes 225, orcid 1, tokens 0; on PR 3270); merge rate pending |
 | B5 | #3255 nm000105 fixed in a patch version (owner merge), revalidated, C2 move |  | lead |  |  | todo |  |  |  |  | 1h |  |
 | B6 | #3256 nm000106, as B5 |  | lead |  |  | todo |  |  |  |  | 1h |  |
 | B7 | #3257 nm000107, as B5 |  | lead |  |  | todo |  |  |  |  | 1h |  |
 | M1 | Merge `dev` into the epic (dispatched when `dev` moves, and before GATE) |  | simple |  |  | todo |  |  |  |  | 2h |  |
 | C1 | Checkpoint: outline cards E1, E4, E6 completed from L3-L5; anticipation pass |  | lead |  |  | todo | L3,L4,L5 |  |  |  | 1d |  |
-| F2 | #3260 The observation schema and queue template are vendored at a pinned nemar-process commit with a drift check |  | implement |  |  | todo | T4 |  |  |  | 1d |  |
+| F2 | #3260 The observation schema and queue template are vendored at a pinned nemar-process commit with a drift check |  | implement |  | codex | active | T4 |  |  | 2026-12-17T19:35-08:00 | 1d | worker r1 running |
 | T3 | #3182, #2332 unit-pure shard 1's Miniflare deaths are diagnosed and fixed or quarantined with a measured cause |  | hard |  |  | todo | F2 |  |  |  | 2d |  |
 | E1 | #2975 A parallel downloader of one dataset no longer overloads D1 for everyone (partly landed as ADR 0173; dropped if L3 shows the bursts gone) |  | hard |  |  | outline | C1,E2a |  |  |  | 12h |  |
 | E4 | #1806 Every served store has a verdict and an absent one shows as unverified |  | implement |  |  | outline | C1,D1 |  |  |  | 1d |  |
 | E6 | #3104 The largest unchecked-mirror-file reasons are measured and their readers fixed |  | implement |  |  | outline | C1 |  |  |  | 12h |  |
 | D6 | #3157 Versions get a branded type (bare against tag) at measured call sites |  | implement |  |  | todo | D4,E1,E2a |  |  |  | 1d |  |
-| D8 | #1316 zod 4 across the repository with the OpenAPI generator working; runs alone, last |  | hard |  |  | todo | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,E1,E2a,E4,E6 |  |  |  | 2d |  |
-| GATE | Merge `dev` in (M1), seam review, epic PR into `dev`, full CI, owner merge |  | owner |  |  | owner | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,D8,E1,E2a,E4,E6,M1 |  |  |  | 1d |  |
+| D8 | #1316 zod 4 across the repository with the OpenAPI generator working; runs alone, last |  | hard |  |  | todo | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,E1,E2a,E4,E6,A6 |  |  |  | 2d |  |
+| GATE | Merge `dev` in (M1), seam review, epic PR into `dev`, full CI, owner merge |  | owner |  |  | owner | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,D8,E1,E2a,E4,E6,M1,A6 |  |  |  | 1d |  |
 | W2 | #1016 The website's invite form shows the attestation, offers read or write, and sends both |  | implement |  |  | todo | GATE |  |  |  | 4h |  |
 | L6 | #1016 Count existing read-write collaborators; owner-approved conversion after REL |  | lead |  |  | todo | GATE |  |  |  | 1h |  |
 | REL | Release PR `dev` to `main`, release review, owner merge; precondition: the website release with W2 in production (owner; check: the invite form on nem |  | owner |  |  | owner | GATE,W2 |  |  |  | 1d |  |
 | POST | Close issues with evidence; the post-release owner steps (F1b switch PR, D1 switch decision, A2-post clearing, L6 conversion, E2b merge and backfill, |  | lead |  |  | todo | REL |  |  |  | 1d |  |
+| A6 | #1016 GitHub role follows the tier (read->pull, write->push) |  | hard |  |  | todo | A5 |  |  |  | 2d |  |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
+| Q1 | - | A5/A3 add account-copy sentences: parity vs website staging stays red until W2 mirrors them (ADR 0046; precedent #2915). Merge into the epic with only that test red? | Allow, only that test red (Recommended) / Hold until W2 copy is on staging | none | 2026-12-18T12:00 | answered | Allow, only that test red (owner, 2026-12-17T17:58-08:00) |
 
 ## Proposals
 
@@ -126,3 +128,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
+| codex-01a286c7-632c | implementer | codex | gpt-6.2-sol high | F1a | 2026-12-17T17:33 | done |
+| codex-01a286c7-6f33 | implementer | codex | gpt-6.2-sol high | A1 | 2026-12-17T17:33 | done |
+| codex-01a286c7-8122 | implementer | codex | gpt-6.2-sol high | A2 | 2026-12-17T17:33 | done |
+| codex-01a286c7-93d0 | implementer | codex | gpt-6.2-sol high | A5 | 2026-12-17T17:33 | done |
+| codex-01a286d1-3cfe | implementer | codex | gpt-6.2-sol medium | T4 | 2026-12-17T17:43 | running |
+| codex-01a286d2-c506 | implementer | codex | gpt-6.2-sol medium | A3 | 2026-12-17T17:45 | running |
+| codex-01a286dc-636b | implementer | codex | gpt-6.2-sol medium | N1 | 2026-12-17T17:55 | running |
+| codex-01a286e4-56c9 | implementer | codex | gpt-6.2-sol high | F3 | 2026-12-17T18:04 | running |
+| codex-01a286e4-6267 | implementer | codex | gpt-6-luna max | F4 | 2026-12-17T18:04 | running |
+| codex-01a286f8-9e62 | implementer | codex | gpt-6.2-sol medium | W1 | 2026-12-17T18:26 | running |
