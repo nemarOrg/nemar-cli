@@ -7,7 +7,7 @@
  * intentional changes are import paths and the register-function wrapper.
  */
 
-import { toBareVersion } from "../../../../shared/contract/version.js";
+import { toBareVersionAnyCase } from "../../../../shared/contract/version.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { ARCHIVE_SKIP_UPDATE_SQL, shouldSkipArchive } from "../../services/archive-policy.js";
 import { MAX_ARCHIVE_RETRIES, decideArchiveRetry } from "../../services/archive-retry.js";
@@ -275,11 +275,11 @@ export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
         // version.
         let isStaleVersion = false;
         if (body.version) {
-          const reportedVersion = toBareVersion(body.version);
+          const reportedVersion = toBareVersionAnyCase(body.version);
           const latest = await c.env.DB.prepare(LATEST_DATASET_VERSION_SQL)
             .bind(body.dataset_id)
             .first<{ version: string }>();
-          isStaleVersion = !!latest && toBareVersion(latest.version) !== reportedVersion;
+          isStaleVersion = !!latest && toBareVersionAnyCase(latest.version) !== reportedVersion;
         }
 
         if (isStaleVersion) {
