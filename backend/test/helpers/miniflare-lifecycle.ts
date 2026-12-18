@@ -21,9 +21,10 @@
  * The line also says when the probe failed (wall-clock, to line it up with the other file a
  * `--parallel` run prints beside it) and how the instance's workerd ended: its PID and exit code or
  * signal, or "still alive", when the probe failed and workerd had not (#2332). Measured with bun 1.4.3
- * and 1.4.5: after bun's dangling-process kill at a timeout in the same file, workerd exits with code
- * 0, not a signal; that kill reaches only the children of the worker whose test timed out, never a
- * workerd of the file beside it. An exit status does not name its sender.
+ * and 1.4.5: after bun's dangling-process kill at a timeout in the same file, workerd has been seen
+ * exiting with code 0 (a test timing out with nothing in flight) and by SIGKILL (this file's timeout
+ * scenarios, locally and in CI); that kill reaches only the children of the worker whose test timed
+ * out, never a workerd of the file beside it. An exit status does not name its sender.
  *
  * Anything a file captured from the old instance (a bucket, a D1 binding) is dead after a replacement:
  * read it from `current` in the test or in a `beforeEach` registered after this helper's.
@@ -64,11 +65,19 @@ export const MINIFLARE_DISPOSE_BUDGET_MS = 5_000;
 export const MINIFLARE_HOOK_MARGIN_MS = 1_000;
 
 /**
- * The budget of a `beforeEach` that may replace an instance: the timed portions of the probe,
- * disposal and start, plus the hook margin. The synchronous read can block the hook timer.
+ * How long a failed probe waits for workerd's exit event before the line says "still alive": a socket
+ * can reset before Bun delivers that event, and the keeper's own disposal must not be mistaken for it.
+ */
+export const MINIFLARE_EXIT_SAMPLE_MS = 250;
+
+/**
+ * The budget of a `beforeEach` that may replace an instance: the timed portions of the probe, the
+ * exit sample, disposal and start (17,250 ms at worst), plus the hook margin, 18,250 ms in all.
+ * The synchronous read can block the hook timer.
  */
 export const MINIFLARE_RECOVERY_BUDGET_MS =
   MINIFLARE_PROBE_BUDGET_MS +
+  MINIFLARE_EXIT_SAMPLE_MS +
   MINIFLARE_DISPOSE_BUDGET_MS +
   MINIFLARE_START_BUDGET_MS +
   MINIFLARE_HOOK_MARGIN_MS;
@@ -207,7 +216,7 @@ async function workerdStatus(workerd: WorkerdRun | undefined): Promise<string> {
   // A socket can reset before Bun delivers its child's exit event. Sample that event before
   // disposal so the keeper's own SIGKILL cannot be mistaken for the cause of the failed probe.
   if (workerd.exited && !workerd.exit) {
-    await within(workerd.exited, 250, "workerd exit").catch(() => {});
+    await within(workerd.exited, MINIFLARE_EXIT_SAMPLE_MS, "workerd exit").catch(() => {});
   }
   const name = `workerd PID ${workerd.pid}`;
   const exit = workerd.exit;
