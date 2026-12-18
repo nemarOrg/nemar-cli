@@ -52,6 +52,15 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-18T00:38-08:00 | L3 measured (log rel79/L3/log.md): d1-overloaded fell from 819-440,488/day to 54 and 232/day after 0.10.75, no burst; per card C1 this is enough to drop E1. Card deviation: nm000103 v1.0.0 is no longer served (404); measured v3.0.0 | lead |  |
 | 2026-12-18T00:38-08:00 | T3: MINIFLARE_RECOVERY_BUDGET_MS = 18,250 (timed steps plus the 1,000 ms margin, honestly summed); derived budgets grow 250 ms | lead |  |
 | 2026-12-18T00:40-08:00 | L4: the fidelity sweep has not completed since 2026-12-13 (0.10.75 deploy); new step S2 (#3300, card cards/S2.md, hard). E4's design waits on S2's fix and a fresh read | lead |  |
+| 2026-12-18T00:45-08:00 | S2: the 03:00 daily invocation exceeds memory (128 MB) at ~40 s since 2026-12-14; no daily tick has finished since; card S2 amended to find and fix the memory-heavy job plus the sweep's stamp-before-read and fetch timeout | lead |  |
+| 2026-12-18T01:04-08:00 | S2: six production datasets exceed 50k files (max nm000289 110,201); the availability read path gets a 12 MB manifest byte cap that skips with a reported reason (manifest_too_large); near-edge jobs and an unfinished-tick alert go to 0.10.80 | lead |  |
+| 2026-12-18T01:18-08:00 | S2 r1: cap every manifest read in the daily invocation (unknown on refusal); availability sweep on its own trigger; chunked base64 in contents.ts and a report_too_large bound (scope widened to contents.ts); re-measure absolute peaks incl. all-missing with the write | lead |  |
+| 2026-12-18T01:42-08:00 | C1: E1 dropped (L3: bursts gone; #2975 closed). E4 and E6 scope go to the owner (Q5): S2 restores the fidelity sweep, the has_zarr_verified filter is already strict, and the unchecked-mirror share is 20 files in 4 of 641 mirrors | lead |  |
+| 2026-12-18T01:49-08:00 | Owner 2026-12-18 (Q5): E4 and E6 move to 0.10.80 (#1806, #3104 re-milestoned); D6 and D8 no longer wait on them | owner |  |
+| 2026-12-18T01:49-08:00 | Lead: D6 no longer depends on E1 (dropped at C1) | lead |  |
+| 2026-12-18T02:10-08:00 | D6: the five s3.ts ternaries are converted in #3304 itself after #3301 merges (merge the epic in), not in a follow-up | lead |  |
+| 2026-12-18T02:13-08:00 | S2: availability sweep on its own trigger '50 3 * * *' (lead confirms); report bound 6 MiB (measured 99.5 MB peak; 8 MiB measured 117.8 MB) | lead |  |
+| 2026-12-18T02:20-08:00 | D6: version stripping stays lowercase-only (option a); a named V-accepting wrapper only for the two callback routes; the re-pull gate unchanged | lead |  |
 
 ## Log
 
@@ -118,3 +127,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-17T22:49-08:00 | b7: all 6 reboot-interrupted jobs re-dispatched; 34 finished, 3 running, 2 waiting, 2 failed |
 | 2026-12-17T23:27-08:00 | Codex at its limit (owner: none for about 4 days). R1 r3, D1, T3 stopped at 23:26 with uncommitted work; redispatched on Claude (Opus medium/high) |
 | 2026-12-17T23:29-08:00 | Correction: R1/D1/T3 Codex workers were alive (bad pgrep check); stopped them at 23:29 per owner (no Codex). R1's Codex pass had already pushed e48b7f1d; stopped the duplicate Claude R1 (no changes). D1 continues on Claude (told of the stop); T3 redispatched on Claude; T3's mutated file restored |
+| 2026-12-18T01:11-08:00 | budget reset (daily): Agents today was 29 |
