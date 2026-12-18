@@ -26,6 +26,7 @@ import {
   RUNNER_FEED_CANDIDATE_INDEX_READS,
   RUNNER_FEED_CANDIDATE_PAGE_D1_QUERIES,
   RUNNER_FEED_CRON,
+  RUNNER_FEED_RECIPES,
   RUNNER_FEED_SCAN_BUDGET,
   RUNNER_FEED_TICK_WORST_CASE,
   dispatchRunnerEligible,
@@ -63,7 +64,8 @@ function cpuRecipes() {
 }
 
 function twoCpuRecipeManifest(): string {
-  // The compiled registry has one CPU recipe today. Register another through the real release manifest.
+  // The second CPU recipe has release-only traits (autoDispatch: false).
+  // The fixture supplies it to exercise the tick loop’s gates for later recipes.
   const fixture = vectors.valid.find(({ name }) => name === "v0.1.12_two_recipes");
   if (!fixture) throw new Error("missing release manifest fixture");
   const manifest = JSON.parse(fixture.text);
@@ -334,7 +336,8 @@ describe("the production runner feed", () => {
     });
     const dispatched = (await jobs()).length;
     expect(dispatched).toBe(10);
-    expect(statements).toBeGreaterThan(base.statements);
+    // Ten admissions cost 180 measured D1 statements. The worst case allows 24 per candidate.
+    expect(statements - base.statements).toBe(180);
     expect(statements - base.statements).toBeLessThanOrEqual(
       dispatched * RUNNER_FEED_CANDIDATE_D1_QUERIES,
     );
@@ -436,6 +439,27 @@ describe("the production runner feed", () => {
     },
   );
 
+  test("the scheduled feed logs a recipe create_failed stop as an error", async () => {
+    const { env, jobs, sqlite } = await world(1);
+    sqlite.exec(`CREATE TRIGGER reject_compute_job BEFORE INSERT ON compute_jobs
+      BEGIN SELECT RAISE(ABORT, 'fixture job insert failure'); END`);
+    const errors = spyOn(console, "error");
+    try {
+      await runScheduled(env);
+      const lines = errors.mock.calls
+        .flat()
+        .filter((line) => typeof line === "string" && line.startsWith("[compute-runner-feed]"));
+      expect(lines).toEqual([
+        `[compute-runner-feed] outcome=run_failed dispatched=0 recipes=${JSON.stringify([
+          { recipe: RECIPE, dispatched: 0, stoppedBy: "create_failed", skipped: {} },
+        ])}`,
+      ]);
+      expect(await jobs()).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   test("the scheduled trigger records and runs only the runner feed", async () => {
     const { env, jobs } = await world(5);
     await runScheduled(env);
@@ -448,6 +472,13 @@ describe("the production runner feed", () => {
       "tick-runner-feed",
     ]);
   });
+});
+
+test("the default feed excludes release-only and administrator-only recipes", () => {
+  expect(recipeTraits(SECOND_CPU_RECIPE)?.autoDispatch).toBe(false);
+  const names = RUNNER_FEED_RECIPES.map(({ name }) => name);
+  expect(names).not.toContain(SECOND_CPU_RECIPE);
+  expect(names).not.toContain("nemar-ica");
 });
 
 test("the feed's computed worst case fits both budgets of its own invocation", () => {

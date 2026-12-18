@@ -276,7 +276,7 @@ export async function previewRunnerEligible(
 
 export const RUNNER_FEED_CRON = "10,40 * * * *";
 export const RUNNER_FEED_SCAN_BUDGET = 16;
-const RUNNER_FEED_RECIPES = RECIPE_TRAITS.filter(
+export const RUNNER_FEED_RECIPES = RECIPE_TRAITS.filter(
   (recipe) => recipe.autoDispatch && recipeRunsOn(recipe, "runner"),
 );
 export const RUNNER_FEED_CANDIDATE_PAGE_D1_QUERIES = 20;

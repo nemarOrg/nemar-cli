@@ -1163,8 +1163,8 @@ const workerHandlers = recordHandlerFailures({
               );
               const error = r.error === undefined ? "" : ` error=${r.error}`;
               const line = `[compute-runner-feed] outcome=${r.outcome} dispatched=${r.dispatched}${error} recipes=${JSON.stringify(r.recipes)}`;
-              if (warning) console.warn(line);
-              else if (r.outcome !== "ok") console.error(line);
+              if (r.outcome !== "ok") console.error(line);
+              else if (warning) console.warn(line);
               else if (r.dispatched > 0) console.log(line);
             })
             .catch((err) =>
