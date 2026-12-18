@@ -76,7 +76,8 @@ It adds read and write tiers and an owner attestation to dataset collaborators, 
 
 Three migrations, `0209_auth_expiry_format.sql`, `0210_clear_unkeyed_ip_hashes.sql` and `0211_collaborator_attestation.sql`, run before the Worker switches.
 `backend/wrangler-sccn.toml` adds the production triggers `10,40 * * * *` (runner feed) and `50 3 * * *` (availability report sweep) and sets no switch: `COMPUTE_RUNNER_FEED_ENABLED` and `PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED` stay out of it, pinned by `backend/test/compute-switches-flag.test.ts` and `backend/test/pr-merge-tag-sweep-switch-flag.test.ts`.
-The website's collaborator attestation and access choice deploy before this API reaches production, and its account-copy mirror lands right after the epic reaches `dev`.
+This API reaches production before the website's collaborator attestation and access choice (website 0.2.52, which promotes right after it; owner decision of 2026-12-18), because 0.10.78 drops the new `access` and `attestation` fields and grants write.
+Until 0.2.52 is live, an invite from the nemar.org form is refused with the `attestation_required` sentence, "Adding or changing a collaborator needs the dataset owner's attestation, which this client did not send. Update your NEMAR client, then confirm the attestation.", and nothing is granted.
 
 The owner's steps after the deploy:
 
