@@ -748,8 +748,7 @@ export async function uploadManifest(
 ): Promise<void> {
   const { bucket, region } = options;
   const aws = createS3Client(options);
-  const versionTag = toVersionTag(version);
-  const key = `${datasetId}/version/${versionTag}.json`;
+  const key = versionArtifactKey(datasetId, version, "");
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
 
