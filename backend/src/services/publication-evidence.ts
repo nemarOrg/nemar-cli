@@ -57,3 +57,9 @@ export function publicationEvidence(facts: PublicationFacts): PublicationEvidenc
 export function readPublicationFacts(db: D1Database, datasetId: string) {
   return db.prepare(PUBLICATION_FACTS_SQL).bind(datasetId).first<PublicationFacts>();
 }
+
+/** The sweep requires a catalog row and historical publication evidence. */
+export async function isPublishedForSweep(db: D1Database, datasetId: string): Promise<boolean> {
+  const facts = await readPublicationFacts(db, datasetId);
+  return facts !== null && publicationEvidence(facts).length > 0;
+}
