@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 120 | 1 | daily | implementers and advisors spawned; PR reviews and review-fix rounds do not count (owner standing rule 2026-12-12) |
+| Agents today | 120 | 2 | daily | implementers and advisors spawned; PR reviews and review-fix rounds do not count (owner standing rule 2026-12-12) |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 10 | 0 | never | lead tier; limit carried from 0.10.75 (owner, 2026-12-13); plan approved 2026-12-14 |
 
@@ -104,8 +104,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E1 | #2975 A parallel downloader of one dataset no longer overloads D1 for everyone (partly landed as ADR 0173; dropped if L3 shows the bursts gone) |  | hard |  |  | dropped | C1,E2a |  |  |  | 12h | C1: L3 shows bursts gone since ADR 0173; #2975 closed |
 | E4 | #1806 Every served store has a verdict and an absent one shows as unverified |  | implement |  |  | dropped | C1,D1 |  |  |  | 1d | moved to 0.10.80 by the owner (Q5) |
 | E6 | #3104 The largest unchecked-mirror-file reasons are measured and their readers fixed |  | implement |  |  | dropped | C1 |  |  |  | 12h | moved to 0.10.80 by the owner (Q5) |
-| D6 | #3157 Versions get a branded type (bare against tag) at measured call sites |  | implement |  | claude-worker | review | D4,E2a | 3304 | r1: 1 Imp, 3 Mod | 2026-12-18 | 1d | fix round items 1,2,4 and brand tests now; s3.ts after #3301 merges |
-| D8 | #1316 zod 4 across the repository with the OpenAPI generator working; runs alone, last |  | hard |  |  | todo | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,E1,E2a,E4,E6,A6 |  |  |  | 2d |  |
+| D6 | #3157 Versions get a branded type (bare against tag) at measured call sites |  | implement |  |  | done | D4,E2a | 3304 | r1 1 Imp 3 Mod fixed; r2 delta clean + 1 residual fixed (97b77a4c), verified by manager | 2026-12-18 | 1d | merged 029f83abf; #3157 closed |
+| D8 | #1316 zod 4 across the repository with the OpenAPI generator working; runs alone, last |  | hard |  | claude-worker | active | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,E2a,A6,S2 |  |  | 2026-12-18 | 2d | dispatched on Claude Opus high (runs alone) |
 | GATE | Merge `dev` in (M1), seam review, epic PR into `dev`, full CI, owner merge |  | owner |  |  | owner | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,D8,E1,E2a,E4,E6,M1,A6 |  |  |  | 1d |  |
 | W2 | #1016 The website's invite form shows the attestation, offers read or write, and sends both |  | implement |  |  | todo | GATE |  |  |  | 4h |  |
 | L6 | #1016 Count existing read-write collaborators; owner-approved conversion after REL |  | lead |  |  | todo | GATE |  |  |  | 1h |  |
@@ -116,7 +116,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | H1 | Identifier scanner starts without dependencies (#3290; hotfix .github#192 pins CLI 5db55015) |  | implement | none |  | done | none | 3292 | r1 code+tests+errors: 1 Imp, 2 Mod fixed (ae010502), verified by manager (lazy-import mutation fails) |  | 4h | merged to dev 693b55658 (owner-authorized); POST: repin .github#192 to the release, delete the tag, close #3290 |
 | R1 | Runner or host interruption is the platform's failure and retries (#3291) |  | implement | none |  | done | none | 3293 | r1 panel fixed (bd80e998); r2 delta 1 Mod + 1 Minor fixed (e48b7f1d), verified by manager (mutation caught) | 2026-12-17T22:30-08:00 | 1d | merged bb34b6b5; #3291 open until the R1p runner release |
 | R1p | nemar-process: runner reports its own stop as runner_stopping |  | implement | none |  | review | none | 217 | r1: 3 Imp, 2 Mod + ruling fixed (5199dca3, ab07888a: drift parser resolves constants), verified by manager | 2026-12-17T22:30-08:00 | 6h | draft; POST: repin nemar-cli pin from epic commit bb34b6b5 to the 0.10.79 release, then owner merges and releases the runner |
-| S2 | #3300 The zarr fidelity sweep completes its daily run again |  | hard |  | claude-worker | review |  | 3301 | r1 panel fixed (5aac76b1); r2 delta: 3 Mod 2 Low | 2026-12-18 |  | last pass on Claude; manager verifies |
+| S2 | #3300 The zarr fidelity sweep completes its daily run again |  | hard |  |  | done |  | 3301 | r1 panel fixed (5aac76b1); r2 delta 3 Mod 2 Low fixed (cf723128), verified by manager | 2026-12-18 |  | merged 0c2f63d4a; #3300 closed |
 
 ## Questions
 

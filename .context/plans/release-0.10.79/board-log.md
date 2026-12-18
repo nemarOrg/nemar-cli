@@ -61,6 +61,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-18T02:10-08:00 | D6: the five s3.ts ternaries are converted in #3304 itself after #3301 merges (merge the epic in), not in a follow-up | lead |  |
 | 2026-12-18T02:13-08:00 | S2: availability sweep on its own trigger '50 3 * * *' (lead confirms); report bound 6 MiB (measured 99.5 MB peak; 8 MiB measured 117.8 MB) | lead |  |
 | 2026-12-18T02:20-08:00 | D6: version stripping stays lowercase-only (option a); a named V-accepting wrapper only for the two callback routes; the re-pull gate unchanged | lead |  |
+| 2026-12-18T02:31-08:00 | Owner 2026-12-18: run the C2 move on nm000105-107 before their PRs merge (stale classic context bids-validation blocks them); revalidation after the merge | owner |  |
+| 2026-12-18T03:40-08:00 | Lead: D8 no longer depends on E1, E4, E6 (dropped or moved at C1); it now waits on S2 too | lead |  |
 
 ## Log
 
@@ -128,3 +130,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-17T23:27-08:00 | Codex at its limit (owner: none for about 4 days). R1 r3, D1, T3 stopped at 23:26 with uncommitted work; redispatched on Claude (Opus medium/high) |
 | 2026-12-17T23:29-08:00 | Correction: R1/D1/T3 Codex workers were alive (bad pgrep check); stopped them at 23:29 per owner (no Codex). R1's Codex pass had already pushed e48b7f1d; stopped the duplicate Claude R1 (no changes). D1 continues on Claude (told of the stop); T3 redispatched on Claude; T3's mutated file restored |
 | 2026-12-18T01:11-08:00 | budget reset (daily): Agents today was 29 |
+| 2026-12-18T02:31-08:00 | C2 dry run on nm000105-107 refused: branch_ruleset skipped RED_REQUIRED_CHECK (main fails BIDS validation, which the PRs fix); owner admin-merge needed |
