@@ -817,6 +817,8 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   version_tag_absent: 409,
   /** The runners switch is off (portable compute): the status is the runner protocol's, declared once. */
   runners_disabled: RUNNER_REFUSAL_STATUS.runners_disabled,
+  no_runner: 409,
+  live_cap: 409,
   daily_cap_reached: 409,
   create_failed: 502,
   run_failed: 500,
@@ -841,6 +843,12 @@ export const PIPELINE_RELEASE_REFUSAL_SENTENCES = Object.fromEntries(
 ) as {
   readonly [K in PipelineRunReleaseRefusal]: (typeof PIPELINE_RELEASE_REFUSALS)[K]["sentence"];
 };
+
+export const PIPELINE_RUNNER_STOP_SENTENCES = {
+  runners_disabled: "Runners are not switched on.",
+  no_runner: "No live runner is registered for this pool.",
+  live_cap: "The runner pool has reached its live cap.",
+} as const;
 
 /**
  * The HTTP status of each word a pipeline run is refused with, declared once so no route picks its own.
@@ -924,13 +932,15 @@ export const ComputePipelineRunResponseSchema = z
     dispatched: z.number().int().optional(),
     stopped_by: z.string().nullable().optional(),
     /** For a run over the eligible datasets, live or dry: the room it had and what bounded it. */
-    room: ComputePipelineRoomSchema.optional(),
+    room: z.union([ComputePipelineRoomSchema, ComputePipelineRunnerRoomSchema]).optional(),
     /** Who the run was for (`tapis` or `runner`); absent from an older Worker, which has only Tapis. */
     executor: z.string().optional(),
     /** What the run read (`bids` or `zarr`); absent from a Worker from before inputs, whose runs all read `bids`. */
     input: z.string().optional(),
     recompute: PipelineRecomputeSchema.optional(),
-    /** For a runner run, live or dry: the room under the runners' live cap (there is no `room`). */
+    /** Runner queue candidates skipped because their serving index did not size every EEG store. */
+    unsized: z.number().int().nonnegative().optional(),
+    /** For a named runner dry run: the room under the runners' live cap. */
     runner_room: ComputePipelineRunnerRoomSchema.optional(),
     /** True when the run was made and the Worker could not write its audit row: nothing is lost but the row. */
     audit_pending: z.boolean().optional(),

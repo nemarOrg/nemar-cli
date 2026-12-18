@@ -82,6 +82,7 @@ import {
 } from "../../../shared/compute-recipes.js";
 import { PLATFORM_FAILURE_CODES } from "../../../shared/compute-state.js";
 import {
+  COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT,
   COMPUTE_PIPELINE_RUN_PER_INVOCATION,
   type ComputePipelineLimitedBy,
 } from "../../../shared/contract/compute-admin.js";
@@ -141,6 +142,7 @@ import {
   pipelineTermsFor,
 } from "./compute-pipeline-eligibility.js";
 import { reconcilePipelineProgress } from "./compute-pipeline-progress.js";
+import { dispatchRunnerEligible } from "./compute-pipeline-runner-queue.js";
 import { getPolicy } from "./compute-policy.js";
 import {
   headStoreObject,
@@ -288,6 +290,8 @@ export type PipelineRefusal =
   | "recipe_not_automatic"
   | "recipe_placeholder"
   | "runners_disabled"
+  | "no_runner"
+  | "live_cap"
   | "tapis_unconfigured"
   | "registry_drift"
   | "daily_cap_reached"
@@ -328,6 +332,8 @@ export interface DispatchInput {
   rerun?: boolean;
   /** One administrator-selected dataset under the owner-bound canary candidate. */
   releaseDigest?: string;
+  /** The eligible runner queue skips an unsized index before it can take a stamp. */
+  skipUnsized?: true;
 }
 
 export type DispatchResult =
@@ -716,7 +722,7 @@ export function recipeJobSpec(
 }
 
 /** Read the live limit for the grant in “A floor runner job's memory is sized from its own dataset”. */
-async function readRecipeMemory(
+export async function readRecipeMemory(
   db: D1Database,
   recipe: ComputeRecipe,
   input: RecipeInput,
@@ -1229,6 +1235,9 @@ export async function dispatchPipelineJob(
   const resolved = await resolveRun(db, datasetId, input.version, recipe, env, recipeInput);
   if (!resolved.ok) return fail(resolved.code, datasetId, resolved.extra);
   const { tag } = resolved;
+  const sizing = signalSizing(recipe, recipeInput, resolved.storeSizes);
+  if (input.skipUnsized && sizing.kind === "unsized")
+    return fail(INDEX_UNSIZED_WORD, datasetId, { version: tag });
 
   const image = dispatchImage(env, current);
   if (image.state !== "ok") return fail("runtime_unavailable", datasetId, { version: tag });
@@ -1324,7 +1333,6 @@ export async function dispatchPipelineJob(
   // as `int16` (ADR 0176 decision 11), read from the same index its memory was sized from (ADR 0163). The dataset's
   // part is kept on the stamp BEFORE the job exists, so no runner can claim the job without its bound. An index that
   // does not size every store cannot bound the job, so it is not dispatched: fails closed (`index_unsized`).
-  const sizing = signalSizing(recipe, recipeInput, resolved.storeSizes);
   if (sizing.kind === "unsized") {
     await finishStamp(db, stampId, "refused", INDEX_UNSIZED_WORD);
     console.warn(`[compute-pipeline] index_unsized dataset=${datasetId} stamp=${stampId}`);
@@ -1934,9 +1942,10 @@ const candidateTermsSql = (eligible: string): string => `${eligible}
 const candidatesSql = (
   eligible: string,
   scope: CandidateScope,
+  stagingColumns = `,
+                  (${NEWEST_VERSION_SQL("d", "total_files")}) AS newest_total_files`,
 ): string => `SELECT ${PIPELINE_ROW_COLUMNS},
-                  (${NEWEST_VERSION_SQL("d")}) AS newest_version,
-                  (${NEWEST_VERSION_SQL("d", "total_files")}) AS newest_total_files
+                  (${NEWEST_VERSION_SQL("d")}) AS newest_version${stagingColumns}
              FROM datasets d
             WHERE d.dataset_id > ?1
               AND ${candidateTermsSql(eligible)}${scope === "new" ? `\n              AND ${NO_TERMINAL_RUN_SQL}` : ""}
@@ -1955,6 +1964,24 @@ const candidateStatements = {
     new: candidatesSql(PIPELINE_ELIGIBLE_SQL_NONPROD, "new"),
   },
 };
+
+const runnerCandidateStatements = {
+  production: {
+    all: candidatesSql(PIPELINE_ELIGIBLE_SQL, "all", ""),
+    new: candidatesSql(PIPELINE_ELIGIBLE_SQL, "new", ""),
+  },
+  nonprod: {
+    all: candidatesSql(PIPELINE_ELIGIBLE_SQL_NONPROD, "all", ""),
+    new: candidatesSql(PIPELINE_ELIGIBLE_SQL_NONPROD, "new", ""),
+  },
+};
+
+export function runnerCandidatesSql(
+  env: Pick<Bindings, "ENVIRONMENT">,
+  scope: CandidateScope,
+): string {
+  return runnerCandidateStatements[isNonProductionEnv(env) ? "nonprod" : "production"][scope];
+}
 
 /** The candidate statement an environment runs: the widened one only when `ENVIRONMENT` is recognized as not production. */
 export function pipelineCandidatesSql(
@@ -2050,12 +2077,7 @@ export async function recomputeCounts(
  * production, where the compute fixture is let through as well (plan S1); the statement and the re-check
  * take the same decision.
  *
- * A SIGNAL RECIPE IS NEVER QUEUED OVER THE ZARR INPUT (card SIG1c). Its run there is sized from each dataset's
- * serving index (`signalSizing`), and one the index does not size is refused `index_unsized` only after its stamp
- * is claimed: a queue over that input would claim a refused stamp for such a dataset on every run and spend a try of
- * {@link PIPELINE_RUN_EXTRA_TRIES} on it. No queue reads that input today (the Tapis queue reads `bids`, which writes
- * no signals, and a runner run names one dataset), so asking for those candidates is a programming error and throws;
- * a queue that wants them reads each index and skips the unsized ones first.
+ * A signal recipe over Zarr must use `runnerCandidates` and skip an unsized serving index before claiming a stamp.
  */
 export async function pipelineCandidates(
   env: Pick<Bindings, "DB" | "ENVIRONMENT">,
@@ -2069,9 +2091,51 @@ export async function pipelineCandidates(
   if (input === "zarr" && recipeWritesSignals(recipe)) {
     throw new RangeError("a signal recipe is not queued over the Zarr input");
   }
+  return readCandidates(
+    env,
+    recipe,
+    limit,
+    after,
+    input,
+    pipelineCandidatesSql(env, scope),
+    scope,
+    revoked,
+  );
+}
+
+/** Zarr candidates share the tuple and recompute terms, with no BIDS staging limit. */
+export function runnerCandidates(
+  env: Pick<Bindings, "DB" | "ENVIRONMENT">,
+  recipe: ComputeRecipe,
+  limit: number,
+  after: string,
+  scope: CandidateScope,
+  revoked: readonly string[],
+): Promise<Candidate[]> {
+  return readCandidates(
+    env,
+    recipe,
+    limit,
+    after,
+    defaultInput("runner"),
+    runnerCandidatesSql(env, scope),
+    scope,
+    revoked,
+  );
+}
+
+async function readCandidates(
+  env: Pick<Bindings, "DB" | "ENVIRONMENT">,
+  recipe: ComputeRecipe,
+  limit: number,
+  after: string,
+  input: RecipeInput,
+  statement: string,
+  scope: CandidateScope,
+  revoked: readonly string[],
+): Promise<Candidate[]> {
   const out: Candidate[] = [];
   let cursor = after;
-  const statement = pipelineCandidatesSql(env, scope);
   const scopeBinds = scope === "new" ? [JSON.stringify(revoked)] : [];
   // A page may hold rows skipped for want of a tag; read on until the limit or the end.
   for (let page = 0; page < 20 && out.length < limit; page++) {
@@ -2088,7 +2152,7 @@ export async function pipelineCandidates(
           input,
           ...scopeBinds,
         )
-        .all<PipelineRow & { newest_version: string | null; newest_total_files: number | null }>()
+        .all<PipelineRow & { newest_version: string | null; newest_total_files?: number | null }>()
     ).results;
     if (rows.length === 0) break;
     for (const row of rows) {
@@ -2100,7 +2164,7 @@ export async function pipelineCandidates(
       const tag = dataTagForVersion(row.newest_version);
       if (tag === null) continue;
       if (
-        row.newest_total_files !== null &&
+        typeof row.newest_total_files === "number" &&
         row.newest_total_files > PIPELINE_MANIFEST_MAX_ENTRIES
       ) {
         continue;
@@ -2121,7 +2185,7 @@ export interface DryRunInput {
   version?: string;
   /** For the queue: how many datasets to list. */
   limit?: number;
-  /** Who the run would be for; `tapis` when absent. A runner run names one dataset. */
+  /** Who the run would be for; `tapis` when absent. */
   executor?: RecipeExecutor;
   /** What the run would read; the executor's default when absent (`defaultInput`). */
   input?: RecipeInput;
@@ -2159,7 +2223,7 @@ export type DryRunResult =
       executor: RecipeExecutor;
       /** What the run would read. */
       input: RecipeInput;
-      /** For a runner run: the room under the runners' live cap (a runner run has no `room`). */
+      /** The room under the runners' live cap for one named dataset. */
       runner_room?: RunnerRoom;
       /** What the hold of one job is, in milli-SU; 0 for a runner job, which has none. */
       estimate_milli_per_job: number;
@@ -2168,6 +2232,8 @@ export type DryRunResult =
       config: DryRunConfig;
       /** For a run over the eligible queue, the scope this release applies. */
       recompute?: PipelineRecompute;
+      /** Runner candidates skipped because the serving index could not size their stores. */
+      unsized?: number;
       /**
        * The datasets a run would dispatch (a named dataset that would be refused is not here). A runner run's one
        * dataset carries the memory its job would be granted (`memory_mb`, MiB) and whether it was sized from the
@@ -2184,12 +2250,14 @@ export type DryRunResult =
        * (`clampRun`); `would_dispatch` of the queue is trimmed to it. Absent only when the recipe's tuple
        * is held (`registry_drift`), which stops a run before the caps are read.
        */
-      room?: {
-        daily_left: number;
-        live_left: number;
-        tenant_left: number;
-        limited_by: ComputePipelineLimitedBy;
-      };
+      room?:
+        | RunnerRoom
+        | {
+            daily_left: number;
+            live_left: number;
+            tenant_left: number;
+            limited_by: ComputePipelineLimitedBy;
+          };
       /**
        * Why a named dataset would be refused, or the count of the catalog's datasets that fail each term
        * of the predicate, over every dataset the queue read. A dataset fails every term it fails, so the
@@ -2305,12 +2373,9 @@ async function runnerDryRun(
 const DRY_RUN_SCAN_ROWS = 5000;
 
 /**
- * What a run would do, with nothing written: the eligible datasets (the queue trimmed to the room a live
- * run would have, `clampRun`), the estimated SU per job and in total, and what blocks the ineligible ones. It reads D1 and the configuration and nothing else, makes
- * no stamp, no job and no hold, calls neither Tapis nor a bucket, and works in every environment
- * (a non-production Worker answers from its own catalog). For one named dataset it gives the very
- * verdict a run would (`resolveRun`, and a live stamp for the tuple); for the queue it lists the next
- * candidates and, for the datasets that are not candidates, how many fail each term.
+ * Preview the run without a stamp, job or hold. A named run checks the dataset and its tuple.
+ * The Tapis queue shows estimated SU and ineligibility counts. The runner queue checks the
+ * Zarr serving indexes and shows the datasets it can size within the runner pool's room.
  */
 export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise<DryRunResult> {
   if (input.releaseDigest !== undefined && input.datasetId === undefined)
@@ -2328,9 +2393,6 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
   const recipeInput = input.input ?? defaultInput(executor);
   if (!recipeRunsInput(traits, recipeInput, executor)) {
     return { ok: false, code: "invalid_spec", field: "input" };
-  }
-  if (executor === "runner" && input.datasetId === undefined) {
-    return { ok: false, code: "invalid_spec" };
   }
   const db = env.DB;
   const { policy, release: current } = await dispatchReleaseWithPolicy(env, input.releaseDigest);
@@ -2400,6 +2462,26 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
   }
   if (!recipeRunsInput(recipe, recipeInput, executor)) {
     return { ok: false, code: "invalid_spec", field: "input" };
+  }
+  if (executor === "runner" && input.datasetId === undefined) {
+    const preview = await dispatchRunnerEligible(
+      env,
+      {
+        recipe: input.recipe,
+        limit: input.limit ?? COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT,
+        dryRun: true,
+      },
+      current.kind === "fallback" || "recompute" in current ? current : undefined,
+    );
+    const blocked = preview.wouldDispatch.length === 0 ? preview.stoppedBy : null;
+    return {
+      ...base,
+      estimate_milli_total: 0,
+      would_dispatch: preview.wouldDispatch,
+      unsized: preview.unsized,
+      ...(preview.room === null ? {} : { room: preview.room }),
+      ...(blocked === null ? {} : { blocked: { code: blocked, blocked_by: [] } }),
+    };
   }
   const releaseDigest = current.kind === "release" ? current.object.image.digest : null;
   if (await tupleHeld(db, recipe, recipeInput, releaseDigest)) {
@@ -2698,7 +2780,7 @@ export const SOURCE_COMMIT_CREDENTIAL_FAULTS: readonly string[] = Object.freeze(
 ]);
 
 /** Whether a refusal would repeat for the next dataset, so a run over the queue stops at it. */
-function stopsTheRun(result: Extract<DispatchResult, { ok: false }>): boolean {
+export function stopsTheRun(result: Extract<DispatchResult, { ok: false }>): boolean {
   if (result.code === "source_commit_deferred") {
     return SOURCE_COMMIT_CREDENTIAL_FAULTS.includes(result.reason ?? "");
   }

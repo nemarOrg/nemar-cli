@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
 import { Miniflare } from "miniflare";
+import { registerRunner } from "../backend/src/services/compute-runners";
 import type { Bindings } from "../backend/src/types/bindings";
 import {
   COMPUTE_KEYS,
@@ -967,18 +968,20 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     seams.NEMAR_ZARR_INDEX_BASE = previousSeams.index;
   });
 
-  async function zarrWorld() {
+  async function zarrWorld(datasets = ["nm000104"]) {
     const env = fx.env();
     await seedPipelinesAccount(env);
-    await seedEegDataset(env, "nm000104");
     github.reset();
-    github.tag("nm000104", "v1.0.0", COMMIT);
-    github.index("nm000104", sizedServingIndex(COMMIT));
-    await env.DB.prepare(
-      "UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3 WHERE dataset_id = 'nm000104'",
-    )
-      .bind(COMMIT)
-      .run();
+    for (const id of datasets) {
+      await seedEegDataset(env, id);
+      github.tag(id, "v1.0.0", COMMIT);
+      github.index(id, sizedServingIndex(COMMIT));
+      await env.DB.prepare(
+        "UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3 WHERE dataset_id = ?2",
+      )
+        .bind(COMMIT, id)
+        .run();
+    }
     return env;
   }
 
@@ -1294,15 +1297,50 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     );
   });
 
-  test("a runner run over --eligible, an executor that is not a word and an input that is not a word are refused before anything is sent (MUTATION: drop the local check)", async () => {
+  test("runner --eligible --limit 2 --dry-run prints the datasets, memory and free live slots", async () => {
+    workerEnv = { ...ZARR_WORKER, COMPUTE_RUNNERS_ENABLED: "1" };
+    const env = await zarrWorld(["nm000104", "nm000105", "nm000106"]);
+    await registerRunner(env.DB, fx.ownerId, {
+      name: "queue_cpu",
+      pool: "cpu",
+      cores: 16,
+      memory_mb: 64_000,
+      gpus: 0,
+      scratch_gb: 500,
+      backend: "local",
+      runtimes: ["docker"],
+      arch: "amd64",
+      accounting: "none",
+      site: "lab_a",
+      trust: "lab",
+    });
+    const r = await runCli("admin", [
+      "run",
+      "nemar-floor",
+      "--executor",
+      "runner",
+      "--eligible",
+      "--limit",
+      "2",
+      "--dry-run",
+    ]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("runner room now: 64 left of the runners' live cap of 64");
+    expect(r.stdout).toContain("nm000104 v1.0.0, memory");
+    expect(r.stdout).toContain("nm000105 v1.0.0, memory");
+    expect(r.stdout).not.toContain("nm000106");
+    expect(r.stdout + r.stderr).not.toContain("A runner run names one dataset with --dataset");
+    expect(await count(env, "compute_jobs")).toBe(0);
+  });
+
+  test("an executor that is not a word and an input that is not a word are refused before anything is sent (MUTATION: drop the local check)", async () => {
     for (const args of [
-      ["run", "nemar-floor", "--eligible", "--executor", "runner"],
       ["run", "nemar-floor", "--dataset", "nm000104", "--executor", "ssh"],
       ["run", "nemar-floor", "--dataset", "nm000104", "--input", "parquet"],
     ]) {
       const r = await runCli("admin", args);
       expect([args, r.exitCode]).toEqual([args, 1]);
-      expect(r.stderr + r.stdout).toMatch(/--executor|--input|runner run names one dataset/);
+      expect(r.stderr + r.stdout).toMatch(/--executor|--input/);
     }
     expect(seen).toEqual([]);
   });

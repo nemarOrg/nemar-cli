@@ -112,3 +112,10 @@ Money must be counted only where an allocation exists, and every job, wherever i
 
 - [ADR 0118](0118-the-compute-gateway-records-every-tenant-job-and-keeps-the-ledger-in-expanse-service-units.md), [ADR 0119](0119-nemar-is-an-openid-connect-provider-and-orcid-stays-the-upstream-identity.md), [ADR 0049](0049-compute-runs-in-the-browser-osa-owns-the-runtime-only-hpc-is-gated.md), [ADR 0027](0027-zarr-dispatch-is-raw-only-derivatives-sourcedata-code-excluded.md).
 - The runner contract, declared once (#2146): `shared/contract/compute-runner.ts` and `shared/compute-state.ts`.
+
+## Amendment (the runner queue, 2026-12)
+
+An administrator's `--executor runner --eligible` may dispatch the promoted release's eligible datasets over Zarr.
+The runner pool's own live cap is its only capacity cap, and the job INSERT enforces it atomically.
+A pool needs a live registered runner, and an unsized serving index is skipped before any stamp claim.
+The dry run shows the datasets, their sized memory, the unsized skip count and the pool's room.

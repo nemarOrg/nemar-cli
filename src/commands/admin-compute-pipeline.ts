@@ -10,9 +10,9 @@
  *   nemar admin compute pipeline stamps [--recipe <name>] [--dataset <id>] [--state <state>] [--limit <n>]
  *
  * A run names a recipe and then ONE dataset (with an optional version) or the queue of eligible datasets
- * with a limit. Every run, whoever asks, is bounded by the owner's live and daily caps and by
- * `COMPUTE_PIPELINE_RUN_PER_INVOCATION` per invocation (issue #2121); the answer's `room` says which
- * one it was. It names nothing else: the dataset row (and with it eligibility), the version row, the
+ * with a limit. The queue is bounded by the executor's caps and by
+ * `COMPUTE_PIPELINE_RUN_PER_INVOCATION`; the answer's `room` describes the available slots.
+ * The dataset row (and with it eligibility), the version row, the
  * service account, the pool and the runtime image are the Worker's. `--dry-run` reads only and works against
  * every Worker, including a development one with compute off. A live run is refused by the Worker unless
  * compute is switched on. Every command takes `--json` (standard output stays pure JSON) and exits 1 on any
@@ -46,6 +46,7 @@ import {
   type ComputePipelineStampView,
   type ComputeRunQualityResponse,
   PIPELINE_RELEASE_REFUSAL_SENTENCES,
+  PIPELINE_RUNNER_STOP_SENTENCES,
   type PipelineRunReleaseRefusal,
 } from "../../shared/contract/compute-admin.js";
 import { PROGRESS_MAX_FAILURES } from "../../shared/contract/compute-progress.js";
@@ -80,8 +81,12 @@ const isRunReleaseRefusal = (code: string): code is PipelineRunReleaseRefusal =>
   Object.hasOwn(PIPELINE_RELEASE_REFUSAL_SENTENCES, code);
 
 /** A run's refusal word as printed: every run release word as its shared sentence, any other word plainly. */
-export const refusalText = (code: string): string =>
-  isRunReleaseRefusal(code) ? PIPELINE_RELEASE_REFUSAL_SENTENCES[code] : word(code);
+export function refusalText(code: string): string {
+  if (isRunReleaseRefusal(code)) return PIPELINE_RELEASE_REFUSAL_SENTENCES[code];
+  if (Object.hasOwn(PIPELINE_RUNNER_STOP_SENTENCES, code))
+    return `${PIPELINE_RUNNER_STOP_SENTENCES[code as keyof typeof PIPELINE_RUNNER_STOP_SENTENCES]} (${code})`;
+  return word(code);
+}
 
 function memoryNeed(memoryMb: number | undefined): string {
   return memoryMb === undefined ? "" : `, needs ${memoryMb.toLocaleString("en-US")} MiB`;
@@ -112,10 +117,13 @@ const LIMITED_BY_TEXT: Record<string, string> = {
   tenant: "the tenant ceiling (NEMAR's share of the cluster)",
 };
 
-function roomLine(room: ComputePipelineRoom, when: string): string {
-  const by = LIMITED_BY_TEXT[room.limited_by] ?? word(room.limited_by);
-  return `  room ${when}: ${room.daily_left} left of the daily cap, ${room.live_left} left of the live cap${
-    room.tenant_left === undefined ? "" : `, ${room.tenant_left} left under the tenant ceiling`
+function roomLine(room: NonNullable<ComputePipelineRunResponse["room"]>, when: string): string {
+  if (typeof room.live_cap === "number")
+    return runnerRoomLine({ live_left: room.live_left, live_cap: room.live_cap }, when);
+  const { daily_left, live_left, tenant_left, limited_by } = room as ComputePipelineRoom;
+  const by = LIMITED_BY_TEXT[limited_by] ?? word(limited_by);
+  return `  room ${when}: ${daily_left} left of the daily cap, ${live_left} left of the live cap${
+    tenant_left === undefined ? "" : `, ${tenant_left} left under the tenant ceiling`
   }; bounded by ${by}`;
 }
 
@@ -164,6 +172,7 @@ function printRun(res: ComputePipelineRunResponse): void {
           : `, memory ${d.memory_mb} MiB (${d.memory_basis === "sized" ? "sized from the serving index" : "the registry's figure"})`;
       say(`    ${word(d.dataset_id)} ${word(d.version)}${memory}`);
     }
+    if (res.unsized) say(`  skipped ${res.unsized} with unsized serving indexes`);
     if (res.blocked) {
       const terms =
         res.blocked.blocked_by.length > 0
@@ -187,6 +196,7 @@ function printRun(res: ComputePipelineRunResponse): void {
     `${word(res.recipe)}${runner ? " (runner)" : ""}: dispatched ${res.dispatched ?? 0} of ${results.length} tried`,
   );
   for (const r of results) say(resultLine(r));
+  if (res.unsized) say(`  skipped ${res.unsized} with unsized serving indexes`);
   if (res.stopped_by) say(`  stopped by ${refusalText(res.stopped_by)}`);
   if (res.room) say(roomLine(res.room, "before the run"));
 }
@@ -243,15 +253,16 @@ Runs a processing recipe on NEMAR's own datasets through the compute gateway, or
   --dataset <id>[@version]  one dataset; the newest version when none is given
   --eligible [--limit <n>]  the next <n> eligible datasets the recipe has not been run over (default
                             ${COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT}, at most ${COMPUTE_PIPELINE_RUN_LIMIT_MAX}); a run is also
-                            bounded by the live cap of the pool, the daily cap and at most
-                            ${COMPUTE_PIPELINE_RUN_PER_INVOCATION} per invocation, and says which one bounded it
+                            bounded by the executor's room and by ${COMPUTE_PIPELINE_RUN_PER_INVOCATION} per invocation
   --executor <who>          tapis (the default) or runner. A recipe lists the executors it may be run
                             on (nemar-floor on both) and the Worker refuses another with invalid_body
-                            naming executor. A runner run names one dataset
-                            (not --eligible), needs the runners switch (runners_disabled when it is off),
+                            naming executor. A runner run needs the runners switch (runners_disabled when it is off),
                             makes a job with no hold and no service units that a registered runner pulls,
                             and is bounded only by the owner's live cap for runners (over_concurrency),
                             never by the daily cap or the tenant ceiling
+                            With --executor runner, --eligible dispatches up to the runners' free live
+                            slots (policy runners.maxLiveJobs) of the promoted release's eligible datasets
+                            over the Zarr input; the daily cap is not read for runner jobs.
   --input <kind>            what the run reads: bids (the dataset's files, on tapis) or zarr (its Zarr
                             serving copy, on a runner). When none is given it is the executor's own, so
                             the run on a runner reads zarr. A recipe lists the inputs it reads, and an
@@ -268,8 +279,10 @@ Runs a processing recipe on NEMAR's own datasets through the compute gateway, or
                             the room (for a runner, the runners' live cap), what a real run lacks, and what
                             blocks the rest; works against every Worker
 
-The caps are the owner's, for every path: a run that finds the pool full or the day's cap used stops
-with over_concurrency or daily_cap_reached and dispatches nothing. One named dataset is refused as
+On Tapis, the queue is bounded by the live cap of the pool, the daily cap and at most
+${COMPUTE_PIPELINE_RUN_PER_INVOCATION} per invocation. It stops with over_concurrency or daily_cap_reached
+when the pool is full or the day's cap is used. On a runner, a full queue stops with live_cap.
+A named Tapis dataset is refused as
 over_concurrency when the pool is full; it counts toward the daily cap and is not refused by it.
 NEMAR's share of the cluster has a ceiling too: a job that would pass it, or take slots kept for
 people or partners, is refused as platform_busy, which stops a run (try again shortly). A run is
@@ -348,13 +361,6 @@ pipelineCommand
       if (o.executor !== undefined) {
         if (o.executor !== "tapis" && o.executor !== "runner") {
           failMessage("--executor is tapis or runner.", { json, answered: true });
-          return;
-        }
-        if (o.executor === "runner" && o.dataset === undefined) {
-          failMessage("A runner run names one dataset with --dataset, not --eligible.", {
-            json,
-            answered: true,
-          });
           return;
         }
         request.executor = o.executor;
