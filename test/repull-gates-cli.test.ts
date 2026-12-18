@@ -103,6 +103,7 @@ describe.skipIf(!awsInstalled)("the identifier screen and the gates", () => {
 
     expect(waiting.exitCode, waiting.all).toBe(3);
     expect(w.apiWrites).toEqual([]);
+    expect(screenDispatches()).toHaveLength(1);
   });
 
   test("gates_clear is recorded with the screened head once the screen passes and GitHub says clean", async () => {
