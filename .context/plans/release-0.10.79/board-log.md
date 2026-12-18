@@ -23,6 +23,16 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-17T18:41-08:00 | Owner: lead merges neuroschema#53 and tags v0.8.1 (done) | owner |  |
 | 2026-12-17T19:06-08:00 | T2 scope widens to type-only fixes at the 14 backend/src sites the backend test compiler reports (routes/data.ts, chunked-delivery.ts, encryption.ts, full-manifest.ts, news-media.ts, oidc-keys.ts; list in rel79/T2/errors-before.txt): no runtime change, no new casts to any/unknown; reviewer verifies | lead |  |
 | 2026-12-17T19:35-08:00 | Preamble: name bun run migrations:d1-check as a forbidden replay (two workers started it) | lead |  |
+| 2026-12-17T19:35-08:00 | F1b scope widens to backend/src/services/compute-pipeline-runner-queue.ts: an optional scan-budget parameter on dispatchRunnerEligible (admin default stays 50 reads); the cron passes a per-tick limit shared across recipes, computed so the tick's stated D1 worst case fits D1_QUERIES_PER_INVOCATION with margin, stated and tested | lead |  |
+| 2026-12-17T19:43-08:00 | F2 scope widens to test/ci-tier-routing.unit.test.ts: the assertion that the nemar-process checkout uses dev changes to require the pinned ref (the card's purpose) | lead |  |
+| 2026-12-17T19:51-08:00 | A6: a missing permission row is unknown (no GitHub role change); role errors stop the reconcile page; reconcile role changes are shown and audited by login; triage lowered nowhere | lead |  |
+| 2026-12-17T20:14-08:00 | D2: a duplicate catalog id while paging is an error (rerun), not deduplicated; a fallback or full-page-at-total answer fetches one more page (overrides card design point 4; the script writes to live repos) | lead |  |
+| 2026-12-17T20:17-08:00 | F1b: a configuration stop (any stop word other than live_cap, tick_cap, scan_budget) or a skipped candidate logs a warn line; a caught error carries its name | lead |  |
+| 2026-12-17T20:31-08:00 | Owner 2026-12-17 20:20: hand-dispatch the next 24 b7 datasets; delete the 15 merged clones under worktrees/ | owner |  |
+| 2026-12-17T20:41-08:00 | Owner 2026-12-17: fix the inherited parity red, do not allow it. Lead: card T6 (pending-mirror rule, strict on the release PR, ADR amendment); epic PRs wait for T6 before merging | owner |  |
+| 2026-12-17T20:46-08:00 | A6 N2: a repeating GitHub read failure finishes and names the dataset; only transient failures stop the reconcile page | lead |  |
+| 2026-12-17T21:07-08:00 | T5 stop (production bug, settle reads past the token's usable deadline): T5 widens to the one-line pre-read guard at src/lib/repull/execute/settle.ts:113 plus its diagnostic test, as a separate commit naming https://github.com/nemarOrg/nemar-cli/issues/3286; then finish the remaining headers | lead |  |
+| 2026-12-17T21:18-08:00 | D4 scope widens to the stale runner replay path (compute-runner-queue.ts:1178, :1351 and the stamp sync compute-pipeline.ts:1717): a truncated or too-large listing must never mark an existing dataset stamp failed via replay; add a regression that syncs and checks the existing stamp. Preamble: test fixtures that build a disposable D1 from migrations are allowed | lead |  |
 
 ## Log
 
@@ -68,3 +78,16 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-17T19:09-08:00 | F1a merged (2be81f43a). F1b unblocked. Slot queue: T2 resume, F3 last pass, F1b, then table order |
 | 2026-12-17T19:13-08:00 | Slot bookkeeping corrected (T1, F4, F3 on codex). b7: 11 covered, 6 running |
 | 2026-12-17T19:35-08:00 | F3 last pass verified (reclaim any digest); F4 fixes in (worker slip: started migrations:d1-check, interrupted); T2 PR 3277 to review; F2 dispatched; preamble note: migrations:d1-check counts as a forbidden replay |
+| 2026-12-17T19:35-08:00 | F1b stopped at its D1 budget stop condition; lead ruling recorded; queued first. D2 dispatched (luna) |
+| 2026-12-17T19:43-08:00 | F2 draft PR 3278 paused on one out-of-scope assertion (approved). Slot queue: T2 fix, F2 resume, then D3, D4, T5, E2a, E2b |
+| 2026-12-17T19:46-08:00 | L7 done: merge rate max 8 / median 3 per 72 h (rel79/L7/merge-rate.md); D1 caps stand |
+| 2026-12-17T19:47-08:00 | A6 verified (PR 3279, 169 pass); r1 panel. D5 done (#1533 closed). L7 done. T2 last pass dispatched |
+| 2026-12-17T20:12-08:00 | D2 PR 3282 (+212) to review. A6 fix round dispatched |
+| 2026-12-17T20:13-08:00 | T1 PR 3283 (+51) to review; D3 dispatched (luna) |
+| 2026-12-17T20:13-08:00 | F2 PR 3278 ready (+321); r1 panel. T5 dispatched |
+| 2026-12-17T20:36-08:00 | b7: owner approved next 24; 9 dispatched (nm000122-129, 145), 15 refused over_concurrency, retry by hand as slots free. Clone deletion approved by owner but blocked by auto mode: handed to owner |
+| 2026-12-17T20:36-08:00 | D3 PR 3284 (+38) to review; F2 fix dispatched |
+| 2026-12-17T20:43-08:00 | D2 fix verified (52 pass); waits for T6 then CI. D3 r1 in; fix queued. T6 dispatched |
+| 2026-12-17T20:46-08:00 | F2 fixes verified (467 pass, 2 visible skips without a checkout; strict pin and HEAD check present). T1 fix dispatched |
+| 2026-12-17T20:53-08:00 | T6 PR 3285: acceptance verified; r1 review. A6 last pass dispatched |
+| 2026-12-17T21:09-08:00 | A6 last pass verified. b7: retried 6 of 15 refused (nm000130-135); stopped at cap; 9 left (nm000136-143, 149). nm000111 b7 import failed 124/124 (first run, runtime_error): POST triage |
