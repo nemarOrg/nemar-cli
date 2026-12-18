@@ -2,6 +2,9 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { countD1, guardD1Env } from "../src/lib/d1-guard";
 import { RECORDS_CACHE_PREFIX, dataRoutes } from "../src/routes/data";
 import { publicGateKey } from "../src/services/public-gate";
 import type { Bindings } from "../src/types/bindings";
@@ -12,7 +15,6 @@ import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-man
 const ID = "nm000132";
 const VERSION = "v1.1.1";
 const OBJECT = `/${ID}/version/${VERSION}-records.json`;
-const KEY = `${RECORDS_CACHE_PREFIX}${ID}/${VERSION}`;
 const BODY = '[\n  {"name":"électroencéphalographie"}\n]\n';
 const CLIENT_CACHE_CONTROL = "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
 const ETAG = `"sha256:${createHash("sha256").update(BODY).digest("hex")}"`;
@@ -23,6 +25,10 @@ let db: Database;
 let env: Bindings;
 let cache: DrainingCache;
 let s3: S3ManifestStandin;
+
+function recordsKey(): string {
+  return `https://${env.DATA_HOSTNAME}/__nemar-internal/records/v1/${ID}/${VERSION}`;
+}
 
 function seedVersion(version: string, createdAt: string): void {
   db.prepare(
@@ -43,14 +49,16 @@ beforeEach(() => {
   originalCaches = cacheStorage.caches;
   cache = new DrainingCache();
   cacheStorage.caches = { default: cache };
-  env = {
+  env = guardD1Env({
     DB: realD1(db),
     ENVIRONMENT: "test",
     DATA_HOSTNAME: "data.localhost",
     S3_ENDPOINT_URL: s3.url,
     S3_BUCKET: "nemar",
     AWS_REGION: "us-east-2",
-  } as Bindings;
+    AWS_ACCESS_KEY_ID: "AKIATESTONLY",
+    AWS_SECRET_ACCESS_KEY: "secret-under-test",
+  } as Bindings);
 });
 
 afterEach(() => {
@@ -85,11 +93,12 @@ test("hashes the bytes served and answers a cache hit without a second S3 read",
   expect(first.headers.get("X-Nemar-Cache")).toBe("miss");
   expect(first.headers.get("Cache-Control")).toBe(CLIENT_CACHE_CONTROL);
   expect(await first.text()).toBe(BODY);
-  expect(cache.store.get(KEY)?.status).toBe(200);
-  expect(cache.store.get(KEY)?.headers.get("Cache-Control")).toBe("public, max-age=3600");
+  expect(cache.store.get(recordsKey())?.status).toBe(200);
+  expect(cache.store.get(recordsKey())?.headers.get("Cache-Control")).toBe("public, max-age=3600");
   expect(s3.log.map(({ path }) => path)).toEqual([OBJECT]);
 
-  const second = await get();
+  const { value: second, statements } = await countD1(() => get());
+  expect(statements).toBe(0); // A warm gate and a pinned version need no D1 reads.
   expect(second.status).toBe(200);
   expect(second.headers.get("ETag")).toBe(ETAG);
   expect(second.headers.get("X-Nemar-Cache")).toBe("hit");
@@ -117,7 +126,7 @@ test("answers matching strong, weak, list and wildcard conditions with 304", asy
 
 test("a private dataset is refused without consulting the warm records cache", async () => {
   expect((await get()).status).toBe(200);
-  expect(cache.store.has(KEY)).toBe(true);
+  expect(cache.store.has(recordsKey())).toBe(true);
 
   db.prepare("UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?").run(ID);
   // The public gate's edge entry is the one removed on a visibility change.
@@ -129,32 +138,156 @@ test("a private dataset is refused without consulting the warm records cache", a
   expect(response.status).toBe(404);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
   expect(cache.matches - matchesBefore).toBe(1);
-  expect(cache.store.has(KEY)).toBe(true);
+  expect(cache.store.has(recordsKey())).toBe(true);
   expect(s3.log).toHaveLength(1);
 });
 
-test.each([404, 503])(
-  "S3 %i is served no-store and never put in the records cache",
-  async (status) => {
-    s3.setFixedStatus(OBJECT, status);
-    const response = await get(VERSION, "*");
-    expect(response.status).toBe(status);
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
+function expectUncachedError(response: Response, status: number): void {
+  expect(response.status).toBe(status);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  expect(response.headers.get("Retry-After")).toBe(status === 503 ? "30" : null);
+  expect(cache.puts).toBe(1); // Only the public gate.
+  expect([...cache.store.keys()]).toEqual([publicGateKey(env, ID)]);
+}
+
+test.each([
+  [404, 404],
+  [400, 503],
+  [403, 503],
+  [408, 503],
+  [429, 503],
+  [500, 503],
+  [503, 503],
+])("S3 %i answers %i with no-store and no records cache put", async (upstream, expected) => {
+  s3.setFixedStatus(OBJECT, upstream);
+  expectUncachedError(await get(VERSION, "*"), expected);
+  expect(s3.log.map(({ status, signed }) => [status, signed])).toEqual(
+    upstream === 403
+      ? [
+          [403, false],
+          [403, true],
+        ]
+      : [[upstream, false]],
+  );
+});
+
+test("an unsigned S3 fetch failure answers retryable 503 and skips the records cache", async () => {
+  s3.stop();
+  expectUncachedError(await get(), 503);
+});
+
+test("a signed S3 fetch failure answers retryable 503 and skips the records cache", async () => {
+  const offlineUrl = s3.url;
+  let signedRequests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (!request.headers.has("Authorization")) return new Response(null, { status: 403 });
+      signedRequests++;
+      return Response.redirect(offlineUrl, 307);
+    },
+  });
+  s3.stop();
+  env.S3_ENDPOINT_URL = server.url.origin;
+  try {
+    expectUncachedError(await get(), 503);
+    expect(signedRequests).toBe(1);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("records cache entries are isolated by the configured data hostname", async () => {
+  expect((await get()).headers.get("X-Nemar-Cache")).toBe("miss");
+  const firstKey = recordsKey();
+  env.DATA_HOSTNAME = "data-other.localhost";
+  s3.put(OBJECT, "[]");
+
+  const response = await get();
+  expect(response.headers.get("X-Nemar-Cache")).toBe("miss");
+  expect(await response.text()).toBe("[]");
+  expect(cache.store.has(firstKey)).toBe(true);
+  expect(cache.store.has(recordsKey())).toBe(true);
+  expect(s3.log).toHaveLength(2);
+});
+
+test("an unset data hostname skips both records cache reads and writes", async () => {
+  expect((await get()).headers.get("X-Nemar-Cache")).toBe("miss");
+  const { matches, puts } = cache;
+  delete env.DATA_HOSTNAME;
+
+  const response = await get();
+  expect(response.headers.get("X-Nemar-Cache")).toBe("miss");
+  expect(await response.text()).toBe(BODY);
+  expect(cache.matches).toBe(matches);
+  expect(cache.puts).toBe(puts);
+  expect(s3.log).toHaveLength(2);
+});
+
+test("a declared body over 32 MiB streams without an ETag or edge caching", async () => {
+  const largeBody = new Uint8Array(32 * 1024 * 1024 + 1).fill(32);
+  largeBody.set(new TextEncoder().encode("[]"));
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  // Flush headers while withholding the tail so a buffered implementation cannot answer yet.
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "Content-Length": largeBody.byteLength });
+    response.flushHeaders();
+    response.write(largeBody.subarray(0, 2));
+    void released.then(() => response.end(largeBody.subarray(2)));
+  }).listen(0, "127.0.0.1");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing fixture address");
+    env.S3_ENDPOINT_URL = `http://127.0.0.1:${address.port}`;
+    const fetchResult = get();
+    const beforeRelease = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("Records response waited for the full body")),
+        2000,
+      );
+    });
+    let response: Response;
+    try {
+      response = await Promise.race([fetchResult, beforeRelease]);
+    } finally {
+      release();
+      await fetchResult;
+    }
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("ETag")).toBeNull();
+    expect(response.headers.get("X-Nemar-Cache")).toBe("miss");
+    expect(response.headers.get("Cache-Control")).toBe(CLIENT_CACHE_CONTROL);
+    expect(response.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
     expect(cache.puts).toBe(1); // Only the public gate.
-    expect([...cache.store.keys()]).toEqual([publicGateKey(env, ID)]);
-    expect(s3.log.map(({ status }) => status)).toEqual([status]);
-  },
-);
+    expect(cache.store.has(recordsKey())).toBe(false);
+    const bytes = await response.arrayBuffer();
+    expect(bytes.byteLength).toBe(largeBody.byteLength);
+    expect(createHash("sha256").update(new Uint8Array(bytes)).digest("hex")).toBe(
+      createHash("sha256").update(largeBody).digest("hex"),
+    );
+  } finally {
+    clearTimeout(timer);
+    server.closeAllConnections();
+    server.close();
+  }
+});
 
 test("latest resolves the newest version and shares its version-tagged key", async () => {
   seedVersion("1.0.0", "2026-03-14 12:20:43");
   s3.put(`/${ID}/version/v1.0.0-records.json`, "[]");
   const latest = await get("latest");
+  const { value: latestHit, statements } = await countD1(() => get("latest"));
+  expect(statements).toBe(1); // Only the version resolve reads D1.
+  expect(latestHit.headers.get("X-Nemar-Cache")).toBe("hit");
   expect(latest.status).toBe(200);
   expect(await latest.text()).toBe(BODY);
-  expect([...cache.store.keys()].filter((key) => key.startsWith(RECORDS_CACHE_PREFIX))).toEqual([
-    `https://data.nemar.org/__edge/records/v1/${ID}/${VERSION}`,
-  ]);
+  expect(
+    [...cache.store.keys()].filter((key) => new URL(key).pathname.startsWith(RECORDS_CACHE_PREFIX)),
+  ).toEqual([recordsKey()]);
   expect((await get()).headers.get("X-Nemar-Cache")).toBe("hit");
   expect(s3.log.map(({ path }) => path)).toEqual([OBJECT]);
 });

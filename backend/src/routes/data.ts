@@ -2007,12 +2007,18 @@ dataRoutes.get("/:datasetId/:version/summary.json", (c) => {
   return summaryJsonHandler(c.env, datasetId, version);
 });
 
-export const RECORDS_CACHE_PREFIX = "https://data.nemar.org/__edge/records/v1/";
+export const RECORDS_CACHE_PREFIX = "/__nemar-internal/records/v1/";
 
 /**
- * GET /<id>/<version>/records.json -> static-passthrough records artifact (#615).
- * The emitter owns the neuroschema record array and can regenerate it in place,
- * so even the versioned edge copy expires after an hour.
+ * GET /<id>/<version>/records.json serves <id>/version/v<version>-records.json from S3.
+ * The emitter owns the neuroschema record array shape and can regenerate it in place.
+ * The versioned edge copy stores a strong ETag ("sha256:<hex>" of the served bytes,
+ * computed on the S3 read) and expires after max-age=3600. Clients receive
+ * max-age=300, s-maxage=3600, stale-while-revalidate=86400 and X-Nemar-Cache: hit|miss.
+ * If-None-Match uses weak comparison and accepts lists or *. A 304 keeps the ETag
+ * and Cache-Control. Cloudflare edge compression may deliver W/"sha256:...".
+ * Clients comparing hashes strip W/ first. A 404 or error is no-store and never
+ * cached. Oversized bodies stream without an ETag or edge caching.
  */
 async function recordsJsonHandler(
   env: Bindings,
@@ -2029,9 +2035,16 @@ async function recordsJsonHandler(
   const resolved = await resolveVersion(env.DB, datasetId, versionParam);
   if (!resolved.ok) return notFound("Version not found", undefined, true);
 
-  const cache = edgeCache();
-  const key = new Request(`${RECORDS_CACHE_PREFIX}${datasetId}/${resolved.version}`);
-  let response = await cache?.match(key).catch(() => undefined);
+  const host = env.DATA_HOSTNAME?.trim().toLowerCase();
+  const cache = host ? edgeCache() : null;
+  // This internal path fails the dataset-id check. The configured host isolates environments
+  // sharing a cache zone and unifies the data host and the API mount within each environment.
+  const key = cache
+    ? new Request(
+        `https://${host}${RECORDS_CACHE_PREFIX}${encodeURIComponent(datasetId)}/${resolved.version}`,
+      )
+    : null;
+  let response = key ? await cache?.match(key).catch(() => undefined) : undefined;
   const cacheStatus = response ? "hit" : "miss";
   if (!response) {
     let records: Awaited<ReturnType<typeof loadRecordsWithEtag>>;
@@ -2042,7 +2055,8 @@ async function recordsJsonHandler(
         `[data] records fetch failed dataset=${datasetId} version=${resolved.version}:`,
         err instanceof Error ? err.message : String(err),
       );
-      if (err instanceof S3ReadError && (err.status === 503 || isS3ReadRefusal(err)))
+      // "A transient backend condition answers 503 with Retry-After" covers S3 read failures.
+      if (err instanceof S3ReadError)
         return Response.json(
           { error: "Failed to retrieve records" },
           { status: 503, headers: S3_UNAVAILABLE_HEADERS },
@@ -2058,14 +2072,15 @@ async function recordsJsonHandler(
       return notFound("Records not found for this version", undefined, true);
     }
 
-    response = new Response(records.bytes, {
+    response = new Response(records.body, {
       headers: {
         "Content-Type": "application/json",
-        "Cache-Control": "public, max-age=3600",
-        ETag: records.etag,
+        ...(records.etag
+          ? { "Cache-Control": "public, max-age=3600", ETag: records.etag }
+          : { "Cloudflare-CDN-Cache-Control": "no-store" }),
       },
     });
-    if (cache) {
+    if (cache && key && records.etag) {
       const put = cache.put(key, response.clone()).catch(() => {});
       defer?.(put);
     }

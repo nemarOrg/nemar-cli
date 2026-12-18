@@ -1027,6 +1027,7 @@ async function fetchVersionJson(
   return response;
 }
 
+/** The text of fetchVersionJson, or null on 404. */
 async function loadVersionJson(
   options: PresignedUrlOptions,
   datasetId: string,
@@ -1053,35 +1054,44 @@ export async function loadSummary(
   return loadVersionJson(options, datasetId, version, "-summary", "loadSummary");
 }
 
-/**
- * Get a records.json sibling artifact from S3 (#615). Returns null if not
- * found. Stored at `<datasetId>/version/v<version>-records.json`; written by
- * the central generate-records workflow alongside manifest/summary. Like
- * loadSummary it is a static-passthrough artifact (the emitter owns the
- * neuroschema-record array shape).
- */
-export async function loadRecords(
-  options: PresignedUrlOptions,
-  datasetId: string,
-  version: string,
-): Promise<string | null> {
-  return loadVersionJson(options, datasetId, version, "-records", "loadRecords");
-}
+/** Buffer at most this much declared data for hashing and caching to limit Worker memory use. */
+const MAX_BUFFERED_RECORDS_BYTES = 32 * 1024 * 1024;
 
-/** Read the exact records bytes and their content validator for the data route. */
+/** Hash the exact records bytes, or stream a known oversized artifact without a validator. */
 export async function loadRecordsWithEtag(
   options: PresignedUrlOptions,
   datasetId: string,
   version: string,
-): Promise<{ bytes: ArrayBuffer; etag: string } | null> {
-  const response = await fetchVersionJson(options, datasetId, version, "-records", "loadRecords");
+): Promise<
+  | { body: ArrayBuffer; etag: string }
+  | { body: ReadableStream<Uint8Array> | null; etag: null }
+  | null
+> {
+  const readFailure = (err: unknown) => {
+    if (err instanceof S3ReadError) throw err;
+    throw new S3ReadError(
+      `loadRecordsWithEtag transport failed: ${err instanceof Error ? err.message : String(err)}`,
+      "transport",
+      0,
+    );
+  };
+  const response = await fetchVersionJson(
+    options,
+    datasetId,
+    version,
+    "-records",
+    "loadRecordsWithEtag",
+  ).catch(readFailure);
   if (!response) return null;
-  const bytes = await response.arrayBuffer();
+  if (Number(response.headers.get("Content-Length")) > MAX_BUFFERED_RECORDS_BYTES) {
+    return { body: response.body, etag: null };
+  }
+  const bytes = await response.arrayBuffer().catch(readFailure);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
     "",
   );
-  return { bytes, etag: `"sha256:${hex}"` };
+  return { body: bytes, etag: `"sha256:${hex}"` };
 }
 
 /**
