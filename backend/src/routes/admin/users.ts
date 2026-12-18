@@ -8,7 +8,6 @@
  * audit-log INSERTs routed through auditLogStatement().
  */
 
-import { zValidator } from "@hono/zod-validator";
 import type { Context } from "hono";
 import { z } from "zod";
 import {
@@ -27,6 +26,7 @@ import {
 } from "../../../../shared/contract/user.js";
 import { isOidcSubject } from "../../../../shared/oidc-subject.js";
 import { ownerMiddleware } from "../../middleware/auth";
+import { zValidator } from "../../middleware/validator";
 
 import type { MailRecipientGroup } from "../../../../shared/contract/mail-categories.js";
 import { auditLogParams, auditLogStatement } from "../../db/audit-log";

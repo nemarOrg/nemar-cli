@@ -6,7 +6,6 @@
  * intentional changes are import paths and the register-function wrapper.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { ATTESTATION_UPSTREAM_MAX } from "../../../../shared/attestation-upstream.js";
 import { accountCopy } from "../../../../shared/contract/account-copy.js";
@@ -14,6 +13,7 @@ import type { AccountKind } from "../../../../shared/contract/user.js";
 import type { UploaderPreflight } from "../../../../shared/identifier-screen-report.js";
 import { authMiddleware } from "../../middleware/auth";
 import { cliVersionGuard } from "../../middleware/cliVersion";
+import { zValidator } from "../../middleware/validator";
 import {
   MAX_BUCKET_POLICY_BYTES,
   POLICY_FULL_TAG,

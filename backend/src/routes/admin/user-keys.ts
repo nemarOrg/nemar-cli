@@ -22,10 +22,10 @@
  * the person predicate the other two mints share.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { auditLogStatement } from "../../db/audit-log";
 import { ownerMiddleware } from "../../middleware/auth";
+import { zValidator } from "../../middleware/validator";
 import {
   ADMIN_KEY_MINT_SQL,
   ADMIN_KEY_TARGET_SQL,

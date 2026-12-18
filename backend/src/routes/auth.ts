@@ -7,7 +7,6 @@
  * (ADR 0047) or by `confirm-key-regeneration` below.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -15,6 +14,7 @@ import {
   type OrcidNameLookupStatus,
 } from "../../../shared/contract/publication.js";
 import { escapeHtml } from "../lib/escape";
+import { zValidator } from "../middleware/validator";
 import { inactiveAccountBody, isActiveAccountStatus } from "../services/account-tier";
 import { revokeDocsCredentials } from "../services/docs-auth";
 import {

@@ -73,7 +73,6 @@
  * kept, see `oauthCookies` in services/orcid-auth.ts.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -89,6 +88,7 @@ import { timingSafeEqual } from "../lib/constant-time";
 import { escapeHtml } from "../lib/escape";
 import { toSqlDatetime } from "../lib/sql-time";
 import { authMiddleware, resolveActingAccount } from "../middleware/auth";
+import { zValidator } from "../middleware/validator";
 import { webSessionMiddleware } from "../middleware/webSession";
 import {
   type ClaimDecision,

@@ -7,8 +7,8 @@
  * audit-log INSERTs routed through auditLogStatement().
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { zValidator } from "../../middleware/validator";
 
 import { LIVE_DATASETS, isLiveDataset } from "../../constants";
 import { auditLogStatement } from "../../db/audit-log";

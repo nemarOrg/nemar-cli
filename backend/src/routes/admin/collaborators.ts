@@ -59,7 +59,6 @@
  * logins of collaborators whose role was changed or would change on apply.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import {
   COLLABORATOR_GITHUB_STATES,
   COLLABORATOR_RECONCILE_DEFAULT_LIMIT,
@@ -71,6 +70,7 @@ import {
   collaboratorReconcileRequestFields,
   collaboratorReconcileScopeRule,
 } from "../../../../shared/contract/collaborators.js";
+import { zValidator } from "../../middleware/validator";
 import { GrantRecordError, ensureCollaboratorGrant } from "../../services/collaborator-grants";
 import {
   type DatasetReconcile,

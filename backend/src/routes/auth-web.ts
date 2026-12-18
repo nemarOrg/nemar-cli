@@ -44,7 +44,6 @@
  *     user_id count is unindexed, which is fine at auth_codes' size.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { ComputeAccessState } from "../../../shared/compute-access-state.js";
@@ -54,6 +53,7 @@ import { flag } from "../db/flag";
 import { timingSafeEqual } from "../lib/constant-time";
 import { SQL_EXPIRES_IN_SECONDS } from "../lib/sql-time";
 import { resolveActingAccount } from "../middleware/auth";
+import { zValidator } from "../middleware/validator";
 import { webSessionMiddleware } from "../middleware/webSession";
 import {
   CODE_TTL_MINUTES,

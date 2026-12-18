@@ -18,9 +18,9 @@
  * same one the notices routes produce.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import type { Context } from "hono";
 import { z } from "zod";
+import { zValidator } from "../../middleware/validator";
 
 import { auditLogStatement } from "../../db/audit-log";
 import {

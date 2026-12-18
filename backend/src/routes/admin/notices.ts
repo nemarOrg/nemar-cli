@@ -5,8 +5,8 @@
  * intentional changes are import paths and `adminRoutes` -> `admin`.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { zValidator } from "../../middleware/validator";
 
 import {
   type NoticeLevel,

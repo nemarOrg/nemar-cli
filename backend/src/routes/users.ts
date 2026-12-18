@@ -11,7 +11,6 @@
  * mount `webSessionMiddleware` and are cookie-only by design.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -37,6 +36,7 @@ import {
   resolveActingAccount,
   resolveBearerUser,
 } from "../middleware/auth";
+import { zValidator } from "../middleware/validator";
 import { webSessionMiddleware } from "../middleware/webSession";
 import {
   ALREADY_ACTIVE_REFUSAL,

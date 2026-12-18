@@ -33,8 +33,8 @@
  * stays intact.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { zValidator } from "../../middleware/validator";
 import { deferFromContext } from "../../services/public-gate";
 import type { DatasetTransitionResult } from "../../services/withdraw";
 import { restoreDataset, withdrawDataset } from "../../services/withdraw";

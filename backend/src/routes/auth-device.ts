@@ -26,7 +26,6 @@
  * services/device-auth.ts).
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -47,6 +46,7 @@ import {
 } from "../../../shared/contract/device-auth.js";
 import { auditLogStatement } from "../db/audit-log";
 import { flag } from "../db/flag";
+import { zValidator } from "../middleware/validator";
 import { webSessionMiddleware } from "../middleware/webSession";
 import { maskEmail } from "../services/auth-code";
 import {

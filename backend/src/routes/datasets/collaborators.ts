@@ -8,7 +8,6 @@
  * isDatasetCollaborator in the monolith).
  */
 
-import { zValidator } from "@hono/zod-validator";
 import type { Context } from "hono";
 import { z } from "zod";
 import { accountCopy } from "../../../../shared/contract/account-copy.js";
@@ -24,6 +23,7 @@ import {
 } from "../../../../shared/contract/collaborators.js";
 import { authMiddleware } from "../../middleware/auth";
 import { cliVersionGuard } from "../../middleware/cliVersion";
+import { zValidator } from "../../middleware/validator";
 import {
   AccessRequestNotPendingError,
   type CollaboratorGrantAnswer,

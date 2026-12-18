@@ -1,5 +1,5 @@
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { zValidator } from "../../middleware/validator";
 import { VERSION_TAG, deleteVersionTag } from "../../services/version-tag-delete";
 import type { AdminRouter } from "./shared";
 

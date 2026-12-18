@@ -7,9 +7,9 @@
  * audit-log INSERTs routed through auditLogStatement().
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { adminMiddleware, authMiddleware } from "../../middleware/auth";
+import { zValidator } from "../../middleware/validator";
 
 import type {
   PublishMetricsResponse,

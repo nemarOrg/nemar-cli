@@ -48,7 +48,6 @@
  * only a response from the docs host itself can set a cookie for that host.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -65,6 +64,7 @@ import {
 } from "../../../shared/contract/docs-auth.js";
 import { notFoundResponse } from "../lib/not-found";
 import { resolveBearerUser } from "../middleware/auth";
+import { zValidator } from "../middleware/validator";
 import { webSessionMiddleware } from "../middleware/webSession";
 import { isActiveAccountStatus } from "../services/account-tier";
 import {

@@ -5,8 +5,8 @@
  * list/deny/s3-lock handlers moved verbatim from routes/admin.ts in #903.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { zValidator } from "../../middleware/validator";
 
 import {
   APPROVAL_DISPATCH_TOKEN_HEADER,

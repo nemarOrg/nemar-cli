@@ -20,7 +20,6 @@
  * shaped like the bearer path already refuses it.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -31,6 +30,7 @@ import type {
 } from "../../../shared/contract/device-auth.js";
 import { auditLogStatement } from "../db/audit-log";
 import { type ActingAccount, resolveActingAccount } from "../middleware/auth";
+import { zValidator } from "../middleware/validator";
 import { webSessionMiddleware } from "../middleware/webSession";
 import { inactiveAccountBody, isActiveAccountStatus } from "../services/account-tier";
 import {

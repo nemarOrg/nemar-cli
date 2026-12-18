@@ -8,8 +8,8 @@
  * audit-log INSERTs routed through auditLogStatement().
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { zValidator } from "../../middleware/validator";
 
 import { accountCopy } from "../../../../shared/contract/account-copy.js";
 import {
