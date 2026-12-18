@@ -142,8 +142,18 @@ const ROLE_RANK: Record<string, number> = {
   maintain: 4,
   admin: 5,
 };
-function roleRank(role: string): number {
+export function roleRank(role: string): number {
   return ROLE_RANK[role] ?? 1;
+}
+
+export type CollaboratorRepoRole = "pull" | "push";
+
+export function githubRoleForTier(permission: string): CollaboratorRepoRole {
+  return permission === "read" ? "pull" : "push";
+}
+
+export function isProtectedCollaboratorRole(role: string): boolean {
+  return role === "maintain" || role === "admin";
 }
 
 export interface DirectCollaborator {
@@ -161,21 +171,27 @@ export interface DirectCollaborator {
  * `githubUserId` is the account id GitHub showed when the grant was confirmed (ADR "A collaborator
  * grant records what GitHub confirmed"): with one, the writer is matched by that id and ONLY by it.
  */
-export type ApprovedWriter = string | { login: string; githubUserId?: number | null };
+export type ApprovedWriter =
+  | string
+  | { login: string; githubUserId?: number | null; role: CollaboratorRepoRole };
+
+type DesiredCollaboratorRole = CollaboratorRepoRole | "maintain";
 
 export interface CollaboratorActions {
-  toAdd: Array<{ login: string; role: "push" | "maintain" }>;
-  toPromote: Array<{ login: string; role: "push" | "maintain" }>;
+  toAdd: Array<{ login: string; role: DesiredCollaboratorRole }>;
+  toPromote: Array<{ login: string; role: DesiredCollaboratorRole }>;
+  toDemote: Array<{ login: string; role: "pull" }>;
+  untouched: string[];
   toRemove: string[];
 }
 
 /**
  * Pure diff of a repo's CURRENT direct collaborators against the desired set
- * derived from the D1 ledger: owner -> maintain, approved writers -> push.
+ * derived from the D1 ledger: maintain for the owner, pull or push for collaborators.
  *
  * - Owner always retained (never removed/demoted).
- * - Writers promoted to push only if currently below push; never demoted (a
- *   collaborator who already has maintain keeps it).
+ * - Collaborators below their tier are promoted. Only push is lowered to pull.
+ * - Collaborators with maintain or admin keep their role and are reported.
  * - Any other direct grant (a stray read, a manual non-ledger add) is removed,
  *   unless its login is in `skipLogins`. On a public repo this includes the
  *   meaningless direct `read` grants.
@@ -207,7 +223,7 @@ export function computeCollaboratorActions(opts: {
   // Org owners/admins are excluded outright: they already have admin via org
   // membership, so a collaborator grant is both redundant and rejected by
   // GitHub with a 422.
-  const desired = new Map<string, { login: string; role: "push" | "maintain" }>();
+  const desired = new Map<string, { login: string; role: DesiredCollaboratorRole }>();
   if (opts.ownerLogin && ownerLogin && !orgAdmins.has(ownerLogin))
     desired.set(ownerLogin, { login: opts.ownerLogin, role: "maintain" });
   // The account ids the listing carries. An entry without one (never GitHub's own answer, only a
@@ -217,6 +233,7 @@ export function computeCollaboratorActions(opts: {
   for (const w of opts.approvedWriters) {
     const handle = typeof w === "string" ? w : w.login;
     const recordedId = typeof w === "string" ? null : (w.githubUserId ?? null);
+    const role = typeof w === "string" ? "push" : w.role;
     if (recordedId !== null) {
       // A grant confirmed for an account follows that account. On the repository: keep it under
       // the login GitHub shows now (a rename), raising the role if needed. Nowhere on it: send
@@ -225,23 +242,28 @@ export function computeCollaboratorActions(opts: {
       const there = currentById.get(recordedId);
       if (!there) continue;
       const l = there.login.toLowerCase();
-      if (l !== ownerLogin && !orgAdmins.has(l))
-        desired.set(l, { login: there.login, role: "push" });
+      if (l !== ownerLogin && !orgAdmins.has(l)) desired.set(l, { login: there.login, role });
       continue;
     }
     const l = handle.toLowerCase();
-    if (l && l !== ownerLogin && !orgAdmins.has(l)) desired.set(l, { login: handle, role: "push" });
+    if (l && l !== ownerLogin && !orgAdmins.has(l)) desired.set(l, { login: handle, role });
   }
 
   const currentByLogin = new Map(opts.current.map((c) => [c.login.toLowerCase(), c]));
   const toAdd: CollaboratorActions["toAdd"] = [];
   const toPromote: CollaboratorActions["toPromote"] = [];
+  const toDemote: CollaboratorActions["toDemote"] = [];
+  const untouched: string[] = [];
   for (const [key, { login, role }] of desired) {
     const cur = currentByLogin.get(key);
     if (!cur) {
       toAdd.push({ login, role });
     } else if (roleRank(cur.role_name) < roleRank(role)) {
       toPromote.push({ login, role });
+    } else if (role === "pull" && roleRank(cur.role_name) === ROLE_RANK.push) {
+      toDemote.push({ login, role });
+    } else if (role !== "maintain" && isProtectedCollaboratorRole(cur.role_name)) {
+      untouched.push(login);
     }
   }
 
@@ -253,7 +275,7 @@ export function computeCollaboratorActions(opts: {
     toRemove.push(c.login);
   }
 
-  return { toAdd, toPromote, toRemove };
+  return { toAdd, toPromote, toDemote, untouched, toRemove };
 }
 
 /**
@@ -330,6 +352,8 @@ export async function listOrgAdmins(pat: string): Promise<Set<string>> {
 export interface CollaboratorReconcileResult {
   added: string[];
   promoted: string[];
+  demoted: string[];
+  untouched: string[];
   removed: string[];
   errors: string[];
   /**
@@ -356,7 +380,14 @@ export async function reconcileCollaborators(
   },
   pat: string,
 ): Promise<CollaboratorReconcileResult> {
-  const result: CollaboratorReconcileResult = { added: [], promoted: [], removed: [], errors: [] };
+  const result: CollaboratorReconcileResult = {
+    added: [],
+    promoted: [],
+    demoted: [],
+    untouched: [],
+    removed: [],
+    errors: [],
+  };
   let current: DirectCollaborator[];
   try {
     current = await listDirectCollaborators(opts.repo, pat);
@@ -398,6 +429,16 @@ export async function reconcileCollaborators(
         : result.errors.push(`promote ${a.login}`);
     } catch (e) {
       result.errors.push(`promote ${a.login}: ${errText(e)}`);
+    }
+  }
+  result.untouched = actions.untouched;
+  for (const a of actions.toDemote) {
+    try {
+      (await addCollaborator(opts.repo, a.login, a.role, pat))
+        ? result.demoted.push(a.login)
+        : result.errors.push(`demote ${a.login}`);
+    } catch (e) {
+      result.errors.push(`demote ${a.login}: ${errText(e)}`);
     }
   }
   for (const login of actions.toRemove) {
@@ -512,6 +553,7 @@ export interface RepoInvitation {
   /** GitHub's ISO 8601 creation time; always one `Date.parse` reads. */
   createdAt: string;
   expired: boolean;
+  permission: string | null;
 }
 
 function grantSignal(deadline: AbortSignal | undefined): AbortSignal {
@@ -667,6 +709,7 @@ export function listRepoInvitations(
         invitee?: { login?: unknown; id?: unknown } | null;
         created_at?: unknown;
         expired?: unknown;
+        permissions?: unknown;
       } | null,
     ) => {
       if (i === null || typeof i !== "object" || typeof i.id !== "number") return null;
@@ -680,6 +723,7 @@ export function listRepoInvitations(
         userId: i.invitee.id,
         createdAt: i.created_at,
         expired: i.expired,
+        permission: typeof i.permissions === "string" ? i.permissions : null,
       };
     },
     deadline,
@@ -718,7 +762,7 @@ export type GrantWriteOutcome =
   | { answered: false; detail: string };
 
 async function grantWrite(
-  method: "PUT" | "DELETE",
+  method: "PUT" | "PATCH" | "DELETE",
   path: string,
   auth: GrantAuth,
   body: unknown,
@@ -762,15 +806,16 @@ export function deleteRepoInvitation(
 }
 
 /**
- * Ask GitHub to make `login` a collaborator with push, once, and report what it answered.
+ * Set `login`'s requested collaborator role once and report what GitHub answered.
  *
  * The answer is NOT whether the person was invited: a 201 says a request was accepted, and only a
  * read of the repository says what it left. The one answer that speaks for itself is
  * {@link isOrgOwnerRefusal}.
  */
-export function putPushCollaborator(
+export function putCollaborator(
   repo: string,
   login: string,
+  permission: CollaboratorRepoRole,
   auth: GrantAuth,
   deadline?: AbortSignal,
 ): Promise<GrantWriteOutcome> {
@@ -779,7 +824,27 @@ export function putPushCollaborator(
     "PUT",
     `/repos/${ORG_NAME}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(login)}`,
     auth,
-    { permission: "push" },
+    { permission },
+    deadline,
+  );
+}
+
+export function invitationPermission(role: CollaboratorRepoRole): "read" | "write" {
+  return role === "pull" ? "read" : "write";
+}
+
+export function patchRepoInvitationPermission(
+  repo: string,
+  invitationId: number,
+  role: CollaboratorRepoRole,
+  auth: GrantAuth,
+  deadline?: AbortSignal,
+): Promise<GrantWriteOutcome> {
+  return grantWrite(
+    "PATCH",
+    `/repos/${ORG_NAME}/${encodeURIComponent(repo)}/invitations/${invitationId}`,
+    auth,
+    { permissions: invitationPermission(role) },
     deadline,
   );
 }

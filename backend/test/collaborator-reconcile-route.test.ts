@@ -164,6 +164,9 @@ interface Answer {
   remaining?: number;
   next_after?: string | null;
   stray_invitations?: number;
+  demoted?: number;
+  promoted?: number;
+  untouched?: number;
 }
 
 async function reconcile(
@@ -462,9 +465,10 @@ describe("with apply", () => {
     });
   });
 
-  test("a collaborator without push is reported by count and dataset, and reinvite leaves it alone", async () => {
+  test("a read-tier collaborator without push is reported and left alone", async () => {
     const dataset = addDataset();
     grant(dataset, personId);
+    db.query("UPDATE user_s3_permissions SET permission = 'read' WHERE s3_prefix = ?").run(dataset);
     github.addCollaborator(dataset, PERSON_LOGIN, "read");
 
     const { body, text } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
@@ -474,6 +478,43 @@ describe("with apply", () => {
     expect(body.renewed).toBe(0);
     expect(github.writes()).toEqual([]);
     expect(text).not.toContain(PERSON_LOGIN);
+  });
+
+  test("apply demotes a read-tier writer and reports a maintainer as untouched", async () => {
+    const dataset = addDataset();
+    const maintainer = addUser("c2r-maintainer", "c2r-maintainer-");
+    const orgOwner = addUser("c2r-org-owner", "c2r-org-owner-");
+    github.addUser("c2r-maintainer-", 930_031);
+    github.addUser("c2r-org-owner-", 930_032);
+    github.addOrgOwner("c2r-org-owner-");
+    for (const id of [personId, maintainer, orgOwner]) grant(dataset, id);
+    db.query("UPDATE user_s3_permissions SET permission = 'read' WHERE s3_prefix = ?").run(dataset);
+    github.addCollaborator(dataset, PERSON_LOGIN, "write");
+    github.addCollaborator(dataset, "c2r-maintainer-", "maintain");
+    github.addCollaborator(dataset, "c2r-org-owner-", "write");
+
+    expect((await reconcile({ dataset_id: dataset })).status).toBe(200);
+    expect(github.writes()).toEqual([]);
+
+    const { status, body } = await reconcile({ dataset_id: dataset, apply: true });
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ demoted: 1, promoted: 0, untouched: 1, role_errors: 0 });
+    expect(github.writes()).toEqual([
+      {
+        method: "PUT",
+        path: `/repos/nemarDatasets/${dataset}/collaborators/${PERSON_LOGIN}`,
+        body: { permission: "pull" },
+      },
+    ]);
+    expect(github.collaborators(dataset).map(({ role_name }) => role_name)).toEqual([
+      "read",
+      "maintain",
+      "write",
+    ]);
+    expect(audits().map(({ details }) => JSON.parse(details))).toMatchObject([
+      { demoted: 1, untouched: 1 },
+    ]);
   });
 
   test("a dataset alone covers every grant of that dataset", async () => {

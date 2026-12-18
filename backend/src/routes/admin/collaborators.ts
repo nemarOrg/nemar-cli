@@ -24,9 +24,10 @@
  *    no column, no audit row);
  *  - with `apply`, the `github_*` columns of every collaborator row of each dataset it read (one
  *    read of a repository decides all of its rows, so all are stamped, not only the matching one);
+ *    the role of a matching direct collaborator is reconciled to the stored tier;
  *  - with `apply` AND `reinvite`, also a new invitation for each matching grant GitHub shows as
  *    `expired` or `absent`, through `ensureCollaboratorGrant`, the same function the owner's invite
- *    runs. THIS IS THE ONLY WRITE TO GITHUB HERE, and each one makes GitHub mail a person.
+ *    runs. Each new invitation makes GitHub mail a person.
  *    `reinvite` without `apply` reports what would be renewed and sends nothing.
  *
  * A renewal is recorded as `invited` whatever the row's own `access_type`: `INSERT OR IGNORE` keeps
@@ -81,12 +82,21 @@ import {
 import { GrantRecordError, ensureCollaboratorGrant } from "../../services/collaborator-grants";
 import {
   type ReconcileSession,
+  type ReconcileTarget,
   loadGrantRows,
   openReconcileSession,
   reconcileGrantRows,
 } from "../../services/collaborator-reconcile";
 import { isDevOwnedDatasetId } from "../../services/datasetId";
+import {
+  computeCollaboratorActions,
+  isOrgOwnerRefusal,
+  putCollaborator,
+  readDirectCollaborators,
+  readOrgOwners,
+} from "../../services/github/collaborators";
 import { errText } from "../../services/github/shared";
+import { resolveApprovedWriters } from "../../services/repo-spec";
 import { isExactProduction } from "../../services/repull-switches";
 import type { AdminRouter } from "./shared";
 
@@ -94,6 +104,76 @@ import type { AdminRouter } from "./shared";
 export const RECONCILE_CALL_DEADLINE_MS = 60_000;
 
 const TAG = "[collaborator-reconcile]";
+
+type RoleCounts = { demoted: number; promoted: number; untouched: number; role_errors: number };
+
+/** Apply role changes only to existing direct collaborators in the requested scope. */
+async function reconcileDirectRoles(
+  db: D1Database,
+  session: ReconcileSession,
+  dataset: ReconcileTarget,
+  userId: number | null,
+  counts: RoleCounts,
+): Promise<void> {
+  const current = await readDirectCollaborators(dataset.repo, session.auth, session.deadline);
+  session.pages += current.pages;
+  if (!current.complete) {
+    counts.role_errors++;
+    return;
+  }
+  // Reuse the session's owner list when the grant-state read already needed it.
+  if (session.owners === undefined) {
+    const owners = await readOrgOwners(session.auth, session.deadline);
+    session.pages += owners.pages;
+    session.owners = owners.complete
+      ? {
+          ids: new Set(owners.items.map((o) => o.id)),
+          logins: new Set(owners.items.map((o) => o.login.toLowerCase())),
+        }
+      : "unavailable";
+  }
+  const owners = session.owners;
+  if (owners === "unavailable") {
+    counts.role_errors++;
+    return;
+  }
+  const approvedWriters = await resolveApprovedWriters(db, dataset.datasetId, { userId });
+  const actions = computeCollaboratorActions({
+    current: current.items.filter(({ id }) => !owners.ids.has(id)),
+    visibility: "private",
+    ownerLogin: null,
+    approvedWriters,
+    orgAdmins: [...owners.logins],
+  });
+
+  counts.untouched += actions.untouched.length;
+  for (const [name, changes] of [
+    ["demoted", actions.toDemote],
+    ["promoted", actions.toPromote],
+  ] as const) {
+    for (const { login, role } of changes) {
+      // There is no owner in this diff, so only collaborator roles can be requested.
+      if (role === "maintain") continue;
+      try {
+        const write = await putCollaborator(
+          dataset.repo,
+          login,
+          role,
+          session.auth,
+          session.deadline,
+        );
+        if (isOrgOwnerRefusal(write)) continue;
+        if (write.answered && write.status === 204) {
+          counts[name]++;
+        } else {
+          counts.role_errors++;
+        }
+      } catch {
+        counts.role_errors++;
+      }
+    }
+  }
+}
 
 /**
  * The body as this route takes it: the contract's fields and scope rule, and no other key. The
@@ -194,7 +274,7 @@ export function registerCollaboratorAdminRoutes(
     const pkOf = new Map(all.map((m) => [m.datasetId, m.pk]));
     const ids = [...pkOf.keys()];
 
-    const response: CollaboratorReconcileResponse = {
+    const response: CollaboratorReconcileResponse & RoleCounts = {
       apply,
       reinvite,
       grants: [],
@@ -211,6 +291,10 @@ export function registerCollaboratorAdminRoutes(
       unavailable: [],
       accepted_without_push: { count: 0, dataset_ids: [] },
       stray_invitations: 0,
+      demoted: 0,
+      promoted: 0,
+      untouched: 0,
+      role_errors: 0,
     };
 
     const { batch } = collaboratorReconcilePage(ids, after, limit);
@@ -299,6 +383,16 @@ export function registerCollaboratorAdminRoutes(
           break;
         }
 
+        if (
+          apply &&
+          (isExactProduction(c.env) || isDevOwnedDatasetId(dataset.datasetId)) &&
+          result.findings.some(
+            (f) => f.state === "accepted" && mine.some((r) => r.userId === f.userId),
+          )
+        ) {
+          await reconcileDirectRoles(db, session, dataset, target?.id ?? null, response);
+        }
+
         let withoutPush = false;
         let finishedHere = true;
         for (const row of mine) {
@@ -345,7 +439,7 @@ export function registerCollaboratorAdminRoutes(
             continue;
           }
 
-          // The one write to GitHub in this file: the owner's invite, run by an administrator.
+          // Renew a dead invitation only when explicitly requested.
           response.renewals_attempted++;
           try {
             const answer = await ensureCollaboratorGrant(c.env, db, {
@@ -407,6 +501,10 @@ export function registerCollaboratorAdminRoutes(
                 stopped: response.stopped,
                 accepted_without_push: response.accepted_without_push.count,
                 stray_invitations: response.stray_invitations,
+                demoted: response.demoted,
+                promoted: response.promoted,
+                untouched: response.untouched,
+                role_errors: response.role_errors,
                 ended_in_error: failed,
               }),
             )

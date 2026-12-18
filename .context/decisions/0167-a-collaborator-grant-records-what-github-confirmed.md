@@ -160,7 +160,12 @@ Invite, approve and tier change use `cliVersionGuard` and return 400 `attestatio
 
 The default tier is `read` (S3 permission `read`), and an explicit `write` grant sets `read_write`.
 Both upload routes also require the collaborator's own service access under [Upload access is requested once, by the person who wants it](0042-upload-access-is-requested-once-by-the-person-who-wants-it.md).
-Until GitHub roles follow the tier, a read collaborator holds repository push, while S3 byte uploads are refused.
+A collaborator's repository role follows the tier on grant, tier change, and reconcile: `read` maps to `pull` and `write` to `push`.
+Roles set by hand to `maintain` or `admin` are preserved.
+A GitHub failure during a tier change leaves the NEMAR tier in place and is recorded as owed.
+The admin reconcile can correct a direct collaborator's role after that failure.
+For an open invitation, retry the tier change to apply the role before acceptance.
+Existing `read_write` rows keep `push` until the owner changes their tier.
 
 The grant stores the attester in `granted_by`, the time in `attested_at`, and the text version in `attestation_version`.
 The `dataset_access_granted` audit records the granted tier and submitted version.
@@ -170,7 +175,7 @@ An admin reconcile renewal records GitHub's confirmation without a new attestati
 
 `PUT /datasets/:id/collaborators/:username/access` changes the tier and updates `granted_by` to the attester in the same batch as the new time and version.
 The `dataset_access_changed` audit keeps the previous grantor, the grantee, the previous and new tiers, and the attestation version.
-The dataset creator's access is fixed, and tier changes leave the GitHub role in place.
+The dataset creator's access is fixed.
 A downgrade applies to newly issued upload credentials and URLs.
 Existing STS tokens (up to 7200 seconds) and presigned URLs remain valid until expiry, as with removal.
 Earlier grants keep their NULL attestation and stored permissions until the owner converts them or explicitly attests again for the grant.
