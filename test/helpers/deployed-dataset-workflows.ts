@@ -8,7 +8,7 @@
  * directory and follow the same checkout discovery rules.
  *
  * On pull requests, CI supplies JSON in NEMAR_DATASET_WORKFLOW_PARITY_CHANGES listing
- * authoring files changed from the base to the tested merge commit, relative to the repo
+ * paths changed from the base to the tested merge commit, relative to the repo
  * root. An unset or blank value means strict parity. The ADR "Cross-repo parity compares
  * pre-release branches, never `main`" addresses the analogous problem for a counterpart
  * that has a pre-release branch.
@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
-/** CI sets this on PRs only. An empty JSON list means the PR changed none of the files. */
+/** CI sets this on PRs only. An empty JSON list means the PR changed no paths. */
 export const PARITY_CHANGES_ENV_VAR = "NEMAR_DATASET_WORKFLOW_PARITY_CHANGES";
 
 /** Set by the `unit-pure` job to the sparse checkout it made. */
@@ -62,9 +62,14 @@ export const deployedWorkflow = (name: string): string | null =>
 export function skipUnchangedParity(localPath: string): boolean {
   const declaredChanges = process.env[PARITY_CHANGES_ENV_VAR]?.trim();
   if (!declaredChanges) return false;
-  const changedPaths: unknown = JSON.parse(declaredChanges);
+  let changedPaths: unknown;
+  try {
+    changedPaths = JSON.parse(declaredChanges);
+  } catch (error) {
+    throw new Error(`${PARITY_CHANGES_ENV_VAR} must be valid JSON`, { cause: error });
+  }
   if (!Array.isArray(changedPaths) || changedPaths.some((path) => typeof path !== "string")) {
-    throw new Error(`${PARITY_CHANGES_ENV_VAR} must be a JSON array of authoring paths`);
+    throw new Error(`${PARITY_CHANGES_ENV_VAR} must be a JSON array of paths`);
   }
   const authoringPath = relative(REPO_ROOT, localPath);
   if (changedPaths.includes(authoringPath)) return false;

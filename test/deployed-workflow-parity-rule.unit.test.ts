@@ -62,8 +62,8 @@ test("a PR with a changed authoring path still compares strictly against live", 
   expect(deployedMatch(localPath, livePath)).toEqual({ ok: true, text: current });
 });
 
-test("a malformed change list fails instead of skipping", () => {
-  process.env[PARITY_CHANGES_ENV_VAR] = "{}";
+test.each(["{}", "abc"])("a malformed change list %j fails instead of skipping", (changes) => {
+  process.env[PARITY_CHANGES_ENV_VAR] = changes;
   expect(() => skipUnchangedParity(authoringPath)).toThrow(PARITY_CHANGES_ENV_VAR);
 });
 

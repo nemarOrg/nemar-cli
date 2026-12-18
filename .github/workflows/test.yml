@@ -1092,8 +1092,8 @@ jobs:
       # scripts/fixtures/annex_key_vectors.json, the central manifest generator's copy of the
       # annex key vectors, which test/dataset-workflow-parity.test.ts compares byte for byte with
       # backend/test/fixtures/annex-key-vectors.json (#2125, NEMAR_ANNEX_KEY_VECTORS_LIVE below).
-      # An authored workflow added here needs its authoring path in the parity changes step
-      # and its own NEMAR_*_LIVE variable in the test step below. The exception is
+      # An authored workflow added here needs its own NEMAR_*_LIVE variable
+      # in the test step below. The exception is
       # approve-publication.yml: it is not authored here, and
       # test/approve-publication-path.unit.test.ts reads it from the directory of
       # NEMAR_DATASET_WORKFLOW_LIVE (#2348), so it shares onboarding's checkout discovery.
@@ -1128,14 +1128,9 @@ jobs:
           if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
           fi
-          changed_paths=$(git diff --name-only --no-renames "$BASE_SHA" HEAD -- \
-            .github/dataset-workflows/onboard-openneuro.yml \
-            .github/dataset-workflows/run-pr-review.yml \
-            .github/dataset-workflows/run-publication-review.yml \
-            .github/dataset-workflows/run-upstream-repull.yml \
-            backend/test/fixtures/annex-key-vectors.json |
-            jq -Rsc 'split("\n") | map(select(length > 0))')
-          echo "Dataset workflow authoring paths changed since $BASE_SHA: $changed_paths"
+          changed_paths=$(git diff --name-only --no-renames "$BASE_SHA" HEAD |
+            jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "Paths changed since $BASE_SHA: $changed_paths"
           echo "changed-paths=$changed_paths" >> "$GITHUB_OUTPUT"
 
       # The docs content tree, so test/docs-links.unit.test.ts can check that
