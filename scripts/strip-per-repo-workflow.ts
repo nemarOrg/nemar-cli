@@ -210,10 +210,16 @@ export async function listAllDatasetIds(
       throw new Error(`GET ${url} returned HTTP ${res.status}`);
     }
 
-    const body = (await res.json()) as {
+    const body = (await res.json().catch((cause: unknown) => {
+      throw new Error(`GET ${url} returned invalid JSON (HTTP ${res.status})`, { cause });
+    })) as {
       datasets?: Array<{ dataset_id?: unknown }>;
       total_count?: unknown;
+      fallback?: unknown;
     };
+    if (body.fallback === true) {
+      throw new Error("catalog listing unavailable: server returned a fallback page; rerun");
+    }
     const reportedTotal = body.total_count;
     if (
       typeof reportedTotal !== "number" ||
@@ -240,15 +246,23 @@ export async function listAllDatasetIds(
     }
 
     for (const { dataset_id: id } of datasets) {
-      if (typeof id === "string" && /^(nm|on|xx)\d{6}$/.test(id) && !seen.has(id)) {
-        ids.push(id);
-        seen.add(id);
+      if (typeof id !== "string") continue;
+      if (seen.has(id)) {
+        throw new Error(`catalog order shifted while listing (duplicate ${id}); rerun`);
       }
+      seen.add(id);
+      if (/^(nm|on|xx)\d{6}$/.test(id)) ids.push(id);
     }
 
-    // Advance by rows received, including ids filtered or deduplicated above.
+    // Filtered ids still occupy rows in the catalog.
     offset += datasets.length;
-    if (offset >= totalCount) return ids;
+    if (offset > totalCount) {
+      throw new Error(
+        `catalog changed while listing: read ${offset} rows for total_count ${totalCount}; rerun`,
+      );
+    }
+    // If COUNT fails, the route may report a full page's length as total_count.
+    if (offset === totalCount && datasets.length < CATALOG_PAGE_SIZE) return ids;
   }
 
   throw new Error(`catalog listing did not end after ${CATALOG_MAX_PAGES} pages`);

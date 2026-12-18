@@ -213,10 +213,11 @@ async function withGitHub(
 interface CatalogResponse {
   datasets: Array<{ dataset_id: string }>;
   total_count?: unknown;
+  fallback?: boolean;
 }
 
 function catalogStandIn(
-  respond: (offset: number, requestCount: number) => CatalogResponse,
+  respond: (offset: number) => CatalogResponse | Response,
   options: { failAfterRequests?: number } = {},
 ) {
   const requests: Array<{ limit: string | null; offset: number }> = [];
@@ -231,7 +232,8 @@ function catalogStandIn(
       if (options.failAfterRequests !== undefined && requests.length > options.failAfterRequests) {
         return Response.json({ error: "stand-in request safety limit" }, { status: 599 });
       }
-      return Response.json(respond(offset, requests.length));
+      const page = respond(offset);
+      return page instanceof Response ? page : Response.json(page);
     },
   });
   return {
@@ -317,22 +319,126 @@ test("legacy catalog listing stops after 100 full pages", async () => {
   }
 }, 10_000);
 
-test("filtered and duplicate catalog ids still count toward total_count", async () => {
+test("filtered catalog ids still count toward total_count", async () => {
   const rows = catalogRows(450);
   rows[31] = { dataset_id: "ds000001" };
+  const catalog = catalogStandIn((offset) => ({
+    datasets: rows.slice(offset, offset + 200),
+    total_count: rows.length,
+  }));
+  try {
+    expect(await listAllDatasetIds(catalog.url)).toEqual(
+      rows.map(({ dataset_id }) => dataset_id).filter((id) => id !== "ds000001"),
+    );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200, 400]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing rejects duplicate ids across pages", async () => {
+  const rows = catalogRows(450);
   rows[201] = { dataset_id: rows[0].dataset_id };
   const catalog = catalogStandIn((offset) => ({
     datasets: rows.slice(offset, offset + 200),
     total_count: rows.length,
   }));
   try {
-    const ids = await listAllDatasetIds(catalog.url);
-    expect(ids).toEqual(
-      Array.from(
-        new Set(rows.map(({ dataset_id }) => dataset_id).filter((id) => id !== "ds000001")),
-      ),
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      "catalog order shifted while listing (duplicate nm000001); rerun",
     );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing rejects a fallback page", async () => {
+  const catalog = catalogStandIn(() => ({ datasets: [], total_count: 0, fallback: true }));
+  try {
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      "catalog listing unavailable: server returned a fallback page; rerun",
+    );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing probes past a full page with a degraded count", async () => {
+  const rows = catalogRows(450);
+  const catalog = catalogStandIn((offset) => ({
+    datasets: rows.slice(offset, offset + 200),
+    total_count: offset === 0 ? 200 : rows.length,
+  }));
+  try {
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      "catalog changed while listing: total_count 200 then 450; rerun",
+    );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing accepts an empty probe after a full final page", async () => {
+  const rows = catalogRows(400);
+  const catalog = catalogStandIn((offset) => ({
+    datasets: rows.slice(offset, offset + 200),
+    total_count: rows.length,
+  }));
+  try {
+    expect(await listAllDatasetIds(catalog.url)).toEqual(rows.map(({ dataset_id }) => dataset_id));
     expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200, 400]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing rejects rows past an unchanged total_count", async () => {
+  const rows = catalogRows(201);
+  const catalog = catalogStandIn((offset) => ({
+    datasets: rows.slice(offset, offset + 200),
+    total_count: 200,
+  }));
+  try {
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      "catalog changed while listing: read 201 rows for total_count 200; rerun",
+    );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test.each([
+  { label: "HTTP failure", status: 500, message: "returned HTTP 500" },
+  { label: "non-JSON response", status: 200, message: "returned invalid JSON (HTTP 200)" },
+])("legacy catalog listing stops at a $label", async ({ status, message }) => {
+  const rows = catalogRows(450);
+  const catalog = catalogStandIn((offset) => {
+    if (offset === 200) return new Response("unavailable", { status });
+    return { datasets: rows.slice(offset, offset + 200), total_count: rows.length };
+  });
+  try {
+    await expect(listAllDatasetIds(catalog.url)).rejects.toThrow(
+      `GET ${catalog.url}/datasets?limit=200&offset=200 ${message}`,
+    );
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200]);
+  } finally {
+    catalog.stop();
+  }
+});
+
+test("legacy catalog listing resumes after a short middle page", async () => {
+  const rows = catalogRows(450);
+  const catalog = catalogStandIn((offset) => ({
+    datasets: rows.slice(offset, offset + (offset === 200 ? 50 : 200)),
+    total_count: rows.length,
+  }));
+  try {
+    expect(await listAllDatasetIds(catalog.url)).toEqual(rows.map(({ dataset_id }) => dataset_id));
+    expect(catalog.requests.map(({ offset }) => offset)).toEqual([0, 200, 250, 450]);
   } finally {
     catalog.stop();
   }
