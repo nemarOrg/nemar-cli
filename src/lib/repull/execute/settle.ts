@@ -110,6 +110,8 @@ export async function settleReleaseHead(args: {
   let unreadable = 0;
   let quiet = false;
   for (;;) {
+    if (args.deadlineMs !== undefined && now() > args.deadlineMs)
+      return unread("token-hour", reads, moves, unreadable);
     reads++;
     let head: string | null = null;
     try {

@@ -1385,7 +1385,7 @@ describe.skipIf(!awsInstalled)("the release head settles before the run reports"
       settle: (
         row: RepullRow,
         opts: SettleOptions,
-        onTick?: (t: number) => Promise<void>,
+        onTick?: (t: number) => Promise<void> | Promise<number>,
         deadlineAfterMs?: number,
       ) => Promise<{ result: Settled; took: number }>;
     }) => Promise<void>,
@@ -1421,7 +1421,7 @@ describe.skipIf(!awsInstalled)("the release head settles before the run reports"
             now: () => t,
             sleep: async (ms) => {
               t += ms;
-              await onTick?.(t - start);
+              t += (await onTick?.(t - start)) ?? 0;
             },
           });
           return { result, took: t - start };
@@ -1532,6 +1532,23 @@ describe.skipIf(!awsInstalled)("the release head settles before the run reports"
       expect(row?.status).toBe("pr_open");
       expect(row?.last_error).toStartWith("[auto:head-unreadable]");
       expect(row?.last_error).toContain("(token-hour)");
+    });
+  });
+
+  test("the settle never starts a Git read past the usable token deadline", async () => {
+    await withSettle(async ({ live, settle }) => {
+      const { result, took } = await settle(
+        live,
+        { maxWaitMs: 30 * 60_000, quietMs: QUIET, pollMs: POLL },
+        async (elapsed) => (elapsed === QUIET ? 1 : 0),
+        QUIET,
+      );
+      expect({ took, outcome: result.outcome, reads: result.reads, cause: result.cause }).toEqual({
+        took: QUIET + 1,
+        outcome: "unreadable",
+        reads: QUIET / POLL,
+        cause: "token-hour",
+      });
     });
   });
 
