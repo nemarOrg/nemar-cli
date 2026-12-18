@@ -527,6 +527,41 @@ export async function listObjectSizes(
   return sizes;
 }
 
+/** {@link listObjectSizeTally}'s answer: the kept entries, and the count and bytes of every object. */
+export interface ObjectSizeTally {
+  /** The objects `keep` accepted, prefix stripped, with their S3-reported sizes. */
+  sizes: Map<string, number>;
+  /** Every object listed under the prefix, kept or not (the prefix placeholder excluded). */
+  count: number;
+  /** The summed size of every object listed under the prefix, kept or not. */
+  bytes: number;
+}
+
+/**
+ * The full paginated listing of `prefix`, like {@link listObjectSizes}, but holding in memory only
+ * the objects `keep` accepts (called with the prefix-stripped key) and a running count and byte total
+ * of all of them. A caller that looks up only known keys holds those keys, not the whole listing
+ * (#3300: a whole `<id>/objects/` listing of a large deposit, held as one Map, is tens of megabytes
+ * of a Worker invocation's 128 MB, and the daily tick shares that one invocation's memory).
+ */
+export async function listObjectSizeTally(
+  options: PresignedUrlOptions,
+  prefix: string,
+  keep: (key: string) => boolean,
+): Promise<ObjectSizeTally> {
+  const tally: ObjectSizeTally = { sizes: new Map(), count: 0, bytes: 0 };
+  for await (const xml of listObjectPages(options, prefix)) {
+    const page = new Map<string, number>();
+    mergeObjectSizesPage(xml, prefix, page);
+    for (const [key, size] of page) {
+      tally.count++;
+      tally.bytes += size;
+      if (keep(key)) tally.sizes.set(key, size);
+    }
+  }
+  return tally;
+}
+
 export interface BoundedS3ObjectList {
   /** Full object keys, with their exact S3-reported sizes. */
   sizes: Map<string, number>;

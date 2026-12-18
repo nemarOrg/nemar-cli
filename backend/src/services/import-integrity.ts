@@ -16,11 +16,15 @@
  * present when a chunking is complete (#1565, ADR 0064 amendment 2026-10-07).
  */
 
-import { annexKeyDeclaredSize, isKeyPresentAtDeclaredSize } from "../../../shared/annex-key.js";
+import {
+  annexKeyDeclaredSize,
+  isKeyPresentAtDeclaredSize,
+  parseChunkKey,
+} from "../../../shared/annex-key.js";
 import type { Bindings } from "../types/bindings.js";
 import { resolveCurrentVersion } from "./archive-retry.js";
 import { testS3EndpointOverride } from "./environment.js";
-import { type PresignedUrlOptions, getManifest, listObjectSizes } from "./s3.js";
+import { type PresignedUrlOptions, getManifest, listObjectSizeTally } from "./s3.js";
 
 export { annexKeyDeclaredSize, isKeyPresentAtDeclaredSize };
 
@@ -202,11 +206,16 @@ export interface ResolvedManifest {
 export function computeVersionIntegrity(
   manifest: ResolvedManifest | null,
   existing: Map<string, number>,
+  totals?: { count: number; bytes: number },
 ): DatasetVersionIntegrityResult {
   const comparison = compareManifestToListing(manifest?.files ?? null, existing);
+  // `existing` may hold only the objects the comparison looks up (verifyDatasetVersionS3 keeps no
+  // others); the totals of the whole listing then come from `totals`.
+  if (totals && manifest === null) comparison.presentCount = totals.count;
 
   let bytesPresent = 0;
-  for (const size of existing.values()) bytesPresent += size;
+  if (totals) bytesPresent = totals.bytes;
+  else for (const size of existing.values()) bytesPresent += size;
 
   let declaredBytes = 0;
   let declaredFiles = 0;
@@ -271,6 +280,46 @@ export async function verifyDatasetVersionS3(
   datasetId: string,
   version?: string,
 ): Promise<DatasetVersionIntegrityResult> {
+  return (await verifyDatasetVersionS3WithManifest(env, datasetId, version)).integrity;
+}
+
+/**
+ * The listing names the comparison can look up for `files`: each annex key, and each chunk object
+ * whose whole-file key is one of them (`isKeyPresentAtDeclaredSize` reads nothing else). With no
+ * manifest it looks nothing up, so nothing is kept.
+ */
+export function manifestLookupFilter(
+  files: Record<string, ExpectedManifestFile> | null,
+): (key: string) => boolean {
+  if (files === null) return () => false;
+  const annexKeys = new Set<string>();
+  for (const file of Object.values(files)) {
+    if (!file.key.startsWith("git:")) annexKeys.add(file.key);
+  }
+  return (key) => {
+    if (annexKeys.has(key)) return true;
+    const chunk = parseChunkKey(key);
+    return chunk !== null && annexKeys.has(chunk.baseKey);
+  };
+}
+
+/**
+ * {@link verifyDatasetVersionS3}, also handing back the manifest's parsed files (null when there
+ * is no usable manifest), so a caller that needs them, the availability report, does not read and
+ * parse the same manifest a second time (#3300).
+ *
+ * Memory: the manifest is read once, and of the `<id>/objects/` listing only the objects the
+ * comparison looks up are held, plus the count and bytes of the rest. A large deposit's listing is
+ * never held whole (`listObjectSizeTally`).
+ */
+export async function verifyDatasetVersionS3WithManifest(
+  env: Pick<Bindings, "DB"> & VersionReadS3Env,
+  datasetId: string,
+  version?: string,
+): Promise<{
+  integrity: DatasetVersionIntegrityResult;
+  files: Record<string, ExpectedManifestFile> | null;
+}> {
   const options = versionReadS3Options(env);
 
   let resolvedVersion = version ?? null;
@@ -309,9 +358,15 @@ export async function verifyDatasetVersionS3(
     }
   }
 
-  const existing = await listObjectSizes(options, `${datasetId}/objects/`);
-  return computeVersionIntegrity(
-    expected && resolvedVersion ? { version: resolvedVersion, files: expected } : null,
-    existing,
+  const manifest =
+    expected && resolvedVersion ? { version: resolvedVersion, files: expected } : null;
+  const listing = await listObjectSizeTally(
+    options,
+    `${datasetId}/objects/`,
+    manifestLookupFilter(manifest?.files ?? null),
   );
+  return {
+    integrity: computeVersionIntegrity(manifest, listing.sizes, listing),
+    files: manifest?.files ?? null,
+  };
 }
