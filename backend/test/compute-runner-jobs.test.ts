@@ -21,7 +21,7 @@
  *      `over_concurrency` and writes nothing, two requests racing for the last slot make one job, a pool's
  *      cap does not count another pool's jobs or ended jobs, and twenty live runner jobs leave the tenant
  *      room, the pipelines' live room and the daily room exactly as they were;
- *  (f) the refusals: an input the executor does not run, a runner run over the queue, the switch off
+ *  (f) the refusals: an input the executor does not run, an eligible queue with no live runner, the switch off
  *      (nothing written), a dataset with no serving copy, and a non-pipeline runner job, which is an
  *      argument error;
  *  (g) NO TAPIS PATH TOUCHES A RUNNER ROW: the 30-minute tick, the cancel sweep, the admin advance, the
@@ -1359,7 +1359,7 @@ describe("refusals through the route", () => {
     expect(await n(env, "compute_jobs")).toBe(0);
   });
 
-  test("a runner run over the queue is invalid_body naming executor (MUTATION: allow --eligible for a runner)", async () => {
+  test("an eligible runner queue without a live runner stops with no_runner", async () => {
     const env = runnerEnv();
     await seedPipelinesAccount(env);
     await zarrDataset(env, "nm000104");
@@ -1374,9 +1374,11 @@ describe("refusals through the route", () => {
       },
       env,
     );
-    expect([r.status, r.body.code]).toEqual([400, "invalid_body"]);
-    expect(r.body.error).toContain("executor");
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ stopped_by: "no_runner", dispatched: 0, results: [] });
     expect(await n(env, "compute_jobs")).toBe(0);
+    expect(await n(env, "compute_pipeline_stamps")).toBe(0);
+    expect(await n(env, "audit_log")).toBe(0);
   });
 
   test("an executor that is not a word is invalid_body", async () => {

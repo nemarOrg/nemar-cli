@@ -727,8 +727,8 @@ export const COMPUTE_PIPELINE_STATUS_PAGE_MAX = 200;
 export interface ComputePipelineRunRequest {
   recipe: string;
   /**
-   * Who runs the job: `tapis` (the default) or `runner` (ADR 0121). A recipe lists the executors it may
-   * be dispatched to, and a runner run names one dataset, not the queue.
+   * Who runs the job: `tapis` (the default) or `runner`. A recipe lists the executors it supports.
+   * A runner run names one dataset or uses `eligible` to take the runner queue over Zarr.
    */
   executor?: ComputeExecutor;
   /**
@@ -817,6 +817,7 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   version_tag_absent: 409,
   /** The runners switch is off (portable compute): the status is the runner protocol's, declared once. */
   runners_disabled: RUNNER_REFUSAL_STATUS.runners_disabled,
+  /** Exhaustive stop words. The eligible queue reports these in a successful response as `stopped_by`. */
   no_runner: 409,
   live_cap: 409,
   daily_cap_reached: 409,
@@ -923,7 +924,7 @@ export type ComputePipelineRunnerRoom = z.infer<typeof ComputePipelineRunnerRoom
  * a dry run has the estimate, the config a real run needs, what would be dispatched and what blocks the
  * rest. Every field of the other kind is optional, so one schema reads both, and the response is open.
  */
-export const ComputePipelineRunResponseSchema = z
+const ComputePipelineRunResponseBaseSchema = z
   .object({
     ok: z.boolean(),
     dry_run: z.boolean(),
@@ -931,15 +932,13 @@ export const ComputePipelineRunResponseSchema = z
     results: z.array(ComputePipelineResultSchema).optional(),
     dispatched: z.number().int().optional(),
     stopped_by: z.string().nullable().optional(),
-    /** For a run over the eligible datasets, live or dry: the room it had and what bounded it. */
-    room: z.union([ComputePipelineRoomSchema, ComputePipelineRunnerRoomSchema]).optional(),
-    /** Who the run was for (`tapis` or `runner`); absent from an older Worker, which has only Tapis. */
-    executor: z.string().optional(),
     /** What the run read (`bids` or `zarr`); absent from a Worker from before inputs, whose runs all read `bids`. */
     input: z.string().optional(),
     recompute: PipelineRecomputeSchema.optional(),
     /** Runner queue candidates skipped because their serving index did not size every EEG store. */
     unsized: z.number().int().nonnegative().optional(),
+    /** Runner queue skips by refusal word. */
+    skipped: z.record(z.number().int().nonnegative()).optional(),
     /** For a named runner dry run: the room under the runners' live cap. */
     runner_room: ComputePipelineRunnerRoomSchema.optional(),
     /** True when the run was made and the Worker could not write its audit row: nothing is lost but the row. */
@@ -987,6 +986,20 @@ export const ComputePipelineRunResponseSchema = z
     blocked_by_term: z.record(z.unknown()).optional(),
   })
   .passthrough();
+
+export const ComputePipelineRunResponseSchema = z.union([
+  ComputePipelineRunResponseBaseSchema.extend({
+    executor: z.literal("runner"),
+    /** The runner queue's free live slots and cap. */
+    room: ComputePipelineRunnerRoomSchema.optional(),
+  }),
+  ComputePipelineRunResponseBaseSchema.extend({
+    /** Older Workers only support Tapis and omit the executor. */
+    executor: z.literal("tapis").optional(),
+    /** The Tapis run's room and the limit that bounded it. */
+    room: ComputePipelineRoomSchema.optional(),
+  }),
+]);
 
 export type ComputePipelineRunResponse = z.infer<typeof ComputePipelineRunResponseSchema>;
 

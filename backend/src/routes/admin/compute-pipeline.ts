@@ -95,7 +95,10 @@ import {
   pipelineGrid,
   pipelineRunDetail,
 } from "../../services/compute-pipeline-grid.js";
-import { dispatchRunnerEligible } from "../../services/compute-pipeline-runner-queue.js";
+import {
+  dispatchRunnerEligible,
+  previewRunnerEligible,
+} from "../../services/compute-pipeline-runner-queue.js";
 import {
   type DispatchResult,
   type PipelineRefusal,
@@ -422,7 +425,7 @@ async function audit(
   c: Ctx,
   recipe: string,
   mode: "dataset" | "eligible",
-  counts: { dispatched: number; refused: number },
+  counts: { dispatched: number; refused: number; skipped?: Record<string, number> },
   stoppedBy: string | null,
   executor: "tapis" | "runner",
   rerun = false,
@@ -524,14 +527,18 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
     if (!recipeRunsInput(recipe, input, executor)) return refuseInput(c);
     try {
       if (body.dry_run === true) {
-        const dry = await pipelineDryRun(c.env, {
-          recipe: body.recipe,
-          datasetId: body.dataset,
-          version: body.version,
-          limit: body.limit ?? COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT,
-          executor,
-          input,
-        });
+        const limit = body.limit ?? COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT;
+        const dry =
+          executor === "runner" && body.eligible
+            ? await previewRunnerEligible(c.env, body.recipe, limit)
+            : await pipelineDryRun(c.env, {
+                recipe: body.recipe,
+                datasetId: body.dataset,
+                version: body.version,
+                limit,
+                executor,
+                input,
+              });
         if (!dry.ok) return refuse(c, dry.code);
         if (dry.blocked?.code === "recompute_none") return refuse(c, "recompute_none");
         return c.json({ ...dry, ok: true, dry_run: true });
@@ -617,13 +624,14 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
       ) {
         return refuse(c, run.stoppedBy);
       }
+      const skipped = "skipped" in run ? run.skipped : undefined;
       const audited =
         run.stoppedBy === "no_runner" ||
         (await audit(
           c,
           body.recipe,
           "eligible",
-          { dispatched: run.dispatched, refused: run.results.length - run.dispatched },
+          { dispatched: run.dispatched, refused: run.results.length - run.dispatched, skipped },
           run.stoppedBy,
           executor,
         ));
@@ -637,7 +645,7 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
           results: run.results.map(resultView),
           dispatched: run.dispatched,
           stopped_by: run.stoppedBy,
-          ...("unsized" in run ? { unsized: run.unsized } : {}),
+          ...(skipped === undefined ? {} : { skipped, unsized: skipped.index_unsized ?? 0 }),
           ...(run.room === null
             ? {}
             : {

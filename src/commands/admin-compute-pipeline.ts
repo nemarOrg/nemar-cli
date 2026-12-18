@@ -39,7 +39,6 @@ import {
   type ComputePipelineGridResponse,
   type ComputePipelineGridRow,
   type ComputePipelineResult,
-  type ComputePipelineRoom,
   type ComputePipelineRunDetailResponse,
   type ComputePipelineRunRequest,
   type ComputePipelineRunResponse,
@@ -117,10 +116,13 @@ const LIMITED_BY_TEXT: Record<string, string> = {
   tenant: "the tenant ceiling (NEMAR's share of the cluster)",
 };
 
-function roomLine(room: NonNullable<ComputePipelineRunResponse["room"]>, when: string): string {
-  if (typeof room.live_cap === "number")
-    return runnerRoomLine({ live_left: room.live_left, live_cap: room.live_cap }, when);
-  const { daily_left, live_left, tenant_left, limited_by } = room as ComputePipelineRoom;
+function roomLine(
+  { room, executor }: ComputePipelineRunResponse,
+  when: string,
+): string | undefined {
+  if (!room) return undefined;
+  if (executor === "runner") return runnerRoomLine(room, when);
+  const { daily_left, live_left, tenant_left, limited_by } = room;
   const by = LIMITED_BY_TEXT[limited_by] ?? word(limited_by);
   return `  room ${when}: ${daily_left} left of the daily cap, ${live_left} left of the live cap${
     tenant_left === undefined ? "" : `, ${tenant_left} left under the tenant ceiling`
@@ -132,8 +134,16 @@ function runnerRoomLine(room: { live_left: number; live_cap: number }, when: str
   return `  runner room ${when}: ${room.live_left} left of the runners' live cap of ${room.live_cap}`;
 }
 
+function printSkipped({ skipped, unsized }: ComputePipelineRunResponse): void {
+  if (unsized) say(`  skipped ${unsized} with unsized serving indexes`);
+  for (const [code, count] of Object.entries(skipped ?? {})) {
+    if (code !== "index_unsized" && count > 0) say(`  skipped ${count}: ${refusalText(code)}`);
+  }
+}
+
 function printRun(res: ComputePipelineRunResponse): void {
   const runner = res.executor === "runner";
+  const room = roomLine(res, res.dry_run ? "now" : "before the run");
   if (res.dry_run) {
     say(`dry run of ${word(res.recipe)}${runner ? " on a runner" : ""}: nothing was written`);
     if (runner) {
@@ -161,7 +171,7 @@ function printRun(res: ComputePipelineRunResponse): void {
       }
       say(`  a real run needs: ${needs.join(", ")}`);
     }
-    if (res.room) say(roomLine(res.room, "now"));
+    if (room) say(room);
     if (res.runner_room) say(runnerRoomLine(res.runner_room, "now"));
     const would = res.would_dispatch ?? [];
     say(`  would dispatch ${would.length}:`);
@@ -172,7 +182,7 @@ function printRun(res: ComputePipelineRunResponse): void {
           : `, memory ${d.memory_mb} MiB (${d.memory_basis === "sized" ? "sized from the serving index" : "the registry's figure"})`;
       say(`    ${word(d.dataset_id)} ${word(d.version)}${memory}`);
     }
-    if (res.unsized) say(`  skipped ${res.unsized} with unsized serving indexes`);
+    printSkipped(res);
     if (res.blocked) {
       const terms =
         res.blocked.blocked_by.length > 0
@@ -196,9 +206,9 @@ function printRun(res: ComputePipelineRunResponse): void {
     `${word(res.recipe)}${runner ? " (runner)" : ""}: dispatched ${res.dispatched ?? 0} of ${results.length} tried`,
   );
   for (const r of results) say(resultLine(r));
-  if (res.unsized) say(`  skipped ${res.unsized} with unsized serving indexes`);
+  printSkipped(res);
   if (res.stopped_by) say(`  stopped by ${refusalText(res.stopped_by)}`);
-  if (res.room) say(roomLine(res.room, "before the run"));
+  if (room) say(room);
 }
 
 function stampLine(s: ComputePipelineStampView): string {
@@ -258,8 +268,8 @@ Runs a processing recipe on NEMAR's own datasets through the compute gateway, or
                             on (nemar-floor on both) and the Worker refuses another with invalid_body
                             naming executor. A runner run needs the runners switch (runners_disabled when it is off),
                             makes a job with no hold and no service units that a registered runner pulls,
-                            and is bounded only by the owner's live cap for runners (over_concurrency),
-                            never by the daily cap or the tenant ceiling
+                            and is bounded only by the owner's live cap for runners,
+                            never by the daily cap or the tenant ceiling.
                             With --executor runner, --eligible dispatches up to the runners' free live
                             slots (policy runners.maxLiveJobs) of the promoted release's eligible datasets
                             over the Zarr input; the daily cap is not read for runner jobs.
@@ -281,9 +291,10 @@ Runs a processing recipe on NEMAR's own datasets through the compute gateway, or
 
 On Tapis, the queue is bounded by the live cap of the pool, the daily cap and at most
 ${COMPUTE_PIPELINE_RUN_PER_INVOCATION} per invocation. It stops with over_concurrency or daily_cap_reached
-when the pool is full or the day's cap is used. On a runner, a full queue stops with live_cap.
-A named Tapis dataset is refused as
-over_concurrency when the pool is full; it counts toward the daily cap and is not refused by it.
+when the pool is full or the day's cap is used. When a runner pool is full, a named run is refused
+as over_concurrency and the queue stops with live_cap.
+A named Tapis dataset is refused as over_concurrency when the pool is full; it counts toward the
+daily cap and is not refused by it.
 NEMAR's share of the cluster has a ceiling too: a job that would pass it, or take slots kept for
 people or partners, is refused as platform_busy, which stops a run (try again shortly). A run is
 clamped to the room under it (the room line says how many are left and, when it is the smallest,

@@ -82,7 +82,6 @@ import {
 } from "../../../shared/compute-recipes.js";
 import { PLATFORM_FAILURE_CODES } from "../../../shared/compute-state.js";
 import {
-  COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT,
   COMPUTE_PIPELINE_RUN_PER_INVOCATION,
   type ComputePipelineLimitedBy,
 } from "../../../shared/contract/compute-admin.js";
@@ -142,7 +141,6 @@ import {
   pipelineTermsFor,
 } from "./compute-pipeline-eligibility.js";
 import { reconcilePipelineProgress } from "./compute-pipeline-progress.js";
-import { dispatchRunnerEligible } from "./compute-pipeline-runner-queue.js";
 import { getPolicy } from "./compute-policy.js";
 import {
   headStoreObject,
@@ -332,8 +330,8 @@ export interface DispatchInput {
   rerun?: boolean;
   /** One administrator-selected dataset under the owner-bound canary candidate. */
   releaseDigest?: string;
-  /** The eligible runner queue skips an unsized index before it can take a stamp. */
-  skipUnsized?: true;
+  /** Skip unsized indexes and avoid duplicate memory refusals when dispatching from the runner queue. */
+  runnerQueue?: true;
 }
 
 export type DispatchResult =
@@ -427,6 +425,14 @@ export const CLAIM_STAMP_SQL = `INSERT INTO compute_pipeline_stamps
                     WHERE s.dataset_id = ?1 AND s.version = ?2 AND s.recipe = ?3
                       AND s.recipe_version = ?4 AND s.engine = ?5 AND s.input = ?6), 0) + 1,
          'dispatched'`;
+
+// A runner queue rechecks memory each time, but claims only the first memory refusal of a tuple.
+const CLAIM_RUNNER_MEMORY_REFUSAL_SQL = `${CLAIM_STAMP_SQL}
+ WHERE NOT EXISTS (
+   SELECT 1 FROM compute_pipeline_stamps s
+    WHERE s.dataset_id = ?1 AND s.version = ?2 AND s.recipe = ?3
+      AND s.recipe_version = ?4 AND s.engine = ?5 AND s.input = ?6
+      AND s.state = 'refused' AND s.refusal_code = 'needs_runner_memory')`;
 
 /**
  * Claim a tuple for an administrator's RERUN (ADR 0118, amendment of 2026-11-30), with the binds of
@@ -1236,7 +1242,7 @@ export async function dispatchPipelineJob(
   if (!resolved.ok) return fail(resolved.code, datasetId, resolved.extra);
   const { tag } = resolved;
   const sizing = signalSizing(recipe, recipeInput, resolved.storeSizes);
-  if (input.skipUnsized && sizing.kind === "unsized")
+  if (input.runnerQueue && sizing.kind === "unsized")
     return fail(INDEX_UNSIZED_WORD, datasetId, { version: tag });
 
   const image = dispatchImage(env, current);
@@ -1297,13 +1303,16 @@ export async function dispatchPipelineJob(
     return fail("invalid_spec", datasetId, { version: tag });
   }
 
-  // The claim, first: a live or succeeded stamp for the tuple refuses it (a rerun: a live one only).
+  // A live or succeeded stamp refuses the claim (a rerun: a live one only).
+  const dedupe = input.runnerQueue && memory.basis === "needs_runner";
   let stampId: number;
   try {
     const claimed = await db
-      .prepare(claimSql(rerun))
+      .prepare(dedupe ? CLAIM_RUNNER_MEMORY_REFUSAL_SQL : claimSql(rerun))
       .bind(datasetId, tag, recipe.name, recipe.version, recipe.engine, recipeInput)
       .run();
+    if (dedupe && claimed.meta.changes === 0)
+      return fail("needs_runner_memory", datasetId, { version: tag, memoryMb: memory.memoryMb });
     const id = claimed.meta?.last_row_id;
     if (typeof id !== "number") throw new Error("a stamp that was just claimed has no id");
     stampId = id;
@@ -2078,6 +2087,8 @@ export async function recomputeCounts(
  * take the same decision.
  *
  * A signal recipe over Zarr must use `runnerCandidates` and skip an unsized serving index before claiming a stamp.
+ * A named dispatch refuses `index_unsized` after it claims, and the candidate terms keep refused stamps eligible,
+ * so otherwise a queue would reclaim that dataset on every run.
  */
 export async function pipelineCandidates(
   env: Pick<Bindings, "DB" | "ENVIRONMENT">,
@@ -2234,8 +2245,9 @@ export type DryRunResult =
       recompute?: PipelineRecompute;
       /** Runner candidates skipped because the serving index could not size their stores. */
       unsized?: number;
+      skipped?: Record<string, number>;
       /**
-       * The datasets a run would dispatch (a named dataset that would be refused is not here). A runner run's one
+       * The datasets a run would dispatch (a named dataset that would be refused is not here). Each runner
        * dataset carries the memory its job would be granted (`memory_mb`, MiB) and whether it was sized from the
        * dataset's serving index or is the registry's figure (`memory_basis`, ADR 0163).
        */
@@ -2246,9 +2258,9 @@ export type DryRunResult =
         memory_basis?: "sized" | "registry";
       }>;
       /**
-       * The room a run would have in the recipe's pool and what would bound it, as a live run reads it
-       * (`clampRun`); `would_dispatch` of the queue is trimmed to it. Absent only when the recipe's tuple
-       * is held (`registry_drift`), which stops a run before the caps are read.
+       * The Tapis room includes the daily, live and tenant counts and the binding limit. The runner queue
+       * reports its pool's live slots and cap. A preview stops before reading room when the release
+       * is unavailable, omits the recipe, disables recompute or holds the tuple.
        */
       room?:
         | RunnerRoom
@@ -2372,10 +2384,28 @@ async function runnerDryRun(
 /** The most dataset rows the dry run reads to count what blocks each term. */
 const DRY_RUN_SCAN_ROWS = 5000;
 
+/** Live prerequisites as shown in the preview. */
+export async function pipelineDryRunConfig(
+  env: Bindings,
+  release: "fallback" | "release" | "refused",
+  executor: RecipeExecutor,
+  releaseDigest?: string,
+): Promise<DryRunConfig> {
+  return {
+    compute_enabled: computeEnabled(env),
+    runtime_image:
+      releaseDigest === undefined ? readRuntimeImage(env).state === "ok" : release === "release",
+    release: release === "fallback" ? "none" : release === "release" ? "ok" : "unavailable",
+    pipelines_account: (await pipelinesAccountId(env.DB)) !== null,
+    ...(executor === "runner"
+      ? { runners_enabled: computeRunnersEnabled(env) }
+      : { tapis_configured: tapisSubmitConfigured(env) }),
+  };
+}
+
 /**
  * Preview the run without a stamp, job or hold. A named run checks the dataset and its tuple.
- * The Tapis queue shows estimated SU and ineligibility counts. The runner queue checks the
- * Zarr serving indexes and shows the datasets it can size within the runner pool's room.
+ * The Tapis queue shows estimated SU and ineligibility counts.
  */
 export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise<DryRunResult> {
   if (input.releaseDigest !== undefined && input.datasetId === undefined)
@@ -2383,6 +2413,8 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
   const traits = recipeTraits(input.recipe);
   if (traits === null) return { ok: false, code: "recipe_unknown" };
   const executor = input.executor ?? "tapis";
+  if (executor === "runner" && input.datasetId === undefined)
+    return { ok: false, code: "invalid_spec", field: "executor" };
   // The route refuses these in its own words; a direct caller meets the boundary here. The executor is asked
   // before the placeholder, as `dispatchPipelineJob` asks it.
   if (!recipeRunsOn(traits, executor)) {
@@ -2400,20 +2432,7 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
   if (current.kind === "fallback" && recipe === null) return { ok: false, code: "recipe_unknown" };
   // A runner job is never priced (`estimateSuMilli` is not called for it).
   const perJob = executor === "runner" || recipe === null ? 0 : recipeEstimateMilli(recipe);
-  const config: DryRunConfig = {
-    compute_enabled: computeEnabled(env),
-    runtime_image:
-      input.releaseDigest === undefined
-        ? readRuntimeImage(env).state === "ok"
-        : current.kind === "release",
-    release:
-      current.kind === "fallback" ? "none" : current.kind === "release" ? "ok" : "unavailable",
-    pipelines_account: (await pipelinesAccountId(db)) !== null,
-    // Only a runner run asks for the switch: a Tapis run's answer is what it was before ADR 0121.
-    ...(executor === "runner"
-      ? { runners_enabled: computeRunnersEnabled(env) }
-      : { tapis_configured: tapisSubmitConfigured(env) }),
-  };
+  const config = await pipelineDryRunConfig(env, current.kind, executor, input.releaseDigest);
   const base = {
     ok: true as const,
     recipe: traits.name,
@@ -2462,26 +2481,6 @@ export async function pipelineDryRun(env: Bindings, input: DryRunInput): Promise
   }
   if (!recipeRunsInput(recipe, recipeInput, executor)) {
     return { ok: false, code: "invalid_spec", field: "input" };
-  }
-  if (executor === "runner" && input.datasetId === undefined) {
-    const preview = await dispatchRunnerEligible(
-      env,
-      {
-        recipe: input.recipe,
-        limit: input.limit ?? COMPUTE_PIPELINE_RUN_LIMIT_DEFAULT,
-        dryRun: true,
-      },
-      current.kind === "fallback" || "recompute" in current ? current : undefined,
-    );
-    const blocked = preview.wouldDispatch.length === 0 ? preview.stoppedBy : null;
-    return {
-      ...base,
-      estimate_milli_total: 0,
-      would_dispatch: preview.wouldDispatch,
-      unsized: preview.unsized,
-      ...(preview.room === null ? {} : { room: preview.room }),
-      ...(blocked === null ? {} : { blocked: { code: blocked, blocked_by: [] } }),
-    };
   }
   const releaseDigest = current.kind === "release" ? current.object.image.digest : null;
   if (await tupleHeld(db, recipe, recipeInput, releaseDigest)) {
@@ -2888,7 +2887,7 @@ export async function dispatchEligible(
   const recipe = effectiveRecipe(input.recipe, current);
   if (recipe === null)
     return stop(current.kind === "fallback" ? "recipe_unknown" : "recipe_not_in_release");
-  // The queue is the Tapis executor's (a runner run names one dataset), so it reads the input Tapis runs.
+  // This queue is the Tapis executor's. The runner queue is dispatchRunnerEligible.
   const recipeInput = defaultInput("tapis");
   if (current.kind === "release" && !recipeRunsInput(recipe, recipeInput, "tapis")) {
     return stop("invalid_spec");

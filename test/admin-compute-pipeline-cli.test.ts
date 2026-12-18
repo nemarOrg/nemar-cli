@@ -1297,9 +1297,15 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     );
   });
 
-  test("runner --eligible --limit 2 --dry-run prints the datasets, memory and free live slots", async () => {
+  async function runnerQueueWorld() {
     workerEnv = { ...ZARR_WORKER, COMPUTE_RUNNERS_ENABLED: "1" };
-    const env = await zarrWorld(["nm000104", "nm000105", "nm000106"]);
+    const env = await zarrWorld(["nm000104", "nm000105", "nm000106", "nm000107", "nm000108"]);
+    github.index("nm000104", {
+      source_commit: COMMIT,
+      store_count: 1,
+      stores: [{ groups: [{ modality: "EEG" }] }],
+    });
+    github.index("nm000105", sizedServingIndex(COMMIT, { channels: 46, samples: 21_595_500 }));
     await registerRunner(env.DB, fx.ownerId, {
       name: "queue_cpu",
       pool: "cpu",
@@ -1314,6 +1320,11 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
       site: "lab_a",
       trust: "lab",
     });
+    return env;
+  }
+
+  test("runner --eligible --limit 2 --dry-run prints memory, skipped counts and free live slots", async () => {
+    const env = await runnerQueueWorld();
     const r = await runCli("admin", [
       "run",
       "nemar-floor",
@@ -1326,11 +1337,24 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     ]);
     expect(r.exitCode).toBe(0);
     expect(r.stdout).toContain("runner room now: 64 left of the runners' live cap of 64");
-    expect(r.stdout).toContain("nm000104 v1.0.0, memory");
-    expect(r.stdout).toContain("nm000105 v1.0.0, memory");
-    expect(r.stdout).not.toContain("nm000106");
+    expect(r.stdout).toContain("skipped 1 with unsized serving indexes");
+    expect(r.stdout).toContain("skipped 1: needs_runner_memory");
+    expect(r.stdout).toContain("nm000106 v1.0.0, memory");
+    expect(r.stdout).toContain("nm000107 v1.0.0, memory");
+    expect(r.stdout).not.toContain("nm000108");
     expect(r.stdout + r.stderr).not.toContain("A runner run names one dataset with --dataset");
     expect(await count(env, "compute_jobs")).toBe(0);
+  });
+
+  test("runner --eligible prints the live_cap stop and the room before dispatch", async () => {
+    const env = await runnerQueueWorld();
+    await setPolicy(env.DB, fx.ownerId, { runners: { maxLiveJobs: { cpu: 1, gpu: 8 } } });
+    const r = await runCli("admin", ["run", "nemar-floor", "--eligible", "--executor", "runner"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("dispatched 1");
+    expect(r.stdout).toContain("The runner pool has reached its live cap. (live_cap)");
+    expect(r.stdout).toContain("runner room before the run: 1 left of the runners' live cap of 1");
+    expect(await count(env, "compute_jobs")).toBe(1);
   });
 
   test("an executor that is not a word and an input that is not a word are refused before anything is sent (MUTATION: drop the local check)", async () => {

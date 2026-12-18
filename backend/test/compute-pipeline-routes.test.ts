@@ -115,7 +115,7 @@ const audits = async (env: Bindings) =>
 describe("the administrator's eligible runner queue", () => {
   const queue = { recipe: "nemar-floor", executor: "runner", eligible: true, limit: 2 };
 
-  test("previews memory and unsized skips without writes, then dispatches the preview", async () => {
+  test("previews runner skips and trims four sized datasets to two even with live prerequisites missing", async () => {
     const env = fx.env({ ENVIRONMENT: "development", COMPUTE_RUNNERS_ENABLED: "1" });
     const github = startGithubCompareStandin();
     const seams = globalThis as { NEMAR_GITHUB_API_URL?: string; NEMAR_ZARR_INDEX_BASE?: string };
@@ -123,7 +123,6 @@ describe("the administrator's eligible runner queue", () => {
     seams.NEMAR_GITHUB_API_URL = github.url;
     seams.NEMAR_ZARR_INDEX_BASE = github.indexBase;
     try {
-      await seedPipelinesAccount(env);
       await registerRunner(env.DB, fx.ownerId, {
         name: "queue_cpu",
         pool: "cpu",
@@ -138,10 +137,21 @@ describe("the administrator's eligible runner queue", () => {
         site: "lab_a",
         trust: "lab",
       });
-      const ids = ["nm000104", "nm000105", "nm000106"];
+      const ids = [
+        "nm000104",
+        "nm000105",
+        "nm000106",
+        "nm000107",
+        "nm000108",
+        "nm000109",
+        "nm000110",
+      ];
+      const trimmed = ids.slice(3, 5);
+      const skipped = { index_unsized: 1, needs_runner_memory: 1, zarr_copy_not_ready: 1 };
       const commit = "0123456789abcdef0123456789abcdef01234567";
       for (const id of ids) {
         await seedEegDataset(env, id);
+        if (id === ids[2]) continue;
         await env.DB.prepare(
           "UPDATE datasets SET zarr_source_commit = ?1, zarr_status = 'ready', zarr_store_count = 3 WHERE dataset_id = ?2",
         )
@@ -152,19 +162,35 @@ describe("the administrator's eligible runner queue", () => {
           id,
           id === ids[0]
             ? { source_commit: commit, store_count: 1, stores: [{ groups: [{ modality: "EEG" }] }] }
-            : sizedServingIndex(commit),
+            : sizedServingIndex(commit, id === ids[1] ? { channels: 46, samples: 21_595_500 } : {}),
         );
       }
       const before = await n(env, "audit_log");
-      const dry = await run("admin", { ...queue, dry_run: true }, env);
+      const dry = await run(
+        "admin",
+        { ...queue, dry_run: true },
+        {
+          ...env,
+          COMPUTE_ENABLED: "0",
+          COMPUTE_RUNNERS_ENABLED: "0",
+          COMPUTE_RUNTIME_IMAGE: "",
+        },
+      );
       expect(dry.status).toBe(200);
       expect(ComputePipelineRunResponseSchema.parse(dry.body)).toMatchObject({
         executor: "runner",
         input: "zarr",
         recompute: "all",
         unsized: 1,
+        skipped,
+        config: {
+          compute_enabled: false,
+          runners_enabled: false,
+          pipelines_account: false,
+          runtime_image: false,
+        },
         room: { live_left: 64, live_cap: 64 },
-        would_dispatch: ids.slice(1).map((dataset_id) => ({
+        would_dispatch: trimmed.map((dataset_id) => ({
           dataset_id,
           memory_mb: expect.any(Number),
           memory_basis: "sized",
@@ -173,19 +199,37 @@ describe("the administrator's eligible runner queue", () => {
       expect(await n(env, "compute_jobs")).toBe(0);
       expect(await n(env, "compute_pipeline_stamps")).toBe(0);
       expect(await n(env, "audit_log")).toBe(before);
+      await seedPipelinesAccount(env);
       const live = await run("admin", queue, env);
       expect(live.status).toBe(201);
       expect(ComputePipelineRunResponseSchema.parse(live.body)).toMatchObject({
         dispatched: 2,
         unsized: 1,
-        results: ids.slice(1).map((dataset_id) => ({ dataset_id, ok: true })),
+        skipped,
+        results: [
+          { dataset_id: ids[2], ok: false, code: "zarr_copy_not_ready" },
+          ...trimmed.map((dataset_id) => ({ dataset_id, ok: true })),
+        ],
       });
-      expect(await n(env, "compute_pipeline_stamps")).toBe(2);
+      expect(await n(env, "compute_pipeline_stamps")).toBe(3);
+      const details = (await audits(env)).map(({ details }) => JSON.parse(details));
+      expect(details).toEqual([expect.objectContaining({ skipped })]);
     } finally {
       seams.NEMAR_GITHUB_API_URL = previous.github;
       seams.NEMAR_ZARR_INDEX_BASE = previous.index;
       github.stop();
     }
+  });
+
+  test("an unserved pool answers HTTP 200 with no_runner and no audit", async () => {
+    const env = fx.env({ COMPUTE_RUNNERS_ENABLED: "1" });
+    expect(await run("admin", queue, env)).toMatchObject({
+      status: 200,
+      body: { stopped_by: "no_runner", dispatched: 0, results: [] },
+    });
+    expect(await n(env, "compute_pipeline_stamps")).toBe(0);
+    expect(await n(env, "compute_jobs")).toBe(0);
+    expect(await audits(env)).toEqual([]);
   });
 
   test("runners off answers runners_disabled before writing", async () => {

@@ -25,7 +25,10 @@
  *      a cancel-requested job; the statements' text;
  *  (e) lifecycle: records that never landed are replayed, a waiting job's cancel ends in SQL and frees its
  *      tuple and its slot, the records copy, the two attention words, and a cancel-requested `unreported`
- *      row that DM-05's revoke left.
+ *      row that DM-05's revoke left;
+ *  (f) eligible dispatch: (a) the unsized test kills claiming an unsized stamp, (b) the fills-room test
+ *      kills using Tapis room, (c) the recompute test kills ignoring none, (d) the held-tuple test kills
+ *      removing the preflight hold, and (e) the unserved-pool test kills removing the no_runner stop.
  */
 
 import {
@@ -375,7 +378,7 @@ describe("the promoted Zarr runner queue", () => {
     expect(await dispatchQueue()).toMatchObject({
       dispatched: 3,
       stoppedBy: "live_cap",
-      unsized: 1,
+      skipped: { index_unsized: 1 },
       room: { live_cap: 3, live_left: 3 },
     });
     const first = await snapshot();
@@ -404,7 +407,7 @@ describe("the promoted Zarr runner queue", () => {
     expect(await dispatchQueue()).toMatchObject({
       dispatched: 1,
       stoppedBy: "live_cap",
-      unsized: 1,
+      skipped: { index_unsized: 1 },
     });
     expect((await snapshot()).map(({ dataset_id }) => dataset_id)).toEqual(datasets.slice(0, 4));
     expect(
@@ -419,7 +422,11 @@ describe("the promoted Zarr runner queue", () => {
     const { db, seed, dispatchQueue } = await world();
     const id = await unsizedDataset(seed);
     for (let i = 0; i < 2; i++) {
-      expect(await dispatchQueue()).toMatchObject({ dispatched: 0, unsized: 1, results: [] });
+      expect(await dispatchQueue()).toMatchObject({
+        dispatched: 0,
+        skipped: { index_unsized: 1 },
+        results: [],
+      });
       expect(
         await db
           .prepare("SELECT id FROM compute_pipeline_stamps WHERE dataset_id = ?1")
@@ -427,6 +434,52 @@ describe("the promoted Zarr runner queue", () => {
           .first(),
       ).toBeNull();
     }
+  }, 30_000);
+
+  test("pages past eleven unsized indexes to dispatch three jobs in ID order", async () => {
+    const { db, seed, dispatchQueue, snapshot } = await world();
+    for (let i = 0; i < 11; i++) await unsizedDataset(seed);
+    const sized = [await seed(), await seed(), await seed()];
+    expect(await dispatchQueue()).toMatchObject({
+      dispatched: 3,
+      stoppedBy: "live_cap",
+      skipped: { index_unsized: 11 },
+    });
+    expect((await snapshot()).map(({ dataset_id }) => dataset_id)).toEqual(sized);
+    expect(
+      await db.prepare("SELECT id FROM compute_pipeline_stamps WHERE state = 'refused'").first(),
+    ).toBeNull();
+  }, 30_000);
+
+  test("stops after reading 50 serving indexes even when none size a job", async () => {
+    const { seed, dispatchQueue, snapshot } = await world();
+    for (let i = 0; i < 50; i++) await unsizedDataset(seed);
+    await seed();
+    expect(await dispatchQueue()).toMatchObject({
+      dispatched: 0,
+      skipped: { index_unsized: 50 },
+    });
+    expect(await snapshot()).toEqual([]);
+  }, 30_000);
+
+  test("counts a memory refusal without duplicating its stamp and retries with a larger runner", async () => {
+    const { db, e, actor, seed, dispatchQueue, snapshot } = await world();
+    const oversized = await seed();
+    github.index(oversized, sizedServingIndex(COMMIT, { channels: 46, samples: 21_595_500 }));
+    for (let i = 0; i < 2; i++) {
+      expect(await dispatchQueue()).toMatchObject({
+        dispatched: 0,
+        skipped: { needs_runner_memory: 1 },
+      });
+    }
+    const refusals = await db
+      .prepare("SELECT state, refusal_code FROM compute_pipeline_stamps WHERE dataset_id = ?")
+      .bind(oversized)
+      .all();
+    expect(refusals.results).toEqual([{ state: "refused", refusal_code: "needs_runner_memory" }]);
+    await runner(e, { memory_mb: 128_000 }, actor.userId);
+    expect(await dispatchQueue()).toMatchObject({ dispatched: 1, skipped: {} });
+    expect((await snapshot()).map(({ dataset_id }) => dataset_id)).toEqual([oversized]);
   }, 30_000);
 
   test("an unserved pool stops with no_runner before writing anything", async () => {
@@ -476,12 +529,19 @@ describe("the promoted Zarr runner queue", () => {
   test("a held Zarr tuple ends the queue before it reads room or attempts a dataset", async () => {
     const { db, seed, dispatchQueue, snapshot } = await world();
     const id = await seed();
-    expect(await dispatchQueue()).toMatchObject({ dispatched: 1 });
+    const failed = await seed();
+    expect(await dispatchQueue()).toMatchObject({ dispatched: 2 });
     await db
       .prepare(
         "UPDATE compute_pipeline_stamps SET state = 'failed', refusal_code = 'tuple_mismatch' WHERE dataset_id = ?1",
       )
       .bind(id)
+      .run();
+    await db
+      .prepare(
+        "UPDATE compute_jobs SET state = 'cancelled' WHERE id = (SELECT job_id FROM compute_pipeline_stamps WHERE dataset_id = ?)",
+      )
+      .bind(failed)
       .run();
     await seed();
     expect(await dispatchQueue()).toMatchObject({
@@ -490,7 +550,13 @@ describe("the promoted Zarr runner queue", () => {
       room: null,
       results: [],
     });
-    expect(await snapshot()).toHaveLength(1);
+    expect(await snapshot()).toHaveLength(2);
+    expect(
+      await db
+        .prepare("SELECT state FROM compute_pipeline_stamps WHERE dataset_id = ?")
+        .bind(failed)
+        .first(),
+    ).toMatchObject({ state: "failed" });
   }, 30_000);
 
   test("racing runner queues cannot exceed the live INSERT guard", async () => {
