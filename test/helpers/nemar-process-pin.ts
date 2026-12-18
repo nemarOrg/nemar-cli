@@ -22,6 +22,14 @@ function git(dir: string, args: string[], input?: string) {
   });
 }
 
+export function checkoutHead(dir: string): string {
+  const result = git(dir, ["rev-parse", "--verify", "HEAD"]);
+  if (result.status !== 0 || result.stdout === null) {
+    throw new Error("Cannot read HEAD of the NEMAR_PROCESS_DIR checkout");
+  }
+  return result.stdout.toString("utf8").trim();
+}
+
 /**
  * The pinned nemar-process files the fixture copies, read from a checkout in one `git cat-file --batch`,
  * or why they cannot be read: the checkout is absent, lacks the pinned commit, or lacks a blob.

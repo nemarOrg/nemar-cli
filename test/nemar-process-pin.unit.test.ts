@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkoutDir, pinnedCopies, readPin } from "./helpers/nemar-process-pin";
+import { checkoutDir, checkoutHead, pinnedCopies, readPin } from "./helpers/nemar-process-pin";
 
 const root = join(import.meta.dir, "..");
 const pin = readPin();
@@ -26,8 +26,15 @@ for (const { copy, bytes, sha256 } of copies) {
   });
 }
 
-const held = pinnedCopies(checkoutDir(), pin.ref, copies);
+const dir = checkoutDir();
+const held = pinnedCopies(dir, pin.ref, copies);
 const required = process.env.NEMAR_REQUIRE_PROCESS_PIN === "1";
+
+if (required && dir) {
+  test("the required nemar-process checkout has HEAD at the pin", () => {
+    expect(checkoutHead(dir)).toBe(pin.ref);
+  });
+}
 if (!held.ok && !required) {
   console.log(`[nemar-process pin] byte comparison skipped: ${held.reason}`);
 }

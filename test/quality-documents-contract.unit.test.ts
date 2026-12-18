@@ -99,12 +99,13 @@ describe("the fixture is nemar-process's product, byte for byte", () => {
 
   const held = pinnedCopies(process.env.NEMAR_PROCESS_DIR, sums.source_commit, sums.files);
   // A skipped test's title is not printed by every reporter: the reason is logged as well.
-  if (!held.ok)
+  const required = process.env.NEMAR_REQUIRE_PROCESS_PIN === "1";
+  if (!held.ok && !required)
     console.log(`[quality fixture] byte comparison with nemar-process skipped: ${held.reason}`);
-  test.skipIf(!held.ok)(
-    `each copy is the nemar-process file at the pinned commit${held.ok ? "" : ` (skipped: ${held.reason})`}`,
+  test.skipIf(!held.ok && !required)(
+    "each copy is the nemar-process file at the pinned commit",
     () => {
-      if (!held.ok) return;
+      if (!held.ok) throw new Error(held.reason);
       for (const f of sums.files) {
         const pinned = held.blobs.get(f.source);
         expect(pinned, f.source).toBeDefined();

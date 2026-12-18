@@ -1207,6 +1207,7 @@ jobs:
           # Same checkout, same rule, for the page-owned words of the publication
           # review (ADR 0102, #1780): a path that is not there FAILS.
           NEMAR_WEBSITE_REVIEW_COPY: website-copy/src/lib/publication-review-copy.ts
+          # Require the checkout at the pin and the historical quality fixture blobs.
           NEMAR_PROCESS_DIR: process-copy
           NEMAR_REQUIRE_PROCESS_PIN: "1"
           # Require the nemar-process source checks for the floor's memory sizing and the Zarr input's delta paths.
