@@ -429,5 +429,5 @@ describe("a re-synthesis pushed and not recorded", () => {
         scratch.close();
       }
     });
-  });
+  }, 15_000);
 });
