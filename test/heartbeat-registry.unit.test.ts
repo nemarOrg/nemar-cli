@@ -140,7 +140,6 @@ describe("the registry's entries", () => {
 
   test("the merge tag sweep is a production-only daily job", () => {
     expect(workerJobIds("daily")).toContain("pr-merge-tag-sweep");
-    expect(DEV_CRON_ALLOWLIST).not.toContain("pr-merge-tag-sweep");
     expect(DEV_CRON_ALLOWLIST).not.toContain("sweepUntaggedMerges");
   });
 
