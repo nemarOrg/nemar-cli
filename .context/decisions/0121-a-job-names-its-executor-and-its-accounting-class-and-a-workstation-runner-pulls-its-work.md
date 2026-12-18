@@ -30,7 +30,7 @@ Money must be counted only where an allocation exists, and every job, wherever i
    `compute_jobs.accounting` is `su` (the default) or `none`, and a Tapis job is always `su`: a table CHECK says so.
    Executor mechanics select `executor = 'tapis'`: the advance tick, the submit claim, the cancel sweep, the tenant sweep, the admin advance, and every Tapis admission path, including the pipeline admitter of #2121 phase P3 when it lands.
    Money and tenancy select `accounting = 'su'`: the ledger, `tenantGuard`, the pipelines' live cap, the observer's settlement and the ACCESS report.
-   Only a job whose `source` is `pipeline` (the administrator's pipeline run) can be a runner job; a person's or a partner's job is never `none`, which keeps ADR 0040 and ADR 0042 intact.
+   Only a job whose `source` is `pipeline` (an administrator's or the runner feed's pipeline run) can be a runner job; a person's or a partner's job is never `none`, which keeps ADR 0040 and ADR 0042 intact.
    `su` means Expanse's allocation: the ledger unit is the Expanse service unit (SU), so a runner on another cluster needs its own accounting decision before it is `su`, and an ACCESS report keyed on `su` must not be sent for it.
 2. **There is no new state.**
    A waiting runner job is `created` with `runner_claimed_at` NULL; a claim sets `runner_claimed_at`, `runner_id` and a lease and leaves the state `created`.
@@ -121,7 +121,7 @@ A pool needs a live registered runner, and an unsized serving index is skipped b
 The dry run shows the datasets, their sized memory, skip counts by refusal word and the pool's room.
 
 The owner also permits the production runner feed to dispatch recipes that declare both automatic dispatch and the runner executor.
-It runs every 30 minutes on its own trigger (`10,40 * * * *`), with its own D1 and subrequest allowances.
+It runs only in production, every 30 minutes on its own trigger (`10,40 * * * *`), with its own D1 and subrequest allowances.
 It reads and writes nothing unless `COMPUTE_RUNNER_FEED_ENABLED`, `COMPUTE_ENABLED`, and `COMPUTE_RUNNERS_ENABLED` are all exactly `"1"`.
 The feeder syncs stamps once and shares its dispatch and scan limits across recipes.
 The dispatch service rechecks the feed switch and refuses a cron runner dispatch with `runner_feed_off` if the feed is disabled.

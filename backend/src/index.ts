@@ -1150,12 +1150,28 @@ const workerHandlers = recordHandlerFailures({
     if (event.cron === RUNNER_FEED_CRON) {
       if (env.ENVIRONMENT === "production") {
         ctx.waitUntil(
-          beat("compute-runner-feed", () => runComputeRunnerFeedCron(env)).then((r) => {
-            if (!r || r.outcome === "off") return;
-            const line = `[compute-runner-feed] outcome=${r.outcome} dispatched=${r.dispatched} recipes=${JSON.stringify(r.recipes)}`;
-            if (r.outcome !== "ok") console.error(line);
-            else if (r.dispatched > 0) console.log(line);
-          }),
+          beat("compute-runner-feed", () => runComputeRunnerFeedCron(env))
+            .then((r) => {
+              if (!r || r.outcome === "off") return;
+              const warning = r.recipes.some(
+                ({ stoppedBy, skipped }) =>
+                  (stoppedBy !== null &&
+                    stoppedBy !== "live_cap" &&
+                    stoppedBy !== "tick_cap" &&
+                    stoppedBy !== "scan_budget") ||
+                  Object.keys(skipped).length > 0,
+              );
+              const error = r.error === undefined ? "" : ` error=${r.error}`;
+              const line = `[compute-runner-feed] outcome=${r.outcome} dispatched=${r.dispatched}${error} recipes=${JSON.stringify(r.recipes)}`;
+              if (warning) console.warn(line);
+              else if (r.outcome !== "ok") console.error(line);
+              else if (r.dispatched > 0) console.log(line);
+            })
+            .catch((err) =>
+              console.error(
+                `[compute-runner-feed] tick failed error=${err instanceof Error ? err.name : "unknown"}`,
+              ),
+            ),
         );
       }
       return;

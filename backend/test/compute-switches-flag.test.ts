@@ -1,6 +1,7 @@
 /**
  * The compute gateway's switches, and where they are set (epic #2005 phase A4, #2009;
- * ADR 0118 decision 8 and the amendment of 2026-11-14).
+ * “The compute gateway records every tenant job and keeps the ledger in Expanse service units”,
+ * decision 8 and the amendment of 2026-11-14).
  *
  * `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are "1" in the production `[vars]` table of
  * `backend/wrangler-sccn.toml`, decided by the owner on 2026-11-30, on in release 0.10.67.

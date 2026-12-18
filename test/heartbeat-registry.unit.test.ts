@@ -116,7 +116,7 @@ describe("the registry's entries", () => {
     }
   });
 
-  test("53 Worker jobs: 19 on auto-import, 30 on daily, 1 on MeSH, 2 on held-import release and 1 on runner feed", () => {
+  test("Worker jobs are registered for each trigger, including the runner feed", () => {
     expect(workerJobIds("30m")).toHaveLength(19);
     expect(workerJobIds("daily")).toHaveLength(30);
     expect(workerJobIds("mesh")).toEqual(["mesh-sync"]);
@@ -126,8 +126,8 @@ describe("the registry's entries", () => {
     ]);
     expect(workerJobIds("runner-feed")).toEqual(["compute-runner-feed"]);
     const workers = HEARTBEAT_REGISTRY.filter((e) => e.source === "worker");
-    // The 53 jobs and five triggers.
-    expect(workers).toHaveLength(58);
+    // The existing jobs and triggers, plus compute-runner-feed and tick-runner-feed.
+    expect(workers).toHaveLength(56 + 2);
     expect(workers.filter((e) => e.crons).map((e) => e.id)).toEqual([
       "tick-30m",
       "tick-daily",
@@ -239,8 +239,8 @@ describe("cadence follows the cron", () => {
         checked.push(e.id);
       }
     }
-    // Five triggers, eleven workflows and two host lines.
-    expect(new Set(checked).size).toBe(18);
+    // Four existing triggers, eleven workflows and two host lines, plus tick-runner-feed.
+    expect(new Set(checked).size).toBe(17 + 1);
   });
 
   test("a Worker job follows its trigger's cadence, unless named sparser", () => {
@@ -285,8 +285,8 @@ describe("the class guard: every trigger and scheduled workflow has an entry", (
 
   test("every cron in backend/wrangler-sccn.toml (every environment) fires a trigger entry, and every trigger entry's cron is there", () => {
     const crons = wranglerCrons();
-    // Production's five and `[env.dev]`'s one, as read.
-    expect(crons).toHaveLength(6);
+    // Four existing production triggers and one dev trigger, plus the production runner-feed trigger.
+    expect(crons).toHaveLength(5 + 1);
     for (const cron of crons)
       expect({ cron, entry: triggerEntryFor(cron)?.id ?? null }).not.toEqual({
         cron,

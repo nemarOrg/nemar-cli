@@ -11,6 +11,7 @@
 
 import {
   RECIPE_TRAITS,
+  type RecipeTraits,
   defaultInput,
   findRecipe,
   placeholderRefusal,
@@ -29,6 +30,7 @@ import {
   type PipelineActor,
   type PipelineRefusal,
   type RunnerRoom,
+  SYNC_STAMPS_PER_CALL,
   dispatchPipelineJob,
   pipelineDryRunConfig,
   pipelinesAccountId,
@@ -203,6 +205,7 @@ export async function dispatchRunnerEligible(
           },
           current,
         );
+        // The dispatch boundary rechecks the cron switch before any claim.
         if (!result.ok && result.code === "runner_feed_off") return stop("run_failed");
         if (
           !result.ok &&
@@ -276,10 +279,15 @@ export const RUNNER_FEED_SCAN_BUDGET = 16;
 const RUNNER_FEED_RECIPES = RECIPE_TRAITS.filter(
   (recipe) => recipe.autoDispatch && recipeRunsOn(recipe, "runner"),
 );
-const STAMP_SYNC_MAX = 1 + 50 * 9;
+export const RUNNER_FEED_CANDIDATE_PAGE_D1_QUERIES = 20;
+export const RUNNER_FEED_CANDIDATE_D1_QUERIES = 24;
+export const RUNNER_FEED_CANDIDATE_DISPATCH_SUBREQUESTS = 26;
+export const RUNNER_FEED_CANDIDATE_INDEX_READS = 1;
+export const RUNNER_FEED_CANDIDATE_GITHUB_READS = 30;
+const STAMP_SYNC_MAX = 1 + SYNC_STAMPS_PER_CALL * 9;
 // Each nonfinal page in a recipe spends at least one remaining dispatch plus the extra tries.
 const CANDIDATE_PAGE_MAX =
-  20 *
+  RUNNER_FEED_CANDIDATE_PAGE_D1_QUERIES *
   (Math.floor(RUNNER_FEED_SCAN_BUDGET / (1 + PIPELINE_RUN_EXTRA_TRIES)) +
     RUNNER_FEED_RECIPES.length);
 const HEARTBEAT_MAX = 4;
@@ -291,20 +299,24 @@ export const RUNNER_FEED_TICK_WORST_CASE = {
     HEARTBEAT_MAX +
     8 * RUNNER_FEED_RECIPES.length +
     CANDIDATE_PAGE_MAX +
-    RUNNER_FEED_SCAN_BUDGET * (26 + 1 + 30),
+    RUNNER_FEED_SCAN_BUDGET *
+      (RUNNER_FEED_CANDIDATE_DISPATCH_SUBREQUESTS +
+        RUNNER_FEED_CANDIDATE_INDEX_READS +
+        RUNNER_FEED_CANDIDATE_GITHUB_READS),
   d1Queries:
     STAMP_SYNC_MAX +
     52 +
     HEARTBEAT_MAX +
     6 * RUNNER_FEED_RECIPES.length +
     CANDIDATE_PAGE_MAX +
-    RUNNER_FEED_SCAN_BUDGET * 24,
+    RUNNER_FEED_SCAN_BUDGET * RUNNER_FEED_CANDIDATE_D1_QUERIES,
 };
 
 type RunnerFeedRecipeOutcome = {
   recipe: string;
   dispatched: number;
   stoppedBy: PipelineRefusal | "tick_cap" | null;
+  skipped: RunnerEligibleRun["skipped"];
 };
 
 type RunnerFeedOutcome =
@@ -314,6 +326,7 @@ type RunnerFeedOutcome =
       outcome: "ok" | "policy_unreadable" | "run_failed";
       dispatched: number;
       recipes: RunnerFeedRecipeOutcome[];
+      error?: string;
     };
 
 /**
@@ -334,7 +347,10 @@ type RunnerFeedOutcome =
  * and “A serving index ahead of its tag by NEMAR’s own metadata is staged, as the tag’s”.
  * With the current single recipe, the terms total 1,505 subrequests and 937 D1 queries.
  */
-export async function runComputeRunnerFeedCron(env: Bindings): Promise<RunnerFeedOutcome> {
+export async function runComputeRunnerFeedCron(
+  env: Bindings,
+  feedRecipes: readonly RecipeTraits[] = RUNNER_FEED_RECIPES,
+): Promise<RunnerFeedOutcome> {
   if (!isExactProduction(env)) return null;
   if (!computeRunnerFeedEnabled(env)) return { outcome: "off" };
 
@@ -345,7 +361,7 @@ export async function runComputeRunnerFeedCron(env: Bindings): Promise<RunnerFee
   try {
     const sync = await syncPipelineStamps(env);
     let failed = sync.errored + sync.reconcile_errored > 0;
-    for (const recipe of RUNNER_FEED_RECIPES) {
+    for (const recipe of feedRecipes) {
       const pool = poolOfRecipe(recipe);
       const limit = COMPUTE_PIPELINE_RUN_PER_INVOCATION - dispatched;
       const stoppedBy = fullPools.has(pool)
@@ -356,7 +372,7 @@ export async function runComputeRunnerFeedCron(env: Bindings): Promise<RunnerFee
             ? "scan_budget"
             : null;
       if (stoppedBy !== null) {
-        recipes.push({ recipe: recipe.name, dispatched: 0, stoppedBy });
+        recipes.push({ recipe: recipe.name, dispatched: 0, stoppedBy, skipped: {} });
         continue;
       }
 
@@ -371,12 +387,18 @@ export async function runComputeRunnerFeedCron(env: Bindings): Promise<RunnerFee
       scanBudget -= run.scanned;
       if (run.stoppedBy === "live_cap" || run.stoppedBy === "over_concurrency") fullPools.add(pool);
       if (run.stoppedBy === "run_failed" || run.stoppedBy === "create_failed") failed = true;
-      recipes.push({ recipe: recipe.name, dispatched: run.dispatched, stoppedBy: run.stoppedBy });
+      recipes.push({
+        recipe: recipe.name,
+        dispatched: run.dispatched,
+        stoppedBy: run.stoppedBy,
+        skipped: run.skipped,
+      });
     }
     return { outcome: failed ? "run_failed" : "ok", dispatched, recipes };
   } catch (err) {
     return {
       outcome: err instanceof ComputePolicyUnreadable ? "policy_unreadable" : "run_failed",
+      error: err instanceof Error ? err.name : "unknown",
       dispatched,
       recipes,
     };
