@@ -31,7 +31,7 @@ import type { CheckContext, Finding } from "./doctor/types.js";
 import { isNonProductionEnv } from "./environment.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { errorMessage } from "./repo-metadata.js";
-import { getManifest } from "./s3.js";
+import { headManifestObject } from "./s3.js";
 
 /**
  * How far back the sweep looks. A publish-time failure is at most one day
@@ -45,7 +45,7 @@ export const MANIFEST_SWEEP_WINDOW = "-30 days";
  * SQLite db. The predicates mirror the missing-manifest doctor check's
  * candidate query (active + public + has a repo to regenerate from), narrowed
  * to recently created versions. The LIMIT bounds the per-run subrequest cost:
- * one unsigned S3 GET per row, plus a signed retry on 403.
+ * one unsigned S3 HEAD per row, plus a signed retry on 403.
  */
 export const MANIFEST_SWEEP_LIMIT = 50;
 
@@ -124,8 +124,20 @@ export async function manifestIntegritySweep(env: Bindings): Promise<void> {
   // signal.
   let checkFailures = 0;
   for (const row of rows) {
+    // A HEAD, never a GET: presence is the whole question, and a GET moved every in-window
+    // manifest's bytes (tens of megabytes for a large dataset) into the daily invocation's 128 MB
+    // (#3300). `unavailable` (the signed retry refused or failed) is a failed check, as a GET's
+    // throw was: not proof that the manifest is missing.
     try {
-      if ((await getManifest(s3, row.dataset_id, row.version)) !== null) continue;
+      const head = await headManifestObject(s3, row.dataset_id, row.version);
+      if (head.kind === "found") continue;
+      if (head.kind === "unavailable") {
+        throw new Error(
+          head.reason === "signed-fallback-refused"
+            ? `Failed to HEAD manifest after signed retry: ${head.cause}`
+            : `Failed to HEAD manifest: ${head.reason}`,
+        );
+      }
     } catch (err) {
       // Transient S3/network error, not proof of a missing manifest. Skip
       // rather than regenerate over an object we could not read.
