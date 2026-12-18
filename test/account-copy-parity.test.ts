@@ -157,6 +157,7 @@ describe("the copy table's own rules", () => {
   test("every placeholder comes from the declared vocabulary", () => {
     const allowed = new Set([
       "label",
+      "name",
       "blocks",
       "web",
       "cli",
