@@ -745,6 +745,7 @@ export async function listAccessRequests(
 }
 
 export interface DecideAccessRequestResponse {
+  access?: CollaboratorAccess;
   message: string;
   dataset_id: string;
   username: string;
@@ -805,11 +806,11 @@ export async function inviteCollaborator(
 
 export async function changeCollaboratorAccess(
   datasetId: string,
-  user: string,
+  username: string,
   decision: CollaboratorGrantDecision,
-): Promise<{ dataset_id: string; user_id: number; access: CollaboratorAccess }> {
+): Promise<{ dataset_id: string; user_id: number; access?: CollaboratorAccess }> {
   return request(
-    `/datasets/${datasetId}/collaborators/${usernamePathStep(user)}/access`,
+    `/datasets/${datasetId}/collaborators/${usernamePathStep(username)}/access`,
     { method: "PUT", body: JSON.stringify(decision) },
     true,
   );

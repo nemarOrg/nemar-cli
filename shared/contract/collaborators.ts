@@ -31,7 +31,11 @@ export const collaboratorGrantSchema = z.object({
 export const collaboratorAccessSchema = collaboratorGrantSchema.extend({
   access: z.enum(COLLABORATOR_ACCESS),
 });
-export type CollaboratorGrantDecision = Required<z.infer<typeof collaboratorGrantSchema>>;
+export type CollaboratorAttestation = { version: typeof COLLABORATOR_ATTESTATION_VERSION };
+export type CollaboratorGrantDecision = {
+  access: CollaboratorAccess;
+  attestation: CollaboratorAttestation;
+};
 
 /**
  * What GitHub shows for one grant: `accepted` (a direct collaborator of the repository),
@@ -60,6 +64,8 @@ export const COLLABORATOR_INVITE_CODES = [
   "github_handle_not_found",
   "github_handle_changed",
   "user_no_github",
+  "collaborator_access_differs",
+  "grant_removed",
 ] as const;
 export type CollaboratorInviteCode = (typeof COLLABORATOR_INVITE_CODES)[number];
 export const collaboratorInviteCodeSchema = z.enum(COLLABORATOR_INVITE_CODES);
@@ -75,6 +81,8 @@ export const COLLABORATOR_INVITE_COPY: Record<CollaboratorInviteCode, AccountCop
   github_handle_not_found: "collaborator.invite.handle_not_found",
   github_handle_changed: "collaborator.invite.handle_changed",
   user_no_github: "collaborator.invite.no_handle",
+  collaborator_access_differs: "collaborator.access.differs",
+  grant_removed: "collaborator.invite.grant_removed",
 };
 
 /**
@@ -91,6 +99,8 @@ export const COLLABORATOR_INVITE_REFUSAL_STATUS = {
   github_handle_not_found: 409,
   github_handle_changed: 409,
   user_no_github: 409,
+  collaborator_access_differs: 409,
+  grant_removed: 409,
 } as const satisfies Partial<Record<CollaboratorInviteCode, number>>;
 
 /**
@@ -119,6 +129,8 @@ export const COLLABORATOR_INVITE_REFUSAL_CODES: readonly string[] = [
   "github_handle_not_found",
   "github_handle_changed",
   "user_no_github",
+  "collaborator_access_differs",
+  "grant_removed",
 ] satisfies readonly CollaboratorInviteCode[];
 
 /** The body of an invite or approve answer about a grant. */
@@ -132,6 +144,7 @@ export const collaboratorInviteResponseSchema = z
     /** Set on a refusal: the sentence again (the word, for `user_no_github`), for a client that reads `error`. */
     error: z.string().optional(),
     detail: z.string().optional(),
+    access: z.enum(COLLABORATOR_ACCESS).optional(),
   })
   .passthrough();
 export type CollaboratorInviteResponse = z.infer<typeof collaboratorInviteResponseSchema>;
@@ -276,6 +289,8 @@ export const COLLABORATOR_RECONCILE_UNSETTLED_OUTCOMES = [
   "github_handle_not_found",
   "github_handle_changed",
   "user_no_github",
+  "collaborator_access_differs",
+  "grant_removed",
 ] as const satisfies readonly CollaboratorReconcileOutcome[];
 
 /**

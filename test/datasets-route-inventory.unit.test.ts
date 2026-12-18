@@ -63,7 +63,7 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "POST /:id/access-requests/:username/approve": 3,
   "POST /:id/access-requests/:username/deny": 2,
   "GET /:id/collaborators": 2,
-  "PUT /:id/collaborators/:userId/access": 4,
+  "PUT /:id/collaborators/:username/access": 4,
   "DELETE /:id/collaborators/:username": 2,
 
   // Draft deletion
@@ -106,7 +106,7 @@ const EXPECTED_CHAINS: Record<string, string[]> = {
   "POST /:id/access-requests/:username/approve": ["auth", "cliVersionGuard", "handler"],
   "POST /:id/access-requests/:username/deny": ["auth", "handler"],
   "GET /:id/collaborators": ["auth", "handler"],
-  "PUT /:id/collaborators/:userId/access": ["auth", "cliVersionGuard", "handler", "handler"],
+  "PUT /:id/collaborators/:username/access": ["auth", "cliVersionGuard", "handler", "handler"],
   "DELETE /:id/collaborators/:username": ["auth", "handler"],
   "DELETE /:id": ["auth", "handler"],
   "POST /:id/publish/request": ["auth", "handler"],

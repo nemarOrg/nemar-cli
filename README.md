@@ -313,7 +313,9 @@ nemar dataset manifest [ver]   # View version manifests
 
 ```bash
 nemar dataset request-access <id>          # Request collaborator access
-nemar dataset invite <user> <id>           # Invite collaborator
+nemar dataset invite <user> <id>           # Invite collaborator (read by default)
+nemar dataset approve <user> <id>          # Also: nemar dataset access approve
+nemar dataset collaborator-access <id> <user> read|write  # Change a collaborator's tier
 nemar dataset collaborators <id>           # List collaborators
 ```
 

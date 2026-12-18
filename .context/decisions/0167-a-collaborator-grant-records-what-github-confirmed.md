@@ -150,36 +150,34 @@ Receipts of this amendment: `backend/src/db/migrations/0191_github_removals_owed
 - **Delete a row whose invitation is gone:** it would let a failed renewal or a GitHub outage remove an owner's decision and the upload permission with it.
 - **A lock per dataset and invitee:** prevents the double mail of two simultaneous calls at the price of a lease table for a double click.
 
+## Amendment (2026-12, attestation and collaborator tiers)
+
+A dataset owner or acting administrator attests when inviting a collaborator, approving a request, or changing a tier.
+The attestation text lives in `shared/contract/account-copy.ts`.
+Changing it requires a new `COLLABORATOR_ATTESTATION_VERSION` and a matching SHA-256 entry in the account-copy test.
+Invite, approve and tier change use `cliVersionGuard` and return 400 `attestation_required` for a missing or stale version before any GitHub request.
+
+The default tier is `read` (S3 permission `read`), and an explicit `write` grant sets `read_write`.
+Both upload routes also require the collaborator's own service access under [Upload access is requested once, by the person who wants it](0042-upload-access-is-requested-once-by-the-person-who-wants-it.md).
+Until GitHub roles follow the tier, a read collaborator holds repository push, while S3 byte uploads are refused.
+
+The grant stores the attester in `granted_by`, the time in `attested_at`, and the text version in `attestation_version`.
+The `dataset_access_granted` audit records the granted tier and submitted version.
+A same-tier re-invite refreshes the attestation and its actor while preserving the tier and original grant date.
+A different tier returns 409 `collaborator_access_differs` and directs the owner to the tier-change command.
+An admin reconcile renewal records GitHub's confirmation without a new attestation or permission, and withdraws its new invitation if the grant was removed during renewal.
+
+`PUT /datasets/:id/collaborators/:username/access` changes the tier and updates `granted_by` to the attester in the same batch as the new time and version.
+The `dataset_access_changed` audit keeps the previous grantor, the grantee, the previous and new tiers, and the attestation version.
+The dataset creator's access is fixed, and tier changes leave the GitHub role in place.
+A downgrade applies to newly issued upload credentials and URLs.
+Existing STS tokens (up to 7200 seconds) and presigned URLs remain valid until expiry, as with removal.
+Earlier grants keep their NULL attestation and stored permissions until the owner converts them or explicitly attests again for the grant.
+
+Receipts of this amendment: #1016, `0211_collaborator_attestation.sql`, `collaborator-invite-route.test.ts`, `collaborator-access-route.test.ts`, `collaborator-attestation-migration.test.ts`, and `upload-gate-permission.test.ts`.
+
 ## Receipts
 
 - #2196; epic #2910; #2928 (the reconcile residual).
 - `backend/src/db/migrations/0189_collaborator_github_state.sql`, `shared/contract/collaborators.ts`, `backend/test/collaborator-invite-route.test.ts`.
 - GitHub REST: repository collaborators and repository invitations.
-
-## Amendment (2026-12, attestation and collaborator tiers)
-
-On 2026-12-17 the owner required an attestation when a dataset owner or acting administrator
-invites a collaborator, approves a request, or changes an existing collaborator's tier.
-They attest that the collaborator will follow NEMAR's terms, the dataset's license and
-data-use conditions, and the export-control and local rules that apply.
-The sentence lives in `shared/contract/account-copy.ts`.
-Every change to the sentence requires a new `COLLABORATOR_ATTESTATION_VERSION` and a matching
-SHA-256 entry in the account-copy test.
-Invite and approval refuse a missing or stale version before asking GitHub.
-
-The grant records the actor in `granted_by`, the time in `attested_at`, and the text version in
-`attestation_version`. The `dataset_access_granted` audit details include the tier and submitted
-version. An admin reconcile renewal carries the existing tier and no new attestation.
-Renewing a GitHub invitation preserves the existing grant.
-
-The default tier is `read` (S3 permission `read`).
-An explicit `write` grant gives S3 permission `read_write`.
-Both upload routes also require the collaborator's own service access under
-[Upload access is requested once, by the person who wants it](0042-upload-access-is-requested-once-by-the-person-who-wants-it.md).
-`PUT /datasets/:id/collaborators/:userId/access` changes the tier and records the new attestation
-in the same batch as a `dataset_access_changed` audit entry with the grantee, previous and new
-tiers, and attestation version. The dataset creator's access is fixed.
-The route leaves the GitHub repository role in place.
-
-Older grants keep NULL attestation columns and their earlier permission until the owner's
-separate conversion or an explicit, newly attested tier change.

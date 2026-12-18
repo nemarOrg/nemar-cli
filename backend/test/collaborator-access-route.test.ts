@@ -68,14 +68,14 @@ beforeEach(async () => {
 afterEach(() => db.close());
 
 function change(
-  target: number | string,
+  username: string,
   access: CollaboratorAccess,
-  opts: { key?: string; attest?: boolean } = {},
+  opts: { key?: string; version?: string | null } = {},
 ): Promise<Response> {
   return new Hono<{ Bindings: Bindings; Variables: Variables }>()
     .route("/datasets", datasetRoutes)
     .request(
-      `/datasets/${datasetId}/collaborators/${target}/access`,
+      `/datasets/${datasetId}/collaborators/${username}/access`,
       {
         method: "PUT",
         headers: {
@@ -85,7 +85,9 @@ function change(
         },
         body: JSON.stringify({
           access,
-          ...(opts.attest === false ? {} : { attestation: ATTESTATION }),
+          ...(opts.version === null
+            ? {}
+            : { attestation: { version: opts.version ?? ATTESTATION.version } }),
         }),
       },
       { DB: realD1(db), ENVIRONMENT: "test" } as Bindings,
@@ -117,7 +119,7 @@ function audits() {
 
 describe("changing an existing collaborator's access tier", () => {
   test("read to write and back records the current attestation and one audit record per request", async () => {
-    const upgraded = await change(personId, "write");
+    const upgraded = await change("tier-person", "write");
     expect(upgraded.status).toBe(200);
     expect(await upgraded.json()).toEqual({
       dataset_id: datasetId,
@@ -149,6 +151,7 @@ describe("changing an existing collaborator's access tier", () => {
         user_id: ownerId,
         details: {
           grantee_user_id: personId,
+          previous_granted_by: ownerId,
           from: "read",
           to: "write",
           attestation_version: COLLABORATOR_ATTESTATION_VERSION,
@@ -158,6 +161,7 @@ describe("changing an existing collaborator's access tier", () => {
         user_id: ownerId,
         details: {
           grantee_user_id: personId,
+          previous_granted_by: ownerId,
           from: "write",
           to: "read",
           attestation_version: COLLABORATOR_ATTESTATION_VERSION,
@@ -168,7 +172,7 @@ describe("changing an existing collaborator's access tier", () => {
 
   test("changing access without attestation returns the update instruction and writes nothing", async () => {
     const before = record();
-    const res = await change(personId, "write", { attest: false });
+    const res = await change("tier-person", "write", { version: null });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
       code: "attestation_required",
@@ -179,14 +183,42 @@ describe("changing an existing collaborator's access tier", () => {
     expect(audits()).toEqual([]);
   });
 
+  test("a stale attestation is refused and writes nothing", async () => {
+    const before = record();
+    const res = await change("tier-person", "write", { version: "outdated" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      code: "attestation_required",
+      error: accountCopy("collaborator.attestation.required"),
+    });
+    expect(record()).toEqual(before);
+    expect(permission()).toEqual({ permission: "read" });
+    expect(audits()).toEqual([]);
+  });
+
+  test("an unknown username, including an existing numeric account ID, is 404", async () => {
+    expect((await change("unknown-account", "write")).status).toBe(404);
+    expect((await change(String(personId), "write")).status).toBe(404);
+    expect(permission()).toEqual({ permission: "read" });
+    expect(audits()).toEqual([]);
+  });
+
+  test("a numeric username addresses its holder, not the account with that ID", async () => {
+    db.query("UPDATE users SET username = ? WHERE id = ?").run(String(ownerId), personId);
+    const res = await change(String(ownerId), "write");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ user_id: personId });
+    expect(permission()).toEqual({ permission: "read_write" });
+  });
+
   test("a user without a collaborator grant is 404 and gains no permission", async () => {
-    expect((await change(outsiderId, "write")).status).toBe(404);
+    expect((await change("tier-outsider", "write")).status).toBe(404);
     expect(permission(outsiderId)).toBeNull();
     expect(audits()).toEqual([]);
   });
 
   test("the creator has fixed access", async () => {
-    const res = await change(ownerId, "read");
+    const res = await change("tier-owner", "read");
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ code: "owner_access_fixed" });
     expect(permission(ownerId)).toEqual({ permission: "read_write" });
@@ -194,7 +226,7 @@ describe("changing an existing collaborator's access tier", () => {
   });
 
   test("a collaborator cannot change their own tier", async () => {
-    expect((await change(personId, "write", { key: PERSON_KEY })).status).toBe(403);
+    expect((await change("tier-person", "write", { key: PERSON_KEY })).status).toBe(403);
     expect(permission()).toEqual({ permission: "read" });
     expect(audits()).toEqual([]);
   });
@@ -203,12 +235,14 @@ describe("changing an existing collaborator's access tier", () => {
     const key = "access-fixture-admin-0123456789abcdef";
     const adminId = await addUser("tier-admin", key);
     db.query("UPDATE users SET role = 'admin' WHERE id = ?").run(adminId);
-    const res = await change(personId, "write", { key });
+    const res = await change("tier-person", "write", { key });
     expect(res.status).toBe(200);
     expect(record()).toMatchObject({
       granted_by: adminId,
       attestation_version: COLLABORATOR_ATTESTATION_VERSION,
     });
-    expect(audits()).toMatchObject([{ user_id: adminId }]);
+    expect(audits()).toMatchObject([
+      { user_id: adminId, details: { previous_granted_by: ownerId } },
+    ]);
   });
 });

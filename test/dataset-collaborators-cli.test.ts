@@ -107,7 +107,7 @@ function answer(req: RecordedRequest): Response {
     req.method === "POST" &&
     req.path === `/datasets/${DATASET}/access-requests/invitee-one/approve`
   ) {
-    return Response.json({ message: "Request approved" });
+    return Response.json({ message: "Request approved", access: "write" });
   }
   if (
     req.method === "PUT" &&
@@ -324,8 +324,15 @@ describe("collaborator grant attestation", () => {
   const attestation = { version: COLLABORATOR_ATTESTATION_VERSION };
   const text = accountCopy("collaborator.attestation.text");
 
-  test("invite --access write --attest sends the tier and attestation", async () => {
+  test("the CLI warns when an older API omits a grant's tier", async () => {
     inviteAnswer = () => Response.json(inviteBody("sent"));
+    const r = await run(["dataset", ...inviteArgs, "--attest"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr).toContain(accountCopy("cli.collaborator.access_unconfirmed"));
+  });
+
+  test("invite --access write --attest sends the tier and attestation", async () => {
+    inviteAnswer = () => Response.json({ ...inviteBody("sent"), access: "write" });
     const r = await run(["dataset", ...inviteArgs, "--access", "write", "--attest"]);
     expect(r.exitCode).toBe(0);
     expect(r.stdout).toContain(text);
@@ -371,7 +378,7 @@ describe("collaborator grant attestation", () => {
     test(`${args[0]} refuses non-interactive use without --attest`, async () => {
       const r = await run(["dataset", ...args]);
       expect(r.exitCode).toBe(1);
-      expect(r.stderr).toContain(accountCopy("collaborator.attestation.required"));
+      expect(r.stderr).toContain(accountCopy("cli.collaborator.attest_required"));
       expect(cli.requests).toEqual([]);
     });
 

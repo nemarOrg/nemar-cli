@@ -1,6 +1,7 @@
 /** CI TIER: unit-pure. Hono dispatch, SQLite permissions, and offline URL signing. */
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
+import { accountCopy } from "../../shared/contract/account-copy";
 import { datasetRoutes } from "../src/routes/datasets";
 import { hashApiKey } from "../src/services/token";
 import { SERVICE_ACCESS_ERROR } from "../src/services/upload-gate";
@@ -99,7 +100,8 @@ for (const endpoint of endpoints) {
     const res = await requestUpload(endpoint, "read", 1);
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({
-      error: "You do not have S3 upload permission for this dataset",
+      code: "collaborator_read_only",
+      error: accountCopy("collaborator.access.read_only"),
     });
   });
 

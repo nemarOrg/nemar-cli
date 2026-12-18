@@ -527,12 +527,30 @@ describe("with apply and reinvite", () => {
       )
       .get();
     expect(JSON.parse(renewal?.details ?? "{}")).toMatchObject({
-      access: "read",
+      access: null,
       attestation_version: null,
     });
   });
 
-  test("a renewal cannot restore a grant removed while GitHub is being asked", async () => {
+  test("a GitHub renewal never creates a missing permission row", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId, { state: "absent" });
+    db.query("DELETE FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?").run(
+      personId,
+      dataset,
+    );
+
+    const { status, body } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(1);
+    expect(
+      db
+        .query("SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+        .get(personId, dataset),
+    ).toBeNull();
+  });
+
+  test("a renewal withdraws the new invitation if the grant is removed while GitHub is being asked", async () => {
     const dataset = addDataset();
     grant(dataset, personId, { state: "absent" });
     github.onRequest = (request) => {
@@ -544,9 +562,12 @@ describe("with apply and reinvite", () => {
       );
     };
 
-    const { status } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+    const { status, body } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
     expect(status).toBe(200);
-    expect(puts()).toHaveLength(1);
+    expect(body.renewed).toBe(0);
+    expect(body.grants).toMatchObject([{ outcome: "grant_removed" }]);
+    expect(github.writes().map((req) => req.method)).toEqual(["PUT", "DELETE"]);
+    expect(github.invitations(dataset)).toEqual([]);
     expect(
       db.query("SELECT id FROM dataset_collaborators WHERE user_id = ?").get(personId),
     ).toBeNull();

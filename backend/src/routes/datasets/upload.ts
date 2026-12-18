@@ -9,6 +9,7 @@
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { ATTESTATION_UPSTREAM_MAX } from "../../../../shared/attestation-upstream.js";
+import { accountCopy } from "../../../../shared/contract/account-copy.js";
 import type { AccountKind } from "../../../../shared/contract/user.js";
 import type { UploaderPreflight } from "../../../../shared/identifier-screen-report.js";
 import { authMiddleware } from "../../middleware/auth";
@@ -74,6 +75,25 @@ async function isDatasetCollaborator(
     .bind(datasetId, userId)
     .first();
   return row !== null;
+}
+
+async function datasetUploadPermission(db: D1Database, userId: number, datasetId: string) {
+  const grant = await db
+    .prepare(
+      `SELECT permission IN ('write', 'read_write') AS can_write
+       FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?`,
+    )
+    .bind(userId, datasetId)
+    .first<{ can_write: number }>();
+  if (grant?.can_write) return null;
+  if (grant) {
+    const message = accountCopy("collaborator.access.read_only");
+    return { code: "collaborator_read_only", error: message, message };
+  }
+  return {
+    error: "You do not have S3 upload permission for this dataset",
+    message: "Request access to this dataset first",
+  };
 }
 
 /**
@@ -1095,22 +1115,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
 
       // Check if user has permission for this dataset prefix
       if (!hasRole(user.role, "admin")) {
-        const hasPermission = await db
-          .prepare(
-            "SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ? AND permission IN ('write', 'read_write')",
-          )
-          .bind(user.id, datasetId)
-          .first();
-
-        if (!hasPermission) {
-          return c.json(
-            {
-              error: "You do not have S3 upload permission for this dataset",
-              message: "Request access to this dataset first",
-            },
-            403,
-          );
-        }
+        const refusal = await datasetUploadPermission(db, user.id, datasetId);
+        if (refusal) return c.json(refusal, 403);
 
         // Pushing bytes to a real dataset requires service access (website ADR 0010,
         // #1013), even for collaborators: a collaborator keeps download but
@@ -1201,22 +1207,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
 
       // Non-admin users need explicit S3 permission for this prefix
       if (!hasRole(user.role, "admin")) {
-        const hasPermission = await db
-          .prepare(
-            "SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ? AND permission IN ('write', 'read_write')",
-          )
-          .bind(user.id, datasetId)
-          .first();
-
-        if (!hasPermission) {
-          return c.json(
-            {
-              error: "You do not have S3 upload permission for this dataset",
-              message: "Request access to this dataset first",
-            },
-            403,
-          );
-        }
+        const refusal = await datasetUploadPermission(db, user.id, datasetId);
+        if (refusal) return c.json(refusal, 403);
 
         // Real-dataset uploads require service access (website ADR 0010, #1013).
         // Collaborators keep download but cannot push bytes without passing
