@@ -38,6 +38,7 @@ import { PLANNER_VERSION } from "../src/lib/repull/digest";
 import { gitBlobOid } from "../src/lib/repull/edits";
 import { assertAutomaticCounts } from "../src/lib/repull/execute/automatic";
 import { type PlanOptions, RepullCannotPlan, planRepull } from "../src/lib/repull/plan";
+import { versionCheck } from "../src/lib/repull/preflight";
 import { listBucketObjects } from "../src/lib/repull/sources";
 import { ADMIN_TOKEN, startGitHubStandin } from "./helpers/github-standin";
 import {
@@ -1817,5 +1818,25 @@ describe("pipeline-owned paths (ADR 0111, the amendment of 2026-11-19)", () => {
     } finally {
       fx.cleanup();
     }
+  });
+});
+
+describe("the version check reads Version on main with a lowercase v only", () => {
+  test("a V1.0.0 Version on main is refused as a disagreement, not read as 1.0.0", () => {
+    const facts = versionCheck({
+      rows: [{ version: "1.0.0" }],
+      tags: ["v1.0.0"],
+      mainVersion: "V1.0.0",
+    });
+    expect(facts.check).toMatchObject({ status: "refused", code: "versions-disagree" });
+  });
+
+  test("the same version spelled v1.0.0 agrees", () => {
+    const facts = versionCheck({
+      rows: [{ version: "1.0.0" }],
+      tags: ["v1.0.0"],
+      mainVersion: "v1.0.0",
+    });
+    expect(facts.check).toMatchObject({ status: "ok" });
   });
 });
