@@ -6,12 +6,13 @@
  * child's environment; stand-ins for GitHub and S3 only, GitHub's squash merge committing onto
  * the bare origin's `main`). No mocks.
  *
- * The properties, each with a test that fails when its line is changed:
+ * Each property was mutated at the line that carries it and failed by a test below (audit of
+ * #2666). The merge-state and review claims cover the blocked and running cases exercised here.
  *  - the merge is a squash at the screened `sha`, sent after the claim, with a message whose last
  *    paragraph is both of the re-pull commit's trailers as git reads them, and is recorded;
- *  - a cap that is used up sends no merge; a `main` moved by a commit enrichment does not make and
- *    a state that is not `clean` are refused before the claim, while a review of the re-pull's own
- *    head, running or failed, is waived (ADR 0117) and needs no `--force`;
+ *  - a cap that is used up sends no merge. A foreign change to `main` and GitHub's `blocked` state
+ *    are refused before the claim. A running review of the re-pull's recorded head is waived and
+ *    the merge needs no `--force`;
  *  - a pull request whose head or base repository is not `nemarDatasets/<dataset_id>` (a fork's, a
  *    deleted fork's, another base) is refused before the claim, the name compared without case;
  *  - a squash message without both trailers as its last paragraph is refused at the gate;
