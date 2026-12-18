@@ -19,6 +19,36 @@ import { githubFetchWithRetry } from "./transport";
  */
 export const NEMAR_COMMITTER = { name: "nemarAdmin", email: "nemarAdmin@osc.earth" };
 
+/** Bytes per `String.fromCharCode` call in {@link base64OfBytes}: well under any engine's
+ *  argument-count limit, and large enough that the per-chunk strings stay few. */
+const BASE64_CHUNK_BYTES = 0x8000;
+
+/**
+ * Standard base64 of `bytes`, as the Contents API takes a file's content. The binary string `btoa`
+ * needs is built 32 KiB at a time (#3300): one `String.fromCharCode(b)` per byte, joined, held a
+ * one-character string and an array slot for every byte at once, which for a report of a few
+ * megabytes was hundreds of megabytes of a Worker invocation's 128 MB. The output is the same.
+ */
+export function base64OfBytes(bytes: Uint8Array): string {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += BASE64_CHUNK_BYTES) {
+    binary += String.fromCharCode.apply(
+      null,
+      bytes.subarray(at, at + BASE64_CHUNK_BYTES) as unknown as number[],
+    );
+  }
+  return btoa(binary);
+}
+
+/** A file's git blob SHA and its base64 content, from its text. A function of its own so that the
+ *  file's UTF-8 bytes are unreachable once it returns, before the request body is built. */
+async function encodeForContentsApi(
+  content: string,
+): Promise<{ blobSha: string; encoded: string }> {
+  const bytes = new TextEncoder().encode(content);
+  return { blobSha: await gitBlobShaOfBytes(bytes), encoded: base64OfBytes(bytes) };
+}
+
 /**
  * Detect a GitHub Contents-API stale-SHA conflict on an update PUT. When the
  * `sha` we sent no longer matches the current blob (a concurrent write landed
@@ -73,9 +103,7 @@ export async function createOrUpdateFile(
   branch = "main",
 ): Promise<void> {
   const branchQuery = `?ref=${encodeURIComponent(branch)}`;
-  const bytes = new TextEncoder().encode(content);
-  const blobSha = await gitBlobShaOfBytes(bytes);
-  const encoded = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+  const { blobSha, encoded } = await encodeForContentsApi(content);
 
   // Retry on a stale-SHA conflict: a concurrent writer (e.g. another enrichment
   // run, #755) can advance the blob between our GET-sha and PUT. Refetch the
@@ -167,9 +195,7 @@ export async function createFileIfAbsent(
   pat: string,
   branch = "main",
 ): Promise<"created" | "exists"> {
-  const encoded = btoa(
-    Array.from(new TextEncoder().encode(content), (b) => String.fromCharCode(b)).join(""),
-  );
+  const encoded = base64OfBytes(new TextEncoder().encode(content));
   let response: Response;
   try {
     response = await fetch(`${GITHUB_API()}/repos/${ORG_NAME}/${repo}/contents/${path}`, {
