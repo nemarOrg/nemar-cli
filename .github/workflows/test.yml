@@ -1112,6 +1112,44 @@ jobs:
           sparse-checkout-cone-mode: false
           ref: main
 
+      - name: Resolve deployed dataset workflows as of the base
+        if: github.event_name == 'pull_request'
+        id: dataset-workflows-base
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$BASE_SHA^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          fi
+          BASE_TIME=$(git show -s --format=%cI "$BASE_SHA")
+          deployed_sha=$(gh api --method GET repos/nemarDatasets/.github/commits \
+            -f sha=main -f until="$BASE_TIME" -f per_page=1 --jq '.[0].sha')
+          if [[ ! "$deployed_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::No deployed dataset workflows commit found as of $BASE_TIME"
+            exit 1
+          fi
+          echo "Resolved deployed dataset workflows as of $BASE_TIME to $deployed_sha"
+          echo "sha=$deployed_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the deployed dataset workflows as of the base
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          repository: nemarDatasets/.github
+          path: dataset-workflows-at-base
+          sparse-checkout: |
+            .github/workflows/onboard-openneuro.yml
+            .github/workflows/run-pr-review.yml
+            .github/workflows/run-publication-review.yml
+            .github/workflows/run-upstream-repull.yml
+            .github/workflows/approve-publication.yml
+            scripts/fixtures/annex_key_vectors.json
+          sparse-checkout-cone-mode: false
+          ref: ${{ steps.dataset-workflows-base.outputs.sha }}
+
       # The docs content tree, so test/docs-links.unit.test.ts can check that
       # every docs.nemar.org pointer in AGENTS.md and .rules/ resolves to a page
       # that exists (epic #1336 phase 1, ADR 0057). Same reasoning as the two
@@ -1202,6 +1240,7 @@ jobs:
           NEMAR_PR_REVIEW_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-pr-review.yml
           NEMAR_PUBLICATION_REVIEW_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-publication-review.yml
           NEMAR_REPULL_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-upstream-repull.yml
+          NEMAR_DATASET_WORKFLOWS_AT_BASE: ${{ github.event_name == 'pull_request' && 'dataset-workflows-at-base' || '' }}
           # The central generator's annex key vectors, from the same checkout (#2125). Set, a missing
           # file FAILS: a broken checkout step must not quietly disable the comparison.
           NEMAR_ANNEX_KEY_VECTORS_LIVE: dataset-workflows-live/scripts/fixtures/annex_key_vectors.json

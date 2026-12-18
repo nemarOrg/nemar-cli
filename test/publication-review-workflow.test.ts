@@ -7,8 +7,9 @@
  * workflow, see `test/pr-review-workflow.test.ts`). The check at the bottom compares the two byte
  * for byte, and SKIPS VISIBLY when there is no deployed copy. The unit-pure CI job checks the
  * deployed copy out of `nemarDatasets/.github` `main` and names it in
- * `NEMAR_PUBLICATION_REVIEW_WORKFLOW_LIVE`, so there the check is strict, as the pull-request
- * review's is (ADR 0102, "Before it is switched on", item 4).
+ * `NEMAR_PUBLICATION_REVIEW_WORKFLOW_LIVE`, which turns a missing copy into a failure.
+ * On a pull request it also accepts the deployed copy as of the pull request's base commit (#3154);
+ * on pushes it is strict.
  *
  * Two checks read the Worker's own files: the event type it dispatches and the callback routes it
  * registers (under "what triggers it"), the pair `test/pr-review-workflow.test.ts` makes for the
@@ -62,6 +63,7 @@ import {
 } from "../shared/publication-review";
 import { README_CANDIDATES } from "../shared/readme-candidates";
 import { replyFor, standInMessage } from "./helpers/anthropic-sse";
+import { deployedMatch } from "./helpers/deployed-dataset-workflows";
 import { emptyInputs } from "./helpers/review-inputs";
 
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -2000,20 +2002,14 @@ describe("the deployed copy", () => {
     ).toBe(true);
   });
 
-  describe.skipIf(found === null)("is byte-identical to the authoring copy", () => {
-    test("the two files match exactly", () => {
-      const live = readFileSync(found ?? "", "utf8");
-      if (SRC !== live) {
-        const a = SRC.split("\n");
-        const b = live.split("\n");
-        const i = a.findIndex((line, idx) => line !== b[idx]);
-        throw new Error(
-          `run-publication-review.yml has drifted from nemarDatasets/.github (first difference at line ${
-            i + 1
-          }). The deploy is a whole-file copy, so any difference is a difference in what runs.`,
-        );
-      }
-      expect(SRC).toBe(live);
+  describe.skipIf(found === null)("matches the authoring copy byte for byte", () => {
+    test("the authoring copy matches a deployed copy", () => {
+      const result = deployedMatch(
+        SRC,
+        found ?? "",
+        ".github/workflows/run-publication-review.yml",
+      );
+      expect(result.ok, result.ok ? undefined : result.message).toBe(true);
     });
   });
 });

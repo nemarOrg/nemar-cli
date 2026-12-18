@@ -8,10 +8,11 @@
  * directory, so every test that uses this skips exactly when the onboarding parity test does.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
+export const AT_BASE_ENV_VAR = "NEMAR_DATASET_WORKFLOWS_AT_BASE";
 
 /** Set by the `unit-pure` job to the sparse checkout it made. */
 export const LIVE_ENV_VAR = "NEMAR_DATASET_WORKFLOW_LIVE";
@@ -45,3 +46,29 @@ export const DEPLOYED_ONBOARD: string | null =
 /** Another deployed workflow, beside the onboarding copy; null exactly when that is null. */
 export const deployedWorkflow = (name: string): string | null =>
   DEPLOYED_ONBOARD === null ? null : join(dirname(DEPLOYED_ONBOARD), name);
+
+/** Read both declared copies before comparing, so a missing snapshot always fails. */
+export function deployedMatch(
+  localText: string,
+  livePath: string,
+  relPath: string,
+): { ok: true; matched: "now" | "base" } | { ok: false; message: string } {
+  const live = readFileSync(livePath, "utf8");
+  const baseDir = process.env[AT_BASE_ENV_VAR]?.trim();
+  const basePath =
+    baseDir && join(isAbsolute(baseDir) ? baseDir : join(REPO_ROOT, baseDir), relPath);
+  if (basePath && !existsSync(basePath)) {
+    throw new Error(`${AT_BASE_ENV_VAR}=${baseDir} but the snapshot file is missing: ${basePath}`);
+  }
+  const base = basePath ? readFileSync(basePath, "utf8") : undefined;
+  if (localText === live) return { ok: true, matched: "now" };
+  if (localText === base) {
+    console.warn(
+      `${relPath}: the deployed copy has moved since the base; the authoring copy is behind.`,
+    );
+    return { ok: true, matched: "base" };
+  }
+
+  const candidates = basePath ? `${livePath} or ${basePath}` : livePath;
+  return { ok: false, message: `Authoring copy differs from ${candidates}. Sync to ${livePath}.` };
+}

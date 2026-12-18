@@ -17,6 +17,8 @@
  * **Byte-for-byte, not a normalised comparison.** The deploy is `cp`, so any difference
  * at all is a difference in what runs. Normalising whitespace or comments would make
  * the test agree with a file that is not the file.
+ * On a pull request it also accepts the deployed copy as of the pull request's base commit (#3154);
+ * on pushes it is strict.
  *
  * Two modes, deliberately different, copied from `test/account-copy-parity.test.ts`:
  *
@@ -41,6 +43,7 @@ import {
   DEPLOYED_ONBOARD,
   LIVE_ENV_VAR,
   declaredRaw,
+  deployedMatch,
 } from "./helpers/deployed-dataset-workflows";
 
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -75,32 +78,13 @@ describe("the declared live path must exist when it is declared", () => {
   });
 });
 
-describe.skipIf(found === null)("the two copies are byte-identical", () => {
-  test("the authoring copy and the deployed copy match exactly", () => {
+describe.skipIf(found === null)("onboarding workflow parity", () => {
+  test("the authoring copy matches a non-trivial deployed copy", () => {
     const local = readFileSync(LOCAL_COPY, "utf8");
-    const live = readFileSync(found ?? "", "utf8");
-    if (local !== live) {
-      // A diff-shaped message, because "they differ" is useless when the file is 300
-      // lines: name the first differing line and which side is which.
-      const a = local.split("\n");
-      const b = live.split("\n");
-      const i = a.findIndex((line, idx) => line !== b[idx]);
-      const detail =
-        i === -1
-          ? `same lines but different length: authoring ${a.length}, deployed ${b.length}`
-          : `first difference at line ${i + 1}:\n  authoring: ${JSON.stringify(a[i])}\n  deployed:  ${JSON.stringify(b[i])}`;
-      throw new Error(
-        `onboard-openneuro.yml has drifted between this repo and nemarDatasets/.github.\n${detail}\n\nThe deploy is a whole-file copy, so any difference is a difference in what runs. Sync the two, and remember the org repo is the one that executes.`,
-      );
-    }
-    expect(local).toBe(live);
-  });
-
-  test("the comparison is not vacuous: both files were actually read", () => {
-    // Guards the shape where a path resolves to something empty and the comparison
-    // passes by agreeing about nothing.
-    expect(readFileSync(LOCAL_COPY, "utf8").length).toBeGreaterThan(2000);
-    expect(readFileSync(found ?? "", "utf8").length).toBeGreaterThan(2000);
+    const result = deployedMatch(local, found ?? "", ".github/workflows/onboard-openneuro.yml");
+    expect(result.ok, result.ok ? undefined : result.message).toBe(true);
+    // Exact parity applies this floor to both the authoring file and the matched file.
+    expect(local.length).toBeGreaterThan(2000);
   });
 });
 
@@ -170,32 +154,13 @@ describe("the declared central annex key vectors must exist when they are declar
   });
 });
 
-describe.skipIf(vectorsCentral === null)(
-  "the two annex key vector files are byte-identical",
-  () => {
-    test("the authoring copy and the central copy match exactly", () => {
-      const local = readFileSync(VECTORS_LOCAL, "utf8");
-      const central = readFileSync(vectorsCentral ?? "", "utf8");
-      if (local !== central) {
-        const a = local.split("\n");
-        const b = central.split("\n");
-        const i = a.findIndex((line, idx) => line !== b[idx]);
-        const detail =
-          i === -1
-            ? `same lines but different length: authoring ${a.length}, central ${b.length}`
-            : `first difference at line ${i + 1}:\n  authoring: ${JSON.stringify(a[i])}\n  central:   ${JSON.stringify(b[i])}`;
-        throw new Error(
-          `annex-key-vectors.json has drifted from nemarDatasets/.github's ${VECTORS_CENTRAL_RELATIVE}.\n${detail}\n\nBoth parsers are held to these vectors, so a vector added to one side only is a key the other side has never been asked about. nemarDatasets/.github main is the reference: copy its scripts/fixtures/annex_key_vectors.json over backend/test/fixtures/annex-key-vectors.json in a PR to dev (or revert the central change). Edit nemar-cli first, then the central repo.`,
-        );
-      }
-      expect(local).toBe(central);
-    });
-
-    test("the comparison is not vacuous: both files were read and hold the same vector count", () => {
-      const count = (path: string) =>
-        (JSON.parse(readFileSync(path, "utf8")) as { vectors: unknown[] }).vectors.length;
-      expect(count(VECTORS_LOCAL)).toBeGreaterThan(20);
-      expect(count(vectorsCentral ?? "")).toBe(count(VECTORS_LOCAL));
-    });
-  },
-);
+describe.skipIf(vectorsCentral === null)("annex key vector parity", () => {
+  test("the authoring copy matches a deployed copy with more than 20 vectors", () => {
+    const local = readFileSync(VECTORS_LOCAL, "utf8");
+    const result = deployedMatch(local, vectorsCentral ?? "", VECTORS_CENTRAL_RELATIVE);
+    expect(result.ok, result.ok ? undefined : result.message).toBe(true);
+    // Exact parity guarantees the matched file has the same vector count.
+    const { vectors } = JSON.parse(local) as { vectors: unknown[] };
+    expect(vectors.length).toBeGreaterThan(20);
+  });
+});
