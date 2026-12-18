@@ -95,6 +95,7 @@ import {
   derivativePublicPrefix,
   derivativeRecordsPrefix,
 } from "../../../shared/contract/derivatives.js";
+import { toSqlDatetime } from "../lib/sql-time.js";
 import type { Bindings } from "../types/bindings.js";
 import { isDerivativesPrivate } from "./bucket-policy.js";
 import { type ComputeJobRow, TERMINAL_STATES_SQL, getJob } from "./compute-jobs.js";
@@ -368,9 +369,6 @@ async function decideProduct(
   return { product_location, product_records, product_rule: rule };
 }
 
-/** `YYYY-MM-DD HH:MM:SS`, the form SQLite's `datetime('now')` writes, of a time. */
-const sqliteTime = (when: Date): string => when.toISOString().slice(0, 19).replace("T", " ");
-
 export type OutputsResult =
   | { ok: true; status: 200; uploads: Upload[]; expires_at: string }
   | {
@@ -587,7 +585,7 @@ export async function handleOutputs(
     // The stamp is raised to the addresses' expiry BEFORE any is signed (card D2 decision 3): the store keys a
     // direct job only once no address it was handed can still write.
     if (publicOptions === null || !env.COMPUTE_RECORDS) return refuse("compute_disabled");
-    const until = sqliteTime(new Date(signedAt.getTime() + COMPUTE_UPLOAD_SECONDS * 1000));
+    const until = toSqlDatetime(signedAt.getTime() + COMPUTE_UPLOAD_SECONDS * 1000);
     const raised = await env.DB.prepare(RAISE_PRODUCT_SIGNED_SQL).bind(job.id, until).run();
     if ((raised.meta?.changes ?? 0) < 1) return refuse("bad_state");
   }
