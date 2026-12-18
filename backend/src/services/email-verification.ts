@@ -89,14 +89,13 @@ export async function issueEmailVerificationCode(
 
   const code = generateAuthCode();
   const codeHash = await hashAuthCode(code, env);
-  const expiresAt = new Date(Date.now() + CODE_TTL_MINUTES * 60 * 1000).toISOString();
 
   const insertResult = await db
     .prepare(USER_BOUND_CODE_INSERT_SQL)
     .bind(
       email,
       codeHash,
-      expiresAt,
+      CODE_TTL_MINUTES * 60,
       userId,
       EMAIL_VERIFY_PURPOSE,
       email,

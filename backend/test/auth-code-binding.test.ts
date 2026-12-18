@@ -25,6 +25,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { SIGNIN_CODE_LOOKUP_SQL } from "../src/routes/auth-web.js";
 import {
+  CODE_TTL_MINUTES,
   EMAIL_CHANGE_PURPOSE,
   EMAIL_VERIFY_PURPOSE,
   PER_HOUR_LIMIT,
@@ -49,7 +50,7 @@ function guardedInsert(
     .run(
       email,
       "hash",
-      "9999-01-01 00:00:00",
+      CODE_TTL_MINUTES * 60,
       userId,
       purpose,
       email,
@@ -172,6 +173,13 @@ describe("migration 0192: auth_codes.purpose", () => {
       { email: "self@lab.org", purpose: EMAIL_VERIFY_PURPOSE },
       { email: "target@lab.org", purpose: EMAIL_CHANGE_PURPOSE },
     ]);
+  });
+
+  test("the guarded INSERT adds the TTL in seconds to the database clock", () => {
+    expect(guardedInsert(db, "self@lab.org", 7, EMAIL_VERIFY_PURPOSE)).toBe(1);
+    expect(
+      db.query("SELECT unixepoch(expires_at) - unixepoch(created_at) AS ttl FROM auth_codes").get(),
+    ).toEqual({ ttl: CODE_TTL_MINUTES * 60 });
   });
 
   test("a misspelled purpose is refused at the INSERT", () => {
