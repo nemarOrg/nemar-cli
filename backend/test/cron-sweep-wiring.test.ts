@@ -1055,6 +1055,7 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
       "../types/bindings": ["Bindings"],
       "./collaborator-grants": [
         "GrantGithubSeen",
+        "RepoGrantLists", // Type-only result of reading the repository grant lists.
         "isGrantAccount",
         "matchGrant",
         "readRepoGrantLists",

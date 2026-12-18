@@ -11316,7 +11316,7 @@ function printCollaborations(res: CollaboratorReconcileResponse, next: string | 
       const reason = res.unavailable_reasons?.[id];
       return reason ? `${id} (${reason})` : id;
     });
-    console.log(
+    console.error(
       chalk.red(`GitHub could not be read for: ${unavailable.join(", ")} (nothing recorded)`),
     );
   }

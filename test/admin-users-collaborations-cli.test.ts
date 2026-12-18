@@ -355,7 +355,8 @@ describe("admin users collaborations: the exit code", () => {
     outcomeOf = (state, body) =>
       state === middle?.state ? "github_unavailable" : defaultOutcome(state, body);
     const r = await cli.run(["admin", "users", "collaborations", USERNAME]);
-    expect(r.stdout).toContain(`GitHub could not be read for: ${middle?.id}`);
+    expect(r.stderr).toContain(`GitHub could not be read for: ${middle?.id}`);
+    expect(r.stdout).not.toContain("GitHub could not be read for:");
     // Counted as finished: the dataset after it was read and nothing remains.
     expect(r.stdout).toMatch(new RegExp(`${fixture[2]?.id}\\s+${USERNAME}\\s+\\S+\\s+read`));
     expect(r.stdout).toContain("remaining=0");
@@ -378,7 +379,7 @@ describe("admin users collaborations: the exit code", () => {
       );
 
     const r = await cli.run(["admin", "users", "collaborations", USERNAME]);
-    expect(r.stdout).toContain(`GitHub could not be read for: ${id} (${reason})`);
+    expect(r.stderr).toContain(`GitHub could not be read for: ${id} (${reason})`);
     expect(r.exitCode).toBe(1);
     const help = await cli.run(["admin", "users", "collaborations", "--help-all"]);
     expect(help.stdout).toContain("repair it and rerun with --dataset");
