@@ -26,7 +26,7 @@ export type CollaboratorAccess = (typeof COLLABORATOR_ACCESS)[number];
 
 export const collaboratorGrantSchema = z.object({
   access: z.enum(COLLABORATOR_ACCESS).optional(),
-  attestation: z.object({ version: z.string() }).strict().optional(),
+  attestation: z.object({ version: z.string() }).optional(),
 });
 export const collaboratorAccessSchema = collaboratorGrantSchema.extend({
   access: z.enum(COLLABORATOR_ACCESS),
