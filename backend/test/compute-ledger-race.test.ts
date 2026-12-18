@@ -4,8 +4,9 @@
  * concurrent requests interleave and can expose a non-atomic read-then-write.
  * bun:sqlite runs a statement to completion before the next can start, which cannot show it.
  *
- * Fifty runs on 2026-12-17 with six competing Miniflare test processes on 14 cores
- * (one-minute load averages 28.79 to 114.46) recorded zero ledger assertion failures.
+ * On 2026-12-17, 161 loaded runs (50+50+50+10+1) at one-minute load averages 28.08 to 298.88
+ * on 14 cores, plus 50 unloaded runs, recorded zero ledger assertion failures.
+ * The budgets cover a long tail at load averages up to about 300, not a bounded distribution.
  * Each group gives its tests three times its slowest passing time in the 50 baseline and 50
  * follow-up runs under load, rounded up to a multiple of 5 s.
  *
@@ -148,8 +149,8 @@ async function holdRows(poolId: number): Promise<number> {
 }
 
 describe("two holds for the last SU", () => {
-  // Pair of holds took at most 13329.40 ms.
-  // Crowd of equal holds took at most 2982.39 ms.
+  // Pair of holds took at most 15601.42 ms.
+  // Crowd of equal holds took at most 8995.49 ms.
   // Crowd of different holds took at most 4039.24 ms.
   const test = withTestBudget(40_000);
 
@@ -242,7 +243,7 @@ describe("the platform budget", () => {
 });
 
 describe("a job has one hold, and its key is the job's", () => {
-  // Conflicting hold took at most 726.87 ms.
+  // Conflicting hold took at most 756.79 ms.
   // Concurrent duplicate hold took at most 8559.00 ms.
   const test = withTestBudget(30_000);
 
@@ -444,7 +445,7 @@ describe("closing a hold", () => {
 });
 
 describe("a crowd of mixed concurrent operations", () => {
-  // Mixed operations took at most 9496.93 ms.
+  // Mixed operations took at most 12437.39 ms.
   const test = withTestBudget(30_000);
 
   test("leaves every pool's totals equal to its ledger's sums, and none negative", async () => {
@@ -486,7 +487,7 @@ describe("a crowd of mixed concurrent operations", () => {
 
 describe("every operation runs on D1 as it does on SQLite", () => {
   // Job lifecycle took at most 1409.34 ms.
-  // Administrator audit batch took at most 306.55 ms.
+  // Administrator audit batch took at most 390.63 ms.
   // Policy audit batch took at most 888.38 ms.
   const test = withTestBudget(5_000);
 
