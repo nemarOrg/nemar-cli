@@ -34,7 +34,12 @@ const ROOT = new URL("..", import.meta.url).pathname;
 type Tier = "unit-pure" | "integration" | "process";
 
 interface Job {
-  steps?: { run?: string; uses?: string }[];
+  steps?: {
+    id?: string;
+    run?: string;
+    uses?: string;
+    with?: { repository?: string; ref?: string };
+  }[];
   strategy?: unknown;
 }
 
@@ -487,12 +492,14 @@ describe("every scrub suite has a measured duration in test/scrub/timings.json",
   });
 });
 
-const processCheckoutRef = (
-  workflow.jobs as Record<string, { steps?: { name?: string; with?: { ref?: string } }[] }>
-)["unit-pure-shard"]?.steps?.find(
-  (step) => step.name === "Check out nemar-process's observation schema and fixtures",
-)?.with?.ref;
+test("the nemar-process checkout uses the pinned ref", () => {
+  const steps = workflow.jobs["unit-pure-shard"]?.steps;
+  const pinStepIndex = steps?.findIndex((step) => step.id === "nemar-process-pin") ?? -1;
+  const checkoutIndex =
+    steps?.findIndex((step) => step.with?.repository === "nemarOrg/nemar-process") ?? -1;
 
-test("the nemar-process checkout uses dev", () => {
-  expect(processCheckoutRef).toBe("dev");
+  expect(pinStepIndex).toBeGreaterThanOrEqual(0);
+  expect(checkoutIndex).toBeGreaterThan(pinStepIndex);
+  expect(steps?.[pinStepIndex]?.run).toContain("test/fixtures/nemar-process-pin.json");
+  expect(steps?.[checkoutIndex]?.with?.ref).toBe("${{ steps.nemar-process-pin.outputs.ref }}");
 });
