@@ -2024,7 +2024,7 @@ const workerHandlers = recordHandlerFailures({
               "availability-report-sweep",
               r,
               (r) =>
-                `[availability-report-sweep] processed=${r.processed} written=${r.written} errors=${r.errors.length} remaining=${r.remaining ?? "?"}`,
+                `[availability-report-sweep] processed=${r.processed} written=${r.written} errors=${r.errors.length} manifestTooLarge=${r.errors.filter((e) => e.status === 413).length} remaining=${r.remaining ?? "?"}`,
             );
             if (lines.info) console.log(lines.info);
             for (const e of lines.errors) console.error(e);

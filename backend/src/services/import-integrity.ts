@@ -24,7 +24,12 @@ import {
 import type { Bindings } from "../types/bindings.js";
 import { resolveCurrentVersion } from "./archive-retry.js";
 import { testS3EndpointOverride } from "./environment.js";
-import { type PresignedUrlOptions, getManifest, listObjectSizeTally } from "./s3.js";
+import {
+  type PresignedUrlOptions,
+  getManifest,
+  getManifestCapped,
+  listObjectSizeTally,
+} from "./s3.js";
 
 export { annexKeyDeclaredSize, isKeyPresentAtDeclaredSize };
 
@@ -304,6 +309,24 @@ export function manifestLookupFilter(
 }
 
 /**
+ * The version manifest is larger than the caller's `manifestMaxBytes`: it was not read or parsed, and
+ * nothing was listed (#3300). `bytes` is its `Content-Length`, or null when S3 sent none.
+ */
+export class ManifestTooLargeError extends Error {
+  constructor(
+    readonly datasetId: string,
+    readonly version: string,
+    readonly bytes: number | null,
+    readonly maxBytes: number,
+  ) {
+    super(
+      `manifest_too_large: ${datasetId}@${version} manifest is ${bytes === null ? "over" : `${bytes} bytes, over`} the ${maxBytes}-byte cap; not read`,
+    );
+    this.name = "ManifestTooLargeError";
+  }
+}
+
+/**
  * {@link verifyDatasetVersionS3}, also handing back the manifest's parsed files (null when there
  * is no usable manifest), so a caller that needs them, the availability report, does not read and
  * parse the same manifest a second time (#3300).
@@ -316,6 +339,10 @@ export async function verifyDatasetVersionS3WithManifest(
   env: Pick<Bindings, "DB"> & VersionReadS3Env,
   datasetId: string,
   version?: string,
+  opts?: {
+    /** Refuse a manifest over this many bytes with {@link ManifestTooLargeError}, unread. */
+    manifestMaxBytes?: number;
+  },
 ): Promise<{
   integrity: DatasetVersionIntegrityResult;
   files: Record<string, ExpectedManifestFile> | null;
@@ -345,7 +372,15 @@ export async function verifyDatasetVersionS3WithManifest(
 
   let expected: Record<string, ExpectedManifestFile> | null = null;
   if (resolvedVersion) {
-    const manifestJson = await getManifest(options, datasetId, resolvedVersion);
+    const maxBytes = opts?.manifestMaxBytes;
+    const read =
+      maxBytes === undefined
+        ? await getManifest(options, datasetId, resolvedVersion)
+        : await getManifestCapped(options, datasetId, resolvedVersion, maxBytes);
+    if (read !== null && typeof read === "object") {
+      throw new ManifestTooLargeError(datasetId, resolvedVersion, read.bytes, maxBytes ?? 0);
+    }
+    const manifestJson = read;
     if (manifestJson) {
       const parsedFiles = parseManifestFiles(manifestJson);
       if (parsedFiles) {

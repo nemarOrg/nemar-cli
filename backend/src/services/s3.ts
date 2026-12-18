@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { DERIVATIVE_FOLDER_RE } from "../../../shared/contract/derivatives.js";
+import { readCappedText } from "../lib/capped-read.js";
 import { escapeXml, unescapeXml } from "../lib/escape.js";
 import type { Bindings } from "../types/bindings.js";
 import {
@@ -779,6 +780,16 @@ export async function getManifest(
   datasetId: string,
   version: string,
 ): Promise<string | null> {
+  const fetched = await fetchManifestOrThrow(options, datasetId, version);
+  return fetched.kind === "found" ? fetched.response.text() : null;
+}
+
+/** {@link fetchManifestObject}, with `unavailable` thrown as {@link getManifest} throws it. */
+async function fetchManifestOrThrow(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  version: string,
+): Promise<Exclude<ManifestObjectFetch, ManifestUnavailable>> {
   const fetched = await fetchManifestObject(options, datasetId, version);
   if (fetched.kind === "unavailable") {
     if (fetched.reason === "signed-fallback-refused") {
@@ -790,7 +801,43 @@ export async function getManifest(
     }
     throw new Error(`Failed to get manifest: ${fetched.reason}`);
   }
-  return fetched.kind === "found" ? fetched.response.text() : null;
+  return fetched;
+}
+
+/** {@link getManifestCapped}'s answer when the manifest is larger than the cap: it was not read. */
+export interface ManifestTooLarge {
+  tooLarge: true;
+  /** The manifest's size from `Content-Length`, or null when S3 sent none (the cap was hit reading). */
+  bytes: number | null;
+}
+
+/**
+ * {@link getManifest} with a byte ceiling (#3300): a manifest over `maxBytes` is never held whole.
+ * `Content-Length` over the cap refuses it before any of the body is read (S3 always sends one);
+ * without one, the read stops at the cap ({@link readCappedText}). Same `null` for absence and the same throws as
+ * {@link getManifest}.
+ */
+export async function getManifestCapped(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  version: string,
+  maxBytes: number,
+): Promise<string | ManifestTooLarge | null> {
+  const fetched = await fetchManifestOrThrow(options, datasetId, version);
+  if (fetched.kind !== "found") return null;
+  const declared = Number(fetched.response.headers.get("content-length") ?? Number.NaN);
+  if (Number.isFinite(declared)) {
+    if (declared > maxBytes) {
+      await fetched.response.body?.cancel().catch(() => {});
+      return { tooLarge: true, bytes: declared };
+    }
+    // Within the cap by its declared length: read it as one string. readCappedText holds the
+    // chunks, a joined copy and the decoded string at once, which measured about 17 MB more at
+    // the cap in workerd than this.
+    return fetched.response.text();
+  }
+  const text = await readCappedText(fetched.response, maxBytes);
+  return text === null ? { tooLarge: true, bytes: null } : text;
 }
 
 /**

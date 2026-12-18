@@ -46,6 +46,7 @@ import type { Server } from "bun";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin";
 import {
+  AVAILABILITY_MANIFEST_MAX_BYTES,
   AvailabilityReportError,
   SUMMARY_READ_MAX_BYTES,
   availabilityReportSweepCandidateQuery,
@@ -97,6 +98,8 @@ const OVERSIZED = "\u0000oversized";
 const repoVisible = new Map<string, boolean>();
 let previousGithubUrl: string | undefined;
 let onManifestRead: (() => void) | undefined;
+/** When set, what the version manifest GET answers instead of the one-file manifest (#3300). */
+let manifestOverride: (() => Response) | undefined;
 
 /** One complete object, so a successful report has something real to compare. */
 const ANNEX_KEY = "SHA256E-s5--abc.edf";
@@ -208,6 +211,7 @@ beforeAll(() => {
         const hook = onManifestRead;
         onManifestRead = undefined;
         hook?.();
+        if (manifestOverride) return manifestOverride();
         return Response.json({ files: { "sub-01/eeg/a.edf": { key: ANNEX_KEY, size: 5 } } });
       }
       return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
@@ -301,6 +305,7 @@ function stamp(id: string): string | null {
 beforeEach(async () => {
   db = freshDb();
   events = [];
+  manifestOverride = undefined;
   refState.clear();
   repoVisible.clear();
   rawReports.clear();
@@ -1106,4 +1111,86 @@ test("a timestamp change cannot reselect the same judged version", async () => {
   events = [];
   expect((await sweep()).processed).toBe(0);
   expect(puts()).toHaveLength(0);
+});
+
+// ---------------------------------------------------------------------------
+// #3300: a manifest over the cap is never read whole, never parsed, and never reported
+// ---------------------------------------------------------------------------
+
+describe("a version manifest over AVAILABILITY_MANIFEST_MAX_BYTES", () => {
+  /** A VALID manifest (whitespace pads it) one byte over the cap: were it parsed, the report would
+   *  find its one file present and be written. */
+  const overCap = () =>
+    `{"files":{"sub-01/eeg/a.edf":{"key":"${ANNEX_KEY}","size":5}}}`.padEnd(
+      AVAILABILITY_MANIFEST_MAX_BYTES + 1,
+      " ",
+    );
+  const attempted = (id: string) =>
+    (
+      db
+        .query(
+          "SELECT json_extract(sweep_stamps, '$.availability_report_attempted_at') AS at FROM datasets WHERE dataset_id = ?",
+        )
+        .get(id) as { at: string | null }
+    ).at;
+
+  test("the sweep refuses it unread as manifest_too_large (413), stamps only the attempt, and moves on", async () => {
+    seedDataset("nm000358"); // over the cap
+    seedDataset("nm000360"); // ordinary
+    refState.set("nm000358", "present");
+    refState.set("nm000360", "present");
+    let served = 0;
+    manifestOverride = () => {
+      // Only the first manifest read (nm000358, first by id) is oversized.
+      if (served++ > 0) {
+        return Response.json({ files: { "sub-01/eeg/a.edf": { key: ANNEX_KEY, size: 5 } } });
+      }
+      const body = overCap();
+      return new Response(body, { headers: { "content-length": String(body.length) } });
+    };
+
+    const pass = await sweep();
+
+    expect(pass.processed).toBe(2);
+    expect(pass.written).toBe(1);
+    expect(pass.errors).toEqual([
+      {
+        dataset_id: "nm000358",
+        error: `manifest_too_large: nm000358@1.0.0 manifest is ${AVAILABILITY_MANIFEST_MAX_BYTES + 1} bytes, over the ${AVAILABILITY_MANIFEST_MAX_BYTES}-byte cap; not read`,
+        status: 413,
+      },
+    ]);
+    expect(stamp("nm000358")).toBeNull();
+    expect(attempted("nm000358")).not.toBeNull();
+    expect(stamp("nm000360")).not.toBeNull();
+    // Nothing was listed for the refused dataset: its listing is not worth reading without a report.
+    const listed = (id: string) =>
+      events.filter((e) => e.source === "s3" && e.search.includes(`prefix=${id}%2Fobjects`));
+    expect(listed("nm000358")).toEqual([]);
+    expect(listed("nm000360")).toHaveLength(1);
+  });
+
+  test("with no Content-Length the read stops at the cap: the single-dataset route answers 413", async () => {
+    seedDataset("nm000360");
+    manifestOverride = () => {
+      const body = new TextEncoder().encode(overCap());
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            for (let at = 0; at < body.length; at += 1 << 20) {
+              controller.enqueue(body.subarray(at, at + (1 << 20)));
+            }
+            controller.close();
+          },
+        }),
+      );
+    };
+
+    const res = await post("/admin/datasets/nm000360/availability-report?dry_run=1");
+
+    expect(res.status).toBe(413);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      `manifest_too_large: nm000360@1.0.0 manifest is over the ${AVAILABILITY_MANIFEST_MAX_BYTES}-byte cap; not read`,
+    );
+  });
 });

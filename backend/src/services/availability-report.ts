@@ -10,6 +10,7 @@
  * (verifyDatasetVersionS3) instead of recomputing it.
  */
 
+import { readCappedText } from "../lib/capped-read.js";
 import { D1_QUERIES_PER_INVOCATION } from "../lib/invocation-budget.js";
 import type { Bindings } from "../types/bindings.js";
 import {
@@ -25,6 +26,7 @@ import { GITHUB_RAW_ORIGIN, rawContentUrl } from "./github/shared.js";
 import {
   type DatasetVersionIntegrityResult,
   type ExpectedManifestFile,
+  ManifestTooLargeError,
   verifyDatasetVersionS3WithManifest,
 } from "./import-integrity.js";
 import { errorMessage } from "./repo-metadata.js";
@@ -169,10 +171,27 @@ const REPORT_BRANCH = "main";
  *     trusted (including a repository not visible to NEMAR).
  * Mirrors DatasetReindexError (services/dataset-reindex.ts).
  */
+/**
+ * The largest version manifest the report reads, in bytes (#3300). A dataset whose manifest is
+ * larger is not read: its report is refused with `manifest_too_large` (status 413), the sweep
+ * records that among its errors, stamps only the attempt, and moves on.
+ *
+ * Why 12 MiB: the read path's peak is the manifest's text and its parsed `files` held at once,
+ * plus the kept part of the listing. Measured in workerd (V8, under Miniflare) against a local S3
+ * stand-in with production-shaped entries (about 258 bytes of manifest per file), as the peak
+ * resident growth of one dataset's read: 4.9 MiB (20,000 files) about 52 MB; 11.97 MiB (48,600
+ * files, just under this cap) 95 to 97 MB, three runs; 27.2 MiB (110,201 files, production's
+ * largest) 299 MB before this cap and 3 MB with it, refused unread. So the peak at the cap stays
+ * under about 100 MB of the 128 MB one invocation has, which the daily tick's other jobs share.
+ * Six production datasets were over 70,000 files on 2026-12-18 (71,041 to 110,201): each is
+ * refused here rather than ending the whole daily invocation.
+ */
+export const AVAILABILITY_MANIFEST_MAX_BYTES = 12 * 1024 * 1024;
+
 export class AvailabilityReportError extends Error {
   constructor(
     message: string,
-    public readonly statusCode: 400 | 404 | 409 | 500,
+    public readonly statusCode: 400 | 404 | 409 | 413 | 500,
     options?: { cause?: unknown },
   ) {
     super(message, options);
@@ -314,11 +333,21 @@ export async function writeAvailabilityReportDetailed(
   // One manifest read: the integrity check hands back the files it parsed, which carry the
   // path <-> key mapping buildAvailabilityReport needs. A second read and parse of the same
   // manifest doubled this job's peak memory on a large dataset (#3300).
-  const { integrity, files: manifest } = await verifyDatasetVersionS3WithManifest(
-    env,
-    datasetId,
-    resolveCurrentVersion(dataset) ?? undefined,
-  );
+  let verified: Awaited<ReturnType<typeof verifyDatasetVersionS3WithManifest>>;
+  try {
+    verified = await verifyDatasetVersionS3WithManifest(
+      env,
+      datasetId,
+      resolveCurrentVersion(dataset) ?? undefined,
+      { manifestMaxBytes: AVAILABILITY_MANIFEST_MAX_BYTES },
+    );
+  } catch (err) {
+    if (err instanceof ManifestTooLargeError) {
+      throw new AvailabilityReportError(err.message, 413, { cause: err });
+    }
+    throw err;
+  }
+  const { integrity, files: manifest } = verified;
 
   const generatedAt = opts?.generatedAt ?? new Date().toISOString();
   const report = buildAvailabilityReport({
@@ -516,7 +545,8 @@ export interface AvailabilityReportSweepError {
   error: string;
   /** The HTTP status the single-dataset route answers for this failure, so a
    *  refusal reads differently from a fault without parsing `error`: 409 =
-   *  refused because the repository has no `main`; 400/404 = the dataset's own
+   *  refused because the repository has no `main`; 413 = `manifest_too_large`, the version
+   *  manifest is over AVAILABILITY_MANIFEST_MAX_BYTES and was not read; 400/404 = the dataset's own
    *  configuration; 500 = anything else (S3, GitHub or auth failure, a
    *  repository not visible to NEMAR, the stamp write). */
   status: number;
@@ -661,30 +691,7 @@ function parseUtc(ts: string | null): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** The text of `response`, or null once it passes `max` bytes (the read is cancelled there). */
-export async function readCappedText(response: Response, max: number): Promise<string | null> {
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    bytes.set(c, at);
-    at += c.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
-}
+export { readCappedText };
 const SUMMARY_READ_TIMEOUT_MS = 10_000;
 
 export interface AvailabilitySummaryBackfillResult {
