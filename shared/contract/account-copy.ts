@@ -9,10 +9,9 @@
  * `publicationBlockReasonSchema`. The two repos share no package, so the values
  * are transcribed rather than imported, and there is a drift test on each side:
  * `test/account-copy-parity.test.ts` here and `test/account-copy-drift.test.ts`
- * there, both of which read the OTHER repo's module as text and compare it key
- * by key whenever both checkouts sit side by side (each skips, with a note,
- * when the other is absent). Changing a sentence here means changing it there
- * in the same breath.
+ * there, both of which read the counterpart's module as text and compare it
+ * key by key. CI fails if the declared counterpart copy is missing. Ordinary
+ * local runs can skip cross-repo parity when no counterpart is available.
  *
  * **Four rules this file has to keep, because both drift tests and the
  * mirroring depend on them:**
@@ -39,8 +38,10 @@
  * 4. *A `cli.` prefix means the website ignores it.* The mirroring is
  *    deliberately asymmetric: the website has no surface for sandbox training
  *    or for a terminal heading, and its drift test reports such keys as a note
- *    rather than a failure. Everything WITHOUT that prefix is mirrored there
- *    and must not be changed unilaterally.
+ *    rather than a failure. All other keys follow the pending-mirror amendment
+ *    to "Cross-repo parity compares pre-release branches, never `main`".
+ *    Shared string changes require both copies to agree, and release parity
+ *    requires every shared key to be mirrored.
  *
  * What is deliberately NOT here:
  *
