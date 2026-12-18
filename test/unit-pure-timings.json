@@ -1374,7 +1374,8 @@
     "backend/test/page-bundle.unit.test.ts": 90,
     "backend/test/s3-version-keys.test.ts": 60,
     "backend/test/zod4-wire.test.ts": 120,
-    "test/zod-call-sites.unit.test.ts": 150
+    "test/zod-call-sites.unit.test.ts": 150,
+    "backend/test/notice-minute-expiry.test.ts": 300
   },
   "version": 1
 }

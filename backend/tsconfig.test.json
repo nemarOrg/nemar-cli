@@ -159,6 +159,7 @@
     "test/users-table-no-whole-row-read.test.ts",
     "test/vectorize-switch-flag.test.ts",
     "test/withdrawal-columns-migration.test.ts",
-    "test/zarr-window-samples.test.ts"
+    "test/zarr-window-samples.test.ts",
+    "test/zod4-wire.test.ts"
   ]
 }
