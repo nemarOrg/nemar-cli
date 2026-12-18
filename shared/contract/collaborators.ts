@@ -19,6 +19,20 @@ import { z } from "zod";
 import type { AccountCopyKey } from "./account-copy.js";
 import { DATASET_ID_RE } from "./zarr-index.js";
 
+export const COLLABORATOR_ATTESTATION_VERSION = "2026-12-1";
+export const COLLABORATOR_ATTESTATION_REQUIRED = "attestation_required";
+export const COLLABORATOR_ACCESS = ["read", "write"] as const;
+export type CollaboratorAccess = (typeof COLLABORATOR_ACCESS)[number];
+
+export const collaboratorGrantSchema = z.object({
+  access: z.enum(COLLABORATOR_ACCESS).optional(),
+  attestation: z.object({ version: z.string() }).strict().optional(),
+});
+export const collaboratorAccessSchema = collaboratorGrantSchema.extend({
+  access: z.enum(COLLABORATOR_ACCESS),
+});
+export type CollaboratorGrantDecision = Required<z.infer<typeof collaboratorGrantSchema>>;
+
 /**
  * What GitHub shows for one grant: `accepted` (a direct collaborator of the repository),
  * `pending` (an open invitation), `expired` (an invitation GitHub marks expired; it does so after
@@ -127,6 +141,8 @@ export const collaboratorListItemSchema = z.object({
   username: z.string(),
   github_username: z.string().nullable(),
   access_type: z.string(),
+  // An older API does not send the tier. A current API returns null if the permission is missing.
+  access: z.enum(COLLABORATOR_ACCESS).nullish(),
   granted_at: z.string(),
   granted_by_username: z.string().nullable(),
   /**

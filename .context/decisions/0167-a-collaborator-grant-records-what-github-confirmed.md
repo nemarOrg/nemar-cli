@@ -155,3 +155,31 @@ Receipts of this amendment: `backend/src/db/migrations/0191_github_removals_owed
 - #2196; epic #2910; #2928 (the reconcile residual).
 - `backend/src/db/migrations/0189_collaborator_github_state.sql`, `shared/contract/collaborators.ts`, `backend/test/collaborator-invite-route.test.ts`.
 - GitHub REST: repository collaborators and repository invitations.
+
+## Amendment (2026-12, attestation and collaborator tiers)
+
+On 2026-12-17 the owner required an attestation when a dataset owner or acting administrator
+invites a collaborator, approves a request, or changes an existing collaborator's tier.
+They attest that the collaborator will follow NEMAR's terms, the dataset's license and
+data-use conditions, and the export-control and local rules that apply.
+The sentence lives in `shared/contract/account-copy.ts`.
+Every change to the sentence requires a new `COLLABORATOR_ATTESTATION_VERSION` and a matching
+SHA-256 entry in the account-copy test.
+Invite and approval refuse a missing or stale version before asking GitHub.
+
+The grant records the actor in `granted_by`, the time in `attested_at`, and the text version in
+`attestation_version`. The `dataset_access_granted` audit details include the tier and submitted
+version. An admin reconcile renewal carries the existing tier and no new attestation.
+Renewing a GitHub invitation preserves the existing grant.
+
+The default tier is `read` (S3 permission `read`).
+An explicit `write` grant gives S3 permission `read_write`.
+Both upload routes also require the collaborator's own service access under
+[Upload access is requested once, by the person who wants it](0042-upload-access-is-requested-once-by-the-person-who-wants-it.md).
+`PUT /datasets/:id/collaborators/:userId/access` changes the tier and records the new attestation
+in the same batch as a `dataset_access_changed` audit entry with the grantee, previous and new
+tiers, and attestation version. The dataset creator's access is fixed.
+The route leaves the GitHub repository role in place.
+
+Older grants keep NULL attestation columns and their earlier permission until the owner's
+separate conversion or an explicit, newly attested tier change.

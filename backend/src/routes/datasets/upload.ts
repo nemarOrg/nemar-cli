@@ -1096,7 +1096,9 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // Check if user has permission for this dataset prefix
       if (!hasRole(user.role, "admin")) {
         const hasPermission = await db
-          .prepare("SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+          .prepare(
+            "SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ? AND permission IN ('write', 'read_write')",
+          )
           .bind(user.id, datasetId)
           .first();
 
@@ -1200,7 +1202,9 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // Non-admin users need explicit S3 permission for this prefix
       if (!hasRole(user.role, "admin")) {
         const hasPermission = await db
-          .prepare("SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+          .prepare(
+            "SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ? AND permission IN ('write', 'read_write')",
+          )
           .bind(user.id, datasetId)
           .first();
 

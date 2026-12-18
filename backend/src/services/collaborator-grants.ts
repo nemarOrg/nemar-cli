@@ -28,6 +28,7 @@ import {
   COLLABORATOR_INVITE_COPY,
   COLLABORATOR_INVITE_REFUSAL_STATUS,
   COLLABORATOR_LIST_TOO_LONG,
+  type CollaboratorAccess,
   type CollaboratorGithubState,
   type CollaboratorInviteCode,
   INVITATIONS_LIST_FORBIDDEN,
@@ -220,6 +221,8 @@ export interface CollaboratorGrantRequest {
   /** The GitHub handle on the grantee's profile. */
   granteeGithubUsername: string;
   grantedBy: number;
+  access: CollaboratorAccess;
+  attestation: { version: string } | null;
   /**
    * `requested` is an approval of an access request: the grant is then recorded only while that
    * request is still pending, in the same batch that resolves it.
@@ -402,13 +405,15 @@ export async function ensureCollaboratorGrant(
     console.error(`${TAG} ${where}: ${why} at ${step}; nothing recorded (${read.detail})`);
   };
 
-  // An approval records only while its request is still pending, and the batch itself checks: a
-  // deny that lands while GitHub is being asked must not come out as a grant.
+  // An approval needs its request to still be pending. An unattested renewal needs its
+  // collaborator row to still exist. Both conditions are checked in the recording batch.
   const needsPendingRequest = req.accessType === "requested";
-  const whilePending = needsPendingRequest
+  const eligibility = needsPendingRequest
     ? "WHERE EXISTS (SELECT 1 FROM access_requests WHERE dataset_id = ? AND user_id = ? AND status = 'pending')"
-    : "";
-  const whilePendingBinds = needsPendingRequest ? [req.datasetPk, req.granteeUserId] : [];
+    : req.attestation === null
+      ? "WHERE EXISTS (SELECT 1 FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?)"
+      : "";
+  const eligibilityBinds = eligibility ? [req.datasetPk, req.granteeUserId] : [];
 
   /** Record a grant a complete read confirmed. One batch: all of it or none. */
   const record = async (seen: GrantGithubSeen, renewed: boolean): Promise<void> => {
@@ -417,29 +422,37 @@ export async function ensureCollaboratorGrant(
       const results = await db.batch([
         db
           .prepare(
-            `INSERT OR IGNORE INTO dataset_collaborators (dataset_id, user_id, granted_by, access_type)
-             SELECT ?, ?, ?, ? ${whilePending}`,
+            `INSERT OR IGNORE INTO dataset_collaborators
+               (dataset_id, user_id, granted_by, access_type, attested_at, attestation_version)
+             SELECT ?, ?, ?, ?, CASE WHEN ?5 IS NOT NULL THEN datetime('now') END, ?5 ${eligibility}`,
           )
           .bind(
             req.datasetPk,
             req.granteeUserId,
             req.grantedBy,
             req.accessType,
-            ...whilePendingBinds,
+            req.attestation?.version ?? null,
+            ...eligibilityBinds,
           ),
         stampStatement(db, req, seen),
         db
           .prepare(
             `INSERT OR IGNORE INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by)
-             SELECT ?, ?, 'read_write', ? ${whilePending}`,
+             SELECT ?, ?, ?, ? ${eligibility}`,
           )
-          .bind(req.granteeUserId, req.datasetId, req.grantedBy, ...whilePendingBinds),
+          .bind(
+            req.granteeUserId,
+            req.datasetId,
+            req.access === "write" ? "read_write" : "read",
+            req.grantedBy,
+            ...eligibilityBinds,
+          ),
         // Last: it is what ends the state the two inserts above are conditional on.
         db
           .prepare(
-            "UPDATE access_requests SET status = 'approved', decided_at = CURRENT_TIMESTAMP, decided_by = ? WHERE dataset_id = ? AND user_id = ? AND status = 'pending'",
+            "UPDATE access_requests SET status = 'approved', decided_at = CURRENT_TIMESTAMP, decided_by = ? WHERE dataset_id = ? AND user_id = ? AND status = 'pending' AND ?",
           )
-          .bind(req.grantedBy, req.datasetPk, req.granteeUserId),
+          .bind(req.grantedBy, req.datasetPk, req.granteeUserId, req.attestation === null ? 0 : 1),
         // After the statements read by position. A removal that was still owed on GitHub for this
         // person and repository (an earlier removal or revocation GitHub never confirmed) is
         // superseded by this grant: worked later, it would cancel the invitation just recorded.
@@ -493,7 +506,10 @@ export async function ensureCollaboratorGrant(
     try {
       await db
         .prepare(
-          "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (?, 'dataset_access_granted', 'dataset', ?, ?)",
+          `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+           SELECT ?, 'dataset_access_granted', 'dataset', ?,
+             json_set(?, '$.access', CASE permission WHEN 'read' THEN 'read' ELSE 'write' END)
+           FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?`,
         )
         .bind(
           req.grantedBy,
@@ -501,9 +517,12 @@ export async function ensureCollaboratorGrant(
           JSON.stringify({
             grantee_user_id: req.granteeUserId,
             access_type: req.accessType,
+            attestation_version: req.attestation?.version ?? null,
             github_state: seen.state,
             renewed: hadRow,
           }),
+          req.granteeUserId,
+          req.datasetId,
         )
         .run();
     } catch (e) {

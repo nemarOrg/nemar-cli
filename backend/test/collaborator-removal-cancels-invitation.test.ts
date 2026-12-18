@@ -19,6 +19,7 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { COLLABORATOR_ATTESTATION_VERSION } from "../../shared/contract/collaborators.js";
 import {
   GITHUB_REMOVAL_ATTESTATION,
   githubRemovalCloseResponseSchema,
@@ -885,7 +886,10 @@ describe("a removal that is no longer owed is superseded, and GitHub is not aske
           "X-CLI-Version": CLI_VERSION,
           Authorization: `Bearer ${OWNER_KEY}`,
         },
-        body: JSON.stringify({ username: "c4-target" }),
+        body: JSON.stringify({
+          username: "c4-target",
+          attestation: { version: COLLABORATOR_ATTESTATION_VERSION },
+        }),
       },
       env(),
     );
@@ -1520,7 +1524,10 @@ describe("the final review's probes", () => {
           "X-CLI-Version": CLI_VERSION,
           Authorization: `Bearer ${OWNER_KEY}`,
         },
-        body: JSON.stringify({ username: "c4-target" }),
+        body: JSON.stringify({
+          username: "c4-target",
+          attestation: { version: COLLABORATOR_ATTESTATION_VERSION },
+        }),
       },
       env(),
     );

@@ -1354,7 +1354,10 @@
     "test/frozen-recipe-fallback.unit.test.ts": 566,
     "test/release-only-recipe.unit.test.ts": 133,
     "backend/test/compute-release-recompute.test.ts": 2801,
-    "test/admit-pipeline-release-workflow.unit.test.ts": 213
+    "test/admit-pipeline-release-workflow.unit.test.ts": 213,
+    "backend/test/collaborator-access-route.test.ts": 2020,
+    "backend/test/collaborator-attestation-migration.test.ts": 1600,
+    "backend/test/upload-gate-permission.test.ts": 1900
   },
   "version": 1
 }

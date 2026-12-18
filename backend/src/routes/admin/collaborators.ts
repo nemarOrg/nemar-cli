@@ -348,6 +348,12 @@ export function registerCollaboratorAdminRoutes(
           // The one write to GitHub in this file: the owner's invite, run by an administrator.
           response.renewals_attempted++;
           try {
+            const permission = await db
+              .prepare(
+                "SELECT permission FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?",
+              )
+              .bind(row.userId, dataset.datasetId)
+              .first<{ permission: string }>();
             const answer = await ensureCollaboratorGrant(c.env, db, {
               repoName: dataset.repo,
               datasetPk: dataset.pk,
@@ -356,6 +362,11 @@ export function registerCollaboratorAdminRoutes(
               granteeGithubUsername: row.handle,
               grantedBy: actor.id,
               accessType: "invited",
+              access:
+                permission?.permission === "read_write" || permission?.permission === "write"
+                  ? "write"
+                  : "read",
+              attestation: null,
             });
             if (answer.code === "sent" || answer.code === "resent") response.renewed++;
             response.grants.push(entry(row, answer.githubState ?? finding.state, answer.code));

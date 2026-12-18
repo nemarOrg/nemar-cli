@@ -604,6 +604,10 @@ export const ACCOUNT_COPY = {
   // ones, which is not the same as their being current.
   "collaborator.github.stale_note":
     "GitHub could not be reached; these states are from the last check.",
+  "collaborator.attestation.text":
+    "I am adding this person to my dataset. I take responsibility for their use of it: they will follow NEMAR's terms of use, the dataset's license and data-use conditions, and the export-control and local rules that apply to them and to the data.",
+  "collaborator.attestation.required":
+    "Adding a collaborator or changing their access needs your attestation, which this version of the CLI does not send. Update the CLI (`nemar update`), then run the command again; it shows the attestation and asks you to confirm it.",
   // What an invite (or a repeated invite) did, one sentence per outcome. Each
   // says whether anything was sent, because GitHub mails the invitee and the
   // owner needs to know whether that happened. `github_unavailable` (GitHub
