@@ -18,7 +18,8 @@
  * run requires the release its dispatch names, which a test below checks with a development copy.
  *
  * Each property was mutated at the line that carries it and failed by a test below (audit of
- * #2666). The refusal, token budget, and resume claims name the CLI effects verified here.
+ * #2666). The refusal, token budget, and resume claims name the CLI effects verified here. The
+ * settle claim names a rejected token only: no test reads an unreadable branch with a valid one.
  *  - a clean plan reaches `pr_open` with the App's token, the record is the automatic path's, and
  *    the dispatch ends `opened` with its run's page; the run prints only the fixed lines, and none
  *    of the fixture's paths, keys, file names, subject labels or secrets;

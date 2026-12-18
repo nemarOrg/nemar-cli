@@ -9,7 +9,9 @@
  * with words that name the field and the shape and never the value.
  *
  * The properties were each mutated at the line that carries them and failed by a test below
- * (audit of #2666). The plan facts clause is limited to the fields exercised here.
+ * (audit of #2666). Two clauses are narrowed to what the tests exercise: the predicates clause
+ * names the five predicates and their valid and malformed shapes, and the plan facts clause names
+ * the four field kinds it refuses and reads.
  *  - the bucket, region, dataset ID, commit ID and version predicates accept valid shapes and
  *    refuse malformed ones;
  *  - `nemarRemoteOf` reports a bucket or a datacenter S3 cannot have, and its words do not echo it;
