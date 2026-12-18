@@ -125,10 +125,11 @@ const NEWEST_STAMP_SQL = `SELECT COALESCE((
      LIMIT 1), n.id)
   FROM compute_pipeline_stamps n WHERE n.id = (${NEWEST_ANY_STAMP_SQL})`;
 
-/** Show the automatic retry hold for an ended run of the dataset's current version. */
+/** Show the automatic retry hold for an ended run at the current dataset and recipe versions. */
 const GRID_STATUS_SQL = `CASE
        WHEN s.state = 'failed'
         AND s.refusal_code IS NOT '${NOTHING_TO_PROCESS_WORD}'
+        AND s.recipe_version = ?8
         AND s.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("d")})`)}
         AND ${pipelineInterruptionHeldSql(`i.dataset_id = s.dataset_id AND i.version = s.version
                    AND i.recipe = s.recipe AND i.recipe_version = s.recipe_version
@@ -161,12 +162,12 @@ const gridSql = (eligible: string): string => `SELECT d.dataset_id AS dataset_id
 /** `?6` 1 when a run filter is set (a dataset with no matching run is dropped), `?7` a status. */
 const FILTERED = "(?6 = 0 OR g.stamp_id IS NOT NULL) AND (?7 IS NULL OR g.status = ?7)";
 
-/** A page of the grid: `?8` the cursor (a dataset id, null for the first page), `?9` rows + 1. */
+/** A page of the grid: `?8` the current recipe version, `?9` the cursor (null on page one), `?10` rows + 1. */
 const pageSql = (eligible: string): string => `SELECT * FROM (${gridSql(eligible)}) g
- WHERE ${FILTERED} AND (?8 IS NULL OR g.dataset_id > ?8)
- ORDER BY g.dataset_id LIMIT ?9`;
+ WHERE ${FILTERED} AND (?9 IS NULL OR g.dataset_id > ?9)
+ ORDER BY g.dataset_id LIMIT ?10`;
 
-/** The count of the filtered set by status. */
+/** The count of the filtered set by status: `?8` the current recipe version. */
 const totalsSql = (eligible: string): string => `SELECT g.status AS status, COUNT(*) AS n
   FROM (${gridSql(eligible)}) g WHERE ${FILTERED} GROUP BY g.status`;
 
@@ -403,7 +404,7 @@ export async function recipeSummary(
       covered_any_version: number;
     }>(),
     env.DB.prepare(st.totals)
-      .bind(recipe.name, null, null, null, null, 0, null)
+      .bind(recipe.name, null, null, null, null, 0, null, recipe.version)
       .all<{ status: string; n: number }>(),
   ]);
   return {
@@ -441,6 +442,7 @@ export async function pipelineGrid(
     filter.runner ?? null,
     runFilter,
     filter.status ?? null,
+    recipe.version,
   ];
   const [clock, page, totals, summary, versions, runners] = await Promise.all([
     env.DB.prepare(CLOCK_SQL).first<{ now: string; today: string }>(),

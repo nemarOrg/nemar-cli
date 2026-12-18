@@ -1376,7 +1376,8 @@ The daily dispatcher remains Tapis-only. See [A job names its executor and its a
 When an authenticated runner reports a service stop as `runtime_error` with detail `runner_stopping`,
 the pipeline stamp ends as `runner_interrupted`.
 A launcher code with any other detail declared for that code and attributed to the platform stamps
-`platform_failure`; `image_missing` and `image_unverified` retain their explicit stamp words.
+`platform_failure` unless the code is a consumed-failure word.
+Consumed-failure codes, `image_missing`, and `image_unverified` retain their explicit stamp words.
 Other failures keep their existing stamp classification, and the job keeps its own code and detail.
 
 The consumed-failure rule of the 2026-11-06 review fixes still applies.
@@ -1390,7 +1391,7 @@ The runner feed and `--eligible` wait one hour after a `runner_interrupted`, `pl
 Five such stamps hold that tuple from automatic dispatch.
 An administrator can dispatch the dataset by name, and a different dataset version starts with its
 own history.
-The grid marks a current-version tuple on retry hold as `held`; otherwise an ended
+The grid marks a tuple on retry hold as `held` at the current dataset and recipe versions; otherwise an ended
 `runner_interrupted` or `platform_failure` run shows as `interrupted`.
 Coverage trends count those two words separately from failures.
 

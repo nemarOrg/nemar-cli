@@ -327,6 +327,15 @@ describe("a dataset that keeps failing", () => {
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
   });
 
+  test("a consumed failure keeps its own stamp word and cooldown with a platform detail", async () => {
+    const env = await world(["nm000104"]);
+    await failedRun(env, "result_upload_failed", 0, 0, "upload_failed");
+    expect(
+      await env.DB.prepare("SELECT refusal_code FROM compute_pipeline_stamps").first(),
+    ).toEqual({ refusal_code: "result_upload_failed" });
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+  });
+
   test("a declared platform detail keeps the charged job's cooldown", async () => {
     const env = await world(["nm000104"]);
     await failedRun(env, "runtime_error", 2500, 1, "scratch_unavailable");

@@ -1569,6 +1569,7 @@ async function failureWord(
   }
   if (
     job.failure_code !== null &&
+    !CONSUMED_FAILURE_WORDS.includes(job.failure_code) &&
     launcherDetailAttribution(job.failure_code, job.failure_detail) === true
   ) {
     return PLATFORM_FAILURE_WORD;

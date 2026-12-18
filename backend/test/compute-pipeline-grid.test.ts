@@ -360,6 +360,30 @@ describe("what a row and its cells show", () => {
     expect((await grid("recipe=nemar-floor&status=held")).body.matched.total).toBe(0);
   });
 
+  test("the grid does not show an old recipe version on automatic retry hold", async () => {
+    const dataset = "nm000104";
+    const oldVersion = "0.9.0";
+    await seedEegDataset(env, dataset);
+    const insert = env.DB.prepare(
+      `INSERT INTO compute_pipeline_stamps
+         (dataset_id, version, recipe, recipe_version, engine, input, attempt, state, refusal_code)
+       VALUES (?1, 'v1.0.0', 'nemar-floor', ?2, ?3, 'bids', ?4, 'failed', 'platform_failure')`,
+    );
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await insert.bind(dataset, oldVersion, floor.engine, attempt).run();
+    }
+
+    for (const query of ["recipe=nemar-floor", `recipe=nemar-floor&recipe_version=${oldVersion}`]) {
+      const page = await grid(query);
+      expect(page.body.summary.by_status).toMatchObject({ held: 0, interrupted: 1 });
+      expect(rowOf(page.body, dataset)).toMatchObject({
+        status: "interrupted",
+        run: { recipe_version: oldVersion, current_version: true },
+        cells: { import: { mark: "interrupted" } },
+      });
+    }
+  });
+
   test("a run that ended with no job is failed and its cells have no counts, not pending forever", async () => {
     await seedEegDataset(env, "nm000104");
     const ins = await env.DB.prepare(
@@ -586,7 +610,9 @@ describe("the statements", () => {
   test("the page finds a row's run by index, never by scanning the stamps", () => {
     const plan = fx.harness.db
       .query(`EXPLAIN QUERY PLAN ${PIPELINE_GRID_PAGE_SQL}`)
-      .all("nemar-floor", null, null, null, null, 0, null, null, 101) as { detail: string }[];
+      .all("nemar-floor", null, null, null, null, 0, null, floor.version, null, 101) as {
+      detail: string;
+    }[];
     const details = plan.map((p) => p.detail);
     expect(details.some((d) => /SCAN (x|s|compute_pipeline_stamps)\b/.test(d))).toBe(false);
     expect(details.some((d) => d.includes("compute_pipeline_stamps_attempt"))).toBe(true);
