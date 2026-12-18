@@ -70,6 +70,7 @@ import {
   type Progress,
   type ProgressCheckpointCounts,
 } from "../../../shared/contract/compute-progress.js";
+import { PIPELINE_INTERRUPTION_WORDS } from "../../../shared/contract/compute-stamp.js";
 import { DATA_QUALITY_MAX_BYTES } from "../../../shared/contract/data-quality.js";
 import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
 import { sha256HexOfBytes } from "../../../shared/contract/view-digest.js";
@@ -351,10 +352,13 @@ export const PIPELINE_STALLED_SQL = `(s.state = 'dispatched' AND (j.state = 'unr
     OR (j.state IN (${quoted(STALLABLE_JOB_STATES)}) AND s.reported_at IS NOT NULL
       AND s.reported_at < datetime('now', '-${PIPELINE_STALLED_SECONDS} seconds'))))`;
 
+/** A failed stamp (s) whose word records a platform interruption. */
+export const PIPELINE_INTERRUPTED_SQL = `(s.state = 'failed' AND COALESCE(s.refusal_code IN (${quoted(PIPELINE_INTERRUPTION_WORDS)}), 0))`;
+
 /**
  * What a run shows (`pipelineRunStatus`), as a SQL expression over a stamp `s`, which carries its run, and its
  * job `j` (each may be absent: a LEFT JOIN), in exactly the order of the TypeScript rule: a missing stamp is
- * `not_started`; an ended stamp is `finished` or `failed`; a terminal job is its end; an `unreported` job,
+ * `not_started`; an ended stamp is `finished`, `interrupted` or `failed`; a terminal job is its end; an `unreported` job,
  * or a `submitted`, `queued` or `running` job whose last report is older than {@link PIPELINE_STALLED_SECONDS},
  * is `stalled`; a job that never reported and has not started (or has no job yet) is `waiting`; anything
  * else is `running`. `compute-pipeline-grid.test.ts` holds it equal to `pipelineRunStatus` over every
@@ -363,6 +367,7 @@ export const PIPELINE_STALLED_SQL = `(s.state = 'dispatched' AND (j.state = 'unr
 export const PIPELINE_RUN_STATUS_SQL = `(CASE
     WHEN s.id IS NULL THEN 'not_started'
     WHEN s.state = 'succeeded' THEN 'finished'
+    WHEN ${PIPELINE_INTERRUPTED_SQL} THEN 'interrupted'
     WHEN s.state IN ('failed', 'refused') THEN 'failed'
     WHEN j.state = 'finished' THEN 'finished'
     WHEN j.state IN ('failed', 'cancelled') THEN 'failed'

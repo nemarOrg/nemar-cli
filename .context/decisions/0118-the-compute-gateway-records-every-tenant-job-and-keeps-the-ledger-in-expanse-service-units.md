@@ -1370,3 +1370,18 @@ The daily dispatcher remains Tapis-only. See [A job names its executor and its a
 
 `test/fixtures/nemar-process-pin.json` now names the nemar-process commit CI checks out for the observer contract, execution-system template and recipe sources.
 `NEMAR_REQUIRE_PROCESS_PIN=1` requires the checkout at that commit and verifies the vendored contracts against its Git blobs.
+
+## Amendment 2026-12-18: platform failures do not consume dataset attempts
+
+The cooldown and failed-attempt cap count dataset failures.
+When a failed job ends a pipeline stamp, `isPlatformFailure(code, detail)` determines whether the failure is the platform's.
+This supersedes the 2026-11-06 review fixes that counted platform failures after a charge and counted a lost Tapis record against the dataset.
+The job keeps its failure code, detail and accounting.
+The stamp uses `runner_interrupted` for a runner service stop and `platform_failure` for other platform-attributed failures.
+It retains the explicit words `runner_lost`, `image_missing` and `image_unverified`.
+These words do not count toward the cooldown or cap, even when the job was charged.
+The runner feed and eligible dispatch consider the tuple again through their existing selection rules.
+Existing stamps keep their stored outcomes.
+The grid and coverage tallies report `runner_interrupted` and `platform_failure` as interrupted.
+
+The runner's shutdown signal is described in [A job names its executor and its accounting class, and a workstation runner pulls its work](0121-a-job-names-its-executor-and-its-accounting-class-and-a-workstation-runner-pulls-its-work.md#amendment-2026-12-18-a-runner-service-stop-is-a-platform-interruption).

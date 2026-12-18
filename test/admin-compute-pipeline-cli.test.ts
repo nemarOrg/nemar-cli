@@ -608,7 +608,7 @@ describe("stamps", () => {
     await drive(fx, env, failing, uuid, "FAILED", "JOB_LAUNCH_FAILURE");
     const r = await runCli("admin", ["stamps"]);
     expect(r.stdout).toMatch(/nm000104 .*succeeded job job_/);
-    expect(r.stdout).toMatch(/nm000105 .*failed launch_failed job job_/);
+    expect(r.stdout).toMatch(/nm000105 .*failed platform_failure job job_/);
   });
 
   test("--json prints the Worker's answer, and only that", async () => {
@@ -706,6 +706,21 @@ describe("status: the grid (ADR 0134 decision 5, epic #2324 phase 4a)", () => {
     );
     const page = await runCli("admin", ["status", "--limit", "1"]);
     expect(page.stdout).toContain("more: --after nm000104");
+  });
+
+  test("status filters interrupted runs and shows I in the cells", async () => {
+    const env = await finishedOne();
+    await env.DB.prepare(
+      "UPDATE compute_pipeline_stamps SET state = 'failed', refusal_code = 'runner_interrupted' WHERE dataset_id = 'nm000104'",
+    ).run();
+    const r = await runCli("admin", ["status", "--status", "interrupted", "--no-sync"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("interrupted 1");
+    expect(r.stdout).toContain("I interrupted");
+    expect(r.stdout.split("\n").find((line) => line.startsWith("nm000104"))).toMatch(
+      /\sinterrupted\s+(?:\d+\/\d+ )?I\s/,
+    );
+    expect(r.stdout).not.toContain("nm000105");
   });
 
   test("a cell's mark that is an Object prototype word is printed as the word, not looked up (MUTATION: index the table)", () => {

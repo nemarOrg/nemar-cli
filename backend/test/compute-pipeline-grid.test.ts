@@ -293,6 +293,45 @@ describe("what a row and its cells show", () => {
     expect(after.cells.import.mark).toBe("no_counts");
   });
 
+  test("platform interruptions have their own status, marks, and coverage counts", async () => {
+    for (const [dataset, detail] of [
+      ["nm000104", "runner_stopping"],
+      ["nm000105", "scratch_unavailable"],
+      ["nm000106", "terminated"],
+    ]) {
+      await seedEegDataset(env, dataset);
+      const d = await dispatch(dataset);
+      await env.DB.prepare(
+        "UPDATE compute_jobs SET state = 'failed', failure_code = 'runtime_error', failure_detail = ?2, ended_at = datetime('now') WHERE id = ?1",
+      )
+        .bind(d.jobId, detail)
+        .run();
+    }
+    await syncPipelineStamps(env);
+
+    const page = await grid("recipe=nemar-floor&status=interrupted");
+    expect(page.status).toBe(200);
+    expect(page.body.summary.by_status).toMatchObject({ failed: 1, interrupted: 2 });
+    expect(page.body.matched.total).toBe(2);
+    expect(
+      page.body.rows.map((row: Loose) => [
+        row.dataset_id,
+        row.status,
+        row.run.code,
+        row.cells.import.mark,
+      ]),
+    ).toEqual([
+      ["nm000104", "interrupted", "runner_interrupted", "interrupted"],
+      ["nm000105", "interrupted", "platform_failure", "interrupted"],
+    ]);
+    const detail = await get(`/compute/pipeline/runs/${page.body.rows[0].run.stamp_id}`);
+    expect(detail.body.status).toBe("interrupted");
+    const coverage = await get("/compute/pipeline/coverage?days=1");
+    const card = coverage.body.recipes.find((r: Loose) => r.recipe === "nemar-floor");
+    expect(card.by_status).toMatchObject({ failed: 1, interrupted: 2 });
+    expect(card.trend[0]).toMatchObject({ value: 1, total: 3, interrupted: 2 });
+  });
+
   test("a run that ended with no job is failed and its cells have no counts, not pending forever", async () => {
     await seedEegDataset(env, "nm000104");
     const ins = await env.DB.prepare(
@@ -396,6 +435,7 @@ describe("what a row and its cells show", () => {
       stalled: 0,
       finished: 1,
       failed: 0,
+      interrupted: 0,
     });
     expect(r.body.summary.by_status).toEqual(r.body.matched.by_status);
     expect(r.body.summary.eligible).toBe(3);
@@ -534,7 +574,7 @@ describe("the statements", () => {
     // grid's LEFT JOINs give it.
     const sql = `SELECT ${PIPELINE_RUN_STATUS_SQL} AS status
       FROM (SELECT 1 AS one) x
-      LEFT JOIN (SELECT ?1 AS id, ?2 AS state, CASE WHEN ?4 IS NULL THEN NULL
+      LEFT JOIN (SELECT ?1 AS id, ?2 AS state, NULL AS refusal_code, CASE WHEN ?4 IS NULL THEN NULL
                    ELSE datetime('now', '-' || ?4 || ' seconds') END AS reported_at) s ON ?1 IS NOT NULL
       LEFT JOIN (SELECT ?3 AS state) j ON ?3 IS NOT NULL`;
     const stmt = db.prepare(sql);

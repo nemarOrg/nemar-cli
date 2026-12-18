@@ -207,6 +207,9 @@ export const LAUNCHER_FAILURE_CODES = [
 
 export type LauncherFailureCode = (typeof LAUNCHER_FAILURE_CODES)[number];
 
+/** The runner service stopped while it was responsible for the job. */
+export const RUNNER_STOPPING_DETAIL = "runner_stopping";
+
 /** The launcher's exit number when nothing failed. */
 export const LAUNCHER_EXIT_OK = 0;
 
@@ -433,6 +436,7 @@ export const LAUNCHER_DETAILS = {
   runtime_error: [
     "entry_failed",
     "terminated",
+    RUNNER_STOPPING_DETAIL,
     "outputs_unreadable",
     "invalid_spec",
     "unsupported_runtime",
@@ -474,6 +478,7 @@ export type LauncherDetail = (typeof LAUNCHER_DETAILS)[LauncherFailureCode][numb
  * that cannot be read, and the results NEMAR refused for their size or count.
  */
 export const PLATFORM_LAUNCHER_DETAILS = [
+  RUNNER_STOPPING_DETAIL,
   "invalid_spec",
   "unsupported_runtime",
   "scratch_in_output",
@@ -532,8 +537,8 @@ export const COMPUTE_FAILURE_CODES: readonly ComputeFailureCode[] = [
 ];
 
 /**
- * Whether NEMAR caused a failure. An information flag for reports and manual compensation: it never
- * drives a ledger write (no automatic refund exists). For a launcher code with a detail that
+ * Whether NEMAR caused a failure. Used for job reports, manual compensation and pipeline retries.
+ * It never drives a ledger write (no automatic refund exists). For a launcher code with a detail that
  * {@link LAUNCHER_DETAILS} declares for that code, the detail decides: a platform detail
  * ({@link PLATFORM_LAUNCHER_DETAILS}) is a platform failure even under `runtime_error`, and any
  * other declared detail is the submitter's even under `code_fetch_failed` or

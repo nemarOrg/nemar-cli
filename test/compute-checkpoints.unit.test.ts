@@ -418,6 +418,11 @@ describe("pipelineRunStatus", () => {
   test.each([
     ["succeeded stamp", c("succeeded", "finished", 9999), "finished"],
     ["failed stamp", c("failed", "failed", null), "failed"],
+    [
+      "platform stamp",
+      { ...c("failed", "failed", null), stampCode: "platform_failure" },
+      "interrupted",
+    ],
     ["refused stamp", c("refused", null, null), "failed"],
     ["dispatched stamp, finished job", c("dispatched", "finished", 9999), "finished"],
     ["dispatched stamp, failed job", c("dispatched", "failed", 9999), "failed"],
@@ -983,6 +988,10 @@ describe("pipelineCellMark: what a grid cell shows", () => {
     ).toBe("waiting");
   });
 
+  test("a platform interruption marks a cell even if all recording counts arrived", () => {
+    expect(mark("interrupted", c(1, 1, 0, 2), true, true)).toBe("interrupted");
+  });
+
   test("failed wins over passed and skipped in a complete cell", () => {
     expect(mark("finished", c(5, 1, 0, 6), true, true)).toBe("failed");
     expect(mark("finished", c(0, 1, 5, 6), true, true)).toBe("failed");
@@ -997,6 +1006,7 @@ describe("pipelineCellMark: what a grid cell shows", () => {
       "stalled",
       "finished",
       "failed",
+      "interrupted",
     ];
     for (const status of statuses) {
       for (const counts of [

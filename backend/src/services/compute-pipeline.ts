@@ -80,12 +80,21 @@ import {
   recipeZarrBase,
   stampInputFields,
 } from "../../../shared/compute-recipes.js";
-import { PLATFORM_FAILURE_CODES } from "../../../shared/compute-state.js";
+import {
+  PLATFORM_FAILURE_CODES,
+  RUNNER_STOPPING_DETAIL,
+  isPlatformFailure,
+} from "../../../shared/compute-state.js";
 import {
   COMPUTE_PIPELINE_RUN_PER_INVOCATION,
   type ComputePipelineLimitedBy,
 } from "../../../shared/contract/compute-admin.js";
 import { SERVING_INDEX_CONTAINER_PATH } from "../../../shared/contract/compute-launch.js";
+import {
+  PIPELINE_INTERRUPTION_WORDS,
+  PLATFORM_FAILURE_WORD,
+  RUNNER_INTERRUPTED_WORD,
+} from "../../../shared/contract/compute-stamp.js";
 import {
   COMPUTE_DATA_TAG_MAX,
   type ComputePolicy,
@@ -202,35 +211,19 @@ export const RETRY_COOLDOWN_DAYS = 7;
 export const MAX_FAILED_ATTEMPTS = 3;
 
 /**
- * Platform failure words that happen AFTER the run consumed service units: the job ran, then its results
- * could not be taken or checked. Re-dispatching on the next day would spend the pool again with no
- * cooldown, so these count toward the cooldown and the cap like a dataset's own failure (ADR 0118, review
- * fixes of 2026-11-06). A failed job that was charged anything counts the same whatever its word, which
- * the queue reads from the linked job row ({@link CHARGED_FAILURE_SQL}); a failure before any charge
- * (staging, `tapis_submit_failed`) stays an immediate candidate.
+ * Raw stamp words that retain the cooldown for older stamps and for submitter-attributed failures
+ * that still use one of these words. New platform-attributed failures receive a non-dataset word.
  */
-export const CONSUMED_FAILURE_WORDS: readonly string[] = [
+const CONSUMED_FAILURE_WORDS: readonly string[] = [
   "result_upload_failed",
   "result_verification_failed",
-  // The job may have run for real; its record is gone and nothing was charged, so it cannot be told apart.
   "tapis_record_lost",
 ];
 
-/**
- * The words of a `failed` stamp that are NOT the dataset's doing, so they never count toward the cooldown
- * or the cap: the platform's own failure codes (`PLATFORM_FAILURE_CODES`: Tapis, staging, launch, archive,
- * verification, records, and the launcher's fetch and upload codes, whose detail is not kept on the
- * stamp), a cancel, and the words this file writes for its own faults and the registry's: the claim never
- * followed by a job (`no_job`), a job row that is gone (`job_missing`), a creation that threw
- * (`create_failed`), a recipe the table no longer names (`recipe_unknown`), and the tuple words
- * (`tuple_mismatch`, a hold; `tuple_already_stamped` and `tuple_attempt_taken`, a run that was good). Three transient database errors
- * on three days must not shut a dataset out until its version changes. What remains counts: the
- * submitter-side launcher codes (`runtime_error`, `time_limit`, `out_of_memory`, `entry_not_found`), a
- * job that failed with no word we know (`job_failed`), and the recipe's own output faults
- * (`outputs_missing`, `record_unreadable`, `record_mismatch`).
- */
+/** Words that do not trigger the cooldown or cap by themselves. */
 export const NON_DATASET_FAILURE_WORDS: readonly string[] = [
   ...PLATFORM_FAILURE_CODES.filter((w) => !CONSUMED_FAILURE_WORDS.includes(w)),
+  ...PIPELINE_INTERRUPTION_WORDS,
   "job_cancelled",
   "no_job",
   "job_missing",
@@ -248,17 +241,26 @@ export const NON_DATASET_FAILURE_WORDS: readonly string[] = [
 
 /** The list as SQL: fixed words of this tree, never a caller's. */
 const NON_DATASET_FAILURE_SQL = NON_DATASET_FAILURE_WORDS.map((w) => `'${w}'`).join(", ");
+const EXEMPT_EVEN_WHEN_CHARGED_SQL = [
+  ...PIPELINE_INTERRUPTION_WORDS,
+  "image_missing",
+  "image_unverified",
+  "runner_lost",
+]
+  .map((w) => `'${w}'`)
+  .join(", ");
 
 /**
  * A failed stamp counts (cooldown and cap) when its word is the dataset's, or when its linked job failed
- * after being charged; a `nothing_to_process` stamp never counts, charged or not (it is an outcome, which
- * {@link candidatesSql} treats like a success). `x` is the stamp alias; the job is read by the stamp's `job_id`.
+ * after being charged and the stamp has no explicit platform attribution. A `nothing_to_process` stamp
+ * never counts ({@link candidatesSql} treats it like a success). `x` is the stamp alias.
  */
 export const COUNTS_AS_FAILURE_SQL = (x: string): string =>
   `(${x}.refusal_code IS NOT '${NOTHING_TO_PROCESS_WORD}'
     AND (${x}.refusal_code NOT IN (${NON_DATASET_FAILURE_SQL})
-      OR EXISTS (SELECT 1 FROM compute_jobs cj
-                  WHERE cj.id = ${x}.job_id AND cj.state = 'failed' AND cj.charged_milli > 0)))`;
+      OR (COALESCE(${x}.refusal_code NOT IN (${EXEMPT_EVEN_WHEN_CHARGED_SQL}), 1)
+        AND EXISTS (SELECT 1 FROM compute_jobs cj
+                    WHERE cj.id = ${x}.job_id AND cj.state = 'failed' AND cj.charged_milli > 0))))`;
 
 /** Stamps one sync examines at most. */
 export const SYNC_STAMPS_PER_CALL = 50;
@@ -1560,6 +1562,12 @@ async function failureWord(
   if (job.state === "cancelled") return "job_cancelled";
   if (job.failure_detail === "image_missing" || job.failure_detail === "image_unverified") {
     return job.failure_detail;
+  }
+  if (job.failure_code === "runner_lost") return job.failure_code;
+  if (job.failure_code !== null && isPlatformFailure(job.failure_code, job.failure_detail)) {
+    return job.failure_detail === RUNNER_STOPPING_DETAIL
+      ? RUNNER_INTERRUPTED_WORD
+      : PLATFORM_FAILURE_WORD;
   }
   const terminal = await runTerminalExits(env, { ...run, imageDigest: job.image_digest });
   if (terminal.kind === "refused" && terminal.retryable) return null;

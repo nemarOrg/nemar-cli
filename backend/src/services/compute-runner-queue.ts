@@ -75,6 +75,7 @@ import {
   LAUNCHER_EXIT_FIRST,
   LAUNCHER_FAILURE_CODES,
   type LauncherFailureCode,
+  RUNNER_STOPPING_DETAIL,
   type RunnerLostDetail,
   canTransitionCompute,
   isPlatformFailure,
@@ -616,6 +617,7 @@ export type RunnerEnd =
       exit: number;
       code: LauncherFailureCode | null;
       detail: string | null;
+      stoppedFor?: RunnerCompleteRequest["stopped_for"];
     }
   /** Outputs completed and the runner is silent: the verification the Tapis path runs for a `FINISHED` job. */
   | { kind: "verify" }
@@ -658,11 +660,12 @@ function declaredTogether(code: LauncherFailureCode, detail: string | null): boo
  * the runner's); then the runner's own code and detail only if they are declared together; then the code the
  * exit number names; and else `runner_lost` `lease_expired` (nothing to say what happened). The entry's own exit
  * code is answered only with a code taken from the trusted `result.json` (#2065); every other answer has none.
+ * A runner stop identifies the cause of a runtime error even if the launcher recorded only `terminated`.
  */
 async function resolveRunnerFailure(
   env: Bindings,
   job: ComputeJobRow,
-  report: { exit: number; code: LauncherFailureCode | null; detail: string | null },
+  report: Extract<RunnerEnd, { kind: "complete" }>,
 ): Promise<{
   code: ComputeFailureCode;
   detail: ComputeFailureDetail | null;
@@ -671,6 +674,10 @@ async function resolveRunnerFailure(
 }> {
   const refusal = resultRefusalOf(job.failure_detail);
   if (refusal !== null) return { code: "result_upload_failed", detail: refusal, mismatch: false };
+  const named = launcherCodeOfExit(report.exit);
+  const stopping =
+    (report.code ?? named) === "runtime_error" &&
+    (report.stoppedFor === RUNNER_STOPPING_DETAIL || report.detail === RUNNER_STOPPING_DETAIL);
   let mismatch = false;
   if (env.COMPUTE_RESULTS) {
     const docs = await readLauncherDocs(
@@ -690,17 +697,20 @@ async function resolveRunnerFailure(
       } else if (result.failure_code !== null) {
         return {
           code: result.failure_code,
-          detail: result.detail as ComputeFailureDetail | null,
+          detail:
+            stopping && result.failure_code === "runtime_error"
+              ? RUNNER_STOPPING_DETAIL
+              : (result.detail as ComputeFailureDetail | null),
           mismatch,
           entryExitCode: result.entry_exit_code,
         };
       }
     }
   }
+  if (stopping) return { code: "runtime_error", detail: RUNNER_STOPPING_DETAIL, mismatch };
   if (report.code !== null && declaredTogether(report.code, report.detail)) {
     return { code: report.code, detail: report.detail as ComputeFailureDetail | null, mismatch };
   }
-  const named = launcherCodeOfExit(report.exit);
   if (named !== null) return { code: named, detail: null, mismatch };
   return {
     code: "runner_lost",
@@ -869,6 +879,7 @@ export async function completeRunnerJob(
     exit: body.exit_number,
     code: body.launcher_failure_code,
     detail: body.launcher_detail,
+    stoppedFor: body.stopped_for,
   });
   let won = await commitRunnerPlan(env, job, decided);
   if (!won) {

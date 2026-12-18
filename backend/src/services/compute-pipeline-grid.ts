@@ -52,7 +52,11 @@ import {
   PIPELINE_ELIGIBLE_SQL_NONPROD,
   VERSION_TAG_SQL,
 } from "./compute-pipeline-eligibility.js";
-import { NOT_HOLD_STAMP_SQL, PIPELINE_RUN_STATUS_SQL } from "./compute-pipeline-progress.js";
+import {
+  NOT_HOLD_STAMP_SQL,
+  PIPELINE_INTERRUPTED_SQL,
+  PIPELINE_RUN_STATUS_SQL,
+} from "./compute-pipeline-progress.js";
 import { isNonProductionEnv } from "./environment.js";
 import {
   type CurrentRelease,
@@ -226,10 +230,11 @@ export const GRID_RUNNERS_SQL = `SELECT DISTINCT rn.id AS id, rn.name AS name
 
 /**
  * Runs of the recipe that ended, by UTC day of their end (`updated_at`, which is when an ended stamp ended),
- * from `?2` (a date) on: failed and all. Holds and refusals are not runs.
+ * from `?2` (a date) on: failed, interrupted and all. Holds and refusals are not runs.
  */
 export const TREND_SQL = `SELECT date(s.updated_at) AS day,
-       SUM(CASE WHEN s.state = 'failed' THEN 1 ELSE 0 END) AS failed, COUNT(*) AS ended
+       SUM(CASE WHEN s.state = 'failed' AND NOT ${PIPELINE_INTERRUPTED_SQL} THEN 1 ELSE 0 END) AS failed,
+       SUM(CASE WHEN ${PIPELINE_INTERRUPTED_SQL} THEN 1 ELSE 0 END) AS interrupted, COUNT(*) AS ended
   FROM compute_pipeline_stamps s
  WHERE s.recipe = ?1 AND s.state IN ('succeeded', 'failed') AND ${NOT_HOLD_STAMP_SQL("s")}
    AND s.updated_at >= ?2
@@ -534,7 +539,7 @@ export async function pipelineCoverage(
         recipeSummary(env, recipe),
         env.DB.prepare(TREND_SQL)
           .bind(recipe.name, from)
-          .all<{ day: string; failed: number; ended: number }>(),
+          .all<{ day: string; failed: number; interrupted: number; ended: number }>(),
       ]);
       const byDay = new Map(trend.results.map((t) => [t.day, t]));
       return {
@@ -542,7 +547,12 @@ export async function pipelineCoverage(
         offered: true as const,
         trend: span.map((at) => {
           const t = byDay.get(at);
-          return { at, value: t?.failed ?? 0, total: t?.ended ?? 0 };
+          return {
+            at,
+            value: t?.failed ?? 0,
+            interrupted: t?.interrupted ?? 0,
+            total: t?.ended ?? 0,
+          };
         }),
       };
     }),
