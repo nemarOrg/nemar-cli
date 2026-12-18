@@ -15,7 +15,7 @@
  * own state with its own answer, never "clean" and never "no findings".
  */
 
-import { KEY_SET_DIGEST_RE, type KeySet } from "./content-recovery-report";
+import { KEY_SET_DIGEST_RE, type KeySet } from "./key-set-digest";
 import { READER_IDS, READER_INCOMPLETE_REASONS, type ReaderId } from "./identifier-readers";
 import {
   DATE_KINDS,
