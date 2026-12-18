@@ -48,6 +48,7 @@ const INDEX = join(ROOT, "backend/src/index.ts");
 const BRANCH_TICKS: Readonly<Record<string, WorkerTick>> = {
   MESH_SYNC_CRON: "mesh",
   HELD_IMPORT_SWEEP_CRON: "import-release",
+  RUNNER_FEED_CRON: "runner-feed",
   AUTO_IMPORT_CRON: "30m",
 };
 /** The tick of everything outside a branch. */
@@ -364,6 +365,13 @@ describe("every job of scheduled() passes through beat", () => {
     expect(exempt).toEqual([lineAt(SOURCE, "(work) => ctx.waitUntil(work)")]);
   });
 
+  test("the runner feed's trigger has only the runner feed job", () => {
+    const { sites } = scan(SOURCE);
+    expect(sites.filter((site) => site.tick === "runner-feed").map((site) => site.id)).toEqual([
+      "compute-runner-feed",
+    ]);
+  });
+
   test("each branch's constant is a cron of its tick's trigger entry", () => {
     for (const [constant, tick] of Object.entries(BRANCH_TICKS)) {
       const cron = importedCron(SOURCE, constant);
@@ -438,8 +446,8 @@ describe("the guard refuses (in-memory copies of index.ts)", () => {
 
   test("a branch that does not end in return, so the daily jobs would also run on its tick", () => {
     const text = mutated(
-      "      }\n      return;\n    }\n    // Four production cron",
-      "      }\n    }\n    // Four production cron",
+      "      }\n      return;\n    }\n    // The runner feed uses",
+      "      }\n    }\n    // The runner feed uses",
     );
     expect(problemsOf(text)).toEqual([
       `line ${lineAt(text, "if (event.cron === HELD_IMPORT_SWEEP_CRON)")}: the branch on event.cron === HELD_IMPORT_SWEEP_CRON must end in return and have no else`,

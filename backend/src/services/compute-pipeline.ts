@@ -151,7 +151,11 @@ import {
 import { sha256Hex } from "./compute-records.js";
 import { largestLiveRunnerMemoryMb } from "./compute-runners.js";
 import { readRuntimeImage } from "./compute-runtime-image.js";
-import { computeEnabled, computeRunnersEnabled } from "./compute-switches.js";
+import {
+  computeEnabled,
+  computeRunnerFeedEnabled,
+  computeRunnersEnabled,
+} from "./compute-switches.js";
 import { tenantFacts, tenantRoom } from "./compute-tenant.js";
 import { isNonProductionEnv } from "./environment.js";
 import {
@@ -1161,15 +1165,32 @@ async function finishStamp(
   await db.prepare(END_STAMP_SQL).bind(stampId, state, word).run();
 }
 
+// The feed's refusal is internal to scheduled runner dispatches.
+type RunnerFeedRefusal = Omit<Extract<DispatchResult, { ok: false }>, "code"> & {
+  code: "runner_feed_off";
+};
+type NonFeedDispatch = DispatchInput &
+  ({ actor: Extract<PipelineActor, { kind: "admin" }> } | { executor?: "tapis" });
+
 /**
  * Run a recipe over one dataset version. Never throws for a refusal: every refusal is a word. See the
  * file's header for the rules.
  */
+export function dispatchPipelineJob(
+  env: Bindings,
+  input: NonFeedDispatch,
+  release?: CurrentRelease,
+): Promise<DispatchResult>;
+export function dispatchPipelineJob(
+  env: Bindings,
+  input: DispatchInput,
+  release?: CurrentRelease,
+): Promise<DispatchResult | RunnerFeedRefusal>;
 export async function dispatchPipelineJob(
   env: Bindings,
   input: DispatchInput,
   release?: CurrentRelease,
-): Promise<DispatchResult> {
+): Promise<DispatchResult | RunnerFeedRefusal> {
   const { datasetId } = input;
   if (input.releaseDigest !== undefined && input.actor.kind !== "admin")
     return fail("invalid_spec", datasetId, { field: "release" });
@@ -1192,22 +1213,19 @@ export async function dispatchPipelineJob(
   if (rerun && input.actor.kind !== "admin") {
     return fail("invalid_spec", datasetId, { field: "rerun" });
   }
-  // The executor, decided from the registry: a recipe is run only where it lists, and a runner needs its
-  // switch. The route has said so already in its own words; this is the boundary that holds if another caller
-  // reaches the service (the cron passes none, so it is always `tapis`). It is asked before the placeholder, so
-  // that where a recipe may run is answered for every recipe in the registry, a placeholder included.
+  // The runner feed dispatches automatic recipes to runners under its own switch.
+  // The daily dispatcher uses the default Tapis executor.
   const executor = input.executor ?? "tapis";
+  if (input.actor.kind === "cron" && executor !== "tapis") {
+    if (executor !== "runner") return fail("recipe_not_automatic", datasetId);
+    if (!computeRunnerFeedEnabled(env)) return { ok: false, code: "runner_feed_off", datasetId };
+  }
+  // The executor must be listed before the placeholder is checked.
   if (!recipeRunsOn(traits, executor)) {
     return fail("invalid_spec", datasetId, { field: "executor" });
   }
-  // A placeholder is on no path: not an administrator's run, not the queue, not the cron.
   const placeholder = placeholderRefusal(traits);
   if (placeholder !== null) return fail(placeholder, datasetId);
-  // The cron is the Tapis queue's: `autoDispatch` says a recipe may be run automatically on Tapis, and a runner
-  // run is an administrator's (the daily dispatcher never names an executor, so this holds for any other caller).
-  if (input.actor.kind === "cron" && executor !== "tapis") {
-    return fail("recipe_not_automatic", datasetId);
-  }
   // The input, named or the executor's own: one the recipe does not list, or one the executor does not run
   // (`bids` on a runner, `zarr` on Tapis), is refused here, before any switch, read or claim.
   const recipeInput = input.input ?? defaultInput(executor);

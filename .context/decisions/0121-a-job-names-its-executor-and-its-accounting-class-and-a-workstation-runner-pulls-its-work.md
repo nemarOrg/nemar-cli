@@ -119,3 +119,11 @@ An administrator's `--executor runner --eligible` may dispatch the promoted rele
 The runner pool's own live cap is its only capacity cap, and the job INSERT enforces it atomically.
 A pool needs a live registered runner, and an unsized serving index is skipped before any stamp claim.
 The dry run shows the datasets, their sized memory, skip counts by refusal word and the pool's room.
+
+The owner also permits the production runner feed to dispatch recipes that declare both automatic dispatch and the runner executor.
+It runs every 30 minutes on its own trigger (`10,40 * * * *`), with its own D1 and subrequest allowances.
+It reads and writes nothing unless `COMPUTE_RUNNER_FEED_ENABLED`, `COMPUTE_ENABLED`, and `COMPUTE_RUNNERS_ENABLED` are all exactly `"1"`.
+The feeder syncs stamps once and shares its dispatch and scan limits across recipes.
+The dispatch service rechecks the feed switch and refuses a cron runner dispatch with `runner_feed_off` if the feed is disabled.
+The owner sets the new switch in a reviewed change.
+`COMPUTE_PIPELINES_DISPATCH_ENABLED` still governs only the daily Tapis queue.

@@ -131,6 +131,8 @@ export interface Bindings {
   // use its access token. Needs COMPUTE_ENABLED too, is absent from wrangler-sccn.toml like the other
   // two, and is pinned by the same test.
   COMPUTE_RUNNERS_ENABLED?: string;
+  // The production runner-feed cron requires this switch and both runner compute switches.
+  COMPUTE_RUNNER_FEED_ENABLED?: string;
 
   // The Tapis tenant the compute gateway submits to (epic #2005 phase A4, services/tapis/config.ts).
   // Worker secrets or owner-set variables, NEVER in wrangler-sccn.toml: a tenant name is not public.

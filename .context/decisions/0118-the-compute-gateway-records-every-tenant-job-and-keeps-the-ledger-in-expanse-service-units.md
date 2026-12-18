@@ -1363,3 +1363,5 @@ Its bytes are in neither sum that holds another job, so NEMAR’s own products n
 Every other limit applies to it as before: the file count, the per-file maximum, each launcher file’s cap and the per-job bound (`maxJobBytes`, plus the stamp’s signal bytes for a signal recipe).
 Nothing bounds first-party result bytes in total now; the results retention still expires them, and `nemar admin compute status` shows the first-party total beside everyone else’s.
 No job is refused before it runs for its expected result bytes: no request states one.
+
+The daily dispatcher remains Tapis-only. See [A job names its executor and its accounting class, and a workstation runner pulls its work](0121-a-job-names-its-executor-and-its-accounting-class-and-a-workstation-runner-pulls-its-work.md#amendment-the-runner-queue-2026-12-owner-2026-12-17-3268) for the separately switched production runner feed.

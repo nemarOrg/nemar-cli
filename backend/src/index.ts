@@ -88,6 +88,10 @@ import {
   pipelineDispatchLogLine,
   runComputePipelineDispatchCron,
 } from "./services/compute-pipeline-dispatch";
+import {
+  RUNNER_FEED_CRON,
+  runComputeRunnerFeedCron,
+} from "./services/compute-pipeline-runner-queue";
 import { retentionLogLine, runComputeRetentionSweep } from "./services/compute-retention";
 import { runnerLeaseLogLine, sweepRunnerLeases } from "./services/compute-runner-queue";
 import { sweepTenantJobs, tenantLogLine } from "./services/compute-tenant-sweep";
@@ -1142,10 +1146,22 @@ const workerHandlers = recordHandlerFailures({
       }
       return;
     }
-    // Four production cron schedules share this handler (wrangler-sccn.toml [triggers]):
-    // "0 3 * * *" the daily jobs, "*/30 * * * *" the auto-import tick, "20 5 * * *" the MeSH
-    // sync and "15,45 * * * *" the held-import release sweep. The MeSH and release branches
-    // above return first; this one keeps the daily jobs off the frequent tick (#775). The tick
+    // The runner feed uses a separate invocation for its D1 and subrequest budgets.
+    if (event.cron === RUNNER_FEED_CRON) {
+      if (env.ENVIRONMENT === "production") {
+        ctx.waitUntil(
+          beat("compute-runner-feed", () => runComputeRunnerFeedCron(env)).then((r) => {
+            if (!r || r.outcome === "off") return;
+            const line = `[compute-runner-feed] outcome=${r.outcome} dispatched=${r.dispatched} recipes=${JSON.stringify(r.recipes)}`;
+            if (r.outcome !== "ok") console.error(line);
+            else if (r.dispatched > 0) console.log(line);
+          }),
+        );
+      }
+      return;
+    }
+    // The dedicated triggers above return first. This branch keeps the daily jobs off
+    // the frequent auto-import tick (#775). The tick
     // has no pace (ADR 0158): it sends what is eligible within GitHub's and OpenNeuro's rate
     // signals, and does nothing while a back-off runs.
     if (event.cron === AUTO_IMPORT_CRON) {

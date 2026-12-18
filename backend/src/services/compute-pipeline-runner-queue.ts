@@ -10,6 +10,7 @@
  */
 
 import {
+  RECIPE_TRAITS,
   defaultInput,
   findRecipe,
   placeholderRefusal,
@@ -41,15 +42,20 @@ import {
   syncPipelineStamps,
   tupleHeld,
 } from "./compute-pipeline.js";
-import { getPolicy } from "./compute-policy.js";
+import { ComputePolicyUnreadable, getPolicy } from "./compute-policy.js";
 import { largestLiveRunnerMemoryMb } from "./compute-runners.js";
-import { computeEnabled, computeRunnersEnabled } from "./compute-switches.js";
+import {
+  computeEnabled,
+  computeRunnerFeedEnabled,
+  computeRunnersEnabled,
+} from "./compute-switches.js";
 import {
   type CurrentRelease,
   dispatchImage,
   dispatchReleaseWithPolicy,
   effectiveRecipe,
 } from "./pipeline-release-resolve.js";
+import { isExactProduction } from "./repull-switches.js";
 
 const RUNNER_QUEUE_SCAN_BUDGET = 50;
 
@@ -57,11 +63,13 @@ type RunnerQueueInput = {
   recipe: string;
   limit: number;
   sync?: boolean;
+  scanBudget?: number;
 } & ({ dryRun: true; actor?: PipelineActor } | { dryRun?: false; actor: PipelineActor });
 
 interface RunnerEligibleRun {
   results: DispatchResult[];
   dispatched: number;
+  scanned: number;
   wouldDispatch: Array<{
     dataset_id: string;
     version: string;
@@ -82,6 +90,7 @@ export async function dispatchRunnerEligible(
   const run: RunnerEligibleRun = {
     results: [],
     dispatched: 0,
+    scanned: 0,
     wouldDispatch: [],
     skipped: {},
     stoppedBy: null,
@@ -140,7 +149,7 @@ export async function dispatchRunnerEligible(
 
     const filled = () => run.dispatched + run.wouldDispatch.length;
     let after = "";
-    let budget = RUNNER_QUEUE_SCAN_BUDGET;
+    let budget = input.scanBudget ?? RUNNER_QUEUE_SCAN_BUDGET;
     while (budget > 0 && filled() < attempts) {
       const take = Math.min(budget, attempts - filled() + PIPELINE_RUN_EXTRA_TRIES);
       const candidates = await runnerCandidates(
@@ -155,6 +164,7 @@ export async function dispatchRunnerEligible(
         if (filled() >= attempts) break;
         after = datasetId;
         budget--;
+        run.scanned++;
         if (input.dryRun) {
           const resolved = await resolveRun(db, datasetId, tag, recipe, env, recipeInput);
           if (!resolved.ok) {
@@ -193,6 +203,7 @@ export async function dispatchRunnerEligible(
           },
           current,
         );
+        if (!result.ok && result.code === "runner_feed_off") return stop("run_failed");
         if (
           !result.ok &&
           (result.code === INDEX_UNSIZED_WORD || result.code === "needs_runner_memory")
@@ -258,4 +269,116 @@ export async function previewRunnerEligible(
     ...(preview?.room ? { room: preview.room } : {}),
     ...(blocked ? { blocked: { code: blocked, blocked_by: [] } } : {}),
   };
+}
+
+export const RUNNER_FEED_CRON = "10,40 * * * *";
+export const RUNNER_FEED_SCAN_BUDGET = 16;
+const RUNNER_FEED_RECIPES = RECIPE_TRAITS.filter(
+  (recipe) => recipe.autoDispatch && recipeRunsOn(recipe, "runner"),
+);
+const STAMP_SYNC_MAX = 1 + 50 * 9;
+// Each nonfinal page in a recipe spends at least one remaining dispatch plus the extra tries.
+const CANDIDATE_PAGE_MAX =
+  20 *
+  (Math.floor(RUNNER_FEED_SCAN_BUDGET / (1 + PIPELINE_RUN_EXTRA_TRIES)) +
+    RUNNER_FEED_RECIPES.length);
+const HEARTBEAT_MAX = 4;
+
+export const RUNNER_FEED_TICK_WORST_CASE = {
+  subrequests:
+    STAMP_SYNC_MAX +
+    90 +
+    HEARTBEAT_MAX +
+    8 * RUNNER_FEED_RECIPES.length +
+    CANDIDATE_PAGE_MAX +
+    RUNNER_FEED_SCAN_BUDGET * (26 + 1 + 30),
+  d1Queries:
+    STAMP_SYNC_MAX +
+    52 +
+    HEARTBEAT_MAX +
+    6 * RUNNER_FEED_RECIPES.length +
+    CANDIDATE_PAGE_MAX +
+    RUNNER_FEED_SCAN_BUDGET * 24,
+};
+
+type RunnerFeedRecipeOutcome = {
+  recipe: string;
+  dispatched: number;
+  stoppedBy: PipelineRefusal | "tick_cap" | null;
+};
+
+type RunnerFeedOutcome =
+  | null
+  | { outcome: "off" }
+  | {
+      outcome: "ok" | "policy_unreadable" | "run_failed";
+      dispatched: number;
+      recipes: RunnerFeedRecipeOutcome[];
+    };
+
+/**
+ * Give automatic recipes a turn on the runner queue every 30 minutes in exact production.
+ *
+ * COST (computed from call sites, before transient transport retries). This trigger gets its own invocation.
+ * Both budgets allow 1 stamp-list read plus 50 open stamps at up to 9 calls each (5–9 on the finished paths).
+ * Progress reconciliation adds up to 90 subrequests and 52 D1 queries: 10 ended and 10 pending runs,
+ * including candidate refills and counting each batch once. Allow 4 ledger statements in both budgets.
+ * Per recipe, release, policy, account, tuple and room checks cost up to 8 subrequests and 6 D1 queries.
+ * Candidate selection costs up to 20 D1 reads per page request, hence 20 × (floor(16 / 11) + recipes).
+ *
+ * At most 10 jobs dispatch. Each page can include up to 10 extra tries. Across all recipes, 16 candidates
+ * share a separate scan cap (all 16 may reach admission). Allow 26 subrequests before source checks and
+ * 24 D1 queries per candidate, including the runner records replay. Source checks add one serving-index
+ * read and up to 30 GitHub calls per candidate for the tag and, when commits differ, the bounded metadata
+ * delta. See “Every Worker-dispatched run of the archive is handed its tag’s commit, or waits for it”
+ * and “A serving index ahead of its tag by NEMAR’s own metadata is staged, as the tag’s”.
+ * With the current single recipe, the terms total 1,505 subrequests and 937 D1 queries.
+ */
+export async function runComputeRunnerFeedCron(env: Bindings): Promise<RunnerFeedOutcome> {
+  if (!isExactProduction(env)) return null;
+  if (!computeRunnerFeedEnabled(env)) return { outcome: "off" };
+
+  const recipes: RunnerFeedRecipeOutcome[] = [];
+  const fullPools = new Set<ReturnType<typeof poolOfRecipe>>();
+  let dispatched = 0;
+  let scanBudget = RUNNER_FEED_SCAN_BUDGET;
+  try {
+    const sync = await syncPipelineStamps(env);
+    let failed = sync.errored + sync.reconcile_errored > 0;
+    for (const recipe of RUNNER_FEED_RECIPES) {
+      const pool = poolOfRecipe(recipe);
+      const limit = COMPUTE_PIPELINE_RUN_PER_INVOCATION - dispatched;
+      const stoppedBy = fullPools.has(pool)
+        ? "live_cap"
+        : limit === 0
+          ? "tick_cap"
+          : scanBudget === 0
+            ? "scan_budget"
+            : null;
+      if (stoppedBy !== null) {
+        recipes.push({ recipe: recipe.name, dispatched: 0, stoppedBy });
+        continue;
+      }
+
+      const run = await dispatchRunnerEligible(env, {
+        recipe: recipe.name,
+        limit,
+        scanBudget,
+        sync: false,
+        actor: { kind: "cron" },
+      });
+      dispatched += run.dispatched;
+      scanBudget -= run.scanned;
+      if (run.stoppedBy === "live_cap" || run.stoppedBy === "over_concurrency") fullPools.add(pool);
+      if (run.stoppedBy === "run_failed" || run.stoppedBy === "create_failed") failed = true;
+      recipes.push({ recipe: recipe.name, dispatched: run.dispatched, stoppedBy: run.stoppedBy });
+    }
+    return { outcome: failed ? "run_failed" : "ok", dispatched, recipes };
+  } catch (err) {
+    return {
+      outcome: err instanceof ComputePolicyUnreadable ? "policy_unreadable" : "run_failed",
+      dispatched,
+      recipes,
+    };
+  }
 }
