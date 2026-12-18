@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { countD1, guardD1Env } from "../src/lib/d1-guard";
-import { RECORDS_CACHE_PREFIX, dataRoutes } from "../src/routes/data";
+import { RECORDS_CACHE_PREFIX, dataRoutes, recordsCacheKey } from "../src/routes/data";
 import { publicGateKey } from "../src/services/public-gate";
 import type { Bindings } from "../src/types/bindings";
 import { DrainingCache } from "./helpers/cache";
@@ -124,6 +124,12 @@ test("answers matching strong, weak, list and wildcard conditions with 304", asy
   expect(s3.log).toHaveLength(1);
 });
 
+test("encodes dataset ids when building records cache keys", () => {
+  expect(recordsCacheKey("data.localhost", "nm/000132", VERSION)).toBe(
+    `https://data.localhost${RECORDS_CACHE_PREFIX}nm%2F000132/${VERSION}`,
+  );
+});
+
 test("a private dataset is refused without consulting the warm records cache", async () => {
   expect((await get()).status).toBe(200);
   expect(cache.store.has(recordsKey())).toBe(true);
@@ -152,12 +158,15 @@ function expectUncachedError(response: Response, status: number): void {
 
 test.each([
   [404, 404],
-  [400, 503],
+  [400, 500],
   [403, 503],
+  [405, 500],
   [408, 503],
   [429, 503],
   [500, 503],
+  [502, 503],
   [503, 503],
+  [504, 503],
 ])("S3 %i answers %i with no-store and no records cache put", async (upstream, expected) => {
   s3.setFixedStatus(OBJECT, upstream);
   expectUncachedError(await get(VERSION, "*"), expected);
@@ -195,6 +204,36 @@ test("a signed S3 fetch failure answers retryable 503 and skips the records cach
     expect(signedRequests).toBe(1);
   } finally {
     server.stop(true);
+  }
+});
+
+test("hashes and caches a chunked records response without Content-Length", async () => {
+  let hasDeclaredContentLength = false;
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    hasDeclaredContentLength = response.hasHeader("Content-Length");
+    response.flushHeaders();
+    response.write("[");
+    response.end("]");
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing fixture address");
+    env.S3_ENDPOINT_URL = `http://127.0.0.1:${address.port}`;
+
+    const response = await get();
+    const expectedEtag = `"sha256:${createHash("sha256").update("[]").digest("hex")}"`;
+    expect(hasDeclaredContentLength).toBe(false);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("ETag")).toBe(expectedEtag);
+    expect(response.headers.get("X-Nemar-Cache")).toBe("miss");
+    expect(await response.text()).toBe("[]");
+    expect(cache.store.get(recordsKey())?.headers.get("ETag")).toBe(expectedEtag);
+    expect(cache.puts).toBe(2); // The public gate and records response.
+  } finally {
+    server.closeAllConnections();
+    server.close();
   }
 });
 

@@ -2009,6 +2009,11 @@ dataRoutes.get("/:datasetId/:version/summary.json", (c) => {
 
 export const RECORDS_CACHE_PREFIX = "/__nemar-internal/records/v1/";
 
+/** Build the configured-host cache key for one resolved records artifact. */
+export function recordsCacheKey(host: string, datasetId: string, version: string): string {
+  return `https://${host}${RECORDS_CACHE_PREFIX}${encodeURIComponent(datasetId)}/${encodeURIComponent(version)}`;
+}
+
 /**
  * GET /<id>/<version>/records.json serves <id>/version/v<version>-records.json from S3.
  * The emitter owns the neuroschema record array shape and can regenerate it in place.
@@ -2039,11 +2044,8 @@ async function recordsJsonHandler(
   const cache = host ? edgeCache() : null;
   // This internal path fails the dataset-id check. The configured host isolates environments
   // sharing a cache zone and unifies the data host and the API mount within each environment.
-  const key = cache
-    ? new Request(
-        `https://${host}${RECORDS_CACHE_PREFIX}${encodeURIComponent(datasetId)}/${resolved.version}`,
-      )
-    : null;
+  const key =
+    cache && host ? new Request(recordsCacheKey(host, datasetId, resolved.version)) : null;
   let response = key ? await cache?.match(key).catch(() => undefined) : undefined;
   const cacheStatus = response ? "hit" : "miss";
   if (!response) {
@@ -2055,8 +2057,8 @@ async function recordsJsonHandler(
         `[data] records fetch failed dataset=${datasetId} version=${resolved.version}:`,
         err instanceof Error ? err.message : String(err),
       );
-      // "A transient backend condition answers 503 with Retry-After" covers S3 read failures.
-      if (err instanceof S3ReadError)
+      // Bad S3 requests are non-transient; do not tell clients to retry them.
+      if (err instanceof S3ReadError && err.status !== 400 && err.status !== 405)
         return Response.json(
           { error: "Failed to retrieve records" },
           { status: 503, headers: S3_UNAVAILABLE_HEADERS },
